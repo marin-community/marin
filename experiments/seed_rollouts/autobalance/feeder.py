@@ -22,7 +22,7 @@ import httpx
 import pyarrow.parquet as pq
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from daytona import DaytonaConnectionError, DaytonaTimeoutError
+from daytona import DaytonaError, DaytonaTimeoutError
 from finelog.client.log_client import LogClient
 from iris.client.client import IrisClient, iris_ctx
 from iris.client.workload import JobStatus
@@ -40,14 +40,23 @@ from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
+from rigging.task_errors import RetryDisposition
 from rigging.telemetry.serialization import EventBody
+from rigging.timing import ExponentialBackoff
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DAYTONA_TARGET, Account, DaytonaConnection
+from shellbox.backends.daytona.errors import daytona_error_identity
 from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.machine import OFFLINE_DISCARD_EVENT
-from shellbox.backends.daytona.usage import RegionCounts, SandboxProfile, account_usage, usage_report
+from shellbox.backends.daytona.usage import CapacityReport, RegionCounts, SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
-from experiments.seed_rollouts.agentic.queue_runner import SourcePin, covered_queue_shards, should_skip, stop_marker
+from experiments.seed_rollouts.agentic.queue_runner import (
+    SourcePin,
+    covered_queue_shards,
+    sandbox_demand_path,
+    should_skip,
+    stop_marker,
+)
 from experiments.seed_rollouts.agentic.runner import (
     SANDBOX_CLAIMANT_LABEL,
     SANDBOX_CPUS,
@@ -167,6 +176,11 @@ class DaytonaCapacity:
     headroom: int
     counts: RegionCounts
     charged: Mapping[str, SandboxProfile]
+    resources: Mapping[str, CapacityReport] = field(default_factory=dict)
+
+
+class DaytonaInventoryUnavailable(RuntimeError):
+    """The current pass has no usable, fresh provider inventory."""
 
 
 def reservation_credit(reservations: dict[str, int], charged: Mapping[str, SandboxProfile]) -> int:
@@ -421,18 +435,34 @@ def publish_approved_fleet(config: dict, shared: StoragePath, cluster: str) -> N
 async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, DaytonaCapacity]:
     async def read(account: Account) -> tuple[Account, DaytonaCapacity]:
         connection = DaytonaConnection(api_key=require_secret(ACCOUNT_KEY_ENVS[account]))
+        backoff = ExponentialBackoff(initial=1.0, maximum=5.0, jitter=0.25)
         for attempt in range(INVENTORY_ATTEMPTS):
             try:
                 usage = await account_usage(connection, ACCOUNT_LIMITS[account], allocation_label=SANDBOX_CLAIMANT_LABEL)
-            except (InventoryChangedError, DaytonaConnectionError, DaytonaTimeoutError):
+            except (InventoryChangedError, DaytonaError) as error:
+                reason = type(error).__name__
+                if isinstance(error, DaytonaError):
+                    identity = daytona_error_identity(error, operation="inventory")
+                    if identity.provider_status_code is not None:
+                        reason = f"{reason} HTTP {identity.provider_status_code}"
+                    retryable_timeout = (
+                        isinstance(error, DaytonaTimeoutError)
+                        and identity.retry_disposition is not RetryDisposition.PERMANENT
+                    )
+                    if identity.retry_disposition is not RetryDisposition.TRANSIENT and not retryable_timeout:
+                        raise RuntimeError(f"Daytona inventory rejected for {account} ({reason})") from None
                 if attempt + 1 == INVENTORY_ATTEMPTS:
-                    raise
-                logger.info("Retrying Daytona inventory for %s", account)
+                    raise DaytonaInventoryUnavailable(
+                        f"Daytona inventory unavailable for {account} ({reason})"
+                    ) from None
+                delay = backoff.next_interval()
+                logger.warning("Retrying Daytona inventory for %s (%s) in %.2f seconds", account, reason, delay)
+                await asyncio.sleep(delay)
             else:
                 report = usage_report(usage, PROFILE)["regions"][DAYTONA_TARGET]
                 region = next(region for region in usage.regions if region.region == DAYTONA_TARGET)
                 return account, DaytonaCapacity(
-                    report["max_concurrency"]["limit"], report["sandboxes"], region.labelled_compute
+                    report["max_concurrency"]["limit"], report["sandboxes"], region.labelled_compute, report["resources"]
                 )
         raise AssertionError("Inventory attempts exhausted")
 
@@ -585,6 +615,29 @@ def claimant_reservations(
     return reservations
 
 
+def claimant_demand(
+    regional_streams: list[dict[Route, list[tuple[JobStatus, Account]]]],
+    widths: Mapping[Account, Mapping[str, int]],
+    out_root: str,
+) -> dict[Account, dict[str, int]]:
+    """Keep only the width that a claimant can use on its current shard."""
+    demands = {account: dict(slots) for account, slots in widths.items()}
+    for streams in regional_streams:
+        for active in streams.values():
+            for job, account in active:
+                root = str(job.job_id)
+                claimant = sandbox_claimant_id(root)
+                path = sandbox_demand_path(out_root, root)
+                fs, key = url_to_fs(str(path))
+                try:
+                    pending = int(fs.cat_file(key))
+                except FileNotFoundError:
+                    continue
+                if 0 <= pending <= demands[account][claimant]:
+                    demands[account][claimant] = pending
+    return demands
+
+
 def check_admission(lease: DistributedLease | None) -> None:
     """Check the holder without racing the background heartbeat's conditional writes."""
     if lease is not None and create_lock(lease.lock_path).active_holder_id() != lease.worker_id:
@@ -624,8 +677,6 @@ def start_stream(
     common: dict,
     sources: tuple[str, ...],
     handoff: str | None,
-    *,
-    shard_limit: int | None = None,
 ) -> str:
     command = queue_entrypoint(
         {
@@ -639,8 +690,9 @@ def start_stream(
             "pi_bundle": route.pi_bundle,
             "prioritize_sources": True,
             "route_stop_marker": handoff,
-            "max_shards": shard_limit,
-            "shards_in_flight": 1 if shard_limit is not None else 2,
+            "max_shards": 1,
+            "shards_in_flight": 1,
+            "report_sandbox_demand": True,
         },
     )
     child = client.submit(
@@ -1158,13 +1210,9 @@ def run_pass(
     rl_closed = Account.RL not in accounts or (shared / HANDOFF_RL_FILE).exists()
     if rl_closed:
         accounts = tuple(account for account in accounts if account != Account.RL)
-    capacity = asyncio.run(daytona_capacity(accounts))
-    headroom = {account: limits.headroom for account, limits in capacity.items()}
-    if rl_closed:
-        headroom[Account.RL] = 0
-    available = headroom.copy()
     discards, org_discards = offline_discards(log, now)
     spiking = {account for account in accounts if org_discards[account] >= DISCARD_SPIKE}
+    eligible_accounts = tuple(account for account in accounts if account not in spiking)
     out_root = feeder["out_root"]
     all_routes = tuple(Route(**entry) for entry in feeder["routes"])
     jobs = active_streams(client, all_routes, parent)
@@ -1201,31 +1249,37 @@ def run_pass(
         fallback = unclaimed[0] if unclaimed else route.queue_key
         route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
-    # Count live streams' full allowances to cover starts and queued episodes.
+    capacity = asyncio.run(daytona_capacity(accounts))
+    headroom = {account: limits.headroom for account, limits in capacity.items()}
+    if rl_closed:
+        headroom[Account.RL] = 0
+    available = headroom.copy()
+    now = int(time.time())
     reservation_path = shared / "reservations" / f"{cluster}.json"
     previous_reservation = read_shared_snapshot(reservation_path) or {}
     regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
-    regional_claimants = claimant_reservations(regional_streams, previous_reservation.get("claimants", {}))
-    reserved = Counter({account: sum(slots.values()) for account, slots in regional_claimants.items()})
-    claimants = {account: regional_claimants.get(account, {}) for account in accounts}
+    widths = claimant_reservations(
+        regional_streams, previous_reservation.get("launch_widths", previous_reservation.get("claimants", {}))
+    )
+    demand = claimant_demand(regional_streams, widths, out_root)
+    reserved = Counter({account: sum(slots.values()) for account, slots in demand.items()})
+    claimants = {account: demand.get(account, {}) for account in accounts}
     peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
     all_claimants = {account: slots.copy() for account, slots in claimants.items()}
+    total_reserved = reserved.copy()
     for peer in peers:
         snapshot = read_shared_snapshot(reservation_path.parent / f"{peer}.json")
         if snapshot is not None and now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
             for account in available:
-                available[account] -= snapshot["slots"].get(account, 0)
+                total_reserved[account] += snapshot["slots"].get(account, 0)
                 if account in all_claimants:
                     all_claimants[account].update(snapshot.get("claimants", {}).get(account, {}))
     credited = {
         account: reservation_credit(all_claimants[account], limits.charged) for account, limits in capacity.items()
     }
-    for account in available:
-        available[account] = (
-            0
-            if account in spiking
-            else max(0, available[account] - reserved[account] - legacy_reserved[account] + credited.get(account, 0))
-        )
+    uncharged = {account: max(0, total_reserved[account] - credited.get(account, 0)) for account in accounts}
+    for account in accounts:
+        available[account] = max(0, headroom[account] - uncharged[account] - legacy_reserved[account])
 
     def save_reservation() -> None:
         if not dry_run:
@@ -1233,14 +1287,16 @@ def run_pass(
             slots = dict(reserved)
             if rl_closed and cluster == RNO_CLUSTER:
                 slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
-            reservation_path.write_text(json.dumps({"time": now, "slots": slots, "claimants": claimants}))
+            reservation_path.write_text(
+                json.dumps({"time": now, "slots": slots, "claimants": claimants, "launch_widths": widths})
+            )
 
     save_reservation()
     route_reports = []
     launched: list[str] = []
     fallback_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, StreamDecision, dict]] = []
 
-    def launch(route: Route, runway: QueueRunway, decision: StreamDecision, limit: int | None) -> None:
+    def launch(route: Route, runway: QueueRunway, decision: StreamDecision) -> None:
         account = decision.start
         assert account is not None
         concurrency = decision.concurrency or route.concurrency
@@ -1255,7 +1311,7 @@ def run_pass(
             "account": account,
             "concurrency": concurrency,
             "pi_bundle": route.pi_bundle,
-            "shard_limit": limit,
+            "shard_limit": 1,
             "leased_before_submit": runway.all_leases,
             "unclaimed_tasks": runway.unclaimed_tasks,
             "reason": decision.reason,
@@ -1264,7 +1320,9 @@ def run_pass(
         if not dry_run:
             name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
             reserved[account] += concurrency
-            claimants[account][sandbox_claimant_id(str(parent.child(name)))] = concurrency
+            claimant = sandbox_claimant_id(str(parent.child(name)))
+            claimants[account][claimant] = concurrency
+            widths[account][claimant] = concurrency
             save_reservation()
             check_admission(lease)
             root = start_stream(
@@ -1283,49 +1341,54 @@ def run_pass(
                 },
                 runway.sources,
                 str(handoff_marker) if route.handoff else None,
-                shard_limit=limit,
             )
             action["root"] = root
             launched.append(root)
         record(directory, "actions", action, dry_run=dry_run)
 
-    for route in sorted(routes, key=lambda route: route_queues[route] not in resume_queues):
+    for route in sorted(routes, key=lambda route: (route_queues[route] not in resume_queues, len(jobs[route]))):
         queue_key = route_queues[route]
         queue_state = queue_reports.get(queue_key)
         load = read_route_load(client, log, route, now)
         target = update_saturation(route, load, saturation.get(route.name))
         saturation[route.name] = target
         active = jobs[route]
-        unfenced = [job for job, _ in active if not stop_marker(out_root, str(job.job_id)).exists()]
-        closed_roots = tuple(
-            str(job.job_id) for job, org in active if rl_closed and org == Account.RL and job in unfenced
-        )
+        unfenced = [(job, org) for job, org in active if not stop_marker(out_root, str(job.job_id)).exists()]
+        closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)
         starting = len(active) != len(unfenced) or any(
             job.state is not JobState.RUNNING
             or job.started_at is None
-            or now * 1000 - job.started_at.epoch_ms() < CLAIMANT_WARMUP * 1000
-            for job in unfenced
+            or (
+                now * 1000 - job.started_at.epoch_ms() < CLAIMANT_WARMUP * 1000
+                and (org not in capacity or sandbox_claimant_id(str(job.job_id)) not in capacity[org].charged)
+            )
+            for job, org in unfenced
         )
         decision = decide_streams(
             route,
             load,
-            tuple(str(job.job_id) for job in unfenced),
+            tuple(str(job.job_id) for job, _ in unfenced),
             starting=starting,
             unclaimed_tasks=queue_state.unclaimed_tasks if queue_state else 0,
             headroom=available,
             handed_off=route in handed_off,
             measured_running_per_worker=target.running_per_worker,
             closed_account_roots=closed_roots,
-            account_priority=accounts,
+            account_priority=eligible_accounts,
         )
+        unfenced_jobs = {str(job.job_id) for job, _ in unfenced}
         backing_off = next(
-            (str(job.job_id) for job, org in reversed(active) if org in spiking and job in unfenced), None
+            (str(job.job_id) for job, org in reversed(active) if org in spiking and str(job.job_id) in unfenced_jobs),
+            None,
         )
         if backing_off and not closed_roots and route not in handed_off and len(active) == len(unfenced):
             decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
         fence_streams(directory, out_root, route, decision.fence, decision.reason, dry_run=dry_run, lease=lease)
         if decision.start is not None and queue_state is not None:
-            launch(route, queue_state, decision, shard_limit)
+            launch(route, queue_state, decision)
+        reported_decision = decision
+        if decision.reason == "daytona_reserve" and any(available[account] >= route.concurrency for account in spiking):
+            reported_decision = StreamDecision("daytona_org_backoff")
         report = {
             "name": route.name,
             "teacher": route.teacher,
@@ -1334,9 +1397,10 @@ def run_pass(
             "endpoint": route.endpoint,
             "streams": len(unfenced) - len(decision.fence) + int(decision.start is not None),
             "draining": len(active) - len(unfenced) + len(decision.fence),
-            "decision": asdict(decision),
+            "decision": asdict(reported_decision),
             "load": asdict(load) if load else None,
             "target_running_per_worker": target.running_per_worker,
+            "open_serving_slots": max(0, int(load.workers * target.running_per_worker - load.running)) if load else None,
         }
         route_reports.append(report)
         if (
@@ -1350,7 +1414,7 @@ def run_pass(
 
     for route, runway, load, target, standard_decision, report in fallback_candidates:
         fallback_active = any(
-            claimants.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
+            widths.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
             for streams in regional_streams
             for job, account in streams[route]
         )
@@ -1359,12 +1423,12 @@ def run_pass(
             load,
             standard_decision,
             available,
-            accounts,
+            eligible_accounts,
             measured_running_per_worker=target.running_per_worker,
             fallback_active=fallback_active,
         )
         if decision.start is not None:
-            launch(route, runway, decision, 1)
+            launch(route, runway, decision)
             report["streams"] += 1
             report["decision"] = asdict(decision)
             break
@@ -1374,7 +1438,9 @@ def run_pass(
         {
             "daytona_headroom": headroom,
             "daytona_inventory": {account: limits.counts for account, limits in capacity.items()},
+            "daytona_resources": {account: limits.resources for account, limits in capacity.items()},
             "daytona_credited_slots": credited,
+            "daytona_unobserved_demand": uncharged,
             "legacy_slots_reserved": legacy_reserved,
             "daytona_remaining_budget": available,
             "daytona_offline_discards_per_hour": discards,
@@ -1566,10 +1632,10 @@ def run_controller(
                     raise
                 logger.warning("Feeder admission ownership changed during this pass")
                 delay = CONTROLLER_LOCK_RETRY
-            except (InventoryChangedError, DaytonaConnectionError, DaytonaTimeoutError):
+            except DaytonaInventoryUnavailable as error:
                 if args.once:
                     raise
-                logger.warning("Daytona inventory unavailable this pass")
+                logger.warning("%s. Deferring admission until the next pass", error)
             except httpx.TransportError:
                 if args.once:
                     raise

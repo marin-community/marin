@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -355,6 +356,7 @@ def run_one(
     endpoint: str,
     backend: str = "daytona",
     claimant: str | None = None,
+    report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
@@ -445,6 +447,7 @@ def run_one(
                 completion_model=CompletionModel(client, config.model.name),
                 tokenizer=tokenizer,
                 judge_connection=judge_conn,
+                report_pending_trials=report_pending_trials,
             )
 
     try:
@@ -600,6 +603,7 @@ def run_shard_row(
     endpoint: str,
     backend: str = "daytona",
     claimant: str | None = None,
+    report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
@@ -631,6 +635,7 @@ def run_shard_row(
         endpoint=endpoint,
         backend=backend,
         claimant=claimant,
+        report_pending_trials=report_pending_trials,
     )
     entry["root"] = owner
     write_ledger(out_root, entry)

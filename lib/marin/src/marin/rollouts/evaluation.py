@@ -8,7 +8,7 @@ import dataclasses
 import json
 import logging
 import threading
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import MappingProxyType
@@ -1251,6 +1251,7 @@ async def run_evaluation(
     reuse_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
@@ -1263,6 +1264,7 @@ async def run_evaluation(
     ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
+    ``report_pending_trials`` receives the number of queued and running trials once selection is closed.
     """
     if not 0.0 <= max_infra_failure_fraction <= 1.0:
         raise ValueError(f"max_infra_failure_fraction must be in [0, 1], got {max_infra_failure_fraction}")
@@ -1343,6 +1345,14 @@ async def run_evaluation(
             asyncio.Queue(maxsize=config.concurrency * 2)
         )
         tally = _PassTally()
+        pending_trials = 0
+        selection_closed = False
+
+        async def trial_finished() -> None:
+            nonlocal pending_trials
+            pending_trials -= 1
+            if selection_closed and report_pending_trials is not None:
+                await report_pending_trials(pending_trials)
 
         async def dispatch(
             protocol: EvaluationProtocol,
@@ -1350,6 +1360,7 @@ async def run_evaluation(
             records: list[dict],
             cases: list[tuple[EvaluationCase, Selection]],
         ) -> None:
+            nonlocal pending_trials
             # Cohort decisions are durable before expanding trials, including on resumed runs.
             # One commit covers up to `concurrency` cases, so dispatch keeps pace with the consumers.
             await writer.append_rows(SELECTIONS_TABLE, records[:])
@@ -1363,6 +1374,7 @@ async def run_evaluation(
                         and old.outcome in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK)
                     ):
                         continue
+                    pending_trials += 1
                     await queue.put(
                         (
                             case,
@@ -1380,6 +1392,7 @@ async def run_evaluation(
             cases.clear()
 
         async def produce() -> None:
+            nonlocal selection_closed
             opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
             listed = frozenset(config.source_rows)
             # Every corpus is checked before the first is dispatched, so a listed row no corpus holds sends nothing.
@@ -1434,6 +1447,9 @@ async def run_evaluation(
                 # A fixed subset may leave a partition with none of its rows.
                 if not selected and (held_rows or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
+            selection_closed = True
+            if report_pending_trials is not None:
+                await report_pending_trials(pending_trials)
             for _ in range(config.concurrency):
                 await queue.put(None)
 
@@ -1484,6 +1500,7 @@ async def run_evaluation(
                         ),
                         track_repeated=track_repeated,
                     )
+                    await trial_finished()
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
                 assert transport is not None and selection.max_tokens is not None
@@ -1503,6 +1520,7 @@ async def run_evaluation(
                     stored=stored,
                 )
                 tally.add(scored, track_repeated=track_repeated)
+                await trial_finished()
                 if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
                     tally.check_repeated()
 

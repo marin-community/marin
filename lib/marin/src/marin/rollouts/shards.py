@@ -22,7 +22,7 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, cast
 
 import pyarrow as pa
@@ -934,6 +934,7 @@ async def run_shard(
     completion_model: Model | None = None,
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
+    report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> None:
     """Run the shard's unwritten tasks and rewrite its parquet from the archive.
 
@@ -970,6 +971,7 @@ async def run_shard(
             completion_model=completion_model,
             final_pass=True,
             max_infra_failure_fraction=1.0,
+            report_pending_trials=report_pending_trials,
         )
     except EvaluationInfrastructureError as error:
         # A pass with failures still records what finished; the failed tasks stay pending for a later shard.

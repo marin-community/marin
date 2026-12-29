@@ -24,21 +24,29 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from botocore.exceptions import ClientError
 from iris.client.client import iris_ctx
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts import shards
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
 from rigging import telemetry
+from rigging.filesystem.conditional_object import ConditionalObject, ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.pi.install import register_pi_bundle
 from shellbox.backends.daytona.connection import Account
 
-from experiments.seed_rollouts.agentic.runner import PI_INSTALL, QueueRow, resolve_endpoint, run_shard_row
+from experiments.seed_rollouts.agentic.runner import (
+    PI_INSTALL,
+    QueueRow,
+    resolve_endpoint,
+    run_shard_row,
+    sandbox_claimant_id,
+)
 from experiments.seed_rollouts.agentic.teachers import teachers
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
@@ -151,6 +159,45 @@ def stop_marker(out_root: str, root: str) -> StoragePath:
     return StoragePath(out_root) / "control" / f"stop-{root.strip('/').replace('/', '-')}"
 
 
+def sandbox_demand_path(out_root: str, root: str) -> StoragePath:
+    """Locate a single-shard claimant's upper bound on remaining sandbox demand."""
+    return StoragePath(out_root) / "control" / "sandbox-demand" / f"{sandbox_claimant_id(root)}.json"
+
+
+@dataclass
+class SandboxDemand:
+    """Release unused launch allowance as a single shard finishes its final trials."""
+
+    pointer: ConditionalObject
+    version: str
+    slots: int
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @classmethod
+    def start(cls, path: StoragePath, slots: int) -> "SandboxDemand | None":
+        """Reserve this root for one execution, including across task retries."""
+        pointer = conditional_object(str(path))
+        try:
+            version = pointer.write(str(slots).encode(), expected_version=None)
+        except ConditionalWriteError:
+            return None
+        return cls(pointer, version, slots)
+
+    async def report(self, pending_trials: int) -> None:
+        """Publish decreases in maximum concurrent demand for this execution."""
+        async with self.lock:
+            if pending_trials >= self.slots:
+                return
+            try:
+                self.version = await asyncio.to_thread(
+                    self.pointer.write, str(pending_trials).encode(), expected_version=self.version
+                )
+            except (ClientError, ConditionalWriteError, OSError) as error:
+                logger.warning("Sandbox demand update failed (%s)", type(error).__name__)
+                return
+            self.slots = pending_trials
+
+
 def stop_requested(arguments) -> bool:
     """Drain after the current shard when the claimant or route marker exists."""
     return stop_marker(arguments.out_root, str(iris_ctx().job_id)).exists() or (
@@ -188,6 +235,7 @@ def run_worker(
     covered_shards: frozenset[str],
     source_pins: dict[str, SourcePin],
     canonical_shards: dict[str, int],
+    sandbox_demand: SandboxDemand | None = None,
 ) -> int:
     """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
     finished = 0
@@ -264,6 +312,7 @@ def run_worker(
                 endpoint=endpoint,
                 backend=backend,
                 claimant=claimant,
+                report_pending_trials=sandbox_demand.report if sandbox_demand else None,
             )
         finally:
             stop.set()
@@ -335,11 +384,14 @@ def main() -> None:
         help="Run a source this deployment could not serve before its schema fix was confirmed.",
     )
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many announced shards per worker.")
+    parser.add_argument("--report-sandbox-demand", action="store_true", help="Report remaining demand for one shard.")
     parser.add_argument("--release-prefix", help="Claim entries committed by this family of queue releases.")
     parser.add_argument("--canonical-shards", help="Snapshot of existing queue shard IDs selected by Hublot.")
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
 
     arguments = parser.parse_args()
+    if arguments.report_sandbox_demand and (arguments.max_shards != 1 or arguments.shards_in_flight != 1):
+        parser.error("Sandbox demand reporting requires exactly one shard per claimant")
     source_pins = {source: SourcePin(source, revision, prefix) for source, revision, prefix in arguments.source_pin}
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
     teacher = teachers()[arguments.teacher]
@@ -368,6 +420,14 @@ def main() -> None:
     )
     endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
     diagnostics = {"root": str(iris_ctx().job_id), "shards": set()}
+    sandbox_demand = None
+    if arguments.report_sandbox_demand:
+        sandbox_demand = SandboxDemand.start(
+            sandbox_demand_path(arguments.out_root, diagnostics["root"]), arguments.concurrency
+        )
+        if sandbox_demand is None:
+            logger.info("This claimant already started its one shard")
+            return
     diagnostics_stop = threading.Event()
     threading.Thread(target=log_diagnostics, args=(diagnostics_stop, diagnostics), daemon=True).start()
     shards_in_flight = max(1, arguments.shards_in_flight)
@@ -399,6 +459,7 @@ def main() -> None:
                 covered_shards,
                 source_pins,
                 canonical_shards,
+                sandbox_demand,
             )
             for worker in range(shards_in_flight)
         ]

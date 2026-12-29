@@ -163,8 +163,12 @@ To replace a controller that has registered regional ownership, launch the repla
 cluster with `--takeover-from /benfeuer/feeder-<outgoing-controller>`. The replacement takes
 admission ownership during its first pass. The outgoing controller stays alive while its own
 claimants finish their current shards. The replacement can claim unleased shards and counts the
-outgoing streams in the Daytona budget. Use `--wait-for-controller` when migrating a legacy
-controller that uses the regional lease and has no ownership record.
+outgoing streams in the Daytona budget. Claimants take one shard at their route's normal width
+and report their remaining trials after the evaluation has selected its work. The controller
+reserves the part of that demand the provider inventory has yet to charge. Older claimants keep
+their launch allowance through handoff. A provider inventory failure defers admission and
+offline-runner backoff is reported separately from the measured quota. Use `--wait-for-controller`
+when migrating a legacy controller that uses the regional lease and has no ownership record.
 When recovering saved archive rows into a partial rollout object during a migration, call
 `TeacherQueue.request_archive_resume` for that shard. The queue prioritizes the resumed shard
 among eligible work and the next claimant skips its already saved task keys.

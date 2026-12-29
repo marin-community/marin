@@ -1,24 +1,27 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from daytona import DaytonaTimeoutError
+from daytona import DaytonaError, DaytonaTimeoutError
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
+from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity, SandboxProfile
 
+from experiments.seed_rollouts.agentic.queue_runner import SandboxDemand, sandbox_demand_path
 from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
 from experiments.seed_rollouts.autobalance import feeder
 from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
@@ -73,14 +76,23 @@ def test_hublot_refill_preserves_partial_order_and_excludes_owned_or_indexed_key
 
 
 @pytest.mark.asyncio
-async def test_daytona_inventory_recovers_headroom_after_a_listing_timeout(monkeypatch):
-    timed_out = False
+@pytest.mark.parametrize(
+    "failure",
+    [
+        DaytonaTimeoutError("Sandbox listing timed out"),
+        DaytonaError("Gateway unavailable", status_code=503),
+        DaytonaError("Rate limited", status_code=429),
+        InventoryChangedError("Sandbox inventory changed while paging"),
+    ],
+)
+async def test_daytona_inventory_recovers_headroom_after_a_listing_failure(monkeypatch, failure):
+    attempted = False
 
     async def account_usage(_connection, limits, **_kwargs):
-        nonlocal timed_out
-        if not timed_out:
-            timed_out = True
-            raise DaytonaTimeoutError("Sandbox listing timed out")
+        nonlocal attempted
+        if not attempted:
+            attempted = True
+            raise failure
         region = RegionUsage(
             region=feeder.DAYTONA_TARGET,
             sandboxes=10,
@@ -94,10 +106,25 @@ async def test_daytona_inventory_recovers_headroom_after_a_listing_timeout(monke
 
     monkeypatch.setattr(feeder, "require_secret", lambda _name: "unused-by-test")
     monkeypatch.setattr(feeder, "account_usage", account_usage)
+    sleep = AsyncMock()
+    monkeypatch.setattr(feeder.asyncio, "sleep", sleep)
     capacity = await feeder.daytona_capacity((Account.DATA,))
 
     assert capacity[Account.DATA].headroom == 10
     assert capacity[Account.DATA].counts["compute_charged"] == 10
+    assert sleep.await_count == 1 and sleep.await_args.args[0] > 0
+
+
+@pytest.mark.asyncio
+async def test_permanent_daytona_inventory_rejection_propagates_without_retry(monkeypatch):
+    account_usage = AsyncMock(side_effect=DaytonaError("Provider response", status_code=403))
+    monkeypatch.setattr(feeder, "require_secret", lambda _name: "unused-by-test")
+    monkeypatch.setattr(feeder, "account_usage", account_usage)
+
+    with pytest.raises(RuntimeError, match=r"inventory rejected for data .*HTTP 403"):
+        await feeder.daytona_capacity((Account.DATA,))
+
+    assert account_usage.await_count == 1
 
 
 def test_offline_discards_count_native_events_and_unmirrored_logs():
@@ -131,6 +158,29 @@ def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
         "outside_reservation": SandboxProfile(16, 32, 40),
     }
     assert reservation_credit(reserved, charged) == 3
+
+
+@pytest.mark.asyncio
+async def test_single_shard_releases_unused_allowance_without_reopening_prefetch(tmp_path):
+    previous = "/benfeuer/feeder-west-old/feeder-mistral-west-data-001122334455"
+    current = "/benfeuer/feeder-west-next/feeder-mistral-west-data-aabbccddeeff"
+    current_id = sandbox_claimant_id(current)
+    previous_id = sandbox_claimant_id(previous)
+    active = [{MISTRAL: [(Mock(job_id=JobName.from_string(root)), Account.DATA) for root in (previous, current)]}]
+    widths = claimant_reservations(active, {Account.DATA: {previous_id: 8, current_id: 8}})
+    path = sandbox_demand_path(str(tmp_path), current)
+    demand = SandboxDemand.start(path, 8)
+    assert demand is not None
+    await asyncio.gather(demand.report(2), demand.report(5), demand.report(4))
+    takes = feeder.claimant_demand(active, widths, str(tmp_path))[Account.DATA]
+    charged = {
+        current_id: SandboxProfile(8, 16, 20),
+        previous_id: SandboxProfile(24, 48, 60),
+    }
+
+    assert sum(takes.values()) - reservation_credit(takes, charged) == 2
+    assert takes == {previous_id: 8, current_id: 2}
+    assert SandboxDemand.start(path, 8) is None
 
 
 def test_concurrency_reduction_preserves_retiring_claimants_allowance():
@@ -298,17 +348,16 @@ def test_claimant_uses_route_pi_bundle_when_configured():
     assert command[command.index("--pi-bundle") + 1] == bundle
 
 
-def test_canary_claimant_runs_one_shard():
+def test_claimant_caps_prefetch_at_one_shard_and_reports_sandbox_demand():
     client = Mock()
     common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
 
-    feeder.start_stream(
-        client, "feeder-mistral-data-aabbccddeeff", MISTRAL, Account.DATA, common, (), None, shard_limit=1
-    )
+    feeder.start_stream(client, "feeder-mistral-data-aabbccddeeff", MISTRAL, Account.DATA, common, (), None)
 
     command = client.submit.call_args.args[0].command
     assert command[command.index("--max-shards") + 1] == "1"
     assert command[command.index("--shards-in-flight") + 1] == "1"
+    assert "--report-sandbox-demand" in command
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
