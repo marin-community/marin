@@ -504,7 +504,7 @@ _SFT2_155_SETTINGS = sections.Environment(
             **{
                 dataset: {
                     "order": ["daytona"],
-                    "options": {"daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "image_build": "declarative"}},
+                    "options": {"daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "image_build": "snapshot"}},
                 }
                 for dataset in _SFT2_SYSTEMVERILOG_DATASETS
             },
