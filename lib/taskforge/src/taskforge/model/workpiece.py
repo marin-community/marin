@@ -18,7 +18,7 @@ from taskforge.model.content_hash import digest
 from taskforge.model.controls import Control
 from taskforge.model.llm import Message, ToolSchema
 from taskforge.model.proposal import TaskProposal
-from taskforge.model.review import Accept, BandOutcome, Decision, Difficulty, ValidationResult
+from taskforge.model.review import Accept, BandOutcome, Decision, Difficulty, Modify, ValidationResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +80,8 @@ class WorkpieceChanges(TypedDict, total=False):
     decisions: tuple[Decision, ...]
     terminal: Terminal | None
     too_easy_baseline: Submission | None
+    pre_hardening_difficulty: Difficulty | None
+    hardening_baseline_evidence: int | None
     accepted_with: BandOutcome | None
 
 
@@ -101,6 +103,8 @@ class Workpiece:
     decisions: tuple[Decision, ...] = ()
     terminal: Terminal | None = None
     too_easy_baseline: Submission | None = None
+    pre_hardening_difficulty: Difficulty | None = None
+    hardening_baseline_evidence: int | None = None
     accepted_with: BandOutcome | None = None
 
     def __post_init__(self) -> None:
@@ -109,10 +113,19 @@ class Workpiece:
 
     @property
     def difficulty(self) -> Difficulty | None:
-        if self.submission is None:
-            return None
-        digest = self.submission.digest
-        return next((item.difficulty for item in reversed(self.evidence) if item.task_digest == digest), None)
+        evidence = self.evidence_for(self.submission) if self.submission is not None else None
+        return evidence.difficulty if evidence is not None else None
+
+    def evidence_for(self, submission: Submission) -> ValidationResult | None:
+        """Read the validation receipt that applies to the selected submission."""
+        digest = submission.digest
+        baseline = self.hardening_baseline_evidence
+        decision = self.decisions[-1] if self.decisions else None
+        if baseline is not None and isinstance(decision, Accept) and decision.revert:
+            evidence = self.evidence[baseline]
+            if evidence.task_digest == digest:
+                return evidence
+        return next((item for item in reversed(self.evidence) if item.task_digest == digest), None)
 
     @property
     def modify_rounds(self) -> int:
@@ -130,17 +143,31 @@ class Workpiece:
     def with_(self, **changes: Unpack[WorkpieceChanges]) -> "Workpiece":
         return replace(self, **changes)
 
+    @property
+    def hardening_rounds(self) -> int:
+        if self.pre_hardening_difficulty is None:
+            return 0
+        return sum(
+            isinstance(decision, Modify) and decision.placement is BandOutcome.TOO_EASY for decision in self.decisions
+        )
+
+    def hardening_fallback(self, reasons: tuple[str, ...]) -> Accept | None:
+        """Select the last validated easy version when an optional revision fails."""
+        if self.pre_hardening_difficulty is None:
+            return None
+        return Accept(BandOutcome.TOO_EASY, reasons, revert=True)
+
+    def with_acceptance(self, decision: Accept) -> "Workpiece":
+        return self.with_(
+            terminal=Terminal.ACCEPTED,
+            submission=self.accepted_submission(decision),
+            accepted_with=BandOutcome.TOO_EASY if decision.band is BandOutcome.TOO_EASY else None,
+        )
 
     def accepted_submission(self, decision: Accept) -> Submission | None:
         """Return the submission this acceptance would publish."""
         if decision.revert and self.too_easy_baseline is None:
             raise ValueError("Cannot revert hardening without the too-easy baseline")
         return self.too_easy_baseline if decision.revert else self.submission
-
-    def evidence_for(self, submission: Submission) -> ValidationResult | None:
-        """Return the latest validation receipt for the supplied submission."""
-        submission_digest = submission.digest
-        return next((item for item in reversed(self.evidence) if item.task_digest == submission_digest), None)
-
 
 WORKPIECE = TypeAdapter(Workpiece)

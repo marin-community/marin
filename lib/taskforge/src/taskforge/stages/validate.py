@@ -416,6 +416,6 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         trials,
         tuple(control.result() for control in controls),
         tuple(result.result() for result in adversary),
-        difficulty=measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None,
+        difficulty=measure_difficulty(trials, config.band) if config.band.use is not DifficultyUse.ADMISSION else None,
     )
     return await assess_quality(ctx, submission, evidence, config.policy, resources, spec, contract_findings=contract_findings)

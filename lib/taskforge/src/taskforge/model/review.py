@@ -46,6 +46,7 @@ class BandOutcome(StrEnum):
 class DifficultyUse(StrEnum):
     ADMISSION = "admission"
     MEASUREMENT = "measurement"
+    TARGET = "target"
 
 
 class RejectKind(StrEnum):

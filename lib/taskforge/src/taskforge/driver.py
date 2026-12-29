@@ -269,9 +269,18 @@ async def hydrated_input(path: str, workpiece: Workpiece) -> tuple[Workpiece, Wo
     return replace(workpiece, origin=Generated(proposal)), workspace
 
 
-def write_receipt(path: Path, status: Status, difficulty: Difficulty | None) -> None:
+def difficulty_receipt(difficulty: Difficulty | None) -> dict[str, float | int | str] | None:
+    return {**asdict(difficulty), "band": difficulty.band.name} if difficulty else None
+
+
+def write_receipt(path: Path, status: Status, workpiece: Workpiece) -> None:
     receipt = asdict(status)
-    receipt["difficulty"] = {**asdict(difficulty), "band": difficulty.band.name} if difficulty else None
+    receipt["difficulty"] = difficulty_receipt(workpiece.difficulty)
+    if workpiece.pre_hardening_difficulty is not None:
+        receipt["hardening"] = {
+            "before": difficulty_receipt(workpiece.pre_hardening_difficulty),
+            "rounds": workpiece.hardening_rounds,
+        }
     path.write_text(json.dumps(receipt))
 
 
@@ -358,7 +367,7 @@ async def one(
             status = (
                 fold(tuple(record.event for record in log.records)) if log is not None else Status(terminal=wp.terminal)
             )
-            write_receipt(workdir / "status.json", status, wp.difficulty)
+            write_receipt(workdir / "status.json", status, wp)
             publish(workdir, destination, SNAPSHOT_FILES if log is not None else STATE_FILES)
 
 

@@ -31,6 +31,7 @@ from taskforge.model.workpiece import Workpiece
 from taskforge.stages.classify import CAUSE_DECISIONS
 
 NO_CONTROLS = "The task has no controls: add controls that test its grader"
+HARDENING_FINDING = "Make the task harder while preserving correct controls and grading."
 SOLVER_LIMITS = frozenset({Cause.AGENT_TIMEOUT, Cause.BUDGET_EXHAUSTED, Cause.GENERATION_LIMIT})
 
 
@@ -69,7 +70,7 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
     result = workpiece.evidence[-1]
     decision = assess(result, band)
     if isinstance(decision, Incomplete):
-        limits = SOLVER_LIMITS if band.use is DifficultyUse.MEASUREMENT else ()
+        limits = SOLVER_LIMITS if band.use is not DifficultyUse.ADMISSION else ()
         retryable = [
             t.cause or (Cause.NO_GRADE if t.grade is None else None)
             for t in (*result.solver, *result.controls)
@@ -101,7 +102,7 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if not result.solver:
         return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))
-    limits = SOLVER_LIMITS if band.use is DifficultyUse.MEASUREMENT else (Cause.GENERATION_LIMIT,)
+    limits = SOLVER_LIMITS if band.use is not DifficultyUse.ADMISSION else (Cause.GENERATION_LIMIT,)
     causes = Counter(
         t.cause or (Cause.NO_GRADE if t.grade is None else None)
         for t in trials
@@ -147,7 +148,7 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if trial.status is AdversaryStatus.UNSTARTED
         for reason in trial.reasons
     )
-    if band.use is DifficultyUse.MEASUREMENT:
+    if band.use is not DifficultyUse.ADMISSION:
         if findings:
             return Modify(findings)
         if unstarted:
@@ -171,7 +172,5 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if place is BandOutcome.IN_BAND and place in band.accepted:
         return Accept(place, exhausted_notes(result))
     if place is BandOutcome.TOO_EASY:
-        finding += (
-            ". Make the task harder while preserving correct controls and grading. This is the one hardening attempt."
-        )
+        finding += f". {HARDENING_FINDING} This is the one hardening attempt."
     return Modify((finding,), placement=place)

@@ -360,6 +360,8 @@ def build_config(
         ),
         use=DifficultyUse(policy.setting("band.use", str)),
     )
+    if policy.setting("band.hardening_rounds", int) < 0:
+        raise ValueError("band.hardening_rounds must be nonnegative")
     return TaskforgeConfig(
         policy,
         author,

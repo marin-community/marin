@@ -3,6 +3,7 @@
 
 """Separate-session and validate-tool arms, with pure budgeted transitions."""
 
+from dataclasses import replace
 from functools import partial
 from types import MappingProxyType
 
@@ -10,11 +11,12 @@ from taskforge.config import Transitions, transition
 from taskforge.harness.protocol import Returned, Stopped, Submitted
 from taskforge.harness.tools.validate import ValidateRequest
 from taskforge.model.llm import Message, Role, ToolCall
-from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, Incomplete, Modify, Reject, Retry
+from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, DifficultyUse, Incomplete, Modify, Reject, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
+from taskforge.stages.rules import HARDENING_FINDING
 from taskforge.stages.summary import validation_path, validation_summary
 
 
@@ -45,9 +47,28 @@ def after_validation(wp: Workpiece) -> Stage:
     return Stage.AUTHOR if wp.session and wp.session.messages[-1].role == "tool" else Stage.REVIEW
 
 
-def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -> Workpiece:
+def aim_difficulty(wp: Workpiece, result: Decided, rounds: int) -> Decided:
+    """Offer an optional revision after the current submission passes review."""
     decision = result.decision
-    if isinstance(decision, Modify) and wp.modify_rounds >= budget.max_modify_rounds:
+    if not isinstance(decision, Accept):
+        fallback = wp.hardening_fallback(("The harder revision did not pass review.",))
+        return Decided(fallback) if fallback is not None else result
+    difficulty = wp.difficulty
+    if difficulty is None:
+        return result
+    if difficulty.band is BandOutcome.TOO_EASY and wp.hardening_rounds < rounds:
+        observation = f"The counterpart pass rate was {difficulty.counterpart_pass_rate:.0%}."
+        return Decided(Modify((observation, HARDENING_FINDING), placement=BandOutcome.TOO_EASY))
+    return replace(result, decision=replace(decision, band=difficulty.band))
+
+
+def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -> Workpiece:
+    target = policy.setting("band.use", str) == DifficultyUse.TARGET
+    if target:
+        result = aim_difficulty(wp, result, policy.setting("band.hardening_rounds", int))
+    decision = result.decision
+    hardening = target and isinstance(decision, Modify) and decision.placement is BandOutcome.TOO_EASY
+    if isinstance(decision, Modify) and not hardening and wp.modify_rounds >= budget.max_modify_rounds:
         decision = Abandon(
             (f"budget.max_modify_rounds exhausted after {wp.modify_rounds} modify rounds", *decision.findings)
         )
@@ -57,17 +78,16 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
     )
     match decision:
         case Accept():
-            return wp.with_(
-                terminal=Terminal.ACCEPTED,
-                submission=wp.accepted_submission(decision),
-                accepted_with=BandOutcome.TOO_EASY if decision.band is BandOutcome.TOO_EASY else None,
-            )
+            return wp.with_acceptance(decision)
         case Reject():
             return wp.with_(terminal=Terminal.REJECTED)
         case Abandon():
             return wp.with_(terminal=Terminal.ABANDONED)
         case Modify(findings):
             previous = wp.session
+            pre_hardening = wp.pre_hardening_difficulty
+            if hardening and pre_hardening is None:
+                pre_hardening = wp.difficulty
             match wp.origin:
                 case Generated():
                     if previous is None:
@@ -88,6 +108,8 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
                 too_easy_baseline=(
                     wp.submission if decision.placement is BandOutcome.TOO_EASY else wp.too_easy_baseline
                 ),
+                pre_hardening_difficulty=pre_hardening,
+                hardening_baseline_evidence=len(wp.evidence) - 1 if hardening else wp.hardening_baseline_evidence,
             )
         case Retry():
             return wp
@@ -102,7 +124,10 @@ def after_review(wp: Workpiece) -> Stage | None:
 
 
 def stopped(wp: Workpiece, result: Stopped) -> Workpiece:
-    decision = Abandon((f"author stopped: {result.summary}",))
+    reasons = (f"author stopped: {result.summary}",)
+    if fallback := wp.hardening_fallback(reasons):
+        return wp.with_(session=result.session, decisions=(*wp.decisions, fallback)).with_acceptance(fallback)
+    decision = Abandon(reasons)
     return wp.with_(session=result.session, terminal=Terminal.ABANDONED, decisions=(*wp.decisions, decision))
 
 
