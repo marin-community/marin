@@ -23,7 +23,7 @@ import hashlib
 import json
 import shlex
 from dataclasses import dataclass
-from functools import cache
+from enum import StrEnum
 
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
@@ -32,7 +32,7 @@ from shellbox.image import TaskResource
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.grader import grader_config
-from taskcompendium.importers.harbor.images import registry_reference, resolve_image_digest
+from taskcompendium.importers.harbor.images import registry_reference
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
@@ -53,6 +53,7 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import GotestSpec, JunitSpec, Spec, TestIdMatching, render_spec
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
+from experiments.post_training.task_curation.datasets.harbor_cohorts import image_digest
 from experiments.post_training.task_curation.datasets.swesmith.profiles import (
     BAZEL_REPORT,
     BAZEL_REPOSITORIES,
@@ -72,6 +73,8 @@ JAVA_DATASET = "SWE-smith-java"
 JAVA_REPO = "SWE-bench/SWE-smith-java"
 JAVA_REVISION = "1172df9919a8232e066562dfdb6e0193156de0c4"
 JAVA_CARD_SHA256 = "cc9805121a714a3d2323cb32c096313836ae3807594f20ccb8a03489c1d217b1"
+# The row, image and no-issue counts are measurements over the pinned train parquet, counted once per
+# repository for the images because the grader machine is built from the row's released image.
 JAVA_ROWS = 7470
 JAVA_IMAGES = 59
 JAVA_WITHOUT_ISSUE = 766
@@ -86,7 +89,6 @@ SWESMITH_PROJECT = "SWE-bench/SWE-smith"
 SWESMITH_COMMIT = "9b74ac08118a85c39c356802f7961893af73e07f"
 SWESMITH_LICENSE_URL = f"https://raw.githubusercontent.com/{SWESMITH_PROJECT}/{SWESMITH_COMMIT}/LICENSE"
 SWESMITH_LICENSE_SHA256 = "f5485bde0430fdbecd6efc6b704ab330257f4581e51d90687cc265b92c35202b"
-"""The row counts, image counts and no-issue counts above are measurements over the pinned train parquet."""
 VERSION = "2026.12.29.1"
 WORKDIR = "/testbed"
 BUG_COMMIT_RECORD = "swesmith-bug-commit"
@@ -124,11 +126,18 @@ ID_PREVIEW = 40
 """Fail-to-pass ids shown in the instruction; the suite itself lists the rest."""
 
 
+class Language(StrEnum):
+    """The released language a row belongs to, which selects its profiles and grading mode."""
+
+    GO = "go"
+    JAVA = "java"
+
+
 @dataclass(frozen=True)
 class ConversionState:
     """The row fields the task, its instruction and its verifier share."""
 
-    language: str
+    language: Language
     repository: str
     instance_id: str
     problem_statement: str
@@ -139,9 +148,9 @@ class ConversionState:
     profile: TestProfile
 
 
-def _profile(language: str, repository: str) -> TestProfile | None:
+def _profile(language: Language, repository: str) -> TestProfile | None:
     """The released suite for this row's repository, or ``None`` when the release lists none."""
-    profiles = GO_PROFILES if language == "go" else JAVA_PROFILES
+    profiles = GO_PROFILES if language is Language.GO else JAVA_PROFILES
     return profiles.get(repository_key(repository))
 
 
@@ -160,13 +169,13 @@ def _is_package_summary(test_id: str) -> bool:
     return not any(name.startswith(GO_TEST_PREFIXES) for name in names)
 
 
-def _released_ids(language: str, values: object) -> tuple[str, ...]:
+def _released_ids(language: Language, values: object) -> tuple[str, ...]:
     """The row's graded ids: a Go package's summary line is dropped, every test id is kept."""
     ids = tuple(str(value) for value in values)
-    return tuple(value for value in ids if not _is_package_summary(value)) if language == "go" else ids
+    return tuple(value for value in ids if not _is_package_summary(value)) if language is Language.GO else ids
 
 
-def _rejection(data: dict, language: str) -> str | None:
+def _rejection(data: dict, language: Language) -> str | None:
     """The defect that makes a row ungradeable, or ``None`` when the row is well formed."""
     if not str(data.get("instance_id") or ""):
         return "missing_instance_id"
@@ -185,7 +194,7 @@ def _rejection(data: dict, language: str) -> str | None:
     return None
 
 
-def conversion_state(data: dict, language: str) -> ConversionState:
+def conversion_state(data: dict, language: Language) -> ConversionState:
     """Read the fields every later stage of the conversion needs from one released row."""
     repository = str(data["repo"])
     profile = _profile(language, repository)
@@ -262,12 +271,20 @@ def restore_command(pattern: str, workdir: str = WORKDIR) -> str:
             f"record={_record(workdir)}",
             'if [ ! -s "$record" ]; then echo "setup did not record the tree to grade" >&2; exit 1; fi',
             'bug="$(cat "$record")"',
-            f'git ls-tree -r --name-only "$bug" | grep -E {selector} | while IFS= read -r path; do',
-            '  git checkout --force "$bug" -- "$path" || exit 1',
-            "done",
-            f"git ls-files --others --exclude-standard | grep -E {selector} | while IFS= read -r path; do",
-            '  rm -f -- "$path"',
-            "done",
+            # A pipeline's own exit status is the loop's, which a later loop would overwrite, so hold
+            # the file list first and fail the setup when one restore cannot be applied.
+            f'tracked="$(git ls-tree -r --name-only "$bug" | grep -E {selector} || true)"',
+            'if [ -n "$tracked" ]; then',
+            "  printf '%s\\n' \"$tracked\" | while IFS= read -r path; do",
+            '    git checkout --force "$bug" -- "$path" || exit 1',
+            '  done || { echo "could not restore the released test files" >&2; exit 1; }',
+            "fi",
+            f'added="$(git ls-files --others --exclude-standard | grep -E {selector} || true)"',
+            'if [ -n "$added" ]; then',
+            "  printf '%s\\n' \"$added\" | while IFS= read -r path; do",
+            '    rm -f -- "$path" || exit 1',
+            '  done || { echo "could not drop the added test files" >&2; exit 1; }',
+            "fi",
         ]
     )
 
@@ -275,15 +292,15 @@ def restore_command(pattern: str, workdir: str = WORKDIR) -> str:
 def _shell_command(command: str) -> str:
     """Run the released command line through a shell.
 
-    Every released Java command ends in ``|| true`` and a released build tool exits with a tool-specific
-    code for a failing suite, so the released line grades its reports rather than its exit code.
+    A Gradle command keeps the release's trailing ``|| true``, and a Maven command exits 1 when its
+    suite fails; the junit mode accepts either exit and grades the reports the run wrote.
     """
     return f"bash -c {shlex.quote(command)}"
 
 
 def verifier_spec(state: ConversionState) -> Spec:
     """The verifyit mode that grades this language's released ids."""
-    if state.language == "go":
+    if state.language is Language.GO:
         return GotestSpec(
             args=("-v",),
             must_pass=state.fail_to_pass,
@@ -305,16 +322,9 @@ def verifier_spec(state: ConversionState) -> Spec:
     )
 
 
-@cache
-def _image_digest(reference: str) -> str:
-    """Pin one released image to the digest the registry serves, once per process."""
-    return resolve_image_digest(reference)
-
-
 def _image(image_name: str) -> str:
     """The released image pinned by digest, as the task and its grader both name it."""
-    reference = registry_reference(image_name)
-    return f"{reference}@{_image_digest(image_name)}"
+    return f"{registry_reference(image_name)}@{image_digest(image_name)}"
 
 
 def _grader_environment(image: str) -> EnvironmentRequirements:
@@ -368,7 +378,7 @@ def golden_fix(task: TaskSpec) -> OracleCommand | None:
     return OracleCommand(command=_golden_command(patch, workdir))
 
 
-def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSpec | ImportRejection:
+def convert(row: RawRow, context: ConversionContext, *, language: Language) -> TaskSpec | ImportRejection:
     """Lower one released row onto its own image, graded by its released suite in a fresh machine."""
     del context
     data = dict(row.data)
@@ -406,9 +416,9 @@ def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSp
             timeout=VERIFIER_TIMEOUT,
         ),
         resources=ResourceGroups(verifier=_verifier(state)),
-        tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language}"),
+        tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language.value}"),
         labels={
-            "language": language,
+            "language": language.value,
             "repository": state.repository,
             "instance": state.instance_id,
             "issue_text": "present" if state.problem_statement else "absent",
@@ -417,11 +427,11 @@ def convert(row: RawRow, context: ConversionContext, *, language: str) -> TaskSp
 
 
 def convert_java(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    return convert(row, context, language="java")
+    return convert(row, context, language=Language.JAVA)
 
 
 def convert_go(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    return convert(row, context, language="go")
+    return convert(row, context, language=Language.GO)
 
 
 def java_license_receipt() -> LicenseReceipt:
@@ -483,7 +493,7 @@ def _source(
     rows: int,
     images: int,
     without_issue: int,
-    language: str,
+    language: Language,
     receipt: LicenseReceipt,
     convert_row,
 ) -> RlDataSource[CurationRecipe]:
@@ -493,13 +503,13 @@ def _source(
             data_restriction=DataRestriction.OPEN,
             origin=SourceOrigin.SWE_BENCH,
             upstream_dataset=dataset,
-            upstream_name=f"SWE-smith {language} repository repairs",
+            upstream_name=f"SWE-smith {language.value} repository repairs",
             upstream_url=f"https://huggingface.co/datasets/{repo}/tree/{revision}",
             subset="train",
             family=FAMILY,
             task_format=TaskFormat.TASKCOMPENDIUM,
             build_path="Per-repository release images with the source's own instance branches and test ids",
-            tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language}", "license:mit"),
+            tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language.value}", "license:mit"),
             license_receipt=receipt,
             daytona_snapshot_count=images,
             daytona_count_basis=IMAGE_COUNT_BASIS,
@@ -513,7 +523,7 @@ def _source(
             ),
         ),
         config=CurationRecipe(
-            name=f"swesmith-{language}",
+            name=f"swesmith-{language.value}",
             version=VERSION,
             source=HfSource(repo, revision, ("data/train-*.parquet",), SourceFormat.PARQUET),
             convert=convert_row,
@@ -533,7 +543,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             rows=JAVA_ROWS,
             images=JAVA_IMAGES,
             without_issue=JAVA_WITHOUT_ISSUE,
-            language="java",
+            language=Language.JAVA,
             receipt=java_license_receipt(),
             convert_row=convert_java,
         ),
@@ -544,7 +554,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             rows=GO_ROWS,
             images=GO_IMAGES,
             without_issue=GO_WITHOUT_ISSUE,
-            language="go",
+            language=Language.GO,
             receipt=go_license_receipt(),
             convert_row=convert_go,
         ),

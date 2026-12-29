@@ -4,7 +4,6 @@
 import json
 import shlex
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -66,7 +65,7 @@ def _row(language: str = "java", **overrides) -> RawRow:
 
 @pytest.fixture(autouse=True)
 def pinned_image(monkeypatch):
-    monkeypatch.setattr(languages, "_image_digest", lambda reference: DIGEST)
+    monkeypatch.setattr(languages, "image_digest", lambda reference: DIGEST)
 
 
 def _convert(language: str, row: RawRow) -> TaskSpec:
@@ -81,17 +80,30 @@ def _resource(task: TaskSpec, path: str) -> bytes:
     return resource_bytes(next(resource for resource in task.resources.verifier if resource.path == path))
 
 
-def test_java_task_runs_on_the_released_image_at_the_bug_commit():
+def test_java_task_runs_on_the_released_image_in_the_checkout():
     task = _convert("java", _row())
 
     environment = task.environment_requirements
     assert environment.docker_image == f"docker.io/{JAVA_IMAGE}@{DIGEST}"
     assert environment.working_directory == "/testbed"
-    setup = environment.setup_commands[0]
-    assert f"git checkout --force --quiet {INSTANCE} 2>/dev/null" in setup
-    assert f"git fetch --quiet --no-tags origin {INSTANCE}" in setup
-    assert "git checkout --force --quiet HEAD~1" in setup
-    assert f"/{BUG_COMMIT_RECORD}" in setup
+
+
+def test_setup_leaves_the_agent_on_the_bug_commit_that_still_carries_the_tests(tmp_path):
+    repository, instance = _instance_repository(tmp_path)
+    bug = _git(repository, "rev-parse", "HEAD~1").strip()
+    assert not (repository / "core/src/test/java/ApplicationTests.java").exists()
+
+    subprocess.run(
+        ("bash", "-c", checkout_command(instance, workdir=str(repository))),
+        check=True,
+        capture_output=True,
+        env={"GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"), "PATH": "/usr/bin:/bin"},
+    )
+
+    assert _git(repository, "rev-parse", "HEAD").strip() == bug
+    assert (repository / "core/src/test/java/ApplicationTests.java").is_file()
+    record = Path(_git(repository, "rev-parse", "--absolute-git-dir").strip()) / BUG_COMMIT_RECORD
+    assert record.read_text().strip() == bug
 
 
 def test_the_grader_copies_the_tree_into_a_fresh_machine_built_from_the_released_image():
@@ -193,15 +205,24 @@ def test_a_go_row_the_release_lists_only_a_package_for_is_a_source_defect():
     assert isinstance(package_only, ImportRejection) and package_only.reason == "no_fail_to_pass"
 
 
-def test_golden_control_reverses_the_released_mutation():
+def test_golden_control_reverses_the_released_mutation(tmp_path):
     command = golden_fix(_convert("java", _row()))
     assert command is not None
-    assert "git apply --reverse --verbose /tmp/swesmith-fix.patch ||" in command.command
-    assert "-a\n+b" in command.command
-    assert command.command.startswith("set -u\ncd /testbed\n")
-    script = Path(tempfile.mkdtemp()) / "golden.sh"
-    script.write_text(command.command)
-    assert subprocess.run(("bash", "-n", str(script)), capture_output=True).returncode == 0
+    repository = tmp_path / "repo"
+    target = repository / "core/src/main/java/x.java"
+    target.parent.mkdir(parents=True)
+    target.write_text("b\n")
+    _git(repository, "init", "--quiet")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "--quiet", "-m", "mutation")
+
+    subprocess.run(
+        ("bash", "-c", command.command.replace("/testbed", str(repository))),
+        check=True,
+        capture_output=True,
+    )
+
+    assert target.read_text() == "a\n"
 
 
 def test_each_source_pins_its_receipt_to_the_payload_the_recipe_downloads():
