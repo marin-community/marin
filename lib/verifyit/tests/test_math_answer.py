@@ -987,3 +987,23 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
 def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
     spec = MathSpec(expected=expected, math_type=math_type)
     assert grade_math.grade_math_text_candidate(spec, text).reward == reward
+
+
+@pytest.mark.parametrize(
+    "reply, reward",
+    [
+        (r"Either \boxed{0} or \boxed{1/2}.", 0.0),
+        (r"Either \boxed{1/2} or \boxed{0}.", 0.0),
+        (r"\boxed{1/2}, equivalently \boxed{\frac{1}{2}}.", 1.0),
+        (r"\boxed{1/2}", 1.0),
+        (r"\boxed{0, 1/2}", 0.0),
+        (r"\boxed{} or \boxed{1/2}", 0.0),
+    ],
+)
+def test_strict_math_boxes_match_through_the_public_grader(tmp_path, reply, reward):
+    spec = MathSpec("1/2", reject_conflicting_boxes=True)
+    _answer(tmp_path, reply)
+    config = tmp_path / "verifier.toml"
+    config.write_text(render_spec(spec))
+    assert run(config, tmp_path).reward == reward
+    assert grade_candidate(spec, reply, {}).reward == reward

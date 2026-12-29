@@ -75,6 +75,10 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
+Math tasks may set `reject_conflicting_boxes = true` to require every boxed
+expression to satisfy the same answer contract. Equivalent forms can appear
+more than once.
+
 Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
 introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
 can follow an introduction such as `Conclusion:`. After a claim and punctuation, `Conclusion:`,
