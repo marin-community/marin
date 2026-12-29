@@ -168,6 +168,13 @@ served Atlas. Fixture-only code (typed models, sealed local artifacts) accepts
 the full URI_PATTERN."""
 
 GITHUB_ISSUE_PATTERN = r"^https://github\.com/[\w.\-]+/[\w.\-]+/issues/\d+$"
+UPSTREAM_LICENSE_PAGE_PATTERN = r"^https://huggingface\.co/\S+$"
+"""The upstream card or license page a license ruling was read from.
+
+A license ban decided on an upstream card or a generating model's license page
+has no repair lane and no separate receipt, so the page the ruling was made on
+is its evidence: it is the artifact a reviewer re-reads to check the ruling.
+"""
 """The one tracker link form an issue-link claim may cite."""
 
 STAGE_ARTIFACT_KEYS: frozenset[str] = frozenset(
@@ -1104,18 +1111,32 @@ class ExclusionClaim(BaseModel):
             or not self.evidence.sha256
         ):
             raise ValueError("Preserved population requires a receipt-backed execution or license exclusion")
-        if self.reason in TERMINAL_EXCLUSION_REASONS and self.evidence.kind not in {
-            ExclusionEvidenceKind.RECEIPT,
-            ExclusionEvidenceKind.ISSUE_LINK,
-        }:
+        if (
+            self.reason in TERMINAL_EXCLUSION_REASONS
+            and self.evidence.kind
+            not in {
+                ExclusionEvidenceKind.RECEIPT,
+                ExclusionEvidenceKind.ISSUE_LINK,
+            }
+            and not self._license_ruling_on_pinned_page()
+        ):
             # A terminal exclusion has no repair lane: nothing will ever produce
             # a promised artifact, so the claim must cite the ruling receipt or
-            # issue itself instead of a missing artifact.
+            # issue itself instead of a missing artifact. A license ban decided
+            # on a pinned upstream page cites that page, which cannot change.
             raise ValueError(
                 f"Terminal exclusion {self.reason.value} requires receipt or issue-link evidence, "
                 f"not {self.evidence.kind.value}"
             )
         return self
+
+    def _license_ruling_on_pinned_page(self) -> bool:
+        """A license ban may cite the pinned upstream page its ruling was read from."""
+        return (
+            self.reason is ExclusionReason.LICENSE_BAN
+            and self.evidence.kind is ExclusionEvidenceKind.CHECK_OUTPUT
+            and re.fullmatch(UPSTREAM_LICENSE_PAGE_PATTERN, self.evidence.uri or "") is not None
+        )
 
     @property
     def explanation(self) -> ReasonExplanation:
@@ -1183,10 +1204,15 @@ def evidence_backing_findings(source_id: str, claims: Sequence[dict[str, Any]]) 
                 f"{source_id} claim {index} ({claim.get('reason')}): "
                 f"expected artifact {expected!r} is neither a remote URI nor a canonical stage-artifact key"
             )
-        if claim.get("reason") in TERMINAL_EXCLUSION_REASONS and kind_value not in {
-            ExclusionEvidenceKind.RECEIPT,
-            ExclusionEvidenceKind.ISSUE_LINK,
-        }:
+        if (
+            claim.get("reason") in TERMINAL_EXCLUSION_REASONS
+            and kind_value not in {ExclusionEvidenceKind.RECEIPT, ExclusionEvidenceKind.ISSUE_LINK}
+            and not (
+                claim.get("reason") == ExclusionReason.LICENSE_BAN
+                and kind_value is ExclusionEvidenceKind.CHECK_OUTPUT
+                and re.fullmatch(UPSTREAM_LICENSE_PAGE_PATTERN, evidence.get("uri") or "")
+            )
+        ):
             findings.append(
                 f"{source_id} claim {index} ({claim.get('reason')}): terminal exclusion carries "
                 f"{kind_value.value} evidence; only a receipt or issue link backs a closed ruling"

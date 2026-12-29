@@ -132,9 +132,15 @@ class SftLicenseDecision:
 
 
 def _claim(reason: ExclusionReason, message: str, evidence_url: str) -> ExclusionClaim:
+    """One claim citing its evidence: a ruling issue stays an issue link, everything else a check output."""
+    kind = (
+        ExclusionEvidenceKind.ISSUE_LINK
+        if evidence_url.startswith("https://github.com/")
+        else (ExclusionEvidenceKind.CHECK_OUTPUT)
+    )
     return ExclusionClaim(
         reason=reason,
-        evidence=ExclusionEvidence(kind=ExclusionEvidenceKind.CHECK_OUTPUT, message=message, uri=evidence_url),
+        evidence=ExclusionEvidence(kind=kind, message=message, uri=evidence_url),
     )
 
 
@@ -143,6 +149,8 @@ def _dataset_claim(declared_license: str, verdict: LicenseVerdict, evidence_url:
     if verdict is LicenseVerdict.ALLOWED:
         return None
     if verdict is LicenseVerdict.REJECTED:
+        # A terminal ban has no repair lane, so the claim cites the pinned card the
+        # ruling was read from; that page cannot change under its pinned URL.
         return _claim(
             ExclusionReason.LICENSE_BAN,
             f"The pinned card declares {declared_license}, which the license policy rejects for training.",

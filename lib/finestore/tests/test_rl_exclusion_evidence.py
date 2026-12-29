@@ -110,6 +110,26 @@ def test_terminal_exclusions_refuse_promised_artifact_evidence():
     assert backed.evidence.is_backed
 
 
+def test_a_license_ban_cites_the_upstream_page_its_ruling_was_read_from():
+    """A card ruling has no repair lane and no separate receipt; the page itself is the evidence."""
+    claim = ExclusionClaim(
+        reason=ExclusionReason.LICENSE_BAN,
+        evidence=ExclusionEvidence(
+            kind=ExclusionEvidenceKind.CHECK_OUTPUT,
+            message="The pinned card declares CC-BY-NC-4.0, which the license policy rejects for training.",
+            uri="https://huggingface.co/datasets/Org/source/tree/0123456789abcdef",
+        ),
+    )
+    assert claim.evidence.is_backed
+    with pytest.raises(ValidationError, match="requires receipt or issue-link evidence"):
+        ExclusionClaim(
+            reason=ExclusionReason.LICENSE_BAN,
+            evidence=ExclusionEvidence(
+                kind=ExclusionEvidenceKind.CHECK_OUTPUT, message="ruled banned", uri="s3://bucket/log.json"
+            ),
+        )
+
+
 def test_note_is_no_longer_an_evidence_kind():
     with pytest.raises(ValidationError, match="Input should be 'receipt', 'check-output', 'issue-link'"):
         ExclusionEvidence.model_validate({"kind": "note", "message": "free text without a location"})
