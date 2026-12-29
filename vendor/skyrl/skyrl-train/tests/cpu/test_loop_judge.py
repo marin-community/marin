@@ -418,6 +418,41 @@ def test_worker_build_rejects_judging_without_a_remote_judge_session(monkeypatch
         spec.build(Tokenizer(), None)
 
 
+def test_worker_build_forwards_remote_judge_provider_pin(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    monkeypatch.setenv("JUDGE_KEY", "test-key")
+    provider_pin = {"provider": {"only": ["mistral", "together"], "allow_fallbacks": False}}
+    cfg = OmegaConf.create(
+        {
+            "generator": {
+                "backend": "vllm",
+                "http_endpoint_host": "127.0.0.1",
+                "http_endpoint_port": 8000,
+                "weight_sync_pause_timeout_seconds": 30.0,
+                "loop_judge": {"enabled": False},
+            },
+            "environment": {
+                "task_sessions": {
+                    "factory_order": ["shellsim"],
+                    "retry": {},
+                    "max_verifier_workers": 0,
+                    "remote_judge": {
+                        "base_url": "https://openrouter.ai/api/v1",
+                        "api_key_env": "JUDGE_KEY",
+                        "models": ["mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"],
+                        "extra_body": provider_pin,
+                    },
+                }
+            },
+            "trajectory_runner": {"max_concurrent_tasks": 1, "shutdown_timeout": 1.0},
+            "trainer": {"step_wise_training": False, "export_path": str(tmp_path)},
+            "runtime": {"attempt_id": "test-attempt", "run_id": "test-run"},
+        }
+    )
+    worker = TaskRolloutWorkerSpec(cfg, []).build(Tokenizer(), None)
+    assert worker.judge_connection is not None
+    assert worker.judge_connection.extra_body == provider_pin
+
+
 def test_judge_opt_in_requires_the_effective_timeout_treatment_to_be_mask():
     def config(error_handling: dict) -> DictConfig:
         return OmegaConf.create(

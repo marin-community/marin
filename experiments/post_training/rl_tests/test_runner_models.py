@@ -74,6 +74,52 @@ def test_gated_presets_require_checkpoint_free_runs_and_descriptions():
         )
 
 
+@pytest.mark.parametrize(
+    ("remote_judge", "error"),
+    [
+        (None, "must contain no AI-judge"),
+        (
+            {"base_url": "https://openrouter.ai/api/v1", "api_key_env": "JUDGE_KEY", "models": ["other"]},
+            "must declare a model",
+        ),
+        (
+            {
+                "base_url": "https://openrouter.ai/api/v1",
+                "api_key_env": "JUDGE_KEY",
+                "models": ["hosted"],
+                "extra_body": {"provider": {"only": []}},
+            },
+            "invalid task_sessions.remote_judge",
+        ),
+        (
+            {
+                "base_url": "https://openrouter.ai/api/v1",
+                "api_key_env": "JUDGE_KEY",
+                "models": ["hosted"],
+                "extra_body": {"provider": {"only": ["mistral", "together"], "allow_fallbacks": False}},
+            },
+            None,
+        ),
+    ],
+)
+def test_selected_remote_judges_require_an_explicit_matching_connection(selection, remote_judge, error):
+    path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
+    summary = json.loads(path.read_text())
+    summary["grader_kind_counts"]["train"]["remote_judge"] = 1
+    summary[rl_compose.REMOTE_JUDGE_MODEL_COUNTS] = {"train": {"hosted": 1}}
+    path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    if remote_judge is not None:
+        patch = RecipePatch.from_document({"environment": {"task_sessions": {"remote_judge": remote_judge}}})
+        preset = replace(preset, recipe=replace(preset.recipe, config=preset.recipe.config.merge(patch)))
+    if error:
+        with pytest.raises(click.BadParameter, match=error):
+            rl_compose.run_spec(preset, name="judge-bindings", tasks=selection)
+    else:
+        run = rl_compose.run_spec(preset, name="judge-bindings", tasks=selection)
+        assert yaml.safe_load(run.config_yaml)["environment"]["task_sessions"]["remote_judge"] == remote_judge
+
+
 def test_coordinator_scopes_hublot_to_its_native_attempt(monkeypatch, caplog):
     monkeypatch.setattr(rl_hublot, "get_job_info", object)
     start = Mock(return_value=Mock(poll=Mock(return_value=3)))
