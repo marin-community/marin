@@ -206,6 +206,8 @@ class SourceOrigin(StrEnum):
     NEWFACADE = "Newfacade"
     SCIENCE_ONE = "ScienceOne"
     SYNTHLABS = "SynthLabs"
+    SYSUSELAB = "SYSUSELab"
+    TANKOHA = "Tankoha"
     TIGER_LAB = "Tiger-lab"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
