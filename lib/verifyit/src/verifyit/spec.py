@@ -214,6 +214,10 @@ class NumericWrapper(StrEnum):
     DOUBLE_PAREN = "double_paren"
 
 
+SECH_ZERO_ERROR = 40.0
+"""Scaled error at which a ``sech`` continuous numeric reward rounds to zero at four decimal places."""
+
+
 @dataclass(frozen=True)
 class NumericSpec:
     """Compare the answer's final numeric value with ``expected``.
@@ -232,6 +236,7 @@ class NumericSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     rounding: int | None = field(default=None, kw_only=True)
     wrapper: NumericWrapper = field(default=NumericWrapper.ANY, kw_only=True)
+    sech_scale: float | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
