@@ -409,6 +409,50 @@ AIR_CUMULATIVE_MULT = 1.05
 _ADAM_LEAVES = re.compile(r"(?:^|\.)(value_embed|ve_lambda|ve_gate|qk_mult)$")
 
 
+def _normuon_stat_axis(shape: tuple[int, ...]) -> int:
+    """The axis ``scale_by_long_axis_normuon`` averages over: the short one of the last two (one EMA per long-axis
+    row)."""
+    return -1 if shape[-2] >= shape[-1] else -2
+
+
+def scale_by_long_axis_normuon(beta2: float, eps: float) -> optax.GradientTransformation:
+    """NorMuon row normalization on the rank-4 leaves (the stacked routed experts ``[L, E, a, b]``; other matrices
+    pass through). Per expert matrix, each row along the long axis keeps an EMA ``v`` of its mean-square update;
+    the update is divided by ``sqrt(v)`` and rescaled to its incoming Frobenius norm. The rescale makes the zero
+    init's bias uniform across rows, so it needs no bias correction."""
+
+    def init_fn(params):
+        def init(p):
+            if p.ndim != 4:
+                return jnp.zeros((), jnp.float32)
+            shape = list(p.shape)
+            shape[_normuon_stat_axis(p.shape)] = 1
+            return jnp.zeros(shape, jnp.float32)
+
+        return jax.tree.map(init, params)
+
+    def update_fn(updates, state, params=None):
+        del params
+
+        def one(u, nu):
+            if u.ndim != 4:
+                return u, nu
+            x = u.astype(jnp.float32)
+            nu = beta2 * nu + (1.0 - beta2) * jnp.mean(jnp.square(x), axis=_normuon_stat_axis(u.shape), keepdims=True)
+            normed = x / (jnp.sqrt(nu) + eps)
+            ratio = jnp.sqrt(
+                jnp.sum(jnp.square(x), axis=(-2, -1), keepdims=True)
+                / (jnp.sum(jnp.square(normed), axis=(-2, -1), keepdims=True) + 1e-30)
+            )
+            return (normed * ratio).astype(u.dtype), nu
+
+        leaves, treedef = jax.tree.flatten(updates)
+        outs = [one(u, nu) for u, nu in zip(leaves, treedef.flatten_up_to(state), strict=True)]
+        return treedef.unflatten([o[0] for o in outs]), treedef.unflatten([o[1] for o in outs])
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 @OptimizerConfig.register_subclass("grug_fast_track_muonh_v1")
 @dataclass(frozen=True)
 class GrugMoeMuonHConfig(OptimizerConfig):
@@ -489,6 +533,13 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     in place of the late-annealed ``c(t)``: the warmup keeps ``c(t)``, then the AIR path ends at ``c(N - 1)`` and sums
     to ``AIR_CUMULATIVE_MULT`` x ``c(t)``. The matrix decay ``lambda_t`` follows the new ``lr_m``; the head and Adam
     LRs are unchanged."""
+    normuon_experts: bool = False
+    """With ``muonc_anneal_decay``: NorMuon (arXiv 2510.05491) on the routed experts (``scale_by_long_axis_normuon``):
+    after Newton-Schulz, each expert matrix's rows along its long axis (the hidden coordinates; the short axis is
+    already balanced by the orthogonalization) are divided by an EMA of their mean square, then the matrix is
+    rescaled to its Muon Frobenius norm, so only the direction changes."""
+    normuon_beta2: float = 0.95
+    """With ``normuon_experts``: decay of the per-row second-moment EMA."""
     muonc_init_mult: float = 0.0
     """With ``muonc_anneal_decay``: before the first step, every rank >= 2 leaf of the ``muonh`` and ``kda_beta`` groups
     (the matrices stepped by the MuonC rule) is multiplied by ``muonc_init_mult``, so it starts near its MuonC
@@ -550,6 +601,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     coefficient_type=self.coefficient_type,
                     pre_norm=self.muon_pre_norm,
                 ),
+                *((scale_by_long_axis_normuon(self.normuon_beta2, self.epsilon),) if self.normuon_experts else ()),
                 _fixed_decoupled_decay(decay),
                 optax.scale(-lr),
                 _match_named_update_sharding(),
@@ -665,6 +717,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("muonc_anneal_air needs muonc_anneal_decay")
         if self.muonc_anneal_air_warmup_to_peak and not self.muonc_anneal_air:
             raise ValueError("muonc_anneal_air_warmup_to_peak needs muonc_anneal_air")
+        if self.normuon_experts and not self.muonc_anneal_decay:
+            raise ValueError("normuon_experts needs muonc_anneal_decay (the MuonC path)")
         if self.muonc_init_mult < 0 or (self.muonc_init_mult and not self.muonc_anneal_decay):
             raise ValueError("muonc_init_mult must be non-negative and needs muonc_anneal_decay")
 
