@@ -403,7 +403,12 @@ def require_license(
     decisions = {item.kind: item for item in scoped}
     if any(not item.approved or item.kind is LicenseDecisionKind.BAN for item in scoped):
         raise ValueError(f"License decision bans this source: {source_id}")
-    if license_check.verdict is not LicenseCheckVerdict.PASS and LicenseDecisionKind.EXCEPTION not in decisions:
+    # An exception is scoped to a dataset decision, so it cannot stand in for a model record:
+    # an unresolved generating model stays blocked until that model is resolved.
+    unresolved_model = license_check.rule_id is LicenseCheckRule.MODEL_UNRESOLVED
+    if license_check.verdict is not LicenseCheckVerdict.PASS and (
+        unresolved_model or LicenseDecisionKind.EXCEPTION not in decisions
+    ):
         raise ValueError(
             f"License check blocks ingest and admission: {source_id}; "
             f"{license_check.verdict.value} {license_check.rule_id.value}: {license_check.quote} "

@@ -10,6 +10,8 @@ from finestore.rl import model_licenses
 from finestore.rl.licenses import (
     LicenseCheckRule,
     LicenseCheckVerdict,
+    LicenseDecision,
+    LicenseDecisionKind,
     LicenseEvidence,
     LicenseReceipt,
     LicenseVerdict,
@@ -164,21 +166,62 @@ def test_a_recorded_denial_fails_the_receipt_that_cites_the_model(monkeypatch):
     assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.FAIL, LicenseCheckRule.MODEL_DENIED)
 
 
-def test_a_model_generated_receipt_that_names_no_model_keeps_its_dataset_verdict():
+def test_a_model_generated_receipt_that_names_no_model_escalates_and_blocks_admission():
+    """A receipt that names no generating model has no model record to consult, so it cannot pass."""
     unnamed = receipt([])
+    assert unnamed.model_generated_outputs
     check = check_receipt_licenses(unnamed, ModelUse.SFT_TRACES)
-    assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE)
-    require_license(
-        unnamed,
-        unnamed.source_id,
-        "commontraces",
-        "rev-1",
-        "ingest",
-        ban=None,
-        license_check=check,
-    )
+    assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.ESCALATE, LicenseCheckRule.MODEL_UNRESOLVED)
+    with pytest.raises(ValueError, match="License check blocks ingest and admission"):
+        require_license(
+            unnamed,
+            unnamed.source_id,
+            "commontraces",
+            "rev-1",
+            "ingest",
+            ban=None,
+            license_check=check,
+        )
     with pytest.raises(ValueError, match="License check is missing"):
         require_license(unnamed, unnamed.source_id, "commontraces", "rev-1", "ingest", ban=None)
+
+
+def test_a_scoped_exception_does_not_resolve_an_unresolved_generating_model():
+    """An exception is scoped to the dataset decision; it cannot substitute for a model record."""
+    unresolved = receipt(["no-such-model/weights"])
+    check = check_receipt_licenses(unresolved, ModelUse.SFT_TRACES)
+    assert check.rule_id is LicenseCheckRule.MODEL_UNRESOLVED
+    excepted = unresolved.model_copy(
+        update={
+            "decisions": [
+                LicenseDecision(
+                    kind=LicenseDecisionKind.EXCEPTION,
+                    approved=True,
+                    who="coordinator",
+                    when="2026-12-29T00:00:00+00:00",
+                    source_id=unresolved.source_id,
+                    dataset_id=unresolved.dataset_id,
+                    revision=unresolved.revision,
+                    scope=["ingest"],
+                    rationale="dataset exception",
+                    evidence_urls=["https://example.com/license"],
+                    issue_url="https://github.com/marin-community/marin/issues/11497",
+                )
+            ]
+        }
+    )
+    excepted_check = check_receipt_licenses(excepted, ModelUse.SFT_TRACES)
+    assert excepted_check.rule_id is LicenseCheckRule.MODEL_UNRESOLVED
+    with pytest.raises(ValueError, match="License check blocks ingest and admission"):
+        require_license(
+            excepted,
+            excepted.source_id,
+            "commontraces",
+            "rev-1",
+            "ingest",
+            ban=None,
+            license_check=excepted_check,
+        )
 
 
 def test_no_model_fails_without_a_recorded_denial():

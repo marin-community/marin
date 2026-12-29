@@ -57,6 +57,7 @@ from finestore.schema import SHA256_PATTERN
 MODEL_LICENSE_REGISTRY_ISSUE = "https://github.com/marin-community/marin/issues/13948"
 # The data file beside this module: license families, canonical texts and the model records.
 MODEL_LICENSE_DATA_FILE = "model_licenses.yaml"
+MODEL_UNNAMED_QUOTE = "the receipt marks model-generated outputs but names no generating model"
 
 
 class ModelUse(StrEnum):
@@ -455,6 +456,17 @@ def check_receipt_licenses(receipt: LicenseReceipt, use: ModelUse, ban: LicenseB
     if check.verdict is LicenseCheckVerdict.FAIL:
         return check
     if not receipt.models:
+        if receipt.model_generated_outputs:
+            # A receipt that says its outputs came from a model but names none cannot be
+            # checked on dataset evidence alone: without the model there is no record to
+            # consult, so the check escalates instead of passing.
+            return _receipt_check(
+                receipt,
+                LicenseCheckVerdict.ESCALATE,
+                LicenseCheckRule.MODEL_UNRESOLVED,
+                MODEL_UNNAMED_QUOTE,
+                MODEL_LICENSE_REGISTRY_ISSUE,
+            )
         return check
     denied: list[ModelLicenseCheck] = []
     unresolved: list[ModelLicenseCheck] = []
