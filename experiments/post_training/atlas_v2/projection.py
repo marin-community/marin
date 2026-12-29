@@ -11,7 +11,7 @@ from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
 from finestore.rl.status_taxonomy import USABLE_SOURCE_STATUSES
 
 from experiments.post_training.atlas_v2.db import AtlasDb
-from experiments.post_training.atlas_v2.models import GraderType, LoadSourceRecord, SourceStatus
+from experiments.post_training.atlas_v2.models import GraderType, LoadSourceRecord, SourceStatus, require_declaration
 from experiments.post_training.atlas_v2.runner import group_action_items
 
 
@@ -71,6 +71,12 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
     sources_payload: list[dict[str, Any]] = []
     for rec in load_sources:
         task_count = rec.final_task_count or 0
+        intended_use, tags = require_declaration(
+            source_id=rec.source_id,
+            status=rec.status,
+            intended_use=rec.intended_use,
+            declared_tags=rec.declared_tags,
+        )
         mapped_grader = GRADER_TYPE_UI_MAP.get(rec.grader_type) if rec.grader_type is not None else None
         has_frozen_assessment = (
             rec.qc_result is not None
@@ -94,6 +100,9 @@ def project_api_sources(db: AtlasDb, load_id: str) -> dict[str, Any]:
         entry: dict[str, Any] = {
             "id": rec.source_id,
             "status": rec.status.value,
+            "intended_use": intended_use,
+            "tags": tags,
+            "is_benchmark": "benchmark" in tags,
             "exclusion_reason": rec.exclusion_reason,
             "replacement_source_id": rec.replacement_source_id,
             "final_tasks_uri": rec.final_tasks_uri,
