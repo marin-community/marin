@@ -34,7 +34,7 @@ from taskcompendium.models import (
     grader_environment,
 )
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import JudgeSpec, WorkspaceStateSpec
+from verifyit.spec import JudgeSpec, MathSpec, WorkspaceStateSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
@@ -248,8 +248,8 @@ async def test_authored_interface_errors_return_tool_feedback(
     ],
 )
 def test_workspace_quality_matches_the_prompt_inputs_and_artifact_source(
-    input_path, artifact_source, stage_input, expected
-):
+    input_path: str, artifact_source: str, stage_input: bool, expected: set[str]
+) -> None:
     placement = GraderMachine(
         environment=requirements(image=GRADER_BASE_IMAGE, workdir="/workspace/results"),
         artifacts=(VerifierArtifact(source=artifact_source, target="/workspace/results", kind=ArtifactKind.DIRECTORY),),
@@ -267,3 +267,24 @@ def test_workspace_quality_matches_the_prompt_inputs_and_artifact_source(
     )
     findings = grader_contract_findings(task, QualityProfile.WORKSPACE_STATE)
     assert {finding.rule for finding in findings} == expected
+
+
+@pytest.mark.parametrize(
+    "spec, resources, finding",
+    [
+        (MathSpec("4"), ResourceGroups(), "math_conflicting_boxes"),
+        (JudgeSpec(references=("4",), model="fixed-endpoint"), ResourceGroups(), "verifyit_judge_uses_counterpart"),
+        (
+            JudgeSpec(references=("4",)),
+            ResourceGroups(verifier=(inline_resource("grader.py", b"print(1)"),)),
+            "verifyit_judge_has_executable_resources",
+        ),
+    ],
+)
+def test_verifyit_policy_rejects_noncompliant_drafts_before_lowering(
+    spec: JudgeSpec | MathSpec, resources: ResourceGroups, finding: str
+) -> None:
+    task = arithmetic_task(grader=verifyit_package(spec).grader, resources=resources)
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), verifyit_modes=("math", "judge"))
+    with pytest.raises(InvalidTaskSpec, match=finding):
+        lower(task, settings, ShellboxContext())
