@@ -336,6 +336,23 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
               />
             ))}
           </tbody>
+          {data.excluded_sft_only?.length > 0 && (
+            <tfoot>
+              <tr>
+                <td colSpan={visibleTeachers.length + 2}>
+                  <strong>Excluded: SFT-only ({num.format(data.excluded_sft_only.length)} sources)</strong>
+                  <ul>
+                    {data.excluded_sft_only.map((row) => (
+                      <li key={row.source}>
+                        {row.source} · {num.format(row.total_tasks)} tasks
+                        {row.excluded_shards != null && ` · ${num.format(row.excluded_shards)} checklist shards`}
+                      </li>
+                    ))}
+                  </ul>
+                </td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

@@ -5,10 +5,12 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fastapi.testclient import TestClient
+from iris.resources.state import JobState
 from marin.rollouts.shard_queue import TeacherQueue
 
 from experiments.seed_rollouts.hublot import checklist
@@ -18,6 +20,7 @@ from experiments.seed_rollouts.hublot.store import SeedRolloutStore
 
 TEACHER = "inkling-2-small-h100"
 OPENMED = "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B"
+ATLAS_SFT = "Convence/Rust-Coder"
 
 
 def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path: Path, monkeypatch) -> None:
@@ -25,7 +28,14 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
     for directory in (agentic, chat, log / "feeder"):
         directory.mkdir(parents=True)
     pq.write_table(
-        pa.table({"shard_id": ["openmed"], "teacher": [TEACHER], "source": [OPENMED], "task_keys": [["held"]]}),
+        pa.table(
+            {
+                "shard_id": ["openmed", "datakit", "chat-parent"],
+                "teacher": [TEACHER] * 3,
+                "source": [OPENMED, ATLAS_SFT, "work"],
+                "task_keys": [["held"], ["sft"], ["chat-key"]],
+            }
+        ),
         chat / "shards.chat.graded.v97.parquet",
     )
     parents = [
@@ -67,11 +77,27 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
     (agentic / "ledger/imported-partial.json").write_text(
         json.dumps({"shard_id": "imported-partial", "state": "complete", "teacher": TEACHER, "source": "work"})
     )
+    child = "chat-parent--chat97-f344cb2d71de--s007"
+    slot = chat / "state" / "split-slot"
+    slot.mkdir(parents=True)
+    (slot / f"{child}.json").write_text(
+        json.dumps({"shard_id": child, "teacher": TEACHER, "state": "running", "root": "/fixture/chat-job"})
+    )
+    fake_client = SimpleNamespace(
+        job_state=lambda job: JobState.RUNNING if str(job) == "/fixture/chat-job" else JobState.SUCCEEDED
+    )
+    monkeypatch.setattr(checklist, "iris_ctx", lambda: SimpleNamespace(client=fake_client))
+
     store = SeedRolloutStore(
         db_path=tmp_path / "index.sqlite3", agentic_root=str(agentic), nonagentic_root=str(chat), configure_s3=False
     )
     with store._connect() as db:
         db.execute("INSERT INTO checklist_archive_read VALUES (1, ?, 1)", (time.time(),))
+        db.executemany(
+            """INSERT INTO shards (shard_id,mode,teacher,source,state,n_tasks,in_manifest)
+               VALUES (?, 'chat', ?, ?, 'not_started', 1, 1)""",
+            [("openmed", TEACHER, OPENMED), ("datakit", TEACHER, ATLAS_SFT), ("chat-parent", TEACHER, "work")],
+        )
         db.executemany(
             """
             INSERT INTO rollouts (pool_task_key, teacher, mode, shard_id, task_id, source, harness, parquet_path,
@@ -95,6 +121,8 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
             "imported-partial": checklist.ShardStatus(TEACHER, "agentic", "work", "partial", False),
             "unstarted": checklist.ShardStatus(TEACHER, "agentic", "work", "unstarted", False),
             "openmed": checklist.ShardStatus(TEACHER, "chat", OPENMED, "excluded", False),
+            "datakit": checklist.ShardStatus(TEACHER, "chat", ATLAS_SFT, "excluded", False),
+            "chat-parent": checklist.ShardStatus(TEACHER, "chat", "work", "unstarted", True),
         }
         client = TestClient(create_app(store, tmp_path / "dist", checklist=view))
         presented = client.get("/api/checklist?include_shards=true").json()
@@ -102,17 +130,24 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
         assert presented["totals"] == {
             "finished": 1,
             "partial": 2,
-            "unstarted": 1,
-            "remaining": 3,
-            "excluded": 1,
-            "leased": 1,
-            "total": 5,
+            "unstarted": 2,
+            "remaining": 4,
+            "excluded": 2,
+            "leased": 2,
+            "total": 7,
         }
         assert reconcile(presented, reference)["mismatches"] == 0
         assert not reconcile(presented, reference)["alert"]
         corrupted = {**presented, "totals": {**presented["totals"], "finished": 0}}
         assert reconcile(corrupted, reference)["alert"]
-        assert client.get("/api/checklist?mode=chat").json()["totals"]["excluded"] == 1
+        assert client.get("/api/checklist?mode=chat").json()["totals"]["excluded"] == 2
+        matrix = client.get("/api/teacher-matrix").json()
+        assert matrix["atlas_revision"] == 77
+        assert [row["source"] for row in matrix["sources"]] == ["work"]
+        assert {row["source"]: row["excluded_shards"] for row in matrix["excluded_sft_only"]} == {
+            OPENMED: 1,
+            ATLAS_SFT: 1,
+        }
 
         previous = view._view
         view._view = replace(previous, queue_at=time.time() - checklist.STALE_AFTER - 1)

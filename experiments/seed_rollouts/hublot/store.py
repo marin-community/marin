@@ -35,7 +35,8 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES, CHAT_ADMISSION_BLOCKED_SOURCES
+from experiments.seed_rollouts.hublot.source_intent import ATLAS_SOURCE_REVISION, SFT_ONLY_SOURCES
+from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
 
 logger = logging.getLogger("hublot155.store")
 
@@ -296,14 +297,6 @@ LEAK_MARKERS: tuple[str, ...] = (
     "Reference Solution:",
     "Ground Truth Answer:",
     "Expected Answer:",
-)
-
-SFT_ONLY_SOURCES: frozenset[str] = frozenset(
-    {
-        "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B",
-        "nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1",
-        "nvidia/When2Call",
-    }
 )
 
 # Sources stored under the agentic root whose counted slice is direct-answer (no tools upstream).
@@ -2141,15 +2134,13 @@ class SeedRolloutStore:
         ):
             observed[row["teacher"], row["mode"]][row["pool_task_key"]] = None if row["graded"] else row["shard_id"]
 
-        excluded_sources = SFT_ONLY_SOURCES.intersection(CHAT_ADMISSION_BLOCKED_SOURCES)
         updates = []
         for shard_id, shard in checklist.items():
             state = shard["state"]
             coverage = observed.get((shard["teacher"], shard["mode"]), {})
             matched = [coverage[key] for key in shard["task_keys"] if key in coverage]
             fully_present = len(matched) == len(shard["task_keys"])
-            held_chat = shard["mode"] == "chat" and shard["source"] in excluded_sources
-            if held_chat and not (state == "complete" and fully_present):
+            if shard["source"] in SFT_ONLY_SOURCES:
                 next_state = "excluded"
             elif fully_present and (state == "complete" or all(owner in (None, shard_id) for owner in matched)):
                 next_state = "complete"
@@ -3271,10 +3262,14 @@ class SeedRolloutStore:
         area_rank = {a: idx for idx, a in enumerate(AREA_ORDER)}
         present_areas: set[str] = set()
         sources_out: list[dict[str, Any]] = []
+        excluded_sft_only: list[dict[str, Any]] = []
 
         for src in all_sources:
             total_tasks = max(max_planned_by_source.get(src, 0), unique_by_source.get(src, 0))
             if total_tasks <= 0:
+                continue
+            if src in SFT_ONLY_SOURCES:
+                excluded_sft_only.append({"source": src, "total_tasks": total_tasks})
                 continue
             threshold = min(min_tasks, total_tasks)
             area = source_area(src)
@@ -3370,6 +3365,8 @@ class SeedRolloutStore:
                 for t in all_teachers
             ],
             "sources": sources_out,
+            "excluded_sft_only": excluded_sft_only,
+            "atlas_revision": ATLAS_SOURCE_REVISION,
             "refresh": self.status_dict(),
         }
 

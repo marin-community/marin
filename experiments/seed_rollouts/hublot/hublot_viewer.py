@@ -88,7 +88,12 @@ def create_app(store: SeedRolloutStore, dist_dir: Path, *, checklist: Checklist 
 
     @app.get("/api/teacher-matrix")
     def get_teacher_matrix() -> JSONResponse:
-        return JSONResponse(store.get_teacher_matrix(), headers=NO_STORE)
+        matrix = store.get_teacher_matrix()
+        published = checklist_payload(checklist.display() if checklist is not None else None, "all")
+        shard_counts = published.get("sources")
+        for row in matrix["excluded_sft_only"]:
+            row["excluded_shards"] = shard_counts.get(row["source"], {}).get("excluded", 0) if shard_counts else None
+        return JSONResponse(matrix, headers=NO_STORE)
 
     @app.post("/api/task-coverage")
     def get_task_coverage(request: TaskCoverageRequest) -> JSONResponse:

@@ -6,6 +6,7 @@
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -26,15 +27,15 @@ from marin.rollouts.shard_queue import TeacherQueue
 from rigging.filesystem.factory import url_to_fs
 
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
-from experiments.seed_rollouts.hublot.store import SFT_ONLY_SOURCES, SeedRolloutStore, normalize_teacher
-from experiments.seed_rollouts.source_holds import CHAT_ADMISSION_BLOCKED_SOURCES
+from experiments.seed_rollouts.hublot.source_intent import SFT_ONLY_SOURCES
+from experiments.seed_rollouts.hublot.store import SeedRolloutStore, normalize_teacher
 
 logger = logging.getLogger(__name__)
 COUNT_SOURCE = "Canonical queue and leases + graded archive index"
 REFRESH_INTERVAL = 120
 STALE_AFTER = 900
 FLEET_FILE = Path(__file__).resolve().parents[1] / "autobalance" / "fleet.json"
-EXCLUDED_CHAT_SOURCES = SFT_ONLY_SOURCES.intersection(CHAT_ADMISSION_BLOCKED_SOURCES)
+CHAT_CHILD_REVISION = re.compile(r"(?:s(?:[0-9]+|lead[0-9]+)|chat[0-9]+-[a-f0-9]{12})")
 STATES = ("finished", "partial", "unstarted", "excluded")
 
 
@@ -123,7 +124,19 @@ def _queue_status(manifests: dict[str, dict[str, Any]]) -> tuple[set[str], set[s
     return leased, partial, terminal
 
 
-def _chat_running(client: IrisClient, records: dict[str, str]) -> set[str]:
+def _chat_parent(shard_id: str, manifests: dict[str, dict[str, Any]], teacher: str) -> str | None:
+    """Resolve a published chat split or continuation to the matching canonical parent."""
+    parent = shard_id
+    while parent not in manifests:
+        prefix, _, suffix = parent.rpartition("--")
+        if not prefix or not CHAT_CHILD_REVISION.fullmatch(suffix):
+            return None
+        parent = prefix
+    assigned = manifests[parent]
+    return parent if assigned["mode"] == "chat" and assigned["teacher"] == teacher else None
+
+
+def _chat_running(client: IrisClient, records: dict[str, set[str]]) -> set[str]:
     def is_running(root: str) -> bool:
         try:
             return client.job_state(JobName.from_string(root)) == JobState.RUNNING
@@ -132,10 +145,10 @@ def _chat_running(client: IrisClient, records: dict[str, str]) -> set[str]:
                 raise
             return False
 
-    roots = sorted(set(records.values()))
+    roots = sorted({root for shard_roots in records.values() for root in shard_roots})
     with ThreadPoolExecutor(max_workers=12) as pool:
         live = {root for root, running in zip(roots, pool.map(is_running, roots), strict=True) if running}
-    return {shard_id for shard_id, root in records.items() if root in live}
+    return {shard_id for shard_id, shard_roots in records.items() if live.intersection(shard_roots)}
 
 
 def shard_statuses(
@@ -155,7 +168,7 @@ def shard_statuses(
         full = bool(keys) and len(owners) == len(keys)
         explicit_partial = shard_id in partial and shard_id not in terminal
         historical = full and shard_id in terminal
-        if mode == "chat" and source in EXCLUDED_CHAT_SOURCES and not historical:
+        if source in SFT_ONLY_SOURCES:
             state = "excluded"
         elif full and (
             all(owner is None for owner in owners)
@@ -222,17 +235,27 @@ class Checklist:
                     if shard["teacher"] not in RETIRED_TEACHERS
                 }
                 records = self.store._collect_shard_states(strict=True)
-                leased, partial, terminal = _queue_status(manifests)
-                chat_roots = {}
+                leased, queue_partial, terminal = _queue_status(manifests)
+                partial = queue_partial.copy()
+                chat_roots: dict[str, set[str]] = defaultdict(set)
                 for shard_id, record in records.items():
-                    if shard_id not in manifests:
+                    state = record["state"]
+                    if record["mode"] == "chat":
+                        parent = _chat_parent(shard_id, manifests, record["teacher"])
+                        if parent is None:
+                            continue
+                        if state == "running" and record.get("root"):
+                            chat_roots[parent].add(record["root"])
+                        if parent != shard_id:
+                            if state in {"complete", "partial"}:
+                                partial.add(parent)
+                            continue
+                    elif shard_id not in manifests:
                         continue
-                    if record["state"] == "complete" and shard_id not in partial:
+                    if state == "complete" and shard_id not in queue_partial:
                         terminal.add(shard_id)
-                    elif record["state"] == "partial":
+                    elif state == "partial":
                         partial.add(shard_id)
-                    elif record["mode"] == "chat" and record["state"] == "running" and record.get("root"):
-                        chat_roots[shard_id] = record["root"]
                 if chat_roots:
                     leased.update(_chat_running(iris_ctx().client, chat_roots))
                 with closing(self.store._connect()) as connection:

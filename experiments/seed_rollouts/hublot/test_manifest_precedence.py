@@ -346,7 +346,7 @@ def test_checklist_requires_complete_key_coverage_for_split_and_direct_shards(tm
     assert {row["shard_id"] for row in index.claimable_agentic_shards(TEACHER, 96)} == set(parents[1:])
 
 
-def test_checklist_excludes_held_openmed_and_keeps_completed_history(tmp_path: Path) -> None:
+def test_checklist_excludes_openmed_assignments_and_preserves_archive_history(tmp_path: Path) -> None:
     source = "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B"
     chat = tmp_path / "chat"
     slot = chat / "state" / "test-slot"
@@ -385,7 +385,7 @@ def test_checklist_excludes_held_openmed_and_keeps_completed_history(tmp_path: P
     )
     index.refresh()
     totals = index.get_overview(mode="chat")["totals"]
-    assert totals["shards_complete"] == 1
-    assert totals["shards_excluded"] == 1
+    assert totals["shards_complete"] == 0
+    assert totals["shards_excluded"] == 2
     assert totals["shards_remaining"] == 0
     assert totals["indexed_rows"] == 2
