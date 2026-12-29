@@ -126,7 +126,6 @@ def evaluation_spec(
         description=f"#162 paired long-context extension evaluation: {model.name}",
         tags=JobTags(category="evaluation", gh_issue=ISSUE),
         secret_refs=secret_refs,
-        max_infra_failure_fractions={e.label: 0.04 if e.label == "aa-lcr" else 0.02 for e in selected},
     )
 
 
