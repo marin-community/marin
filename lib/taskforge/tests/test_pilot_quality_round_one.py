@@ -108,7 +108,7 @@ async def test_script_probes_report_reward_regressions(
     probe = next(case for case in script_probes(task) if case.name == name)
     assert probe.expectation is expectation
     if name.startswith("negated"):
-        assert "false that The streaks retain their shape" in probe.reply
+        assert "not the case that The streaks retain their shape" in probe.reply
     spec = rollout_spec(task)
     for reward, expected in ((good, QualityStatus.PASS), (bad, QualityStatus.FAIL)):
         ctx = Context(log=EventLog())

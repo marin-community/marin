@@ -298,7 +298,7 @@ async def assess_quality(
             )
         )
         replay = (
-            group.create_task(replay_grader(ctx, spec))
+            group.create_task(replay_grader(ctx, spec, family))
             if spec is not None and policy.setting("quality.replay_grader", bool)
             else None
         )

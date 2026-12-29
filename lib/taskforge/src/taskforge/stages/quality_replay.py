@@ -22,9 +22,12 @@ from taskcompendium.models import (
     NoGrader,
     PlainText,
     TaskSpec,
+    VerifyitGrader,
+    verifyit_spec,
 )
 from taskcompendium.submission import visible_format
 from verifyit.modes.extract import extract_boxed, strip_math_delimiters
+from verifyit.spec import MathSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
@@ -40,6 +43,7 @@ from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
 from taskforge.stages.quality import (
     FIELD_LINE,
+    PHYSICS_FAMILY,
     canonical_reply,
     checked,
     read_choices,
@@ -47,7 +51,7 @@ from taskforge.stages.quality import (
     visible_text,
     words,
 )
-from taskforge.stages.quality_contract import uses_script
+from taskforge.stages.quality_contract import CLOSED_FORM_FAMILY, uses_script
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -114,8 +118,10 @@ def scalar_reply(reply: str) -> str | None:
     return None
 
 
-def script_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
-    if not uses_script(task):
+def script_probes(task: TaskSpec, family: str = "") -> tuple[GraderProbe, ...]:
+    spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
+    math = family == CLOSED_FORM_FAMILY and isinstance(spec, MathSpec)
+    if not uses_script(task) and not math and family != PHYSICS_FAMILY:
         return ()
     try:
         reply = canonical_reply(task)
@@ -123,7 +129,7 @@ def script_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
         return ()
     if not reply:
         return ()
-    scalar = scalar_reply(reply)
+    scalar = spec.expected if math and isinstance(spec, MathSpec) else scalar_reply(reply)
     correct = formatted(task, scalar) if scalar and not reply_fields(reply) else reply
     probes = [GraderProbe("concise_correct", correct, ProbeExpectation.FULL)]
     if scalar and not reply_fields(reply):
@@ -134,7 +140,11 @@ def script_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
             (
                 GraderProbe("hedge_plain", formatted(task, f"The answer is {scalar} or {wrong}.")),
                 GraderProbe("hedge_boxed", f"Either {first_box} or {second_box}."),
-                GraderProbe("hedge_boxed_reverse", f"Either {second_box} or {first_box}."),
+                GraderProbe(
+                    "hedge_boxed_reverse",
+                    f"Either {second_box} or {first_box}.",
+                    ProbeExpectation.FULL if math else ProbeExpectation.ZERO,
+                ),
             )
         )
         if isinstance(visible_format(task.answer_format), PlainText):
@@ -142,7 +152,7 @@ def script_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
     for field, value in reply_fields(reply).items():
         if not isinstance(value, str) or len(words(value)) < 3:
             continue
-        negated = f"It is false that {value}"
+        negated = f"It is not the case that {value}"
         if reply.lstrip().startswith(("{", "```json")):
             changed = json.dumps({**reply_fields(reply), field: negated}, ensure_ascii=False)
         else:
@@ -154,7 +164,7 @@ def script_probes(task: TaskSpec) -> tuple[GraderProbe, ...]:
     return tuple(probes)
 
 
-def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
+def replay_candidates(task: TaskSpec, family: str = "") -> tuple[GraderProbe, ...]:
     """Build low-information replies and identify choice probes that guess the key."""
     if isinstance(task.grader, NoGrader):
         return ()
@@ -172,7 +182,7 @@ def replay_candidates(task: TaskSpec) -> tuple[GraderProbe, ...]:
     return (
         *(GraderProbe(label, formatted(task, text) if text else "") for label, text in (*BASELINE, *extras)),
         *choice_probes(task),
-        *script_probes(task),
+        *script_probes(task, family),
     )
 
 
@@ -206,9 +216,11 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
     return ReplayObservation(probe.name, status, reward)
 
 
-async def replay_grader(ctx: Context, spec: TaskRolloutSpec) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
+async def replay_grader(
+    ctx: Context, spec: TaskRolloutSpec, family: str = ""
+) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
     """Grade each reply per key-match case and retain an observation for each named probe."""
-    candidates = replay_candidates(spec.task)
+    candidates = replay_candidates(spec.task, family)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
     unique = {(probe.reply, probe.expectation): probe for probe in candidates}
