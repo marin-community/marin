@@ -76,6 +76,7 @@ from shellbox.transfer import upload_resource_archive
 TRANSFER_CHUNK_BYTES = 64 * 1024
 READ_FILE_SIZE = read_file_script('wc -c < "$p"')
 TRUNCATE_FILE = write_file_script('true > "$p"')
+GUEST_TEMP_PREFIX = "/tmp/.shellbox-"
 
 logger = logging.getLogger(__name__)
 
@@ -409,7 +410,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
     if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in merged_env):
         raise ValueError("Environment variable names must be shell identifiers")
     exports = "\n".join(f"export {key}={shlex.quote(value)}" for key, value in merged_env.items())
-    prefix = f"/tmp/.shellbox-{run_id}"
+    prefix = f"{GUEST_TEMP_PREFIX}{run_id}"
     stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path = (
         f"{prefix}-{part}" for part in ("in", "out", "err", "pgid", "timedout")
     )
@@ -496,7 +497,9 @@ def _classify_timed_outcome(
 
 # IrisMachine retains the baseline between resets. Space-delimited records encode
 # process identities and top-level paths so arbitrary guest filenames cannot split records.
-RESET = r"""
+RESET = (
+    f"capture_prefix={shlex.quote(GUEST_TEMP_PREFIX)}\n"
+    + r"""
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd /
@@ -549,7 +552,7 @@ clear_root() {
         return
     fi
     for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-        case "$entry" in "$fs_root"/tmp/.shellbox*) continue;; esac
+        case "$entry" in "$fs_root$capture_prefix"*) continue;; esac
         rm -rf -- "$entry"
     done
 }
@@ -637,6 +640,7 @@ for path in "$@"; do
 done
 printf '%s\n' "$baseline"
 """
+)
 
 
 @dataclass(frozen=True)
@@ -991,7 +995,7 @@ class IrisMachine(Machine):
             with tempfile.NamedTemporaryFile(suffix=".tar.gz") as archive:
                 with tarfile.open(archive.name, "w:gz") as tar:
                     tar.add(source, arcname=".")
-                remote_archive = f"/tmp/.shellbox-{uuid.uuid4().hex}.tar.gz"
+                remote_archive = f"{GUEST_TEMP_PREFIX}{uuid.uuid4().hex}.tar.gz"
                 await self._upload_bytes(Path(archive.name).read_bytes(), remote_archive)
             try:
                 await self._checked(
@@ -1020,7 +1024,7 @@ class IrisMachine(Machine):
         except GuestPathError as error:
             if error.errno != errno.EISDIR:
                 raise
-        remote_archive = f"/tmp/.shellbox-{uuid.uuid4().hex}.tar.gz"
+        remote_archive = f"{GUEST_TEMP_PREFIX}{uuid.uuid4().hex}.tar.gz"
         await self._checked(f"tar czf {shlex.quote(remote_archive)} -C {shlex.quote(source)} .")
         try:
             data, _ = await self._download_bytes(remote_archive)

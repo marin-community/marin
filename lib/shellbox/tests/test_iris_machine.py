@@ -756,7 +756,7 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path: Path) -> None:
     nested.mkdir()
     nested.chmod(0o750)
     pristine_modes = {path: stat.S_IMODE(path.stat().st_mode) for path in (tmp_path / "workspace", nested)}
-    runtime = tmp_path / "tmp/.shellbox-state"
+    runtime = tmp_path / f"{iris_backend.GUEST_TEMP_PREFIX.lstrip('/')}state"
     runtime.write_text("keep")
     baseline_file = tmp_path / "baseline file\nwith newline"
     baseline_file.write_text("keep")
