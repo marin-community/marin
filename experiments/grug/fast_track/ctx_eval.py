@@ -18,6 +18,7 @@ then dispatches this eval instead of training, on ``--nodes`` GB200 nodes:
 """
 
 import argparse
+import concurrent.futures
 import dataclasses
 import functools
 import importlib
@@ -36,7 +37,6 @@ import numpy as np
 from fray.cluster import ResourceConfig
 from haliax import Axis
 from haliax.partitioning import set_mesh
-from jax.experimental import multihost_utils
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from levanter.checkpoint import load_checkpoint
@@ -112,18 +112,24 @@ def _score(config, params, mesh, cfg, *, seq_len: int, max_sequences: int | None
     """Per validation set: [near loss sum, near tokens, far loss sum, far tokens] at ``seq_len`` under ``cfg``."""
     # The dropless local MoE backend, as the in-run eval (``_with_config`` rebuilds the static fields from ``cfg``).
     model = train._to_dropless_local(_with_config(params, cfg), implementation=train.dropless_moe_implementation(cfg))
-    sets = config.data.validation_sets(Axis("position", seq_len))
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    sets = pool.submit(
+        lambda: {k: v.as_sync_dataset() for k, v in config.data.validation_sets(Axis("position", seq_len)).items()}
+    ).result()
     batch = jax.device_count()
     sharding = NamedSharding(mesh, P(train._BATCH_AXES, None))
     step = eqx.filter_jit(functools.partial(_bucket_sums, split=SPLIT))
     out: dict[str, list[float]] = {}
     for name in sorted(sets):
-        dataset = sets[name].as_sync_dataset()
-        n = len(dataset) if max_sequences is None else min(len(dataset), max_sequences)
+        dataset = sets[name]
+        n = pool.submit(len, dataset).result()
+        n = n if max_sequences is None else min(n, max_sequences)
         total = np.zeros(4, np.float64)
         for start in range(0, n, batch):
             indices = list(range(start, min(start + batch, n)))
-            tokens, segments, weight = _example_arrays(dataset, indices, seq_len)
+            # The dataset's per-example jit pins its output to a CPU device; the mesh context is thread-local, so
+            # fetch on a worker thread (as ``train.write_token_dump`` does).
+            tokens, segments, weight = pool.submit(_example_arrays, dataset, indices, seq_len).result()
             pad = batch - len(indices)
             if pad:
                 tokens = np.concatenate([tokens, np.zeros((pad, seq_len), np.int32)])
@@ -133,7 +139,8 @@ def _score(config, params, mesh, cfg, *, seq_len: int, max_sequences: int | None
                 jax.make_array_from_callback(x.shape, sharding, lambda index, x=x: x[index])
                 for x in (tokens, segments, weight)
             ]
-            total += np.asarray(multihost_utils.process_allgather(step(model, *arrays)), np.float64)
+            # The sums are replicated, so every process holds them whole.
+            total += np.asarray(step(model, *arrays).addressable_data(0), np.float64)
         out[name] = total.tolist()
         logger.info("seq %d qk_mult %.4f %s: %d sequences %s", seq_len, cfg.qk_mult, name, n, out[name])
     return out
