@@ -285,7 +285,7 @@ async def test_generic_judge_replay_rejects_full_credit_for_a_hedged_reply() -> 
         return GradeResult(Outcome.GRADED, reward)
 
     ctx.handle(GradeCandidate, grader)
-    result, _ = await replay_grader(ctx, rollout_spec(task))
+    result, _ = await replay_grader(ctx, rollout_spec(task), task)
     assert result.status is QualityStatus.FAIL
     assert result.findings == (QualityFinding("unexpected_probe_reward", "judge_hedge"),)
     await ctx.drain()
@@ -302,7 +302,7 @@ async def test_judge_replay_requires_commitment_probes_for_an_unreadable_referen
         return GradeResult(Outcome.GRADED, 0.0)
 
     ctx.handle(GradeCandidate, grader)
-    result, observations = await replay_grader(ctx, rollout_spec(task))
+    result, observations = await replay_grader(ctx, rollout_spec(task), task)
     assert result.status is QualityStatus.UNMEASURED
     assert observations[-1].reason == "no_readable_reference"
     await ctx.drain()
@@ -368,7 +368,7 @@ def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -
     assert expected.max_completion_tokens >= 8192 and expected.require_single_answer
 
 
-def test_research_checklist_replays_the_prompt_only_reply() -> None:
+async def test_research_checklist_replays_prompt_only_reply_without_exposing_oracle_files() -> None:
     task = arithmetic_task(
         grader=verifyit_package(
             JudgeSpec(
@@ -390,12 +390,19 @@ def test_research_checklist_replays_the_prompt_only_reply() -> None:
         }
     )
     assert not grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
-    probe = next(
-        probe
-        for probe in contract_probes(task, QualityProfile.RESEARCH_CHECKLIST)
-        if probe.name == "prompt_only_complete_reply"
-    )
-    assert probe.reply == concise.decode() and probe.expectation is ProbeExpectation.FULL
+    solver_task = task.model_copy(update={"resources": ResourceGroups()})
+    ctx = Context(log=EventLog())
+
+    async def grader(event: GradeCandidate) -> GradeResult:
+        assert not event.spec.task.resources.oracle
+        return GradeResult(Outcome.GRADED, float(event.candidate.reply == concise.decode()))
+
+    ctx.handle(GradeCandidate, grader)
+    result, observations = await replay_grader(ctx, rollout_spec(solver_task), task, QualityProfile.RESEARCH_CHECKLIST)
+    await ctx.drain()
+    assert result.status is QualityStatus.PASS
+    positive = next(probe for probe in observations if probe.probe == "prompt_only_complete_reply")
+    assert positive.reward == 1.0
 
 
 def test_short_answer_replay_checks_sentence_hedges_wrong_answers_and_abstention() -> None:

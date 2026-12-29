@@ -45,7 +45,7 @@ async def test_replay_flags_bad_grade_but_correct_first_option_is_a_valid_guess(
         return GradeResult(Outcome.GRADED, float(event.candidate.reply in {"", "Answer: A"}))
 
     ctx.handle(GradeCandidate, grader)
-    check, observations = await replay_grader(ctx, rollout_spec(task))
+    check, observations = await replay_grader(ctx, rollout_spec(task), task)
     await ctx.drain()
     assert check.status is QualityStatus.FAIL
     assert [finding.location for finding in check.findings] == ["empty"]
