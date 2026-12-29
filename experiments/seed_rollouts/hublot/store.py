@@ -29,6 +29,7 @@ from typing import Any
 import pyarrow.parquet as pq
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 from finestore.reader import ReadView
+from rigging.filesystem.conditional_object import conditional_object
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -1165,6 +1166,16 @@ def _listed_objects(directory: StoragePath) -> list[dict[str, Any]]:
         return []
 
 
+def _list_shard_json_versions(directory: StoragePath) -> list[tuple[StoragePath, str | None]]:
+    """List JSON documents with any object version supplied by the backend."""
+    versions = []
+    for item in _listed_objects(directory):
+        name = item["name"].rsplit("/", 1)[-1]
+        if item.get("type") == "file" and name.endswith(".json"):
+            versions.append((directory / name, item.get("ETag")))
+    return versions
+
+
 def _list_parquet_versions(directory: StoragePath) -> list[tuple[StoragePath, int, float]]:
     versions = []
     for item in _listed_objects(directory):
@@ -1316,6 +1327,7 @@ class SeedRolloutStore:
         self._grade_overlay_digest: str | None = None
         self._manifest_info: dict[str, Any] = {}
         self._last_manifest_signature: tuple[Any, ...] | None = None
+        self._shard_json_cache: dict[StoragePath, tuple[str, dict[str, Any]]] = {}
         self._source_sample_checks: dict[str, dict[str, Any]] = {}
         self._status = RefreshStatus()
         self._stop_event = threading.Event()
@@ -1478,31 +1490,40 @@ class SeedRolloutStore:
             logger.debug("Skipping unreadable state file %s: %s", path, err)
             return None
 
-    def _collect_shard_states(self) -> dict[str, dict[str, Any]]:
-        """Read non-agentic state JSONs and agentic ledger JSONs in parallel."""
-        shards_by_id: dict[str, dict[str, Any]] = {}
+    def _read_shard_json(
+        self, path: StoragePath, listed_version: str | None
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        if listed_version is not None:
+            try:
+                value = conditional_object(str(path)).read()
+                if value is not None:
+                    # Cache the version returned by the read, including an overwrite after the listing.
+                    return json.loads(value.data), value.version
+                return None, None
+            except Exception as err:
+                logger.debug("Could not read versioned shard state %s: %s", path, err)
+        return self._read_json_safe(path), None
 
-        na_state_files: list[StoragePath] = []
+    def _collect_shard_states(self) -> dict[str, dict[str, Any]]:
+        """Merge chat state and agentic ledger documents, reusing unchanged object versions."""
+        shards_by_id: dict[str, dict[str, Any]] = {}
+        files: list[tuple[StoragePath, str | None, str]] = []
         na_state_dir = StoragePath(self.nonagentic_root) / "state"
         try:
-            if na_state_dir.exists():
-                for slot_dir in na_state_dir.ls():
-                    try:
-                        for f in slot_dir.ls():
-                            if str(f).endswith(".json"):
-                                na_state_files.append(f)
-                    except Exception:
-                        continue
+            for slot in _listed_objects(na_state_dir):
+                if slot.get("type") != "directory":
+                    continue
+                slot_dir = na_state_dir / slot["name"].rsplit("/", 1)[-1]
+                try:
+                    files.extend((path, version, "chat") for path, version in _list_shard_json_versions(slot_dir))
+                except Exception as err:
+                    logger.debug("Could not list chat slot state %s: %s", slot_dir, err)
         except Exception as err:
             logger.warning("Could not list nonagentic state dir: %s", err)
 
-        ag_ledger_files: list[StoragePath] = []
         ag_ledger_dir = StoragePath(self.agentic_root) / "ledger"
         try:
-            if ag_ledger_dir.exists():
-                for f in ag_ledger_dir.ls():
-                    if str(f).endswith(".json"):
-                        ag_ledger_files.append(f)
+            files.extend((path, version, "agentic") for path, version in _list_shard_json_versions(ag_ledger_dir))
         except Exception as err:
             logger.warning("Could not list agentic ledger dir: %s", err)
 
@@ -1545,16 +1566,26 @@ class SeedRolloutStore:
             if new_key >= prev_key:
                 shards_by_id[shard_id] = entry
 
+        cache = {}
         with ThreadPoolExecutor(max_workers=12) as pool:
-            futs = {pool.submit(self._read_json_safe, f): "chat" for f in na_state_files}
-            for f in ag_ledger_files:
-                futs[pool.submit(self._read_json_safe, f)] = "agentic"
-            for fut in as_completed(futs):
-                mode = futs[fut]
-                doc = fut.result()
+            pending = {}
+            for path, version, mode in files:
+                cached = self._shard_json_cache.get(path)
+                if cached is not None and cached[0] == version:
+                    cache[path] = cached
+                    _merge(cached[1], mode)
+                else:
+                    pending[pool.submit(self._read_shard_json, path, version)] = (path, mode)
+            for future in as_completed(pending):
+                path, mode = pending[future]
+                doc, version = future.result()
                 if doc:
                     _merge(doc, mode)
+                    if version is not None:
+                        cache[path] = (version, doc)
 
+        self._shard_json_cache = cache
+        logger.info("Shard state scan: %d listed, %d object reads", len(files), len(pending))
         return shards_by_id
 
     def _read_parquet_meta(self, path: StoragePath, mode: str) -> tuple[str, str, int, float, list[tuple[Any, ...]]]:

@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -226,3 +228,51 @@ def test_infra_only_pack_stays_in_history_without_entering_production(tmp_path: 
     with st._connect() as conn:
         rows = conn.execute("SELECT grade, completion_tokens FROM rollouts").fetchall()
     assert [(row["grade"], row["completion_tokens"]) for row in rows] == [(1.0, 200)] * len(KEYS)
+
+
+def test_shard_state_cache_tracks_reads_overwrites_and_removals(tmp_path, monkeypatch) -> None:
+    ledger = tmp_path / "agentic" / "ledger"
+    visible = {"state.json": "version-1"}
+    actual = {"state.json": ("version-1", "running")}
+    reads: list[str] = []
+
+    def list_objects(path):
+        if str(path) != str(ledger):
+            return []
+        return [{"name": str(ledger / name), "type": "file", "ETag": version} for name, version in visible.items()]
+
+    def object_for(path):
+        def read():
+            name = Path(path).name
+            reads.append(name)
+            version, phase = actual[name]
+            return SimpleNamespace(
+                data=json.dumps({"shard_id": "fixture", "teacher": TEACHER, "state": phase}).encode(),
+                version=version,
+            )
+
+        return SimpleNamespace(read=read)
+
+    monkeypatch.setattr(store, "_listed_objects", list_objects)
+    monkeypatch.setattr(store, "conditional_object", object_for)
+    st = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(tmp_path / "agentic"),
+        configure_s3=False,
+    )
+
+    assert st._collect_shard_states()["fixture"]["state"] == "running"
+    assert st._collect_shard_states()["fixture"]["state"] == "running"
+    assert reads == ["state.json"]
+
+    visible["state.json"] = "version-2"
+    actual["state.json"] = ("version-3", "complete")
+    assert st._collect_shard_states()["fixture"]["state"] == "complete"
+
+    visible["state.json"] = "version-3"
+    assert st._collect_shard_states()["fixture"]["state"] == "complete"
+    assert reads == ["state.json", "state.json"]
+
+    visible.clear()
+    assert st._collect_shard_states() == {}
