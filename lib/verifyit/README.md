@@ -247,6 +247,15 @@ The rubric decides how the prepared answer is scored:
   judge may name other labels while explaining its verdict.
 
 `label_case = "upper"` matches labels and pairwise verdicts case-insensitively.
+Set `require_committed_answer` to require a separate judge verdict that the candidate endorses its answer
+before the rubric awards credit. For closed-form tasks, `require_single_answer` also rejects conflicting boxes
+or competing final alternatives before a model call. A single exact boxed answer can still take the exact gate.
+
+A checklist can use `answer_fields` to grade an exact JSON object of named answers. A field takes either
+`expected` with optional numeric tolerances or one qualitative `criterion`. All fields must pass.
+A JSON label rubric can use `positive_label_requires_true` to require a separate boolean member before
+awarding the label any credit.
+
 `strip_reasoning_blocks` removes reasoning blocks from the judge's reply before the label or verdict
 is read. A `labels` reply that matches no label or more than one, and a `pairwise` reply without a
 declared verdict, are scored `infra_error`.
