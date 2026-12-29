@@ -46,11 +46,13 @@ from experiments.post_training.task_curation.datasets.tasktrove import calendar 
 from experiments.post_training.task_curation.datasets.tasktrove import (
     instruction_following,
     judged,
-    multichallenge,
     puzzles,
     qa,
 )
 from experiments.post_training.task_curation.datasets.tasktrove import math as math_sources
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
+    sources as multichallenge_sources,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
@@ -62,7 +64,7 @@ from experiments.post_training.task_curation.tests.conversion import (
 FIXTURES = Path(__file__).parent / "fixtures"
 RECIPES = {
     source.name: cast(CurationRecipe, source.config)
-    for module in (math_sources, judged, qa, calendar_sources, instruction_following, multichallenge, puzzles)
+    for module in (math_sources, judged, qa, calendar_sources, instruction_following, multichallenge_sources, puzzles)
     for source in module.sources()
 }
 
@@ -806,13 +808,13 @@ def test_multichallenge_judges_each_source_requirement_against_the_conversation(
     assert isinstance(task.grader, VerifyitGrader)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
-    assert (spec.rubric, spec.context) == (RUBRIC_CHECKLIST, multichallenge.CONTEXT_FILE)
+    assert (spec.rubric, spec.context) == (RUBRIC_CHECKLIST, multichallenge_sources.CONTEXT_FILE)
     source = tomllib.loads(MULTICHALLENGE["tests/judge.toml"].decode())["criterion"]
     assert len(spec.criteria) == len(source) == 4
     assert spec.criteria[1] == "Does the response include exactly eight numbered preparation steps?"
     assert all(criterion["description"].endswith(text) for criterion, text in zip(source, spec.criteria, strict=True))
     verifier = verifier_files(task)
-    assert verifier[multichallenge.CONTEXT_FILE] == MULTICHALLENGE["tests/conversation.txt"]
+    assert verifier[multichallenge_sources.CONTEXT_FILE] == MULTICHALLENGE["tests/conversation.txt"]
     assert verifier["source/judge.toml"] == MULTICHALLENGE["tests/judge.toml"]
     prompt = prompt_of(task)
     assert "heredoc" not in prompt and "[system]" in prompt

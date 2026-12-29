@@ -39,7 +39,7 @@ uv sync --all-packages --extra deploy
 kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
 export BAO_ADDR="http://127.0.0.1:8200"
 export VAULT_ADDR="${BAO_ADDR}"
-bao login -method=oidc -role=operator
+bao login -method=oidc role=operator
 export VAULT_TOKEN="$(bao print token)"
 
 export AWS_ENDPOINT_URL_S3="https://cwobject.com"
