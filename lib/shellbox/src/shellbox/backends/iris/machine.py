@@ -530,6 +530,19 @@ root_key() {
     printf '%s' "$1" | base64 -w 0
 }
 
+root_attributes() {
+    stat -c '%a:%u:%g' -- "$1"
+}
+
+saved_root_attributes() {
+    for record in $baseline; do
+        case "$record" in
+            "m:$1:"*) printf '%s\n' "${record#*"m:$1:"}"; return 0;;
+        esac
+    done
+    return 1
+}
+
 clear_root() {
     if [ ! -d "$1" ] || [ -L "$1" ]; then
         rm -f -- "$1"
@@ -554,6 +567,10 @@ if [ -z "$baseline" ]; then
     for path in "$@"; do
         key=$(root_key "$path")
         baseline="$baseline r:$key"
+        if [ -d "$path" ] && [ ! -L "$path" ]; then
+            attributes=$(root_attributes "$path")
+            baseline="$baseline m:$key:$attributes"
+        fi
     done
 fi
 
@@ -603,6 +620,20 @@ done
 for path in "$@"; do
     clear_root "$path"
     mkdir -p -- "$path"
+    key=$(root_key "$path")
+    attributes=$(root_attributes "$path")
+    if saved=$(saved_root_attributes "$key"); then
+        if [ "$attributes" != "$saved" ]; then
+            if [ "${attributes#*:}" != "${saved#*:}" ]; then
+                chown "${saved#*:}" -- "$path"
+            fi
+            # An explicit numeric mode clears any added special bits.
+            chmod "00${saved%%:*}" -- "$path"
+        fi
+    else
+        [ -n "$capture_baseline" ] || exit 1
+        baseline="$baseline m:$key:$attributes"
+    fi
 done
 printf '%s\n' "$baseline"
 """
