@@ -1752,6 +1752,22 @@ def test_named_judge_checks_fields_before_calling_a_model(reply: str) -> None:
     assert (result.status, result.reward) == (Status.SCORED, 0.0)
 
 
+def test_named_committed_judge_rejects_disavowed_qualitative_field_without_network() -> None:
+    spec = JudgeSpec(
+        rubric="checklist",
+        require_committed_answer=True,
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+    reply = json.dumps({"speed": 3, "effect": "I reject the following conclusion: the fluid speeds up."})
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+
+    assert (result.status, result.reward, result.detail["field"]) == (Status.SCORED, 0.0, "effect")
+
+
 @pytest.mark.parametrize(("field", "score"), [("The fluid speeds up.", 1.0), ("The fluid does not speed up.", 0.0)])
 def test_named_judge_uses_numeric_tolerance_and_only_sends_the_qualitative_field(fake_judge, field: str, score: float):
     fake_judge.replies = [f"SCORE: {score:.0f}"]
