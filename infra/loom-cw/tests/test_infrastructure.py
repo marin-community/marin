@@ -61,6 +61,7 @@ def test_each_owner_gets_a_private_home_volume(stack: RecordingMocks) -> None:
 
 
 def test_pods_run_in_a_vm_without_cluster_credentials(stack: RecordingMocks) -> None:
+    # The VM is the only boundary around agent code. Without it, agents share the node's kernel.
     for spec in stack.specs("StatefulSet").values():
         pod = spec["template"]["spec"]
         assert pod["runtimeClassName"] == "cw-kata-qemu"

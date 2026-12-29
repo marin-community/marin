@@ -13,6 +13,8 @@ import socketserver
 import subprocess
 
 LOOM_PORT = 7878
+# `kubeContext` in Pulumi.cw-us-east-02a.yaml, the only stack.
+KUBE_CONTEXT = "marin-gpu_US-EAST-02A"
 
 
 class Tunnel(socketserver.ThreadingTCPServer):
@@ -23,7 +25,7 @@ class Tunnel(socketserver.ThreadingTCPServer):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("owner", help="short name from `owners` in the stack config")
-    parser.add_argument("--context", default="marin-gpu_US-EAST-02A")
+    parser.add_argument("--context", default=KUBE_CONTEXT)
     parser.add_argument("--port", type=int, default=LOOM_PORT, help="local port")
     args = parser.parse_args()
 

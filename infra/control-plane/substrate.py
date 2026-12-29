@@ -590,7 +590,8 @@ def build_control_plane_network_policies() -> dict[str, list[dict[str, Any]]]:
             "apiVersion": "networking.k8s.io/v1",
             "kind": "NetworkPolicy",
             "metadata": {
-                # The name stays the same so that an update replaces the earlier, wider policy.
+                # Do not rename: `kubectl apply` keeps the policy with the old name, and Kubernetes
+                # joins the allow rules of the two.
                 "name": "loom-allow-ingress-egress",
                 "namespace": LOOM_NAMESPACE,
                 "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
