@@ -4,7 +4,9 @@
 """The shipped Praha TikZ grader scores every answer and never exits nonzero."""
 
 import io
+import json
 import subprocess
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
@@ -162,3 +164,11 @@ def test_compile_to_png_reports_a_compiler_timeout_as_no_render(monkeypatch, tmp
 
 def test_similarity_reports_an_undecodable_raster_as_none():
     assert grader.similarity(b"not a png", b"not a png") is None
+
+
+def test_the_grader_reads_only_the_declared_answer_path(monkeypatch):
+    """The shipped script names no fallback file, so it cannot read a path the prompt never asked for."""
+    assert grader.answer_file({"answer_path": "/workspace/answer.txt"}) == Path("/workspace/answer.txt")
+    monkeypatch.setenv("VERIFY_TASK_CONFIG", json.dumps({"form": "figure"}))
+    with pytest.raises(ValueError, match="answer_path"):
+        grader.main()

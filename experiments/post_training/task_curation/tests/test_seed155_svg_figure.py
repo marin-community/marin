@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
@@ -96,3 +97,11 @@ def test_the_shipped_script_scores_the_staged_answer(tmp_path):
 
     assert json.loads(completed.stdout.splitlines()[0])["reason"] == "drawing_present"
     assert completed.stdout.splitlines()[1] == "1.0000"
+
+
+def test_the_shipped_script_reads_only_the_declared_answer_path(monkeypatch):
+    """A config without the task's own answer path is a malformed task, not a different file to read."""
+    assert svg_grader.answer_file({"answer_path": "/workspace/drawing.svg"}) == Path("/workspace/drawing.svg")
+    monkeypatch.setenv("VERIFY_TASK_CONFIG", json.dumps({"canvas": [480.0, 360.0]}))
+    with pytest.raises(ValueError, match="answer_path"):
+        svg_grader.main()

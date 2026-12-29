@@ -71,6 +71,8 @@ def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task(pr
         "forbid_text": forbid_text,
         "min_ink": svg_figure.DEFAULT_MIN_INK,
     }
+    assert task.output_paths == (config["answer_path"],)
+    assert config["answer_path"] in task.context.events[0].content
 
 
 def test_crawlshark_recipe_rejects_qc_bad_and_content_screened_rows():

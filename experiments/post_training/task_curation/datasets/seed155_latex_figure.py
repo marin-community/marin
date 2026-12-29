@@ -15,6 +15,10 @@ The grader always scores: a document that does not compile, a compile that excee
 answer with no figure, and a reference the environment cannot compile all score ``0.0`` with a reason
 instead of exiting nonzero. Only a missing ``pdflatex`` is an environment failure, which exits
 nonzero so the runtime reports infrastructure rather than a zero.
+
+The answer file is the task's own declaration: the grader reads ``answer_path`` from
+``VERIFY_TASK_CONFIG`` and names no fallback, so it can never read a workspace file the prompt did not
+ask for.
 """
 
 import io
@@ -193,10 +197,22 @@ def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
     }
 
 
+def answer_file(config: dict) -> Path:
+    """The file the task declares as its answer.
+
+    A config that declares none is a malformed task: the grader has no declared file to read, and
+    inventing one would grade a path the prompt never named.
+    """
+    declared = config.get("answer_path")
+    if not isinstance(declared, str) or not declared.startswith("/"):
+        raise ValueError(f"the grader config declares no absolute answer_path, got {declared!r}")
+    return Path(declared)
+
+
 def main() -> None:
-    """Read the grader's configuration and the staged answer, then write the reward on stdout."""
+    """Read the grader's configuration and the declared answer, then write the reward on stdout."""
     config = json.loads(os.environ["VERIFY_TASK_CONFIG"])
-    answer_path = Path(config.get("answer_path", "/app/answer.txt"))
+    answer_path = answer_file(config)
     text = answer_path.read_text(errors="replace") if answer_path.is_file() else ""
     with tempfile.TemporaryDirectory(prefix="latex-grade-") as scratch:
         reward, detail = score(text, config, Path(scratch))

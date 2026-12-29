@@ -7,6 +7,10 @@ The answer must carry one SVG element that ``rsvg-convert`` rasterizes on the co
 not use a ``<text>`` element when the prompt forbids text, and must draw something: a document that
 rasterizes to an empty canvas does not count. Grading runs as a script in the agent's own machine, so it
 needs only ``rsvg-convert`` and Pillow from the environment.
+
+The answer file is the task's own declaration: the grader reads ``answer_path`` from
+``VERIFY_TASK_CONFIG`` and names no fallback, so it can never read a workspace file the prompt did not
+ask for.
 """
 
 import io
@@ -105,10 +109,22 @@ def score(answer: str, config: dict, workdir: Path) -> tuple[float, dict]:
     return evaluate(svg, raster, config)
 
 
+def answer_file(config: dict) -> Path:
+    """The file the task declares as its answer.
+
+    A config that declares none is a malformed task: the grader has no declared file to read, and
+    inventing one would grade a path the prompt never named.
+    """
+    declared = config.get("answer_path")
+    if not isinstance(declared, str) or not declared.startswith("/"):
+        raise ValueError(f"the grader config declares no absolute answer_path, got {declared!r}")
+    return Path(declared)
+
+
 def main() -> None:
-    """Read the grader's configuration and the staged answer, then write the reward on stdout."""
+    """Read the grader's configuration and the declared answer, then write the reward on stdout."""
     config = json.loads(os.environ["VERIFY_TASK_CONFIG"])
-    answer_path = Path(config.get("answer_path", "/app/answer.txt"))
+    answer_path = answer_file(config)
     text = answer_path.read_text(errors="replace") if answer_path.is_file() else ""
     with tempfile.TemporaryDirectory(prefix="svg-grade-") as scratch:
         reward, detail = score(text, config, Path(scratch))
