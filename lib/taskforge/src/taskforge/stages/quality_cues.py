@@ -15,10 +15,10 @@ from taskforge.effects.context import Context
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
 from taskforge.llm.policy import LLMPolicy, ReasoningEffort
 from taskforge.model.llm import FinishReason, Message, Role
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityResult, QualityStatus
 from taskforge.policy import Prompt
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
-from taskforge.stages.quality import PHYSICS_FAMILY, checked, visible_text
+from taskforge.stages.quality import checked, visible_text
 
 
 class CueRule(StrEnum):
@@ -47,12 +47,12 @@ async def semantic_cues(
     client: InferenceClient | None,
     *,
     document_only: bool,
-    family: str = "",
+    profile: QualityProfile = QualityProfile.DEFAULT,
 ) -> QualityResult:
     if client is None:
         return unmeasured_cues("no_review_model")
     visible = visible_text(task)
-    instructions = prompt.render(document_only=str(document_only).lower(), family=family or "unspecified")
+    instructions = prompt.render(document_only=str(document_only).lower(), profile=profile)
     request = InferenceRequest(
         (
             Message(Role.SYSTEM, instructions),
@@ -89,9 +89,13 @@ async def semantic_cues(
             for finding in dict.fromkeys(findings)
             if (not document_only or finding.rule is not CueRule.KNOWLEDGE_SCOPE)
             and (
-                family == PHYSICS_FAMILY or finding.rule not in {CueRule.PAPER_DEPENDENCE, CueRule.FORMULA_SUBSTITUTION}
+                profile is QualityProfile.PHYSICS
+                or finding.rule not in {CueRule.PAPER_DEPENDENCE, CueRule.FORMULA_SUBSTITUTION}
             )
-            and (family in {"imo-answerbench", "imo-proofbench"} or finding.rule is not CueRule.TEXTBOOK_RESULT)
+            and (
+                profile in {QualityProfile.CLOSED_FORM, QualityProfile.PROOF}
+                or finding.rule is not CueRule.TEXTBOOK_RESULT
+            )
         ),
     )
 
@@ -100,9 +104,9 @@ def unmeasured_cues(reason: str) -> QualityResult:
     return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED, (QualityFinding(reason, "cue review"),))
 
 
-def split_semantic_checks(result: QualityResult, family: str) -> tuple[QualityResult, ...]:
+def split_semantic_checks(result: QualityResult, profile: QualityProfile) -> tuple[QualityResult, ...]:
     """Record formula-only tasks as a signal independent of rejectable cue findings."""
-    if family != PHYSICS_FAMILY:
+    if profile is not QualityProfile.PHYSICS:
         return (result,)
     if result.status is QualityStatus.UNMEASURED:
         return result, QualityResult(QualityCheck.FORMULA_SUBSTITUTION, QualityStatus.UNMEASURED)

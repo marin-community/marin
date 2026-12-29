@@ -12,11 +12,11 @@ from taskcompendium.models import ScriptGrader, TaskSpec, VerifyitGrader, judge_
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.spec import JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
 
-from taskforge.model.quality import QualityFinding
+from taskforge.model.quality import QualityFinding, QualityProfile
 
-PROOF_FAMILY = "imo-proofbench"
-CLOSED_FORM_FAMILY = "imo-answerbench"
-GRADED_FAMILY = "quality.family"
+QUALITY_PROFILE = "quality.profile"
+ENFORCE_QUALITY = "quality.enforce"
+SCRIPT_NETWORK_ACCESS = "script_network_access"
 PROOF_SCORES: Mapping[str, float] = MappingProxyType(
     {
         "COMPLETE": 1.0,
@@ -88,7 +88,7 @@ def uses_script(task: TaskSpec) -> bool:
 
 def script_source_issue(path: str, source: str) -> str | None:
     if not path.endswith(".py"):
-        return "script_network_access" if EXTERNAL_COMMAND.search(source) or API_KEY.search(source) else None
+        return SCRIPT_NETWORK_ACCESS if EXTERNAL_COMMAND.search(source) or API_KEY.search(source) else None
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -101,26 +101,28 @@ def script_source_issue(path: str, source: str) -> str | None:
         else:
             imports = ()
         if any(module.partition(".")[0] in NETWORK_MODULES for module in imports):
-            return "script_network_access"
+            return SCRIPT_NETWORK_ACCESS
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
             and (API_KEY.fullmatch(node.value) or EXTERNAL_COMMAND.search(node.value))
         ):
-            return "script_network_access"
+            return SCRIPT_NETWORK_ACCESS
     return None
 
 
-def grader_contract_findings(task: TaskSpec, family: str) -> tuple[QualityFinding, ...]:
+def grader_contract_findings(
+    task: TaskSpec, profile: QualityProfile, *, enforce_scripts: bool = False
+) -> tuple[QualityFinding, ...]:
     findings = []
-    if family == PROOF_FAMILY:
+    if profile is QualityProfile.PROOF:
         findings.extend(QualityFinding(code, "grader") for code in proof_grader_issues(task))
-    if family == CLOSED_FORM_FAMILY:
+    if profile is QualityProfile.CLOSED_FORM:
         grader = task.grader
         spec = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) else None
         if not isinstance(spec, MathSpec | JudgeSpec):
             findings.append(QualityFinding("closed_form_requires_math_or_judge", "grader"))
-    if family and uses_script(task):
+    if enforce_scripts and uses_script(task):
         for resource in task.resources.verifier:
             if not resource.path.endswith((".py", ".sh", ".bash")):
                 continue

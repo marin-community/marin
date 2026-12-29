@@ -14,7 +14,7 @@ from verifyit.spec import MathSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityResult, QualityStatus
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
 from taskforge.stages.quality_contract import (
@@ -70,12 +70,12 @@ def test_proofbench_requires_the_same_reward_labels_and_instructions() -> None:
 
 def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote_judges() -> None:
     math = arithmetic_task(grader=verifyit_package(MathSpec("208")).grader)
-    assert not grader_contract_findings(math, "imo-answerbench")
+    assert not grader_contract_findings(math, QualityProfile.CLOSED_FORM)
     grader = ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine())
     source = b"from urllib.request import Request\nfrom os import getenv\nkey = getenv('JUDGE_API_KEY')\n"
     resources = ResourceGroups(verifier=(inline_resource("grade.py", source),))
     script = arithmetic_task(grader=grader, resources=resources)
-    assert grader_contract_findings(script, "imo-answerbench") == (
+    assert grader_contract_findings(script, QualityProfile.CLOSED_FORM, enforce_scripts=True) == (
         QualityFinding("closed_form_requires_math_or_judge", "grader"),
         QualityFinding("script_network_access", "grade.py"),
     )
@@ -127,6 +127,6 @@ def test_formula_flag_stays_separate_from_rejectable_cues() -> None:
     result = QualityResult(
         QualityCheck.SEMANTIC_CUES, QualityStatus.FAIL, (QualityFinding("formula_substitution", "question"),)
     )
-    cues, formula = split_semantic_checks(result, "physics-verified")
+    cues, formula = split_semantic_checks(result, QualityProfile.PHYSICS)
     assert cues.status is QualityStatus.PASS
     assert formula.status is QualityStatus.FLAGGED

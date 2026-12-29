@@ -8,12 +8,12 @@ from taskcompendium.models import CONVERSATION_ANSWERS
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.model.quality import QualityCheck, QualityStatus
-from taskforge.model.review import Accept, Modify
+from taskforge.model.review import Accept, Modify, ValidationResult
 from taskforge.model.workpiece import Workpiece
 from taskforge.resources.bundle import Resources
 from taskforge.stages.exits import Decided
 from taskforge.stages.quality import CANONICAL_REPLY_REQUEST, REQUIRE_CANONICAL_REPLY
-from taskforge.stages.quality_contract import GRADED_FAMILY
+from taskforge.stages.quality_contract import ENFORCE_QUALITY
 
 
 def needs_canonical_reply(workpiece: Workpiece, decision: Accept | Modify) -> bool:
@@ -26,6 +26,17 @@ def needs_canonical_reply(workpiece: Workpiece, decision: Accept | Modify) -> bo
         return True
     return not any(
         check.check is QualityCheck.ORACLE and check.status is QualityStatus.PASS for check in evidence.quality.checks
+    )
+
+
+def failed_checks(result: ValidationResult | None) -> tuple[str, ...]:
+    if result is None or result.quality is None:
+        return ()
+    return tuple(
+        f"Quality check {check.check}: {finding.rule} at {finding.location}"
+        for check in result.quality.checks
+        if check.status is QualityStatus.FAIL
+        for finding in check.findings
     )
 
 
@@ -49,24 +60,11 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
             decision = Modify((*decision.reasons, CANONICAL_REPLY_REQUEST))
         else:
             decision = Modify((CANONICAL_REPLY_REQUEST,))
-    if isinstance(decision, Accept) and config.policy.setting(GRADED_FAMILY, str):
+    if isinstance(decision, Accept) and config.policy.setting(ENFORCE_QUALITY, bool):
         target = workpiece.accepted_submission(decision)
         selected = workpiece.evidence_for(target) if target is not None else None
-        if selected is not None and selected.quality is not None:
-            blocking = tuple(
-                f"Quality check {check.check}: {finding.rule} at {finding.location}"
-                for check in selected.quality.checks
-                if check.status is QualityStatus.FAIL
-                for finding in check.findings
-            )
-            if blocking:
-                return Decided(Modify(blocking), discard_baseline=decision.revert)
-    if isinstance(decision, Modify) and result.quality is not None:
-        findings = tuple(
-            f"Quality check {check.check}: {finding.rule} at {finding.location}"
-            for check in result.quality.checks
-            if check.status is QualityStatus.FAIL
-            for finding in check.findings
-        )
-        decision = replace(decision, findings=(*decision.findings, *findings))
+        if blocking := failed_checks(selected):
+            return Decided(Modify(blocking), discard_baseline=decision.revert)
+    if isinstance(decision, Modify):
+        decision = replace(decision, findings=(*decision.findings, *failed_checks(result)))
     return Decided(decision, discard_baseline=discard_baseline)

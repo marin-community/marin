@@ -36,6 +36,7 @@ from taskforge.model.quality import (
     ChoiceObservation,
     QualityCheck,
     QualityFinding,
+    QualityProfile,
     QualityResult,
     QualityStatus,
     TaskQuality,
@@ -76,7 +77,6 @@ AUTHOR_SCAFFOLD = re.compile(
 )
 FIELD_LINE = re.compile(r"(?m)^\s*(?:[-*]\s+)?([A-Za-z][\w -]{0,48}):\s*(.+)$")
 FUNCTION_WORDS = frozenset({"the", "and", "of", "with", "for", "from", "a", "in", "an", "to", "by", "is", "that"})
-PHYSICS_FAMILY = "physics-verified"
 EVAL_LABELS = re.compile(r"\b(?:COMPLIANT|FORGETFUL|TOO_EASY|TOO_HARD|IN_BAND)\b")
 KNOWLEDGE_CUES = re.compile(
     r"\b(?:use only (?:the |this |these |provided |supplied )*(?:document|passage|excerpt|text|message|reference)"
@@ -202,7 +202,9 @@ def field_leaks(reply: str, visible: Sequence[tuple[str, str]]) -> tuple[Quality
     return tuple(hits)
 
 
-def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]], *, family: str = "") -> QualityResult:
+def visible_leaks(
+    task: TaskSpec, visible: Sequence[tuple[str, str]], *, profile: QualityProfile = QualityProfile.DEFAULT
+) -> QualityResult:
     leaks = []
     judge = judge_spec(task.grader)
     try:
@@ -228,13 +230,17 @@ def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]], *, family:
         normalized = f" {' '.join(tokens)} "
         if any(f" {criterion} " in normalized for criterion in rubric):
             leaks.append(QualityFinding("rubric_overlap", location))
-    if family == PHYSICS_FAMILY and reply:
+    if profile is QualityProfile.PHYSICS and reply:
         leaks.extend(field_leaks(reply, visible))
     return checked(QualityCheck.VISIBLE_LEAK, leaks)
 
 
 def visible_checks(
-    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool, family: str = ""
+    task: TaskSpec,
+    visible: Sequence[tuple[str, str]],
+    *,
+    document_only: bool,
+    profile: QualityProfile = QualityProfile.DEFAULT,
 ) -> tuple[QualityResult, ...]:
     awareness = [
         QualityFinding("visible_evaluation_cue", location)
@@ -258,7 +264,7 @@ def visible_checks(
             if document_only
             else checked(QualityCheck.KNOWLEDGE_SCOPE, restriction)
         ),
-        visible_leaks(task, visible, family=family),
+        visible_leaks(task, visible, profile=profile),
     )
 
 
@@ -393,7 +399,12 @@ def path_check(task: TaskSpec) -> QualityResult:
 
 
 def task_quality(
-    submission: Submission, controls: tuple[ControlResult, ...], *, document_only: bool, family: str = ""
+    submission: Submission,
+    controls: tuple[ControlResult, ...],
+    *,
+    document_only: bool,
+    profile: QualityProfile = QualityProfile.DEFAULT,
+    enforce_scripts: bool = False,
 ) -> TaskQuality:
     """Build deterministic findings from the precise submission Validate measured."""
     task = submission.task
@@ -401,12 +412,15 @@ def task_quality(
     choice, observation = choice_check(task, visible)
     return TaskQuality(
         (
-            *visible_checks(task, visible, document_only=document_only, family=family),
+            *visible_checks(task, visible, document_only=document_only, profile=profile),
             choice,
             oracle_check(submission, controls),
             path_check(task),
             resource_check(task),
-            checked(QualityCheck.GRADER_CONTRACT, grader_contract_findings(task, family)),
+            checked(
+                QualityCheck.GRADER_CONTRACT, grader_contract_findings(task, profile, enforce_scripts=enforce_scripts)
+            ),
         ),
         observation,
+        profile=profile,
     )

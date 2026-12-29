@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run negative controls through the same grading contract as candidate tasks."""
+"""Replay grading regressions through the same contract as candidate tasks."""
 
 import asyncio
 import json
@@ -35,6 +35,7 @@ from taskforge.model.controls import Candidate
 from taskforge.model.quality import (
     QualityCheck,
     QualityFinding,
+    QualityProfile,
     QualityResult,
     QualityStatus,
     ReplayObservation,
@@ -43,7 +44,6 @@ from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
 from taskforge.stages.quality import (
     FIELD_LINE,
-    PHYSICS_FAMILY,
     canonical_reply,
     checked,
     read_choices,
@@ -51,7 +51,7 @@ from taskforge.stages.quality import (
     visible_text,
     words,
 )
-from taskforge.stages.quality_contract import CLOSED_FORM_FAMILY, uses_script
+from taskforge.stages.quality_contract import uses_script
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -118,10 +118,10 @@ def scalar_reply(reply: str) -> str | None:
     return None
 
 
-def script_probes(task: TaskSpec, family: str = "") -> tuple[GraderProbe, ...]:
+def script_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
-    math = family == CLOSED_FORM_FAMILY and isinstance(spec, MathSpec)
-    if not uses_script(task) and not math and family != PHYSICS_FAMILY:
+    math = profile is QualityProfile.CLOSED_FORM and isinstance(spec, MathSpec)
+    if not uses_script(task) and not math and profile is not QualityProfile.PHYSICS:
         return ()
     try:
         reply = canonical_reply(task)
@@ -164,8 +164,8 @@ def script_probes(task: TaskSpec, family: str = "") -> tuple[GraderProbe, ...]:
     return tuple(probes)
 
 
-def replay_candidates(task: TaskSpec, family: str = "") -> tuple[GraderProbe, ...]:
-    """Build low-information replies and identify choice probes that guess the key."""
+def replay_candidates(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
+    """Build negative, positive and format probes from the permitted evidence."""
     if isinstance(task.grader, NoGrader):
         return ()
     if task.answer_type not in CONVERSATION_ANSWERS or task.answer_type is AnswerType.NATIVE_ACTION:
@@ -182,7 +182,7 @@ def replay_candidates(task: TaskSpec, family: str = "") -> tuple[GraderProbe, ..
     return (
         *(GraderProbe(label, formatted(task, text) if text else "") for label, text in (*BASELINE, *extras)),
         *choice_probes(task),
-        *script_probes(task, family),
+        *script_probes(task, profile),
     )
 
 
@@ -217,10 +217,10 @@ async def replay_one(ctx: Context, spec: TaskRolloutSpec, probe: GraderProbe) ->
 
 
 async def replay_grader(
-    ctx: Context, spec: TaskRolloutSpec, family: str = ""
+    ctx: Context, spec: TaskRolloutSpec, profile: QualityProfile = QualityProfile.DEFAULT
 ) -> tuple[QualityResult, tuple[ReplayObservation, ...]]:
     """Grade each reply per key-match case and retain an observation for each named probe."""
-    candidates = replay_candidates(spec.task, family)
+    candidates = replay_candidates(spec.task, profile)
     if not candidates:
         return QualityResult(QualityCheck.GRADER_REPLAY, QualityStatus.NOT_APPLICABLE), ()
     unique = {(probe.reply, probe.expectation): probe for probe in candidates}

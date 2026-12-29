@@ -28,7 +28,7 @@ from taskforge.lowering import (
 from taskforge.model.controls import Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityResult, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityResult, QualityStatus
 from taskforge.model.review import (
     AdversaryFinding,
     AdversaryResult,
@@ -50,7 +50,7 @@ from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
 from taskforge.stages.quality import checked, task_quality
-from taskforge.stages.quality_contract import GRADED_FAMILY, grader_contract_findings
+from taskforge.stages.quality_contract import ENFORCE_QUALITY, QUALITY_PROFILE, grader_contract_findings
 from taskforge.stages.quality_cues import semantic_cues, split_semantic_checks
 from taskforge.stages.quality_replay import replay_grader
 from taskforge.stages.summary import task_manifest
@@ -282,8 +282,14 @@ async def assess_quality(
     if floor < 0:
         raise ValueError("The quality context token floor cannot be negative")
     documents = policy.setting("quality.document_only", bool)
-    family = policy.setting(GRADED_FAMILY, str)
-    basic = task_quality(submission, evidence.controls, document_only=documents, family=family)
+    profile = QualityProfile(policy.setting(QUALITY_PROFILE, str))
+    basic = task_quality(
+        submission,
+        evidence.controls,
+        document_only=documents,
+        profile=profile,
+        enforce_scripts=policy.setting(ENFORCE_QUALITY, bool),
+    )
     measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
     async with asyncio.TaskGroup() as group:
@@ -294,11 +300,11 @@ async def assess_quality(
                 policy.prompt("quality.cue_review"),
                 semantic_client,
                 document_only=documents,
-                family=family,
+                profile=profile,
             )
         )
         replay = (
-            group.create_task(replay_grader(ctx, spec, family))
+            group.create_task(replay_grader(ctx, spec, profile))
             if spec is not None and policy.setting("quality.replay_grader", bool)
             else None
         )
@@ -309,7 +315,7 @@ async def assess_quality(
     )
     checks = (
         *basic.checks,
-        *split_semantic_checks(semantic.result(), family),
+        *split_semantic_checks(semantic.result(), profile),
         context_check(measured, floor),
         replay_check,
     )
@@ -320,8 +326,8 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
-    family = config.policy.setting(GRADED_FAMILY, str)
-    if grader_contract_findings(submission.task, family):
+    profile = QualityProfile(config.policy.setting(QUALITY_PROFILE, str))
+    if grader_contract_findings(submission.task, profile, enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool)):
         evidence = ValidationResult(
             submission.digest,
             (),

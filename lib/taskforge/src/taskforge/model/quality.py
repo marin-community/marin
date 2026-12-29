@@ -7,6 +7,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 
+class QualityProfile(StrEnum):
+    DEFAULT = "default"
+    CLOSED_FORM = "closed_form"
+    PROOF = "proof"
+    PHYSICS = "physics"
+
+
 class QualityCheck(StrEnum):
     EVAL_AWARENESS = "eval_awareness"
     KNOWLEDGE_SCOPE = "knowledge_scope"
@@ -65,3 +72,4 @@ class TaskQuality:
     checks: tuple[QualityResult, ...]
     choice: ChoiceObservation | None = None
     replay: tuple[ReplayObservation, ...] = ()
+    profile: QualityProfile = QualityProfile.DEFAULT
