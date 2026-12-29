@@ -323,6 +323,20 @@ across runs because the endpoint can change. The
 it reports aggregate accuracy only at 90% scored coverage or higher. Keep
 calibration and replay results in a linked artifact.
 
+## Published SWE-rebench cohorts
+
+A sealed SWE-rebench package carries its grading controller, so a repaired
+controller has to travel with the cohort rather than with the library. The
+[sealed declaration][sealed] replaces the published controller and re-binds the
+integrity contract's hashes on import, and `offline_oracle_wave.py` grades the
+official fix of every row with the network cut off. `--variant published` keeps
+the release's own controller, which attributes a failure to the `test_output.log`
+overwrite rather than to the test, and `--online` tells an internet-dependent
+test apart from a task that fails either way. `rebuild_release.py` writes a
+release that embeds the maintained grader and retains only the rows whose
+official fix passed offline, and it refuses to publish a wave that did not reach
+every row.
+
 ## Sources without oracle solutions
 
 Some sources ship no oracle solution: every row has `has_solution` false, or its
@@ -604,6 +618,7 @@ image for its grader.
 [pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
 [source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
+[sealed]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/swe_rebench_v2/sealed.py
 [sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py
 [tool-calibration]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/scripts/calibrate_tool_judge.py
 [verification]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md#verification-trials

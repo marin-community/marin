@@ -6,10 +6,12 @@
 Prebuilt sources import the full upstream training population published in private open-athena
 releases under the #155 repair commit. The crawlshark source is a CurationRecipe directly over the
 pinned upstream train parquet files because its upstream split is much larger than a TaskSpec export.
+Its grader checks the constraints the prompt states - one rasterizable SVG on the declared canvas, no
+text when the prompt forbids it, and a drawing that is not blank - because those prompts describe a
+drawing rather than supply one to match.
 License receipts quote the license line recorded from the upstream source's license declaration.
 """
 
-import gzip
 import json
 import re
 from functools import partial
@@ -30,7 +32,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
-from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets import seed155_svg_figure as svg_figure
 from experiments.post_training.task_curation.datasets.seed155_pin_release import (
@@ -43,8 +44,8 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_VERSION = "2026.12.25.2"
-RESOLVED_AT = "2026-12-25T18:00:00+00:00"
+RELEASE_VERSION = "2026.12.26.1"
+RESOLVED_AT = "2026-12-26T16:00:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
 _release = partial(
@@ -70,7 +71,7 @@ CRAWLSHARK_PROMPT = (
     "Use your final message to confirm the file is ready."
 )
 CRAWLSHARK_ANSWER_PATH = "/workspace/drawing.svg"
-CRAWLSHARK_REFERENCE_RESOURCE = "reference.svg.gz"
+TEXT_PROHIBITION = re.compile(r"(?i)\bno\b[^.]{0,80}\btext\b|\bwithout\s+(?:any\s+)?text\b")
 CRAWLSHARK_GRADER_SOURCE = Path(__file__).with_name("seed155_svg_figure.py").read_text()
 CRAWLSHARK_QC_BAD_IDS = frozenset(
     {
@@ -97,7 +98,7 @@ LEAK_MARKERS = ("## Official Solution", "<|assistant|>", "<current_work>", "<sum
 
 
 def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """One drawn SVG task: the upstream prompt plus its reference drawing's grader."""
+    """One drawn SVG task: the upstream prompt plus a grader for the constraints it states."""
     identifier = str(row.data.get("id") or "")
     if identifier in CRAWLSHARK_QC_BAD_IDS:
         return source_defect("atlas_qc_bad", "the row is a previously rejected Atlas QC-bad task")
@@ -116,8 +117,8 @@ def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | I
     config = {
         "answer_path": CRAWLSHARK_ANSWER_PATH,
         "canvas": [width, height],
-        "forbid_text": True,
-        "reference_path": f"/tests/{CRAWLSHARK_REFERENCE_RESOURCE}",
+        "forbid_text": TEXT_PROHIBITION.search(task) is not None,
+        "min_ink": svg_figure.DEFAULT_MIN_INK,
     }
     grader = ScriptGrader(
         argv=("python3", "-c", CRAWLSHARK_GRADER_SOURCE),
@@ -139,9 +140,7 @@ def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | I
             )
         ),
         environment_requirements=docker_environment(CRAWLSHARK_DOCKERFILE),
-        resources=ResourceGroups(
-            verifier=(inline_resource(CRAWLSHARK_REFERENCE_RESOURCE, gzip.compress(reference.encode(), mtime=0)),)
-        ),
+        resources=ResourceGroups(verifier=()),
         output_paths=(CRAWLSHARK_ANSWER_PATH,),
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
@@ -163,21 +162,23 @@ def sources() -> list[RlDataSource]:
             ("agentic", "tikz", "latex"),
             (
                 "Full upstream training split of Praha-Labs/tikz-qwen4-datikz-422k converted to canonical"
-                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,959 published tasks, 33 dropped"
-                " (14 by the content/leak screen and 19 Atlas QC BAD rows). Upstream pin"
+                " TaskSpecs with the #155 repair: 401,992 upstream rows, 401,543 published tasks, 449"
+                " dropped (33 Atlas QC BAD rows and screen hits, 416 references the source's LaTeX"
+                " toolchain cannot compile). Upstream pin"
                 " ['Praha-Labs/tikz-qwen4-datikz-422k@e28d09cbdd717dfc0cb3e7b219135132fd446bf3']. Private"
                 " canonical release"
-                " open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65@"
-                "141ec3c60d1897a6e76da0218a5eb924821da6fb."
+                "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repaired-20261226-v1@b0a263348d5f18019e4479995c121ce0005064e5."
+                " The LaTeX/TikZ grader compiles an authored preamble as written and scores 0.0 with a"
+                " reason instead of exiting nonzero."
             ),
-            "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65",
-            "141ec3c60d1897a6e76da0218a5eb924821da6fb",
-            401959,
-            "3b0853cca31d2f2f115d0ef79c86e5366f28cf3f52068038458cadfe564464bf",
+            "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repaired-20261226-v1",
+            "b0a263348d5f18019e4479995c121ce0005064e5",
+            401543,
+            "d058b7fbcd51334b696dfbe5fd93a5ff110603ac35ee29c774c3b97cf21d3eb6",
             ["apache-2.0"],
-            "license: apache-2.0",
+            "Upstream source license: apache-2.0",
             upstream_rows=401992,
-            filter_reason=ReductionReason.CONTENT_FILTER,
+            filter_reason=ReductionReason.FAILED_REPAIR,
             manifest_subset_rows=20000,
         ),
         _release(
@@ -266,7 +267,9 @@ def sources() -> list[RlDataSource]:
                     " upstream train parquet files (all 20 configurations including the expanded icons"
                     " collection; 1,603,138 train rows; 10 Atlas QC BAD rows withheld, 1,603,128 published tasks) is"
                     " screened and converted with the #155 SVG workspace repair and"
-                    " its reference drawing grader; validation/test splits are eval holdouts. #155 manifest"
+                    " a grader for the constraints each prompt states (declared canvas, no text where the"
+                    " prompt forbids it, a drawing that is not blank); validation/test splits are eval holdouts."
+                    " #155 manifest"
                     " subset provenance: provenance only, not a cap."
                 ),
             ),
