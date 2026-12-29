@@ -204,6 +204,8 @@ def test_infra_only_pack_stays_in_history_without_entering_production(tmp_path: 
     sid = "v62-programgym_programgym_1648__inkling-2-small-h100__001"
     pack = root / "rollouts" / f"{sid}.parquet"
     _write_agentic_manifest(root / "manifest.v62.parquet", [sid])
+    superseded = "v50-other-programgym_programgym_1648__inkling-2-small-h100__001"
+    _write_rollout_parquet(root / "rollouts" / f"{superseded}.parquet", shard_id=superseded, grade=0.0, outcome="graded")
     _write_rollout_parquet(
         pack, shard_id=sid, grade=None, outcome="infra_error", error_class="ConnectionError", completion_tokens=0
     )
@@ -215,7 +217,7 @@ def test_infra_only_pack_stays_in_history_without_entering_production(tmp_path: 
     )
     st.refresh()
     with st._connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM rollout_rows").fetchone()[0] == len(KEYS)
+        assert conn.execute("SELECT COUNT(*) FROM rollout_rows").fetchone()[0] == 2 * len(KEYS)
         assert conn.execute("SELECT COUNT(*) FROM rollouts").fetchone()[0] == 0
 
     _write_rollout_parquet(pack, shard_id=sid, grade=1.0, outcome="graded")

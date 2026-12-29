@@ -1987,8 +1987,6 @@ class SeedRolloutStore:
                 LEFT JOIN indexed_files f ON f.path = r.parquet_path
                 LEFT JOIN shards s ON s.shard_id = r.shard_id
                 LEFT JOIN shards sf ON sf.shard_id = f.shard_id
-                LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
-                WHERE failures.parquet_path IS NULL
             ),
             -- Evaluate the canonical choice once per ranked row before joining its payload.
             selected AS MATERIALIZED (
@@ -2039,6 +2037,10 @@ class SeedRolloutStore:
             FROM selected
             JOIN rollout_rows r ON r.rowid = selected.raw_id
             LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
+            -- Filter after canonical selection so older grades cannot reappear.
+            LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
+            WHERE failures.parquet_path IS NULL
+               OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL
             """
         )
 
