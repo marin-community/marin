@@ -13,8 +13,8 @@ but cannot be published.
 Run it in region, next to the release and the wave results::
 
     uv run python -m experiments.post_training.task_curation.datasets.swe_rebench_v2.rebuild_release \
-        --source-repo open-athena/swe-rebench-v2-1-repaired-release-20261211-v1 \
-        --source-revision 2e60e03b38381e916f7a57c05b25e4ce5d98de9c \
+        --source-repo open-athena/swe-rebench-v2-1-repaired-release-20261226-v1 \
+        --source-revision 03df5ad508bb3b4a6c0a9e937b315466b46dc4cc \
         --wave repaired-offline.jsonl --output /tmp/rebuilt \
         --repo open-athena/swe-rebench-v2-1-repaired-release-20261228-v1
 """
@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 from collections import Counter
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -40,6 +41,7 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repa
     GraderRepair,
     repair_embedded_grader,
     reseal_row,
+    unseal_row,
 )
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.offline_oracle_wave import (
     TASKS_FILENAME,
@@ -49,14 +51,28 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2.offline_ora
 
 REWRITTEN = (CONTROLLER, SHARED_CONTROLLER, SOURCE_INPUT)
 RESOURCE_GROUPS = ("all", "worker", "verifier", "oracle")
+MANIFEST_FILENAME = "manifest.json"
+
+
+@dataclass(frozen=True)
+class ReleaseManifest:
+    """What a rebuilt release retains and why."""
+
+    source_sha256: str
+    rows: int
+    dropped: int
+    dropped_verdicts: dict[str, int]
+    graded: int
+    ungraded: int
+    grader: str = "maintained shared-source controller"
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), indent=1) + "\n"
 
 
 def repaired_row(row: dict) -> dict:
     """The row's package with the maintained controller embedded and its contract hashes re-bound."""
-    encoded = row["task_spec"]
-    if hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:
-        raise ValueError(f"Task checksum mismatch at {row['path']}")
-    task = json.loads(encoded)
+    task = unseal_row(row)
     entries = [entry for group in RESOURCE_GROUPS for entry in task["resources"].get(group, ())]
     with TemporaryDirectory(prefix="swe-rebench-rebuild-") as directory:
         package = Path(directory)
@@ -75,7 +91,9 @@ def wave_verdicts(path: Path) -> dict[str, Verdict]:
     return {row.task_id: row.verdict for row in read_results(path)}
 
 
-def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict], *, drop_unverified: bool = False) -> dict:
+def rebuild(
+    source: Path, destination: Path, verdicts: dict[str, Verdict], *, drop_unverified: bool = False
+) -> ReleaseManifest:
     """Write the rebuilt release and its manifest, dropping the rows a wave did not pass.
 
     A row the wave never reached stays in the build unless ``drop_unverified`` is set: a release
@@ -89,7 +107,7 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict], *, dr
         for batch in parquet.iter_batches(batch_size=64):
             rows = []
             for row in batch.to_pylist():
-                task_id = json.loads(row["task_spec"])["id"]
+                task_id = unseal_row(row)["id"]
                 verdict = verdicts.get(task_id)
                 if verdict is not None:
                     graded += 1
@@ -107,16 +125,15 @@ def rebuild(source: Path, destination: Path, verdicts: dict[str, Verdict], *, dr
                     kept_graded += 1
             if rows:
                 writer.write_table(pa.Table.from_pylist(rows, schema=schema))
-    manifest = {
-        "source_sha256": hashlib.file_digest(source.open("rb"), "sha256").hexdigest(),
-        "rows": kept,
-        "dropped": dropped,
-        "dropped_verdicts": dict(sorted(dropped_verdicts.items())),
-        "graded": graded,
-        "ungraded": kept - kept_graded,
-        "grader": "maintained shared-source controller",
-    }
-    (destination / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    manifest = ReleaseManifest(
+        source_sha256=hashlib.file_digest(source.open("rb"), "sha256").hexdigest(),
+        rows=kept,
+        dropped=dropped,
+        dropped_verdicts=dict(sorted(dropped_verdicts.items())),
+        graded=graded,
+        ungraded=kept - kept_graded,
+    )
+    (destination / MANIFEST_FILENAME).write_text(manifest.to_json())
     return manifest
 
 
@@ -124,7 +141,7 @@ def publish(destination: Path, repo: str, message: str) -> str:
     """Publish the rebuilt release and return the revision it landed on."""
     api = HfApi()
     api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
-    for name in (TASKS_FILENAME, "manifest.json"):
+    for name in (TASKS_FILENAME, MANIFEST_FILENAME):
         api.upload_file(
             path_or_fileobj=str(destination / name),
             path_in_repo=name,
@@ -156,10 +173,10 @@ def main() -> None:
         verdicts.update(wave_verdicts(path))
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = rebuild(source, args.output, verdicts, drop_unverified=args.drop_unverified)
-    print(json.dumps(manifest, indent=1), flush=True)
+    print(manifest.to_json(), flush=True)
     if args.repo:
-        if manifest["ungraded"]:
-            raise ValueError(f"{manifest['ungraded']} retained rows were never graded; refusing to publish")
+        if manifest.ungraded:
+            raise ValueError(f"{manifest.ungraded} retained rows were never graded; refusing to publish")
         print(json.dumps({"repo": publish(args.output, args.repo, args.commit)}), flush=True)
 
 

@@ -506,8 +506,7 @@ def test_rebuild_release_embeds_the_maintained_grader_and_drops_offline_failures
 
     manifest = rebuild_release.rebuild(source, output, rebuild_release.wave_verdicts(wave))
 
-    assert manifest["rows"] == 1 and manifest["dropped"] == 1 and manifest["graded"] == 2
-    assert manifest["ungraded"] == 0
+    assert (manifest.rows, manifest.dropped, manifest.graded, manifest.ungraded) == (1, 1, 2, 0)
     rebuilt = next(pq.ParquetFile(output / "tasks.parquet").iter_batches(batch_size=1)).to_pylist()[0]
     task = json.loads(rebuilt["task_spec"])
     resources = {entry["path"]: entry for entry in task["resources"]["verifier"]}

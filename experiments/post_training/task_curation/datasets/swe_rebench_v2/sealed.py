@@ -53,7 +53,7 @@ SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
 RECIPE_VERSION = "2026.12.28.1"
 COUNT = 6611
-"""The published rows: the release holds 7,207 of the 7,484 sealed rows."""
+"""The published rows: 6,611 of the 7,484 sealed rows passed their official fix offline."""
 
 
 def sealed_task(document: str) -> TaskSpec:

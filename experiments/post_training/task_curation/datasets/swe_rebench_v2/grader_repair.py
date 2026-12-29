@@ -70,6 +70,14 @@ def repair_embedded_grader(package: Path) -> GraderRepair:
     return GraderRepair.REPAIRED
 
 
+def unseal_row(row: dict) -> dict:
+    """A published row's task document, checked against the checksum the row records."""
+    encoded = row["task_spec"]
+    if hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:
+        raise ValueError(f"Task checksum mismatch at {row['path']}")
+    return json.loads(encoded)
+
+
 def reseal_row(row: dict, task: dict) -> dict:
     """Re-encode a modified task document and re-bind its row checksum."""
     encoded = json.dumps(task, ensure_ascii=False)

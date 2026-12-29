@@ -6,7 +6,6 @@
 import argparse
 import base64
 import hashlib
-import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -16,7 +15,7 @@ import pyarrow.parquet as pq
 import tomlkit
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import repaired_bash_setup
-from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repair import reseal_row
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repair import reseal_row, unseal_row
 
 # open-athena/swe-rebench-v2-1-repaired-release-20261211-v1 @ 2e60e03b38381e916f7a57c05b25e4ce5d98de9c
 SOURCE_SHA256 = "cd7c5bfbf64cf3ad692c33dab0e1c70943c4a5c2d7c6ab80948583d70b3fa30c"
@@ -24,10 +23,7 @@ SOURCE_SHA256 = "cd7c5bfbf64cf3ad692c33dab0e1c70943c4a5c2d7c6ab80948583d70b3fa30
 
 def repaired_row(row: dict) -> dict:
     """Rewrite the solver and archived Harbor setup together, preserving the native harness contract."""
-    encoded = row["task_spec"]
-    if hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:
-        raise ValueError(f"Task checksum mismatch at {row['path']}")
-    task = json.loads(encoded)
+    task = unseal_row(row)
     (command,) = task["environment_requirements"]["setup_commands"]
     (manifest,) = (r for r in task["resources"]["verifier"] if r["path"] == "task.toml")
     source = manifest["source"]

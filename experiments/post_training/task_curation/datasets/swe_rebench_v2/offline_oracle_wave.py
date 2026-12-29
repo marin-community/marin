@@ -54,8 +54,6 @@ from taskcompendium.models import ConversationTrace, GradingAttempt, ResourceGro
 from taskcompendium.runtime.grading import grade_in_agent_machine
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.sealed import (
-    RELEASE_REPO,
-    RELEASE_REVISION,
     published_sealed_task,
     sealed_task,
 )
@@ -86,6 +84,7 @@ class Verdict(StrEnum):
     SCORED_ZERO = "scored_zero"
     ORACLE_FAILED = "oracle_failed"
     SETUP_FAILED = "setup_failed"
+    LOWERING_FAILED = "lowering_failed"
     INFRA_ERROR = "infra_error"
 
 
@@ -426,8 +425,8 @@ def deployment_for(backend: str) -> ShellboxConfig:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--release", default=RELEASE_REPO)
-    parser.add_argument("--revision", default=RELEASE_REVISION)
+    parser.add_argument("--release", required=True, help="The cohort's Hugging Face dataset repository")
+    parser.add_argument("--revision", required=True, help="The cohort's pinned revision")
     parser.add_argument("--output", help="JSONL results to append: a local path or an s3:// URL")
     parser.add_argument("--deployment", type=Path, help="ShellboxConfig JSON")
     parser.add_argument("--backend", choices=["iris", "daytona"], default="iris")
