@@ -7,9 +7,9 @@ A Datakit SFT source is admitted by its registration receipt, not by a TaskSpec
 curation attempt. Its Atlas row therefore carries no assessment or cohort
 summaries: the receipt stands as the row's independent QC beside an unassessed
 sampled grade, so no RL quality invariant reads a missing TaskSpec assessment
-as a failure. The receipt also supplies the pinned dataset revision and the
-training population, so Atlas never restates them. Excluded candidates carry a
-typed claim with its evidence and never an assessment.
+as a failure. The receipt supplies the training population and decontamination
+status, so Atlas never restates them. Excluded candidates carry a typed claim
+with its evidence and never an assessment.
 """
 
 import hashlib
@@ -53,14 +53,10 @@ ADMITTED_REASON = "Admission rests on the Datakit SFT registration receipt; no T
 EXCLUDED_REASON = "Excluded by the Datakit SFT source review; each exclusion claim records its evidence"
 
 
-class AtlasRecord(BaseModel):
-    """A fixed-schema payload the Atlas API serves beside a source declaration."""
+class SftExclusionClaim(BaseModel):
+    """One typed exclusion claim with its finding and pinned evidence."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-class SftExclusionClaim(AtlasRecord):
-    """One typed exclusion claim with its finding and pinned evidence."""
 
     reason: ExclusionReason
     label: str
@@ -72,6 +68,7 @@ class SftSourceDeclaration(SourceDeclaration):
     """A source declaration carrying the Datakit SFT decision it publishes."""
 
     intended_use: SourceUse
+    sft_license: str | None = None
     sft_registration: SftPreparationReceipt | None = None
     exclusion_claims: list[SftExclusionClaim] = Field(default_factory=list)
 
@@ -164,6 +161,7 @@ def admitted_sft_source(registration: SftRegistration, receipt: SftPreparationRe
         ),
         daytona_safety=daytona_verdict(snapshot_count=None, execution_failures=None, agentic=False),
         intended_use=SourceUse.TRAIN,
+        sft_license=registration.license,
         sft_registration=receipt,
     )
     return AtlasSftSource(

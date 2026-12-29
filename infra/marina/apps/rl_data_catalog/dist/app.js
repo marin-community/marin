@@ -119,7 +119,7 @@ function details(row) {
     ['Oracle validation', row.oracle_validation && (oracleValidationLabels[row.oracle_validation] ?? row.oracle_validation)], ['Converted examples', row.coverage?.example_count],
     ['Use', useLabels[row.coverage?.intended_use ?? row.intended_use]], ['Quality', labels[grade(row)]],
     ['Independent QC', row.independent_qc ? `${labels[row.independent_qc.verdict]}: ${row.independent_qc.admitted === null ? `${row.independent_qc.reviewed} reviewed` : `${row.independent_qc.admitted} of ${row.independent_qc.reviewed} reviewed`} — ${row.independent_qc.method}` : null],
-    ['License', registration?.license],
+    ['License', row.sft_license],
     ['SFT registration', registration && `${number.format(registration.training_rows)} training of ${number.format(registration.chat_rows)} chat rows · ${number.format(registration.training_tokens)} training tokens (${registration.status})`],
     ['Exclusion', claims.length ? claims.map(claim => `${claim.label}: ${claim.detail}`).join(' ') : null],
     ['Daytona safe', daytonaLabels[row.daytona_safety]],

@@ -273,8 +273,8 @@ Use `--catalog-root` to explicitly select another catalog, such as a local previ
 The default keeps production updates independent of an operator's local curation cache.
 The same loader also mirrors the Datakit SFT decision inventory and reloads when
 that registry changes, so an SFT-only change needs no curation campaign. It
-reads each admitted receipt to check the recorded counts and pin before the load
-proceeds.
+requires each admitted receipt to name the registered source at the revision
+that source downloads before the load proceeds.
 
 Use a production FULL [curation campaign](task-curation.md#storage-and-publication)
 to update the shared catalog. Select changed sources with `--source`; publishing a

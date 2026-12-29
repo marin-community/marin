@@ -92,7 +92,11 @@ class DatakitChatSource:
 
 
 SFT_RECEIPT_PREFIX = "s3://marin-us-east-02a/marin/datakit/sft-registration/"
-"""Prefix holding one immutable registration receipt per registered SFT source."""
+"""Where each registered source's receipt was written.
+
+A receipt is immutable evidence, so this records the location registration used
+rather than a runtime default; the registry cannot re-resolve it per cluster.
+"""
 
 _FULL_REVISION = re.compile(r"[0-9a-f]{40}")
 
@@ -124,9 +128,9 @@ class SftRegistration:
     """A completed Datakit SFT registration that admits a source variant for training.
 
     The registry records what the receipt does not carry: the license the pinned
-    card states and the receipt's location. The pinned revision, the training
-    population, its token count and the decontamination status come from the
-    receipt itself.
+    card states and the receipt's location. The training population, its token
+    count and the decontamination status come from the receipt, which is checked
+    against the revision the source downloads.
     """
 
     registry_source: str
