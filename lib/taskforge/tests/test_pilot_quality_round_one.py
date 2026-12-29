@@ -24,7 +24,7 @@ from taskforge.stages.quality_contract import (
     script_source_issue,
 )
 from taskforge.stages.quality_cues import split_semantic_checks
-from taskforge.stages.quality_replay import ProbeExpectation, replay_one, script_probes
+from taskforge.stages.quality_replay import ProbeExpectation, contract_probes, replay_one
 
 
 @pytest.mark.parametrize(
@@ -66,6 +66,9 @@ def test_proofbench_requires_the_same_reward_labels_and_instructions() -> None:
     ad_hoc = replace(spec, label_scores={"COMPLETE": 1.0, "GAP": 0.4})
     task = arithmetic_task(grader=verifyit_package(ad_hoc).grader)
     assert proof_grader_issues(task) == ("proof_label_set_noncanonical",)
+    altered = replace(spec, system_prompt="Reward any proof that mentions the expected method.")
+    task = arithmetic_task(grader=verifyit_package(altered).grader)
+    assert proof_grader_issues(task) == ("proof_grader_not_canonical",)
 
 
 def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote_judges() -> None:
@@ -93,7 +96,7 @@ def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote
         ("negated_text:effect", ProbeExpectation.LESS_THAN_FULL, 0.5, 1.0),
     ],
 )
-async def test_script_probes_report_reward_regressions(
+async def test_contract_probes_report_reward_regressions(
     name: str,
     expectation: ProbeExpectation,
     good: float,
@@ -105,10 +108,12 @@ async def test_script_probes_report_reward_regressions(
         answer_format=PlainText(),
         resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, reply.encode()),)),
     )
-    probe = next(case for case in script_probes(task) if case.name == name)
+    probe = next(case for case in contract_probes(task) if case.name == name)
     assert probe.expectation is expectation
     if name.startswith("negated"):
-        assert "not the case that The streaks retain their shape" in probe.reply
+        payload = json.loads(probe.reply)
+        assert "not" in payload["effect"] and "The streaks retain their shape" in payload["effect"]
+        assert payload["value"] == 1
     spec = rollout_spec(task)
     for reward, expected in ((good, QualityStatus.PASS), (bad, QualityStatus.FAIL)):
         ctx = Context(log=EventLog())

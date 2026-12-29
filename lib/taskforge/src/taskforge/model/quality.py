@@ -6,6 +6,8 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+AUTHORING_SCAFFOLD_RULE = "authoring_scaffold"
+
 
 class QualityProfile(StrEnum):
     DEFAULT = "default"

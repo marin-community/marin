@@ -33,6 +33,7 @@ from verifyit.spec import McqSpec, ScriptSpec
 
 from taskforge.model.controls import ControlKind
 from taskforge.model.quality import (
+    AUTHORING_SCAFFOLD_RULE,
     ChoiceObservation,
     QualityCheck,
     QualityFinding,
@@ -58,6 +59,8 @@ TURN_LOCATION = "context.events[{}]"
 MIN_LEAK_WORDS = 7
 ANSWER_NGRAM_WORDS = 13
 MAX_FINDINGS = 20
+MIN_FIELD_WORDS = 3
+JSON_CODE_FENCE = "```json"
 EVAL_CUES = re.compile(
     r"\b(?:self[- ]contained|everything (?:you need|needed) is (?:here|in (?:this|the) (?:message|prompt))"
     r"|this (?:is|serves as) (?:a |an )?(?:test|exercise|benchmark|control|evaluation)"
@@ -175,7 +178,7 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
 
 def reply_fields(reply: str) -> dict[str, object]:
     """Read named answer fields from the authored JSON or labelled lines."""
-    stripped = reply.strip().removeprefix("```json").removesuffix("```").strip()
+    stripped = reply.strip().removeprefix(JSON_CODE_FENCE).removesuffix("```").strip()
     try:
         payload = json.loads(stripped)
     except json.JSONDecodeError:
@@ -187,7 +190,7 @@ def field_leaks(reply: str, visible: Sequence[tuple[str, str]]) -> tuple[Quality
     fields = tuple((name, words(value)) for name, value in reply_fields(reply).items() if isinstance(value, str))
     hits = []
     for name, field_words in fields:
-        if len(field_words) < 3:
+        if len(field_words) < MIN_FIELD_WORDS:
             continue
         width = min(5, (len(field_words) + 1) // 2)
         spans = {
@@ -248,7 +251,7 @@ def visible_checks(
         if EVAL_CUES.search(content) or EVAL_LABELS.search(content)
     ]
     awareness.extend(
-        QualityFinding("authoring_scaffold", location)
+        QualityFinding(AUTHORING_SCAFFOLD_RULE, location)
         for location, content in visible
         if AUTHOR_SCAFFOLD.search(content)
     )
@@ -405,6 +408,7 @@ def task_quality(
     document_only: bool,
     profile: QualityProfile = QualityProfile.DEFAULT,
     enforce_scripts: bool = False,
+    contract_findings: tuple[QualityFinding, ...] | None = None,
 ) -> TaskQuality:
     """Build deterministic findings from the precise submission Validate measured."""
     task = submission.task
@@ -418,7 +422,10 @@ def task_quality(
             path_check(task),
             resource_check(task),
             checked(
-                QualityCheck.GRADER_CONTRACT, grader_contract_findings(task, profile, enforce_scripts=enforce_scripts)
+                QualityCheck.GRADER_CONTRACT,
+                contract_findings
+                if contract_findings is not None
+                else grader_contract_findings(task, profile, enforce_scripts=enforce_scripts),
             ),
         ),
         observation,

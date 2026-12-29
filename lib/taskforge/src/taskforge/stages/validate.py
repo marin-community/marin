@@ -277,6 +277,8 @@ async def assess_quality(
     policy: Policy,
     resources: Resources,
     spec: TaskRolloutSpec | None = None,
+    *,
+    contract_findings: tuple[QualityFinding, ...] = (),
 ) -> Validated:
     floor = policy.setting("quality.context_min_tokens", int)
     if floor < 0:
@@ -288,7 +290,7 @@ async def assess_quality(
         evidence.controls,
         document_only=documents,
         profile=profile,
-        enforce_scripts=policy.setting(ENFORCE_QUALITY, bool),
+        contract_findings=contract_findings,
     )
     measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
@@ -327,7 +329,10 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     if submission is None:
         raise ValueError("Validation requires a submission")
     profile = QualityProfile(config.policy.setting(QUALITY_PROFILE, str))
-    if grader_contract_findings(submission.task, profile, enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool)):
+    contract_findings = grader_contract_findings(
+        submission.task, profile, enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool)
+    )
+    if contract_findings:
         evidence = ValidationResult(
             submission.digest,
             (),
@@ -336,7 +341,9 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             lowering_error="The draft grader violates the required family contract.",
             lowering_cause=Cause.INVALID_TASK,
         )
-        return await assess_quality(ctx, submission, evidence, config.policy, resources)
+        return await assess_quality(
+            ctx, submission, evidence, config.policy, resources, contract_findings=contract_findings
+        )
     settings = lowering_settings(config.policy)
     try:
         spec = lower(submission.task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
@@ -349,7 +356,9 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             lowering_error=str(error),
             lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
         )
-        return await assess_quality(ctx, submission, evidence, config.policy, resources)
+        return await assess_quality(
+            ctx, submission, evidence, config.policy, resources, contract_findings=contract_findings
+        )
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
@@ -371,4 +380,6 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         tuple(control.result() for control in controls),
         tuple(result.result() for result in adversary),
     )
-    return await assess_quality(ctx, submission, evidence, config.policy, resources, spec)
+    return await assess_quality(
+        ctx, submission, evidence, config.policy, resources, spec, contract_findings=contract_findings
+    )

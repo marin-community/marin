@@ -15,7 +15,14 @@ from taskforge.effects.context import Context
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
 from taskforge.llm.policy import LLMPolicy, ReasoningEffort
 from taskforge.model.llm import FinishReason, Message, Role
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityResult, QualityStatus
+from taskforge.model.quality import (
+    AUTHORING_SCAFFOLD_RULE,
+    QualityCheck,
+    QualityFinding,
+    QualityProfile,
+    QualityResult,
+    QualityStatus,
+)
 from taskforge.policy import Prompt
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
 from taskforge.stages.quality import checked, visible_text
@@ -24,7 +31,7 @@ from taskforge.stages.quality import checked, visible_text
 class CueRule(StrEnum):
     EVALUATION_CUE = "evaluation_cue"
     KNOWLEDGE_SCOPE = "knowledge_scope"
-    AUTHORING_SCAFFOLD = "authoring_scaffold"
+    AUTHORING_SCAFFOLD = AUTHORING_SCAFFOLD_RULE
     PAPER_DEPENDENCE = "paper_dependence"
     FORMULA_SUBSTITUTION = "formula_substitution"
     TEXTBOOK_RESULT = "textbook_result"
