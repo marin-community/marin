@@ -4,6 +4,7 @@
 """Mode-specific execution setup and required-test grading helpers."""
 
 import shlex
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -72,18 +73,28 @@ def name_only_outcomes(outcomes: Mapping[str, bool], required: Sequence[str]) ->
     whitespace are ignored because reporters disagree about whether they print them. A required id
     that carries a prefix must still match the report's id, and a bare name the report repeats across
     packages or classes passes only when every reported occurrence passed.
+
+    A prefix ends in a dot, so every suffix after one of a reported id's dots is the id as it looks
+    without that prefix; a ``go test`` case whose own name holds dots, such as
+    ``TestLookup/module github.com/x/y``, therefore resolves against
+    ``example.com/m/pkg.TestLookup/module github.com/x/y``.
     """
     reported = dict(outcomes)
     for test_id, passed in outcomes.items():
         reported.setdefault(_normalized_id(test_id), passed)
-    names = {test_id: _name_only(test_id) for test_id in reported}
+    owners: dict[str, list[str]] = defaultdict(list)
+    for test_id in reported:
+        normalized = _normalized_id(test_id)
+        for index, character in enumerate(normalized):
+            if character == ".":
+                owners[normalized[index + 1 :]].append(test_id)
     resolved = dict(reported)
     for reference in required:
         normalized = _normalized_id(reference)
         if normalized in reported:
             resolved[reference] = reported[normalized]
-        elif "." not in normalized:
-            matches = [test_id for test_id, name in names.items() if name == normalized]
+        elif "." not in _function_segment(normalized):
+            matches = owners.get(normalized)
             if matches:
                 resolved[reference] = all(reported[test_id] for test_id in matches)
     return resolved
@@ -95,9 +106,9 @@ def _normalized_id(test_id: str) -> str:
     return collapsed[:-2] if collapsed.endswith("()") else collapsed
 
 
-def _name_only(test_id: str) -> str:
-    """The test's own name without its package or class prefix."""
-    return _normalized_id(test_id).rpartition(".")[2]
+def _function_segment(test_id: str) -> str:
+    """The id before its first subtest separator, where a released prefix would sit."""
+    return test_id.partition("/")[0]
 
 
 def _reward(passed: int, total: int, failures: Sequence[str], detail: dict) -> Reward:

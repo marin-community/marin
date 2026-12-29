@@ -89,7 +89,9 @@ class TestIdMatching(StrEnum):
     bracket-truncated pytest node id to the one reported id it prefixes. ``NAME_ONLY`` resolves a
     required id that names only the test itself against the reported ids that end in that name, so a
     release recording ``TestAdd`` grades a ``go test`` report of ``example.com/m.TestAdd``; a required
-    id that carries a prefix still has to match the reported id, ignoring a trailing ``()``.
+    id that carries a prefix still has to match the reported id, ignoring a trailing ``()``. Only the
+    part of an id before a subtest separator carries the prefix, so a released subtest case whose own
+    name holds dots still resolves against the same case in a report that prefixes its package.
     """
 
     EXACT = "exact"
