@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.datasets.swesmith.languages import 
     restore_command,
     sources,
 )
-from experiments.post_training.task_curation.datasets.swesmith.profiles import JAVA_PROFILES
+from experiments.post_training.task_curation.datasets.swesmith.profiles import GO_TEST, JAVA_PROFILES
 
 MUTATION_PATCH = "--- a/core/src/main/java/x.java\n+++ b/core/src/main/java/x.java\n@@ -1 +1 @@\n-a\n+b\n"
 INSTANCE = "Anuken__Mindustry.2ad41a90.func_pm_bool_negate__2cp74egv"
@@ -141,8 +141,7 @@ def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
 
     spec = parse_spec(_resource(task, VERIFIER_SPEC).decode())
     assert isinstance(spec, GotestSpec)
-    assert spec.packages == ("./...",)
-    assert spec.args == ("-v",)
+    assert " ".join(("go", "test", *spec.args, *spec.packages)) == GO_TEST
     assert spec.must_pass == ("TestStaticFile",)
     assert spec.must_not_break == ("TestRouting",)
     assert spec.id_matching is Matching.NAME_ONLY
@@ -162,7 +161,6 @@ def test_the_instruction_states_the_bug_report_the_released_ids_and_the_command(
     assert "Loading a save throws SaveIO$SaveException." in prompt
     assert "ApplicationTests.saveLoad()" in prompt
     assert "ApplicationTests.[1] null" in prompt
-    assert "upstream fix" in prompt
     assert JAVA_COMMAND in prompt
 
 

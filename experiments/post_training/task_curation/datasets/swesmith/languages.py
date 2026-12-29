@@ -90,6 +90,8 @@ SWESMITH_COMMIT = "9b74ac08118a85c39c356802f7961893af73e07f"
 SWESMITH_LICENSE_URL = f"https://raw.githubusercontent.com/{SWESMITH_PROJECT}/{SWESMITH_COMMIT}/LICENSE"
 SWESMITH_LICENSE_SHA256 = "f5485bde0430fdbecd6efc6b704ab330257f4581e51d90687cc265b92c35202b"
 VERSION = "2026.12.29.1"
+RESOLVED_AT = "2026-12-26T12:00:00+00:00"
+"""When both receipts read the release card and the SWE-smith licence file."""
 WORKDIR = "/testbed"
 BUG_COMMIT_RECORD = "swesmith-bug-commit"
 """Where setup records the commit the verifier restores the tests from, in the checkout's git directory."""
@@ -297,7 +299,6 @@ def restore_command(pattern: str, workdir: str = WORKDIR) -> str:
 
 
 def _shell_command(command: str) -> str:
-    """Run the released command line through a shell."""
     return f"bash -c {shlex.quote(command)}"
 
 
@@ -445,7 +446,7 @@ def java_license_receipt() -> LicenseReceipt:
         source_id=source_identifier(SourceOrigin.SWE_BENCH, JAVA_DATASET, "train", None),
         dataset_id=JAVA_REPO,
         revision=JAVA_REVISION,
-        resolved_at="2026-12-26T12:00:00+00:00",
+        resolved_at=RESOLVED_AT,
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             LicenseEvidence(
@@ -474,7 +475,7 @@ def go_license_receipt() -> LicenseReceipt:
         source_id=source_identifier(SourceOrigin.SWE_BENCH, GO_DATASET, "train", None),
         dataset_id=GO_REPO,
         revision=GO_REVISION,
-        resolved_at="2026-12-26T12:00:00+00:00",
+        resolved_at=RESOLVED_AT,
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             LicenseEvidence(
