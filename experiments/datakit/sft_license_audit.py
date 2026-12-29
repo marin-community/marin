@@ -3,13 +3,14 @@
 
 """Audit the pinned dataset licence of every Datakit SFT source, in region.
 
-For every source ``all_sft_sources()`` declares, resolve the one repository its
-pipeline downloads at its pinned revision, read that repository's card metadata at
-the pin, and score the declared licence through the canonical
-``finestore.rl.licenses`` verdict. The run records a per-source row (pin, declared
-licence, verdict, teacher lineage parsed from the registry name) and writes the
-whole audit to the scratch prefix, so the registry change that follows cites pinned
-evidence instead of a remembered claim.
+For every source ``all_sft_sources()`` declares, resolve the repository its own
+conversion step reads first, read that repository's card metadata at the pin
+(following a rename to its canonical repository), and score the declared licence
+through the canonical ``finestore.rl.licenses`` verdict. The run records a
+per-source row (pin, declared licence, licence name, verdict, teacher lineage
+parsed from the registry name) and writes the whole audit to the scratch prefix,
+so the registry change that follows cites pinned evidence instead of a remembered
+claim.
 
 Run beside the source bucket on ``cw-us-east-02a``.
 """
@@ -23,6 +24,7 @@ from typing import Any
 
 from finestore.rl.licenses import LicenseVerdict, license_verdict
 from huggingface_hub import HfApi
+from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
 from marin.datakit.sft_sources import SFT_REGISTRATIONS, all_sft_sources, primary_source_pin
 from rigging.filesystem.storage_path import StoragePath
 
@@ -101,11 +103,16 @@ LICENSE_MENTION = re.compile(
 )
 
 
-def card_body_license(api: HfApi, repository: str, revision: str) -> str | None:
-    """The first line of the pinned card's body that states terms, when the YAML frontmatter states none."""
+def card_body_license(api: HfApi, repository: str, revision: str | None) -> str | None:
+    """The first line of the pinned card's body that states terms, when the YAML frontmatter states none.
+
+    A repository with no README has no body to read. Any other failure (auth, network, a
+    revision that moved) propagates, so the audit records an unreadable card instead of
+    reading it as a card that states no terms.
+    """
     try:
         path = api.hf_hub_download(repository, "README.md", repo_type="dataset", revision=revision)
-    except Exception:
+    except (EntryNotFoundError, RepositoryNotFoundError):
         return None
     text = Path(path).read_text(encoding="utf-8", errors="replace")[:4000]
     body = text.split("---", 2)[-1] if text.startswith("---") else text
@@ -162,7 +169,11 @@ def audit_source(api: HfApi, source: str) -> dict[str, Any]:
         else f"https://huggingface.co/datasets/{canonical}/blob/{revision}/README.md"
     )
     if declared is None:
-        row["card_body_license"] = card_body_license(api, canonical, revision)
+        try:
+            row["card_body_license"] = card_body_license(api, canonical, revision)
+        except Exception as error:
+            row["error"] = f"card body read failed: {type(error).__name__}: {error}"
+            return row
         row["verdict"] = LicenseVerdict.NEEDS_REVIEW.value
     else:
         row["verdict"] = license_verdict((declared,)).value
