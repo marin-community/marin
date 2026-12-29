@@ -281,6 +281,7 @@ class MainRecipeRowConverter:
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
+        raw_dir: Path | None = None,
     ) -> ConversionResult | None:
         raw_source = self._raw_sources.get(source.source_id)
         if raw_source is None:
