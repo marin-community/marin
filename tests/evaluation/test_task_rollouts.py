@@ -1043,6 +1043,7 @@ def test_grader_machines_have_the_network_their_environment_requires(capabilitie
 
 @dataclass
 class MixedEndpoint:
+    generation_sessions: list[str] = field(default_factory=list)
     requests: list[tuple[str, dict]] = field(default_factory=list)
     completed: list[tuple[str, int | None]] = field(default_factory=list)
     release_first: asyncio.Event = field(default_factory=asyncio.Event)
@@ -1051,6 +1052,8 @@ class MixedEndpoint:
     async def handle(self, request):
         body = json.loads(request.content)
         self.requests.append((request.url.path, body))
+        if "messages" in body or isinstance(body.get("prompt"), str):
+            self.generation_sessions.append(request.headers.get("X-Session-ID", ""))
         if request.url.path.endswith("/chat/completions"):
             prompt = body["messages"][-1]["content"]
             if prompt == "chat/final" and body["seed"] == 7:
@@ -1220,6 +1223,9 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
     assert "top_p" not in sandbox_wire
     chat = [sample for sample in samples if sample.task == "chat"]
     assert len(chat) == 8
+    # Independent trials of the same prompt must be free to land on different ranks.
+    sessions = endpoint.generation_sessions
+    assert all(sessions) and len(set(sessions)) == 11  # Eight chat trials, two raw completions and one sandbox trial.
     assert sorted(sample.metrics["accuracy"] for sample in chat) == [0, 0, 1, 1, 1, 1, 1, 1]
     assert any(sample.output == "wrong\n\nred" and sample.metrics["accuracy"] == 1 for sample in chat)
     assert any(sample.output == "red" and sample.metrics["accuracy"] == 0 for sample in chat)
@@ -2697,25 +2703,10 @@ async def test_episode_requests_keep_a_smaller_output_limit_than_the_protocols(r
         received.append(request.options)
 
     options = {} if requested is None else {"max_tokens": requested}
-    headers = {"x-session-id": "caller", "X-Trace": "trace"}
-    request = ModelRequest(
-        ({"role": "user", "content": "Summarize."},), {**options, "extra_body": {"a": 1}, "extra_headers": headers}
-    )
-    await episode_turn(
-        request,
-        model=model,
-        session_id="attempt",
-        options={"max_tokens": 8192, "temperature": 0.6, "extra_body": {"b": 2}},
-    )
+    request = ModelRequest(({"role": "user", "content": "Summarize."},), {**options, "extra_body": {"a": 1}})
+    await episode_turn(request, model=model, options={"max_tokens": 8192, "temperature": 0.6, "extra_body": {"b": 2}})
 
-    assert received == [
-        {
-            "max_tokens": sent,
-            "temperature": 0.6,
-            "extra_body": {"a": 1, "b": 2},
-            "extra_headers": {"x-session-id": "caller", "X-Trace": "trace"},
-        }
-    ]
+    assert received == [{"max_tokens": sent, "temperature": 0.6, "extra_body": {"a": 1, "b": 2}}]
 
 
 def convert_ignoring_case(row: RawRow, _context: ConversionContext):

@@ -622,22 +622,24 @@ async def generation_turn(
     )
 
 
-async def episode_turn(
-    request: ModelRequest, *, model: Model, session_id: str, options: Mapping[str, Any] | None
-) -> ModelTurn:
-    """Route turns by attempt unless the harness supplies its own session header.
+async def _session_turn(request: ModelRequest, *, model: Model, session_id: str) -> ModelTurn:
+    """Attach routing after response lookup so the session ID stays out of stored request identities."""
+    headers = request.options.get("extra_headers") or {}
+    if any(name.lower() == SESSION_ID_HEADER.lower() for name in headers):
+        return await model(request)
+    options = {**request.options, "extra_headers": {**headers, SESSION_ID_HEADER: session_id}}
+    return await model(dataclasses.replace(request, options=options))
 
-    Protocol sampling caps the harness's requested output limit when the harness delegates sampling.
+
+async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[str, Any]) -> ModelTurn:
+    """Apply the protocol's sampling to a harness request, keeping the harness's tools and extra body keys.
+
+    The protocol's ``max_tokens`` caps the output limit the harness asks for, such as a summary's reserved budget.
     """
-    merged = dict(request.options)
-    if options is not None:
-        extra_body = {**merged.get("extra_body", {}), **options["extra_body"]}
-        merged.update(options, extra_body=extra_body)
-        if (requested := request.options.get("max_tokens")) is not None:
-            merged["max_tokens"] = min(requested, options["max_tokens"])
-    headers = merged.get("extra_headers") or {}
-    if not any(name.lower() == SESSION_ID_HEADER.lower() for name in headers):
-        merged["extra_headers"] = {**headers, SESSION_ID_HEADER: session_id}
+    extra_body = {**request.options.get("extra_body", {}), **options["extra_body"]}
+    merged = {**request.options, **options, "extra_body": extra_body}
+    if (requested := request.options.get("max_tokens")) is not None:
+        merged["max_tokens"] = min(requested, options["max_tokens"])
     return await model(dataclasses.replace(request, options=merged))
 
 
@@ -995,6 +997,8 @@ async def _score_rollout(
     stored: tuple[dict[str, str], ModelTurn] | None,
 ) -> _Scored:
     task = case.task
+    # Without a session ID, independent chat trials can all hash to the same data-parallel rank.
+    model = partial(_session_turn, model=model, session_id=uuid.uuid4().hex)
     options = generation_options(protocol, config, attempt.trial)
     options["max_tokens"] = max_tokens
     operation = case.item.operation
@@ -1006,10 +1010,12 @@ async def _score_rollout(
         limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
-        agent_options = None
-        if not isinstance(operation.harness, PiAgent | MiniSweAgent):
-            agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
-        policy_model = partial(episode_turn, model=model, session_id=uuid.uuid4().hex, options=agent_options)
+        agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
+        policy_model = (
+            model
+            if isinstance(operation.harness, PiAgent | MiniSweAgent)
+            else partial(episode_turn, model=model, options=agent_options)
+        )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
         harness = EXACT_CHAT_HARNESS

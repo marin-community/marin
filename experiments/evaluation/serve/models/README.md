@@ -224,9 +224,9 @@ tokenizer files beside the checkpoint.
 reuse `X-Session-ID` on later turns to reach the same DP rank and KV cache. Direct serving remains the default.
 
 For curated evaluations, set `router: {}` under `serve` with `data_parallel_size` greater than one
-and a single serving instance. The evaluation worker sends the same `X-Session-ID` on every model
-turn of an agent attempt. Each new attempt gets its own ID. The router sends that attempt to one
-rank so vLLM can reuse cached prefixes as the conversation grows.
+and a single serving instance. The evaluation worker gives each chat, text generation or agent
+attempt its own `X-Session-ID` so independent trials can use different ranks. All turns of an agent
+attempt use the same ID and reach the same rank, allowing vLLM to reuse cached prefixes.
 
 Two local replicas:
 
