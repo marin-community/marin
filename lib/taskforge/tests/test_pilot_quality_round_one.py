@@ -10,7 +10,16 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader, TextMessage
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import Constraint, IfevalSpec, JudgeField, JudgeSpec, MathSpec, ScriptSpec, StdioSpec
+from verifyit.spec import (
+    RUBRIC_CHECKLIST,
+    Constraint,
+    IfevalSpec,
+    JudgeField,
+    JudgeSpec,
+    MathSpec,
+    ScriptSpec,
+    StdioSpec,
+)
 
 from taskforge.cohort_quality import summarize_quality
 from taskforge.effects.context import Context
@@ -30,6 +39,7 @@ from taskforge.model.workpiece import Repaired, Submission, Workpiece
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
 from taskforge.stages.quality_contract import (
+    RESEARCH_PROMPT_ONLY_FILE,
     canonical_proof_spec,
     canonical_short_answer_spec,
     grader_contract_findings,
@@ -354,6 +364,36 @@ def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -
     assert prepare_short_answer_draft(prepared) == prepared
     assert not grader_contract_findings(prepared, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
     assert expected.max_completion_tokens >= 8192 and expected.require_single_answer
+
+
+def test_research_checklist_replays_the_prompt_only_reply() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                rubric=RUBRIC_CHECKLIST,
+                criteria=("Explains that the liquid absorbed heat while evaporating.",),
+                require_committed_answer=True,
+            )
+        ).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"Evaporation cools the liquid."),)),
+    )
+    findings = grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
+    assert {finding.rule for finding in findings} == {"research_checklist_needs_prompt_only_control"}
+    concise = b"The liquid consumed energy as it evaporated."
+    task = task.model_copy(
+        update={
+            "resources": ResourceGroups(
+                oracle=(*task.resources.oracle, inline_resource(RESEARCH_PROMPT_ONLY_FILE, concise))
+            )
+        }
+    )
+    assert not grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
+    probe = next(
+        probe
+        for probe in contract_probes(task, QualityProfile.RESEARCH_CHECKLIST)
+        if probe.name == "prompt_only_complete_reply"
+    )
+    assert probe.reply == concise.decode() and probe.expectation is ProbeExpectation.FULL
 
 
 def test_short_answer_replay_checks_sentence_hedges_wrong_answers_and_abstention() -> None:

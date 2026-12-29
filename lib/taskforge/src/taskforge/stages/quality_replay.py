@@ -25,6 +25,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     verifyit_spec,
 )
+from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import visible_format
 from verifyit.modes.extract import extract_boxed, final_math_claim, last_line, strip_math_delimiters
 from verifyit.numeric import NUMERIC_TOKEN
@@ -54,7 +55,7 @@ from taskforge.stages.quality import (
     visible_text,
     words,
 )
-from taskforge.stages.quality_contract import uses_script
+from taskforge.stages.quality_contract import RESEARCH_PROMPT_ONLY_FILE, uses_script
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -128,6 +129,7 @@ def scalar_reply(reply: str) -> str | None:
 CONCISE_CORRECT = "concise_correct"
 COMPLETE_PROOF = "complete_proof"
 REFERENCE_SENTENCE = "reference_sentence"
+RESEARCH_PROMPT_ONLY = "prompt_only_complete_reply"
 JUDGE_HEDGE = "judge_hedge"
 JUDGE_NEGATION = "judge_negation"
 JUDGE_RETRACTION = "judge_retraction"
@@ -212,6 +214,19 @@ def contract_probes(
             GraderProbe(JUDGE_NEGATION, formatted(task, f"{DISAVOWAL_PREFIX}\n\n{proof}"), ProbeExpectation.STRICT_ZERO),
             _retraction_probe(task, spec, proof),
             _judge_hedge_probe(task, proof),
+        )
+    if isinstance(spec, JudgeSpec) and profile is QualityProfile.RESEARCH_CHECKLIST and reply:
+        control = next((item for item in task.resources.oracle if item.path == RESEARCH_PROMPT_ONLY_FILE), None)
+        if control is None:
+            return ()
+        try:
+            prompt_only = resource_bytes(control).decode().strip()
+        except UnicodeDecodeError:
+            return ()
+        return (
+            GraderProbe(RESEARCH_PROMPT_ONLY, prompt_only, ProbeExpectation.FULL),
+            _retraction_probe(task, spec, reply),
+            _judge_hedge_probe(task, reply),
         )
     if isinstance(spec, JudgeSpec) and not specific:
         return (_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply)) if reply else ()
@@ -352,6 +367,9 @@ async def replay_grader(
             and (grader.parameters.get("require_committed_answer") is True or profile is QualityProfile.PROOF)
         ):
             required_probes.update((JUDGE_HEDGE, JUDGE_RETRACTION))
+    if profile is QualityProfile.RESEARCH_CHECKLIST and RESEARCH_PROMPT_ONLY not in probe_names:
+        finding = QualityFinding("research_checklist_needs_prompt_only_control", RESEARCH_PROMPT_ONLY_FILE)
+        return checked(QualityCheck.GRADER_REPLAY, (finding,)), observations
     if required_probes - probe_names:
         observations += (
             ReplayObservation("canonical_probe_coverage", QualityStatus.UNMEASURED, None, "no_readable_reference"),
