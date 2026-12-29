@@ -797,6 +797,29 @@ def teacher_sources(sources: list[str], teachers: set[str]) -> dict[str, frozens
     return {teacher: frozenset(qualified.get(teacher, common)) for teacher in teachers}
 
 
+def retired_owner_is_terminal(
+    client: IrisClient, owner: str, manifest: str, teacher: str, stream: int, region: str | None, receipt: dict
+) -> bool:
+    """Accept a matching regional terminal receipt when the owner is outside the local controller."""
+    if receipt["owner"] != owner or receipt["manifest"] != manifest:
+        raise ValueError("Legacy handoff receipt does not match its owner and manifest")
+    if not receipt["task_terminal"]:
+        return False
+    try:
+        return is_job_finished(client.job_state(JobName.from_string(owner)))
+    except ConnectError as error:
+        if error.code is not Code.NOT_FOUND:
+            raise
+        return (
+            region in CLUSTER_REGIONS
+            and region != RNO_CLUSTER
+            and receipt.get("region") == region
+            and receipt.get("teacher") == teacher
+            and int(receipt.get("stream", -1)) == stream
+            and bool(receipt.get("pack_receipt"))
+        )
+
+
 def hublot_reserved_keys(config: dict, route: Route, queue: TeacherQueue, client: IrisClient) -> set[str] | None:
     """Read standing ownership before deriving fresh stock from the index."""
     settings = config["feeder"]["canonical_refill"]
@@ -819,15 +842,7 @@ def hublot_reserved_keys(config: dict, route: Route, queue: TeacherQueue, client
         retirement_path = settings.get("retirement_receipts", {}).get(owner)
         if owner and retirement_path:
             retirement = json.loads(StoragePath(retirement_path).read_text())
-            if retirement["owner"] != owner or retirement["manifest"] != slot:
-                raise ValueError("Legacy handoff receipt does not match its owner and manifest")
-            try:
-                terminal = is_job_finished(client.job_state(JobName.from_string(owner)))
-            except ConnectError as error:
-                if error.code is not Code.NOT_FOUND:
-                    raise
-                terminal = False
-            if terminal and retirement["task_terminal"]:
+            if retired_owner_is_terminal(client, owner, slot, teacher, stream, region, retirement):
                 protected_shards = retirement["protected_shards"]
                 unavailable.update(retirement.get("packed_task_keys", ()))
         unavailable.update(

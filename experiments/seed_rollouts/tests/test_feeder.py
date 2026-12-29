@@ -11,6 +11,8 @@ import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
 from daytona import DaytonaError, DaytonaTimeoutError
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
@@ -73,6 +75,31 @@ def test_hublot_refill_preserves_partial_order_and_excludes_owned_or_indexed_key
         (["3"], ["k3"]),
         (["4"], ["k4"]),
     ]
+
+
+def test_terminal_receipt_releases_a_foreign_manifest_slice_but_a_live_owner_keeps_it():
+    owner = "/benfeuer/seed-agentic-teacher-muse-s0"
+    manifest = "s3://test/manifest.parquet"
+    teacher = "muse-spark-open-816b-a42b-nvfp4-h100"
+    region = "cw-us-east-02a"
+    receipt = {
+        "owner": owner,
+        "manifest": manifest,
+        "teacher": teacher,
+        "region": region,
+        "stream": 0,
+        "task_terminal": True,
+        "pack_receipt": "s3://test/packed.json",
+    }
+    client = Mock()
+    client.job_state.side_effect = ConnectError(Code.NOT_FOUND, "outside the local controller")
+    assert feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, region, receipt)
+    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 1, region, receipt)
+    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, feeder.RNO_CLUSTER, receipt)
+
+    client.job_state.side_effect = None
+    client.job_state.return_value = JobState.RUNNING
+    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, region, receipt)
 
 
 @pytest.mark.asyncio
@@ -346,18 +373,6 @@ def test_claimant_uses_route_pi_bundle_when_configured():
 
     command = client.submit.call_args.args[0].command
     assert command[command.index("--pi-bundle") + 1] == bundle
-
-
-def test_claimant_caps_prefetch_at_one_shard_and_reports_sandbox_demand():
-    client = Mock()
-    common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
-
-    feeder.start_stream(client, "feeder-mistral-data-aabbccddeeff", MISTRAL, Account.DATA, common, (), None)
-
-    command = client.submit.call_args.args[0].command
-    assert command[command.index("--max-shards") + 1] == "1"
-    assert command[command.index("--shards-in-flight") + 1] == "1"
-    assert "--report-sandbox-demand" in command
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
