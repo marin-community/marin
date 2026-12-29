@@ -167,7 +167,8 @@ GUEST_SECRET_ENV_PATTERN = (
 )
 # Inspect names and presence inside the guest. Emit only the exit status.
 GUEST_SECRET_CHECK = r"""
-env | awk -F= -v secret_pattern=__SECRET_PATTERN__ '
+guest_environment=$(env) || exit 1
+printf '%s\n' "$guest_environment" | awk -F= -v secret_pattern=__SECRET_PATTERN__ '
     toupper($1) ~ secret_pattern &&
     $0 !~ /^[^=]+=(EMPTY|unused)?$/ { found = 1 }
     END { exit found }
@@ -1174,6 +1175,12 @@ async def _observe_guest_egress(sandbox: AsyncSandbox, requested: NetworkState, 
     audit = await _startup_command(sandbox, GUEST_SECRET_CHECK, cwd=CONTROL_CWD)
     if audit.exit_code != 0:
         raise MachineOperationFailed("Daytona guest credential check failed")
+    if not sandbox.runner_id:
+        try:
+            async with asyncio.timeout(CUTOFF_POLL):
+                await sandbox.refresh_data(request_timeout=CUTOFF_POLL)
+        except (DaytonaError, TimeoutError) as error:
+            logger.warning("Daytona runner metadata unavailable during egress audit (%s)", type(error).__name__)
     probe = await _startup_command(sandbox, egress_probe(EGRESS_PROBE_TARGETS), cwd=CONTROL_CWD)
     answer = (probe.result.strip().splitlines() or [""])[-1]
     observed = NetworkState.UNKNOWN

@@ -959,9 +959,16 @@ class PreparedEgressProbes(EgressProbes):
         return await super().exec(command, **kwargs)
 
 
-def test_daytona_retains_open_start_and_cutoff_with_audit_observations() -> None:
+def test_daytona_retains_open_start_and_cutoff_with_audit_observations(monkeypatch) -> None:
     client = LocalDaytona()
-    client.sandbox.runner_id = "fixture-runner"
+    refreshed = 0
+
+    async def refresh_runner(sandbox, *, request_timeout):
+        nonlocal refreshed
+        refreshed += 1
+        sandbox.runner_id = "fixture-runner"
+
+    monkeypatch.setattr(type(client.sandbox), "refresh_data", refresh_runner, raising=False)
     client.sandbox.process = PreparedEgressProbes("OPEN", "OPEN")
 
     async def scenario() -> None:
@@ -982,6 +989,7 @@ def test_daytona_retains_open_start_and_cutoff_with_audit_observations() -> None
         ]
 
     asyncio.run(scenario())
+    assert refreshed == 1
 
 
 def test_daytona_observed_egress_refuses_credential_before_provider_request() -> None:
