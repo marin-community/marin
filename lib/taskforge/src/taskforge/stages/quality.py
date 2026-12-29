@@ -29,7 +29,8 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.grading import JUDGE_SPEC_PATH
 from taskcompendium.runtime.resources import resource_bytes
-from verifyit.spec import McqSpec, ScriptSpec
+from verifyit.json_comparison import JsonValue, json_values_equal
+from verifyit.spec import McqSpec, Mode, ScriptSpec, StructuredExactSpec
 
 from taskforge.model.controls import ControlKind
 from taskforge.model.quality import (
@@ -60,6 +61,8 @@ MIN_LEAK_WORDS = 7
 ANSWER_NGRAM_WORDS = 13
 MAX_FINDINGS = 20
 MIN_FIELD_WORDS = 3
+GRID_JSON = re.compile(r"\[(?=\s*\[)")
+GRID_ROW = re.compile(r"[0-9]+(?:[ \t,|]+[0-9]+)*")
 JSON_CODE_FENCE = "```json"
 EVAL_CUES = re.compile(
     r"\b(?:self[- ]contained|everything (?:you need|needed) is (?:here|in (?:this|the) (?:message|prompt))"
@@ -209,16 +212,54 @@ def field_leaks(reply: str, visible: Sequence[tuple[str, str]]) -> tuple[Quality
     return tuple(hits)
 
 
+def visible_grid_answer(spec: StructuredExactSpec, text: str) -> bool:
+    """Recognize a complete reference grid in JSON or a plain numeric table."""
+    decoder = json.JSONDecoder()
+    for match in GRID_JSON.finditer(text):
+        try:
+            candidate, _ = decoder.raw_decode(text, match.start())
+        except (ValueError, RecursionError):
+            continue
+        if json_values_equal(spec.expected, candidate, numeric_types=spec.numeric_types):
+            return True
+
+    table: list[JsonValue] = []
+    for line in (*text.splitlines(), ""):
+        row = line.strip(" \t|")
+        if GRID_ROW.fullmatch(row):
+            table.append([int(cell) for cell in row if cell.isdigit()])
+            continue
+        if table and json_values_equal(spec.expected, table, numeric_types=spec.numeric_types):
+            return True
+        table.clear()
+    return False
+
+
 def visible_leaks(
     task: TaskSpec, visible: Sequence[tuple[str, str]], *, profile: QualityProfile = QualityProfile.DEFAULT
 ) -> QualityResult:
     leaks = []
     judge = judge_spec(task.grader)
+    grader = task.grader
+    spec = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) and grader.mode == Mode.STRUCTURED_EXACT else None
+    grid = (
+        spec
+        if isinstance(spec, StructuredExactSpec)
+        and isinstance(spec.expected, list)
+        and spec.expected
+        and all(
+            isinstance(row, list)
+            and row
+            and all(isinstance(cell, int) and not isinstance(cell, bool) and 0 <= cell <= 9 for cell in row)
+            for row in spec.expected
+        )
+        else None
+    )
     try:
         reply = canonical_reply(task)
     except UnicodeDecodeError:
         reply = None  # The oracle check records the malformed artifact.
-    answer_words = words(reply or "")
+    answer_words = words(reply or "") if grid is None else ()
     width = min(len(answer_words), ANSWER_NGRAM_WORDS)
     windows = set()
     if width >= MIN_LEAK_WORDS:
@@ -230,8 +271,9 @@ def visible_leaks(
         if location == CANONICAL_REPLY or LEAK_CUES.search(content):
             leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
         tokens = words(content) if windows or rubric else ()
-        if windows and any(
-            " ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1)
+        if (grid is not None and visible_grid_answer(grid, content)) or (
+            windows
+            and any(" ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1))
         ):
             leaks.append(QualityFinding("canonical_reply_overlap", location))
         normalized = f" {' '.join(tokens)} "
