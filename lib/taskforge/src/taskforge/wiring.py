@@ -63,7 +63,7 @@ from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
-from taskforge.stages.quality_contract import QUALITY_PROFILE, prepare_proof_draft
+from taskforge.stages.quality_contract import QUALITY_PROFILE, prepare_proof_draft, prepare_short_answer_draft
 from taskforge.stages.rules import default_review
 
 
@@ -220,7 +220,10 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
     gate = partial(submit_gate, settings=settings, machines=machines)
-    prepare_task = prepare_proof_draft if policy.setting(QUALITY_PROFILE, str) == QualityProfile.PROOF else None
+    prepare_task = {
+        QualityProfile.PROOF: prepare_proof_draft,
+        QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
+    }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),
         sampling,

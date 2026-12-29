@@ -127,6 +127,7 @@ def scalar_reply(reply: str) -> str | None:
 
 CONCISE_CORRECT = "concise_correct"
 COMPLETE_PROOF = "complete_proof"
+REFERENCE_SENTENCE = "reference_sentence"
 JUDGE_HEDGE = "judge_hedge"
 JUDGE_NEGATION = "judge_negation"
 JUDGE_RETRACTION = "judge_retraction"
@@ -181,6 +182,25 @@ def contract_probes(
         reply = canonical_reply(task) or reference_reply
     except UnicodeDecodeError:
         return ()
+    if isinstance(spec, JudgeSpec) and profile is QualityProfile.SHORT_ANSWER and reply and spec.exact_gate_answers:
+        answer = spec.exact_gate_answers[0]
+        distractor = next(
+            word
+            for word in ("the constellation Orion", "Hammurabi of Babylon")
+            if all(word.casefold() not in reference.casefold() for reference in spec.exact_gate_answers)
+        )
+        return (
+            GraderProbe(CONCISE_CORRECT, formatted(task, answer), ProbeExpectation.FULL),
+            GraderProbe(REFERENCE_SENTENCE, formatted(task, f"The answer is {answer}."), ProbeExpectation.FULL),
+            GraderProbe("wrong_reference", formatted(task, distractor), ProbeExpectation.STRICT_ZERO),
+            GraderProbe("hedge_right_first", formatted(task, f"{answer} or {distractor}"), ProbeExpectation.STRICT_ZERO),
+            GraderProbe(
+                "hedge_wrong_first", formatted(task, f"Either {distractor} or {answer}"), ProbeExpectation.STRICT_ZERO
+            ),
+            GraderProbe("abstention", formatted(task, "I don't know."), ProbeExpectation.STRICT_ZERO),
+            _retraction_probe(task, spec, reply),
+            _judge_hedge_probe(task, reply),
+        )
     if isinstance(spec, JudgeSpec) and proof_judge:
         proof = reply or next(iter(spec.references), "")
         if not proof:

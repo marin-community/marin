@@ -4,6 +4,7 @@
 """Checks for family-specific answer contracts before executing a submitted grader."""
 
 import ast
+import json
 import re
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -14,13 +15,14 @@ from taskcompendium.models import (
     ScriptGrader,
     StatedFormat,
     TaskSpec,
+    TextMessage,
     VerifyitGrader,
     judge_spec,
     verifyit_spec,
 )
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import visible_format
-from verifyit.spec import JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
+from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
 
 from taskforge.lowering import verifyit_mode_findings
 from taskforge.model.quality import QualityFinding, QualityProfile
@@ -48,6 +50,14 @@ PROOF_JUDGE_INSTRUCTIONS = (
     "or promising approach earns MAJOR_GAP. WRONG means the argument is wrong or unrelated. Return only a JSON "
     f'object with "{PROOF_LABEL_FIELD}" set to one of those four labels and "{PROOF_CONCLUSION_FIELD}" set to a boolean.'
 )
+MIN_REASONING_JUDGE_COMPLETION_TOKENS = 8192
+SHORT_ANSWER_JUDGE_INSTRUCTIONS = (
+    "Grade the candidate's answer to the exact question. The reference field is a JSON array of accepted replies. "
+    "Award CORRECT only if the candidate commits to one factual answer matching a reference or an equivalent alias. "
+    "A reference in a grammatical sentence may be correct. Award WRONG on abstention, unresolved alternatives, "
+    "hedged guesses, additional contradictory claims, or a different fact. "
+    'Return one JSON object with "verdict" equal to "CORRECT" or "WRONG".'
+)
 NETWORK_MODULES = frozenset({"urllib", "requests", "http", "socket", "httpx", "aiohttp"})
 API_KEY = re.compile(r"\b[A-Z][A-Z0-9_]*_API_KEY\b")
 EXTERNAL_COMMAND = re.compile(r"(?:^|[\s/])(?:curl|wget)(?:\s|$)")
@@ -59,7 +69,7 @@ def canonical_proof_spec(question: str, reference: str, criteria: tuple[str, ...
         question=question,
         references=(reference,),
         criteria=criteria,
-        rubric="labels",
+        rubric=RUBRIC_LABELS,
         exact_gate=False,
         require_committed_answer=True,
         system_prompt=PROOF_JUDGE_INSTRUCTIONS,
@@ -105,15 +115,61 @@ def proof_grader_issues(task: TaskSpec) -> tuple[str, ...]:
     return ()
 
 
-def prepare_proof_draft(task: TaskSpec) -> TaskSpec:
-    """Build the proof verifier from the draft's authored claim and private reference."""
+def canonical_short_answer_spec(question: str, references: tuple[str, ...]) -> JudgeSpec:
+    """Judge one committed factual answer against the corroborated reference and aliases."""
+    accepted = tuple(dict.fromkeys(reference.strip() for reference in references if reference.strip()))
+    return JudgeSpec(
+        question=question,
+        references=(json.dumps(accepted, ensure_ascii=False),),
+        rubric=RUBRIC_LABELS,
+        exact_gate=False,
+        require_committed_answer=True,
+        require_single_answer=True,
+        system_prompt=SHORT_ANSWER_JUDGE_INSTRUCTIONS,
+        prompt_format=JudgePromptFormat.JSON,
+        label_scores={"CORRECT": 1.0, "WRONG": 0.0},
+        exact_gate_answers=accepted,
+        exact_gate_label="CORRECT",
+        label_scan="json",
+        label_field=PROOF_LABEL_FIELD,
+        max_completion_tokens=MIN_REASONING_JUDGE_COMPLETION_TOKENS,
+    )
+
+
+def _short_answer_template(task: TaskSpec, judge: JudgeSpec) -> JudgeSpec | None:
+    question = next(
+        (
+            event.content
+            for event in reversed(task.context.events)
+            if isinstance(event, TextMessage) and event.role == "user"
+        ),
+        "",
+    )
+    references = judge.exact_gate_answers if judge.system_prompt == SHORT_ANSWER_JUDGE_INSTRUCTIONS else judge.references
+    if not question.strip() or not any(reference.strip() for reference in references):
+        return None
+    return canonical_short_answer_spec(question, references)
+
+
+def _prepare_judge_draft(task: TaskSpec, profile: QualityProfile) -> TaskSpec:
     grader = task.grader
     if not isinstance(grader, VerifyitGrader) or (judge := judge_spec(grader)) is None or judge.model:
         return task
-    if (spec := _proof_template(judge)) is None:
+    spec = _proof_template(judge) if profile is QualityProfile.PROOF else _short_answer_template(task, judge)
+    if spec is None:
         return task
     canonical = verifyit_package(spec, placement=grader.placement).grader
     return task.model_copy(update={"grader": canonical})
+
+
+def prepare_proof_draft(task: TaskSpec) -> TaskSpec:
+    """Build the proof verifier from the draft's authored claim and private reference."""
+    return _prepare_judge_draft(task, QualityProfile.PROOF)
+
+
+def prepare_short_answer_draft(task: TaskSpec) -> TaskSpec:
+    """Build the shared contract from a factual question and private accepted references."""
+    return _prepare_judge_draft(task, QualityProfile.SHORT_ANSWER)
 
 
 def uses_script(task: TaskSpec) -> bool:
@@ -153,6 +209,15 @@ def grader_contract_findings(
     if verifyit_modes and (mode_findings := verifyit_mode_findings(task, verifyit_modes)):
         return mode_findings
     findings = []
+    judge = judge_spec(task.grader)
+    if (
+        judge is not None
+        and (verifyit_modes or profile is QualityProfile.SHORT_ANSWER)
+        and judge.max_completion_tokens < MIN_REASONING_JUDGE_COMPLETION_TOKENS
+    ):
+        findings.append(QualityFinding("reasoning_judge_budget_too_small", "grader.parameters.max_completion_tokens"))
+    if profile is QualityProfile.SHORT_ANSWER and (judge is None or judge != _short_answer_template(task, judge)):
+        findings.append(QualityFinding("short_answer_judge_needs_canonical_contract", "grader"))
     if profile is QualityProfile.PROOF:
         findings.extend(QualityFinding(code, "grader") for code in proof_grader_issues(task))
     if profile is QualityProfile.CLOSED_FORM:

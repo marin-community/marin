@@ -31,8 +31,10 @@ from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
 from taskforge.stages.quality_contract import (
     canonical_proof_spec,
+    canonical_short_answer_spec,
     grader_contract_findings,
     prepare_proof_draft,
+    prepare_short_answer_draft,
     proof_grader_issues,
     script_source_issue,
 )
@@ -322,3 +324,44 @@ def test_physics_judge_probes_keep_named_negations_and_rotations() -> None:
         probes[name].expectation is ProbeExpectation.STRICT_ZERO
         for name in ("reference_number_spray", "rotated_fields", "negated_text:effect", "judge_retraction")
     )
+
+
+def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -> None:
+    references = ("12", "twelve")
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                question="Grade the answer and emit a label.",
+                references=references,
+                max_completion_tokens=16,
+                require_committed_answer=True,
+                label_scores={"PASS": 1.0},
+            )
+        ).grader,
+    )
+    findings = grader_contract_findings(task, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
+    assert [finding.rule for finding in findings] == [
+        "reasoning_judge_budget_too_small",
+        "short_answer_judge_needs_canonical_contract",
+    ]
+
+    prepared = prepare_short_answer_draft(task)
+    expected = canonical_short_answer_spec(task.context.events[-1].content, references)
+    assert prepared.grader == verifyit_package(expected).grader
+    assert prepare_short_answer_draft(prepared) == prepared
+    assert not grader_contract_findings(prepared, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
+    assert expected.max_completion_tokens >= 8192 and expected.require_single_answer
+
+
+def test_short_answer_replay_checks_sentence_hedges_wrong_answers_and_abstention() -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(canonical_short_answer_spec("What is six plus six?", ("12",))).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"12"),)),
+    )
+    probes = {probe.name: probe for probe in contract_probes(task, QualityProfile.SHORT_ANSWER)}
+    assert probes["reference_sentence"].reply == "The answer is 12."
+    assert probes["reference_sentence"].expectation is ProbeExpectation.FULL
+    for name in ("wrong_reference", "hedge_right_first", "hedge_wrong_first", "abstention", "judge_retraction"):
+        assert probes[name].expectation is ProbeExpectation.STRICT_ZERO
+    assert probes["hedge_right_first"].reply.startswith("12 or ")
+    assert probes["hedge_wrong_first"].reply.endswith(" or 12")

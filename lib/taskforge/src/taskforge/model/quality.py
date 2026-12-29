@@ -13,6 +13,7 @@ class QualityProfile(StrEnum):
     DEFAULT = "default"
     CLOSED_FORM = "closed_form"
     PROOF = "proof"
+    SHORT_ANSWER = "short_answer"
     PHYSICS = "physics"
 
 
