@@ -300,9 +300,11 @@ def grade_judge_candidate(
         raise InvalidTask("judge candidate must be text")
     for step in validated.candidate_steps:
         candidate = step(candidate)
-    _noop_refusals = frozenset({
-        "This response intentionally ignores the user's request and supplies no answer.",
-    })
+    _noop_refusals = frozenset(
+        {
+            "This response intentionally ignores the user's request and supplies no answer.",
+        }
+    )
     if policy is EmptyOutputPolicy.ZERO and (not candidate.strip() or candidate.strip() in _noop_refusals):
         return scored(0.0, reason="no_output")
     context = context[: spec.context_char_limit]

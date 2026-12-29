@@ -113,9 +113,7 @@ class HuggingFaceUpstreamFetcher:
             expected_sha256 = raw_rev if re.fullmatch(r"[0-9a-f]{64}", raw_rev) else None
             resolved_sha = raw_rev[:40]
             if not _SHA40_RE.match(resolved_sha):
-                raise IntegrityError(
-                    f"URL upstream {url!r}@{upstream.revision!r} did not provide a valid SHA revision"
-                )
+                raise IntegrityError(f"URL upstream {url!r}@{upstream.revision!r} did not provide a valid SHA revision")
             return resolved_sha, [
                 RemoteFile(
                     relpath=relpath,

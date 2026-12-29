@@ -34,12 +34,22 @@ CONVERT_LEASE_TTL = 600
 
 
 @dataclass(frozen=True)
+class TaskRejection:
+    """One raw row a converter refused, with the reason it refused it."""
+
+    task_id: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class ConversionResult:
     """Converted tasks and counts of recipe rejections by reason."""
 
     tasks: list[TaskSpec]
     raw_rows: int
     rejection_reasons: dict[str, int]
+    rejections: tuple[TaskRejection, ...] = ()
+    """Every rejected row, so a dropped task's reason stays recoverable per task."""
 
     @property
     def rejected_rows(self) -> int:
@@ -340,6 +350,13 @@ def run_convert(
             prefix_join(out_prefix, "converted.parquet"),
             [t.to_row() for t in tasks],
         )
+        rejected_uri: str | None = None
+        rejected_sha256: str | None = None
+        if result.rejections:
+            rejected_uri, rejected_sha256 = store.write_parquet_immutable(
+                prefix_join(out_prefix, "rejected.parquet"),
+                [{"task_id": item.task_id, "reason": item.reason} for item in result.rejections],
+            )
 
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
@@ -351,6 +368,8 @@ def run_convert(
                     "disposition": "pass",
                     "converted_uri": converted_uri,
                     "converted_sha256": converted_sha256,
+                    "rejected_uri": rejected_uri,
+                    "rejected_sha256": rejected_sha256,
                     "source_format": source.converter.source_format.value,
                     "discovery": discovery_mode,
                     **counts,

@@ -2311,6 +2311,66 @@
     "source_id": "TaskTrove:DCAgent__code-contests-noblock",
     "wrapper_chain": []
   },
+  "TaskTrove:GAIR__OpenSWE__openswe_oss": {
+    "bundled_third_party": true,
+    "dataset_id": "open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
+    "decisions": [],
+    "evidence": [
+      {
+        "kind": "dataset_card",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "quoted_lines": [
+          "license: other",
+          "license_name: mixed-permissive-and-cc-by-4.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "7c7298490869ce58649cb957458dc604862a3fb37377f324e9a4aba3df500481",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/GAIR/OpenSWE/resolve/a8db93af5335df2c8baac0cd1ff367e4d475d3d7/README.md"
+      },
+      {
+        "kind": "upstream_license_file",
+        "license_ids": [
+          "missing"
+        ],
+        "quoted_lines": [
+          "(zero-byte LICENSE at the pin; the card's front matter is the only declaration)"
+        ],
+        "restrictive_terms": false,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/GAIR/OpenSWE/resolve/a8db93af5335df2c8baac0cd1ff367e4d475d3d7/LICENSE"
+      }
+    ],
+    "lineage": {
+      "dataset_id": "GAIR/OpenSWE",
+      "declaration": {
+        "kind": "dataset_card",
+        "license_ids": [
+          "cc-by-4.0"
+        ],
+        "quoted_lines": [
+          "license: other",
+          "license_name: mixed-permissive-and-cc-by-4.0"
+        ],
+        "restrictive_terms": false,
+        "sha256": "7c7298490869ce58649cb957458dc604862a3fb37377f324e9a4aba3df500481",
+        "unidentified_third_party_terms": false,
+        "url": "https://huggingface.co/datasets/GAIR/OpenSWE/resolve/a8db93af5335df2c8baac0cd1ff367e4d475d3d7/README.md"
+      },
+      "revision": "a8db93af5335df2c8baac0cd1ff367e4d475d3d7",
+      "url": "https://huggingface.co/datasets/GAIR/OpenSWE/tree/a8db93af5335df2c8baac0cd1ff367e4d475d3d7"
+    },
+    "model_generated_outputs": false,
+    "resolved_at": "2026-12-23T14:10:00+00:00",
+    "resolved_source": null,
+    "resolver_version": "atlas-license-v2",
+    "revision": "f63e303750661a9172c1bbf9921c3fefab24ab78",
+    "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
+    "wrapper_chain": []
+  },
   "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2": {
     "bundled_third_party": true,
     "dataset_id": "open-thoughts/TaskTrove",

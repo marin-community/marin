@@ -37,6 +37,8 @@ def _pins_the_declaration_names(spec: RLSource, receipt) -> set[str]:
         pins.add(spec.upstream.repo)
     if receipt.resolved_source is not None:
         pins.add(receipt.resolved_source.revision)
+    if receipt.lineage is not None:
+        pins.add(receipt.lineage.revision)
     return pins
 
 
