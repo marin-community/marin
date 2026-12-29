@@ -22,16 +22,19 @@ from finestore.rl.curation import DeconReceiptStatus
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     SFT_FILE_STAGES,
+    UNDETERMINED_LANGUAGE_ID,
     DatasetVariantInput,
     SftDecontaminationEvidence,
     SftEvalCoverage,
     SftEvalFamily,
     SftEvidenceReference,
+    SftMixingStats,
     SftPreparationReceipt,
     SftRecord,
     SftStage,
     require_decontamination,
 )
+from finestore.sft_mixing import ConversationMeasurement, SftMixingMeasurements
 from levanter.data.text.formats import ChatProcessor
 from levanter.tokenizers import load_tokenizer
 from openai_harmony import Message
@@ -99,6 +102,7 @@ class TrainingSummary:
     matched_evals: dict[str, int]
     training_tokens: int
     supervised_tokens: int
+    mixing_stats: SftMixingStats
     sha256: str
 
 
@@ -522,6 +526,20 @@ def _audit_dropped_rows(
     return dropped, duplicate_dropped
 
 
+def _conversation_measurement(row: dict[str, Any], encoded: EncodedChat) -> ConversationMeasurement:
+    """Measure one retained conversation for the mixing summary.
+
+    The canonical chat record carries no language label, so the conversation counts as
+    undetermined instead of inheriting a language the row never declared.
+    """
+    return ConversationMeasurement(
+        token_length=len(encoded.input_ids),
+        supervised_tokens=int(encoded.assistant_masks.sum()),
+        turns=sum(1 for message in row["messages"] if message["role"] == "assistant"),
+        language_id=UNDETERMINED_LANGUAGE_ID,
+    )
+
+
 def _audit_training(
     plan: SftRegistrationPlan,
     inputs: SftFileManifest,
@@ -533,6 +551,7 @@ def _audit_training(
     template = read_pinned(plan.chat_template).decode("utf-8")
     tokenizer_files = SftFileManifest.model_validate_json(read_pinned(plan.tokenizer))
     count = tokens = supervised = 0
+    mixing = SftMixingMeasurements()
     training_digest = hashlib.sha256()
     with tempfile.TemporaryDirectory(prefix="datakit-sft-registration-") as temporary:
         root = Path(temporary)
@@ -584,6 +603,7 @@ def _audit_training(
                 count += 1
                 tokens += len(encoded.input_ids)
                 supervised += int(encoded.assistant_masks.sum())
+                mixing.add(_conversation_measurement(row, encoded))
             dropped, duplicate_dropped = _audit_dropped_rows(
                 db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData), processor, template
             )
@@ -602,6 +622,7 @@ def _audit_training(
         matched_evals=matched_evals,
         training_tokens=tokens,
         supervised_tokens=supervised,
+        mixing_stats=mixing.stats(rows=inputs.rows),
         sha256=training_digest.hexdigest(),
     )
 
@@ -649,6 +670,7 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
         stage_files=plan.stage_files,
         training_tokens=training.training_tokens,
         supervised_tokens=training.supervised_tokens,
+        mixing_stats=training.mixing_stats,
         training_sha256=training.sha256,
         completed_at=datetime.now(UTC),
     )

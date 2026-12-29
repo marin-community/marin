@@ -95,6 +95,11 @@ their dependency identities change too. Follow the canonical
 [drift and versioning rules](../explanations/lazy-artifacts.md#advisory-drift);
 a fingerprint change alone does not schedule a fresh build of a fixed version.
 
+A registered variant's preparation writes a `SftPreparationReceipt`, whose
+`mixing_stats` summary lets a mixture weigh the source from the receipt instead of
+re-measuring it; [Atlas](rl-data-atlas.md#sft-mixing-summary) documents the
+measurements.
+
 ## Mix
 
 `mixture(ctx, train={handle: weight}, shuffle=...)`

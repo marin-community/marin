@@ -57,6 +57,75 @@ class SftStage(StrEnum):
 
 SFT_FILE_STAGES = frozenset({SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM})
 
+UNDETERMINED_LANGUAGE_ID = "und"
+"""The language label a conversation carries when its row declares none."""
+
+OVER_32K_TOKENS = 32_768
+"""The token length a conversation must exceed to count in ``share_over_32k``."""
+
+OVER_65K_TOKENS = 65_536
+"""The token length a conversation must exceed to count in ``share_over_65k``."""
+
+
+class TurnStatistics(SftRecord):
+    """Reply turns per retained conversation, where one assistant message is one turn."""
+
+    mean: float = Field(ge=0.0)
+    p50: int = Field(ge=0)
+    p90: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _ordered_percentiles(self) -> Self:
+        if self.p50 > self.p90:
+            raise ValueError("Turn p50 cannot exceed p90")
+        return self
+
+
+class TokenLengthDistribution(SftRecord):
+    """Token lengths of the retained conversations, with the long-context shares."""
+
+    p50: int = Field(gt=0)
+    p90: int = Field(gt=0)
+    p99: int = Field(gt=0)
+    share_over_32k: float = Field(ge=0.0, le=1.0)
+    share_over_65k: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _ordered_percentiles(self) -> Self:
+        if not self.p50 <= self.p90 <= self.p99:
+            raise ValueError("Token length percentiles must not decrease")
+        if self.share_over_65k > self.share_over_32k:
+            raise ValueError("The share above 65k tokens cannot exceed the share above 32k")
+        return self
+
+
+class SftMixingStats(SftRecord):
+    """The measured shape of one SFT source's retained conversations.
+
+    ``rows`` counts the rows measured in the source payload and ``conversations``
+    the retained conversations the distributions describe, so a source whose
+    filtering dropped rows still reports both.
+    """
+
+    rows: int = Field(ge=0)
+    conversations: int = Field(gt=0)
+    turns_per_conversation: TurnStatistics
+    token_length_distribution: TokenLengthDistribution
+    language_id_mix: dict[str, float]
+    supervised_token_share: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _measured_population(self) -> Self:
+        if self.conversations > self.rows:
+            raise ValueError("Retained conversations cannot exceed the measured payload rows")
+        if not self.language_id_mix:
+            raise ValueError("A language mix needs at least one language label")
+        if any(not 0.0 <= share <= 1.0 for share in self.language_id_mix.values()):
+            raise ValueError("Language mix shares must be fractions")
+        if abs(sum(self.language_id_mix.values()) - 1.0) > 1e-9:
+            raise ValueError("Language mix shares must sum to one")
+        return self
+
 
 class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
@@ -103,6 +172,8 @@ class SftPreparationReceipt(SftRecord):
     stage_files: dict[SftStage, SftEvidenceReference]
     training_tokens: int = Field(gt=0)
     supervised_tokens: int = Field(gt=0)
+    mixing_stats: SftMixingStats | None = None
+    """The retained conversations' mixing shape; None on receipts written before it was measured."""
     training_sha256: Sha256
     completed_at: datetime
 
@@ -126,6 +197,11 @@ class SftPreparationReceipt(SftRecord):
             raise ValueError("SFT registration requires pinned chat, text and decontamination files")
         if self.supervised_tokens > self.training_tokens:
             raise ValueError("SFT supervision exceeds the tokenized population")
+        if self.mixing_stats is not None and (
+            self.mixing_stats.rows,
+            self.mixing_stats.conversations,
+        ) != (self.input_rows, self.training_rows):
+            raise ValueError("SFT mixing stats describe another population")
         return self
 
     def admission_blocker(self, selected: DatasetVariantInput) -> str | None:
