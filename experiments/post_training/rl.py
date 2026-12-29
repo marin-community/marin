@@ -117,6 +117,8 @@ _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
 _KEY_PANEL_FORMATS = frozenset(PanelFormat) - {PanelFormat.TASK_DIGEST}
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
+# Joins a run name and the hash of the task edits the run trains on.
+TASK_EDITS_RUN_MARKER = "-edits-"
 _FAILED_RUN_STATES = {JobState.FAILED, JobState.KILLED, JobState.WORKER_FAILED, JobState.UNSCHEDULABLE}
 logger = logging.getLogger(__name__)
 _SUBMITTED_INDEX = TypeAdapter(dict[str, RunIndexIdentity])
@@ -211,7 +213,7 @@ def _run_name(
         name += f"-resume-step-{resume_step}"
     # Runs that differ only in their edits share the name before this suffix.
     if edits is not None:
-        name += f"-edits-{edits.sha256[:12]}"
+        name += f"{TASK_EDITS_RUN_MARKER}{edits.sha256[:12]}"
     return user_owned_name(name + (f"-r{replicate}" if preset.gated and replicate is not None else ""))
 
 
@@ -274,7 +276,7 @@ class TaskEditsChoice(StrEnum):
 def _unfinished_task_edits(preset: presets.Preset, name: str) -> list[TaskEditsPin | None]:
     """The edits of each started and unfinished run whose other inputs give it this name."""
     run = StoragePath(recipe.run_prefix(preset)) / name
-    pattern = re.compile(re.escape(run.name) + r"(-edits-[0-9a-f]+)?")
+    pattern = re.compile(re.escape(run.name) + rf"({TASK_EDITS_RUN_MARKER}[0-9a-f]+)?")
     outputs = [
         path.parent for path in (run.parent / f"{run.name}*" / recipe.RUN_ARTIFACT_VERSION / RUN_INPUTS_FILENAME).glob()
     ]

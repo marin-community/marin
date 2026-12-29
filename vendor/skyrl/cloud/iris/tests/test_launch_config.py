@@ -1086,6 +1086,12 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     data_path.unlink()
     assert load_launch_config(path) == resolved
 
+    # Only a plan accepts a recipe whose training data is not built yet.
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(FileNotFoundError):
+        load_launch_config(path)
+    assert load_launch_config(path, training_data_may_be_unbuilt=True) == resolved
+
 
 def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):
     raw = raw_launch_config()

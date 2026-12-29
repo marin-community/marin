@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import posixpath
 from collections import Counter
 from dataclasses import dataclass, field
@@ -67,6 +68,8 @@ from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, j
 from marinskyrl.runtime_options import WeightSyncTransport
 from marinskyrl.task_sources import DirectoryDataSource, data_source
 from marinskyrl.agent_harnesses import AgentHarnessSettings
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS = 14
 
@@ -307,8 +310,12 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
     return compose_launch_config(resolved)
 
 
-def load_launch_config(path: Path) -> DictConfig:
-    """Load and validate one complete SkyRL launch document."""
+def load_launch_config(path: Path, *, training_data_may_be_unbuilt: bool = False) -> DictConfig:
+    """Load and validate one complete SkyRL launch document.
+
+    A plan can name training data that its coordinator builds before submission. With
+    ``training_data_may_be_unbuilt``, the family pools of absent data are logged and not checked.
+    """
     config = compose_launch_config(OmegaConf.load(path))
     is_source_recipe = _is_source_recipe(config)
     if is_source_recipe:
@@ -327,7 +334,11 @@ def load_launch_config(path: Path) -> DictConfig:
         if groups_per_family := buffer.get("groups_per_family"):
             inputs = OmegaConf.to_container(config.inputs, resolve=True)
             window = dispatch_window(buffer.max_staleness_steps, buffer.get("dispatch_batches"))
-            _validate_launch_family_pools(inputs, dict(groups_per_family), window)
+            unbuilt = _missing_training_data(inputs) if training_data_may_be_unbuilt else []
+            if unbuilt:
+                logger.warning("Family pools are not checked. Training data does not exist yet: %s", unbuilt)
+            else:
+                _validate_launch_family_pools(inputs, dict(groups_per_family), window)
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
@@ -403,6 +414,17 @@ def _validate_inputs(inputs: dict[str, Any]) -> None:
             data_source(value)
 
 
+def _missing_training_data(inputs: dict[str, Any]) -> list[str]:
+    sources = [data_source(entry) for entry in inputs["train_data"]]
+    uris = [
+        join_resource_path(source.uri, source.relative_path)
+        for source in sources
+        if isinstance(source, DirectoryDataSource)
+    ]
+    files = [(uri, *filesystem_and_path(uri)) for uri in uris]
+    return [uri for uri, filesystem, path in files if not filesystem.exists(path)]
+
+
 def _validate_launch_family_pools(
     inputs: dict[str, Any], groups_per_family: dict[str, int], batches: int
 ) -> None:
@@ -413,10 +435,6 @@ def _validate_launch_family_pools(
     for source in sources:
         uri = join_resource_path(source.uri, source.relative_path)
         filesystem, path = filesystem_and_path(uri)
-        if not filesystem.exists(path):
-            # A plan can name a derived set that its coordinator builds. The coordinator composes the launch
-            # again after that build, and before it submits the training job.
-            return
         with filesystem.open(path, "rb") as stream:
             rows = parquet.ParquetFile(stream)
             if FAMILY_COLUMN not in rows.schema_arrow.names:

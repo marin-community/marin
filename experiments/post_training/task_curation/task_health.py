@@ -51,6 +51,7 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     with_agentic_tag,
 )
+from experiments.post_training.task_curation.task_edits import EDITED_SET_MARKER
 from experiments.post_training.task_sets import read_lock, validate_task_set_name
 
 MIN_FAILED_ATTEMPTS = 2
@@ -81,7 +82,7 @@ NATIVE_VERIFIER_TASK_FAILURES = frozenset(
         GradingFailure.GRADER_EXIT,
     }
 )
-_TRAINED_COPY = re.compile(r"(-edited-[0-9a-f]+)?(-pi-native)?")
+_TRAINED_COPY = re.compile(rf"({EDITED_SET_MARKER}[0-9a-f]+)?(-pi-native)?")
 HARBOR_SETUP_COMMAND_FAILURE = re.compile(r"^Declared task setup command \d+ exited -?[1-9]\d*\b")
 # Only ungraded attempts carry the output tails and the attempt's address.
 ATTEMPT_COLUMNS = (

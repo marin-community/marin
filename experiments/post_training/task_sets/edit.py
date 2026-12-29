@@ -3,8 +3,8 @@
 
 """Disable or fix single tasks of a locked training set.
 
-An edit belongs to the task's source, so it also applies to the other sets that hold the task. A training run
-gets the latest edits when it is launched.
+An edit belongs to the task's source, so it also applies to the other sets that hold the task. A new training run
+gets the latest edits at launch. Unfinished and resumed runs keep their edits, and gated presets use none.
 
     edit show big-mochi TASK_ID
     edit disable big-mochi TASK_ID --reason "the text does not fix the area ratio"
@@ -17,7 +17,6 @@ from functools import reduce
 from pathlib import Path
 
 import click
-import pyarrow.parquet as pq
 from pydantic import JsonValue
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
@@ -25,11 +24,11 @@ from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.selection import (
-    PARQUET_BATCH_ROWS,
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
+    parquet_rows,
 )
 from experiments.post_training.task_curation.task_edits import (
     TASK_EDITS_PREFIX,
@@ -59,19 +58,15 @@ class LockedSet:
 
     def find(self, task_id: str) -> tuple[str, TaskSpec]:
         """Return the task and its source ID."""
-        with (self.root / TRAIN_FILENAME).open("rb") as stream:
-            for batch in pq.ParquetFile(stream).iter_batches(PARQUET_BATCH_ROWS, columns=[TASK_SPEC_COLUMN, "source"]):
-                for row in batch.to_pylist():
-                    if task_id not in row[TASK_SPEC_COLUMN]:
-                        continue
-                    task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-                    if task.id != task_id:
-                        continue
-                    if (source_id := self.source_ids.get(row["source"])) is None:
-                        raise click.ClickException(
-                            f"The definition of {self.name} gives no source ID to {row['source']}"
-                        )
-                    return source_id, task
+        for row in parquet_rows(self.root / TRAIN_FILENAME, TASK_SPEC_COLUMN, "source"):
+            if task_id not in row[TASK_SPEC_COLUMN]:
+                continue
+            task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+            if task.id != task_id:
+                continue
+            if (source_id := self.source_ids.get(row["source"])) is None:
+                raise click.ClickException(f"The definition of {self.name} gives no source ID to {row['source']}")
+            return source_id, task
         raise click.ClickException(f"{self.name} holds no training task {task_id}")
 
 

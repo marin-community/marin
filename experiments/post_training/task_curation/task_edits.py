@@ -33,6 +33,8 @@ from taskcompendium.models import TaskSpec, TextMessage
 
 TASK_EDITS_PREFIX = "rl-data/task-edits"
 TASK_EDITS_TABLE = "task_edits"
+# Joins a locked set's name and the hash of its edits in the name of the edited set.
+EDITED_SET_MARKER = "-edited-"
 PRIMARY_KEY = ("source_id", "source_revision", "source_row")
 WRITE_ATTEMPTS = 20
 _WRITE_BACKOFF = ExponentialBackoff(initial=0.05, maximum=2.0, factor=2.0, jitter=0.25)
@@ -173,7 +175,7 @@ class TaskEdits:
         self._store.close()
 
     def disable(self, source_id: str, task: TaskSpec, *, reason: str) -> TaskEdit:
-        """Leave the task out of every training run that starts after this."""
+        """Leave the task out of the training runs that pin their edits after this."""
         return self._write(source_id, task, EditAction.DISABLE, reason, lambda _: None)
 
     def replace(self, source_id: str, task: TaskSpec, fix: Callable[[TaskSpec], TaskSpec], *, reason: str) -> TaskEdit:
@@ -278,8 +280,8 @@ def pinned_edits(pin: TaskEditsPin, source_ids: Iterable[str]) -> tuple[TaskEdit
     return edits
 
 
-def _statement(task: TaskSpec) -> str | None:
-    """The hash of the last user message with its whitespace normalized."""
+def statement_sha256(task: TaskSpec) -> str | None:
+    """Hash the last user message with its whitespace normalized, or return ``None`` when there is none."""
     users = [event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"]
     return hashlib.sha256(" ".join(users[-1].split()).encode()).hexdigest() if users else None
 
@@ -304,13 +306,15 @@ class MatchedEdits:
         for source_id, task in tasks:
             if (edit := by_row.pop((source_id, task.source.revision, task.source.row), None)) is not None:
                 by_task_id[task.id] = edit
-            elif (statement := _statement(task)) is not None:
-                statements[source_id, statement].append(task.id)
+            elif (digest := statement_sha256(task)) is not None:
+                statements[source_id, digest].append(task.id)
         not_in_set = []
         for edit in by_row.values():
             versions = [TaskSpec.model_validate_json(raw) for raw in (edit.original, edit.fixed) if raw is not None]
             candidates = {
-                task_id for task in versions for task_id in statements.get((edit.source_id, _statement(task) or ""), ())
+                task_id
+                for task in versions
+                for task_id in statements.get((edit.source_id, statement_sha256(task) or ""), ())
             }
             if len(candidates) == 1 and (task_id := candidates.pop()) not in by_task_id:
                 by_task_id[task_id] = edit

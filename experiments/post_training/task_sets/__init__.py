@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.task_curation.task_edits import EDITED_SET_MARKER
+
 TASK_SETS_DIRECTORY = Path(__file__).parent
 _SHA256 = r"^[0-9a-f]{64}$"
 
@@ -44,7 +46,11 @@ class TaskSetLock(BaseModel):
 
 def validate_task_set_name(name: str) -> None:
     """Accept one path segment that no derived copy of a set uses."""
-    if not re.fullmatch(r"\w[\w.-]*", name) or name.endswith("-pi-native") or re.search("-(holdout|edited)-", name):
+    if (
+        not re.fullmatch(r"\w[\w.-]*", name)
+        or name.endswith("-pi-native")
+        or re.search(f"-holdout-|{EDITED_SET_MARKER}", name)
+    ):
         raise ValueError(f"Invalid task set name: {name}")
 
 

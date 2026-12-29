@@ -67,20 +67,8 @@ def prompt(text: str):
     return lambda task: task.model_copy(update={"context": context})
 
 
-def edited(root: str, tasks: list[TaskSpec]) -> tuple[dict[EditOutcome, list[str]], dict[str, TaskSpec]]:
-    """Apply the stored edits to a training set that holds these tasks of the source."""
-    edits = MatchedEdits.match(current_edits(root, ("math",)), [("math", task) for task in tasks])
-    outcomes = {EditOutcome.NOT_IN_SET: list(edits.not_in_set)} if edits.not_in_set else {}
-    kept = {}
-    for task in tasks:
-        if task.id in edits.by_task_id:
-            outcome, result = edits.apply(task)
-            outcomes.setdefault(outcome, []).append(task.id)
-        else:
-            result = task
-        if result is not None:
-            kept[task.id] = result
-    return outcomes, kept
+def matched(root: str, *tasks: TaskSpec) -> MatchedEdits:
+    return MatchedEdits.match(current_edits(root, ("math",)), [("math", task) for task in tasks])
 
 
 @pytest.fixture
@@ -99,9 +87,8 @@ def test_concurrent_fixes_to_one_task_keep_every_field(root):
     with ThreadPoolExecutor(2) as executor:
         list(executor.map(write, (answer("15"), prompt("Better problem 1?"))))
 
-    outcomes, tasks = edited(root, [task])
-    assert outcomes == {EditOutcome.REPLACED: [task.id]}
-    assert tasks[task.id] == prompt("Better problem 1?")(answer("15")(task))
+    fixed = prompt("Better problem 1?")(answer("15")(task))
+    assert matched(root, task).apply(task) == (EditOutcome.REPLACED, fixed)
 
 
 @pytest.mark.parametrize(
@@ -111,25 +98,31 @@ def test_concurrent_fixes_to_one_task_keep_every_field(root):
         pytest.param(math_task(7, revision="r2", prompt="Problem 1?"), "15", EditOutcome.REPLACED, id="row-moved"),
         pytest.param(math_task(1, expected="15"), "15", EditOutcome.ALREADY_FIXED, id="fixed-upstream"),
         pytest.param(math_task(1, expected="20"), None, EditOutcome.CONFLICT, id="other-answer-upstream"),
-        pytest.param(math_task(1, revision="r2", prompt="New?"), "12", EditOutcome.NOT_IN_SET, id="row-reused"),
     ],
 )
 def test_a_fix_follows_its_task_into_a_new_import(root, republished, expected, outcome):
     with TaskEdits.open(root) as edits:
         edits.replace("math", math_task(1), answer("15"), reason="the answer is 15")
 
-    outcomes, tasks = edited(root, [republished, math_task(2, revision=republished.source.revision)])
-    assert list(outcomes) == [outcome]
-    task = tasks.get(republished.id)
-    assert (task.grader.parameters["expected"] if task is not None else None) == expected
+    edits = matched(root, republished, math_task(2, revision=republished.source.revision))
+    assert (list(edits.by_task_id), edits.not_in_set) == ([republished.id], ())
+    actual, task = edits.apply(republished)
+    assert (actual, task.grader.parameters["expected"] if task is not None else None) == (outcome, expected)
+
+
+def test_a_fix_does_not_apply_to_another_task_that_takes_its_row(root):
+    with TaskEdits.open(root) as edits:
+        edits.replace("math", math_task(1), answer("15"), reason="the answer is 15")
+    assert matched(root, math_task(1, revision="r2", prompt="New?")) == MatchedEdits({}, (math_task(1).id,))
 
 
 def test_a_disable_reports_a_task_that_its_source_changed(root):
     task = math_task(1)
     with TaskEdits.open(root) as edits:
         edits.disable("math", task, reason="wrong answer")
-    assert edited(root, [task]) == ({EditOutcome.DISABLED: [task.id]}, {})
-    assert edited(root, [answer("15")(task)]) == ({EditOutcome.DISABLED_CHANGED_TASK: [task.id]}, {})
+    changed = answer("15")(task)
+    assert matched(root, task).apply(task) == (EditOutcome.DISABLED, None)
+    assert matched(root, changed).apply(changed) == (EditOutcome.DISABLED_CHANGED_TASK, None)
 
 
 def test_edited_training_replaces_and_leaves_out_tasks_of_a_locked_set(tmp_path, root):
