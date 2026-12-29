@@ -384,6 +384,37 @@ def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
     assert decision.start is None
 
 
+def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
+    empty_muse = replace(MISTRAL, name="muse-w2", teacher="muse", concurrency=8)
+    serving_deepseek = replace(MISTRAL, name="deepseek-west", teacher="deepseek", concurrency=2)
+    idle = replace(WEST_LOAD, workers=1, running=0)
+    busy = replace(WEST_LOAD, workers=1, running=12)
+    work = feeder.QueueRunway("teacher", "/queue", "/receipt", (), (), 10, 0, 0, 320, None, None)
+    eligible = [(serving_deepseek, busy), (empty_muse, idle)]
+    headroom = {Account.EVAL: 9}
+    starts = []
+    for route, load in sorted(eligible, key=lambda item: feeder.admission_priority(item[1], work, 0, 0)):
+        decision = decide_streams(
+            route,
+            load,
+            (),
+            starting=False,
+            unclaimed_tasks=work.unclaimed_tasks,
+            headroom=headroom,
+            handed_off=False,
+            account_priority=(Account.EVAL,),
+        )
+        if decision.start is not None:
+            starts.append(route.name)
+            headroom[decision.start] -= route.concurrency
+
+    assert starts == ["muse-w2"]
+    assert feeder.admission_priority(busy, replace(work, unclaimed_archive_resumes=1), 0, 0) < (
+        feeder.admission_priority(idle, work, 0, 0)
+    )
+    assert feeder.admission_priority(idle, work, 0, 1) < feeder.admission_priority(idle, work, 0, 2)
+
+
 def test_waiting_requests_fence_one_owned_stream():
     old = MISTRAL.prefix + "rl-123456789abc"
     new = MISTRAL.prefix + "data-56789abcdef0"

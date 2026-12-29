@@ -350,6 +350,16 @@ def decide_fallback_stream(
     return decision
 
 
+def admission_priority(
+    load: AliasLoad | None, runway: QueueRunway | None, active_streams: int, last_launch: int
+) -> tuple[bool, int, bool, int]:
+    """Favor archive recovery, then give ready idle routes in each stream tier first access."""
+    has_work = runway is not None and runway.unclaimed_tasks > 0
+    resumes = has_work and runway is not None and runway.unclaimed_archive_resumes > 0
+    idle = has_work and load is not None and load.workers > 0 and load.running == 0 and load.waiting == 0
+    return not resumes, active_streams, not idle, last_launch
+
+
 def rate_between(previous: RateSample | None, current: RateSample) -> dict[str, float]:
     """Measure index growth across distinct Hublot refreshes, using refresh time."""
     if previous is None:
@@ -1264,6 +1274,7 @@ def run_pass(
         fallback = unclaimed[0] if unclaimed else route.queue_key
         route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
+    route_loads = {route: read_route_load(client, log, route, int(time.time())) for route in routes}
     capacity = asyncio.run(daytona_capacity(accounts))
     headroom = {account: limits.headroom for account, limits in capacity.items()}
     if rl_closed:
@@ -1272,6 +1283,7 @@ def run_pass(
     now = int(time.time())
     reservation_path = shared / "reservations" / f"{cluster}.json"
     previous_reservation = read_shared_snapshot(reservation_path) or {}
+    last_launch = dict(previous_reservation.get("last_launch", {}))
     regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
     widths = claimant_reservations(
         regional_streams, previous_reservation.get("launch_widths", previous_reservation.get("claimants", {}))
@@ -1303,7 +1315,15 @@ def run_pass(
             if rl_closed and cluster == RNO_CLUSTER:
                 slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
             reservation_path.write_text(
-                json.dumps({"time": now, "slots": slots, "claimants": claimants, "launch_widths": widths})
+                json.dumps(
+                    {
+                        "time": now,
+                        "slots": slots,
+                        "claimants": claimants,
+                        "launch_widths": widths,
+                        "last_launch": last_launch,
+                    }
+                )
             )
 
     save_reservation()
@@ -1359,12 +1379,18 @@ def run_pass(
             )
             action["root"] = root
             launched.append(root)
+            last_launch[route.name] = now
         record(directory, "actions", action, dry_run=dry_run)
 
-    for route in sorted(routes, key=lambda route: (route_queues[route] not in resume_queues, len(jobs[route]))):
+    for route in sorted(
+        routes,
+        key=lambda route: admission_priority(
+            route_loads[route], queue_reports.get(route_queues[route]), len(jobs[route]), last_launch.get(route.name, 0)
+        ),
+    ):
         queue_key = route_queues[route]
         queue_state = queue_reports.get(queue_key)
-        load = read_route_load(client, log, route, now)
+        load = route_loads[route]
         target = update_saturation(route, load, saturation.get(route.name))
         saturation[route.name] = target
         active = jobs[route]
@@ -1447,6 +1473,8 @@ def run_pass(
             report["streams"] += 1
             report["decision"] = asdict(decision)
             break
+    if launched:
+        save_reservation()
     record(
         directory,
         "passes",
