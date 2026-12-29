@@ -5,20 +5,24 @@ import json
 import stat
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
+from lib.taskforge.tests.resources.test_env import MemoryMachine
 from rolloutengine.engine import RolloutEngine, WorkspaceHooks
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     GradedRollout,
+    Model,
     ModelRequest,
     ModelTurn,
     Rollout,
     RolloutInterrupted,
     RolloutOperation,
+    TaskRolloutSpec,
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
@@ -51,7 +55,7 @@ from taskcompendium.models import (
     TextMessage,
     ToolResult,
 )
-from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import NumericSpec
 
 from taskforge.effects.context import Context
@@ -65,7 +69,7 @@ from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
 from taskforge.resources import workspace_guest
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, WorkspaceControl, candidate_turns, grade
-from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
+from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout, interruption, run_rollout
 from taskforge.stages.author import install_env
 
 
@@ -435,17 +439,13 @@ async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Pat
     )
 
 
-class _WorkspaceControlWorker:
-    def __init__(self, status: int):
+class _WorkspaceControlWorker(MemoryMachine):
+    def __init__(self, status: int) -> None:
+        super().__init__()
         self.status = status
-        self.files = {"/workspace/input.txt": b"seed"}
+        self.files["/workspace/input.txt"] = b"seed"
 
-    async def upload(self, source_path: Path, target: str) -> None:
-        self.files[target] = source_path.read_bytes()
-
-    async def upload_resource(self, resource) -> None:
-        self.files["/" + resource.path] = resource_bytes(resource)
-
+    @override
     async def run(self, command: Command) -> Result:
         if command.argv[0] == "mktemp":
             return Result(0, b"/tmp/.shellbox-workspace-test", b"", False, False, ExitReason.EXITED)
@@ -459,12 +459,21 @@ class _WorkspaceControlWorker:
         return Result(self.status, b"", b"", False, False, ExitReason.EXITED)
 
 
-class _WorkspaceControlEngine:
-    def __init__(self, worker_status: int):
+class _WorkspaceControlEngine(Engine):
+    def __init__(self, worker_status: int) -> None:
         self.worker_status = worker_status
-        self.workers = []
+        self.workers: list[_WorkspaceControlWorker] = []
 
-    async def run_task(self, _spec, _model, *, rollout_id, workspace: WorkspaceHooks | None = None):
+    @override
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
+        assert rollout_id is not None
         machine = _WorkspaceControlWorker(self.worker_status)
         self.workers.append(machine)
         if workspace is not None:
@@ -475,7 +484,7 @@ class _WorkspaceControlEngine:
 
 
 @pytest.mark.parametrize("oracle_exit_code", [0, 1])
-async def test_workspace_controls_grade_a_fresh_reference_run_and_an_untouched_workspace(oracle_exit_code):
+async def test_workspace_controls_grade_a_fresh_reference_run_and_an_untouched_workspace(oracle_exit_code: int) -> None:
     task = arithmetic_task(
         environment_requirements=EnvironmentRequirements(working_directory="/workspace"),
         resources=ResourceGroups(
