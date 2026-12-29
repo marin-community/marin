@@ -48,6 +48,33 @@ decontamination receipt and its downstream promotion.
 Use `--dry-run` with a local SQLite database, local storage root, and fixture
 files for a smoke test.
 
+### Stage waves
+
+Submit a stage wave from the repository root with the canonical launch contract
+(`cw-us-east-02a`, `CONTAINER_PROFILE_USERNS`, the Daytona/HF/PyPI/Docker egress
+allowlist, isolated `daytona`/`hf`/`evals` secret refs and `--no-wait`):
+
+```bash
+uv run python -m experiments.post_training.atlas_v2.cli submit-wave \
+  --job-name atlas-pending-wave-01 \
+  -- python _run_m3_batch.py \
+    --batch-name wave-01 \
+    --base-db-uri s3://marin-us-east-02a/marin/scratch/atlas-manager/base/atlas_v2.db \
+    --batches-uri s3://marin-us-east-02a/marin/scratch/atlas-manager/batches/wave-01.json \
+    --results-prefix s3://marin-us-east-02a/marin/scratch/atlas-manager/results \
+    --storage-root s3://marin-us-east-02a/marin/rl-data/atlas \
+    --decon-keys-path s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2 \
+    --spec-commit-sha <spec-sha> \
+    --worker-commit-sha <worker-sha> \
+    --worker-branch <branch> \
+    --stop-after runtime_check
+```
+
+The command submits non-blocking and prints the job ID and dashboard URL. Pass
+`--target-cluster <cluster>` to override the default execution peer and repeat
+`-e KEY VALUE` for extra worker environment variables. Do not add the HF write
+secret to a stage wave; the launcher only grants the standard stage refs.
+
 PostgreSQL URLs using `postgresql://` use Marin's bundled pg8000 driver.
 
 ## Catalog releases

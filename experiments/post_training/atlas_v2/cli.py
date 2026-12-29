@@ -91,6 +91,15 @@ from experiments.post_training.atlas_v2.stages.license_check import StaticLicens
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from experiments.post_training.atlas_v2.wave_launch import (
+    DEFAULT_ATLAS_WAVE_CPU,
+    DEFAULT_ATLAS_WAVE_DISK,
+    DEFAULT_ATLAS_WAVE_MEMORY,
+    DEFAULT_IRIS_CLUSTER,
+    DEFAULT_TARGET_CLUSTER,
+    build_wave_launch_spec,
+    submit_wave_launch,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -762,6 +771,61 @@ def run_source_cmd(source_id: str, fixture_dir: Path | None, playwright: bool) -
                 sort_keys=True,
             )
         )
+
+
+@cli.command(name="submit-wave")
+@click.option("--job-name", required=True, help="Iris job name for the stage wave.")
+@click.option("--description", default=None, help="Optional Iris job description.")
+@click.option(
+    "--iris-cluster",
+    default=DEFAULT_IRIS_CLUSTER,
+    show_default=True,
+    help="Iris controller cluster that accepts the submission (the federation hub).",
+)
+@click.option(
+    "--target-cluster",
+    default=DEFAULT_TARGET_CLUSTER,
+    show_default=True,
+    help="Federated peer cluster that executes the wave.",
+)
+@click.option("--cpu", type=float, default=DEFAULT_ATLAS_WAVE_CPU, show_default=True)
+@click.option("--memory", default=DEFAULT_ATLAS_WAVE_MEMORY, show_default=True)
+@click.option("--disk", default=DEFAULT_ATLAS_WAVE_DISK, show_default=True)
+@click.option(
+    "-e",
+    "--env-vars",
+    "env_vars",
+    multiple=True,
+    type=(str, str),
+    help="Set an environment variable for the wave (KEY VALUE). Repeatable.",
+)
+@click.argument("cmd", nargs=-1, type=click.UNPROCESSED, required=True)
+def submit_wave_cmd(
+    job_name: str,
+    description: str | None,
+    iris_cluster: str,
+    target_cluster: str,
+    cpu: float,
+    memory: str,
+    disk: str,
+    env_vars: tuple[tuple[str, str], ...],
+    cmd: tuple[str, ...],
+) -> None:
+    """Submit an Atlas v2 stage wave with the canonical Daytona/HF launch contract."""
+    spec = build_wave_launch_spec(
+        job_name=job_name,
+        command=cmd,
+        target_cluster=target_cluster,
+        cpu=cpu,
+        memory=memory,
+        disk=disk,
+        env_vars=dict(env_vars),
+        description=description,
+    )
+    submission = submit_wave_launch(spec, iris_cluster=iris_cluster)
+    click.echo(f"job_id: {submission.job_id}")
+    if submission.dashboard_url is not None:
+        click.echo(f"dashboard_url: {submission.dashboard_url}")
 
 
 if __name__ == "__main__":
