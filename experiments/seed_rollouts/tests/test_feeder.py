@@ -3,6 +3,8 @@
 
 import asyncio
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -26,7 +28,7 @@ from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceC
 from experiments.seed_rollouts.agentic.queue_runner import SandboxDemand, sandbox_demand_path
 from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
 from experiments.seed_rollouts.autobalance import feeder
-from experiments.seed_rollouts.autobalance.autoscaler import AliasLoad, TelemetrySnapshot
+from experiments.seed_rollouts.autobalance.autoscaler import VLLM_TABLE, AliasLoad, TelemetrySnapshot
 from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
     RateSample,
@@ -932,6 +934,41 @@ def test_route_load_excludes_gauges_duplicated_by_broker():
     load = snapshot.load_for_roots({root}, regional=True)
     assert load is not None
     assert (load.workers, load.running, load.kv_cache_usage) == (2, 23, 0.2)
+
+
+def test_telemetry_export_queue_cannot_block_an_idle_teacher():
+    root = "/benfeuer/teacher-muse-w2-mm"
+    region = "cw-us-west-01a"
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.create_function("json_get", 2, lambda payload, key: json.loads(payload).get(key))
+        connection.create_function("starts_with", 2, str.startswith)
+        connection.execute(
+            f'CREATE TABLE "{VLLM_TABLE}" (job_id TEXT, name TEXT, value REAL, '
+            "timestamp_ms INTEGER, seq INTEGER, cluster TEXT, attributes_json TEXT)"
+        )
+        connection.executemany(
+            f'INSERT INTO "{VLLM_TABLE}" VALUES (?, ?, ?, 99999, 0, ?, ?)',
+            [
+                (root, name, value, region, json.dumps(attributes))
+                for name, value, attributes in (
+                    ("num_requests_running", 0, {}),
+                    ("num_requests_waiting", 0, {}),
+                    ("kv_cache_usage_perc", 0.01, {}),
+                    ("queue_depth", 137, {"queue_kind": "telemetry_export"}),
+                )
+            ],
+        )
+        finelog = Mock()
+        finelog.query.side_effect = lambda sql: pa.Table.from_pylist([dict(row) for row in connection.execute(sql)])
+        snapshot = TelemetrySnapshot(finelog, region, (), 100_000)
+        load = snapshot.load_for_roots({root}, regional=True)
+        params = dict(starting=False, unclaimed_tasks=320, headroom={Account.DATA: 12}, handed_off=False)
+        assert decide_streams(MISTRAL, load, (), **params).start == Account.DATA
+
+        connection.execute(f'UPDATE "{VLLM_TABLE}" SET value=1 WHERE name="num_requests_waiting"')
+        load = snapshot.load_for_roots({root}, regional=True)
+        assert decide_streams(MISTRAL, load, (), **params).reason == "serving_pressure"
 
 
 def test_controller_owns_only_its_direct_route_claimants():

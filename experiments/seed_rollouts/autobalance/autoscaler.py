@@ -69,6 +69,9 @@ RUNNING = "num_requests_running"
 WAITING = "num_requests_waiting"
 KV_USAGE = "kv_cache_usage_perc"
 BROKER_QUEUE = "queue_depth"
+SERVING_GAUGE_FILTER = (
+    f"(name <> '{BROKER_QUEUE}' OR coalesce(json_get(attributes_json, 'queue_kind'), '') <> 'telemetry_export')"
+)
 GENERATED = "generation_tokens_total"
 QUEUE_TIME = "request_queue_time_seconds_sum"
 E2E_LATENCY = "e2e_request_latency_seconds_sum"
@@ -198,6 +201,7 @@ class TelemetrySnapshot:
               WHERE timestamp_ms >= {self._now_ms - GAUGE_WINDOW_MS}
                 AND (cluster = '{self._cluster}' OR coalesce(cluster, '') = '')
                 AND name IN ({_quoted(GAUGE_NAMES)})
+                AND {SERVING_GAUGE_FILTER}
             )
             SELECT model_name, job_id, name, value FROM latest WHERE rn = 1
             """
@@ -276,6 +280,7 @@ class TelemetrySnapshot:
                 AND timestamp_ms <= {self._now_ms}
                 AND ({cluster}) AND ({' OR '.join(prefixes)})
                 AND name IN ({_quoted(gauges)})
+                AND {SERVING_GAUGE_FILTER}
             )
             SELECT job_id, name, value FROM latest WHERE rn = 1
             """
