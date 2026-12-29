@@ -1,0 +1,52 @@
+# Physical design and analog sizing for chip-design RL tasks (PPA / analog).
+# The netlist tools, ngspice and the layout tools come from the apt declaration; this fragment adds
+# the OpenROAD flow scripts and the sky130 process kit, both at pinned commits, so a placed netlist
+# can be checked for equivalence and an analog netlist simulated against one kit version.
+#
+# The kit is built for sky130 only: the ORFS designs this environment grades are sky130hd, and every
+# extra kit multiplies the layer size. Sources, object files and the OpenROAD build trees are
+# removed in the layers that create them, which keeps the image inside the disk of one Daytona
+# sandbox (PER_SANDBOX_MAXIMUM in lib/shellbox/src/shellbox/backends/daytona/usage_cli.py); the
+# first build of this declaration must confirm the size and record it.
+ARG ORFS_COMMIT=20253ba8421cf2d9e57001da128d8b7e37b40468
+ARG OPEN_PDKS_COMMIT=196b1cb35212a08ab2c52bf293dd96154a9e8b7d
+# PDK_ROOT and PDK come from the declaration, which emits them before this fragment runs.
+ENV PATH=/opt/orfs/flow:/opt/orfs/tools/install/OpenROAD/bin:$PATH
+RUN git init -q /opt/orfs \
+    && cd /opt/orfs \
+    && git fetch -q --depth 1 https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts.git "${ORFS_COMMIT}" \
+    && git checkout -q FETCH_HEAD \
+    && git submodule update -q --init --recursive --depth 1 \
+    && ./build_openroad.sh --local \
+    && rm -rf /opt/orfs/.git /opt/orfs/tools/build /opt/orfs/tools/src \
+    && chmod -R a+rX /opt/orfs
+RUN git init -q /tmp/open-pdks \
+    && cd /tmp/open-pdks \
+    && git fetch -q --depth 1 https://github.com/RTimothyEdwards/open_pdks.git "${OPEN_PDKS_COMMIT}" \
+    && git checkout -q FETCH_HEAD \
+    && ./configure --prefix="${PDK_ROOT}" --enable-sky130-pdk \
+    && make -j"$(nproc)" \
+    && make install \
+    && cd / \
+    && rm -rf /tmp/open-pdks \
+    && chmod -R a+rX "${PDK_ROOT}"
+# The flow is only useful with the OpenROAD binary, the flow Makefile, the standard-cell Liberty the
+# timing stages read, the ngspice corners and library the analog testbenches include, and the KLayout
+# technology file; check each one so a partial flow or kit fails here instead of in a grading run.
+RUN test -x /opt/orfs/tools/install/OpenROAD/bin/openroad \
+    && /opt/orfs/tools/install/OpenROAD/bin/openroad -version \
+    && test -f /opt/orfs/flow/Makefile \
+    && test -f "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib" \
+    && test -f "${PDK_ROOT}/sky130A/libs.tech/ngspice/corners/tt.spice" \
+    && test -f "${PDK_ROOT}/sky130A/libs.tech/ngspice/sky130.lib.spice" \
+    && test -f "${PDK_ROOT}/sky130A/libs.tech/klayout/sky130A.lyt"
+# A resistor divider whose operating point is 0.5 V keeps an ngspice without a working operating-point
+# analysis out of the analog graders.
+RUN mkdir -p /tmp/ngspice-smoke \
+    && cd /tmp/ngspice-smoke \
+    && printf 'voltage divider\nV1 in 0 1\nR1 in mid 1k\nR2 mid 0 1k\n.control\nop\nprint v(mid)\n.endc\n.end\n' \
+      > divider.sp \
+    && ngspice -b divider.sp > divider.log \
+    && grep -Eq 'v\(mid\) *= *5(\.0+)?e-01' divider.log \
+    && cd / \
+    && rm -rf /tmp/ngspice-smoke
