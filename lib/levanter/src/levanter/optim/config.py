@@ -21,7 +21,7 @@ import levanter.tracker
 from levanter.optim.clip_update_norm import ClipUpdateNormConfig
 from levanter.optim.skipstep import SkipStepConfig
 from levanter.optim.util import log_norm_passthrough, scan_aware_clip_by_block_rms
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 
 @dataclass(frozen=True)
