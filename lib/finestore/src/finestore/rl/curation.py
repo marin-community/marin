@@ -273,6 +273,13 @@ def huggingface_dataset_url(repo: str, revision: str) -> str:
     return f"{huggingface_dataset_root(repo)}/tree/{revision}"
 
 
+def pinned_dataset_url(repo: str, revision: str | None) -> str:
+    """The pinned dataset page, or the dataset root when a review recorded only a short pin."""
+    if revision is None:
+        return huggingface_dataset_root(repo)
+    return huggingface_dataset_url(repo, revision)
+
+
 class DatasetRelease(CatalogRecord):
     """Exact dataset used for training, independently of upstream provenance."""
 

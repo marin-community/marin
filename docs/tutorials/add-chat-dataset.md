@@ -150,7 +150,9 @@ the training token count and the decontamination status come from that receipt;
 the loader reads it and refuses one whose pin or source name differs from the
 source's own download step. Add an entry once registration writes the receipt;
 Atlas then projects it as an Available `type=SFT` source whose independent QC is
-the receipt.
+the receipt, unless its license review blocks the admission, in which case the
+row publishes the review's claims and no population
+([SFT license review](../references/rl-data-atlas.md#sft-license-review)).
 
 `SFT_EXCLUSIONS` records a candidate the review rejected instead: its name,
 upstream repository, the pinned revision when the review established one, one

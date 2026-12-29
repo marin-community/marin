@@ -103,25 +103,51 @@ Atlas also lists the Datakit SFT decisions declared in
 every registered SFT source and every candidate the source review excluded. SFT
 rows come from that decision registry, not from a TaskSpec curation campaign, so
 they carry no assessment and no cohort summaries. **Quality** stays *Not
-assessed*; **Independent QC** is the Datakit registration receipt, and their
-**Use** is Training.
+assessed*; for an admitted source, **Independent QC** is the Datakit
+registration receipt, and their **Use** is Training.
 
 - **Admitted** rows are `Available` with `type=SFT`. They carry the pinned
   Hugging Face revision, the license its pinned card states, the receipt's chat
   rows, training rows and training tokens, and the S3 receipt URI, which the
   source details open in the storage browser. The row's measured count is the
-  receipt's training population at that pin.
-- **Excluded** rows are `Excluded` with `type=SFT` and one typed claim from
+  receipt's training population at that pin. They also carry the receipt's
+  mixing summary and the license review that admitted them.
+- **Excluded** rows are `Excluded` with `type=SFT` and typed claims from
   [`finestore.rl.status_taxonomy`](https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/status_taxonomy.py):
-  the reason code, its label and canonical explanation, the finding recorded at
-  the pin, and the pinned upstream link the finding was made on. A candidate's
-  revision stays empty when the review recorded only a short commit abbreviation,
-  so the row never publishes a pin the review did not establish.
+  each claim's reason code, its label and canonical explanation, the finding
+  recorded at the pin, and the pinned upstream link the finding was made on. A
+  candidate's revision stays empty when the review recorded only a short commit
+  abbreviation, so the row never publishes a pin the review did not establish.
 
 Both kinds appear in **By source**, and the Type and Status filters select `SFT`
 and `Excluded` directly. Registering or dropping an SFT source reaches Atlas
 without a curation campaign, so a new decision appears after the next
 [Atlas update](#updating-atlas).
+
+### SFT mixing summary
+
+A registration measures the retained conversations, so a mixture can weigh a
+source without re-reading it. The row's `sft_registration.mixing_stats` reports
+how many rows and conversations the source holds, how many reply turns they
+carry, how long they are (including the shares longer than 32k and 65k tokens),
+which languages they are in, and how much of them is supervised. Shares count
+conversations rather than tokens, and a conversation whose row declares no
+language counts as `und` instead of inheriting one. A receipt written before the
+summary was measured reports none.
+
+### SFT license review
+
+Each registered source is reviewed before Atlas publishes it, and the review is
+what the row's `sft_license_review` reports. The pinned card license is
+classified with the canonical `finestore.rl.licenses` policy: a non-permissive
+license bans the source and an unestablished one excludes it. A source whose
+rows are model output also inherits its generating models' output terms, and a
+teacher that is unclear or non-permissive excludes the source too — doubt about
+a teacher bans the source at the dataset level. A blocked source publishes its
+claims and no population or receipt.
+
+A source the decision registry has not registered yet publishes no row here: no
+card license or population is established for it, so there is nothing to review.
 
 ## Collapsed duplicate sources
 
