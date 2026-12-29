@@ -446,6 +446,14 @@
         "concurrency": 8
       },
       {
+        "name": "deepseek-west-qc-0830",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-qc-0830",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
         "name": "deepseek-west-0830-2",
         "teacher": "deepseek",
         "cluster": "cw-us-west-01a",

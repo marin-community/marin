@@ -137,6 +137,7 @@ class AliasLoad:
     broker_queue: float
     queue_time_share: float
     generated_tokens: float
+    observed_roots: int = 0
 
 
 @dataclass(frozen=True)
@@ -295,21 +296,22 @@ class TelemetrySnapshot:
             if all(name in values for name in (RUNNING, WAITING, KV_USAGE))
         }
         # A broker can export a worker's gauges from its proxy as well as from the worker.
-        vllm = [
-            values
+        vllm = {
+            job: values
             for job, values in vllm_by_job.items()
             if not any(worker.startswith(f"{job}/") for worker in vllm_by_job)
-        ]
+        }
         if not vllm:
             return None
         return AliasLoad(
             workers=len(vllm),
-            running=sum(values[RUNNING] for values in vllm),
-            waiting=sum(values[WAITING] for values in vllm),
-            kv_cache_usage=max(values[KV_USAGE] for values in vllm),
+            running=sum(values[RUNNING] for values in vllm.values()),
+            waiting=sum(values[WAITING] for values in vllm.values()),
+            kv_cache_usage=max(values[KV_USAGE] for values in vllm.values()),
             broker_queue=sum(values.get(BROKER_QUEUE, 0.0) for values in workers.values()),
             queue_time_share=0.0,
             generated_tokens=0.0,
+            observed_roots=sum(any(job == root or job.startswith(f"{root}/") for job in vllm) for root in roots),
         )
 
 

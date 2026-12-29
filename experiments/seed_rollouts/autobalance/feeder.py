@@ -599,22 +599,57 @@ def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> Dis
 
 
 def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int) -> AliasLoad | None:
-    registrations = client.list_endpoint_instances(route.endpoint)
-    roots = {str(JobName.from_string(instance.task_id).root_job) for instance in registrations}
-    if not roots:
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for instance in client.list_endpoint_instances(route.endpoint):
+        if instance.task_id:
+            root = str(JobName.from_string(instance.task_id).root_job)
+            if instance.address:
+                aliases[root].add(instance.address)
+    if not aliases:
         return None
+
+    roots = set(aliases)
     series = TelemetrySnapshot(log, route.cluster, (), now * 1000).load_for_roots(roots, regional=True)
-    if series is not None:
+    if series is not None and series.observed_roots == len(roots):
         return series
-    # Brokers expose vLLM's gauges on their worker registrations.
-    addresses = [
-        instance.address
-        for instance in client.list_endpoints("/serve")
-        if instance.task_id
-        and str(JobName.from_string(instance.task_id).root_job) in roots
-        and (instance.name == route.endpoint or instance.name.endswith("-auxiliary"))
-    ]
-    return probe_vllm(addresses)
+
+    # The auxiliary registrations expose individual workers behind each broker.
+    auxiliaries: dict[str, set[str]] = defaultdict(set)
+    for instance in client.list_endpoints("/serve"):
+        if instance.task_id and instance.address and instance.name.endswith("-auxiliary"):
+            root = str(JobName.from_string(instance.task_id).root_job)
+            if root in roots:
+                auxiliaries[root].add(instance.address)
+
+    loads = []
+    for root, addresses in aliases.items():
+        load = probe_vllm(sorted(auxiliaries[root])) if auxiliaries[root] else None
+        load = load or probe_vllm(sorted(addresses))
+        if load is not None:
+            loads.append(load)
+    if not loads:
+        return series
+
+    direct = AliasLoad(
+        workers=sum(load.workers for load in loads),
+        running=sum(load.running for load in loads),
+        waiting=sum(load.waiting for load in loads),
+        kv_cache_usage=max(load.kv_cache_usage for load in loads),
+        broker_queue=0.0,
+        queue_time_share=0.0,
+        generated_tokens=0.0,
+        observed_roots=len(loads),
+    )
+    if series is None:
+        return direct
+    preferred = max((direct, series), key=lambda load: (load.observed_roots, load.workers))
+    # Carry forward any pressure observed by the regional reader.
+    return replace(
+        preferred,
+        waiting=max(direct.waiting, series.waiting),
+        kv_cache_usage=max(direct.kv_cache_usage, series.kv_cache_usage),
+        broker_queue=series.broker_queue,
+    )
 
 
 def owned_jobs(jobs: list[JobStatus], route: Route, parent: JobName) -> list[tuple[JobStatus, Account]]:
