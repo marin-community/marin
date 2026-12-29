@@ -44,7 +44,7 @@ from iris.client.client import Job, iris_ctx
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import SecretSpec, get_secret
+from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
 from rigging.timing import retry_with_backoff
 
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
@@ -636,10 +636,14 @@ def run_evaluation_steps(
 
     orchestrator_job_id = str(iris_ctx().job_id)
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
-    evaluation_env = {
-        **runtime_env,
-        **{name: value for name in batch.secret_env if (value := get_secret(name))},
-    }
+    secret_values: dict[str, str] = {}
+    for name, spec in batch.secret_env.items():
+        value = get_secret(name)
+        if value is None:
+            value = resolve_secret_spec(spec).value
+        if value:
+            secret_values[name] = value
+    evaluation_env = {**runtime_env, **secret_values}
 
     # Start every pending step immediately so StepRunner acquires all StatusFile leases before
     # inference sessions open, while bounding concurrent evaluation work to batch.max_concurrent.
