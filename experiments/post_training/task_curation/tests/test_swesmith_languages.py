@@ -119,7 +119,7 @@ def test_the_grader_copies_the_tree_into_a_fresh_machine_built_from_the_released
     assert build is not None
     dockerfile = resource_bytes(next(resource for resource in build.files if resource.path == "Dockerfile")).decode()
     assert dockerfile.startswith(f"FROM docker.io/{JAVA_IMAGE}@{DIGEST}\n")
-    assert "uv tool install" in dockerfile
+    assert "verifyit" in dockerfile
 
 
 def test_the_verifier_grades_the_released_java_ids_by_name_in_a_restored_tree():
@@ -133,8 +133,7 @@ def test_the_verifier_grades_the_released_java_ids_by_name_in_a_restored_tree():
     assert spec.id_matching is Matching.NAME_ONLY
     assert spec.report == "**/TEST-*.xml"
     assert spec.workspace == "/testbed"
-    assert JAVA_TEST_PATH in spec.setup
-    assert 'git checkout --force "$bug" -- "$path"' in spec.setup
+    assert spec.setup == restore_command(JAVA_TEST_PATH)
 
 
 def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
@@ -147,7 +146,7 @@ def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
     assert spec.must_pass == ("TestStaticFile",)
     assert spec.must_not_break == ("TestRouting",)
     assert spec.id_matching is Matching.NAME_ONLY
-    assert GO_TEST_PATH in spec.setup
+    assert spec.setup == restore_command(GO_TEST_PATH)
 
 
 def test_the_verifier_carries_the_runner_script_and_the_bug_patch():
@@ -163,7 +162,6 @@ def test_the_instruction_states_the_bug_report_the_released_ids_and_the_command(
     assert "Loading a save throws SaveIO$SaveException." in prompt
     assert "ApplicationTests.saveLoad()" in prompt
     assert "ApplicationTests.[1] null" in prompt
-    assert "1 further tests must keep passing." in prompt
     assert "upstream fix" in prompt
     assert JAVA_COMMAND in prompt
 

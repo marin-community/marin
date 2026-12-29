@@ -108,6 +108,8 @@ MACHINE_STORAGE_MB = 10240
 VERIFIER_TIMEOUT = 7200.0
 """One suite plus the test restore, with room for the slowest released repository."""
 FAMILY = "swe-repo"
+TAGS = ("agentic", "multi-turn", "swe", FAMILY)
+"""The catalog tags every SWE-smith task and source carries, before its language and licence."""
 IMAGE_COUNT_BASIS = (
     "distinct released image_name values over the pinned train parquet, counted once per repository: "
     "the grader machine is built from the same released image"
@@ -146,6 +148,11 @@ class ConversionState:
     bug_patch: str
     image_name: str
     profile: TestProfile
+
+
+def _tags(language: Language) -> tuple[str, ...]:
+    """The catalog tags for one released language."""
+    return (*TAGS, f"language:{language.value}")
 
 
 def _profile(language: Language, repository: str) -> TestProfile | None:
@@ -290,11 +297,7 @@ def restore_command(pattern: str, workdir: str = WORKDIR) -> str:
 
 
 def _shell_command(command: str) -> str:
-    """Run the released command line through a shell.
-
-    A Gradle command keeps the release's trailing ``|| true``, and a Maven command exits 1 when its
-    suite fails; the junit mode accepts either exit and grades the reports the run wrote.
-    """
+    """Run the released command line through a shell."""
     return f"bash -c {shlex.quote(command)}"
 
 
@@ -310,6 +313,8 @@ def verifier_spec(state: ConversionState) -> Spec:
             workspace=WORKDIR,
             id_matching=TestIdMatching.NAME_ONLY,
         )
+    # A released Java command is graded by its reports: a Gradle line ends in the release's own
+    # ``|| true``, and a Maven line exits 1 on a failing suite, which the junit mode accepts.
     return JunitSpec(
         command=_shell_command(state.profile.command),
         report=BAZEL_REPORT if repository_key(state.repository) in BAZEL_REPOSITORIES else JUNIT_REPORT,
@@ -416,7 +421,7 @@ def convert(row: RawRow, context: ConversionContext, *, language: Language) -> T
             timeout=VERIFIER_TIMEOUT,
         ),
         resources=ResourceGroups(verifier=_verifier(state)),
-        tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language.value}"),
+        tags=_tags(language),
         labels={
             "language": language.value,
             "repository": state.repository,
@@ -509,7 +514,7 @@ def _source(
             family=FAMILY,
             task_format=TaskFormat.TASKCOMPENDIUM,
             build_path="Per-repository release images with the source's own instance branches and test ids",
-            tags=("agentic", "multi-turn", "swe", FAMILY, f"language:{language.value}", "license:mit"),
+            tags=(*_tags(language), "license:mit"),
             license_receipt=receipt,
             daytona_snapshot_count=images,
             daytona_count_basis=IMAGE_COUNT_BASIS,

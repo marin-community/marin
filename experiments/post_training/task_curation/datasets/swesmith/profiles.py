@@ -158,8 +158,7 @@ GO_PROFILES = {
 JAVA_PROFILES = {
     "abel533/mapper@3aa82765": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "alibaba/canal@c0619c42": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -Dgpg.skip",
+        f"mvn test {SUREFIRE_FLAGS} -Dgpg.skip",
         MAVEN_TIMEOUT,
     ),
     "alibaba/druid@933dee04": TestProfile(MAVEN, MAVEN_TIMEOUT),
@@ -167,8 +166,7 @@ JAVA_PROFILES = {
     "alibaba/jvm-sandbox@c01c28ab": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "alibaba/nacos@f39ce37f": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "alibaba/otter@7544d051": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -Denv=release -Dmaven.test.skip=false",
+        f"mvn test {SUREFIRE_FLAGS} -Denv=release -Dmaven.test.skip=false",
         MAVEN_TIMEOUT,
     ),
     "alibaba/qlexpress@a632409f": TestProfile(MAVEN, MAVEN_TIMEOUT),
@@ -180,14 +178,12 @@ JAVA_PROFILES = {
         GRADLE_TIMEOUT,
     ),
     "apache/dubbo@a92d5d08": TestProfile(
-        "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl"
-        " dubbo-common,dubbo-remoting,dubbo-rpc,dubbo-cluster,dubbo-registry,dubbo-config",
+        f"./mvnw test {SUREFIRE_FLAGS}"
+        " -pl dubbo-common,dubbo-remoting,dubbo-rpc,dubbo-cluster,dubbo-registry,dubbo-config",
         MAVEN_TIMEOUT,
     ),
     "apache/flink-cdc@7d9e1c62": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl flink-cdc-common,flink-cdc-pipeline-model,flink-cdc-runtime",
+        f"mvn test {SUREFIRE_FLAGS} -pl flink-cdc-common,flink-cdc-pipeline-model,flink-cdc-runtime",
         MAVEN_TIMEOUT,
     ),
     "apache/hadoop@7f2f7149": TestProfile(
@@ -203,24 +199,20 @@ JAVA_PROFILES = {
     ),
     "apache/iceberg@15485f55": TestProfile(GRADLE, GRADLE_TIMEOUT),
     "apache/incubator-kie-drools@fe6decc7": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -Denforcer.skip=true -pl drools-core,drools-compiler",
+        f"mvn test {SUREFIRE_FLAGS} -Denforcer.skip=true -pl drools-core,drools-compiler",
         MAVEN_TIMEOUT,
     ),
     "apache/iotdb@36dadf5d": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl iotdb-core/node-commons",
+        f"mvn test {SUREFIRE_FLAGS} -pl iotdb-core/node-commons",
         MAVEN_TIMEOUT,
     ),
     "apache/jmeter@b1843c2a": TestProfile(GRADLE, GRADLE_TIMEOUT),
     "apache/nifi@ab050e0c": TestProfile(
-        "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl nifi-commons/nifi-utils",
+        f"./mvnw test {SUREFIRE_FLAGS} -pl nifi-commons/nifi-utils",
         MAVEN_TIMEOUT,
     ),
     "apache/pulsar@c51346fa": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl pulsar-common",
+        f"mvn test {SUREFIRE_FLAGS} -pl pulsar-common",
         MAVEN_TIMEOUT,
     ),
     "apache/rocketmq@9ad4a1b9": TestProfile(
@@ -240,8 +232,7 @@ JAVA_PROFILES = {
     ),
     "apache/shenyu@74954fa2": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "apache/storm@4bc158f0": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl storm-client -Dlicense.skip=true -Dcheckstyle.skip -Drat.skip=true",
+        f"mvn test {SUREFIRE_FLAGS} -pl storm-client -Dlicense.skip=true -Dcheckstyle.skip -Drat.skip=true",
         MAVEN_TIMEOUT,
     ),
     "asynchttpclient/async-http-client@ae59f51f": TestProfile(MAVEN, MAVEN_TIMEOUT),
@@ -263,8 +254,7 @@ JAVA_PROFILES = {
         MAVEN_TIMEOUT,
     ),
     "brianfrankcooper/ycsb@6d0fbba2": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl core",
+        f"mvn test {SUREFIRE_FLAGS} -pl core",
         MAVEN_TIMEOUT,
     ),
     "btraceio/btrace@3ba0198d": TestProfile(GRADLE, GRADLE_TIMEOUT),
@@ -282,8 +272,7 @@ JAVA_PROFILES = {
         MAVEN_TIMEOUT,
     ),
     "gephi/gephi@8f9b9faa": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -PenableTests",
+        f"mvn test {SUREFIRE_FLAGS} -PenableTests",
         MAVEN_TIMEOUT,
     ),
     "google/google-java-format@737b0032": TestProfile(MAVEN, MAVEN_TIMEOUT),
@@ -321,8 +310,7 @@ JAVA_PROFILES = {
     "killbill/killbill@f7d48b59": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "killme2008/aviatorscript@231198d3": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "langchain4j/langchain4j@82b882d8": TestProfile(
-        "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl langchain4j-core,langchain4j-open-ai,langchain4j",
+        f"./mvnw test {SUREFIRE_FLAGS} -pl langchain4j-core,langchain4j-open-ai,langchain4j",
         MAVEN_TIMEOUT,
     ),
     "lfdt-web3j/web3j@37d9bc9b": TestProfile(GRADLE, GRADLE_TIMEOUT),
@@ -343,9 +331,8 @@ JAVA_PROFILES = {
     "philjay/mpandroidchart@9c7275a0": TestProfile(GRADLE, GRADLE_TIMEOUT),
     "plantuml/plantuml@783ae241": TestProfile(GRADLE, GRADLE_TIMEOUT),
     "qiurunze123/miaosha@e5801765": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -Dspring-boot.repackage.skip=true -pl"
-        " miaosha-order/miaosha-order-provider,miaosha-rpc/dubbo-api -am",
+        f"mvn test {SUREFIRE_FLAGS} -Dspring-boot.repackage.skip=true"
+        " -pl miaosha-order/miaosha-order-provider,miaosha-rpc/dubbo-api -am",
         MAVEN_TIMEOUT,
     ),
     "quarkusio/quarkus@99a220ef": TestProfile(
@@ -367,8 +354,7 @@ JAVA_PROFILES = {
     "remkop/picocli@121646e4": TestProfile(GRADLE, GRADLE_TIMEOUT),
     "rest-assured/rest-assured@a67ed7ac": TestProfile(MAVEN, MAVEN_TIMEOUT),
     "rubenlagus/telegrambots@082d9846": TestProfile(
-        "./mvnw test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -Dgpg.skip",
+        f"./mvnw test {SUREFIRE_FLAGS} -Dgpg.skip",
         MAVEN_TIMEOUT,
     ),
     "runelite/runelite@6e2d0b20": TestProfile(GRADLE, GRADLE_TIMEOUT),
@@ -380,8 +366,7 @@ JAVA_PROFILES = {
         GRADLE_TIMEOUT,
     ),
     "socketio/socket.io-client-java@eb438de0": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -Dgpg.skip",
+        f"mvn test {SUREFIRE_FLAGS} -Dgpg.skip",
         MAVEN_TIMEOUT,
     ),
     "spring-projects/spring-authorization-server@7d72f556": TestProfile(GRADLE, GRADLE_TIMEOUT),
@@ -395,8 +380,7 @@ JAVA_PROFILES = {
     "youlookwhat/cloudreader@f5b9e67e": TestProfile(GRADLE, GRADLE_TIMEOUT),
     "zcshou/gogogo@de0d5961": TestProfile(gradle("testDebugUnitTest"), GRADLE_TIMEOUT),
     "zhongfucheng3y/austin@4c921ea0": TestProfile(
-        "mvn test -B -T 1C -Dsurefire.useFile=false -Dsurefire.printSummary=true"
-        " -Dsurefire.reportFormat=plain -pl '!austin-data-house'",
+        f"mvn test {SUREFIRE_FLAGS} -pl '!austin-data-house'",
         MAVEN_TIMEOUT,
     ),
     "zxing/zxing@50799640": TestProfile(MAVEN, MAVEN_TIMEOUT),
