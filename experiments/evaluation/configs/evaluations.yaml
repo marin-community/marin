@@ -9,6 +9,15 @@ judges:
     judge_endpoint: https://api.together.xyz/v1
     judge_api_key:
     - secret:TOGETHER_API_KEY
+  together_glm: &together_glm_judge
+    judge:
+      deployment: together
+      models:
+        zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
+      default_model: zai-org/GLM-5.3-Flash
+    judge_endpoint: https://api.together.xyz/v1
+    judge_api_key:
+    - secret:TOGETHER_API_KEY
 evaluations:
   aime24-smoke:
     benchmark: aime24
@@ -86,7 +95,7 @@ evaluations:
     run: *together_judge
   imo-answerbench:
     benchmark: imo-answerbench
-    run: *together_judge
+    run: *together_glm_judge
   imo-proofbench:
     benchmark: imo-proofbench
     run:
@@ -172,7 +181,7 @@ evaluations:
     protocol: 256k
   aa-lcr:
     benchmark: aa-lcr
-    run: *together_judge
+    run: *together_glm_judge
   longbench-v2-thinking:
     benchmark: longbench-v2
     protocol: thinking
