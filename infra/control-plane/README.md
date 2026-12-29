@@ -24,10 +24,8 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
        `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
        is the only egress allow policy.
-     - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
-       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
-       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
+     - `loom`: no ingress; egress allows only CoreDNS (53 to `kube-system`) and public HTTPS (443
+       excluding RFC1918, link-local, and CGNAT `100.64.0.0/10`, which holds the K8s API endpoint).
      - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
        TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
        webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS

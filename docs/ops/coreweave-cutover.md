@@ -13,7 +13,7 @@ migration steps, see [Migrating to the CoreWeave Control Plane](coreweave-user-m
 | OpenBao HA + VSO | `openbao` | `openbao.oa.dev` | DNS-only HTTPS-only Traefik machine/CLI allowlist (CoreWeave-spoke IPAllowList on spoke routes; UI & admin APIs require `kubectl port-forward`); remote spokes via stateless CKS OIDC `jwt` auth | Raft PVCs + 6h S3 snapshots (`s3://marin-us-east-02a/openbao-snapshots` via `cwobject.com`) |
 | Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub-v2` (LOTA) + node-local NVMe |
 | Iris Hub (`marin`) | `iris-hub` | `iris.oa.dev` | Cloudflare Access (`openathena.ai` + Service Tokens), native Rust RS256 (`CfAccessVerifier`) + Traefik Cloudflare IP allowlist (no Cloudflare Tunnel) | Node-local NVMe (`emptyDir`) SQLite state (not `shared-vast` NFS) + S3 checkpoints (`s3://marin-us-east-02a/iris/marin-hub/state`), OpenBao |
-| Loom (`infra/loom-cw`) | `loom` | `loom.oa.dev` | GitHub Org (`Open-Athena:188075292`), `/metrics` blocked | Fresh `loom-state` PVC + ephemeral DinD, OpenBao VSO |
+| Loom (`infra/loom-cw`) | `loom` | — | No public endpoint; `kubectl exec` tunnel | One Kata VM and home PVC per owner; personal logins, no shared secrets |
 | Pulumi state | — | — | R2 token (`AWS_*` env) | Cloudflare R2 `s3://marin-iac-state` (off `gs://marin-iac-state`) |
 
 **Operator prerequisites:** `gcloud`, `gh`, `kubectl`, `pulumi`, `bao`, `jq`, `curl`, `uv`, `docker`, CoreWeave Console/API access (org `208261`), Cloudflare Dashboard/API access (account `74981a43be0de7712369306c7b19133d`, zone `169959d6aafcbfd77764b8efafa3a509`), and 5 operators on-call to hold 3-of-5 OpenBao Shamir shares.
@@ -120,8 +120,8 @@ gh api -X PUT orgs/marin-community/actions/permissions/fork-pr-contributor-appro
 Execute all four revocations before moving to Phase 1:
 
 1. **`OA_GITHUB_APP_PRIVATE_KEY`** (GitHub Org Settings → Developer settings → GitHub Apps): revoke every existing private key; generate a fresh key only when loading into OpenBao / protected GitHub Environment.
-2. **`loom-oa-dev` GitHub App**: revoke all private keys, delete/rotate OAuth client secret and webhook secret, and **Suspend** the app installation until Phase 3 verification passes.
-3. **`CLAUDE_CODE_OAUTH_TOKEN`** (Anthropic Console / Claude settings): revoke the existing long-lived token; mint fresh tokens in Phase 3 directly into OpenBao (`secret/loom/profiles/*/env`).
+2. **`loom-oa-dev` GitHub App**: revoke all private keys, delete/rotate OAuth client secret and webhook secret, and **Suspend** the app installation. The CoreWeave Looms do not use it.
+3. **`CLAUDE_CODE_OAUTH_TOKEN`** (Anthropic Console / Claude settings): revoke the existing long-lived token; do not mint a replacement for Loom. Owners sign in with personal accounts in Phase 3.
 4. **`CLOUDFLARE_TOKEN` / `cloudflare-oa-dns-token`** (Cloudflare Dashboard → My Profile → API Tokens): revoke the exposed token immediately; mint a narrow replacement token scoped only to zone `169959d6aafcbfd77764b8efafa3a509` (DNS Edit) + account `74981a43be0de7712369306c7b19133d` (Zero Trust Access Edit).
 
 ### 0.4 Strip `admin-use-bucket-go-fast` and rotate CoreWeave tokens & S3 keys
@@ -373,94 +373,16 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
 
 ---
 
-## Phase 3 — Clean Loom Rebuild (`infra/loom-cw`)
+## Phase 3 — Private Looms (`infra/loom-cw`)
 
-### 3.1 Mint fresh Loom secrets directly into OpenBao
+Never copy `.env` files, secrets, or `loom-hyperdisk` off the retired GCE `loom` VM. Each owner gets a
+private Loom and signs in with personal accounts. Follow the
+[Loom CoreWeave guide](../../infra/loom-cw/README.md).
 
-Never copy `.env` files or secrets off the retired GCE `loom` VM. Generate fresh `loom-oa-dev` GitHub App credentials (private key, webhook secret, OAuth client secret), fresh `claude setup-token` values, and fresh rotated W&B / CoreWeave / board tokens:
-
-```bash
-# Port-forward OpenBao locally (admin KV writes are blocked on https://openbao.oa.dev)
-kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
-export BAO_ADDR="http://127.0.0.1:8200"
-
-# 1. Control-plane secrets (mounted ONLY on the `loom` server container, NEVER session containers)
-bao kv put secret/loom/control-plane/env \
-  LOOM_OWNER_GITHUB="<github-owner-login>" \
-  LOOM_GITHUB_APP_ID="<loom-oa-dev-app-id>" \
-  LOOM_GITHUB_APP_SLUG="loom-oa-dev" \
-  LOOM_GITHUB_APP_PRIVATE_KEY=@/tmp/loom-oa-dev-fresh.pem \
-  LOOM_GITHUB_WEBHOOK_SECRET="<fresh-webhook-secret>" \
-  LOOM_GITHUB_CLIENT_ID="<loom-oa-dev-client-id>" \
-  LOOM_GITHUB_CLIENT_SECRET="<fresh-oauth-client-secret>"
-
-# 2. Scoped per-profile secrets (each synced by its own VSO VaultAuth + VaultStaticSecret)
-bao kv put secret/loom/profiles/claude/env \
-  CLAUDE_CODE_OAUTH_TOKEN="<fresh-claude-oauth-token>"
-
-bao kv put secret/loom/profiles/belay/env \
-  CLAUDE_CODE_OAUTH_TOKEN="<fresh-belay-claude-oauth-token>" \
-  WANDB_API_KEY="<fresh-belay-wandb-api-key>" \
-  CW_KEY_ID="<fresh-belay-cw-key-id>" \
-  CW_KEY_SECRET="<fresh-belay-cw-key-secret>"
-
-bao kv put secret/loom/profiles/pm/env \
-  CLAUDE_CODE_OAUTH_TOKEN="<fresh-pm-claude-oauth-token>" \
-  BOARD_GITHUB_TOKEN="<fresh-pm-board-pat>"
-
-bao kv put secret/loom/profiles/ops-report/env \
-  CLAUDE_CODE_OAUTH_TOKEN="<fresh-ops-report-claude-oauth-token>"
-
-rm -f /tmp/loom-oa-dev-fresh.pem
-```
-
-### 3.2 Deploy `infra/loom-cw` on `cw-us-east-02a`
-
-```bash
-export KUBECONFIG="${HOME}/.kube/coreweave-iris"
-docker login ghcr.io
-
-# Pin dindImage digest from registry inspection before prod deploy:
-# docker buildx imagetools inspect docker:27.5.1-dind
-
-pulumi -C infra/loom-cw stack select cw-us-east-02a --create --secrets-provider=passphrase
-pulumi -C infra/loom-cw preview --stack cw-us-east-02a --diff
-pulumi -C infra/loom-cw up --stack cw-us-east-02a
-```
-
-Verify pod placement, VSO sync, DinD health, and manifest reconciliation:
-
-```bash
-# Confirm all 5 VSO secrets synced and Ready=True
-kubectl --context marin-gpu_US-EAST-02A -n loom get vaultstaticsecrets.secrets.hashicorp.com
-
-# Confirm Loom pod runs on a control-plane node with both `loom` and `dind` Ready
-kubectl --context marin-gpu_US-EAST-02A -n loom get pods -o wide
-
-# Confirm DinD has zero secrets mounted and uses ephemeral storage
-kubectl --context marin-gpu_US-EAST-02A -n loom exec deploy/loom -c dind -- \
-  docker --host=unix:///var/run/dind/docker.sock info --format '{{.DockerRootDir}} {{.ServerVersion}}'
-
-# Confirm deployment manifest reconciled cleanly
-LOOM_KUBE_CONTEXT=marin-gpu_US-EAST-02A LOOM_NAMESPACE=loom ./infra/loom-cw/reconcile.sh
-```
-
-### 3.3 Cut over `loom.oa.dev` DNS and verify GitHub App & connector
-
-1. **Enable DNS cutover** in `infra/control-plane/Pulumi.cw-us-east-02a.yaml` (`marin-control-plane:enableDnsCutover: "true"`) and apply `pulumi -C infra/control-plane up --stack cw-us-east-02a` so `openbao.oa.dev` (DNS-only), `loom.oa.dev` (DNS-only), `finelog.oa.dev` (DNS-only), and `iris.oa.dev` (proxied) all point to `control-plane.208261-marin-gpu.coreweave.app`.
-2. **Unsuspend `loom-oa-dev` GitHub App** and update its webhook secret to match `LOOM_GITHUB_WEBHOOK_SECRET`.
-3. **Verify Loom end-to-end:**
-   ```bash
-   # Ready check + public OAuth metadata for claude.ai connector
-   curl -fsS https://loom.oa.dev/api/ready
-   curl -fsS https://loom.oa.dev/.well-known/oauth-authorization-server | jq .issuer
-
-   # `/metrics` MUST be blocked externally (expect 403 or 404)
-   curl -s -o /dev/null -w "%{http_code}\n" https://loom.oa.dev/metrics
-   ```
-   - Sign into `https://loom.oa.dev` via GitHub and confirm `Open-Athena:188075292` membership admission succeeds.
-   - Trigger or redeliver a `pull_request` webhook event in GitHub App → **Advanced → Recent Deliveries** and confirm `HTTP 202`.
-   - Start a test interactive session and verify `ls /run/loom/control-plane-secrets` fails inside the session container and its `$HOME` is isolated from other sessions.
+Then enable the DNS cutover in `infra/control-plane/Pulumi.cw-us-east-02a.yaml`
+(`marin-control-plane:enableDnsCutover: "true"`) and apply
+`pulumi -C infra/control-plane up --stack cw-us-east-02a`, so that `openbao.oa.dev`, `finelog.oa.dev`,
+and `iris.oa.dev` point to `control-plane.208261-marin-gpu.coreweave.app`.
 
 ---
 
@@ -482,11 +404,11 @@ curl -s -o /dev/null -w "openbao.oa.dev /v1/sys/health: %{http_code}\n" https://
 curl -s -o /dev/null -w "openbao.oa.dev /ui/: %{http_code}\n" https://openbao.oa.dev/ui/
 curl -s -o /dev/null -w "openbao.oa.dev /.well-known: %{http_code}\n" https://openbao.oa.dev/v1/identity/oidc/.well-known/openid-configuration
 
-# 4. loom.oa.dev/metrics must be blocked (403/404)
-curl -s -o /dev/null -w "loom.oa.dev/metrics: %{http_code}\n" https://loom.oa.dev/metrics
+# 4. loom.oa.dev must serve nothing (404)
+curl -s -o /dev/null -w "loom.oa.dev: %{http_code}\n" https://loom.oa.dev/
 ```
 
-### Gate 2 — Task pod in `iris` namespace cannot reach controller admin, OpenBao, or Loom
+### Gate 2 — Task pod in `iris` namespace cannot reach controller admin or OpenBao
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n iris run net-probe --rm -it --restart=Never \
@@ -498,13 +420,10 @@ kubectl --context marin-gpu_US-EAST-02A -n iris run net-probe --rm -it --restart
 
     echo "--- 2. OpenBao (expect timeout/exit 28; blocked by NetworkPolicy) ---"
     curl -sS --max-time 3 http://openbao-active.openbao.svc.cluster.local:8200/v1/sys/health || echo "BLOCKED (rc=$?)"
-
-    echo "--- 3. Loom (expect timeout/exit 28; blocked by NetworkPolicy) ---"
-    curl -sS --max-time 3 http://loom.loom.svc.cluster.local:7878/api/health || echo "BLOCKED (rc=$?)"
   '
 ```
 
-Expected: Iris spoke controller returns `401` (or `403`), and both OpenBao and Loom time out / fail to connect (`rc=28` or `rc=7`).
+Expected: Iris spoke controller returns `401` (or `403`), and OpenBao times out / fails to connect (`rc=28` or `rc=7`).
 
 ### Gate 3 — Cloudflare Access `iris login` and federated job submission succeed
 

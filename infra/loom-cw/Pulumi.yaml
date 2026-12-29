@@ -5,4 +5,4 @@ runtime:
   name: python
   options:
     virtualenv: ../../.venv
-description: Clean CoreWeave Kubernetes deployment for loom.oa.dev.
+description: One private Loom for each owner, in a Kata VM on CoreWeave.
