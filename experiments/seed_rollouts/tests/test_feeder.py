@@ -1155,6 +1155,57 @@ def test_partial_regional_route_load_uses_worker_gauges_and_preserves_pressure(m
     assert decision.reason == "serving_pressure"
 
 
+def test_nested_teacher_load_ignores_sibling_workers_and_queue(monkeypatch):
+    parent = "/unit/rno-autobalance"
+    servo = f"{parent}/teacher-ergo"
+    sibling = f"{parent}/teacher-kimi"
+    route = Route("ergo-rno", "ergo", "cw-rno2a", "/serve/teacher-ergo", 40, 8)
+    endpoints = [
+        SimpleNamespace(name=route.endpoint, task_id=f"{servo}/0", address="http://ergo.test"),
+        SimpleNamespace(name="/serve/teacher-kimi", task_id=f"{sibling}/0", address="http://kimi.test"),
+        SimpleNamespace(
+            name="/serve/ergo-worker-auxiliary", task_id=f"{servo}/worker/0", address="http://ergo-worker.test"
+        ),
+        SimpleNamespace(
+            name="/serve/kimi-worker-auxiliary", task_id=f"{sibling}/worker/0", address="http://kimi-worker.test"
+        ),
+    ]
+
+    with closing(sqlite3.connect(":memory:")) as database:
+        database.row_factory = sqlite3.Row
+        database.create_function("json_get", 2, lambda payload, key: json.loads(payload).get(key))
+        database.create_function("starts_with", 2, str.startswith)
+        database.execute(
+            f'CREATE TABLE "{VLLM_TABLE}" (job_id TEXT, name TEXT, value REAL, '
+            "timestamp_ms INTEGER, seq INTEGER, cluster TEXT, attributes_json TEXT)"
+        )
+        database.executemany(
+            f'INSERT INTO "{VLLM_TABLE}" VALUES (?, ?, ?, 99999, 0, ?, ?)',
+            [
+                (job, name, value, route.cluster, "{}")
+                for job, name, value in (
+                    (f"{servo}/0", "queue_depth", 0.0),
+                    (f"{sibling}/worker/0", "num_requests_running", 12.0),
+                    (f"{sibling}/worker/0", "num_requests_waiting", 6.0),
+                    (f"{sibling}/worker/0", "kv_cache_usage_perc", 0.4),
+                )
+            ],
+        )
+        finelog = Mock()
+        finelog.query.side_effect = lambda sql: pa.Table.from_pylist([dict(row) for row in database.execute(sql)])
+        probe = Mock(return_value=replace(WEST_LOAD, workers=1, running=5, waiting=0))
+        monkeypatch.setattr(feeder, "probe_vllm", probe)
+        load = feeder.read_route_load(finelog, route, 100, endpoints)
+
+    probe.assert_called_once_with(["http://ergo-worker.test"])
+    assert load is not None
+    assert (load.workers, load.running, load.waiting, load.broker_queue) == (1, 5, 0, 0)
+    decision = decide_streams(
+        route, load, (), starting=False, unclaimed_tasks=32, headroom={Account.DATA: 8}, handed_off=False
+    )
+    assert decision.start is Account.DATA
+
+
 def test_telemetry_export_queue_cannot_block_an_idle_teacher():
     root = "/benfeuer/teacher-muse-w2-mm"
     region = "cw-us-west-01a"

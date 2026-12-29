@@ -619,21 +619,25 @@ def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> Dis
 def read_route_load(
     log: LogClient, route: Route, now: int, registrations: list[controller_pb2.Controller.Endpoint]
 ) -> AliasLoad | None:
-    aliases: dict[str, set[str]] = defaultdict(set)
-    auxiliaries: dict[str, set[str]] = defaultdict(set)
+    aliases: dict[JobName, set[str]] = defaultdict(set)
+    worker_endpoints: list[tuple[JobName, str]] = []
     for instance in registrations:
         if not instance.task_id or not instance.address:
             continue
+        task = JobName.from_string(instance.task_id)
         if instance.name == route.endpoint:
-            root = str(JobName.from_string(instance.task_id).root_job)
-            aliases[root].add(instance.address)
+            # An autoscaler can own sibling serving jobs for different teachers.
+            if (service := task.parent) is not None:
+                aliases[service].add(instance.address)
         elif instance.name.endswith("-auxiliary"):
-            root = str(JobName.from_string(instance.task_id).root_job)
-            auxiliaries[root].add(instance.address)
+            worker_endpoints.append((task, instance.address))
     if not aliases:
         return None
 
-    roots = set(aliases)
+    auxiliaries = {
+        service: {address for task, address in worker_endpoints if service.is_ancestor_of(task)} for service in aliases
+    }
+    roots = {str(service) for service in aliases}
     series = TelemetrySnapshot(log, route.cluster, (), now * 1000).load_for_roots(roots, regional=True)
     # A complete set of broker roots can still omit workers behind those brokers.
     registered_workers = sum(len(auxiliaries[root] or addresses) for root, addresses in aliases.items())
