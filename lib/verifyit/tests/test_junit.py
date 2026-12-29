@@ -8,6 +8,7 @@ import pytest
 from verifyit.grade import Status, run
 from verifyit.modes import grade_junit
 from verifyit.spec import JunitSpec
+from verifyit.spec import TestIdMatching as Matching
 
 MAVEN_REPORT = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="com.example.CalcTest" tests="4" failures="1" errors="1" skipped="1">
@@ -204,3 +205,66 @@ def test_junit_nested_suite_counts_validate_without_double_counting_skipped_case
     workspace = _workspace(tmp_path, report)
     reward = grade_junit.grade(JunitSpec(command="python3 reporter.py", must_pass=("Suite.Pass",)), tmp_path, workspace)
     assert reward.reward == 1
+
+
+GRADLE_REPORT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="ApplicationTests" tests="2" failures="0">
+  <testcase classname="ApplicationTests" name="saveLoad()" time="0.1"/>
+  <testcase classname="ApplicationTests" name="[1] null" time="0.1"/>
+</testsuite>
+"""
+
+
+def test_junit_name_only_matches_a_released_id_without_the_class_or_parameter_list(tmp_path):
+    workspace = _workspace(tmp_path, GRADLE_REPORT, name="build/test-results/test/TEST-ApplicationTests.xml")
+    spec = JunitSpec(command="python3 reporter.py", must_pass=("saveLoad",), id_matching=Matching.NAME_ONLY)
+    assert grade_junit.grade(spec, tmp_path, workspace).reward == 1.0
+
+
+def test_junit_name_only_requires_every_class_that_reports_the_name(tmp_path):
+    report = (
+        '<testsuite><testcase classname="a.CalcTest" name="addsTwo"/>'
+        '<testcase classname="b.CalcTest" name="addsTwo"><failure/></testcase></testsuite>'
+    )
+    workspace = _workspace(tmp_path, report, name="results.xml")
+    spec = JunitSpec(
+        command="python3 reporter.py", report="results.xml", must_pass=("addsTwo",), id_matching=Matching.NAME_ONLY
+    )
+    reward = grade_junit.grade(spec, tmp_path, workspace)
+    assert (reward.reward, reward.detail["first_failure"]) == (0.0, "addsTwo")
+
+
+def test_junit_name_only_keeps_a_prefixed_id_strict(tmp_path):
+    report = '<testsuite><testcase classname="a.CalcTest" name="addsTwo"/></testsuite>'
+    workspace = _workspace(tmp_path, report, name="results.xml")
+    spec = JunitSpec(
+        command="python3 reporter.py",
+        report="results.xml",
+        must_pass=("b.CalcTest.addsTwo",),
+        id_matching=Matching.NAME_ONLY,
+    )
+    reward = grade_junit.grade(spec, tmp_path, workspace)
+    assert (reward.reward, reward.detail["first_failure"]) == (0.0, "b.CalcTest.addsTwo")
+
+
+def test_junit_name_only_ignores_a_trailing_parameter_list_on_either_side(tmp_path):
+    workspace = _workspace(tmp_path, CLEAN_REPORT)
+    spec = JunitSpec(command="python3 reporter.py", must_pass=(ADDS_TWO + "()",), id_matching=Matching.NAME_ONLY)
+    assert grade_junit.grade(spec, tmp_path, workspace).reward == 1.0
+
+
+def test_junit_name_only_round_trips_through_a_verifier_spec(tmp_path):
+    workspace = _workspace(tmp_path, GRADLE_REPORT, name="build/test-results/test/TEST-ApplicationTests.xml")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "verifier.toml").write_text(
+        'mode="junit"\ncommand="python3 reporter.py"\nmust_pass=["saveLoad"]\nid_matching="name_only"\n'
+    )
+    assert run(tests / "verifier.toml", workspace).reward == 1
+
+
+def test_junit_refuses_an_id_matching_only_another_mode_implements(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "verifier.toml").write_text('mode="junit"\ncommand="true"\nid_matching="unique_prefix"\n')
+    assert run(tests / "verifier.toml", _workspace(tmp_path, CLEAN_REPORT)).status == Status.INVALID_TASK

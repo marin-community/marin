@@ -15,8 +15,8 @@ from pathlib import Path
 from verifyit.execution.command import run_command
 from verifyit.file_ops.restore import restore
 from verifyit.grade import Reward, scored
-from verifyit.modes.run import STDERR_TAIL, check_ids, run_setup, workdir
-from verifyit.spec import GotestSpec
+from verifyit.modes.run import STDERR_TAIL, check_ids, name_only_outcomes, run_setup, workdir
+from verifyit.spec import GotestSpec, TestIdMatching
 
 GO = "go"
 ACTION_OUTCOMES = {"pass": True, "fail": False}
@@ -39,6 +39,8 @@ def grade(spec: GotestSpec, tests_dir: Path, workspace: Path) -> Reward:
         raise RuntimeError("go test stream has incomplete or inconsistent test/package events")
     if result.returncode == 1 and outcomes and all(outcomes.values()):
         raise RuntimeError("go test producer failed without reporting a failing test")
+    if spec.id_matching is TestIdMatching.NAME_ONLY:
+        outcomes = name_only_outcomes(outcomes, (*spec.must_pass, *spec.must_not_break))
     return check_ids(outcomes, spec.must_pass, spec.must_not_break, exit_code=result.returncode)
 
 

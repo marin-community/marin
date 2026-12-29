@@ -8,6 +8,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     FunctionCall,
+    GotestSpec,
     IfevalSpec,
     MathProfile,
     MathSpec,
@@ -168,3 +169,11 @@ def test_judge_label_tables_reject_non_numbers():
         parse_spec('mode = "judge"\nlabel_scores = { yes = "1" }\n')
     with pytest.raises(ValueError, match="expects a table of number tables"):
         parse_spec('mode = "judge"\nlabel_metrics = { yes = 2 }\n')
+
+
+def test_a_spec_refuses_an_id_matching_only_another_mode_implements():
+    # A spec that accepted a value its mode never acts on would grade it as exact without any error.
+    with pytest.raises(ValueError):
+        PytestSpec(id_matching=IdMatching.NAME_ONLY)
+    with pytest.raises(ValueError):
+        GotestSpec(id_matching=IdMatching.UNIQUE_PREFIX)

@@ -64,6 +64,42 @@ def check_ids(
     return _reward(len(outcomes) - len(failures), len(outcomes), failures, detail)
 
 
+def name_only_outcomes(outcomes: Mapping[str, bool], required: Sequence[str]) -> dict[str, bool]:
+    """Resolve a required id that names only the test against the ids a framework reported.
+
+    A report prefixes every id with its package or class, so a bare required id such as ``TestAdd``
+    matches each reported id whose own name is ``TestAdd``. One trailing empty ``()`` and runs of
+    whitespace are ignored because reporters disagree about whether they print them. A required id
+    that carries a prefix must still match the report's id, and a bare name the report repeats across
+    packages or classes passes only when every reported occurrence passed.
+    """
+    reported = dict(outcomes)
+    for test_id, passed in outcomes.items():
+        reported.setdefault(_normalized_id(test_id), passed)
+    names = {test_id: _name_only(test_id) for test_id in reported}
+    resolved = dict(reported)
+    for reference in required:
+        normalized = _normalized_id(reference)
+        if normalized in reported:
+            resolved[reference] = reported[normalized]
+        elif "." not in normalized:
+            matches = [test_id for test_id, name in names.items() if name == normalized]
+            if matches:
+                resolved[reference] = all(reported[test_id] for test_id in matches)
+    return resolved
+
+
+def _normalized_id(test_id: str) -> str:
+    """The id with runs of whitespace collapsed and one trailing empty ``()`` removed."""
+    collapsed = " ".join(test_id.split())
+    return collapsed[:-2] if collapsed.endswith("()") else collapsed
+
+
+def _name_only(test_id: str) -> str:
+    """The test's own name without its package or class prefix."""
+    return _normalized_id(test_id).rpartition(".")[2]
+
+
 def _reward(passed: int, total: int, failures: Sequence[str], detail: dict) -> Reward:
     if failures:
         return scored(0.0, passed=passed, total=total, first_failure=failures[0], **detail)

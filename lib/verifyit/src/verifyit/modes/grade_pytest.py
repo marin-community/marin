@@ -133,10 +133,7 @@ def grade(spec: PytestSpec, tests_dir: Path, workspace: Path) -> Reward:
         raise InvalidTask("pytest timeout must be finite and positive")
     if type(spec.batch_size) is not int or spec.batch_size < 0:
         raise InvalidTask("pytest batch_size must be a nonnegative integer")
-    try:
-        matching = TestIdMatching(spec.id_matching)
-    except ValueError as error:
-        raise InvalidTask("unsupported pytest id_matching") from error
+    matching = spec.id_matching
     deadline = time.monotonic() + spec.timeout
     directory = workdir(spec, workspace)
     restore(spec.restore, tests_dir, directory)
