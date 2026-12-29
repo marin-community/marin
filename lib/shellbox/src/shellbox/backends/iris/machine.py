@@ -494,45 +494,117 @@ def _classify_timed_outcome(
     return None
 
 
-# Kills processes started since the baseline and empties task roots, keeping mount points and
-# ``/tmp/.shellbox*`` capture files. Prints the baseline for the next reset.
-RESET = """
-import json, os, shutil, signal, sys
-from pathlib import Path
-processes = {}
-for path in Path('/proc').glob('[0-9]*/stat'):
-    try:
-        fields = path.read_text().rsplit(')', 1)[1].split()
-        processes[path.parent.name] = (fields[1], fields[19])
-    except (FileNotFoundError, ProcessLookupError):
-        pass
-baseline = json.loads(sys.argv[1]) if sys.argv[1] else [processes, os.listdir('/')]
-keep, pid = set(), str(os.getpid())
-while pid in processes and pid not in keep:
-    keep.add(pid)
-    pid = processes[pid][0]
-for pid, (_, started) in processes.items():
-    if pid not in keep and baseline[0].get(pid, [None, None])[1] != started:
-        try:
-            os.kill(int(pid), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-task_roots = {'/app', '/workspace', '/tests', '/tmp', sys.argv[2]}
-roots = set(task_roots)
-roots.update('/' + name for name in set(os.listdir('/')) - set(baseline[1]))
-for root in roots:
-    path = Path(root)
-    entries = list(path.iterdir()) if path.is_dir() and not path.is_symlink() else [path]
-    for entry in entries:
-        if root == '/tmp' and entry.name.startswith('.shellbox'):
-            continue
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink(missing_ok=True)
-    if root in task_roots:
-        path.mkdir(parents=True, exist_ok=True)
-print(json.dumps(baseline))
+# IrisMachine retains the baseline between resets. Space-delimited records encode
+# process identities and top-level paths so arbitrary guest filenames cannot split records.
+RESET = r"""
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd /
+baseline=$1
+proc=$3
+fs_root=$4
+workdir=$fs_root$2
+vanished=1
+[ -r "$proc/1/stat" ]
+set -- "$fs_root"/app "$fs_root"/workspace "$fs_root"/tests "$fs_root"/tmp "$workdir"
+
+# A vanished process is harmless. An unreadable or malformed identity aborts reset.
+read_stat() {
+    record=$(cat "$1/stat" 2>/dev/null) || {
+        if [ -e "$1/stat" ]; then return 2; fi
+        return "$vanished"
+    }
+    # Drop the command name, which may itself contain parentheses and spaces.
+    fields=${record##*) }
+    set -f
+    set -- $fields
+    set +f
+    [ "$#" -ge 20 ] || return 2
+    parent=$2
+    shift 19
+    started=$1
+    case "$parent:$started" in *[!0-9:]*|:*) return 2;; esac
+}
+
+root_key() {
+    printf '%s' "$1" | base64 -w 0
+}
+
+clear_root() {
+    if [ ! -d "$1" ] || [ -L "$1" ]; then
+        rm -f -- "$1"
+        return
+    fi
+    for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        case "$entry" in "$fs_root"/tmp/.shellbox*) continue;; esac
+        rm -rf -- "$entry"
+    done
+}
+
+capture_baseline=
+if [ -z "$baseline" ]; then
+    capture_baseline=1
+    for path in "$proc"/[0-9]*; do
+        if read_stat "$path"; then
+            baseline="$baseline p:${path##*/}:$started"
+        else
+            [ "$?" -eq "$vanished" ] || exit 1
+        fi
+    done
+    for path in "$@"; do
+        key=$(root_key "$path")
+        baseline="$baseline r:$key"
+    done
+fi
+
+ancestors=" "
+pid=$$
+while [ "$pid" -gt 0 ]; do
+    case "$ancestors" in *" $pid "*) break;; esac
+    ancestors="$ancestors$pid "
+    if read_stat "$proc/$pid"; then
+        pid=$parent
+    else
+        [ "$?" -eq "$vanished" ] || exit 1
+        break
+    fi
+done
+
+for path in "$proc"/[0-9]*; do
+    pid=${path##*/}
+    case "$ancestors" in *" $pid "*) continue;; esac
+    if read_stat "$path"; then
+        case " $baseline " in *" p:$pid:$started "*) continue;; esac
+        previous_start=$started
+        if ! kill -KILL "$pid" 2>/dev/null; then
+            if read_stat "$path"; then
+                [ "$started" != "$previous_start" ] || exit 1
+            else
+                [ "$?" -eq "$vanished" ] || exit 1
+            fi
+        fi
+    else
+        [ "$?" -eq "$vanished" ] || exit 1
+    fi
+done
+
+for path in "$fs_root"/* "$fs_root"/.[!.]* "$fs_root"/..?*; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    key=$(root_key "$path")
+    case " $baseline " in *" r:$key "*) continue;; esac
+    if [ -n "$capture_baseline" ]; then
+        baseline="$baseline r:$key"
+    else
+        clear_root "$path"
+    fi
+done
+
+# Clean parent roots first so a nested workdir can be recreated afterwards.
+for path in "$@"; do
+    clear_root "$path"
+    mkdir -p -- "$path"
+done
+printf '%s\n' "$baseline"
 """
 
 
@@ -846,14 +918,15 @@ class IrisMachine(Machine):
 
     async def reset(self) -> bool:
         """Exclusively clear task roots and non-runtime processes; preserve mount points."""
-        if self.spec.workdir == "/":
-            raise MachineTerminated("Cannot reset the filesystem root as a task workdir")
+        workdir = PurePosixPath(self.spec.workdir)
+        if workdir.anchor != "/" or len(workdir.parts) < 2 or ".." in workdir.parts:
+            raise MachineTerminated("Iris reset requires an absolute task workdir below the filesystem root")
         try:
             # Reset kills new sibling processes, including a command supervisor's timer.
             # Run this trusted helper with the RPC deadline instead of a guest timer.
-            script = "cd / && " + shlex.join(("python3", "-c", RESET, self._reset_baseline, self.spec.workdir))
+            command = ["sh", "-c", RESET, "shellbox-reset", self._reset_baseline, str(workdir), "/proc", ""]
             try:
-                result = await asyncio.to_thread(self._send, ["sh", "-c", script], 30)
+                result = await asyncio.to_thread(self._send, command, 30)
             except MachineTerminated:
                 raise
             except Exception as error:
@@ -867,7 +940,10 @@ class IrisMachine(Machine):
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             if result.exit_code != 0:
                 raise MachineTerminated(f"Iris reset failed: {result.stderr}")
-            self._reset_baseline = result.stdout.strip()
+            baseline = result.stdout.strip()
+            if not baseline:
+                raise MachineTerminated("Iris reset returned no baseline")
+            self._reset_baseline = baseline
         except BaseException:
             await self.close()
             raise

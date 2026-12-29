@@ -5,6 +5,7 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import override
@@ -44,18 +45,39 @@ for directory, dirs, files in os.walk(root):
 print(digest.hexdigest())
 """
 
+# GNU tar gives a stable ordering and timestamp while retaining contents, modes and links.
+# The completion marker stays outside the hash stream so a failed tar cannot pass as a digest.
+IRIS_WORKDIR_DIGEST = r"""
+exec 3>&1
+{
+    LC_ALL=C tar --sort=name --mtime=@0 --format=gnu --numeric-owner -cf - -C "$1" . &&
+        printf 'archive-complete\n' >&3
+} | sha256sum
+"""
+IRIS_WORKDIR_DIGEST_OUTPUT = re.compile(rb"archive-complete\n([0-9a-f]{64})  -\n")
+
 
 class _WorkdirFingerprintUnavailable(RuntimeError):
     """The guest completed the fingerprint command without producing a digest."""
 
 
+def _require_workdir_digest(result: Result, digest: bytes | None) -> bytes:
+    if result.exit_code == 0 and digest is not None:
+        return digest
+    if result.reason is ExitReason.EXITED and result.exit_code is not None:
+        raise _WorkdirFingerprintUnavailable("Cannot fingerprint the reusable workdir")
+    raise MachineTerminated("Workdir fingerprint did not complete")
+
+
 async def _workdir_digest(machine: Machine, workdir: str) -> bytes:
     result = await machine.run(Command(("python3", "-c", WORKDIR_DIGEST, workdir), cwd="/"))
-    if result.exit_code != 0:
-        if result.reason is ExitReason.EXITED and result.exit_code is not None:
-            raise _WorkdirFingerprintUnavailable("Cannot fingerprint the reusable workdir")
-        raise MachineTerminated("Workdir fingerprint did not complete")
-    return result.stdout
+    return _require_workdir_digest(result, result.stdout or None)
+
+
+async def _iris_workdir_digest(machine: Machine, workdir: str) -> bytes:
+    result = await machine.run(Command(("sh", "-c", IRIS_WORKDIR_DIGEST, "taskforge-workdir-digest", workdir), cwd="/"))
+    match = IRIS_WORKDIR_DIGEST_OUTPUT.fullmatch(result.stdout)
+    return _require_workdir_digest(result, match[1] if match else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +128,7 @@ class MachinePool(MachineFactory):
         if capacity < 1:
             raise ValueError("Machine pool capacity must be positive")
         self._factory = factory
+        self._fingerprint = _iris_workdir_digest if factory.backend is Backend.IRIS else _workdir_digest
         self._capacity = capacity
         self._idle: list[_WarmMachine] = []
         self._slots = 0
@@ -149,8 +172,8 @@ class MachinePool(MachineFactory):
             if spec.workdir != "/":
                 pristine = None
                 try:
-                    pristine = await _workdir_digest(machine, spec.workdir)
-                    if not await machine.reset() or await _workdir_digest(machine, spec.workdir) != pristine:
+                    pristine = await self._fingerprint(machine, spec.workdir)
+                    if not await machine.reset() or await self._fingerprint(machine, spec.workdir) != pristine:
                         raise MachineTerminated("Reset changed the pristine workdir")
                 except (MachineTerminated, MachineUnavailable, _WorkdirFingerprintUnavailable) as error:
                     self._reset_failures += 1
@@ -184,7 +207,7 @@ class MachinePool(MachineFactory):
         try:
             if (
                 await entry.machine.reset()
-                and await _workdir_digest(entry.machine, entry.spec.workdir) == entry.baseline
+                and await self._fingerprint(entry.machine, entry.spec.workdir) == entry.baseline
             ):
                 return True
         except (MachineTerminated, MachineUnavailable, _WorkdirFingerprintUnavailable) as error:
