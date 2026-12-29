@@ -5,6 +5,8 @@ description: File a GitHub issue only when explicitly requested or delegated by 
 
 # File a GitHub issue
 
+For community benchmark proposals, use [submit-eval](../submit-eval/SKILL.md).
+
 Before drafting, read `AGENTS.md` and:
 
 - `docs/dev-guide/writing-style/index.md`

@@ -18,20 +18,25 @@ describes the full flow.
 Use the [GitHub issue form](https://github.com/marin-community/marin/issues/new?template=submit-eval.yml)
 or ask an agent in a Marin checkout to draft the answers. For example,
 
-> Use submit-eval to propose `[benchmark name]` from `[public URL]`.
+> Use submit-eval to propose `[benchmark name]` from `[GitHub or Hugging Face data repository URL]`.
 > Check for existing submissions and show me the completed form before posting.
 
-Include only public metadata. Choosing restricted handling leaves the issue
-and its edit history public. Contact any Marin maintainer privately if the
-proposal itself is sensitive. Edit the same issue to correct an answer.
+Link the repository that hosts the benchmark data on GitHub or Hugging Face.
+Use the license and revision for that data. If you know of a GitHub repository
+with code to run or score the benchmark, link it under **Reference implementation**.
+If you've started implementing the benchmark in Marin, you can link your
+pull request under **Marin PR**. Drafts are welcome.
+
+The issue and its edit history are public. Edit the same issue to correct an answer.
 
 Maintainers track proposals on a public GitHub Project. In **Initial Review**
 they assess relevance, license terms and feasibility.
-For **Implementation & Testing**, an owner links a draft PR and records model
-results. **Changes Requested** means the issue explains what the contributor
-can provide and which stage resumes. Maintainers can decline at either stage
-and record the reason under **Declined**. **Accepted** requires a reviewed,
-tested and merged implementation.
+For **Implementation & Testing**, an owner uses the linked PR or opens a
+draft PR and records model results. **Changes Requested** means the issue
+explains what the contributor can provide and which stage resumes.
+Maintainers can decline at either stage and record the reason under
+**Declined**. **Accepted** requires a reviewed, tested and merged
+implementation. Maintainers close the issue after either decision.
 
 ## Choose a pattern
 

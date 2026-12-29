@@ -1,15 +1,12 @@
 name: Submit an evaluation benchmark
 description: Propose a benchmark for Marin to evaluate.
-title: "[Eval submission] "
+title: "[eval-submission] "
 labels: [community-eval]
 body:
   - type: markdown
     attributes:
       value: |
-        **This issue and its edit history are public.**
-        Share public metadata only. Never include private examples, answers, credentials or signed URLs.
-        For sensitive proposals or accidental disclosures, contact any Marin maintainer privately.
-        A maintainer will review your proposal here. You can correct it by editing the issue.
+        This issue and its edit history are public. Leave out private data, credentials and signed URLs.
   - type: input
     id: name
     attributes:
@@ -19,84 +16,53 @@ body:
   - type: textarea
     id: description
     attributes:
-      label: Description and motivation
-      description: What does the benchmark measure and why would it help Marin?
+      label: Motivation and description
+      description: How would this benchmark help Marin? What does it measure and how does it work?
     validations:
       required: true
-  - type: input
-    id: count
-    attributes:
-      label: Approximate task count
-      description: Enter a positive whole number or unknown.
-    validations:
-      required: true
-  - type: input
-    id: paper
-    attributes:
-      label: Paper URL
   - type: dropdown
-    id: host
+    id: author
     attributes:
-      label: Source host
-      options: [Hugging Face, GitHub, Harbor Hub, Other URL]
+      label: Did you author or co-author this benchmark?
+      options: ["Yes", "No"]
     validations:
       required: true
   - type: input
     id: source
     attributes:
-      label: Repository or public URL
-      description: Use owner/name for GitHub or Hugging Face and a public HTTPS URL for other hosts.
+      label: Data repository URL
+      description: Link to the GitHub or Hugging Face repository that hosts the benchmark data.
     validations:
       required: true
   - type: input
     id: revision
     attributes:
-      label: Commit SHA or digest
-      description: Optional. Include an immutable revision if you know it.
-  - type: textarea
-    id: splits
-    attributes:
-      label: File paths or splits
-      description: One per line.
+      label: Data commit SHA or digest
+      description: If known, identify the exact version of the data.
   - type: input
     id: license_id
     attributes:
       label: Data license
-      description: Use an SPDX or Hugging Face identifier, or unknown.
+      description: Which license covers the data? It may differ from the code license. Enter unknown if unsure.
     validations:
       required: true
-  - type: dropdown
-    id: visibility
-    attributes:
-      label: Data visibility
-      description: Restricted submissions still create a public issue. Provide only public identifiers.
-      options: [Public, Restricted]
-    validations:
-      required: true
-  - type: dropdown
-    id: task
-    attributes:
-      label: Evaluation type
-      options: [Multiple choice, Programmatic scoring, Model judge, Agentic, Other / unsure]
-    validations:
-      required: true
-  - type: textarea
-    id: scoring
-    attributes:
-      label: Scoring instructions
-      description: How should a response earn credit?
   - type: input
     id: implementation
     attributes:
-      label: Reference implementation URL
+      label: Reference implementation
+      description: Link to the GitHub repository with the code that runs or scores the benchmark, if available.
+  - type: input
+    id: marin_pr
+    attributes:
+      label: Marin PR
+      description: If you've started implementing this benchmark in Marin, link your pull request here. Drafts are welcome.
   - type: textarea
     id: results
     attributes:
-      label: Published results URLs
-      description: One public HTTPS URL per line. No need to transcribe scores.
-  - type: checkboxes
-    id: credit
+      label: Published results
+      description: Link to reported scores, one URL per line.
+  - type: textarea
+    id: context
     attributes:
-      label: Public attribution
-      options:
-        - label: Credit my GitHub handle if Marin adopts this benchmark.
+      label: Additional context
+      description: What else should reviewers know?
