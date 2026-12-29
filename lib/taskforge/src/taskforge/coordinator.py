@@ -105,12 +105,17 @@ async def run_workpiece(
                     stage = following
     except* (Hold, Restart, Transient) as error:
         interrupted = True
-        wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons(error))))
+        details = reasons(error)
+        if fallback := wp.hardening_fallback(details):
+            wp = wp.with_(decisions=(*wp.decisions, fallback)).with_acceptance(fallback)
+        else:
+            wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(details)))
     finally:
         try:
             await ctx.drain()
         finally:
             await resources.close_round()
     if interrupted:
-        await log.record(StageCompleted(stage, config_digest, "Held", wp.round, Terminal.HELD))
+        outcome = "Held" if wp.terminal is Terminal.HELD else "AcceptedBaseline"
+        await log.record(StageCompleted(stage, config_digest, outcome, wp.round, wp.terminal))
     return wp

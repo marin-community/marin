@@ -313,7 +313,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 tuple(control.result() for control in controls),
                 tuple(result.result() for result in adversary),
                 difficulty=(
-                    measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None
+                    measure_difficulty(trials, config.band) if config.band.use is not DifficultyUse.ADMISSION else None
                 ),
             )
         )

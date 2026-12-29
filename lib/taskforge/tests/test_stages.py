@@ -5,7 +5,7 @@ import asyncio
 import json
 from dataclasses import replace
 from functools import partial
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import override
 from unittest.mock import AsyncMock
 
@@ -26,10 +26,11 @@ from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
+from taskforge.driver import write_receipt
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import ContextExceeded, EnvironmentSetupFailed, Hold, OutputBudgetExhausted, Restart
-from taskforge.effects.log import EventLog
+from taskforge.effects.log import EventLog, Status
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
@@ -831,6 +832,86 @@ def decide(wp: Workpiece) -> Workpiece:
     wp = wp.with_(session=wp.session or Conversation((Message(Role.SYSTEM, "author"),), ()))
     setup = build_config(load_policy(DEFAULTS_DIR), "S", ShellboxContext())
     return decided(wp, Decided(default_review(wp, setup.band, setup.budget)), budget=setup.budget, policy=setup.policy)
+
+
+async def target_step(wp: Workpiece, setup: TaskforgeConfig, solved: int, *, controls_met: bool = True) -> Workpiece:
+    assert wp.submission is not None
+    result = evidence(solved, controls_met=controls_met)
+    observed = replace(
+        result, task_digest=wp.submission.digest, difficulty=measure_difficulty(result.solver, setup.band)
+    )
+    wp = wp.with_(
+        evidence=(*wp.evidence, observed),
+        session=wp.session or Conversation((Message(Role.SYSTEM, "author"),), ()),
+    )
+    ctx = Context(log=EventLog())
+    decision = await review(ctx, wp, setup, resources(ctx))
+    await ctx.drain()
+    return decided(wp, decision, budget=setup.budget, policy=setup.policy)
+
+
+@pytest.mark.parametrize("solved,band", [(0, BandOutcome.TOO_HARD), (1, BandOutcome.IN_BAND), (2, BandOutcome.IN_BAND)])
+async def test_target_ships_fresh_non_easy_tasks(workpiece: Workpiece, solved: int, band: BandOutcome) -> None:
+    setup = build_config(load_policy(DEFAULTS_DIR).overlaid({"band.use": "target"}), "S", ShellboxContext())
+    final = await target_step(workpiece, setup, solved)
+    assert final.terminal is Terminal.ACCEPTED
+    assert final.decisions == (Accept(band),)
+    assert final.hardening_rounds == 0
+    assert final.difficulty is not None and final.difficulty.band is band
+
+
+@pytest.mark.parametrize(
+    "solved,controls_met,band,reverted",
+    [
+        (2, True, BandOutcome.IN_BAND, False),
+        (0, True, BandOutcome.TOO_HARD, False),
+        (3, True, BandOutcome.TOO_EASY, False),
+        (2, False, BandOutcome.TOO_EASY, True),
+    ],
+)
+async def test_target_hardens_once_and_keeps_the_validated_version(
+    workpiece: Workpiece, tmp_path: Path, solved: int, controls_met: bool, band: BandOutcome, reverted: bool
+) -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid({"band.use": "target", "budget.max_modify_rounds": 0})
+    setup = build_config(policy, "S", ShellboxContext())
+    baseline = workpiece.submission
+    assert baseline is not None
+    pending = await target_step(workpiece, setup, 3)
+    assert pending.terminal is None and pending.hardening_rounds == 1
+    assert "Make the task harder" in str(pending.decisions[-1])
+    revised = replace(baseline, task=baseline.task.model_copy(update={"labels": {"revision": "harder"}}))
+    final = await target_step(pending.with_(submission=revised), setup, solved, controls_met=controls_met)
+    final = WORKPIECE.validate_json(WORKPIECE.dump_json(final))
+    assert final.terminal is Terminal.ACCEPTED and final.hardening_rounds == 1
+    assert final.submission == (baseline if reverted else revised)
+    decision = final.decisions[-1]
+    assert isinstance(decision, Accept) and decision.band is band and decision.revert is reverted
+    receipt_path = tmp_path / "status.json"
+    write_receipt(receipt_path, Status(terminal=final.terminal), final)
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["hardening"] == {
+        "before": {"counterpart_pass_rate": 1, "band": "TOO_EASY", "measured_trials": 3},
+        "rounds": 1,
+    }
+    assert receipt["difficulty"]["band"] == band.name
+    assert receipt["difficulty"]["counterpart_pass_rate"] == (1.0 if reverted else solved / 3)
+
+
+async def test_target_keeps_latest_validated_baseline_across_two_attempts(workpiece: Workpiece) -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid({"band.use": "target", "band.hardening_rounds": 2})
+    setup = build_config(policy, "S", ShellboxContext())
+    pending = await target_step(workpiece, setup, 3)
+    baseline = pending.submission
+    assert baseline is not None
+    revised = replace(baseline, task=baseline.task.model_copy(update={"labels": {"revision": "first"}}))
+    pending = await target_step(pending.with_(submission=revised), setup, 3)
+    assert pending.terminal is None and pending.hardening_rounds == 2
+    final = await target_step(pending, setup, 0, controls_met=False)
+    assert final.terminal is Terminal.ACCEPTED and final.submission == revised
+    assert final.hardening_rounds == 2
+    assert final.difficulty is not None and final.difficulty.band is BandOutcome.TOO_EASY
+    selected = final.evidence_for(revised)
+    assert selected is not None and selected.controls[0].met
 
 
 # One hardening attempt uses the shared modification budget, including a prior unrelated repair.
