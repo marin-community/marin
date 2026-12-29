@@ -54,6 +54,9 @@ IRIS_HUB_PORT = 10000
 FINELOG_HUB_PORT = 10001
 GRAFANA_PORT = 8080
 MARINA_PORT = 8080
+# Proxy that checks Cloudflare Access tokens in front of each Loom: `PROXY_PORT` in
+# infra/loom-cw/access_proxy.py.
+LOOM_PROXY_PORT = 8080
 POSTGRES_PORT = 5432
 CNPG_WEBHOOK_PORT = 9443
 ACME_HTTP01_SOLVER_PORT = 8089
@@ -472,8 +475,9 @@ def build_control_plane_network_policies() -> dict[str, list[dict[str, Any]]]:
     - `grafana`: ingress port 8080 only from `traefik`; default-deny egress. The
       CiliumNetworkPolicy `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
       is the only egress allow policy.
-    - `loom`: no ingress; egress allows only DNS (53 to `kube-system`) and public HTTPS (443
-      excluding RFC1918, link-local, and CGNAT, which holds the Kubernetes API endpoint).
+    - `loom`: ingress only from `traefik` to the access proxy; egress allows only DNS (53 to
+      `kube-system`) and public HTTPS (443 excluding RFC1918, link-local, and CGNAT, which holds the
+      Kubernetes API endpoint).
     - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG operator
       admission webhooks; egress allows self, DNS, TCP 6443 (unscoped by CIDR so pods can reach
@@ -583,7 +587,7 @@ def build_control_plane_network_policies() -> dict[str, list[dict[str, Any]]]:
     ]
 
     # Loom runs model-controlled code. Kubernetes joins allow rules, so this must stay the only
-    # egress policy that selects Loom pods.
+    # allow policy that selects Loom pods.
     loom_policies = [
         _default_deny_policy(LOOM_NAMESPACE, policy_types=["Ingress", "Egress"]),
         {
@@ -598,7 +602,13 @@ def build_control_plane_network_policies() -> dict[str, list[dict[str, Any]]]:
             },
             "spec": {
                 "podSelector": {},
-                "policyTypes": ["Egress"],
+                "policyTypes": ["Ingress", "Egress"],
+                "ingress": [
+                    {
+                        "from": [_namespace_peer(TRAEFIK_NAMESPACE)],
+                        "ports": [{"protocol": "TCP", "port": LOOM_PROXY_PORT}],
+                    }
+                ],
                 "egress": [
                     {
                         "to": [_namespace_peer(KUBE_SYSTEM_NAMESPACE)],

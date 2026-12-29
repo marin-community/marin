@@ -13,7 +13,7 @@ migration steps, see [Migrating to the CoreWeave Control Plane](coreweave-user-m
 | OpenBao HA + VSO | `openbao` | `openbao.oa.dev` | DNS-only HTTPS-only Traefik machine/CLI allowlist (CoreWeave-spoke IPAllowList on spoke routes; UI & admin APIs require `kubectl port-forward`); remote spokes via stateless CKS OIDC `jwt` auth | Raft PVCs + 6h S3 snapshots (`s3://marin-us-east-02a/openbao-snapshots` via `cwobject.com`) |
 | Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub-v2` (LOTA) + node-local NVMe |
 | Iris Hub (`marin`) | `iris-hub` | `iris.oa.dev` | Cloudflare Access (`openathena.ai` + Service Tokens), native Rust RS256 (`CfAccessVerifier`) + Traefik Cloudflare IP allowlist (no Cloudflare Tunnel) | Node-local NVMe (`emptyDir`) SQLite state (not `shared-vast` NFS) + S3 checkpoints (`s3://marin-us-east-02a/iris/marin-hub/state`), OpenBao |
-| Loom (`infra/loom-cw`) | `loom` | — | No public endpoint; `kubectl exec` tunnel | One Kata VM and home PVC per owner; personal logins, no shared secrets |
+| Loom (`infra/loom-cw`) | `loom` | — | `loom-<owner>.oa.dev` behind Cloudflare Access | One Kata VM and home PVC per owner; personal logins, no shared secrets |
 | Pulumi state | — | — | R2 token (`AWS_*` env) | Cloudflare R2 `s3://marin-iac-state` (off `gs://marin-iac-state`) |
 
 **Operator prerequisites:** `gcloud`, `gh`, `kubectl`, `pulumi`, `bao`, `jq`, `curl`, `uv`, `docker`, CoreWeave Console/API access (org `208261`), Cloudflare Dashboard/API access (account `74981a43be0de7712369306c7b19133d`, zone `169959d6aafcbfd77764b8efafa3a509`), and 5 operators on-call to hold 3-of-5 OpenBao Shamir shares.

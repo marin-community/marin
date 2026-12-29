@@ -2,6 +2,10 @@ config:
   marin-loom-cw:kubeContext: marin-gpu_US-EAST-02A
   # Commit of marin-community/loom to build and run.
   marin-loom-cw:loomRevision: 66a0de78323c0a931737ffae6f3497af5f345016
-  # Short name for Kubernetes objects -> GitHub login of the owner.
+  marin-loom-cw:cloudflareAccountId: 74981a43be0de7712369306c7b19133d
+  marin-loom-cw:cloudflareZoneId: 169959d6aafcbfd77764b8efafa3a509
+  marin-loom-cw:traefikTarget: control-plane.208261-marin-gpu.coreweave.app
+  # Short name for Kubernetes objects and the web address -> GitHub login of the owner. Each owner
+  # also needs the secret `email-<short name>`.
   marin-loom-cw:owners:
     rav: ravwojdyla

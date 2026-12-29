@@ -3,18 +3,21 @@
 
 """One Loom for each owner, in a Kata VM on CoreWeave.
 
-Each owner gets a StatefulSet with one pod and one persistent home volume. The owner signs in to
-Claude, Codex, and Antigravity inside the pod, so this stack holds no credentials. The namespace
-and its NetworkPolicies belong to `infra/control-plane`.
+Each owner gets a StatefulSet with one pod, one persistent home volume, and one web address behind
+Cloudflare Access. The owner signs in to Claude, Codex, and Antigravity inside the pod, so this
+stack holds no credentials. The namespace and its NetworkPolicies belong to `infra/control-plane`.
 """
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pulumi
+import pulumi_cloudflare as cloudflare
 import pulumi_docker_build as docker_build
 import pulumi_kubernetes as k8s
+from access_proxy import PROXY_PORT, envoy_config  # pyrefly: ignore[missing-import]
 
 NAMESPACE = "loom"
 CONTAINER_NAME = "loom"
@@ -22,7 +25,13 @@ HOME = "/home/app"
 # User and group ID of `app` in the Loom image.
 APP_ID = 1000
 # Loom trusts loopback callers as the machine owner, so it must listen on loopback only.
-LISTEN_ADDRESS = "127.0.0.1:7878"
+LOOM_PORT = 7878
+LISTEN_ADDRESS = f"127.0.0.1:{LOOM_PORT}"
+PROXY_IMAGE = (
+    "envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded"
+)
+# User and group ID of `envoy` in the proxy image.
+PROXY_ID = 101
 SOURCE_REPOSITORY = "https://github.com/marin-community/loom"
 IMAGE_REPOSITORY = "ghcr.io/marin-community/loom"
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -33,11 +42,21 @@ INSTALL_ANTIGRAVITY = "command -v agy || curl -fsSL https://antigravity.google/c
 
 
 @dataclass(frozen=True)
+class Owner:
+    github_login: str
+    email: pulumi.Input[str]
+    """Address that Cloudflare Access admits to this owner's Loom."""
+
+
+@dataclass(frozen=True)
 class LoomConfig:
     kube_context: str
     loom_revision: str
-    owners: Mapping[str, str]
-    """GitHub login of each owner, keyed by the short name used in Kubernetes object names."""
+    cloudflare_account_id: str
+    cloudflare_zone_id: str
+    traefik_target: str
+    owners: Mapping[str, Owner]
+    """Keyed by the short name used in Kubernetes object names and web addresses."""
 
     def __post_init__(self) -> None:
         if not GIT_COMMIT.fullmatch(self.loom_revision):
@@ -49,7 +68,13 @@ class LoomConfig:
         return cls(
             kube_context=config.require("kubeContext"),
             loom_revision=config.require("loomRevision"),
-            owners=config.require_object("owners"),
+            cloudflare_account_id=config.require("cloudflareAccountId"),
+            cloudflare_zone_id=config.require("cloudflareZoneId"),
+            traefik_target=config.require("traefikTarget"),
+            owners={
+                name: Owner(github_login=login, email=config.require_secret(f"email-{name}"))
+                for name, login in config.require_object("owners").items()
+            },
         )
 
 
@@ -66,7 +91,35 @@ def build_image(revision: str) -> docker_build.Image:
     )
 
 
-def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Input[str]) -> k8s.core.v1.PodSpecArgs:
+def proxy_container(access_audience: pulumi.Input[str]) -> k8s.core.v1.ContainerArgs:
+    config = pulumi.Output.from_input(access_audience).apply(
+        lambda audience: json.dumps(envoy_config(audience, LOOM_PORT), sort_keys=True)
+    )
+    return k8s.core.v1.ContainerArgs(
+        name="access-proxy",
+        image=PROXY_IMAGE,
+        args=["--config-yaml", config],
+        ports=[k8s.core.v1.ContainerPortArgs(name="http", container_port=PROXY_PORT)],
+        security_context=k8s.core.v1.SecurityContextArgs(
+            run_as_user=PROXY_ID,
+            run_as_group=PROXY_ID,
+            allow_privilege_escalation=False,
+            capabilities=k8s.core.v1.CapabilitiesArgs(drop=["ALL"]),
+        ),
+        readiness_probe=k8s.core.v1.ProbeArgs(tcp_socket=k8s.core.v1.TCPSocketActionArgs(port="http")),
+        resources=k8s.core.v1.ResourceRequirementsArgs(
+            requests={"cpu": "100m", "memory": "128Mi"},
+            limits={"cpu": "1", "memory": "512Mi"},
+        ),
+    )
+
+
+def pod_spec(
+    image: pulumi.Input[str],
+    github_login: str,
+    home_claim: pulumi.Input[str],
+    access_audience: pulumi.Input[str],
+) -> k8s.core.v1.PodSpecArgs:
     return k8s.core.v1.PodSpecArgs(
         runtime_class_name="cw-kata-qemu",
         # An interactive Iris job cannot evict Loom at the same priority.
@@ -110,7 +163,8 @@ def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Inp
                     limits={"cpu": "4", "memory": "16Gi"},
                 ),
                 volume_mounts=[k8s.core.v1.VolumeMountArgs(name="home", mount_path=HOME)],
-            )
+            ),
+            proxy_container(access_audience),
         ],
         volumes=[
             k8s.core.v1.VolumeArgs(
@@ -121,9 +175,93 @@ def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Inp
     )
 
 
-def create_loom(owner: str, github_login: str, image: pulumi.Input[str], provider: k8s.Provider) -> None:
-    name = f"loom-{owner}"
-    labels = {"app": "loom", "marin.oa.dev/loom-owner": owner}
+def create_web_address(
+    name: str, hostname: str, email: pulumi.Input[str], config: LoomConfig
+) -> cloudflare.ZeroTrustAccessApplication:
+    """Create the DNS record and the Access application that admits only `email`."""
+    cloudflare.DnsRecord(
+        f"{name}-dns",
+        zone_id=config.cloudflare_zone_id,
+        name=hostname,
+        type="CNAME",
+        content=config.traefik_target,
+        # Cloudflare requires the automatic TTL on a proxied record.
+        ttl=1,
+        proxied=True,
+    )
+    return cloudflare.ZeroTrustAccessApplication(
+        f"{name}-access",
+        account_id=config.cloudflare_account_id,
+        name=f"Loom {name}",
+        domain=hostname,
+        type="self_hosted",
+        session_duration="24h",
+        http_only_cookie_attribute=True,
+        same_site_cookie_attribute="lax",
+        policies=[
+            cloudflare.ZeroTrustAccessApplicationPolicyArgs(
+                name="Loom owner",
+                decision="allow",
+                precedence=1,
+                includes=[
+                    cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
+                        email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=email)
+                    )
+                ],
+            )
+        ],
+    )
+
+
+def create_ingress(name: str, hostname: str, labels: Mapping[str, str], provider: k8s.Provider) -> None:
+    opts = pulumi.ResourceOptions(provider=provider)
+    metadata = k8s.meta.v1.ObjectMetaArgs(name=name, namespace=NAMESPACE, labels=labels)
+    k8s.core.v1.Service(
+        name,
+        metadata=metadata,
+        spec=k8s.core.v1.ServiceSpecArgs(
+            selector=labels,
+            ports=[k8s.core.v1.ServicePortArgs(name="http", port=PROXY_PORT, target_port="http")],
+        ),
+        opts=opts,
+    )
+    backend = k8s.networking.v1.IngressBackendArgs(
+        service=k8s.networking.v1.IngressServiceBackendArgs(
+            name=name, port=k8s.networking.v1.ServiceBackendPortArgs(name="http")
+        )
+    )
+    k8s.networking.v1.Ingress(
+        name,
+        metadata=k8s.meta.v1.ObjectMetaArgs(
+            name=name,
+            namespace=NAMESPACE,
+            labels=labels,
+            annotations={"cert-manager.io/cluster-issuer": "letsencrypt-dns01-prod"},
+        ),
+        spec=k8s.networking.v1.IngressSpecArgs(
+            ingress_class_name="traefik",
+            tls=[k8s.networking.v1.IngressTLSArgs(hosts=[hostname], secret_name=f"{name}-tls")],
+            rules=[
+                k8s.networking.v1.IngressRuleArgs(
+                    host=hostname,
+                    http=k8s.networking.v1.HTTPIngressRuleValueArgs(
+                        paths=[k8s.networking.v1.HTTPIngressPathArgs(path="/", path_type="Prefix", backend=backend)]
+                    ),
+                )
+            ],
+        ),
+        opts=opts,
+    )
+
+
+def create_loom(
+    owner_name: str, owner: Owner, image: pulumi.Input[str], config: LoomConfig, provider: k8s.Provider
+) -> None:
+    name = f"loom-{owner_name}"
+    hostname = f"{name}.oa.dev"
+    labels = {"app": "loom", "marin.oa.dev/loom-owner": owner_name}
+    access = create_web_address(name, hostname, owner.email, config)
+    create_ingress(name, hostname, labels, provider)
     home = k8s.core.v1.PersistentVolumeClaim(
         f"{name}-home",
         metadata=k8s.meta.v1.ObjectMetaArgs(name=f"{name}-home", namespace=NAMESPACE, labels=labels),
@@ -144,7 +282,7 @@ def create_loom(owner: str, github_login: str, image: pulumi.Input[str], provide
             selector=k8s.meta.v1.LabelSelectorArgs(match_labels=labels),
             template=k8s.core.v1.PodTemplateSpecArgs(
                 metadata=k8s.meta.v1.ObjectMetaArgs(labels=labels),
-                spec=pod_spec(image, github_login, home.metadata.name),
+                spec=pod_spec(image, owner.github_login, home.metadata.name, access.aud),
             ),
         ),
         opts=pulumi.ResourceOptions(provider=provider),
@@ -154,5 +292,5 @@ def create_loom(owner: str, github_login: str, image: pulumi.Input[str], provide
 def create_infrastructure(config: LoomConfig) -> None:
     provider = k8s.Provider("loom-cw", context=config.kube_context)
     image = build_image(config.loom_revision)
-    for owner, github_login in config.owners.items():
-        create_loom(owner, github_login, image.ref, provider)
+    for owner_name, owner in config.owners.items():
+        create_loom(owner_name, owner, image.ref, config, provider)

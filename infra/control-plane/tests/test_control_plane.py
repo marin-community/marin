@@ -80,6 +80,7 @@ from substrate import (  # pyrefly: ignore[missing-import]
     K8S_NAMESPACE_NAME_LABEL,
     KUEUE_NODE_LABEL_KEY,
     LOOM_NAMESPACE,
+    LOOM_PROXY_PORT,
     MARINA_HOURLY_APP,
     MARINA_NAMESPACE,
     MARINA_PORT,
@@ -91,6 +92,7 @@ from substrate import (  # pyrefly: ignore[missing-import]
     POSTGRES_NAMESPACE,
     POSTGRES_PORT,
     SYSTEM_CRITICAL_LABEL_KEY,
+    TRAEFIK_NAMESPACE,
     ControlPlaneNodePoolSpec,
     build_control_plane_namespace_manifest,
     build_control_plane_network_policies,
@@ -388,12 +390,12 @@ def test_acme_solver_policies_select_only_solver_pods() -> None:
         assert acme_policy["spec"]["podSelector"] == {"matchLabels": {"acme.cert-manager.io/http01-solver": "true"}}
 
 
-def test_loom_reaches_only_dns_and_public_https() -> None:
+def test_loom_accepts_only_traefik_and_reaches_only_dns_and_public_https() -> None:
     loom_policies = build_control_plane_network_policies()[LOOM_NAMESPACE]
 
     denied = {policy_type for p in loom_policies for policy_type in p["spec"]["policyTypes"]}
     assert denied == {"Ingress", "Egress"}
-    assert _allowed_ingress_sources_by_port(loom_policies) == {}
+    assert _allowed_ingress_sources_by_port(loom_policies) == {LOOM_PROXY_PORT: {TRAEFIK_NAMESPACE}}
 
     egress_rules = [rule for p in loom_policies for rule in p["spec"].get("egress", [])]
     assert _allowed_egress_ports_by_namespace(egress_rules) == {"kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)}}
