@@ -65,6 +65,6 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
         selected = workpiece.evidence_for(target) if target is not None else None
         if blocking := failed_checks(selected):
             return Decided(Modify(blocking), discard_baseline=decision.revert)
-    if isinstance(decision, Modify):
-        decision = replace(decision, findings=(*decision.findings, *failed_checks(result)))
+    if isinstance(decision, Modify) and (findings := failed_checks(result)):
+        decision = replace(decision, findings=(*decision.findings, *findings))
     return Decided(decision, discard_baseline=discard_baseline)
