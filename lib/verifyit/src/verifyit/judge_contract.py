@@ -28,6 +28,8 @@ from verifyit.spec import (
     JudgeSpec,
     StripOuterWhitespace,
     StripReasoningBlocks,
+    judge_spec_id,
+    valid_chat_template_kwargs,
 )
 
 ANSWERS_FIELDS = frozenset({"question", "references", "candidate"})
@@ -56,8 +58,27 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     temperature = spec.sampling.temperature
     if temperature is not None and (type(temperature) not in (int, float) or not 0 <= temperature <= 2):
         raise InvalidTask("judge temperature must be finite and between zero and two")
+    top_p = spec.sampling.top_p
+    if top_p is not None and (type(top_p) not in (int, float) or not 0 < top_p <= 1):
+        raise InvalidTask("judge top_p must be finite and between zero and one")
+    if not valid_chat_template_kwargs(spec.chat_template_kwargs):
+        raise InvalidTask("judge chat template options must map strings to strings or booleans")
     if spec.chat_template_kwargs and spec.api != "chat_completions":
         raise InvalidTask("chat template options require Chat Completions")
+    for name in (
+        "endpoint_kind",
+        "model_revision",
+        "model_quantization",
+        "model_dtype",
+        "chat_template_sha256",
+        "judge_spec_id",
+    ):
+        if not isinstance(getattr(spec, name), str):
+            raise InvalidTask(f"judge {name} must be a string")
+    if type(spec.max_model_len) is not int or spec.max_model_len < 0:
+        raise InvalidTask("judge max_model_len must be a nonnegative integer")
+    if spec.judge_spec_id and spec.judge_spec_id != judge_spec_id(spec):
+        raise InvalidTask("judge spec id does not match the bound serving identity, rubric and sampling")
     if not isinstance(spec.completion_policy, JudgeCompletionPolicy):
         raise InvalidTask("Unknown judge completion policy")
     if not isinstance(spec.prompt_format, JudgePromptFormat):

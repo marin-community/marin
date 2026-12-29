@@ -1,5 +1,6 @@
 name: tmax-27b
 location: allenai/tmax-27b
+revision: 878907f654e4a385263180660706d48530614038
 apply_chat_template: true
 resource_hint:
   gpu:

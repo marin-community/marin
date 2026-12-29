@@ -4,7 +4,6 @@
 """Run the machine contract on a Daytona sandbox."""
 
 import asyncio
-import base64
 import errno
 import json
 import logging
@@ -18,7 +17,7 @@ import tempfile
 import time
 import uuid
 from asyncio import sleep
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -46,6 +45,12 @@ from daytona import (
 from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
+from shellbox.backends.daytona.admission import (
+    ROOT_COMMAND_USERS,
+    UNSUPPORTED_USER_GROUP,
+    daytona_source,
+    matches_daytona,
+)
 from shellbox.backends.daytona.errors import (
     DAYTONA_CREATE_OPERATION,
     DAYTONA_DELETE_OPERATION,
@@ -58,14 +63,11 @@ from shellbox.backends.daytona.snapshot import (
     daytona_image,
     ensure_snapshot,
     snapshot_request_for_spec,
-    validate_dockerfile,
-    validate_source,
 )
 from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
-from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
+from shellbox.image import DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
-    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutputLost,
@@ -82,7 +84,6 @@ from shellbox.machine import (
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
-    matches_execution_requirements,
 )
 from shellbox.process_session import finish_owned, own_cleanup
 from shellbox.task import MachineFactory
@@ -94,8 +95,6 @@ DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
-ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
-UNSUPPORTED_USER_GROUP = "Daytona does not support execution users with an explicit group"
 COUNT_PREFIX = "SHELLBOX_COUNT="
 EXIT_PREFIX = "SHELLBOX_EXIT="
 GONE_MARKER = "SHELLBOX_GONE"
@@ -486,13 +485,13 @@ def _sandbox_errors(
     operation: str,
 ) -> Callable[
     [Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]],
-    Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
+    Callable[Concatenate["DaytonaMachine", _P], Coroutine[None, None, _T]],
 ]:
     """``machine_errors`` for a machine method, recording the machine's sandbox in the failure."""
 
     def decorate(
         method: Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
-    ) -> Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]:
+    ) -> Callable[Concatenate["DaytonaMachine", _P], Coroutine[None, None, _T]]:
         @wraps(method)
         async def wrapper(machine: "DaytonaMachine", *args: _P.args, **kwargs: _P.kwargs) -> _T:
             async with machine_errors(operation, machine.sandbox):
@@ -1124,15 +1123,6 @@ class DaytonaMachineFactory(MachineFactory):
             raise ValueError("Daytona requires an explicit host connection")
         return self.client_factory
 
-    def _check_spec(self, spec: MachineSpec) -> DockerfileSource | DockerBuildContext | RegistryImage:
-        source = spec.source
-        if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
-            raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
-        user = spec.required_command_user
-        if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
-            raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
-        return source
-
     def _offline(self, spec: MachineSpec) -> bool:
         return spec.network is not NetworkPolicy.ALLOW or self._online_blocks_all
 
@@ -1144,26 +1134,7 @@ class DaytonaMachineFactory(MachineFactory):
         return OFFLINE_NETWORK
 
     def matches(self, spec: MachineSpec) -> bool:
-        try:
-            source = self._check_spec(spec)
-            self._network_parameters(spec)
-            if isinstance(source, DockerBuildContext):
-                dockerfile = next(resource for resource in source.files if resource.path == DOCKERFILE)
-                validate_dockerfile(base64.b64decode(dockerfile.source.content_base64).decode())
-            elif isinstance(source, DockerfileSource):
-                validate_source(source)
-        except UnsupportedMachineSpec:
-            return False
-        reference = source.reference if isinstance(source, RegistryImage) else None
-        return matches_execution_requirements(
-            spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES
-            | MachineCapability.CUSTOM_USER
-            | MachineCapability.ISOLATED_LOOPBACK
-            | MachineCapability.NETWORK_CUTOFF,
-            image_reference=reference,
-            backend=self.backend,
-        )
+        return matches_daytona(spec, block_network=self._online_blocks_all)
 
     @machine_errors(DAYTONA_CREATE_OPERATION)
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
@@ -1195,7 +1166,7 @@ class DaytonaMachineFactory(MachineFactory):
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(_open_client(self._clients()))
             async with asyncio.timeout_at(deadline), AsyncExitStack() as build:
-                source = build.enter_context(stage_image(self._check_spec(spec)))
+                source = build.enter_context(stage_image(daytona_source(spec)))
                 request = snapshot_request_for_spec(replace(spec, source=source))
                 name = f"shellbox-{uuid.uuid4().hex}"
                 sandbox_fields = dict(

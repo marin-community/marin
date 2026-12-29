@@ -4,6 +4,7 @@
 # auto_overrides is off because its context clamp reads the checkpoint's native 40,960-token limit.
 name: qwen3-32b-yarn-128k
 location: Qwen/Qwen3-32B
+revision: 9216db5781bf21249d130ec9da846c4624c16137
 apply_chat_template: true
 resource_hint:
   gpu:

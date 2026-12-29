@@ -1,5 +1,6 @@
 name: qwen3-32b-47000-46
 location: ethanlshen/Qwen3-32B-47000-46
+revision: c70e694a9fb4ef920196f519d20fd20231594fd6
 apply_chat_template: true
 resource_hint:
   gpu:

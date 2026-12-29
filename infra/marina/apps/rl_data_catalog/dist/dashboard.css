@@ -1,0 +1,271 @@
+/* Copyright The Marin Authors. SPDX-License-Identifier: Apache-2.0 */
+
+/* Landing dashboard: stat tiles above one switchable chart panel, then the
+   dense source table (mobile shows a compact card list instead). The hero is
+   sized so the tiles and the whole panel sit above the fold at 1440x900. */
+
+.hero { align-items: flex-end; padding: 18px 0 12px; }
+.hero .eyebrow { margin: 0 0 6px; font-size: 10px; }
+.hero-title { font-size: clamp(26px, 2.4vw, 34px); letter-spacing: -1px; margin: 0 0 6px; }
+.hero .intro { font-size: 14px; line-height: 1.5; }
+.hero-actions { padding-bottom: 2px; }
+.hero-actions .secondary { padding: 6px 10px; font-size: 12px; }
+.atlas-tabs a { padding: 8px 0; }
+
+.dashboard { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); margin: 12px 0 14px; }
+
+.tiles {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr));
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.tile {
+  border: 0;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 12px 9px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.tile:last-child { border-right: 0; }
+.tile-label { color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .07em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-value { font-size: 20px; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-action:hover { background: var(--soft); }
+.tile-action:active { background: var(--soft); }
+.mobile-only { display: none; }
+
+.panel { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 14px 10px; min-width: 0; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.panel-options { display: flex; align-items: center; gap: 8px; }
+.panel-option-label { color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; }
+.panel-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.panel-actions .text-button { padding: 4px 2px; }
+.segmented { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--soft); }
+.segment { border: 0; border-radius: 6px; background: none; color: var(--muted); padding: 4px 10px; font-size: 12px; white-space: nowrap; flex: 0 0 auto; }
+.segment:hover { color: var(--green); }
+.segment.selected { background: var(--surface); color: var(--green); font-weight: 600; box-shadow: 0 1px 2px var(--shadow); }
+.segmented-small { padding: 1px; }
+.segmented-small .segment { padding: 2px 7px; font-size: 11px; }
+
+/* The token input above the plot: one rounded chip per dataset on the chart,
+   plus a typeahead over every Available source. Chips stay inside the panel at
+   every width, so the page never scrolls sideways. */
+.dataset-picker { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.dataset-picker[hidden] { display: none; }
+.dataset-token-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 220px; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.dataset-token-field:focus-within { border-color: var(--green); }
+.dataset-chips { display: contents; }
+.dataset-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 220px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); font-size: 11.5px; line-height: 1.5; }
+.dataset-chip:hover { border-color: var(--green); color: var(--green); }
+.dataset-chip:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.dataset-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dataset-chip-remove { flex: 0 0 auto; color: var(--muted); font-size: 13px; line-height: 1; }
+.dataset-input { flex: 1 1 120px; min-width: 0; border: 0; padding: 2px 4px; background: none; color: inherit; font: inherit; font-size: 12px; }
+.dataset-input:focus { outline: none; }
+.dataset-suggestions { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; display: grid; gap: 1px; max-height: 40vh; margin: 0; padding: 4px; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 10px 26px var(--shadow); }
+.dataset-suggestions[hidden] { display: none; }
+.dataset-suggestion { display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 5px; font-size: 12px; cursor: pointer; }
+.dataset-suggestion:hover, .dataset-suggestion[aria-selected="true"] { background: var(--soft); }
+.dataset-suggestion-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dataset-suggestion-tasks { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dataset-reset { flex: 0 0 auto; padding: 4px 2px; }
+
+#chart { position: relative; margin-top: 8px; min-height: 150px; }
+.chart-empty { color: var(--muted); font-size: 13px; margin: 18px 0; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 8px; color: var(--muted); font-size: 11px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.bar-group + .bar-group { margin-top: 12px; }
+.bar-group-title { margin: 0 0 5px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; }
+.bars { display: grid; gap: 1px; }
+.bar-row { display: grid; grid-template-columns: minmax(240px, 360px) minmax(0, 1fr) 70px; align-items: center; gap: 10px; padding: 2px 4px; border-radius: 4px; }
+.bar-row:hover, .bar-row:focus-visible { background: var(--soft); }
+.bar-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.bar-track { display: flex; height: 13px; border-radius: 3px; background: var(--soft); overflow: hidden; }
+.bar-fill { display: block; height: 100%; }
+.bar-value { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
+
+/* Recently changed sources: one line per source with the release date and what moved. */
+.changes { display: grid; gap: 1px; }
+.change-row { display: grid; grid-template-columns: 58px minmax(120px, 260px) minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 2px 4px; border-radius: 4px; font-size: 12px; }
+.change-row:hover { background: var(--soft); }
+.change-date { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11px; }
+.change-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.change-detail { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.chart-grid { stroke: var(--line); stroke-opacity: .35; stroke-width: 1; }
+.chart-tick { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.chart-line { fill: none; stroke: var(--chart-source); stroke-width: 1.6; }
+.chart-line-eval { stroke: var(--chart-eval); }
+.chart-area { fill: var(--chart-source); fill-opacity: .12; stroke: none; }
+.chart-area-train { fill: var(--chart-train); fill-opacity: .9; stroke: none; }
+.chart-area-eval { fill: var(--chart-eval); fill-opacity: .9; stroke: none; }
+.chart-dot { fill: var(--chart-source); stroke: var(--surface); stroke-width: 1.2; }
+.chart-hit { fill: var(--surface); fill-opacity: 0; cursor: crosshair; }
+.chart-hit:hover, .chart-hit:focus-visible { fill-opacity: .12; }
+.chart-drift-band { fill: var(--st-drifted); fill-opacity: .1; stroke: var(--st-drifted); stroke-opacity: .35; stroke-dasharray: 3 3; stroke-width: 1; }
+.chart-drift-marker { fill: var(--st-drifted); stroke: var(--surface); stroke-width: 1.2; }
+.history-charts { display: grid; gap: 2px; }
+.history-charts svg { display: block; overflow: visible; }
+
+.chart-tables { display: grid; gap: 12px; max-width: 900px; }
+.chart-table th, .chart-table td { padding: 4px 10px; }
+.chart-table thead th { position: static; }
+.chart-table .num { text-align: right; }
+.release-table { max-height: 300px; }
+
+/* Filter bar: one row at desktop width, with the origin dropdown carried here
+   instead of a horizontally scrolling tab strip. */
+.catalog-top { display: flex; align-items: center; padding: 10px 14px 0; }
+.catalog-top .search { margin-bottom: 8px; min-width: 260px; max-width: 460px; flex: 1; }
+.catalog-actions { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; margin-left: auto; }
+.catalog-actions .text-button { padding: 4px 2px; }
+.menu { position: relative; }
+.menu > summary { list-style: none; display: inline-block; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu-body { position: fixed; right: 36px; top: 56px; z-index: 40; display: grid; gap: 1px; min-width: 260px; max-height: 70vh; overflow: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 28px var(--shadow); }
+.menu-item { display: flex; align-items: center; gap: 8px; padding: 3px 2px; font-size: 12px; color: var(--ink); white-space: nowrap; }
+.menu-item input { accent-color: var(--green); }
+.menu-item span { overflow: hidden; text-overflow: ellipsis; }
+.menu-reset { justify-self: start; margin-top: 4px; font-size: 12px; }
+
+.filters { align-items: center; gap: 6px 10px; flex-wrap: nowrap; padding: 6px 12px; }
+.filters > label { gap: 4px; font-size: 10.5px; }
+.filters select { font-size: 10.5px; padding: 3px 4px; max-width: 132px; }
+.filters .checkbox { font-size: 10.5px; }
+@media (max-width: 1180px) { .filters { flex-wrap: wrap; } }
+
+/* Dense source table: one line per source with a sticky header. The column caps
+   keep the default view inside a 1440 px window without horizontal scrolling. */
+.source-table td { padding: 4px 8px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; vertical-align: middle; }
+.source-table tbody tr { height: 28px; }
+.source-table thead button, .source-table .header-label { padding: 6px 18px 6px 8px; }
+.source-table .chip { padding: 1px 6px; font-size: 11px; line-height: 1.35; }
+.source-table .enum-chips { flex-wrap: nowrap; overflow: hidden; }
+.source-table .source-name { font-size: 12px; max-width: 210px; }
+.source-table .result-cell { max-width: 150px; }
+.source-table .contamination-cell { max-width: 130px; }
+.source-table .area-link { display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.source-table .date-cell, .source-table .use-cell, .source-table .evidence-link, .source-table .area-link { font-size: 11px; }
+.source-table .date-cell { max-width: 110px; }
+.source-table .difficulty-cell { padding: 3px 10px; }
+.table-scroller { max-height: max(420px, calc(100dvh - 300px)); min-height: 0; }
+
+.difficulty-inline { display: flex; align-items: flex-end; gap: 3px; min-width: 130px; }
+.difficulty-mini { display: flex; flex: 1 1 0; min-width: 0; flex-direction: column; gap: 2px; }
+.difficulty-mini-label { font-size: 10px; color: var(--muted); line-height: 1; }
+.difficulty-mini .difficulty-track { height: 6px; }
+
+/* Mobile: each card is exactly two lines on its face; the body opens in place. */
+.source-cards { display: none; }
+.cards-empty { padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+.source-card { border-bottom: 1px solid var(--line); }
+.source-card > summary { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: center; padding: 8px 12px; cursor: pointer; }
+.source-card > summary::-webkit-details-marker { display: none; }
+.source-card[open] > summary { background: var(--soft); }
+.card-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.card-chip { font-size: 11px; padding: 1px 5px; line-height: 1.3; }
+.card-meta { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; overflow: hidden; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.card-meta > * { flex: 0 0 auto; }
+.card-count { font-variant-numeric: tabular-nums; }
+.card-body { border-top: 1px solid var(--line); padding: 8px 12px 12px; display: grid; gap: 2px; font-size: 12px; }
+.card-field { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; margin: 0; padding: 3px 0; }
+.card-field dt { color: var(--muted); }
+.card-field dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-top: 6px; }
+.chip.status-available { color: var(--good-text); background: var(--good-fill); }
+.chip.status-pending { color: var(--warning-text); background: var(--warning-fill); }
+.chip.status-excluded { color: var(--bad-text); background: var(--bad-fill); }
+.chip.status-deprecated, .chip.status-drifted, .chip.status-removed { color: var(--muted); background: var(--soft); }
+
+/* Palette: Okabe-Ito categorical blue and vermillion for the two uses, a
+   neutral slate for single-series counts, and reserved semantic status colors.
+   Every fill is checked for WCAG 3:1 contrast and colorblind separation by
+   tests/test_atlas_palette_contrast.py; docs/references/rl-data-atlas.md lists
+   the measured ratios. */
+:root {
+  --chart-train: #0072b2;
+  --chart-eval: #d55e00;
+  --chart-source: #3d5560;
+  --st-available: #007a5e;
+  --st-pending: #b26b00;
+  --st-excluded: #c0392b;
+  --st-deprecated: #6a5c7b;
+  --st-drifted: #7a5230;
+  --st-removed: #8a938c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --chart-train: #56b4e9;
+    --chart-eval: #e69f00;
+    --chart-source: #8d9791;
+    --st-available: #4fd1a5;
+    --st-pending: #f0c04c;
+    --st-excluded: #ff8a7a;
+    --st-deprecated: #b9a6cc;
+    --st-drifted: #c89a6b;
+    --st-removed: #cfd4c6;
+  }
+}
+
+.seg-train { background: var(--chart-train); }
+.seg-eval { background: var(--chart-eval); }
+.seg-source { background: var(--chart-source); }
+.seg-status-available { background: var(--st-available); }
+.seg-status-pending { background: var(--st-pending); }
+.seg-status-excluded { background: var(--st-excluded); }
+.seg-status-deprecated { background: var(--st-deprecated); }
+.seg-status-drifted { background: var(--st-drifted); }
+.seg-status-removed { background: var(--st-removed); }
+
+@media (max-width: 700px) {
+  /* Secondary filters collapse behind one control; an active one stays visible
+     so a URL-carried filter is never silently applied. */
+  .mobile-only { display: inline-flex; align-items: center; }
+  .filters[data-expanded="false"] [data-secondary] { display: none; }
+  .filters [data-secondary].active { display: flex; }
+  .filters { flex-wrap: wrap; }
+  .filters > label { font-size: 12px; }
+  .filters select { font-size: 12px; max-width: none; }
+  .catalog-actions { margin-left: auto; }
+  .table-scroller { display: none; }
+  .source-cards { display: grid; }
+  .catalog .table-footer { border-top: 1px solid var(--line); }
+  .panel { padding: 8px 10px 10px; }
+  /* The six chart tabs stay on one scrollable row; Group by and Show as table
+     share the row beneath it. */
+  .panel-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  #chart-switch { grid-column: 1 / -1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  #chart-switch::-webkit-scrollbar { display: none; }
+  .panel-options { grid-column: 1; min-width: 0; }
+  .panel-actions { grid-column: 2; margin-left: 0; justify-self: end; }
+  .segment { padding: 5px 8px; font-size: 11px; }
+  .dataset-picker { flex-wrap: wrap; gap: 6px; }
+  .dataset-token-field { flex: 1 1 100%; }
+  .dataset-chip { max-width: 46%; }
+  .dataset-reset { margin-left: auto; }
+  .bar-row { grid-template-columns: minmax(96px, 44%) minmax(0, 1fr) 56px; gap: 8px; }
+  .bar-label { font-size: 11px; }
+  .bar-value { font-size: 11px; }
+  .change-row { grid-template-columns: 50px minmax(80px, 1fr); }
+  .change-detail { grid-column: 1 / -1; white-space: normal; }
+  .tile { padding: 8px 10px; }
+  .tile-value { font-size: 18px; }
+  .hero { padding: 14px 0 8px; }
+}
+@media (max-width: 480px) {
+  .tiles { grid-template-columns: 1fr 1fr; }
+  .tile { border-right: 0; border-bottom: 1px solid var(--line); }
+  .tile:nth-child(2n) { border-right: 0; }
+  .tile:last-child { border-bottom: 0; }
+}
