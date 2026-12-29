@@ -42,9 +42,12 @@ DEFAULT_BOT_LOGINS = frozenset(
         "claude",
         "claude-review",
         "dependabot",
+        "dlwh-golem",
         "github-actions",
         "hrl9000",
         "loom-oa-dev",
+        "marin-belay-bot",
+        "marin-ci",
         "renovate",
         "weaverbot",
     }
