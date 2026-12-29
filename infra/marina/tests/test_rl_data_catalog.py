@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from typing import Any, cast
@@ -29,13 +30,23 @@ from finestore.rl.curation import (
     CurationCatalog,
     CurationSummary,
     CurrentCatalog,
+    DeconReceiptStatus,
     SnapshotSource,
     SourceDeclaration,
     register_catalog,
 )
 from finestore.rl.status_taxonomy import ExclusionReason
+from finestore.sft import (
+    SFT_FILE_STAGES,
+    DatasetVariantInput,
+    SftDecontaminationEvidence,
+    SftEvalFamily,
+    SftEvidenceReference,
+    SftPreparationReceipt,
+    SftStage,
+)
 from finestore.store import DataStore
-from marin.datakit.sft_sources import all_sft_registrations
+from marin.datakit.sft_sources import all_sft_registrations, registered_source_pin
 from marina.applets import AppletServices, validate_query
 from marina.client import AppletQuery
 from sqlalchemy import create_engine, event, text
@@ -48,7 +59,7 @@ from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
 from infra.marina.apps.rl_data_catalog.sft_inventory import (
     datakit_sft_inventory,
     filer_url,
-    require_receipt_facts,
+    read_sft_receipts,
 )
 
 
@@ -733,13 +744,71 @@ def test_source_grade_uses_sample_fractions_and_zero_output(catalog_database, ve
         assert row["good_fraction"] == 0.99
 
 
+def sft_receipt(
+    name: str, *, chat_rows: int = 1_000, training_rows: int = 1_000, revision: str | None = None
+) -> SftPreparationReceipt:
+    """A registration receipt for one registered source with the requested population."""
+    repository, source_revision = registered_source_pin(name)
+    evidence = SftEvidenceReference(uri=f"evidence/{name}", sha256="0" * 64)
+    dropped = chat_rows - training_rows
+    return SftPreparationReceipt(
+        input=DatasetVariantInput(
+            source_id=name,
+            variant_id=name,
+            repository=repository,
+            revision=revision or source_revision,
+            data_sha256="0" * 64,
+        ),
+        registry_source=name,
+        implementation_sha256="0" * 64,
+        stages={stage: evidence for stage in SftStage},
+        status=DeconReceiptStatus.REMEDIATED if dropped else DeconReceiptStatus.CLEAN,
+        decontaminated_against=SftDecontaminationEvidence(
+            eval_corpus_version="corpus-1",
+            items_version="items-1",
+            key_width=20,
+            scorer_version="scorer-1",
+            cutoff=0.5,
+            eval_keys_uri="s3://keys/corpus-1",
+            aa=("aa/benchmark",),
+            lm_eval=("lm-eval/benchmark",),
+            uncheatable=("uncheatable/benchmark",),
+            atlas_references=("atlas/reference",),
+            matched_evals={"lm-eval/benchmark": dropped} if dropped else {},
+        ),
+        eval_manifests={family: evidence for family in SftEvalFamily},
+        eval_policy_sha256="0" * 64,
+        output_manifest=evidence,
+        tokenizer=evidence,
+        chat_template_sha256="0" * 64,
+        input_rows=chat_rows,
+        training_rows=training_rows,
+        dropped_rows=dropped,
+        duplicate_dropped_rows=0,
+        chat_rows=chat_rows,
+        normalization_counters={"conversion": {"rows": chat_rows}},
+        stage_files={stage: evidence for stage in SFT_FILE_STAGES},
+        training_tokens=chat_rows * 10,
+        supervised_tokens=chat_rows * 5,
+        training_sha256="0" * 64,
+        completed_at=datetime(2026, 12, 29, tzinfo=UTC),
+    )
+
+
+def sft_receipts(*, chat_rows: int = 1_000, training_rows: int = 1_000) -> dict[str, SftPreparationReceipt]:
+    """A receipt for every registered SFT source."""
+    return {
+        name: sft_receipt(name, chat_rows=chat_rows, training_rows=training_rows) for name in all_sft_registrations()
+    }
+
+
 def test_atlas_serves_admitted_and_excluded_sft_sources_beside_rl_rows(catalog_database, catalog_query, tmp_path):
-    """Datakit SFT rows join one catalog load. Admitted rows show their registration
-    receipt and measured counts, excluded rows show a typed claim with its evidence,
-    and neither changes the RL row's sampled grade."""
+    """Datakit SFT rows join one catalog load. Admitted rows publish the receipt's
+    pin and population, excluded rows publish a typed claim with its evidence, and
+    neither changes the RL row's sampled grade."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "graded")
-    sft = datakit_sft_inventory()
+    sft = datakit_sft_inventory(sft_receipts(chat_rows=1_000, training_rows=900))
     loaded = load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft)
     assert loaded["counts"]["sources"] == len(sft) + 1
 
@@ -758,9 +827,12 @@ def test_atlas_serves_admitted_and_excluded_sft_sources_beside_rl_rows(catalog_d
     for row in admitted:
         registration = row["sft_registration"]
         assert row["intended_use"] == "train"
-        assert row["task_count"] == registration["training_rows"] == row["independent_qc"]["admitted"]
-        assert row["independent_qc"]["reviewed"] == registration["chat_rows"]
-        assert row["independent_qc"]["evidence_url"] == filer_url(registration["receipt_uri"])
+        assert registration["status"] == "remediated"
+        assert row["task_count"] == 900 == row["independent_qc"]["admitted"]
+        assert row["independent_qc"]["reviewed"] == registration["chat_rows"] == 1_000
+        assert (row["dataset_id"], row["dataset_revision"]) == registered_source_pin(registration["registry_source"])
+        receipt_uri = all_sft_registrations()[registration["registry_source"]].receipt_uri
+        assert row["independent_qc"]["evidence_url"] == filer_url(receipt_uri)
         assert row["assessment"]["status"] == "skipped"
 
     for row in excluded:
@@ -779,7 +851,7 @@ def test_a_changed_sft_inventory_alone_selects_a_new_atlas_load(catalog_database
     snapshot it is loaded beside has not changed."""
     root = str(tmp_path / "catalog")
     publish_sample(root, "graded")
-    sft = datakit_sft_inventory()
+    sft = datakit_sft_inventory(sft_receipts())
     assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft)["changed"] is True
     assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft)["changed"] is False
     assert load_catalog(CurationCatalog(root), catalog_query, sft_sources=sft[:-1])["changed"] is True
@@ -805,36 +877,27 @@ def test_a_serving_load_is_current_only_for_its_snapshot_and_sft_inventory():
     assert not load_is_current(None, catalog_root="root", snapshot_id="graded", sft_inventory_sha256="a" * 64)
 
 
-def test_a_registration_must_match_its_pinned_receipt(tmp_path):
-    """Atlas publishes receipt facts, so a count or pin that disagrees with the
-    pinned receipt is refused instead of shown."""
+def test_a_receipt_must_cover_the_source_it_registers(tmp_path):
+    """Atlas publishes the receipt's own pin and name, so a receipt written for
+    another pin or another source is refused instead of shown."""
     registration = all_sft_registrations()["matlab-questions-answers"]
-    receipt = {
-        "input": {
-            "source_id": registration.registry_source,
-            "variant_id": registration.registry_source,
-            "repository": registration.hf_repo,
-            "revision": registration.revision,
-            "data_sha256": "0" * 64,
-        },
-        "chat_rows": registration.chat_rows,
-        "training_rows": registration.training_rows,
-        "training_tokens": registration.training_tokens,
-        "status": registration.status.value,
-    }
     path = tmp_path / "receipt.json"
-    path.write_text(json.dumps(receipt))
 
     def read(_uri: str) -> bytes:
         return path.read_bytes()
 
-    require_receipt_facts({registration.registry_source: registration}, read)
+    path.write_text(sft_receipt(registration.registry_source).model_dump_json())
+    receipts = read_sft_receipts({registration.registry_source: registration}, read)
+    assert set(receipts) == {registration.registry_source}
 
-    path.write_text(json.dumps({**receipt, "training_rows": registration.training_rows - 1}))
-    with pytest.raises(ValueError, match="differs from its receipt"):
-        require_receipt_facts({registration.registry_source: registration}, read)
+    path.write_text(sft_receipt(registration.registry_source, revision="1" * 40).model_dump_json())
+    with pytest.raises(ValueError, match="another dataset pin"):
+        read_sft_receipts({registration.registry_source: registration}, read)
 
-    moved = {**receipt, "input": {**receipt["input"], "revision": "1" * 40}}
-    path.write_text(json.dumps(moved))
-    with pytest.raises(ValueError, match="another source pin"):
-        require_receipt_facts({registration.registry_source: registration}, read)
+    path.write_text(
+        sft_receipt(registration.registry_source)
+        .model_copy(update={"registry_source": "another-source"})
+        .model_dump_json()
+    )
+    with pytest.raises(ValueError, match="names another source"):
+        read_sft_receipts({registration.registry_source: registration}, read)

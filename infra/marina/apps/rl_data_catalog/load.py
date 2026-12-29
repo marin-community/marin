@@ -20,7 +20,7 @@ from rigging.filesystem.storage_path import StoragePath
 from infra.marina.apps.rl_data_catalog.sft_inventory import (
     AtlasSftSource,
     datakit_sft_inventory,
-    require_receipt_facts,
+    read_sft_receipts,
     sft_inventory_digest,
 )
 
@@ -231,6 +231,11 @@ def load_catalog(
     }
 
 
+def read_storage_bytes(uri: str) -> bytes:
+    """Read one pinned object from storage."""
+    return StoragePath(uri).read_bytes()
+
+
 @click.command(help=__doc__)
 @click.option(
     "--catalog-root", default=DEFAULT_CATALOG_ROOT, show_default=True, help="Published FineStore catalog to import."
@@ -239,13 +244,13 @@ def load_catalog(
 @click.option("--url", "service_url", default=DEFAULT_MARINA_URL, show_default=True)
 def main(catalog_root: str, applet_id: str, service_url: str) -> None:
     configure_coreweave_s3()
-    require_receipt_facts(all_sft_registrations(), lambda uri: StoragePath(uri).read_bytes())
+    receipts = read_sft_receipts(all_sft_registrations(), read_storage_bytes)
     click.echo(
         json.dumps(
             load_catalog(
                 CurationCatalog(catalog_root),
                 applet_query(service_url, applet_id),
-                sft_sources=datakit_sft_inventory(),
+                sft_sources=datakit_sft_inventory(receipts),
             )
         )
     )

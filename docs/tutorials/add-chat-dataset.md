@@ -144,21 +144,21 @@ normalization steps automatically.
 ## 4. Record the review decision
 
 `SFT_REGISTRATIONS` in the same module records each source the registration
-workflow admitted: its registry source, the license the pinned card states, the
-receipt's chat rows, training rows and training tokens, its clean or remediated
-decontamination status, and the S3 receipt URI. The pinned repository and
-revision come from the source's own download step, so an entry cannot state a
-pin the source no longer ingests. Add an entry once registration writes the
-receipt; the Atlas loader projects it as an Available `type=SFT` source whose
-independent QC is that receipt, and it reads the receipt back to refuse an entry
-whose counts or pin disagree.
+workflow admitted: its registry source, the license the pinned card states, and
+the S3 receipt URI. The pinned revision, the prepared chat and training rows,
+the training token count and the decontamination status come from that receipt;
+the loader reads it and refuses one whose pin or source name differs from the
+source's own download step. Add an entry once registration writes the receipt;
+Atlas then projects it as an Available `type=SFT` source whose independent QC is
+the receipt.
 
 `SFT_EXCLUSIONS` records a candidate the review rejected instead: its name,
 upstream repository, the pinned revision when the review established one, one
-typed `ExclusionReason`, and the finding at the pin. Its evidence link resolves
-to the pinned upstream page. The records validate on read, so an unregistered
-source, a partial revision, or a repository that is both admitted and excluded
-fails before Atlas publishes them.
+typed `ExclusionReason`, and the finding at the pin. Its evidence link is the
+pinned upstream page, or the dataset page when the review recorded only a short
+commit abbreviation. The records validate on read, so an unregistered source, a
+partial revision, or a repository that is both admitted and excluded fails
+before Atlas publishes them.
 
 ## 5. Verify the output
 

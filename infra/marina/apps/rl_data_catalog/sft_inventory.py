@@ -7,8 +7,9 @@ A Datakit SFT source is admitted by its registration receipt, not by a TaskSpec
 curation attempt. Its Atlas row therefore carries no assessment or cohort
 summaries: the receipt stands as the row's independent QC beside an unassessed
 sampled grade, so no RL quality invariant reads a missing TaskSpec assessment
-as a failure. Excluded candidates carry a typed claim with its evidence and
-never an assessment.
+as a failure. The receipt also supplies the pinned dataset revision and the
+training population, so Atlas never restates them. Excluded candidates carry a
+typed claim with its evidence and never an assessment.
 """
 
 import hashlib
@@ -21,18 +22,18 @@ from urllib.parse import quote
 from finestore.rl.curation import (
     AssessmentStatus,
     DaytonaSafety,
-    DeconReceiptStatus,
     IndependentQC,
     SourceDeclaration,
     SourceOrigin,
     SourceUse,
     Verdict,
     daytona_verdict,
+    huggingface_dataset_url,
     source_identifier,
     source_title,
 )
 from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionReason, SourceStatus
-from finestore.sft import DatasetVariantInput
+from finestore.sft import SftPreparationReceipt
 from marin.datakit.sft_sources import (
     ExcludedSftSource,
     SftRegistration,
@@ -71,20 +72,8 @@ class SftSourceDeclaration(SourceDeclaration):
     """A source declaration carrying the Datakit SFT decision it publishes."""
 
     intended_use: SourceUse
-    sft_registration: SftRegistration | None = None
+    sft_registration: SftPreparationReceipt | None = None
     exclusion_claims: list[SftExclusionClaim] = Field(default_factory=list)
-
-
-class SftReceiptFacts(BaseModel):
-    """The pinned receipt fields the registry restates, read back for reconciliation."""
-
-    model_config = ConfigDict(frozen=True, extra="ignore")
-
-    input: DatasetVariantInput
-    chat_rows: int
-    training_rows: int
-    training_tokens: int
-    status: DeconReceiptStatus
 
 
 def filer_url(uri: str) -> str:
@@ -102,21 +91,19 @@ def exclusion_claim(excluded: ExcludedSftSource) -> SftExclusionClaim:
     )
 
 
-def require_receipt_facts(registrations: Mapping[str, SftRegistration], read: Callable[[str], bytes]) -> None:
-    """Refuse a registry whose recorded pin, counts or status differ from its receipt."""
+def read_sft_receipts(
+    registrations: Mapping[str, SftRegistration], read: Callable[[str], bytes]
+) -> dict[str, SftPreparationReceipt]:
+    """Read every registration receipt and require it to cover its registered source."""
+    receipts = {}
     for name, registration in registrations.items():
-        facts = SftReceiptFacts.model_validate_json(read(registration.receipt_uri))
-        if (facts.input.repository, facts.input.revision) != registered_source_pin(name):
-            raise ValueError(f"SFT registration receipt covers another source pin: {name}")
-        recorded = (facts.chat_rows, facts.training_rows, facts.training_tokens, facts.status)
-        declared = (
-            registration.chat_rows,
-            registration.training_rows,
-            registration.training_tokens,
-            registration.status,
-        )
-        if recorded != declared:
-            raise ValueError(f"SFT registration differs from its receipt: {name}")
+        receipt = SftPreparationReceipt.model_validate_json(read(registration.receipt_uri))
+        if receipt.registry_source != name:
+            raise ValueError(f"SFT registration receipt names another source: {name}")
+        if (receipt.input.repository, receipt.input.revision) != registered_source_pin(name):
+            raise ValueError(f"SFT registration receipt covers another dataset pin: {name}")
+        receipts[name] = receipt
+    return receipts
 
 
 @dataclass(frozen=True)
@@ -143,24 +130,25 @@ class AtlasSftSource:
         }
 
 
-def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
+def admitted_sft_source(registration: SftRegistration, receipt: SftPreparationReceipt) -> AtlasSftSource:
     """Project a registered SFT source as an Available training source."""
-    source_id = source_identifier(SourceOrigin.DATAKIT, registration.hf_repo, None, None)
+    repository, revision = registration.hf_repo, registration.revision
+    source_id = source_identifier(SourceOrigin.DATAKIT, repository, None, None)
     declaration = SftSourceDeclaration(
         id=source_id,
         name=registration.registry_source,
-        display_name=source_title(registration.hf_repo, None, None),
+        display_name=source_title(repository, None, None),
         origin=SourceOrigin.DATAKIT.value,
         family=SFT_FAMILY,
         tags=[SFT_FAMILY, SourceUse.TRAIN.value],
         notes=(
-            f"Datakit SFT source {registration.registry_source} at {registration.revision} under "
-            f"{registration.license}. The receipt measures {registration.chat_rows:,} chat rows and "
-            f"{registration.training_rows:,} training rows with {registration.training_tokens:,} training tokens."
+            f"Datakit SFT source {registration.registry_source} at {revision} under {registration.license}. "
+            f"The receipt measures {receipt.chat_rows:,} chat rows and {receipt.training_rows:,} training rows "
+            f"with {receipt.training_tokens:,} training tokens."
         ),
-        dataset_id=registration.hf_repo,
-        dataset_revision=registration.revision,
-        url=registration.dataset_url,
+        dataset_id=repository,
+        dataset_revision=revision,
+        url=huggingface_dataset_url(repository, revision),
         type=SFT_TYPE,
         turns="",
         is_benchmark=False,
@@ -170,19 +158,19 @@ def admitted_sft_source(registration: SftRegistration) -> AtlasSftSource:
         independent_qc=IndependentQC(
             verdict=Verdict.GOOD,
             method="Datakit SFT registration receipt",
-            reviewed=registration.chat_rows,
-            admitted=registration.training_rows,
+            reviewed=receipt.chat_rows,
+            admitted=receipt.training_rows,
             evidence_url=filer_url(registration.receipt_uri),
         ),
         daytona_safety=daytona_verdict(snapshot_count=None, execution_failures=None, agentic=False),
         intended_use=SourceUse.TRAIN,
-        sft_registration=registration,
+        sft_registration=receipt,
     )
     return AtlasSftSource(
         id=source_id,
         declaration=declaration,
         # The registered training population is this source's measured count at its pin.
-        measured_task_count=registration.training_rows,
+        measured_task_count=receipt.training_rows,
         reason=ADMITTED_REASON,
     )
 
@@ -219,9 +207,12 @@ def excluded_sft_source(excluded: ExcludedSftSource) -> AtlasSftSource:
     )
 
 
-def datakit_sft_inventory() -> list[AtlasSftSource]:
+def datakit_sft_inventory(receipts: Mapping[str, SftPreparationReceipt]) -> list[AtlasSftSource]:
     """Return the admitted and excluded Datakit SFT rows for one Atlas load."""
-    rows = [admitted_sft_source(registration) for _, registration in sorted(all_sft_registrations().items())]
+    registrations = all_sft_registrations()
+    if set(receipts) != set(registrations):
+        raise ValueError("Datakit SFT receipts must cover every registered source")
+    rows = [admitted_sft_source(registration, receipts[name]) for name, registration in sorted(registrations.items())]
     rows.extend(excluded_sft_source(excluded) for _, excluded in sorted(excluded_sft_sources().items()))
     if len({row.id for row in rows}) != len(rows):
         raise ValueError("Datakit SFT inventory rows must have unique source IDs")

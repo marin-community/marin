@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from types import MappingProxyType
 
-from finestore.rl.curation import DeconReceiptStatus, SourceUse, huggingface_dataset_url
+from finestore.rl.curation import SourceUse, huggingface_dataset_root, huggingface_dataset_url
 from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionReason
 
 from marin.datakit.chat_render import render_chat_step
@@ -121,20 +121,16 @@ def registered_source_pin(registry_source: str) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class SftRegistration:
-    """One completed Datakit SFT registration that admits a source variant for training.
+    """A completed Datakit SFT registration that admits a source variant for training.
 
-    The receipt is the admission evidence: it binds the pinned revision to the
-    prepared training population, its tokenizer, chat template, eval manifests
-    and decontamination drops. ``training_tokens`` is the receipt's measured
-    count, independent of the rough mixture weight on ``DatakitChatSource``.
+    The registry records what the receipt does not carry: the license the pinned
+    card states and the receipt's location. The pinned revision, the training
+    population, its token count and the decontamination status come from the
+    receipt itself.
     """
 
     registry_source: str
     license: str
-    chat_rows: int
-    training_rows: int
-    training_tokens: int
-    status: DeconReceiptStatus
     receipt_uri: str
 
     @property
@@ -144,10 +140,6 @@ class SftRegistration:
     @property
     def revision(self) -> str:
         return registered_source_pin(self.registry_source)[1]
-
-    @property
-    def dataset_url(self) -> str:
-        return huggingface_dataset_url(self.hf_repo, self.revision)
 
 
 @dataclass(frozen=True)
@@ -170,13 +162,12 @@ class ExcludedSftSource:
     @property
     def evidence_url(self) -> str:
         if self.revision is None:
-            return f"https://huggingface.co/datasets/{self.hf_repo}"
+            return huggingface_dataset_root(self.hf_repo)
         return huggingface_dataset_url(self.hf_repo, self.revision)
 
 
-# Registrations issued for the license-clean language-gap SFT sources. Counts
-# are the receipts' measured populations; the receipt URI is the admission
-# evidence for each pinned source.
+# Registered SFT sources, each with the license its pinned card states and the
+# location of the registration receipt that admits it.
 SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
     {
         registration.registry_source: registration
@@ -184,109 +175,65 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
             SftRegistration(
                 registry_source="strandset-rust",
                 license="Apache-2.0",
-                chat_rows=190_156,
-                training_rows=190_156,
-                training_tokens=70_593_995,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}strandset-rust_682b3de7/receipt.json",
             ),
             SftRegistration(
                 registry_source="ling-coder-sft-r-julia",
                 license="Apache-2.0",
-                chat_rows=94_273,
-                training_rows=94_273,
-                training_tokens=73_951_406,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}ling-coder-sft-r-julia_d58074d8/receipt.json",
             ),
             SftRegistration(
                 registry_source="codefeedback-filtered-instruction",
                 license="Apache-2.0",
-                chat_rows=144_010,
-                training_rows=143_909,
-                training_tokens=77_060_093,
-                status=DeconReceiptStatus.REMEDIATED,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}codefeedback-filtered-instruction_091b0583/receipt.json",
             ),
             SftRegistration(
                 registry_source="magicoder-oss-instruct",
                 license="MIT",
-                chat_rows=75_197,
-                training_rows=75_197,
-                training_tokens=43_709_408,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}magicoder-oss-instruct_9e102b43/receipt.json",
             ),
             SftRegistration(
                 registry_source="mceval-instruct",
                 license="CC-BY-SA-4.0",
-                chat_rows=35_943,
-                training_rows=35_943,
-                training_tokens=31_486_693,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}mceval-instruct_db15e294/receipt.json",
             ),
             SftRegistration(
                 registry_source="magicoder-oss-instruct-rust",
                 license="MIT",
-                chat_rows=3_909,
-                training_rows=3_909,
-                training_tokens=2_370_722,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}magicoder-oss-instruct-rust_296a4e06/receipt.json",
             ),
             SftRegistration(
                 registry_source="rust-coder",
                 license="Apache-2.0",
-                chat_rows=12_000,
-                training_rows=12_000,
-                training_tokens=1_870_639,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}rust-coder_028a21bb/receipt.json",
             ),
             SftRegistration(
                 registry_source="mceval-asm",
                 license="CC-BY-SA-4.0",
-                chat_rows=799,
-                training_rows=799,
-                training_tokens=1_079_499,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}mceval-asm_ce35e19f/receipt.json",
             ),
             SftRegistration(
                 registry_source="csharp-code-review",
                 license="Apache-2.0",
-                chat_rows=244,
-                training_rows=244,
-                training_tokens=538_396,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}csharp-code-review_186697cb/receipt.json",
             ),
             SftRegistration(
                 registry_source="sonar-dsp-instructions",
                 license="MIT",
-                chat_rows=260,
-                training_rows=260,
-                training_tokens=1_113_438,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}sonar-dsp-instructions_0841b410/receipt.json",
             ),
             SftRegistration(
                 registry_source="matlab-questions-answers",
                 license="Apache-2.0",
-                chat_rows=139,
-                training_rows=139,
-                training_tokens=11_708,
-                status=DeconReceiptStatus.CLEAN,
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}matlab-questions-answers_17f87f26/receipt.json",
             ),
         )
     }
 )
 
-# Candidates the language-gap review rejected before registration. Two
-# of them were only reviewed at a short commit abbreviation; their ``revision``
-# stays None rather than publishing a pin the review never established.
+# SFT candidates the source review rejected before registration. A candidate's
+# ``revision`` stays None when the review recorded only a short commit
+# abbreviation, rather than publishing a pin the review never established.
 SFT_EXCLUSIONS: Mapping[str, ExcludedSftSource] = MappingProxyType(
     {
         excluded.name: excluded
@@ -382,7 +329,7 @@ SFT_EXCLUSIONS: Mapping[str, ExcludedSftSource] = MappingProxyType(
 
 @cache
 def all_sft_registrations() -> dict[str, SftRegistration]:
-    """Return registered SFT sources keyed by registry source, checking their receipts."""
+    """Return registered SFT sources keyed by registry source, checking their declarations."""
     sources = all_sft_sources()
     for name, registration in SFT_REGISTRATIONS.items():
         if name not in sources:
@@ -391,8 +338,6 @@ def all_sft_registrations() -> dict[str, SftRegistration]:
             raise ValueError(f"SFT registration key differs from its source: {name}")
         if _FULL_REVISION.fullmatch(registration.revision) is None:
             raise ValueError(f"SFT registration requires an immutable revision: {name}")
-        if registration.training_rows > registration.chat_rows:
-            raise ValueError(f"SFT registration retains more rows than its chat population: {name}")
         if not registration.receipt_uri.startswith(SFT_RECEIPT_PREFIX):
             raise ValueError(f"SFT registration receipt is outside the registry prefix: {name}")
     return dict(SFT_REGISTRATIONS)
