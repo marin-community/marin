@@ -252,9 +252,22 @@ class QueueRunway:
     canonical_shards: str | None = None
 
 
+def one_waiting_request_below_half_load(route: Route, load: AliasLoad) -> bool:
+    """Recognize a single queued request on a lightly loaded multi-worker route."""
+    return (
+        load.workers > 1
+        and load.waiting == 1
+        and load.broker_queue == 0
+        and load.kv_cache_usage < RECOVERY_KV_LIMIT
+        and 2 * load.running < route.running_per_worker * load.workers
+    )
+
+
 def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
     """Use queue pressure to calibrate once a full stream's worth of requests is running."""
     if load is None or load.workers <= 0 or load.waiting <= 0 or load.running < route.concurrency:
+        return None
+    if one_waiting_request_below_half_load(route, load):
         return None
     return load.running / load.workers
 
@@ -309,7 +322,9 @@ def decide_streams(
     if load is None:
         return StreamDecision("metrics_unavailable")
     if load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0:
-        return StreamDecision("serving_pressure", fence=roots[-1:] if not starting else ())
+        if starting or one_waiting_request_below_half_load(route, load):
+            return StreamDecision("serving_pressure")
+        return StreamDecision("serving_pressure", fence=roots[-1:])
     if starting:
         return StreamDecision("claimant_starting")
     if unclaimed_tasks <= 0:
@@ -1443,10 +1458,17 @@ def run_pass(
             last_launch[route.name] = now
         record(directory, "actions", action, dry_run=dry_run)
 
+    unfenced_by_route = {
+        route: [(job, org) for job, org in jobs[route] if not stop_marker(out_root, str(job.job_id)).exists()]
+        for route in routes
+    }
     for route in sorted(
         routes,
         key=lambda route: admission_priority(
-            route_loads[route], queue_reports.get(route_queues[route]), len(jobs[route]), last_launch.get(route.name, 0)
+            route_loads[route],
+            queue_reports.get(route_queues[route]),
+            len(unfenced_by_route[route]),
+            last_launch.get(route.name, 0),
         ),
     ):
         queue_key = route_queues[route]
@@ -1455,7 +1477,7 @@ def run_pass(
         target = update_saturation(route, load, saturation.get(route.name))
         saturation[route.name] = target
         active = jobs[route]
-        unfenced = [(job, org) for job, org in active if not stop_marker(out_root, str(job.job_id)).exists()]
+        unfenced = unfenced_by_route[route]
         spiking = discards.backoff(route)
         eligible_accounts = discards.eligible_accounts(route, accounts)
         closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)

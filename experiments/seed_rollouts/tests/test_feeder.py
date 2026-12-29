@@ -549,6 +549,31 @@ def test_waiting_requests_fence_one_owned_stream():
     assert decision.start is None
 
 
+@pytest.mark.parametrize(("running", "kv"), [(18, 0.147), (29, 0.039)])
+def test_one_waiting_request_on_multiworker_route_preserves_existing_streams(running, kv):
+    route = replace(MISTRAL, concurrency=8)
+    snapshot = replace(WEST_LOAD, workers=4, running=running, waiting=1, kv_cache_usage=kv)
+    roots = tuple(f"/unit/feeder/claimant-{number}" for number in range(4))
+    options = dict(starting=False, unclaimed_tasks=256, headroom={Account.EVAL: 8}, handed_off=False)
+
+    target = update_saturation(route, snapshot, None)
+    waiting = decide_streams(route, snapshot, roots, measured_running_per_worker=target.running_per_worker, **options)
+    refilled = decide_streams(
+        route, replace(snapshot, waiting=0), roots, measured_running_per_worker=target.running_per_worker, **options
+    )
+
+    assert waiting.reason == "serving_pressure"
+    assert waiting.start is None
+    assert waiting.fence == ()
+    assert refilled.start is Account.EVAL
+
+    sustained = replace(snapshot, waiting=4)
+    pressured = decide_streams(route, sustained, roots, **options)
+    assert measured_saturation(route, sustained) == running / 4
+    assert pressured.start is None
+    assert pressured.fence == roots[-1:]
+
+
 def test_single_waiting_request_at_low_load_does_not_prevent_refill_after_drain():
     route = replace(MISTRAL, concurrency=8)
     spike = replace(WEST_LOAD, workers=3, running=2, waiting=1)
