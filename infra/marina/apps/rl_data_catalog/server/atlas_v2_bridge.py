@@ -115,7 +115,8 @@ CREATE TABLE IF NOT EXISTS atlas_v2_loads (
     drifted_sources INTEGER NOT NULL DEFAULT 0,
     total_tasks INTEGER NOT NULL,
     open_action_items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    sft_inventory_sha256 TEXT
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
     load_id TEXT NOT NULL REFERENCES atlas_v2_loads (load_id),
@@ -135,6 +136,7 @@ CREATE TABLE IF NOT EXISTS atlas_v2_load_sources (
     drift_json JSONB,
     intended_use TEXT,
     declared_tags_json JSONB,
+    declaration JSONB,
     PRIMARY KEY (load_id, source_id)
 );
 CREATE TABLE IF NOT EXISTS atlas_v2_release_receipts (
