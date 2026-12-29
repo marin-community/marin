@@ -13,6 +13,7 @@ from iris.rpc.proto_display import priority_band_value
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import ModelConfig, ResourceHint, load_model_config
 from marin.evaluation.runner import wait_and_report
+from rigging.filesystem.storage_path import prefix_join
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.evaluation.evals import evaluation_for
@@ -30,11 +31,14 @@ REGIONAL_PREFIXES = {
     "cw-us-east-02a": "s3://marin-us-east-02a/marin",
 }
 DEFAULT_CLUSTER = "cw-rno2a"
+DEFAULT_PRIORITY = "interactive"
+PRIORITIES = ("batch", "interactive")
 TOKENIZER_REVISION = "a5ca45f2feb6c959bd87b81689aa7279b5bdcaa2"
 ISSUE = "https://github.com/marin-community/marin-logbooks/issues/162"
 # The r4 extension run whose checkpoints the paired evaluation compares: step 157,000 of the
-# existing 262K cooldown against 916 further updates. The evaluation names the run's artifacts
-# directly so it does not depend on the training preset that produced them.
+# existing 262K cooldown against up to 1,000 further updates; the sealed run reached update 916.
+# The evaluation names the run's artifacts directly so it does not depend on the training preset
+# that produced them.
 LCE_RUN_NAME = "checkpoints/snowball/snowball-lce-mix-262k-16node"
 LCE_RUN_VERSION = "2026.12.23.1"
 LCE_START_STEP = 157_000
@@ -52,15 +56,15 @@ def evaluation_model(
     """Use identical serving, tokenizer and chat formatting for the paired checkpoints."""
     if checkpoint == "start":
         step = LCE_START_STEP
-        location = model_location or f"{regional_prefix}/models/{HF_MODEL.replace('/', '--')}--{HF_REVISION}"
+        location = model_location or prefix_join(regional_prefix, f"models/{HF_MODEL.replace('/', '--')}--{HF_REVISION}")
         identity = HF_REVISION
     else:
-        steps = trained_steps if trained_steps is not None else LCE_STEPS
-        step = LCE_START_STEP + steps
-        # The launcher exports a run's last update as step-{steps - 1}; a sealed run names the
-        # update it actually reached.
-        export = f"hf/step-{steps if trained_steps is not None else steps - 1}"
-        location = model_location or f"{regional_prefix}/{LCE_RUN_NAME}/{LCE_RUN_VERSION}/{export}"
+        # The trainer exports its last update as step-{steps - 1}; a sealed run names the update it
+        # actually reached. Both forms agree on the export they serve.
+        export_step = trained_steps if trained_steps is not None else LCE_STEPS - 1
+        step = LCE_START_STEP + export_step
+        export = f"hf/step-{export_step}"
+        location = model_location or prefix_join(regional_prefix, f"{LCE_RUN_NAME}/{LCE_RUN_VERSION}/{export}")
         identity = f"{LCE_RUN_NAME}@{LCE_RUN_VERSION}:{export}"
 
     model = load_model_config(MODEL_CATALOG_DIR / "open-athena/Marin-Snowball-67B-A2B-v0.1.yaml")
@@ -84,7 +88,7 @@ def evaluation_spec(
     *,
     plan: bool,
     cluster: str = DEFAULT_CLUSTER,
-    priority: str = "interactive",
+    priority: str = DEFAULT_PRIORITY,
     trained_steps: int | None = None,
     model_location: str | None = None,
     only: tuple[str, ...] = (),
@@ -123,7 +127,7 @@ def evaluation_spec(
         platform=Platform.GPU,
         accelerator="H100x8",
         limit=None,
-        records_prefix=f"{regional_prefix}/evals",
+        records_prefix=prefix_join(regional_prefix, "evals"),
         submission_cluster=cluster,
         federated_cluster=cluster,
         priority_band=priority_band_value(priority),
@@ -141,7 +145,7 @@ def main() -> None:
     parser.add_argument("checkpoint", choices=("start", "final"))
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--cluster", default=DEFAULT_CLUSTER, choices=tuple(REGIONAL_PREFIXES))
-    parser.add_argument("--priority", default="interactive", choices=("batch", "interactive"))
+    parser.add_argument("--priority", default=DEFAULT_PRIORITY, choices=PRIORITIES)
     parser.add_argument("--trained-steps", type=int, default=None)
     parser.add_argument("--model-location", default=None)
     parser.add_argument("--only", default="", help="comma-separated subset of eval labels to run")
