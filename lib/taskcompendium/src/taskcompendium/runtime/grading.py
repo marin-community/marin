@@ -12,6 +12,7 @@ answer, the state and the conversation are staged there.
 
 import asyncio
 import errno
+import io
 import json
 import math
 import os
@@ -20,11 +21,13 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
@@ -33,7 +36,7 @@ from shellbox.machine import Command, ExitReason, Machine, MachineCapability, Ma
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
-from verifyit.spec import Spec, apply_judge_extra_body, render_spec
+from verifyit.spec import Spec, WorkspaceStateSpec, apply_judge_extra_body, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
@@ -68,12 +71,15 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.runtime.environment import resolve_env_vars, resolve_host_environment, setup_commands
+from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
 
 GRADING_TIMEOUT = 600.0
 SPEC_PATH = "/tests/verifier.toml"
+VERIFYIT_RUNTIME = "/tests/verifyit-runtime.zip"
+VERIFYIT_ENTRYPOINT = "from verifyit.grade import main; raise SystemExit(main())"
 VERDICT_DIRECTORY = "/logs/verifier"
 VERDICT_PATH = f"{VERDICT_DIRECTORY}/verdict.json"
 JUDGE_SPEC_PATH = "/tests/judge.toml"
@@ -430,15 +436,29 @@ async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float,
     return GradeResult(Outcome.GRADED, reward, diagnostics=diagnostics)
 
 
+@cache
+def verifyit_runtime() -> bytes:
+    """Package the installed shared VerifyIt runtime for fresh grading machines."""
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        for package in RUNTIME_PACKAGES:
+            for path in context_paths(package):
+                archive.write(path, path.relative_to(package.parent).as_posix())
+    return buffer.getvalue()
+
+
 async def _verifyit_reward(
     machine: Machine, spec: Spec, workspace: str, timeout: float, env: Mapping[str, str]
 ) -> GradeResult:
+    python_options = ("-c", VERIFYIT_ENTRYPOINT)
+    if isinstance(spec, WorkspaceStateSpec):
+        bootstrap = f"import sys; sys.path.insert(0, {VERIFYIT_RUNTIME!r}); {VERIFYIT_ENTRYPOINT}"
+        python_options = ("-I", "-c", bootstrap)
     result = await machine.run(
         Command(
             (
                 "python3",
-                "-c",
-                "from verifyit.grade import main; raise SystemExit(main())",
+                *python_options,
                 SPEC_PATH,
                 "--workspace",
                 workspace,
@@ -534,6 +554,8 @@ def _grading_files(
         files.append(StagedFile(STATE_PATH, json.dumps(attempt.state.value, allow_nan=False).encode()))
     if grading.spec is not None:
         files.append(StagedFile(SPEC_PATH, render_spec(grading.spec).encode()))
+        if isinstance(grading.spec, WorkspaceStateSpec):
+            files.append(StagedFile(VERIFYIT_RUNTIME, verifyit_runtime()))
     if isinstance(grading.grader, ScriptGrader):
         messages = conversation_messages(attempt.conversation.events)
         files.append(StagedFile(grading.grader.conversation_path, json.dumps(messages, allow_nan=False).encode()))
@@ -626,6 +648,7 @@ async def grade_in_sandbox(
     if (
         grading.spec is not None
         and not submissions
+        and not (isinstance(grading.spec, WorkspaceStateSpec) and placement.artifacts)
         and not (task.answer_type == AnswerType.STATE and attempt.state is not None)
     ):
         return GradeResult(Outcome.GRADED, 0.0, "Missing submission")

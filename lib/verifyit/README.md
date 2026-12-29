@@ -35,6 +35,7 @@ process exit after a verdict has been written.
 | `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
+| `workspace_state` | private assertions over workspace files, directories and permissions |
 | `pytest` | pytest JSON report with required and protected tests |
 | `junit` | JUnit XML report |
 | `gotest` | `go test -json` events |
@@ -64,6 +65,14 @@ Workspace-qualified candidate packages add the workspace parent to Python's impo
 Missing dependencies imported by implementation code, errors in restored task files, and genuine interruptions remain unscored.
 `protected_paths_files` lists tests-directory manifests of trusted workspace paths restored by setup.
 Every batch is checked before returning a candidate startup or collection failure.
+
+The `workspace_state` mode reads `workspace-state.json` from the tests directory
+unless `manifest` selects another file. Each assertion has a workspace-relative
+`path` and a `kind` of `file`, `directory` or `absent`. Files and directories can
+specify an integer permission `mode`. A file can name a tests-relative
+`reference` for byte equality or set `format` to `json` for structural equality.
+A directory can name its exact immediate `entries`. The grader does not follow
+symbolic links. All assertions must pass for full credit.
 
 For the `math` and `numeric` grading modes, the last `\boxed{...}` occurrence determines the
 candidate when the output contains a box marker. Its braces must be balanced and its content must be

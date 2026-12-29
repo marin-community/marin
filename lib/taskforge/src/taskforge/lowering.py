@@ -42,7 +42,6 @@ from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, S
 
 VERIFYIT_MODES = "quality.verifyit_modes"
 SCRIPT_JUSTIFICATION = "verifyit_script_justification"
-WORKSPACE_STATE_MODE = "workspace_state"
 SANDBOX_SCHEDULING_TIMEOUT = 1800
 SHELL_CAPABILITY = "shell"
 TOOL_HARNESS = "tools"
@@ -93,7 +92,7 @@ def verifyit_mode_findings(task: TaskSpec, modes: tuple[str, ...]) -> tuple[Qual
     grader = task.grader
     if not isinstance(grader, VerifyitGrader) or grader.mode not in modes:
         return (QualityFinding("verifyit_mode_required", ", ".join(modes)),)
-    if grader.mode == WORKSPACE_STATE_MODE and not isinstance(grader.placement, GraderMachine):
+    if grader.mode == Mode.WORKSPACE_STATE and not isinstance(grader.placement, GraderMachine):
         return (QualityFinding("verifyit_workspace_needs_fresh_grader", "grader.placement"),)
     if grader.mode == Mode.SCRIPT and not script_justification_valid(task, modes):
         return (QualityFinding("verifyit_script_needs_justification", f"labels.{SCRIPT_JUSTIFICATION}"),)
@@ -280,17 +279,12 @@ def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
     """
     admitted = tuple(sorted(settings.source_images)) or (GRADER_BASE_IMAGE,)
     grader = grading_environment(task)
-    verifier_images = admitted
-    if (
-        WORKSPACE_STATE_MODE in settings.verifyit_modes
-        and isinstance(task.grader, VerifyitGrader)
-        and task.grader.mode == WORKSPACE_STATE_MODE
-        and GRADER_BASE_IMAGE not in admitted
-    ):
-        verifier_images = (*admitted, GRADER_BASE_IMAGE)
-    if grader is not None and grader.docker_image not in (None, *verifier_images):
+    if isinstance(task.grader, VerifyitGrader) and task.grader.mode == Mode.WORKSPACE_STATE:
+        if grader is None or grader.docker_image != GRADER_BASE_IMAGE:
+            raise InvalidTaskSpec(f"VerifyIt workspace_state requires a fresh grader on {GRADER_BASE_IMAGE}")
+    elif grader is not None and grader.docker_image not in (None, *admitted):
         raise InvalidTaskSpec(
-            f"grader image must be {' or '.join(verifier_images)}, or null for ShellSim; got {grader.docker_image}"
+            f"grader image must be {' or '.join(admitted)}, or null for ShellSim; got {grader.docker_image}"
         )
     image = task.environment_requirements.docker_image
     if settings.source_images and image not in (None, *admitted):
@@ -326,6 +320,10 @@ def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext)
     task = _hosted_task(task)
     environment = task.environment_requirements
     grading = grading_environment(task)
+    if settings.runtime.network is NetworkPolicy.DENY and any(
+        item is not None and item.network is NetworkPolicy.ALLOW for item in (environment, grading)
+    ):
+        raise InvalidTaskSpec("The solver and verifier must run without network access under this policy")
     spec = TaskRolloutSpec(
         task=task,
         harness=TOOL_HARNESS,

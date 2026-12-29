@@ -14,6 +14,7 @@ from verifyit.spec import JudgePromptFormat, JudgeSpec, MathSpec, ScriptSpec
 
 from taskforge.lowering import verifyit_mode_findings
 from taskforge.model.quality import QualityFinding, QualityProfile
+from taskforge.stages.workspace_contract import workspace_contract_findings
 
 QUALITY_PROFILE = "quality.profile"
 ENFORCE_QUALITY = "quality.enforce"
@@ -118,6 +119,8 @@ def grader_contract_findings(
     if verifyit_modes and (mode_findings := verifyit_mode_findings(task, verifyit_modes)):
         return mode_findings
     findings = []
+    if profile is QualityProfile.WORKSPACE_STATE:
+        findings.extend(workspace_contract_findings(task))
     if profile is QualityProfile.PROOF:
         findings.extend(QualityFinding(code, "grader") for code in proof_grader_issues(task))
     if profile is QualityProfile.CLOSED_FORM:

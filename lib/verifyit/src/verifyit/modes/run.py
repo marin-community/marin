@@ -9,13 +9,13 @@ from pathlib import Path
 
 from verifyit.execution.command import Completed, run_command
 from verifyit.grade import InvalidTask, Reward, scored
-from verifyit.spec import DEFAULT_WORKSPACE, GotestSpec, JunitSpec, PytestSpec, StdioSpec
+from verifyit.spec import DEFAULT_WORKSPACE, GotestSpec, JunitSpec, PytestSpec, StdioSpec, WorkspaceStateSpec
 
 STDERR_TAIL = 2000
 """Characters of stderr kept in a reward detail."""
 
 
-def workdir(spec: StdioSpec | PytestSpec | JunitSpec | GotestSpec, workspace: Path) -> Path:
+def workdir(spec: StdioSpec | PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec, workspace: Path) -> Path:
     """The directory a command runs in.
 
     A spec that left ``workspace`` at the container default defers to the caller's workspace, so a
