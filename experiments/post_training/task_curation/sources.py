@@ -69,6 +69,7 @@ from experiments.post_training.task_curation.datasets import (
     workplace,
 )
 from experiments.post_training.task_curation.datasets.arc import arc
+from experiments.post_training.task_curation.datasets.atlas_license_backfill import attach_license_receipts
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
@@ -217,7 +218,7 @@ def all_sources() -> dict[str, RlDataSource]:
     identifiers = [source.info.id for source in sources]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Duplicate RL source identifiers")
-    return {source.info.id: source for source in sources}
+    return {source.info.id: source for source in attach_license_receipts(sources)}
 
 
 def require_accepted_task_format(source: RlDataSource) -> None:
