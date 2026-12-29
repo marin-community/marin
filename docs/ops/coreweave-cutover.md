@@ -377,7 +377,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
 
 Never copy `.env` files, secrets, or `loom-hyperdisk` off the retired GCE `loom` VM. Each owner gets a
 personal Loom and signs in with personal accounts. Follow the
-[Loom CoreWeave guide](../../infra/loom-cw/README.md).
+[Loom CoreWeave guide](https://github.com/marin-community/marin/blob/main/infra/loom-cw/README.md).
 
 Then enable the DNS cutover in `infra/control-plane/Pulumi.cw-us-east-02a.yaml`
 (`marin-control-plane:enableDnsCutover: "true"`) and apply
