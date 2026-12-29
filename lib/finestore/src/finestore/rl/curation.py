@@ -215,7 +215,7 @@ class SourceOrigin(StrEnum):
     RST = "RST"
     SCALE_AI = "ScaleAI"
     NEWFACADE = "Newfacade"
-    SCIENCE_ONE = "ScienceOne"
+    TIGER_LAB = "Tiger-lab"
     SHUNZOU05 = "shunzou05"
     SPREADSHEET_RL = "Spreadsheet-RL"
     SWE_REBENCH = "SWE-rebench"
@@ -244,7 +244,7 @@ class SourceOrigin(StrEnum):
     TRISHULLAB = "trishullab"
     YATIN = "Yatin"
     DLAB_SPP = "dlab-spp"
-    GOED_LM = "GoedelLM"
+    SCIENCE_ONE = "ScienceOne"
     ZHONGZHI1228 = "Zhongzhi1228"
     MBZUAI = "MBZUAI"
     DATAJUICER = "datajuicer"
@@ -272,6 +272,7 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    GOED_LM = "GoedelLM"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
