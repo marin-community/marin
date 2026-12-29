@@ -6,7 +6,7 @@
 On top of run 4: no MoE latent (experts read the full hidden state), 512 routed experts at width ``3 * HIDDEN / 8``
 with 12 active and no shared expert, GQA (16 query heads, 4 KV heads, qk-norm, qk_mult 1.3) in place of MLA on the
 global layers, no gated norms, RMS-normalized AttnRes values, AttnRes queries at 0.05x the Adam LR, and a matrix LR
-warmup that ramps into the AIR peak, a KDA log-decay floor of -8 (was -5), a transient early LM loss after layer 2
+warmup that ramps into the AIR peak, a transient early LM loss after layer 2
 (weight 0.1 annealed to 0 over the first 2,000 steps; LLAL, arXiv 2612.17604), and 8-step Polar Express
 Newton-Schulz. The global gradient-norm clip stays 1.0.
 
@@ -42,7 +42,6 @@ RUN5_MODEL_SETTINGS = (
     "embed_gated_norm=false",
     "final_gated_norm=false",
     "attn_res_normalize_values=true",
-    "kda_min_log_decay=8",
     "aux_lm_layers=2",
     "aux_lm_weight=0.1",
     f"aux_lm_frac={AUX_LM_STEPS / mvb_d2048.NUM_STEPS}",
