@@ -8,8 +8,9 @@ with 12 active and no shared expert, GQA (16 query heads, 4 KV heads, qk-norm, q
 global layers, no gated norms, RMS-normalized AttnRes values, AttnRes queries at 0.05x the Adam LR, and a matrix LR
 warmup that ramps into the AIR peak, a transient early LM loss after layer 2
 (weight 0.1 annealed to 0 over the first 2,000 steps; LLAL, arXiv 2612.17604), and 8-step Polar Express
-Newton-Schulz. The gradient-norm clip is split: the AttnRes pseudo-queries clip at 1.0 on their own norm and
-every other gradient at 1.0 on the rest (in run 4 the queries were almost all of the global norm).
+Newton-Schulz with NorMuon on the routed experts' neuron axis after it. The gradient-norm clip is split: the AttnRes
+pseudo-queries clip at 0.5 on their own norm and every other gradient at 1.0 on the rest (in run 4 the queries were
+almost all of the global norm); the queries take Adam betas 0.95 / 0.99.
 
     # plan only
     uv run python -m experiments.grug.fast_track.mvb_d2048_run5 --run-id <id>
@@ -52,7 +53,11 @@ RUN5_OPT_SETTINGS = (
     "muonc_anneal_air_warmup_to_peak=true",
     "coefficient_type=polar_express",
     "backend_steps=8",
-    "attn_res_max_grad_norm=1.0",
+    "attn_res_max_grad_norm=0.5",
+    "attn_res_query_beta1=0.95",
+    "attn_res_query_beta2=0.99",
+    "normuon_experts=true",
+    "normuon_axis=neuron",
 )
 
 

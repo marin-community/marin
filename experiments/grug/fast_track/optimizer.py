@@ -63,6 +63,75 @@ def clip_split_attn_res_norm(max_norm: float, attn_res_max_norm: float, labels_f
     return optax.GradientTransformation(init_fn, update_fn)
 
 
+class NormuonAxis(StrEnum):
+    """Which rows ``scale_by_expert_normuon`` normalizes in each expert matrix."""
+
+    LONG = "long"
+    """The long-axis rows: the hidden coordinates."""
+    NEURON = "neuron"
+    """The short-axis rows: the expert's neurons (the intermediate axis, shorter than hidden in every rung)."""
+
+
+def _normuon_stat_axis(shape: tuple[int, ...], axis: NormuonAxis) -> int:
+    """The axis ``scale_by_expert_normuon`` averages over (one EMA per row along the other)."""
+    long_rows_axis = -1 if shape[-2] >= shape[-1] else -2
+    if axis == NormuonAxis.LONG:
+        return long_rows_axis
+    return -2 if long_rows_axis == -1 else -1
+
+
+def scale_by_expert_normuon(beta2: float, eps: float, axis: NormuonAxis) -> optax.GradientTransformation:
+    """NorMuon row normalization on the rank-4 leaves (the stacked routed experts ``[L, E, a, b]``; other matrices
+    pass through). Per expert matrix, each row along ``axis`` keeps an EMA ``v`` of its mean-square update;
+    the update is divided by ``sqrt(v)`` and rescaled to its incoming Frobenius norm. The rescale makes the zero
+    init's bias uniform across rows, so it needs no bias correction."""
+
+    def init_fn(params):
+        def init(p):
+            if p.ndim != 4:
+                return jnp.zeros((), jnp.float32)
+            stat_axis = _normuon_stat_axis(p.shape, axis)
+            shape = list(p.shape)
+            shape[stat_axis] = 1
+            nu = jnp.zeros(shape, jnp.float32)
+            sharding = _target_named_sharding(p)
+            if sharding is None:
+                return nu
+            # The param's sharding with the averaged (size-1) axis replicated.
+            spec = list(sharding.spec) + [None] * (p.ndim - len(sharding.spec))
+            spec[stat_axis] = None
+            return jax.sharding.reshard(nu, jax.sharding.NamedSharding(sharding.mesh, jax.sharding.PartitionSpec(*spec)))
+
+        return jax.tree.map(init, params)
+
+    def update_fn(updates, state, params=None):
+        del params
+
+        def one(u, state_nu):
+            nu = state_nu
+            if u.ndim != 4:
+                return u, nu
+            x = u.astype(jnp.float32)
+            nu = beta2 * nu + (1.0 - beta2) * jnp.mean(
+                jnp.square(x), axis=_normuon_stat_axis(u.shape, axis), keepdims=True
+            )
+            normed = x / (jnp.sqrt(nu) + eps)
+            ratio = jnp.sqrt(
+                jnp.sum(jnp.square(x), axis=(-2, -1), keepdims=True)
+                / (jnp.sum(jnp.square(normed), axis=(-2, -1), keepdims=True) + 1e-30)
+            )
+            sharding = _target_named_sharding(state_nu)
+            if sharding is not None:
+                nu = jax.sharding.reshard(nu, sharding)  # keep the state's layout step to step
+            return (normed * ratio).astype(u.dtype), nu
+
+        leaves, treedef = jax.tree.flatten(updates)
+        outs = [one(u, nu) for u, nu in zip(leaves, treedef.flatten_up_to(state), strict=True)]
+        return treedef.unflatten([o[0] for o in outs]), treedef.unflatten([o[1] for o in outs])
+
+    return optax.GradientTransformation(init_fn, update_fn)
+
+
 def _match_named_update_sharding() -> optax.GradientTransformation:
     """Restore named mesh sharding without touching single-device arrays."""
 
@@ -600,6 +669,19 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     epsilon: float = 1e-8
     muon_epsilon: float = 1e-8
     max_grad_norm: float | None = None
+    attn_res_query_beta1: float | None = None
+    """Adam beta1 of the ``attn_res_query`` group. None: ``beta1``."""
+    attn_res_query_beta2: float | None = None
+    """Adam beta2 of the ``attn_res_query`` group. None: ``beta2``."""
+    normuon_experts: bool = False
+    """With ``muonc_anneal_decay``: NorMuon (arXiv 2510.05491) on the routed experts (``scale_by_expert_normuon``):
+    after Newton-Schulz, each expert matrix's rows along ``normuon_axis`` are divided by an EMA of their mean square,
+    then the matrix is rescaled to its Muon Frobenius norm, so only the direction changes."""
+    normuon_axis: NormuonAxis = NormuonAxis.LONG
+    """With ``normuon_experts``: normalize the hidden-coordinate rows (``long``) or the neurons (``neuron``; exact
+    Newton-Schulz would already balance them, so this corrects only its inexactness)."""
+    normuon_beta2: float = 0.95
+    """With ``normuon_experts``: decay of the per-row second-moment EMA."""
     attn_res_max_grad_norm: float | None = None
     """With ``max_grad_norm``: clip the ``attn_res_query`` gradients on their own global norm at this value and
     every other gradient on the rest (``clip_split_attn_res_norm``). None: one clip over all gradients."""
@@ -724,6 +806,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     coefficient_type=self.coefficient_type,
                     pre_norm=self.muon_pre_norm,
                 ),
+                *(
+                    (scale_by_expert_normuon(self.normuon_beta2, self.epsilon, self.normuon_axis),)
+                    if self.normuon_experts
+                    else ()
+                ),
                 _fixed_decoupled_decay(decay),
                 optax.scale(-lr),
                 _match_named_update_sharding(),
@@ -746,9 +833,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 beta1, beta2, _ademamix_beta3_schedule(beta1, self.adam_ademamix_beta3, warmup), alpha, self.epsilon
             )
 
-        def adam_at(lr, *, decay: bool = False):
-            """Adam at ``lr``; ``decay`` adds the annealed decoupled ``gate_router_weight_decay``."""
-            adam = adam_moments(self.beta1, self.beta2)
+        def adam_at(lr, *, decay: bool = False, beta1: float | None = None, beta2: float | None = None):
+            """Adam at ``lr`` (``beta1``/``beta2`` override ``self.beta1``/``self.beta2``); ``decay`` adds the
+            annealed decoupled ``gate_router_weight_decay``."""
+            adam = adam_moments(self.beta1 if beta1 is None else beta1, self.beta2 if beta2 is None else beta2)
             if self.muonc_anneal_decay:
                 return optax.chain(adam, _matrix_decoupled_decay(MUONC_ANNEAL_ADAMW_DECAY), optax.scale(-lr))
             if decay and self.gate_router_weight_decay > 0.0:
@@ -770,7 +858,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "muonh": muonh_at(learning_rate),
                 "adamh": clipped(scale_by_adamh(self.beta1, self.beta2, self.epsilon, learning_rate)),
                 "adam": adam_at(adam_lr, decay=True),
-                "attn_res_query": adam_at(adam_lr * self.attn_res_query_lr_scale),
+                "attn_res_query": adam_at(
+                    adam_lr * self.attn_res_query_lr_scale,
+                    beta1=self.attn_res_query_beta1,
+                    beta2=self.attn_res_query_beta2,
+                ),
                 "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
                 "kda_decay": adam_at(adam_lr),
@@ -819,6 +911,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
         return optax.inject_hyperparams(optimizer)(**hyperparams)
 
     def __post_init__(self):
+        if self.normuon_experts and not self.muonc_anneal_decay:
+            raise ValueError("normuon_experts needs muonc_anneal_decay (the MuonC path)")
         if self.attn_res_max_grad_norm is not None and (not self.max_grad_norm or self.attn_res_max_grad_norm <= 0):
             raise ValueError("attn_res_max_grad_norm must be positive and needs max_grad_norm")
         if self.kda_beta_group not in ("kda_beta", "adam"):
