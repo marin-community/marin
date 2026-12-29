@@ -13,11 +13,9 @@ integration, or Iris access.
 - **One VM per owner.** Each pod runs in a Kata VM (`cw-kata-qemu`) with its own kernel and home
   volume. The VM is the boundary: sessions of one owner share its files and logins. Do not put a
   credential in the VM that the owner's agents must not read.
-- **No privileges for agents.** [`start.sh`](start.sh) starts as root with `SYS_ADMIN`, unmounts the
-  `/proc` masks, and then drops root and every capability. The unmount lets the agents sandbox their
-  commands with `bubblewrap`. That sandbox limits mistakes, and an agent can turn it off.
-- **Root commands use absolute paths.** `kubectl exec` starts as root, and the image `PATH` begins
-  with directories that agents can write. Start with `/usr/sbin/runuser -u app --`.
+- **No root.** The pod runs as `app` with no capabilities. `bubblewrap` cannot mount its own `/proc`
+  there, so commands in an agent's sandbox can see the other processes in the VM. That sandbox limits
+  mistakes, and an agent can turn it off.
 - **Network.** `infra/control-plane` owns the `NetworkPolicy` of the namespace. Loom pods accept no
   connections, and reach only DNS and public HTTPS. Services with a public name, such as
   `iris.oa.dev`, stay reachable and depend on their own authentication.
@@ -39,11 +37,16 @@ Set `KUBECONFIG=~/.kube/coreweave-iris`. The examples use the owner `rav`.
 1. Sign in once. The logins stay on the home volume:
 
    ```bash
-   alias loom-exec='kubectl --context marin-gpu_US-EAST-02A -n loom exec -it loom-rav-0 -- /usr/sbin/runuser -u app --'
+   alias loom-exec='kubectl --context marin-gpu_US-EAST-02A -n loom exec -it loom-rav-0 --'
    loom-exec claude auth login
    loom-exec codex login --device-auth
    loom-exec agy login --no-browser
+   loom-exec loom config set server.auto_adopt true
    ```
+
+   The last command lets Loom resume sessions after a pod restart. Loom keeps it on the home volume.
+   Claude's sandbox is off by default. If you turn it on, also set `sandbox.enableWeakerNestedSandbox`
+   to `true` in `~/.claude/settings.json`.
 
 2. Open Loom at <http://127.0.0.1:7878>. Keep the tunnel open while you work:
 
@@ -102,7 +105,7 @@ root.
 
 To add an owner, add a line to `owners` in
 [`Pulumi.cw-us-east-02a.yaml`](Pulumi.cw-us-east-02a.yaml) and deploy. To upgrade Loom, change
-`loomRevision`. A change to the image or to `start.sh` restarts every Loom.
+`loomRevision`. A change to the image or to the pod restarts every Loom.
 
 To remove an owner:
 

@@ -11,7 +11,6 @@ and its NetworkPolicies belong to `infra/control-plane`.
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 import pulumi
 import pulumi_docker_build as docker_build
@@ -20,16 +19,13 @@ import pulumi_kubernetes as k8s
 NAMESPACE = "loom"
 CONTAINER_NAME = "loom"
 HOME = "/home/app"
-# Loom listens on loopback inside the VM, where an httpGet probe cannot connect. The command drops
-# root first, because agents can write curl's configuration file in the home volume.
-READY_COMMAND = [
-    *("/usr/sbin/runuser", "-u", "app", "--"),
-    *("/usr/bin/curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:7878/api/ready"),
-]
+# User and group ID of `app` in the Loom image.
+APP_ID = 1000
+# Loom trusts loopback callers as the machine owner, so it must listen on loopback only.
+LISTEN_ADDRESS = "127.0.0.1:7878"
 SOURCE_REPOSITORY = "https://github.com/marin-community/loom"
 IMAGE_REPOSITORY = "ghcr.io/marin-community/loom"
 GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
-START_SCRIPT = (Path(__file__).resolve().parent / "start.sh").read_text()
 
 # The Loom image installs pinned versions of Claude and Codex at boot and leaves other runtimes to
 # this hook. The Antigravity installer offers only the latest version.
@@ -79,23 +75,33 @@ def pod_spec(image: pulumi.Input[str], github_login: str, home_claim: pulumi.Inp
         node_selector={"node.coreweave.cloud/class": "cpu"},
         automount_service_account_token=False,
         enable_service_links=False,
+        security_context=k8s.core.v1.PodSecurityContextArgs(
+            run_as_non_root=True,
+            run_as_user=APP_ID,
+            run_as_group=APP_ID,
+            fs_group=APP_ID,
+            # The default gives the group access to every file at each start, which includes logins and SSH keys.
+            fs_group_change_policy="OnRootMismatch",
+        ),
         containers=[
             k8s.core.v1.ContainerArgs(
                 name=CONTAINER_NAME,
                 image=image,
-                command=["/bin/bash", "-c", START_SCRIPT],
+                args=["loom", "server", "run", "--addr", LISTEN_ADDRESS],
                 env=[
                     k8s.core.v1.EnvVarArgs(name="LOOM_OWNER_GITHUB", value=github_login),
                     k8s.core.v1.EnvVarArgs(name="LOOM_RUNNER", value="local"),
                     k8s.core.v1.EnvVarArgs(name="LOOM_INSTALL_CMD", value=INSTALL_ANTIGRAVITY),
                 ],
-                # start.sh needs root and SYS_ADMIN to unmount the /proc masks, then drops both.
                 security_context=k8s.core.v1.SecurityContextArgs(
-                    run_as_user=0,
-                    capabilities=k8s.core.v1.CapabilitiesArgs(add=["SYS_ADMIN"]),
+                    allow_privilege_escalation=False,
+                    capabilities=k8s.core.v1.CapabilitiesArgs(drop=["ALL"]),
                 ),
+                # An httpGet probe cannot connect to loopback inside the VM.
                 readiness_probe=k8s.core.v1.ProbeArgs(
-                    exec_=k8s.core.v1.ExecActionArgs(command=READY_COMMAND),
+                    exec_=k8s.core.v1.ExecActionArgs(
+                        command=["curl", "-fsS", "-o", "/dev/null", f"http://{LISTEN_ADDRESS}/api/ready"]
+                    ),
                     period_seconds=10,
                     timeout_seconds=5,
                 ),

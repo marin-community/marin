@@ -27,12 +27,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=LOOM_PORT, help="local port")
     args = parser.parse_args()
 
-    # Agents can write the first directories in the image PATH, so the pod commands are absolute.
-    command = [
-        *("kubectl", "--context", args.context, "--namespace", "loom", "exec", "-i", f"loom-{args.owner}-0", "--"),
-        *("/usr/sbin/runuser", "-u", "app", "--"),
-        *("/usr/bin/socat", "-", f"TCP:127.0.0.1:{LOOM_PORT}"),
-    ]
+    kubectl = ["kubectl", "--context", args.context, "--namespace", "loom"]
+    command = [*kubectl, "exec", "-i", f"loom-{args.owner}-0", "--", "socat", "-", f"TCP:127.0.0.1:{LOOM_PORT}"]
 
     class Connection(socketserver.BaseRequestHandler):
         def handle(self) -> None:
