@@ -444,3 +444,71 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         transport_attempts=3,
         transport_budget=600,
     )
+
+
+# Artificial Analysis's equality checker, system prompt and user prompt, version 1.1
+# (https://huggingface.co/datasets/ArtificialAnalysis/AA-LCR README, Apache-2.0). Scores measured
+# under version 1.0.0 used no system prompt and are not comparable with these.
+AA_LCR_JUDGE_SYSTEM_PROMPT = """Decide whether the CANDIDATE ANSWER is correct or incorrect against the OFFICIAL ANSWER.
+Note the following points when assessing correctness:
+
+- Numbers should still match when they are the same value written differently, e.g., a
+  percentage, a count of percentage points, and the equivalent decimal fraction are the same
+  value: 0.675, "67.5%" and "67.5 percentage points" all match. So do different scales
+  (thousand, million, bn) and different notations (thousands separators, currency symbols,
+  LaTeX markup, and numbers written as words).
+- Where the question asks for a particular format (e.g., a percentage, a number of decimal
+  places, a unit, a rounding, or an ordering) the CANDIDATE ANSWER must meet it. If the
+  question asks for no particular format, accept any equivalent form.
+- In cases where the question asks for an ordered list, a title, honorific or article added
+  to an entry in the CANDIDATE ANSWER can change where that entry sorts. Accept the ordering
+  if it is correct either with those additions or without them.
+- Grade the value the CANDIDATE ANSWER finally commits to, and it must commit to one. Values
+  reached while working, and alternatives it considers and sets aside, do not count. If it
+  offers several values without selecting one, it is incorrect even if one of them is right.
+  Hedging is fine as long as one clearly definitive answer is given."""
+
+AA_LCR_JUDGE_TEMPLATE = """Assess whether the following CANDIDATE ANSWER is CORRECT or INCORRECT.
+For the CANDIDATE ANSWER to be correct, it must be consistent with the OFFICIAL ANSWER.
+
+The question, for reference only: START QUESTION {question}
+
+END QUESTION
+
+The OFFICIAL ANSWER: {reference}
+
+END OFFICIAL ANSWER
+
+BEGIN CANDIDATE ANSWER TO ASSESS
+
+{candidate}
+
+END CANDIDATE ANSWER TO ASSESS
+
+Reply as JSON, with a verdict of CORRECT or INCORRECT."""
+
+
+def aa_lcr_spec(question: str, answer: str) -> JudgeSpec:
+    """Grade with the publisher's equality checker; the judge sees the whole response."""
+    return JudgeSpec(
+        question=question,
+        references=(answer,),
+        # Use the judge deployment selected by the evaluation launcher.
+        model="",
+        rubric="labels",
+        system_prompt=AA_LCR_JUDGE_SYSTEM_PROMPT,
+        prompt_template=AA_LCR_JUDGE_TEMPLATE,
+        exact_gate=False,
+        empty_output=EmptyOutputPolicy.GRADE,
+        label_scores={"CORRECT": 1.0, "INCORRECT": 0.0},
+        label_metrics={
+            label: {"accuracy": float(label == "CORRECT"), "judge_failed": 0.0} for label in ("CORRECT", "INCORRECT")
+        },
+        label_scan="json",
+        label_field="verdict",
+        label_case="upper",
+        max_completion_tokens=2048,
+        request_timeout=120,
+        transport_attempts=3,
+        transport_budget=360,
+    )

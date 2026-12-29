@@ -8,6 +8,7 @@ from functools import cache, partial
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, ProtocolVariant
 from experiments.evaluation.benchmarks import (
+    aa_lcr,
     agentic,
     arc_agi,
     biomedical,
@@ -42,6 +43,7 @@ from experiments.evaluation.benchmarks import (
     physics_verified,
     question_answering,
     reasoning,
+    ruler,
     simpleqa,
     spp,
     supergpqa,
@@ -64,6 +66,7 @@ def evaluation_benchmarks() -> dict[str, EvaluationBenchmark]:
     declarations = [
         benchmark
         for family in (
+            aa_lcr,
             multiple_choice,
             question_answering,
             gsm8k,
@@ -84,6 +87,7 @@ def evaluation_benchmarks() -> dict[str, EvaluationBenchmark]:
             math,
             imobench,
             reasoning,
+            ruler,
             financebench,
             facts_grounding,
             facts_parametric,

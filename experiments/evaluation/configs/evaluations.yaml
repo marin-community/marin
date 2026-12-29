@@ -9,6 +9,15 @@ judges:
     judge_endpoint: https://api.together.xyz/v1
     judge_api_key:
     - secret:TOGETHER_API_KEY
+  together_glm: &together_glm_judge
+    judge:
+      deployment: together
+      models:
+        zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
+      default_model: zai-org/GLM-5.3-Flash
+    judge_endpoint: https://api.together.xyz/v1
+    judge_api_key:
+    - secret:TOGETHER_API_KEY
 evaluations:
   aime24-smoke:
     benchmark: aime24
@@ -86,29 +95,13 @@ evaluations:
     run: *together_judge
   imo-answerbench:
     benchmark: imo-answerbench
-    run: *together_judge
+    run: *together_glm_judge
   imo-proofbench:
     benchmark: imo-proofbench
-    run:
-      judge:
-        deployment: together
-        models:
-          zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
-        default_model: zai-org/GLM-5.3-Flash
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key:
-      - secret:TOGETHER_API_KEY
+    run: *together_glm_judge
   physics-verified:
     benchmark: physics-verified
-    run:
-      judge:
-        deployment: together
-        models:
-          zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
-        default_model: zai-org/GLM-5.3-Flash
-      judge_endpoint: https://api.together.xyz/v1
-      judge_api_key:
-      - secret:TOGETHER_API_KEY
+    run: *together_glm_judge
   arc-challenge-10shot:
     benchmark: arc-challenge
     num_fewshot: 10
@@ -165,6 +158,14 @@ evaluations:
   mrcr-65k:
     benchmark: mrcr
     protocol: 65k
+  # RULER's default protocol is the 32k/64k/128k set; the 256k bin is a separate selection because
+  # only a model served at 262k can run it.
+  ruler-256k:
+    benchmark: ruler
+    protocol: 256k
+  aa-lcr:
+    benchmark: aa-lcr
+    run: *together_glm_judge
   longbench-v2-thinking:
     benchmark: longbench-v2
     protocol: thinking

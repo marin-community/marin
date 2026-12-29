@@ -91,11 +91,13 @@ def score(scorer: str, config: dict[str, Any], response: str, judge: JudgeSpec |
         from .lexam import grade_lexam_mcq
 
         return grade_lexam_mcq(config["expected"], response)
-    if scorer in {"mrcr", "graphwalks"}:
-        from .long_context import grade_graphwalks, grade_nonce_similarity
+    if scorer in {"mrcr", "graphwalks", "ruler"}:
+        from .long_context import grade_graphwalks, grade_nonce_similarity, grade_ruler
 
         if scorer == "mrcr":
             return grade_nonce_similarity(config["expected"], config["nonce"], response)
+        if scorer == "ruler":
+            return grade_ruler(config["metric"], tuple(config["expected"]), response)
         return grade_graphwalks(tuple(config["expected"]), response)
     if scorer == "longbench_v2":
         from .longbench_v2 import grade_longbench_v2
