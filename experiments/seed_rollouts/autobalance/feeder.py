@@ -50,6 +50,7 @@ from shellbox.backends.daytona.machine import OFFLINE_DISCARD_EVENT
 from shellbox.backends.daytona.usage import CapacityReport, RegionCounts, SandboxProfile, account_usage, usage_report
 from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
+from experiments.seed_rollouts.agentic.daytona_discards import DISCARD_RUNNER, read_discards
 from experiments.seed_rollouts.agentic.queue_runner import (
     SourcePin,
     covered_queue_shards,
@@ -117,12 +118,12 @@ DISCARD_SPIKE = 6
 INVENTORY_ATTEMPTS = 3
 REGIONAL_RESERVATION_TTL = 15 * 60
 CONTROLLER_LOCK_RETRY = 15
-DISCARD_RUNNER = re.compile(r"Discarding offline Daytona sandbox=(\S+) runner_id=(\S+)")
 FEEDER_TELEMETRY_NAMESPACE = "telemetry_v1.seed155_feeder"
 FEEDER_ACTION_TELEMETRY_SERVICE = "seed155-feeder-actions"
 ACCOUNT_PATTERN = "|".join(Account)
 CLAIMANT_ACCOUNT = re.compile(
-    rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-[^/]+-({ACCOUNT_PATTERN})-[0-9a-f]{{12}}(?:/|$)"
+    rf"/{re.escape(OWNER)}/feeder-[^/]+/feeder-(?P<route>[^/]+)-"
+    rf"(?P<account>{ACCOUNT_PATTERN})-[0-9a-f]{{12}}(?:/|$)"
 )
 AUTH_ERRORS = {Code.UNAUTHENTICATED, Code.PERMISSION_DENIED}
 ACTIVE_STATES = (JobState.PENDING, JobState.BUILDING, JobState.RUNNING)
@@ -538,10 +539,24 @@ def update_throughput(
     return rate_between(*rate_window) if len(rate_window) == 2 else {}
 
 
-def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counter[Account]]:
+@dataclass(frozen=True)
+class DiscardSummary:
+    per_runner: dict[str, float]
+    per_account: Counter[Account]
+    per_route: dict[str, Counter[Account]]
+
+    def backoff(self, route: Route) -> frozenset[Account]:
+        return frozenset(
+            account for account, count in self.per_route.get(route.name, {}).items() if count >= DISCARD_SPIKE
+        )
+
+
+def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> DiscardSummary:
     """Count distinct offline sandboxes across claimant telemetry and retained logs."""
     start = (now - DISCARD_WINDOW) * 1000
-    discards: dict[str, tuple[str, str]] = {}
+    discards = {
+        event.sandbox_id: (event.runner_id, event.job_id) for event in read_discards(receipt_root, start, now * 1000)
+    }
     if any(namespace.namespace == FEEDER_TELEMETRY_NAMESPACE for namespace in log.list_namespaces()):
         events = log.query(
             f"""
@@ -567,11 +582,14 @@ def offline_discards(log: LogClient, now: int) -> tuple[dict[str, float], Counte
             discards.setdefault(match[1], (match[2], row["key"]))
     counts: Counter[str] = Counter()
     accounts: Counter[Account] = Counter()
+    routes: dict[str, Counter[Account]] = defaultdict(Counter)
     for runner, owner in discards.values():
         counts[runner] += 1
         if claimant := CLAIMANT_ACCOUNT.match(owner):
-            accounts[Account(claimant[1])] += 1
-    return {runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts
+            account = Account(claimant["account"])
+            accounts[account] += 1
+            routes[claimant["route"]][account] += 1
+    return DiscardSummary({runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts, routes)
 
 
 def read_route_load(client: IrisClient, log: LogClient, route: Route, now: int) -> AliasLoad | None:
@@ -1235,9 +1253,8 @@ def run_pass(
     rl_closed = Account.RL not in accounts or (shared / HANDOFF_RL_FILE).exists()
     if rl_closed:
         accounts = tuple(account for account in accounts if account != Account.RL)
-    discards, org_discards = offline_discards(log, now)
-    spiking = {account for account in accounts if org_discards[account] >= DISCARD_SPIKE}
-    eligible_accounts = tuple(account for account in accounts if account not in spiking)
+    discard_root = directory / "offline-discards"
+    discards = offline_discards(log, now, discard_root)
     out_root = feeder["out_root"]
     all_routes = tuple(Route(**entry) for entry in feeder["routes"])
     jobs = active_streams(client, all_routes, parent)
@@ -1373,6 +1390,7 @@ def run_pass(
                     "source_pins": [(pin.source, pin.pool_revision, pin.shard_prefix) for pin in runway.source_pins],
                     "release_prefix": runway.release_prefix,
                     "canonical_shards": runway.canonical_shards,
+                    "discard_receipt_root": str(discard_root),
                 },
                 runway.sources,
                 str(handoff_marker) if route.handoff else None,
@@ -1395,15 +1413,19 @@ def run_pass(
         saturation[route.name] = target
         active = jobs[route]
         unfenced = [(job, org) for job, org in active if not stop_marker(out_root, str(job.job_id)).exists()]
+        spiking = discards.backoff(route)
+        eligible_accounts = tuple(account for account in accounts if account not in spiking)
         closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)
-        starting = len(active) != len(unfenced) or any(
+        healthy_active = sum(org not in spiking for _, org in active)
+        healthy_unfenced = [(job, org) for job, org in unfenced if org not in spiking]
+        starting = healthy_active != len(healthy_unfenced) or any(
             job.state is not JobState.RUNNING
             or job.started_at is None
             or (
                 now * 1000 - job.started_at.epoch_ms() < CLAIMANT_WARMUP * 1000
                 and (org not in capacity or sandbox_claimant_id(str(job.job_id)) not in capacity[org].charged)
             )
-            for job, org in unfenced
+            for job, org in healthy_unfenced
         )
         decision = decide_streams(
             route,
@@ -1423,7 +1445,11 @@ def run_pass(
             None,
         )
         if backing_off and not closed_roots and route not in handed_off and len(active) == len(unfenced):
-            decision = StreamDecision("daytona_discard_spike", fence=(backing_off,))
+            decision = (
+                replace(decision, fence=(backing_off,))
+                if decision.start is not None
+                else StreamDecision("daytona_discard_spike", fence=(backing_off,))
+            )
         fence_streams(directory, out_root, route, decision.fence, decision.reason, dry_run=dry_run, lease=lease)
         if decision.start is not None and queue_state is not None:
             launch(route, queue_state, decision)
@@ -1439,6 +1465,7 @@ def run_pass(
             "streams": len(unfenced) - len(decision.fence) + int(decision.start is not None),
             "draining": len(active) - len(unfenced) + len(decision.fence),
             "decision": asdict(reported_decision),
+            "daytona_discard_backoff": sorted(spiking),
             "load": asdict(load) if load else None,
             "target_running_per_worker": target.running_per_worker,
             "open_serving_slots": max(0, int(load.workers * target.running_per_worker - load.running)) if load else None,
@@ -1464,7 +1491,7 @@ def run_pass(
             load,
             standard_decision,
             available,
-            eligible_accounts,
+            tuple(account for account in accounts if account not in discards.backoff(route)),
             measured_running_per_worker=target.running_per_worker,
             fallback_active=fallback_active,
         )
@@ -1486,9 +1513,9 @@ def run_pass(
             "daytona_unobserved_demand": uncharged,
             "legacy_slots_reserved": legacy_reserved,
             "daytona_remaining_budget": available,
-            "daytona_offline_discards_per_hour": discards,
-            "daytona_org_discards_in_window": dict(org_discards),
-            "daytona_org_backoff": sorted(spiking),
+            "daytona_offline_discards_per_hour": discards.per_runner,
+            "daytona_org_discards_in_window": dict(discards.per_account),
+            "daytona_org_backoff": sorted({account for route in routes for account in discards.backoff(route)}),
             "daytona_closed_accounts": [Account.RL] if rl_closed else [],
             "daytona_runner_exclusion": "unsupported",
             "retiring_controllers": retiring,

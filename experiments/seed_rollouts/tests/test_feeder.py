@@ -3,7 +3,9 @@
 
 import asyncio
 import json
+import logging
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -25,6 +27,7 @@ from shellbox.backends.daytona.connection import Account
 from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity, SandboxProfile
 
+from experiments.seed_rollouts.agentic.daytona_discards import OfflineDiscard, record_discards
 from experiments.seed_rollouts.agentic.queue_runner import SandboxDemand, sandbox_demand_path
 from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
 from experiments.seed_rollouts.autobalance import feeder
@@ -156,7 +159,7 @@ async def test_permanent_daytona_inventory_rejection_propagates_without_retry(mo
     assert account_usage.await_count == 1
 
 
-def test_offline_discards_count_native_events_and_unmirrored_logs():
+def test_offline_discards_count_receipts_native_events_and_unmirrored_logs(tmp_path):
     job_id = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
     other_job_id = "/benfeuer/feeder-west/feeder-mistral-west-eval-001122334455"
     log = Mock()
@@ -173,10 +176,33 @@ def test_offline_discards_count_native_events_and_unmirrored_logs():
         ),
     ]
 
-    rates, accounts = feeder.offline_discards(log, now=1_798_489_600)
+    root = StoragePath(str(tmp_path))
+    OfflineDiscard(1_798_489_599_000, job_id, "mirrored", "one").write(root)
+    OfflineDiscard(1_798_489_599_000, other_job_id, "receipt-only", "two").write(root)
+    OfflineDiscard(1_798_487_000_000, job_id, "expired", "one").write(root)
+    discards = feeder.offline_discards(log, now=1_798_489_600, receipt_root=root)
 
-    assert rates == {"one": 2.0, "two": 2.0}
-    assert accounts == {Account.DATA: 1, Account.EVAL: 1}
+    assert discards.per_runner == {"one": 2.0, "two": 4.0}
+    assert discards.per_account == {Account.DATA: 1, Account.EVAL: 2}
+
+
+def test_regional_receipts_back_off_only_the_affected_route_and_account(tmp_path):
+    now = int(time.time()) + 1
+    root = StoragePath(str(tmp_path))
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    job_id = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
+    logger = logging.getLogger("shellbox.backends.daytona.machine")
+    with record_discards(root, job_id):
+        for number in range(feeder.DISCARD_SPIKE):
+            logger.warning(
+                "Discarding offline Daytona sandbox=%s runner_id=%s probe=OPEN", f"sandbox-{number}", "runner"
+            )
+    discards = feeder.offline_discards(log, now, root)
+
+    assert discards.backoff(SimpleNamespace(name="mistral-west")) == {Account.DATA}
+    assert not discards.backoff(SimpleNamespace(name="muse-west"))
 
 
 def test_reservation_credit_matches_claimant_and_all_quota_dimensions():

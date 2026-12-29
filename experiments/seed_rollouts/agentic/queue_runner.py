@@ -40,6 +40,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.pi.install import register_pi_bundle
 from shellbox.backends.daytona.connection import Account
 
+from experiments.seed_rollouts.agentic.daytona_discards import record_discards
 from experiments.seed_rollouts.agentic.runner import (
     PI_INSTALL,
     QueueRow,
@@ -385,6 +386,7 @@ def main() -> None:
     )
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many announced shards per worker.")
     parser.add_argument("--report-sandbox-demand", action="store_true", help="Report remaining demand for one shard.")
+    parser.add_argument("--discard-receipt-root", help="Regional receipt directory for offline Daytona discards.")
     parser.add_argument("--release-prefix", help="Claim entries committed by this family of queue releases.")
     parser.add_argument("--canonical-shards", help="Snapshot of existing queue shard IDs selected by Hublot.")
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
@@ -442,6 +444,8 @@ def main() -> None:
     with ExitStack() as resources, ThreadPoolExecutor(max_workers=shards_in_flight) as pool:
         iris_telemetry.configure(FEEDER_TELEMETRY_SERVICE)
         resources.callback(telemetry.shutdown)
+        if arguments.discard_receipt_root:
+            resources.enter_context(record_discards(StoragePath(arguments.discard_receipt_root), diagnostics["root"]))
         if arguments.pi_bundle:
             directory = resources.enter_context(TemporaryDirectory(prefix="seed155-pi-"))
             preload_pi_bundle(StoragePath(arguments.pi_bundle), Path(directory))
