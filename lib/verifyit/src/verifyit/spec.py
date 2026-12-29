@@ -306,6 +306,8 @@ class StdioSpec:
     min_cases: int = 1
     float_tolerance: float = 1e-6
     workspace: str = DEFAULT_WORKSPACE
+    submission_path: str | None = field(default=None, kw_only=True)
+    """Optional absolute path where a caller places a solver's submitted program."""
 
 
 @dataclass(frozen=True)

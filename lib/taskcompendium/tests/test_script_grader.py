@@ -32,7 +32,7 @@ from shellbox.machine import (
 )
 from shellbox.machine import Machine as ShellboxMachine
 from verifyit.grade import main as verifyit_main
-from verifyit.spec import NumericSpec, WorkspaceStateSpec, parse_spec, render_spec
+from verifyit.spec import NumericSpec, StdioSpec, WorkspaceStateSpec, parse_spec, render_spec
 
 import taskcompendium.runtime.grading as grading
 from taskcompendium.grader import verifyit_package
@@ -100,10 +100,9 @@ class VerifyitImageMachine(ShellboxMachine):
             local_workspace.mkdir()
             await self.machine.download(str(spec.parent), tests)
             if bundled:
-                assert (tests / PurePosixPath(grading.VERIFYIT_RUNTIME).name).is_file()
                 staged_spec = tests / spec.name
                 parsed = parse_spec(staged_spec.read_text())
-                assert isinstance(parsed, WorkspaceStateSpec)
+                assert isinstance(parsed, StdioSpec | WorkspaceStateSpec)
                 staged_spec.write_text(render_spec(replace(parsed, workspace=str(local_workspace))))
             await self.machine.download(workspace, local_workspace)
             code = verifyit_main([str(tests / spec.name), "--workspace", str(local_workspace), "--logs-dir", str(logs)])
@@ -826,4 +825,38 @@ async def test_verifyit_workspace_mode_grades_artifacts_without_a_reply(
         )
     finally:
         await agent.close()
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error
+
+
+@pytest.mark.parametrize(
+    "program,reward",
+    [(" ```python\nprint(sum(map(int, input().split())))\n``` ", 1.0), ("print(0)", 0.0)],
+)
+async def test_verifyit_stdio_grades_code_from_a_chat_reply(program: str, reward: float):
+    package = verifyit_package(
+        StdioSpec(command="python3 solution.py", submission_path="/app/solution.py"),
+        (
+            inline_resource("cases/input_1.txt", b"3 4\n"),
+            inline_resource("cases/output_1.txt", b"7\n"),
+            inline_resource("cases/input_2.txt", b"8 -5\n"),
+            inline_resource("cases/output_2.txt", b"3\n"),
+        ),
+        GraderMachine(environment=GRADER_ENVIRONMENT),
+    )
+    task = TaskSpec(
+        id="add-two-integers",
+        context=ConversationInput(events=(TextMessage(role="user", content="Read two integers and print their sum."),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=package.grader,
+        resources=ResourceGroups(verifier=package.resources),
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+    )
+    task = TaskSpec.model_validate_json(task.model_dump_json())
+
+    result = await grade_in_sandbox(
+        task, answered(task, program), ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE
+    )
+
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error

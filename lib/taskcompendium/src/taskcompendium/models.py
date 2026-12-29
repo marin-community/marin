@@ -313,6 +313,7 @@ class EnvironmentRequirements(MachineRequirements):
         return self
 
 
+FRESH_GRADER_WORKSPACE_ROOTS = (DEFAULT_WORKSPACE, "/workspace")
 GRADER_ROOTS = ("/tests", "/logs/verifier")
 """Paths the grading machine reserves for grader files and verdicts."""
 
@@ -501,14 +502,13 @@ def _require_finite_json(value: JsonValue) -> None:
 
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
-    if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
+    if isinstance(spec, StdioSpec):
+        return spec.submission_path
+    if isinstance(spec, PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
         return None
     if isinstance(spec, ScriptSpec):
         return DEFAULT_OUTPUT
     return spec.output
-
-
-WORKSPACE_STATE_ROOTS = frozenset({DEFAULT_WORKSPACE, "/workspace"})
 
 
 class VerifyitGrader(BaseModel):
@@ -528,10 +528,22 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        if isinstance(spec, StdioSpec) and spec.submission_path is not None:
+            submission = PurePosixPath(normalized_absolute_path(spec.submission_path))
+            workspace = PurePosixPath(normalized_absolute_path(spec.workspace))
+            if (
+                not isinstance(self.placement, GraderMachine)
+                or not any(workspace.is_relative_to(root) for root in FRESH_GRADER_WORKSPACE_ROOTS)
+                or not submission.is_relative_to(workspace)
+                or submission == workspace
+                or self.placement.collect
+                or self.placement.artifacts
+            ):
+                raise ValueError("A stdio reply needs an isolated grading machine and a path within its workspace")
         if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
             workspace = PurePosixPath(spec.workspace)
             if (
-                not any(workspace.is_relative_to(root) for root in WORKSPACE_STATE_ROOTS)
+                not any(workspace.is_relative_to(root) for root in FRESH_GRADER_WORKSPACE_ROOTS)
                 or ".." in workspace.parts
                 or self.placement.collect
                 or not self.placement.artifacts
