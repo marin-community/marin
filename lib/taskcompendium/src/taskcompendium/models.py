@@ -39,6 +39,7 @@ from verifyit.spec import (
     ScriptSpec,
     Spec,
     StdioSpec,
+    WorkspaceStateSpec,
     spec_from_table,
     upgrade_judge_table,
 )
@@ -500,7 +501,7 @@ def _require_finite_json(value: JsonValue) -> None:
 
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
-    if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec):
+    if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
         return None
     if isinstance(spec, ScriptSpec):
         return DEFAULT_OUTPUT
@@ -663,7 +664,7 @@ def grader_workspace(grader: Grader) -> str | None:
         return grader.cwd
     if isinstance(grader, VerifyitGrader):
         spec = verifyit_spec(grader)
-        if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | ScriptSpec):
+        if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | ScriptSpec | WorkspaceStateSpec):
             return spec.workspace
     return DEFAULT_WORKSPACE
 

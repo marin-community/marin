@@ -44,6 +44,7 @@ class Mode(StrEnum):
     IFEVAL = "ifeval"
     REASONING_GYM = "reasoning-gym"
     STDIO = "stdio"
+    WORKSPACE_STATE = "workspace_state"
     PYTEST = "pytest"
     JUNIT = "junit"
     GOTEST = "gotest"
@@ -308,6 +309,14 @@ class StdioSpec:
 
 
 @dataclass(frozen=True)
+class WorkspaceStateSpec:
+    """Grade a stopped worker against private declarative filesystem assertions."""
+
+    manifest: str = "workspace-state.json"
+    workspace: str = DEFAULT_WORKSPACE
+
+
+@dataclass(frozen=True)
 class PytestSpec:
     paths: tuple[str, ...] = ()
     args: tuple[str, ...] = ()
@@ -546,6 +555,7 @@ Spec = (
     | IfevalSpec
     | ReasoningGymSpec
     | StdioSpec
+    | WorkspaceStateSpec
     | PytestSpec
     | JunitSpec
     | GotestSpec
@@ -622,6 +632,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     ),
     Mode.REASONING_GYM: ModeDescriptor(ReasoningGymSpec, "grade_reasoning_gym"),
     Mode.STDIO: ModeDescriptor(StdioSpec, "grade_stdio"),
+    Mode.WORKSPACE_STATE: ModeDescriptor(WorkspaceStateSpec, "grade_workspace_state"),
     Mode.PYTEST: ModeDescriptor(PytestSpec, "grade_pytest"),
     Mode.JUNIT: ModeDescriptor(JunitSpec, "grade_junit"),
     Mode.GOTEST: ModeDescriptor(GotestSpec, "grade_gotest"),
