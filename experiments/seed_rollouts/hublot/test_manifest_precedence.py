@@ -30,6 +30,7 @@ def _write_rollout_parquet(
     grade: float | None,
     outcome: str,
     error_class: str | None = None,
+    completion_tokens: int = 200,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     n = len(KEYS)
@@ -46,7 +47,7 @@ def _write_rollout_parquet(
             "grade": pa.array([grade] * n, type=pa.float64()),
             "error_class": pa.array([error_class] * n, type=pa.string()),
             "prompt_tokens": pa.array([100] * n, type=pa.int64()),
-            "completion_tokens": pa.array([200] * n, type=pa.int64()),
+            "completion_tokens": pa.array([completion_tokens] * n, type=pa.int64()),
             "turns": pa.array([2] * n, type=pa.int64()),
             "wall_seconds": pa.array([10.0] * n, type=pa.float64()),
             "transcript": pa.array(
@@ -196,3 +197,30 @@ def test_graded_queue_child_repairs_an_ungraded_canonical_parent(tmp_path: Path)
     with viewer_store._connect() as connection:
         rows = connection.execute("SELECT shard_id, grade FROM rollouts").fetchall()
     assert [tuple(row) for row in rows] == [(parent, 0.0)] * len(KEYS)
+
+
+def test_infra_only_pack_stays_in_history_without_entering_production(tmp_path: Path) -> None:
+    root = tmp_path / "agentic"
+    sid = "v62-programgym_programgym_1648__inkling-2-small-h100__001"
+    pack = root / "rollouts" / f"{sid}.parquet"
+    _write_agentic_manifest(root / "manifest.v62.parquet", [sid])
+    _write_rollout_parquet(
+        pack, shard_id=sid, grade=None, outcome="infra_error", error_class="ConnectionError", completion_tokens=0
+    )
+    st = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(root),
+        configure_s3=False,
+    )
+    st.refresh()
+    with st._connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM rollout_rows").fetchone()[0] == len(KEYS)
+        assert conn.execute("SELECT COUNT(*) FROM rollouts").fetchone()[0] == 0
+
+    _write_rollout_parquet(pack, shard_id=sid, grade=1.0, outcome="graded")
+    os.utime(pack, (time.time() + 60, time.time() + 60))
+    st.refresh()
+    with st._connect() as conn:
+        rows = conn.execute("SELECT grade, completion_tokens FROM rollouts").fetchall()
+    assert [(row["grade"], row["completion_tokens"]) for row in rows] == [(1.0, 200)] * len(KEYS)

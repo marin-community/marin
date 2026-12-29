@@ -1930,11 +1930,20 @@ class SeedRolloutStore:
         return digest, records
 
     def _materialize_rollouts(self, conn: sqlite3.Connection) -> None:
-        """Use a graded supplemental attempt when the approved attempt is ungraded."""
+        """Materialize production rollouts while preserving raw attempts for diagnostics."""
         conn.execute("DELETE FROM rollouts")
         conn.execute(
             """
-            WITH matched_overlays AS (
+            WITH infra_only_packs AS (
+                SELECT parquet_path
+                FROM rollout_rows
+                WHERE mode = 'agentic'
+                GROUP BY parquet_path
+                HAVING MIN(CASE WHEN outcome IN ('infra_error', 'unavailable')
+                                  AND grade IS NULL AND COALESCE(completion_tokens, 0) = 0
+                                THEN 1 ELSE 0 END) = 1
+            ),
+            matched_overlays AS (
                 SELECT r.rowid AS raw_id, o.*
                 FROM grade_overlays o
                 JOIN rollout_rows r
@@ -1978,6 +1987,8 @@ class SeedRolloutStore:
                 LEFT JOIN indexed_files f ON f.path = r.parquet_path
                 LEFT JOIN shards s ON s.shard_id = r.shard_id
                 LEFT JOIN shards sf ON sf.shard_id = f.shard_id
+                LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
+                WHERE failures.parquet_path IS NULL
             ),
             selected AS (
                 SELECT COALESCE(
