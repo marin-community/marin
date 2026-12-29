@@ -34,6 +34,7 @@ from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.config import parse_task_config
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
@@ -149,6 +150,9 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 repo=RELEASE_REPO,
                 revision=RELEASE_REVISION,
                 expected_rows=COUNT,
+                # The sealed cohort is the repaired training release of SWE-rebench-V2.1 that the
+                # catalog already served as training data; a locator states no use of its own.
+                intended_use=IntendedUse.TRAIN,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
