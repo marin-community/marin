@@ -55,12 +55,10 @@ from verifyit.spec import GotestSpec, JunitSpec, Spec, TestIdMatching, render_sp
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
 from experiments.post_training.task_curation.datasets.harbor_cohorts import image_digest
 from experiments.post_training.task_curation.datasets.swesmith.profiles import (
-    BAZEL_REPORT,
-    BAZEL_REPOSITORIES,
     GO_PROFILES,
     JAVA_PROFILES,
-    JUNIT_REPORT,
     TestProfile,
+    report_glob,
     repository_key,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import TEST_SH_REWARD
@@ -190,7 +188,7 @@ def _rejection(data: dict, language: Language) -> str | None:
         return "missing_instance_id"
     if not str(data.get("image_name") or ""):
         return "missing_image_name"
-    if not isinstance(data.get("patch"), str):
+    if not isinstance(data.get("patch"), str) or not data["patch"].strip():
         return "missing_mutation_patch"
     for field in ("FAIL_TO_PASS", "PASS_TO_PASS"):
         ids = data.get(field)
@@ -261,7 +259,7 @@ def checkout_command(instance_id: str, workdir: str = WORKDIR) -> str:
             # The release's images were cloned before the instance branches were pushed, which is why
             # the source's own harness fetches the branch before it checks the instance out.
             f"if ! git checkout --force --quiet {branch} 2>/dev/null; then",
-            f"  git fetch --quiet --no-tags origin {branch} || git fetch --quiet --no-tags origin",
+            f"  git fetch --quiet --no-tags origin {branch}",
             f"  git checkout --force --quiet {branch} 2>/dev/null || git checkout --force --quiet FETCH_HEAD",
             "fi",
             "git checkout --force --quiet HEAD~1",
@@ -318,7 +316,7 @@ def verifier_spec(state: ConversionState) -> Spec:
     # ``|| true``, and a Maven line exits 1 on a failing suite, which the junit mode accepts.
     return JunitSpec(
         command=_shell_command(state.profile.command),
-        report=BAZEL_REPORT if repository_key(state.repository) in BAZEL_REPOSITORIES else JUNIT_REPORT,
+        report=report_glob(repository_key(state.repository)),
         must_pass=state.fail_to_pass,
         must_not_break=state.pass_to_pass,
         setup=restore_command(JAVA_TEST_PATH),

@@ -134,6 +134,7 @@ def test_the_verifier_grades_the_released_java_ids_by_name_in_a_restored_tree():
     assert spec.report == "**/TEST-*.xml"
     assert spec.workspace == "/testbed"
     assert spec.setup == restore_command(JAVA_TEST_PATH)
+    assert spec.setup != restore_command(GO_TEST_PATH)
 
 
 def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
@@ -146,6 +147,7 @@ def test_the_go_verifier_runs_the_released_suite_and_grades_bare_test_names():
     assert spec.must_not_break == ("TestRouting",)
     assert spec.id_matching is Matching.NAME_ONLY
     assert spec.setup == restore_command(GO_TEST_PATH)
+    assert spec.setup != restore_command(JAVA_TEST_PATH)
 
 
 def test_the_verifier_carries_the_runner_script_and_the_bug_patch():
@@ -179,6 +181,8 @@ def test_a_row_the_release_cannot_grade_is_a_source_defect():
     assert isinstance(no_target, ImportRejection) and no_target.reason == "no_fail_to_pass"
     blank_id = _convert("go", _row("go", PASS_TO_PASS=["TestRouting", " "]))
     assert isinstance(blank_id, ImportRejection) and blank_id.reason == "malformed_pass_to_pass"
+    no_mutation = _convert("java", _row(patch="  "))
+    assert isinstance(no_mutation, ImportRejection) and no_mutation.reason == "missing_mutation_patch"
 
 
 def test_a_go_row_grades_its_tests_and_drops_the_packages_own_fail_line():
