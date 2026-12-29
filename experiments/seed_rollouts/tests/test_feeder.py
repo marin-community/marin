@@ -143,7 +143,7 @@ async def test_daytona_inventory_recovers_headroom_after_a_listing_failure(monke
     monkeypatch.setattr(feeder.asyncio, "sleep", sleep)
     capacity = await feeder.daytona_capacity((Account.DATA,))
 
-    assert capacity[Account.DATA].headroom == 10
+    assert capacity[Account.DATA].headroom == 8
     assert capacity[Account.DATA].counts["compute_charged"] == 10
     assert sleep.await_count == 1 and sleep.await_args.args[0] > 0
 

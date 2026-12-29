@@ -29,7 +29,7 @@ from iris.client.client import IrisClient, iris_ctx
 from iris.client.workload import JobStatus
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, JobName, ResourceSpec
-from iris.resources.state import JobState, is_job_finished
+from iris.resources.state import JobState, TaskState, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
@@ -98,6 +98,11 @@ HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
 HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"
 HANDOFF_188_FILE = "handoff-188.json"
 HANDOFF_RL_FILE = "handoff-rl.json"
+R13_JOB_PREFIX = f"/{OWNER}/sft2-rl-mochi-r13"
+RL_PROJECT_CPU_LIMIT = 3000
+RL_R13_CPU_RESERVE = 1200
+DATA_RESERVE = 0.25
+EVAL_RESERVE = 0.20
 HUBLOT_SAMPLE_FILE = "hublot.json"
 FLEET_FILE = "fleet.json"
 CONTROLLER_OWNER_FILE = "controller-owner.json"
@@ -473,6 +478,47 @@ def publish_approved_fleet(config: dict, shared: StoragePath, cluster: str) -> N
     record(shared / cluster, "actions", {"action": "publish_fleet", "path": str(path)}, dry_run=False)
 
 
+def rl_headroom(capacity: DaytonaCapacity) -> int:
+    """Bound new RL sandboxes by physical quota, r13 headroom, and charged rollout CPUs."""
+    free_cpu = capacity.resources["cpu"]["remaining"]
+    project_cpu = sum(allocation.cpu for allocation in capacity.charged.values())
+    return max(
+        0,
+        min(
+            capacity.headroom,
+            int((free_cpu - RL_R13_CPU_RESERVE) // PROFILE.cpu),
+            (RL_PROJECT_CPU_LIMIT - project_cpu) // PROFILE.cpu,
+        ),
+    )
+
+
+def r13_drain_requested(client: IrisClient, shared: StoragePath, cluster: str, *, dry_run: bool) -> bool:
+    """Share a training hold from the peer hosting r13 until that peer sees its root end."""
+    directory = shared / "r13-training"
+    status_path = directory / f"{cluster}.json"
+    previous = (read_shared_snapshot(status_path) or {}).get("roots", [])
+    observed = client.list_jobs(prefix=R13_JOB_PREFIX)
+    by_root = {str(job.job_id): job for job in observed if job.job_id.is_root}
+    running = {
+        "/" + "/".join(str(job.job_id).strip("/").split("/")[:2])
+        for job in observed
+        if job.state is JobState.RUNNING
+        and job.resources.device is not None
+        and job.task_state_counts.get(TaskState.RUNNING, 0) > 0
+    }
+    held = sorted(
+        root for root in running.union(previous) if root not in by_root or not is_job_finished(by_root[root].state)
+    )
+    if held != previous and not dry_run:
+        directory.mkdirs()
+        status_path.write_text(json.dumps({"roots": held}))
+    return bool(held) or any(
+        (read_shared_snapshot(directory / f"{peer}.json") or {}).get("roots")
+        for peer in CLUSTER_REGIONS
+        if peer != cluster
+    )
+
+
 async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, DaytonaCapacity]:
     async def read(account: Account) -> tuple[Account, DaytonaCapacity]:
         connection = DaytonaConnection(api_key=require_secret(ACCOUNT_KEY_ENVS[account]))
@@ -500,11 +546,15 @@ async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, Dayto
                 logger.warning("Retrying Daytona inventory for %s (%s) in %.2f seconds", account, reason, delay)
                 await asyncio.sleep(delay)
             else:
-                report = usage_report(usage, PROFILE)["regions"][DAYTONA_TARGET]
+                reserve = {Account.DATA: DATA_RESERVE, Account.EVAL: EVAL_RESERVE, Account.RL: 0.0}[account]
+                report = usage_report(usage, PROFILE, headroom=reserve)["regions"][DAYTONA_TARGET]
                 region = next(region for region in usage.regions if region.region == DAYTONA_TARGET)
-                return account, DaytonaCapacity(
+                capacity = DaytonaCapacity(
                     report["max_concurrency"]["limit"], report["sandboxes"], region.labelled_compute, report["resources"]
                 )
+                if account is Account.RL:
+                    capacity = replace(capacity, headroom=rl_headroom(capacity))
+                return account, capacity
         raise AssertionError("Inventory attempts exhausted")
 
     return dict(await asyncio.gather(*(read(account) for account in accounts)))
@@ -1326,9 +1376,10 @@ def run_pass(
     rates = update_throughput(shared, cluster, rate_window, dry_run=dry_run)
     feeder = config["feeder"]
     accounts = tuple(Account(account) for account in feeder["sandbox_accounts"])
-    rl_closed = Account.RL not in accounts or (shared / HANDOFF_RL_FILE).exists()
-    if rl_closed:
-        accounts = tuple(account for account in accounts if account != Account.RL)
+    rl_enabled = Account.RL in accounts
+    r13_draining = rl_enabled and r13_drain_requested(client, shared, cluster, dry_run=dry_run)
+    rl_closed = not rl_enabled or r13_draining or (shared / HANDOFF_RL_FILE).exists()
+    eligible = tuple(account for account in accounts if account is not Account.RL or not rl_closed)
     discard_root = directory / "offline-discards"
     discards = offline_discards(log, now, discard_root)
     out_root = feeder["out_root"]
@@ -1379,6 +1430,15 @@ def run_pass(
     previous_reservation = read_shared_snapshot(reservation_path) or {}
     last_launch = dict(previous_reservation.get("last_launch", {}))
     regional_streams = [jobs, *(active_streams(client, all_routes, JobName.from_string(root)) for root in retiring)]
+    if r13_draining:
+        for streams in regional_streams:
+            for route, active in streams.items():
+                roots = tuple(
+                    str(job.job_id)
+                    for job, account in active
+                    if account is Account.RL and not stop_marker(out_root, str(job.job_id)).exists()
+                )
+                fence_streams(directory, out_root, route, roots, "r13_training", dry_run=dry_run, lease=lease)
     widths = claimant_reservations(
         regional_streams, previous_reservation.get("launch_widths", previous_reservation.get("claimants", {}))
     )
@@ -1390,11 +1450,20 @@ def run_pass(
     total_reserved = reserved.copy()
     for peer in peers:
         snapshot = read_shared_snapshot(reservation_path.parent / f"{peer}.json")
-        if snapshot is not None and now - snapshot["time"] < REGIONAL_RESERVATION_TTL:
-            for account in available:
+        if snapshot is None:
+            continue
+        fresh = now - snapshot["time"] < REGIONAL_RESERVATION_TTL
+        for account in available:
+            if not fresh and account is not Account.RL:
+                continue
+            peer_claimants = snapshot.get("claimants", {}).get(account, {})
+            if account is Account.RL:
+                # Keep actual RL commitments until the source region reconciles its live children.
+                total_reserved[account] += sum(peer_claimants.values())
+            else:
                 total_reserved[account] += snapshot["slots"].get(account, 0)
-                if account in all_claimants:
-                    all_claimants[account].update(snapshot.get("claimants", {}).get(account, {}))
+            if account in all_claimants:
+                all_claimants[account].update(peer_claimants)
     credited = {
         account: reservation_credit(all_claimants[account], limits.charged) for account, limits in capacity.items()
     }
@@ -1406,7 +1475,7 @@ def run_pass(
         if not dry_run:
             check_admission(lease)
             slots = dict(reserved)
-            if rl_closed and cluster == RNO_CLUSTER:
+            if not rl_enabled and cluster == RNO_CLUSTER:
                 slots[Account.RL] = ACCOUNT_LIMITS[Account.RL].regions[DAYTONA_TARGET].cpu
             reservation_path.write_text(
                 json.dumps(
@@ -1499,7 +1568,7 @@ def run_pass(
         active = jobs[route]
         unfenced = unfenced_by_route[route]
         spiking = discards.backoff(route)
-        eligible_accounts = discards.eligible_accounts(route, accounts)
+        eligible_accounts = discards.eligible_accounts(route, eligible)
         closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)
         healthy_unfenced = [(job, org) for job, org in unfenced if org not in spiking]
         starting = any(
@@ -1583,7 +1652,7 @@ def run_pass(
             load,
             standard_decision,
             available,
-            discards.eligible_accounts(route, accounts),
+            discards.eligible_accounts(route, eligible),
             measured_running_per_worker=target.running_per_worker,
             fallback_active=fallback_active,
         )
@@ -1609,6 +1678,7 @@ def run_pass(
             "daytona_org_discards_in_window": dict(discards.per_account),
             "daytona_org_backoff": sorted({account for route in routes for account in discards.backoff(route)}),
             "daytona_closed_accounts": [Account.RL] if rl_closed else [],
+            "r13_training_hold": r13_draining,
             "daytona_runner_exclusion": "unsupported",
             "retiring_controllers": retiring,
             "teachers": {teacher: asdict(report) for teacher, report in queue_reports.items()},
