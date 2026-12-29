@@ -13,12 +13,12 @@ script; it imports nothing from Marin and reads its configuration from ``VERIFY_
 
 The grader always scores: a document that does not compile, a compile that exceeds its time limit, an
 answer with no figure, and a reference the environment cannot compile all score ``0.0`` with a reason
-instead of exiting nonzero. Only a missing ``pdflatex`` is an environment failure, which exits
-nonzero so the runtime reports infrastructure rather than a zero.
+instead of exiting nonzero. A missing ``pdflatex`` and a configuration that declares no absolute
+``answer_path`` are a broken environment and a malformed task, which exit nonzero so the runtime
+reports those instead of a zero.
 
 The answer file is the task's own declaration: the grader reads ``answer_path`` from
-``VERIFY_TASK_CONFIG`` and names no fallback, so it can never read a workspace file the prompt did not
-ask for.
+``VERIFY_TASK_CONFIG``.
 """
 
 import io

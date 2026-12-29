@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The shipped Praha TikZ grader scores every answer and never exits nonzero."""
+"""The shipped Praha TikZ grader scores every answer, and reports a task or toolchain defect instead."""
 
 import io
 import json

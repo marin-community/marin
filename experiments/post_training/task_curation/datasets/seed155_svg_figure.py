@@ -9,8 +9,7 @@ rasterizes to an empty canvas does not count. Grading runs as a script in the ag
 needs only ``rsvg-convert`` and Pillow from the environment.
 
 The answer file is the task's own declaration: the grader reads ``answer_path`` from
-``VERIFY_TASK_CONFIG`` and names no fallback, so it can never read a workspace file the prompt did not
-ask for.
+``VERIFY_TASK_CONFIG`` and treats a configuration that declares no absolute path as a malformed task.
 """
 
 import io
