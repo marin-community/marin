@@ -367,13 +367,16 @@ def decide_fallback_stream(
 
 
 def admission_priority(
-    load: AliasLoad | None, runway: QueueRunway | None, active_streams: int, last_launch: int
-) -> tuple[bool, int, bool, int]:
-    """Favor archive recovery, then give ready idle routes in each stream tier first access."""
+    route: Route, load: AliasLoad | None, runway: QueueRunway | None, active_streams: int, last_launch: int
+) -> tuple[bool, bool, bool, float, float, int]:
+    """Favor archive recovery and then serving headroom per replica."""
     has_work = runway is not None and runway.unclaimed_tasks > 0
     resumes = has_work and runway is not None and runway.unclaimed_archive_resumes > 0
-    idle = has_work and load is not None and load.workers > 0 and load.running == 0 and load.waiting == 0
-    return not resumes, active_streams, not idle, last_launch
+    if load is None or load.workers <= 0:
+        return not resumes, active_streams > 0, True, float("inf"), float("inf"), last_launch
+    idle = has_work and load.running == 0 and load.waiting == 0
+    utilization = load.running / (load.workers * max(1, route.running_per_worker))
+    return not resumes, active_streams > 0, not idle, utilization, active_streams / load.workers, last_launch
 
 
 def rate_between(previous: RateSample | None, current: RateSample) -> dict[str, float]:
@@ -1465,6 +1468,7 @@ def run_pass(
     for route in sorted(
         routes,
         key=lambda route: admission_priority(
+            route,
             route_loads[route],
             queue_reports.get(route_queues[route]),
             len(unfenced_by_route[route]),

@@ -511,7 +511,7 @@ def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
     eligible = [(serving_deepseek, busy), (empty_muse, idle)]
     headroom = {Account.EVAL: 9}
     starts = []
-    for route, load in sorted(eligible, key=lambda item: feeder.admission_priority(item[1], work, 0, 0)):
+    for route, load in sorted(eligible, key=lambda item: feeder.admission_priority(*item, work, 0, 0)):
         decision = decide_streams(
             route,
             load,
@@ -527,10 +527,43 @@ def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
             headroom[decision.start] -= route.concurrency
 
     assert starts == ["muse-w2"]
-    assert feeder.admission_priority(busy, replace(work, unclaimed_archive_resumes=1), 0, 0) < (
-        feeder.admission_priority(idle, work, 0, 0)
+    assert feeder.admission_priority(serving_deepseek, busy, replace(work, unclaimed_archive_resumes=1), 0, 0) < (
+        feeder.admission_priority(empty_muse, idle, work, 0, 0)
     )
-    assert feeder.admission_priority(idle, work, 0, 1) < feeder.admission_priority(idle, work, 0, 2)
+    assert feeder.admission_priority(empty_muse, idle, work, 0, 1) < feeder.admission_priority(
+        empty_muse, idle, work, 0, 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("teacher", "workers", "running", "worker_target", "expected"),
+    [
+        ("ergo", 1, 13, 35, "mistral"),
+        ("inkling", 1, 1, 16, "inkling"),
+    ],
+)
+def test_admission_fills_the_less_loaded_teacher_replicas(teacher, workers, running, worker_target, expected):
+    wide_mistral = replace(MISTRAL, running_per_worker=16, concurrency=8)
+    challenger = replace(MISTRAL, teacher=teacher, running_per_worker=worker_target, concurrency=8)
+    wide_load = replace(WEST_LOAD, workers=4, running=17, waiting=0)
+    challenger_load = replace(WEST_LOAD, workers=workers, running=running, waiting=0)
+    work = feeder.QueueRunway("teacher", "/queue", "/receipt", (), (), 10, 0, 0, 320, None, None)
+
+    eligible = [(challenger, challenger_load, 1), (wide_mistral, wide_load, 2)]
+    route, load, _ = min(eligible, key=lambda item: feeder.admission_priority(item[0], item[1], work, item[2], 0))
+    decision = decide_streams(
+        route,
+        load,
+        (),
+        starting=False,
+        unclaimed_tasks=work.unclaimed_tasks,
+        headroom={Account.EVAL: 8},
+        handed_off=False,
+        account_priority=(Account.EVAL,),
+    )
+
+    assert route.teacher == expected
+    assert decision.start is Account.EVAL
 
 
 def test_waiting_requests_fence_one_owned_stream():

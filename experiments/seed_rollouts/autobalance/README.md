@@ -173,8 +173,10 @@ reserves the part of that demand the provider inventory has yet to charge. Older
 their launch allowance through handoff. A provider inventory failure defers admission and
 offline-runner backoff is reported separately from the measured quota. Use `--wait-for-controller`
 when migrating a legacy controller that uses the regional lease and has no ownership record.
-Within a group of routes with the same number of streams, ready idle routes with queued work
-take priority, with ties going to the route that has waited longest since its last launch.
+Archive resumes take priority. Among routes without a resume, the feeder tries routes without
+an active stream first. Within each group, it favors idle and lightly loaded routes based on
+serving utilization and active streams per replica. Otherwise equal routes are ordered by time
+since their last launch.
 When recovering saved archive rows into a partial rollout object during a migration, call
 `TeacherQueue.request_archive_resume` for that shard. The queue prioritizes the resumed shard
 among eligible work and the next claimant skips its already saved task keys.
