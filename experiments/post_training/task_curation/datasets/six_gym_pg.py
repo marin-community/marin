@@ -5,8 +5,9 @@
 
 The train split pairs user issue descriptions and buggy SQL with a PostgreSQL database, a
 ground-truth solution and Python test cases. Each task runs in a digest-pinned image that carries
-its database dump; the agent writes repaired SQL statements to ``/workspace/solution.sql`` and a
-fresh grader machine runs the source's own test cases against a fresh copy of the database.
+its database dump; the agent writes repaired SQL statements to ``/workspace/solution.sql``, a fresh
+grader machine collects that file and runs the source's own test cases against a fresh copy of the
+database, and every grading run executes inside one transaction that is rolled back.
 """
 
 import json
@@ -21,10 +22,12 @@ from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, shipped_files
 from taskcompendium.models import (
     AnswerType,
+    ArtifactKind,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
+    MissingArtifactPolicy,
     PlainText,
     ResourceGroups,
     RewardFile,
@@ -32,6 +35,7 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     TextMessage,
+    VerifierArtifact,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
@@ -48,8 +52,9 @@ DATASET = "six-gym-pg-1.5"
 REPO = "birdsql/six-gym-pg-1.5"
 REVISION = "99f31e959bfbfdf90d57ad3c197b887cb3a48e73"
 SOURCE_ID = source_identifier(SourceOrigin.BIRDSQL, DATASET, "train", None)
-VERSION = "2026.12.25.1"
+VERSION = "2026.12.28.1"
 GRADE_SCRIPT_PATH = Path(__file__).with_name("six_gym_pg_grade.py")
+TRANSACTIONS_PATH = Path(__file__).with_name("six_gym_pg_transactions.py")
 EVALUATOR_ROOT = Path(__file__).with_name("six_gym_pg_eval")
 README_SHA256 = "012afea409930b1ea76dd12998de99c79a8efc3d39f853788dd2ea025483f3e9"
 WORKSPACE = "/workspace"
@@ -111,7 +116,10 @@ SETUP_ROLE_STATEMENTS = (
     # The role every submission runs as: it owns the task's databases, and it holds no server-file,
     # server-program, or role administration privilege, so submitted SQL cannot read the grader's staged
     # oracle or run programs. pg_signal_backend lets the evaluator's own reset terminate its connections.
+    # The ALTER runs after the CREATE because images that already carry the role reject a second CREATE,
+    # and the evaluator's reset copies the template as this role, which needs CREATEDB every time.
     "CREATE ROLE root WITH LOGIN CREATEDB PASSWORD '123123'",
+    "ALTER ROLE root WITH LOGIN CREATEDB PASSWORD '123123'",
     "GRANT pg_signal_backend TO root",
 )
 
@@ -142,6 +150,10 @@ def _setup_command(db_id: str) -> str:
         f'-d {db_id}_template -f "$f" -q >/dev/null 2>&1 || true; done; '
         "psql -h 127.0.0.1 -U postgres "
         f"-d {db_id}_template -c 'REASSIGN OWNED BY postgres TO root' >/dev/null 2>&1 || true; "
+        # CREATE DATABASE ... TEMPLATE copies a database only for its owner, so the task's role must own
+        # the template before it creates its own copy; without this the copy fails and no database exists.
+        f"psql -h 127.0.0.1 -U postgres -d postgres -c 'ALTER DATABASE {db_id}_template OWNER TO root' "
+        ">/dev/null 2>&1 || true; "
         f"createdb -h 127.0.0.1 -U root {db_id} --template={db_id}_template >/dev/null 2>&1 || true"
     )
 
@@ -195,7 +207,8 @@ def _prompt(data: dict) -> str:
         "",
         f"PostgreSQL is running locally on 127.0.0.1:5432; database `{data['db_id']}` is ready "
         "for user `root` with password `123123`.",
-        f"Write your final SQL statements to `{SOLUTION_PATH}` (plain SQL, no markdown fences).",
+        f"Write your repaired SQL statements to `{SOLUTION_PATH}` as plain SQL with no markdown fences.",
+        f"The grader reads only `{SOLUTION_PATH}`; a submission without that file scores zero.",
     ]
     return "\n".join(parts)
 
@@ -247,7 +260,17 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
         cwd="/",
-        placement=GraderMachine(environment=environment),
+        placement=GraderMachine(
+            environment=environment,
+            artifacts=(
+                VerifierArtifact(
+                    source=SOLUTION_PATH,
+                    target=SOLUTION_PATH,
+                    kind=ArtifactKind.FILE,
+                    missing=MissingArtifactPolicy.SKIP,
+                ),
+            ),
+        ),
         answer_path=None,
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
         timeout=600.0,
@@ -264,6 +287,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         resources=ResourceGroups(
             verifier=(
                 *grade_script(GRADE_SCRIPT_PATH, *EVALUATOR_RESOURCES),
+                inline_resource("six_gym_pg_transactions.py", TRANSACTIONS_PATH.read_bytes()),
                 inline_resource("meta.json", json.dumps(meta, allow_nan=False, sort_keys=True).encode()),
             )
         ),
