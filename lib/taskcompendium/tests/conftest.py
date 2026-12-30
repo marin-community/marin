@@ -19,6 +19,7 @@ class JudgeServer(ThreadingHTTPServer):
     requests: list[dict]
     authorization: list[str | None]
     reply: str
+    responses: list[tuple[str, str]]
     status_code: int
 
 
@@ -28,6 +29,7 @@ class JudgeHandler(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
         server.authorization.append(self.headers.get("Authorization"))
+        content, finish_reason = server.responses.pop(0) if server.responses else (server.reply, "stop")
         body = json.dumps(
             {
                 "id": "chatcmpl-fixture",
@@ -37,8 +39,8 @@ class JudgeHandler(BaseHTTPRequestHandler):
                 "choices": [
                     {
                         "index": 0,
-                        "message": {"role": "assistant", "content": server.reply},
-                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": content},
+                        "finish_reason": finish_reason,
                     }
                 ],
             }
@@ -72,6 +74,7 @@ def judge_server():
     server.requests = []
     server.authorization = []
     server.reply = "PASS"
+    server.responses = []
     server.status_code = 200
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

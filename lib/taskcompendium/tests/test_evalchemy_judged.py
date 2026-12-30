@@ -11,6 +11,7 @@ from verifyit.grade import Status
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 
 from taskcompendium.importers.evalchemy.judge_prompts import (
+    aa_lcr_spec,
     financebench_spec,
     simpleqa_spec,
     simpleqa_verified_spec,
@@ -107,3 +108,22 @@ def test_simpleqa_verified_reads_typed_source_metadata_in_file_order(tmp_path):
         "requires_reasoning": True,
         "urls": "u0",
     }
+
+
+def test_aa_lcr_judge_retries_truncated_reasoning_and_strips_think_block(judge_server, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    judge_server.responses = [
+        ("", "length"),
+        ('<think>Comparing the candidate answer with Article 99.</think>\n{"verdict": "CORRECT"}', "stop"),
+    ]
+    spec = aa_lcr_spec("Which article sets the fine cap?", "Article 99")
+    connection = JudgeConnection(
+        f"http://127.0.0.1:{judge_server.server_port}/v1", "fixture-key", default_model="zai-org/GLM-5.3-Flash"
+    )
+
+    verdict = grade_judge_candidate(spec, "Final answer: Article 99", connection=connection)
+
+    assert verdict.status is Status.SCORED
+    assert verdict.reward == 1.0
+    assert verdict.detail["metrics"] == {"accuracy": 1.0, "judge_failed": 0.0}
+    assert [req["max_completion_tokens"] for req in judge_server.requests] == [8192, 16384]

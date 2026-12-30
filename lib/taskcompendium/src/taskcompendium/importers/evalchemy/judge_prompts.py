@@ -511,8 +511,10 @@ def aa_lcr_spec(question: str, answer: str) -> JudgeSpec:
         label_scan="json",
         label_field="verdict",
         label_case="upper",
-        max_completion_tokens=2048,
-        request_timeout=120,
+        strip_reasoning_blocks=True,
+        max_completion_tokens=8192,
+        incomplete_retry_tokens=16384,
+        request_timeout=300,
         transport_attempts=3,
-        transport_budget=360,
+        transport_budget=900,
     )
