@@ -100,6 +100,15 @@ rather than a runtime default; the registry cannot re-resolve it per cluster.
 """
 
 _FULL_REVISION = re.compile(r"[0-9a-f]{40}")
+_COMMIT_REVISION = re.compile(r"[0-9a-f]{7,40}")
+"""A commit the Hub resolves, abbreviated or full.
+
+A registration downloads the revision its source pins, and the Hub answers an
+abbreviated commit exactly as it answers its full form while refusing an ambiguous
+prefix instead of choosing a commit; a branch or tag would move under the pin. An
+exclusion publishes its revision as evidence, so it keeps the full form and drops a
+short one to the dataset root.
+"""
 
 EXCLUSION_DATASETS = frozenset({"Min-Li/marin-sft-data-audit", "ricdomolm/CalibForge-decontaminated"})
 """Datasets a conversion reads to drop the rows its owner audited out.
@@ -517,8 +526,8 @@ def all_sft_registrations() -> dict[str, SftRegistration]:
             raise ValueError(f"SFT registration names an unregistered source: {name}")
         if registration.registry_source != name:
             raise ValueError(f"SFT registration key differs from its source: {name}")
-        if _FULL_REVISION.fullmatch(registration.revision) is None:
-            raise ValueError(f"SFT registration requires an immutable revision: {name}")
+        if _COMMIT_REVISION.fullmatch(registration.revision) is None:
+            raise ValueError(f"SFT registration requires a commit revision, not a moving ref: {name}")
         if not registration.receipt_uri.startswith(SFT_RECEIPT_PREFIX):
             raise ValueError(f"SFT registration receipt is outside the registry prefix: {name}")
     return dict(SFT_REGISTRATIONS)
