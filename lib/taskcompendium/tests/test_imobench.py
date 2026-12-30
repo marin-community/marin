@@ -31,6 +31,50 @@ def test_answer_grader_scores_boxed_verdict(judge_server, connection, reply, rew
     verdict = grade_judge_candidate(answer_judge_spec("Find all $N$.", "$N=3$"), "So $N = 3$.", connection=connection)
     assert verdict.status is Status.SCORED
     assert verdict.reward == reward
+    assert "temperature" not in judge_server.requests[-1]
+
+
+def test_answer_grader_scores_unwrapped_analysis_ending_with_boxed_verdict(judge_server, connection):
+    judge_server.reply = (
+        "1. **Golden Answer:** $4/3$\n"
+        "2. **Model Answer:** $\\sqrt{2}$\n"
+        "3. **Analysis:** $\\sqrt{2} \\neq 4/3$, so the answers are not equivalent.\n"
+        "4. **Conclusion:** Incorrect\n\n"
+        "\\boxed{Incorrect}"
+    )
+    verdict = grade_judge_candidate(answer_judge_spec("Find $QS/QN$.", "4/3"), "So $\\sqrt{2}$.", connection=connection)
+    assert verdict.status is Status.SCORED
+    assert verdict.reward == 0.0
+    assert "temperature" not in judge_server.requests[-1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "\\boxed{Correct}\n\\boxed{Incorrect}",
+        "4. **Conclusion:** Incorrect\n\\boxed{Correct}\n\\boxed{Incorrect}",
+        "",
+        "4. **Conclusion:** Incorrect",
+    ],
+)
+def test_answer_grader_fails_closed_on_contradictory_empty_or_missing_verdict(judge_server, connection, reply):
+    judge_server.reply = reply
+    with pytest.raises(GradingInfraError):
+        grade_judge_candidate(answer_judge_spec("Find all $N$.", "$N=3$"), "So $N = 3$.", connection=connection)
+
+
+def test_answer_grader_escalates_on_length_truncation_and_fails_closed_if_still_truncated(judge_server, connection):
+    judge_server.responses = [("", "length"), ("\\boxed{Correct}", "stop")]
+    verdict = grade_judge_candidate(answer_judge_spec("Find all $N$.", "$N=3$"), "So $N = 3$.", connection=connection)
+    assert verdict.status is Status.SCORED
+    assert verdict.reward == 1.0
+    assert [req["max_completion_tokens"] for req in judge_server.requests] == [32768, 65536]
+
+    judge_server.requests.clear()
+    judge_server.responses = [("", "length"), ("", "length")]
+    with pytest.raises(GradingInfraError, match="incomplete"):
+        grade_judge_candidate(answer_judge_spec("Find all $N$.", "$N=3$"), "So $N = 3$.", connection=connection)
+    assert [req["max_completion_tokens"] for req in judge_server.requests] == [32768, 65536]
 
 
 @pytest.mark.parametrize("points", [7, 6, 1, 0])
