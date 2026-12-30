@@ -1830,10 +1830,32 @@ def test_proof_style_positive_label_requires_an_explicit_conclusion(fake_judge, 
         label_scores={"MINOR_GAP": 0.5, "MAJOR_GAP": 0.0},
         label_scan="json",
         label_field="verdict",
-        positive_label_requires_true="conclusion_reached",
+        positive_label_requires_true=("conclusion_reached",),
     )
 
     reward = grade_judge.grade_judge_candidate(spec, "A proposed argument.")
 
     assert reward.reward == score
     assert reward.detail["conclusion_reached"] is conclusion
+
+
+@pytest.mark.parametrize(("endorsement", "score"), [(False, 0.0), (None, 0.0), (True, 1.0)])
+def test_positive_proof_verdict_requires_conclusion_and_endorsement(fake_judge, endorsement, score):
+    verdict = {"verdict": "COMPLETE", "conclusion_reached": True}
+    if endorsement is not None:
+        verdict["solver_endorses_claim"] = endorsement
+    fake_judge.replies = [json.dumps(verdict)]
+    spec = JudgeSpec(
+        references=("The angles have sum 180 degrees.",),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scores={"COMPLETE": 1.0, "WRONG": 0.0},
+        label_scan="json",
+        label_field="verdict",
+        positive_label_requires_true=("conclusion_reached", "solver_endorses_claim"),
+    )
+
+    reward = grade_judge.grade_judge_candidate(spec, "Here is an argument about the angle sum.")
+
+    assert reward.reward == score
+    assert reward.detail["solver_endorses_claim"] is (endorsement is True)

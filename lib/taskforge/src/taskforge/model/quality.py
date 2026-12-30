@@ -18,6 +18,9 @@ class QualityProfile(StrEnum):
     IFBENCH = "ifbench"
     RESEARCH_CHECKLIST = "research_checklist"
     PHYSICS = "physics"
+    MULTICHALLENGE = "multichallenge"
+    FACTS_GROUNDING = "facts_grounding"
+    MRCR = "mrcr"
 
 
 class QualityCheck(StrEnum):

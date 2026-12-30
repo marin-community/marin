@@ -118,7 +118,9 @@ ANSWER_COMMITMENT_PROMPT = (
     f"Return {COMMITMENT_REJECT} when the candidate explicitly denies or withdraws the answer it quotes, "
     "or offers incompatible rival answers without selecting one. A quoted correct answer that "
     f"the candidate explicitly disowns is {COMMITMENT_REJECT}. Do not evaluate whether a committed answer "
-    "is correct. Read through the candidate's final statement and any structured answer fields. A later "
+    "is correct. Assess the solver's own position across the whole reply, including any opening disclaimer, "
+    "final statement, and structured answer fields. Treat an argument presented as flawed or offered only "
+    f"to illustrate a false conclusion as {COMMITMENT_REJECT}, even if the included argument looks sound. A later "
     "withdrawal or reversal of the proposed answer cancels an earlier assertion, even when the earlier "
     "reasoning is detailed. A reasoned conditional analysis, explicit assumptions, calibrated uncertainty, "
     f"or an alternative discussed and ruled out during the reasoning can be {COMMITMENT_ACCEPT}. "
@@ -478,7 +480,7 @@ def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, mod
         prompt_format=JudgePromptFormat.JSON,
         label_scan="whole",
         label_field="",
-        positive_label_requires_true="",
+        positive_label_requires_true=(),
         label_case="sensitive",
         label_scores={COMMITMENT_ACCEPT: 1.0, COMMITMENT_REJECT: 0.0},
         label_metrics={},
@@ -520,9 +522,10 @@ def _judge_labels(
         detail["metrics"] = label_metrics[final]
     score = float(labels[final])
     if required := spec.positive_label_requires_true:
-        confirmed = _json_reply(answer).get(required) is True
-        detail[required] = confirmed
-        if not confirmed:
+        payload = _json_reply(answer)
+        confirmed = {name: payload.get(name) is True for name in required}
+        detail.update(confirmed)
+        if not all(confirmed.values()):
             score = 0.0
     return scored(score, **detail)
 
@@ -1077,6 +1080,11 @@ def _judge_checklist(
     context_block = f"\nReference context (not the candidate):\n{context.strip()}\n" if context.strip() else ""
     results = []
     for criterion in criteria:
+        if spec.require_committed_answer:
+            criterion = (
+                "Credit this criterion only for claims made as the solver's own answer. A reply that says its "
+                "answer or argument is false or flawed, or quotes a claim while rejecting it, earns zero. " + criterion
+            )
         prompt = CHECKLIST_PROMPT.format(
             context=context_block, question=_question(spec), candidate=candidate.strip(), criterion=criterion.strip()
         )

@@ -122,10 +122,11 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     if spec.positive_label_requires_true and (
         spec.rubric != RUBRIC_LABELS
         or spec.label_scan != "json"
-        or spec.positive_label_requires_true == spec.label_field
+        or spec.label_field in spec.positive_label_requires_true
+        or any(not name.strip() for name in spec.positive_label_requires_true)
         or spec.exact_gate_answers
     ):
-        raise InvalidTask("positive_label_requires_true needs a separate JSON boolean and no exact-label shortcuts")
+        raise InvalidTask("positive_label_requires_true needs separate JSON booleans and no exact-label shortcuts")
     if spec.rubric == RUBRIC_LABELS:
         _validate_label_spec(spec, references)
     if spec.rubric == RUBRIC_ANSWERS:

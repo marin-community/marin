@@ -205,6 +205,7 @@ class ExactSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     strip_outer_whitespace: bool = True
     substring: bool = False
+    required_prefix: str = field(default="", kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -500,7 +501,7 @@ class JudgeSpec:
     reasoning_effort: str = ""
     label_scan: str = "literal"
     label_field: str = ""
-    positive_label_requires_true: str = field(default="", kw_only=True)
+    positive_label_requires_true: tuple[str, ...] = field(default=(), kw_only=True)
     label_case: str = "sensitive"
     api: str = "chat_completions"
     context_char_limit: int = field(default=60_000, kw_only=True)
@@ -759,6 +760,8 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
 
 def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
     """Upgrade candidate preprocessing and sampling in previously serialized judges."""
+    if table.get("positive_label_requires_true") == "":
+        table = {key: value for key, value in table.items() if key != "positive_label_requires_true"}
     if "strip_candidate_reasoning_blocks" not in table and "temperature" not in table:
         return table
     table = dict(table)
