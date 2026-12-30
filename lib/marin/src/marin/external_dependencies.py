@@ -35,9 +35,9 @@ class ExternalDependency:
 
 
 VLLM_GPU_RELEASE = VllmGpuRelease(
-    release_tag="marin-vllm-gpu-20261118-47a8e415bff1",
-    source_commit="47a8e415bff17b9376f02d9b92edcc67e962eaee",
-    version="0.0.0.dev20261118+marin.47a8e415bff1.cu132",
+    release_tag="marin-vllm-gpu-20261230-0cd52613549a",
+    source_commit="0cd52613549a8daf6241d5d28170550812df1368",
+    version="0.0.0.dev20261230+marin.0cd52613549a.cu132.manual1",
     torch_backend="cu132",
     torch_version="2.14.1+cu132",
     wheels=(
@@ -46,20 +46,21 @@ VLLM_GPU_RELEASE = VllmGpuRelease(
             sm_targets=("10.0",),
             url=(
                 "https://github.com/marin-community/vllm/releases/download/"
-                "marin-vllm-gpu-20261118-47a8e415bff1/vllm-0.0.0.dev20261118%2Bmarin.47a8e415bff1.cu132-"
-                "cp38-abi3-manylinux_2_28_aarch64.whl"
+                "marin-vllm-gpu-20261230-0cd52613549a/vllm-"
+                "0.0.0.dev20261230%2Bmarin.0cd52613549a.cu132.manual1-cp38-abi3-"
+                "manylinux_2_28_aarch64.whl"
             ),
-            sha256="d013b4815e17d0e642ec5965c09f73fc8703f068010240c9e0457d989768db17",
+            sha256="6e596de403ead5e1dbe79683d09e6f368cf71f0b71a37fba01fba03fe1c08333",
         ),
         VllmGpuWheel(
             architecture="x86_64",
             sm_targets=("9.0",),
             url=(
                 "https://github.com/marin-community/vllm/releases/download/"
-                "marin-vllm-gpu-20261118-47a8e415bff1/vllm-0.0.0.dev20261118%2Bmarin.47a8e415bff1.cu132-"
-                "cp38-abi3-manylinux_2_28_x86_64.whl"
+                "marin-vllm-gpu-20261230-0cd52613549a/vllm-"
+                "0.0.0.dev20261230%2Bmarin.0cd52613549a.cu132.manual1-cp38-abi3-manylinux_2_28_x86_64.whl"
             ),
-            sha256="fc2a147c5d068d389f8094ed137b9f731d2fa81cfe143af575a4c3d2ce8a7962",
+            sha256="50a7c31d5b71ac554c7d05e5fed63891ce40ae873a756d76627fbb0285e11bf6",
         ),
     ),
 )
