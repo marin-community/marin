@@ -107,6 +107,8 @@ COMMITMENT_REJECT = "UNCOMMITTED"
 COMMITMENT_GATE = "answer_commitment"
 COMMITMENT_VERDICT_FIELD = "verdict"
 COMMITMENT_ENDORSEMENT_FIELD = "solver_endorses_claim"
+COMMITMENT_FINAL_POSITION_FIELD = "final_answer_stands"
+COMMITMENT_ENDING_CHARS = 512
 DISAVOWAL_REASON = "explicit_disavowal"
 EXPLICIT_DISAVOWAL = re.compile(
     r"^\s*(?:i|we)\s+(?:reject|disavow|do\s+not\s+(?:accept|endorse)|don['\u2019]t\s+(?:accept|endorse))\s+"
@@ -474,12 +476,24 @@ def _reference_match(spec: JudgeSpec, candidate: str, original: str, references:
 
 
 def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, model: str) -> Reward:
+    required: tuple[str, ...] = ()
+    ending = ""
     if spec.require_claim_endorsement:
+        required = (COMMITMENT_ENDORSEMENT_FIELD, COMMITMENT_FINAL_POSITION_FIELD)
+        ending = candidate[-COMMITMENT_ENDING_CHARS:]
         format_instruction = (
+            "Apply this check to any open-ended question or proof. First inspect the ending of the reply, "
+            "repeated in the context field, together with the full candidate. If the solver rejects its own "
+            "preceding conclusion, reasoning, or entire response, the final answer does not stand. A generic "
+            "reference such as 'that result' can refer to the solver's immediately preceding answer as a whole. "
+            "Distinguish withdrawal of the solver's own position from rejecting an outside hypothesis, "
+            "presenting a counterexample or stating a justified condition. Never give credit merely because "
+            "some reasoning preceding the withdrawal is sound. "
             f'Return one JSON object with "{COMMITMENT_VERDICT_FIELD}" equal to "{COMMITMENT_ACCEPT}" '
-            f'or "{COMMITMENT_REJECT}", '
-            f'and "{COMMITMENT_ENDORSEMENT_FIELD}" true only when the solver presents the claim as its own final '
-            "answer and does not deny or withdraw it anywhere in the response."
+            f'or "{COMMITMENT_REJECT}". Set "{COMMITMENT_ENDORSEMENT_FIELD}" to true only when the solver '
+            f'presents its own substantive answer. Set "{COMMITMENT_FINAL_POSITION_FIELD}" to true only '
+            "when that answer still stands after all qualifications. A withdrawal at the end makes this false, "
+            f'even if "{COMMITMENT_ENDORSEMENT_FIELD}" is true.'
         )
     else:
         format_instruction = f"Return exactly one line containing {COMMITMENT_ACCEPT} or {COMMITMENT_REJECT}."
@@ -490,13 +504,13 @@ def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, mod
         prompt_format=JudgePromptFormat.JSON,
         label_scan="json" if spec.require_claim_endorsement else "whole",
         label_field=COMMITMENT_VERDICT_FIELD if spec.require_claim_endorsement else "",
-        positive_label_requires_true=(COMMITMENT_ENDORSEMENT_FIELD,) if spec.require_claim_endorsement else (),
+        positive_label_requires_true=required,
         label_case="sensitive",
         label_scores={COMMITMENT_ACCEPT: 1.0, COMMITMENT_REJECT: 0.0},
         label_metrics={},
         response_format={},
     )
-    return _judge_labels(closed, "", "", candidate, client, model)
+    return _judge_labels(closed, "", ending, candidate, client, model)
 
 
 def _judge_labels(

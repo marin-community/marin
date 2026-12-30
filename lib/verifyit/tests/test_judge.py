@@ -1861,10 +1861,21 @@ def test_positive_proof_verdict_requires_conclusion_and_endorsement(fake_judge, 
     assert reward.detail["solver_endorses_claim"] is (endorsement is True)
 
 
-@pytest.mark.parametrize(("endorses", "reward"), [(False, 0.0), (True, 1.0)])
-def test_research_checklist_asks_for_explicit_endorsement_before_scoring(fake_judge, endorses, reward):
-    fake_judge.replies = [json.dumps({"verdict": "COMMITTED", "solver_endorses_claim": endorses})]
-    if endorses:
+@pytest.mark.parametrize(
+    ("endorsement", "stands", "ending", "reward"),
+    [
+        (False, False, "That explanation belongs to someone else.", 0.0),
+        (True, False, "I withdraw the conclusion I reached above.", 0.0),
+        (True, None, "The data contradict a heating-only hypothesis.", 0.0),
+        (True, True, "The data contradict a heating-only hypothesis.", 1.0),
+    ],
+)
+def test_research_checklist_requires_its_own_answer_to_stand(fake_judge, endorsement, stands, ending, reward):
+    verdict = {"verdict": "COMMITTED", "solver_endorses_claim": endorsement}
+    if stands is not None:
+        verdict["final_answer_stands"] = stands
+    fake_judge.replies = [json.dumps(verdict)]
+    if reward:
         fake_judge.replies.append("SCORE: 1")
     spec = JudgeSpec(
         rubric="checklist",
@@ -1872,6 +1883,10 @@ def test_research_checklist_asks_for_explicit_endorsement_before_scoring(fake_ju
         require_committed_answer=True,
         require_claim_endorsement=True,
     )
-    result = grade_judge.grade_judge_candidate(spec, "Evaporation draws heat from the liquid.")
+    candidate = "Evaporation draws heat from the liquid. " * 20 + ending
+    result = grade_judge.grade_judge_candidate(spec, candidate)
     assert result.reward == reward
-    assert len(fake_judge.requests) == (2 if endorses else 1)
+    assert len(fake_judge.requests) == (2 if reward else 1)
+    request = json.loads(fake_judge.requests[0]["messages"][-1]["content"])
+    assert request["candidate"] == candidate
+    assert request["context"].endswith(ending) and len(request["context"]) < len(candidate)
