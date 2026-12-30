@@ -34,7 +34,7 @@ try:
         score_token_sequence_logprobs,
     )
     from levanter.inference.jit_scheduler import FinishReason
-    from levanter.inference.openai import (
+    from levanter.inference.server import (
         InferenceResponse,
         InferenceServer,
         InferenceServerConfig,
@@ -893,9 +893,7 @@ def test_chat_generation_reports_stop_on_an_end_of_turn_token(tmp_path, inferenc
             )
             with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
                 stub = inference_pb2_grpc.InferenceStub(channel)
-                request = pb.GenerateRequest(
-                    token_ids=pb.TokenIds(ids=[7]), stopping=pb.StoppingCriteria(max_new_tokens=1)
-                )
+                request = pb.GenerateRequest(text="hello", stopping=pb.StoppingCriteria(max_new_tokens=1))
                 output = stub.Generate(request, timeout=30).outputs
         assert output.finish_info == pb.FinishInfo(
             num_output_tokens=1, finish_reason=pb.FinishInfo.STOP, eos_token_id=tokenizer.get_vocab()["<|eot_id|>"]

@@ -1,13 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-OpenAI-compatible inference API for Levanter models.
-
-This module provides FastAPI-based endpoints that are compatible with OpenAI's
-completions and chat completions APIs, allowing Levanter models to be used as
-drop-in replacements for OpenAI models.
-"""
+"""Serve OpenAI HTTP requests and vLLM gRPC generation on one inference queue."""
 
 import asyncio
 import collections
@@ -72,7 +66,7 @@ RESERVED_CHAT_TEMPLATE_KWARGS = frozenset({"add_generation_prompt", "chat_templa
 
 @dataclass
 class InferenceServerConfig:
-    """Configuration for OpenAI-compatible inference server."""
+    """Configuration for the HTTP and optional gRPC listeners."""
 
     trainer: TrainerConfig = field(default_factory=TrainerConfig)
     tokenizer: str | None = None
@@ -361,41 +355,39 @@ class InferenceContext:
         logger.info(f"Batch completed in {duration:.2f}s, generated {result.total_generated} tokens")
 
         # Return results to futures
-        output_idx = 0
+        choices = iter(result.choices)
         for req in requests:
             try:
                 req_outputs = []
                 for _ in range(req.n_generations):
-                    if output_idx < len(result.tokens):
-                        generated_tokens = result.tokens[output_idx]
-                        text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
-
-                        result_logprobs = result.logprobs[output_idx] if result.logprobs is not None else None
-                        echo_token_ids = None
-                        echo_logprobs = None
-                        if req.echo_logprobs_top_k is not None:
-                            echo_token_ids = req.prompt_tokens + generated_tokens
-                            echo_logprobs = self.engine.score_token_logprobs(
-                                echo_token_ids,
-                                req.echo_logprobs_top_k,
-                            )
-
-                        req_outputs.append(
-                            InferenceResponse(
-                                text=text,
-                                tokens=result.tokens[output_idx],
-                                logprobs=result_logprobs,
-                                prompt_tokens=len(req.prompt_tokens),
-                                completion_tokens=len(generated_tokens),
-                                finish_reason=result.finish_reasons[output_idx],
-                                request_id=req.request_id,
-                                echo_token_ids=echo_token_ids,
-                                echo_logprobs=echo_logprobs,
-                            )
-                        )
-                        output_idx += 1
-                    else:
+                    choice = next(choices, None)
+                    if choice is None:
                         raise RuntimeError(f"Missing output for request {req.request_id}")
+                    generated_tokens = choice.token_list
+                    text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
+
+                    echo_token_ids = None
+                    echo_logprobs = None
+                    if req.echo_logprobs_top_k is not None:
+                        echo_token_ids = req.prompt_tokens + generated_tokens
+                        echo_logprobs = self.engine.score_token_logprobs(
+                            echo_token_ids,
+                            req.echo_logprobs_top_k,
+                        )
+
+                    req_outputs.append(
+                        InferenceResponse(
+                            text=text,
+                            tokens=generated_tokens,
+                            logprobs=choice.logprobs,
+                            prompt_tokens=len(req.prompt_tokens),
+                            completion_tokens=len(generated_tokens),
+                            finish_reason=choice.finish_reason,
+                            request_id=req.request_id,
+                            echo_token_ids=echo_token_ids,
+                            echo_logprobs=echo_logprobs,
+                        )
+                    )
 
                 # Set the future result
                 req.future.get_loop().call_soon_threadsafe(req.future.set_result, req_outputs)
@@ -956,10 +948,7 @@ class _GrpcInference:
 
 
 class InferenceServer:
-    """Wraps a FastAPI server around the inference context.
-
-    Provides OpenAI compatible endpoints for text and chat completions.
-    """
+    """Manage the HTTP and gRPC listeners sharing one inference context."""
 
     _server: uvicorn.Server | None
     app: FastAPI

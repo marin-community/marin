@@ -778,10 +778,25 @@ def _run_generation_loop(
 
 @dataclass
 class GenerationResult:
-    tokens: list[list[int]]
-    logprobs: list[list[float]] | None
-    total_generated: int
-    finish_reasons: list[FinishReason]
+    """Completed choices in request order."""
+
+    choices: list[DecodeResult]
+
+    @functools.cached_property
+    def tokens(self) -> list[list[int]]:
+        return [choice.token_list for choice in self.choices]
+
+    @functools.cached_property
+    def logprobs(self) -> list[list[float]]:
+        return [choice.logprobs for choice in self.choices]
+
+    @property
+    def total_generated(self) -> int:
+        return sum(len(choice.token_list) for choice in self.choices)
+
+    @property
+    def finish_reasons(self) -> list[FinishReason]:
+        return [choice.finish_reason for choice in self.choices]
 
 
 FIRST_TOKEN_LOGPROB = 0.0
@@ -1161,7 +1176,7 @@ class InferenceEngine:
             step_callback: Optional callback function called at each decode iteration with iteration number
         """
         if not requests:
-            return GenerationResult(tokens=[], logprobs=[], total_generated=0, finish_reasons=[])
+            return GenerationResult(choices=[])
         self._validate_generation_requests(requests)
         page_requirements = {request.request_id: self._kv_page_reservation(request) for request in requests}
         num_pages = self.gen_state.decode_state.page_table.num_pages
@@ -1270,18 +1285,14 @@ class InferenceEngine:
             if new_tokens == 0:
                 raise RuntimeError("Inference made no progress with unfinished requests")
 
-        # Assemble outputs in the order of the requests for this call
-        outputs_list: list[list[int]] = []
-        logprobs_list: list[list[float]] = []
-        finish_reasons: list[FinishReason] = []
-        for r in requests:
-            rid = int(r.request_id)
-            for k in range(int(r.n_generations)):
-                dr = self.results[rid][k]
-                outputs_list.append(dr.token_list)
-                logprobs_list.append(dr.logprobs)
-                finish_reasons.append(dr.finish_reason)
-        total_generated = sum(len(seq_outputs) for seq_outputs in outputs_list)
+        result = GenerationResult(
+            choices=[
+                self.results[request.request_id][choice]
+                for request in requests
+                for choice in range(request.n_generations)
+            ]
+        )
+        total_generated = result.total_generated
         total_time = time.time() - time_in
         tps_overall = (total_generated / total_time) if total_time > 0 else 0.0
         logger.debug(f"Batch generated in {total_time:.2f}s, {total_generated} tokens, {tps_overall:.2f} tok/s")
@@ -1289,12 +1300,7 @@ class InferenceEngine:
         for rid in call_rids:
             if rid in self.results:
                 self.results.pop(rid, None)
-        return GenerationResult(
-            tokens=outputs_list,
-            logprobs=logprobs_list,
-            total_generated=total_generated,
-            finish_reasons=finish_reasons,
-        )
+        return result
 
     def write_kernel_jaxprs(self, path, log_artifacts: bool = True):
         """
