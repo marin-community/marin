@@ -179,6 +179,7 @@ ROLLOUT_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
     ("outcome", pa.string()),
     ("declared_disk_gb", pa.int64()),
     ("applied_disk_gb", pa.int64()),
+    ("training_exclusion_reason", pa.string()),
 )
 ROLLOUT_SCHEMA = pa.schema(ROLLOUT_COLUMNS)
 ROLLOUT_COLUMN_NAMES = tuple(name for name, _ in ROLLOUT_COLUMNS)
@@ -757,6 +758,7 @@ def collect_rollout_rows(
     shard: ShardRow,
     seed_rows: Mapping[str, Mapping[str, Any]],
     run_id: str,
+    training_exclusion: Callable[[Mapping[str, Any], Mapping[str, Any]], str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """One row per pool task key from the archive's latest finished attempt, in shard order."""
     reader = ReadView(archive)
@@ -773,7 +775,11 @@ def collect_rollout_rows(
         blob = attempt_blob(reader, attempt, shard)
         if blob is None:
             continue
-        rows.append(rollout_row(attempt, json.loads(blob), seed_rows[task_key], shard=shard, run_id=run_id))
+        raw = json.loads(blob)
+        row = rollout_row(attempt, raw, seed_rows[task_key], shard=shard, run_id=run_id)
+        if training_exclusion is not None:
+            row["training_exclusion_reason"] = training_exclusion(row, raw)
+        rows.append(row)
     return rows
 
 
@@ -942,6 +948,7 @@ async def run_shard(
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
+    training_exclusion: Callable[[Mapping[str, Any], Mapping[str, Any]], str | None] | None = None,
 ) -> None:
     """Run the shard's unwritten tasks and rewrite its parquet from the archive.
 
@@ -983,7 +990,9 @@ async def run_shard(
     except EvaluationInfrastructureError as error:
         # A pass with failures still records what finished; the failed tasks stay pending for a later shard.
         failure = error
-    rows = collect_rollout_rows(archive, shard=shard, seed_rows=seed_rows, run_id=identity)
+    rows = collect_rollout_rows(
+        archive, shard=shard, seed_rows=seed_rows, run_id=identity, training_exclusion=training_exclusion
+    )
     write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
     attempts = 0
     if StoragePath(archive).exists():

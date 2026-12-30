@@ -74,6 +74,7 @@ from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
 from experiments.seed_rollouts.agentic.toolscale import ToolScaleProvider
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+from experiments.seed_rollouts.training_quarantine import pack_training_exclusion
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -455,6 +456,7 @@ def run_one(
                 tokenizer=tokenizer,
                 judge_connection=judge_conn,
                 report_pending_trials=report_pending_trials,
+                training_exclusion=pack_training_exclusion,
             )
 
     try:
