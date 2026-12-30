@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict, defaultdict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -281,7 +282,7 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 )
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
-CANONICAL_ROLLOUT_SCHEMA_VERSION = 2
+CANONICAL_ROLLOUT_SCHEMA_VERSION = 3
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -1331,6 +1332,7 @@ class SeedRolloutStore:
         agentic_root: str = DEFAULT_AGENTIC_ROOT,
         shard_sources_path: Path | None = None,
         grade_overlay_manifest: str | None = None,
+        legacy_grade_cutoffs: Mapping[str, float] | None = None,
         refresh_interval: int = 120,
         configure_s3: bool = True,
     ) -> None:
@@ -1338,6 +1340,7 @@ class SeedRolloutStore:
         self.nonagentic_root = nonagentic_root
         self.agentic_root = agentic_root
         self.grade_overlay_manifest = grade_overlay_manifest
+        self.legacy_grade_cutoffs = dict(legacy_grade_cutoffs or {})
         self.refresh_interval = refresh_interval
         self.shard_sources: dict[str, str] = {}
         if shard_sources_path is not None and shard_sources_path.exists():
@@ -2057,6 +2060,8 @@ class SeedRolloutStore:
             " PRIMARY KEY (shard_id, pool_task_key, source))"
         )
         conn.executemany("INSERT INTO audited_training_exclusions VALUES (?, ?, ?)", AUDITED_TRACES)
+        conn.execute("CREATE TEMP TABLE legacy_grade_cutoffs (root TEXT PRIMARY KEY, cutoff REAL NOT NULL)")
+        conn.executemany("INSERT INTO legacy_grade_cutoffs VALUES (?, ?)", self.legacy_grade_cutoffs.items())
         conn.execute("DELETE FROM rollouts")
         length_stop_parameters = ", ".join("?" for _ in LENGTH_STOP_REASONS)
         conn.execute(
@@ -2152,6 +2157,39 @@ class SeedRolloutStore:
                 FROM ranked p
                 LEFT JOIN matched_overlays original ON original.raw_id = p.raw_id
                 WHERE p.rn = 1
+            ), protected_selection AS (
+                SELECT COALESCE(
+                    CASE WHEN chosen.mode = 'agentic' AND written.mtime >= protection.cutoff THEN (
+                        SELECT prior.rowid
+                        FROM rollout_rows prior
+                        JOIN indexed_files prior_file ON prior_file.path = prior.parquet_path
+                        LEFT JOIN shards prior_shard ON prior_shard.shard_id = prior.shard_id
+                        LEFT JOIN shards prior_file_shard ON prior_file_shard.shard_id = prior_file.shard_id
+                        LEFT JOIN matched_overlays correction ON correction.raw_id = prior.rowid
+                        LEFT JOIN audited_training_exclusions quarantine
+                            ON quarantine.shard_id = prior.shard_id AND quarantine.pool_task_key = prior.pool_task_key
+                           AND quarantine.source = prior.source
+                        WHERE prior.pool_task_key = chosen.pool_task_key AND prior.teacher = chosen.teacher
+                          AND prior.mode = chosen.mode AND prior.source = chosen.source
+                          AND prior.task_id = chosen.task_id AND prior.teacher_revision IS chosen.teacher_revision
+                          AND prior.parquet_path != chosen.parquet_path
+                          AND prior_file.mtime < protection.cutoff
+                          AND prior.training_exclusion_reason IS NULL AND quarantine.shard_id IS NULL
+                          AND typeof(CASE WHEN correction.release IS NULL THEN prior.grade
+                                          ELSE correction.canonical_grade END) IN ('integer', 'real')
+                        ORDER BY COALESCE(prior_shard.in_manifest, prior_file_shard.in_manifest, 0) DESC,
+                                 COALESCE(prior_shard.manifest_version, prior_file_shard.manifest_version, 0) DESC,
+                                 prior.shard_revision DESC, prior_file.mtime DESC, prior.parquet_path DESC,
+                                 prior.row_index DESC
+                        LIMIT 1
+                    ) END,
+                    selected.raw_id
+                ) AS raw_id
+                FROM selected
+                JOIN rollout_rows chosen ON chosen.rowid = selected.raw_id
+                LEFT JOIN indexed_files written ON written.path = chosen.parquet_path
+                LEFT JOIN shards chosen_shard ON chosen_shard.shard_id = chosen.shard_id
+                LEFT JOIN legacy_grade_cutoffs protection ON protection.root = chosen_shard.root
             ), canonical_rows AS (
                 SELECT r.*,
                        CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END AS reward,
@@ -2160,8 +2198,8 @@ class SeedRolloutStore:
                            AS resolved_error_class,
                        o.superseded_grade, o.superseded_outcome, o.release,
                        r.stop_reason IN ({length_stop_parameters}) AS length_stop
-                FROM selected
-                JOIN rollout_rows r ON r.rowid = selected.raw_id
+                FROM protected_selection
+                JOIN rollout_rows r ON r.rowid = protected_selection.raw_id
                 LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
             )
             INSERT INTO rollouts (
@@ -2195,6 +2233,7 @@ class SeedRolloutStore:
         )
         conn.execute("DROP TABLE verified_chat_children")
         conn.execute("DROP TABLE audited_training_exclusions")
+        conn.execute("DROP TABLE legacy_grade_cutoffs")
 
     @staticmethod
     def _reconcile_checklist(conn: sqlite3.Connection, shards: dict[str, dict[str, Any]]) -> None:

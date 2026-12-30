@@ -462,3 +462,51 @@ def test_quarantined_rows_keep_raw_grades_and_are_excluded_from_production(tmp_p
         visible = conn.execute("SELECT pool_task_key, grade FROM rollouts").fetchall()
     assert raw == {historical_key: (1.0, None), "future-key": (1.0, REASON), "clean-key": (1.0, None)}
     assert [tuple(row) for row in visible] == [("clean-key", 1.0)]
+
+
+def test_legacy_repeat_preserves_prior_grade_and_admits_new_key(tmp_path: Path) -> None:
+    root = tmp_path / "agentic"
+    prior = "v95-prior-graded"
+    repeat = "v96-owned-legacy-repeat"
+    independent = "v97-new-approved-run"
+    owner = "/jobs/legacy-drainer"
+    before, repeat_time, after = time.time() - 100, time.time() - 20, time.time()
+    _write_agentic_manifest(root / "manifest.v96.parquet", [prior, repeat])
+    for shard, keys, grade, timestamp in (
+        (prior, [KEYS[0]], 0.0, before),
+        (repeat, KEYS[:2], 1.0, after),
+    ):
+        pack = root / "rollouts" / f"{shard}.parquet"
+        _write_rollout_parquet(pack, shard_id=shard, keys=keys, grade=grade, outcome="graded")
+        os.utime(pack, (timestamp, timestamp))
+    ledger = root / "ledger"
+    ledger.mkdir()
+    (ledger / f"{repeat}.json").write_text(
+        json.dumps({"shard_id": repeat, "teacher": TEACHER, "source": SOURCE, "state": "complete", "root": owner})
+    )
+    viewer = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(root),
+        legacy_grade_cutoffs={owner: repeat_time},
+        configure_s3=False,
+    )
+    viewer.refresh()
+    with viewer._connect() as db:
+        canonical = db.execute("SELECT pool_task_key, shard_id, grade FROM rollouts ORDER BY pool_task_key").fetchall()
+        raw = db.execute("SELECT count(*) FROM rollout_rows").fetchone()[0]
+    assert set(map(tuple, canonical)) == {(KEYS[0], prior, 0.0), (KEYS[1], repeat, 1.0)}
+    assert raw == 3
+
+    _write_agentic_manifest(root / "manifest.v97.parquet", [independent])
+    _write_rollout_parquet(
+        root / "rollouts" / f"{independent}.parquet",
+        shard_id=independent,
+        grade=1.0,
+        outcome="graded",
+        keys=[KEYS[0]],
+    )
+    viewer.refresh()
+    with viewer._connect() as db:
+        selected = db.execute("SELECT shard_id, grade FROM rollouts WHERE pool_task_key=?", (KEYS[0],)).fetchone()
+    assert tuple(selected) == (independent, 1.0)
