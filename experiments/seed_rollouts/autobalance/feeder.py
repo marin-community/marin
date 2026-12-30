@@ -157,10 +157,13 @@ class Route:
     pi_bundle: str | None = None
     fallback_min_concurrency: int | None = None
     max_starts_per_pass: int = 1
+    shards_per_claimant: int = 1
 
     def __post_init__(self) -> None:
         if self.max_starts_per_pass < 1:
             raise ValueError(f"{self.name} must allow at least one start per pass")
+        if self.shards_per_claimant < 1:
+            raise ValueError(f"{self.name} must allow at least one shard per claimant")
         minimum = self.fallback_min_concurrency
         if minimum is not None and not 2 <= minimum < self.concurrency:
             raise ValueError(f"{self.name} fallback concurrency must be at least two and below its standard width")
@@ -884,6 +887,8 @@ def start_stream(
     common: dict,
     sources: tuple[str, ...],
     handoff: str | None,
+    *,
+    shard_count: int = 1,
 ) -> str:
     command = queue_entrypoint(
         {
@@ -897,8 +902,8 @@ def start_stream(
             "pi_bundle": route.pi_bundle,
             "prioritize_sources": True,
             "route_stop_marker": handoff,
-            "max_shards": 1,
-            "shards_in_flight": 1,
+            "max_shards": shard_count,
+            "shards_in_flight": shard_count,
             "report_sandbox_demand": True,
         },
     )
@@ -1564,8 +1569,13 @@ def run_pass(
         account = decision.start
         assert account is not None
         concurrency = decision.concurrency or route.concurrency
+        queue_id = runway.root, runway.queue
+        remaining_shards = runway.unclaimed - queue_starts[queue_id]
+        shard_count = 1
+        if shard_limit is None and runway.release_prefix is not None:
+            shard_count = max(1, min(concurrency, route.shards_per_claimant, remaining_shards))
         available[account] -= concurrency
-        queue_starts[runway.root, runway.queue] += 1
+        queue_starts[queue_id] += shard_count
         action = {
             "action": "launch",
             "route": route.name,
@@ -1576,7 +1586,7 @@ def run_pass(
             "account": account,
             "concurrency": concurrency,
             "pi_bundle": route.pi_bundle,
-            "shard_limit": 1,
+            "shard_limit": shard_count,
             "leased_before_submit": runway.all_leases,
             "unclaimed_tasks": runway.unclaimed_tasks,
             "reason": decision.reason,
@@ -1608,6 +1618,7 @@ def run_pass(
                 },
                 runway.sources,
                 str(handoff_marker) if route.handoff else None,
+                shard_count=shard_count,
             )
             action["root"] = root
             launched.append(root)
@@ -1648,12 +1659,15 @@ def run_pass(
             )
             for job, org in healthy_unfenced
         )
+        unclaimed_tasks = 0
+        if queue_state is not None and queue_starts[queue_state.root, queue_state.queue] < queue_state.unclaimed:
+            unclaimed_tasks = queue_state.unclaimed_tasks
         decision = decide_streams(
             route,
             load,
             tuple(str(job.job_id) for job, _ in unfenced),
             starting=starting,
-            unclaimed_tasks=queue_state.unclaimed_tasks if queue_state else 0,
+            unclaimed_tasks=unclaimed_tasks,
             headroom=available,
             handed_off=route in handed_off,
             measured_running_per_worker=target.running_per_worker,
@@ -1719,6 +1733,8 @@ def run_pass(
             fallback_candidates.append((route, queue_state, load, target, decision, report))
 
     for route, runway, load, target, standard_decision, report in fallback_candidates:
+        if queue_starts[runway.root, runway.queue] >= runway.unclaimed:
+            continue
         fallback_active = any(
             widths.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
             for streams in regional_streams
@@ -1748,6 +1764,8 @@ def run_pass(
             account_priority,
         )
         for account in accounts:
+            if queue_starts[runway.root, runway.queue] >= runway.unclaimed:
+                break
             launch(route, runway, StreamDecision("remaining_serving_capacity", start=account))
             report["streams"] += 1
     if launched:

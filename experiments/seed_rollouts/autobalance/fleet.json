@@ -333,6 +333,7 @@
     "routes": [
       {
         "name": "mistral-rno",
+        "shards_per_claimant": 4,
         "teacher": "mistral",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-mistral",
@@ -384,6 +385,7 @@
       },
       {
         "name": "mistral-east02a-glmret-1045",
+        "shards_per_claimant": 4,
         "teacher": "mistral",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-mistral-east02a-glmret-1045",
@@ -427,6 +429,7 @@
       },
       {
         "name": "deepseek-rno",
+        "shards_per_claimant": 4,
         "teacher": "deepseek",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-deepseek",
@@ -445,6 +448,7 @@
       },
       {
         "name": "deepseek-west-0830-1",
+        "shards_per_claimant": 4,
         "teacher": "deepseek",
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-0830-1",
@@ -453,6 +457,7 @@
       },
       {
         "name": "deepseek-west-qc-0830",
+        "shards_per_claimant": 4,
         "teacher": "deepseek",
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-qc-0830",
@@ -469,6 +474,7 @@
       },
       {
         "name": "deepseek-west-188",
+        "shards_per_claimant": 4,
         "teacher": "deepseek",
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-188",
@@ -479,6 +485,7 @@
       },
       {
         "name": "ergo-rno",
+        "shards_per_claimant": 4,
         "teacher": "ergo",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-ergo",

@@ -25,6 +25,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -161,42 +162,46 @@ def stop_marker(out_root: str, root: str) -> StoragePath:
 
 
 def sandbox_demand_path(out_root: str, root: str) -> StoragePath:
-    """Locate a single-shard claimant's upper bound on remaining sandbox demand."""
+    """Locate the claimant's upper bound on remaining sandbox demand."""
     return StoragePath(out_root) / "control" / "sandbox-demand" / f"{sandbox_claimant_id(root)}.json"
 
 
 @dataclass
 class SandboxDemand:
-    """Release unused launch allowance as a single shard finishes its final trials."""
+    """Publish a decreasing sandbox allowance for a finite batch of shards."""
 
     pointer: ConditionalObject
     version: str
-    slots: int
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    worker_slots: list[int]
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
-    def start(cls, path: StoragePath, slots: int) -> "SandboxDemand | None":
+    def start(cls, path: StoragePath, worker_slots: tuple[int, ...]) -> "SandboxDemand | None":
         """Reserve this root for one execution, including across task retries."""
         pointer = conditional_object(str(path))
         try:
-            version = pointer.write(str(slots).encode(), expected_version=None)
+            version = pointer.write(str(sum(worker_slots)).encode(), expected_version=None)
         except ConditionalWriteError:
             return None
-        return cls(pointer, version, slots)
+        return cls(pointer, version, list(worker_slots))
 
-    async def report(self, pending_trials: int) -> None:
-        """Publish decreases in maximum concurrent demand for this execution."""
-        async with self.lock:
-            if pending_trials >= self.slots:
+    async def report(self, worker: int, pending_trials: int) -> None:
+        """Publish a decrease from a worker's event loop."""
+        await asyncio.to_thread(self.release_unused, worker, pending_trials)
+
+    def release_unused(self, worker: int, pending_trials: int) -> None:
+        """Keep all workers' remaining allowances in one conditional object."""
+        with self.lock:
+            previous = self.worker_slots[worker]
+            if pending_trials >= previous:
                 return
+            total = sum(self.worker_slots) - previous + pending_trials
             try:
-                self.version = await asyncio.to_thread(
-                    self.pointer.write, str(pending_trials).encode(), expected_version=self.version
-                )
+                self.version = self.pointer.write(str(total).encode(), expected_version=self.version)
             except (ClientError, ConditionalWriteError, OSError) as error:
                 logger.warning("Sandbox demand update failed (%s)", type(error).__name__)
                 return
-            self.slots = pending_trials
+            self.worker_slots[worker] = pending_trials
 
 
 def stop_requested(arguments) -> bool:
@@ -314,7 +319,7 @@ def run_worker(
                 backend=backend,
                 claimant=claimant,
                 accept_observed_egress=arguments.accept_observed_egress,
-                report_pending_trials=sandbox_demand.report if sandbox_demand else None,
+                report_pending_trials=partial(sandbox_demand.report, worker) if sandbox_demand else None,
             )
         finally:
             stop.set()
@@ -324,16 +329,18 @@ def run_worker(
         tasks = int(entry.get("tasks") or len(claim.row.get("task_keys") or ()))
         # A shard that wrote almost nothing is recorded as a partial attempt, which leaves it claimable so
         # its missing tasks run again; the queue stops offering it after a bounded number of attempts.
-        partial = should_release(entry, tasks)
+        release_for_retry = should_release(entry, tasks)
         queue.complete(
             claim,
             rollout_parquet=rollout_parquet,
             rows_written=rows_written,
             region=arguments.region,
-            state="partial" if partial else ("complete" if entry.get("state") == "complete" else "partial"),
+            state="partial" if release_for_retry else ("complete" if entry.get("state") == "complete" else "partial"),
         )
         finished += 1
         state["shards"].discard(claim.shard_id)
+    if sandbox_demand is not None:
+        sandbox_demand.release_unused(worker, 0)
     return finished
 
 
@@ -389,15 +396,19 @@ def main() -> None:
         help="Run a source this deployment could not serve before its schema fix was confirmed.",
     )
     parser.add_argument("--max-shards", type=int, default=None, help="Stop after this many announced shards per worker.")
-    parser.add_argument("--report-sandbox-demand", action="store_true", help="Report remaining demand for one shard.")
+    parser.add_argument(
+        "--report-sandbox-demand", action="store_true", help="Report remaining demand for a shard batch."
+    )
     parser.add_argument("--discard-receipt-root", help="Regional receipt directory for offline Daytona discards.")
     parser.add_argument("--release-prefix", help="Claim entries committed by this family of queue releases.")
     parser.add_argument("--canonical-shards", help="Snapshot of existing queue shard IDs selected by Hublot.")
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
 
     arguments = parser.parse_args()
-    if arguments.report_sandbox_demand and (arguments.max_shards != 1 or arguments.shards_in_flight != 1):
-        parser.error("Sandbox demand reporting requires exactly one shard per claimant")
+    if arguments.report_sandbox_demand and not (
+        1 <= arguments.shards_in_flight <= arguments.concurrency and arguments.max_shards == arguments.shards_in_flight
+    ):
+        parser.error("Sandbox demand reporting requires exactly one shard per worker within the reserved concurrency")
     source_pins = {source: SourcePin(source, revision, prefix) for source, revision, prefix in arguments.source_pin}
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
     teacher = teachers()[arguments.teacher]
@@ -426,18 +437,18 @@ def main() -> None:
     )
     endpoint = resolve_endpoint(arguments.endpoint, arguments.wait_endpoint)
     diagnostics = {"root": str(iris_ctx().job_id), "shards": set()}
+    shards_in_flight = max(1, arguments.shards_in_flight)
+    worker_width, remainder = divmod(arguments.concurrency, shards_in_flight)
+    worker_widths = (max(1, worker_width),) * shards_in_flight
     sandbox_demand = None
     if arguments.report_sandbox_demand:
-        sandbox_demand = SandboxDemand.start(
-            sandbox_demand_path(arguments.out_root, diagnostics["root"]), arguments.concurrency
-        )
+        worker_widths = tuple(worker_width + (worker < remainder) for worker in range(shards_in_flight))
+        sandbox_demand = SandboxDemand.start(sandbox_demand_path(arguments.out_root, diagnostics["root"]), worker_widths)
         if sandbox_demand is None:
-            logger.info("This claimant already started its one shard")
+            logger.info("This claimant already started its shard batch")
             return
     diagnostics_stop = threading.Event()
     threading.Thread(target=log_diagnostics, args=(diagnostics_stop, diagnostics), daemon=True).start()
-    shards_in_flight = max(1, arguments.shards_in_flight)
-    shard_concurrency = max(1, arguments.concurrency // shards_in_flight)
     rounds = 0 if arguments.max_shards is None else max(1, arguments.max_shards // shards_in_flight)
     # Each worker owns its own queue instance: the queue's lease re-enters for one worker identity, so
     # workers sharing an identity could both hold the same shard and run it twice.
@@ -460,7 +471,7 @@ def main() -> None:
                 teacher,
                 queues[worker],
                 endpoint,
-                shard_concurrency,
+                worker_widths[worker],
                 worker,
                 rounds,
                 diagnostics,

@@ -239,9 +239,9 @@ async def test_single_shard_releases_unused_allowance_without_reopening_prefetch
     active = [{MISTRAL: [(Mock(job_id=JobName.from_string(root)), Account.DATA) for root in (previous, current)]}]
     widths = claimant_reservations(active, {Account.DATA: {previous_id: 8, current_id: 8}})
     path = sandbox_demand_path(str(tmp_path), current)
-    demand = SandboxDemand.start(path, 8)
+    demand = SandboxDemand.start(path, (8,))
     assert demand is not None
-    await asyncio.gather(demand.report(2), demand.report(5), demand.report(4))
+    await asyncio.gather(demand.report(0, 2), demand.report(0, 5), demand.report(0, 4))
     takes = feeder.claimant_demand(active, widths, str(tmp_path))[Account.DATA]
     charged = {
         current_id: SandboxProfile(8, 16, 20),
@@ -250,7 +250,23 @@ async def test_single_shard_releases_unused_allowance_without_reopening_prefetch
 
     assert sum(takes.values()) - reservation_credit(takes, charged) == 2
     assert takes == {previous_id: 8, current_id: 2}
-    assert SandboxDemand.start(path, 8) is None
+    assert SandboxDemand.start(path, (8,)) is None
+
+
+@pytest.mark.asyncio
+async def test_demand_releases_only_the_worker_that_finishes(tmp_path):
+    marker = sandbox_demand_path(str(tmp_path), "/claimant")
+    demand = SandboxDemand.start(marker, (3, 3, 2))
+    assert demand is not None
+    assert marker.read_text() == "8"
+
+    await asyncio.gather(demand.report(0, 1), demand.report(1, 0))
+    assert marker.read_text() == "3"
+
+    await asyncio.gather(demand.report(0, 3), demand.report(2, 1), demand.report(2, 0))
+    assert marker.read_text() == "1"
+    demand.release_unused(0, 0)
+    assert marker.read_text() == "0"
 
 
 def test_concurrency_reduction_preserves_retiring_claimants_allowance():
@@ -482,10 +498,14 @@ def test_claimant_uses_route_pi_bundle_when_configured():
     client = Mock()
     common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
 
-    feeder.start_stream(client, "feeder-mistral-data-aabbccddeeff", route, Account.DATA, common, (), None)
+    feeder.start_stream(client, "feeder-mistral-data-aabbccddeeff", route, Account.DATA, common, (), None, shard_count=4)
 
     command = client.submit.call_args.args[0].command
     assert command[command.index("--pi-bundle") + 1] == bundle
+    assert command[command.index("--concurrency") + 1] == str(route.concurrency)
+    assert command[command.index("--shards-in-flight") + 1] == "4"
+    assert command[command.index("--max-shards") + 1] == "4"
+    assert "--report-sandbox-demand" in command
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
