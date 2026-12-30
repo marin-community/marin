@@ -22,19 +22,12 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
-from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
-from shellbox.backends.daytona.machine import DaytonaMachineFactory
-from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
-from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
-from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.context import ShellboxContext
 from taskcompendium.models import grades_with_judge
 
-from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor
 from experiments.post_training.atlas_v2.models import TaskSpec
 from experiments.post_training.atlas_v2.stages.env_profiling import (
     DEFAULT_PROFILE_SAMPLE_SIZE,
@@ -45,8 +38,6 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
     sandbox_environment,
     sizing_gaps,
 )
-from experiments.post_training.task_curation.pipeline import CurationRecipe
-from experiments.post_training.task_curation.sources import all_sources
 
 MANIFEST_ENV = "ATLAS_SIZING_MANIFEST_JSON"
 """Lane plumbing: the source manifest as one JSON payload, for a job with no artifact to read."""
@@ -122,7 +113,7 @@ def audit_source(item: dict[str, Any]) -> dict[str, Any]:
         tasks = _tasks(str(item["final_tasks_uri"]), rows=AUDIT_ROWS)
     except OversizedRowGroupError as error:
         return {"source_id": source_id, "status": "oversized_row_group", "error": str(error)}
-    except (OSError, ValueError, pq.ArrowInvalid) as error:
+    except (OSError, ValueError, pa.ArrowInvalid) as error:
         return {"source_id": source_id, "status": "unreadable", "error": f"{type(error).__name__}: {error}"[:300]}
 
     roles: set[str] = set()
@@ -156,6 +147,10 @@ def audit_source(item: dict[str, Any]) -> dict[str, Any]:
 
 async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     """The account's additional sandbox capacity in region, below its quota reserve."""
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report  # noqa: PLC0415
+    from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS  # noqa: PLC0415
+
     account = Account(DAYTONA_ACCOUNT)
     key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
@@ -166,8 +161,14 @@ async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     return int(region["max_concurrency"]["limit"]), report
 
 
-def _machines() -> ShellboxContext:
+def _machines() -> Any:
     """A Shellbox context over the Daytona data account, the only backend that boots these images."""
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+    from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
+    from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
+    from shellbox.context import ShellboxContext  # noqa: PLC0415
+
     account = Account(DAYTONA_ACCOUNT)
     key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
@@ -178,6 +179,9 @@ def _machines() -> ShellboxContext:
 
 def _controls(source_id: str) -> Any:
     """The source's own golden and negative control submissions, or None when it declares none."""
+    from experiments.post_training.task_curation.pipeline import CurationRecipe  # noqa: PLC0415
+    from experiments.post_training.task_curation.sources import all_sources  # noqa: PLC0415
+
     raw = all_sources().get(source_id)
     if raw is None or not isinstance(raw.config, CurationRecipe) or raw.config.controls is None:
         return None
@@ -194,6 +198,8 @@ def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
 
 def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) -> dict[str, Any]:
     """Profile one source's sandbox roles through its own golden and negative controls."""
+    from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor  # noqa: PLC0415
+
     source_id = str(item["source_id"])
     controls = _controls(source_id)
     if controls is None:
@@ -202,7 +208,7 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
         tasks = _tasks(str(item["final_tasks_uri"]), rows=PROFILE_SCAN_ROWS)
     except OversizedRowGroupError as error:
         return {"source_id": source_id, "status": "oversized_row_group", "error": str(error)}
-    except (OSError, ValueError, pq.ArrowInvalid) as error:
+    except (OSError, ValueError, pa.ArrowInvalid) as error:
         return {"source_id": source_id, "status": "unreadable", "error": f"{type(error).__name__}: {error}"[:300]}
     if _judge_graded(tasks):
         return {"source_id": source_id, "status": "skipped_judge"}
