@@ -429,6 +429,37 @@ def test_expanded_route_uses_residual_sandboxes_only_with_low_serving_load(
 
 
 @pytest.mark.parametrize(
+    ("unqueued", "kv_cache_usage", "broker_queue", "expected_width"),
+    [
+        (autoscaler.UnqueuedLoad(2, 59), 0.25, 0, 7),
+        (None, 0.25, 0, None),
+        (autoscaler.UnqueuedLoad(2, 59), 0.55, 0, None),
+        (autoscaler.UnqueuedLoad(2, 59), 0.25, 1, None),
+    ],
+)
+def test_residual_stream_uses_measured_unqueued_workers(unqueued, kv_cache_usage, broker_queue, expected_width):
+    route = Route("ergo-rno", "ergo", "cw-rno2a", "/serve/teacher-ergo", 40, 8, fallback_min_concurrency=2)
+    load = replace(
+        WEST_LOAD,
+        workers=6,
+        running=163,
+        waiting=4,
+        unqueued=unqueued,
+        kv_cache_usage=kv_cache_usage,
+        broker_queue=broker_queue,
+    )
+    budget = {Account.EVAL: 7}
+    standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
+
+    placement = feeder.decide_fallback_stream(
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=40, fallback_active=False
+    )
+
+    assert placement.concurrency == expected_width
+    assert placement.start == (Account.EVAL if expected_width else None)
+
+
+@pytest.mark.parametrize(
     ("running", "waiting", "queue_shards", "data", "evaluation", "rl", "eligible", "expected"),
     [
         (62, 1, 12, 5, 0, 21, (Account.DATA, Account.RL), (Account.RL,)),
