@@ -383,6 +383,13 @@ FIRST_PARTY_SFT_REPAIRS: Mapping[str, str] = MappingProxyType(
             "source waits on: the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE "
             "file, and the source then registers for training."
         ),
+        "calibforge-relay/": (
+            "A first-party trace export: our own student worked our CalibForge tasks and the teacher is an "
+            "Apache-2.0 open-weight model, so hosting the traces in the `laion` org does not change their "
+            "provenance. Its pinned card declares no license, which is the card repair this source waits on: "
+            "the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE file, and the grant "
+            "is recorded in the ruling and the source declaration when the hosting org's card cannot be edited."
+        ),
     }
 )
 
@@ -395,6 +402,28 @@ def first_party_sft_repair(registry_source: str) -> str | None:
         ):
             return repair
     return None
+
+
+# Third-party sources whose rows carry attributable per-item upstream terms. The 11/27
+# per-item rule repairs them the way the OpenSWE ruling does: keep the items whose own
+# license is accepted and drop the rest, and exclude the source only when no item can be
+# attributed (atlas-rulings/davinci-dev-mixed-per-item-20261229.md). The value states the
+# attribution check the source waits on.
+PER_ITEM_LICENSE_REPAIRS: Mapping[str, str] = MappingProxyType(
+    {
+        "davinci-dev/env-native": (
+            "A third-party source whose card declares `mixed-permissive-and-cc-by-4.0` with no per-task "
+            "license, so it waits on the per-item attribution repair: the in-region check keeps the rows whose "
+            "own upstream repository or item license is on the accepted list and drops the rest, and the source "
+            "is excluded only if no item can be attributed."
+        ),
+    }
+)
+
+
+def per_item_license_repair(registry_source: str) -> str | None:
+    """The per-item attribution repair a mixed-license SFT source waits on, when it waits on one."""
+    return PER_ITEM_LICENSE_REPAIRS.get(registry_source)
 
 
 # Sources whose own pinned card states terms that cannot admit them, with the repository the
@@ -457,22 +486,10 @@ UNLICENSED_SFT_SOURCES: Mapping[str, tuple[str, str]] = MappingProxyType(
             "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
             "publisher has not cleared rights in the data yet.",
         ),
-        "davinci-dev/env-native": (
-            "GAIR/daVinci-Dev",
-            "The pinned gated card declares `license: other` with `license_name: mixed-permissive-and-cc-by-4.0` "
-            "and records no per-task upstream licence, so the dataset-level grant cannot be established. This is "
-            "the shape the OpenSWE ruling repairs into a permissive-repository-only subset, and no such repair "
-            "exists for this pin.",
-        ),
         "coderforge": (
             "togethercomputer/CoderForge-Preview",
             "The pinned card states no dataset licence: its rows carry a per-row `license` column, which is not a "
             "dataset-level grant.",
-        ),
-        "calibforge-relay/terminus2": (
-            "laion/calibforge-relay-traces",
-            "The pinned card of the source's own traces repository states no licence (the CalibForge benchmark "
-            "reference it subtracts is the CC-BY-4.0 decontaminated set, not the traces).",
         ),
     }
 )
@@ -501,7 +518,8 @@ def _unlicensed_sft_exclusions() -> dict[str, ExcludedSftSource]:
     A source is excluded at the dataset level when its own pinned card states no
     accepted license. The finding is quoted from the pin, and the evidence link is
     that pin's own page. Only a third-party source reaches this path: a first-party
-    export whose card is missing its license is a repair item and stays Pending.
+    export whose card is missing its license is a repair item, and a mixed-license
+    source waits for its per-item attribution check; both stay Pending.
     """
     exclusions: dict[str, ExcludedSftSource] = {}
     for name in all_sft_sources():
@@ -510,8 +528,9 @@ def _unlicensed_sft_exclusions() -> dict[str, ExcludedSftSource]:
         stated = UNLICENSED_SFT_SOURCES.get(name)
         if stated is None:
             continue
-        if first_party_sft_repair(name) is not None:
-            raise ValueError(f"A first-party SFT export is repaired, never excluded: {name}")
+        pending_repair = first_party_sft_repair(name) or per_item_license_repair(name)
+        if pending_repair is not None:
+            raise ValueError(f"A repaired SFT source is never excluded before its repair: {name}")
         repository, detail = stated
         pin = primary_source_pin(name)
         revision = pin[1] if pin is not None and pin[0] == repository else None
@@ -537,6 +556,8 @@ def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
             raise ValueError(f"Excluded SFT candidate is registered for training: {name}")
         if first_party_sft_repair(name) is not None:
             raise ValueError(f"A first-party SFT export is repaired, never excluded: {name}")
+        if per_item_license_repair(name) is not None:
+            raise ValueError(f"A mixed-license SFT source is repaired before it is excluded: {name}")
         if excluded.exclusion_reason not in REASON_EXPLANATIONS:
             raise ValueError(f"Excluded SFT source carries an unexplained reason: {name}")
         if excluded.revision is not None and _FULL_REVISION.fullmatch(excluded.revision) is None:

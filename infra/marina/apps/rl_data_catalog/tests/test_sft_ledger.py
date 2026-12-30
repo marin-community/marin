@@ -38,6 +38,7 @@ from marin.datakit.sft_sources import (
     all_sft_registrations,
     all_sft_sources,
     first_party_sft_repair,
+    per_item_license_repair,
     registered_source_pin,
 )
 from marina.db import UrlDatabase, engine_for
@@ -408,10 +409,13 @@ def test_a_declared_source_without_a_receipt_publishes_as_pending_intake() -> No
 
 
 def test_the_inventory_covers_every_declared_sft_source() -> None:
-    declared = {source.declaration.name for source in inventory_rows() if source.declaration.name in all_sft_sources()}
+    rows = inventory_rows()
+    declared = {source.declaration.name for source in rows if source.declaration.name in all_sft_sources()}
+    decisions = set(all_sft_sources()) | set(excluded_sft_sources())
 
     assert declared == set(all_sft_sources())
-    assert len({source.id for source in inventory_rows()}) == len(inventory_rows())
+    assert {source.declaration.name for source in rows} == decisions
+    assert len({source.id for source in rows}) == len(rows)
 
 
 def test_a_source_without_one_pinned_repository_publishes_no_dataset_pin() -> None:
@@ -442,6 +446,20 @@ def test_a_first_party_export_waits_for_its_card_repair_as_pending() -> None:
         assert declaration.exclusion_claims == []
 
 
+def test_a_mixed_license_source_waits_for_its_attribution_repair_as_pending() -> None:
+    """A mixed-license source is checked per item before exclusion, so it stays Pending until that check."""
+    mixed = {name: per_item_license_repair(name) for name in all_sft_sources() if per_item_license_repair(name)}
+    assert mixed
+    assert not set(mixed) & set(excluded_sft_sources())
+
+    rows = {source.declaration.name: source for source in inventory_rows()}
+    for name, repair in mixed.items():
+        declaration = rows[name].declaration
+        assert declaration.status == SourceStatus.PENDING.value
+        assert "per-item-license-repair" in declaration.tags
+        assert declaration.notes.endswith(repair)
+
+
 def test_every_license_exclusion_is_third_party_with_a_pinned_page() -> None:
     """A license exclusion is a third-party finding at its pin; no first-party export reaches that status."""
     declared = set(all_sft_sources())
@@ -449,6 +467,7 @@ def test_every_license_exclusion_is_third_party_with_a_pinned_page() -> None:
     assert licensed
     for name, excluded in licensed.items():
         assert first_party_sft_repair(name) is None
+        assert per_item_license_repair(name) is None
         assert not excluded.hf_repo.startswith(("penfever/", "open-athena/", "marin-community/"))
         assert excluded.exclusion_reason == ExclusionReason.LICENSE_NOT_ESTABLISHED
         assert excluded.evidence_url.startswith("https://huggingface.co/datasets/")

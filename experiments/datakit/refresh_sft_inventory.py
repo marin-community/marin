@@ -152,8 +152,10 @@ def main(argv: list[str] | None = None) -> int:
     registrations = all_sft_registrations()
     receipts = read_sft_receipts(registrations, lambda uri: StoragePath(uri).read_bytes())
     sources = datakit_sft_inventory(receipts)
-    if len(sources) != len(all_sft_sources()) + len(excluded_sft_sources()):
-        raise ValueError("The SFT inventory does not cover every Datakit SFT decision")
+    decisions = set(all_sft_sources()) | set(excluded_sft_sources())
+    names = {source.declaration.name for source in sources}
+    if names != decisions or len(sources) != len(names):
+        raise ValueError("The SFT inventory does not cover every Datakit SFT decision once")
     rows = [row_payload(source) for source in sources]
     # The load's identity hashes exactly the rows the loader writes, so the loader
     # re-derives this digest from the rows it received and refuses a mismatch.

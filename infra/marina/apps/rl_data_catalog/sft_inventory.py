@@ -61,6 +61,7 @@ from marin.datakit.sft_sources import (
     all_sft_sources,
     excluded_sft_sources,
     first_party_sft_repair,
+    per_item_license_repair,
     primary_source_pin,
     registered_source_pin,
 )
@@ -379,7 +380,9 @@ def pending_sft_source(source: DatakitChatSource, review: SftLicenseReview) -> A
     own card states no license states the card repair it waits on.
     """
     identity = sft_source_identity(source.name)
-    repair = first_party_sft_repair(source.name)
+    first_party = first_party_sft_repair(source.name)
+    repair = first_party if first_party is not None else per_item_license_repair(source.name)
+    repair_tag = None if repair is None else ("openmdw-repair" if first_party is not None else "per-item-license-repair")
     intake_notes = (
         f"Datakit SFT source {source.name} is declared in the SFT registry at roughly "
         f"{source.rough_token_count_b:.3f}B tokens. No registration receipt covers it yet, so no "
@@ -393,7 +396,7 @@ def pending_sft_source(source: DatakitChatSource, review: SftLicenseReview) -> A
         revision=identity.revision,
         status=SourceStatus.PENDING,
         stage=PendingStage.INTAKE_QUEUED,
-        tags=[SFT_FAMILY, SourceUse.TRAIN.value, "pending", *([] if repair is None else ["openmdw-repair"])],
+        tags=[SFT_FAMILY, SourceUse.TRAIN.value, "pending", *([] if repair_tag is None else [repair_tag])],
         notes=intake_notes if repair is None else f"{intake_notes} {repair}",
         intended_use=SourceUse.TRAIN,
         daytona_safety=DaytonaSafety.NOT_APPLICABLE,
