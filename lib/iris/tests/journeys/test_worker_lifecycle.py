@@ -4,6 +4,7 @@
 from collections.abc import Callable
 
 import pytest
+from iris.cluster.controller.backend import AutoscaleRequest
 from iris.cluster.types import WorkerId
 from iris.rpc import job_pb2
 from iris.testing.journeys import intercept_reconcile_commit
@@ -146,10 +147,9 @@ def test_parent_failure_keeps_preempted_child_capacity_until_worker_confirmation
 @pytest.mark.parametrize("preemption_retries", [0, 1])
 def test_worker_success_in_preemption_tick_keeps_task_succeeded(worker_journey, preemption_retries):
     journey = worker_journey
-    daemon = journey.add_worker("worker-a", "worker-a:8080", cpu_millicores=2000)
+    daemon = journey.add_worker("worker-a", "worker-a:8080")
     batch = journey.submit(
         "batch",
-        cpu_millicores=2000,
         priority_band=job_pb2.PRIORITY_BAND_BATCH,
         preemption_retries=preemption_retries,
     )
@@ -159,7 +159,6 @@ def test_worker_success_in_preemption_tick_keeps_task_succeeded(worker_journey, 
     daemon.queue_observation(attempt_uid, job_pb2.TASK_STATE_SUCCEEDED)
     interactive = journey.submit(
         "interactive",
-        cpu_millicores=2000,
         priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
     )
     journey.step()
@@ -175,38 +174,41 @@ def test_worker_success_in_preemption_tick_keeps_task_succeeded(worker_journey, 
 
 def _resubmit_during_autoscale(
     journey: WorkerJourney, monkeypatch: pytest.MonkeyPatch, submit: Callable[[], WorkerJob]
-) -> WorkerJob:
+) -> tuple[WorkerJob, AutoscaleRequest]:
     autoscale = journey.backend.autoscale
-    replacements = []
+    submissions = []
 
-    def resubmit(request):
-        replacements.append(submit())
+    def resubmit(request: AutoscaleRequest):
+        submissions.append((submit(), request))
         return autoscale(request)
 
     with monkeypatch.context() as patch:
         patch.setattr(journey.backend, "autoscale", resubmit)
         journey.step()
-    (replacement,) = replacements
-    return replacement
+    (submission,) = submissions
+    return submission
 
 
 def test_replacement_waits_for_a_worker_that_fits_its_own_request(worker_journey, monkeypatch):
     journey = worker_journey
     daemon = journey.add_worker("worker-a", "worker-a:8080")
-    job = journey.submit("train", tasks=2)
+    replicas = 3
+    job = journey.submit("train", tasks=replicas)
     journey.run_until_task_state(job, job_pb2.TASK_STATE_RUNNING)
 
-    # The scheduler can place the pending replica just as the running replica fails.
+    # One pending replica fits on worker-b. The other needs new capacity.
     journey.add_worker("worker-b", "worker-b:8080")
     daemon.queue_observation(journey.task(job).attempts[0].attempt_uid, job_pb2.TASK_STATE_FAILED)
-    replacement = _resubmit_during_autoscale(
-        journey, monkeypatch, lambda: journey.submit("train", tasks=2, cpu_millicores=2000)
+    cpu_per_replica = 2000
+    replacement, request = _resubmit_during_autoscale(
+        journey, monkeypatch, lambda: journey.submit("train", tasks=replicas, cpu_millicores=cpu_per_replica)
     )
+    assert not request.residual_demand
     tasks = journey.controller.list_tasks(replacement.job_id).tasks
-    assert [task.state for task in tasks] == [job_pb2.TASK_STATE_PENDING] * 2
+    assert [task.state for task in tasks] == [job_pb2.TASK_STATE_PENDING] * replicas
     assert all(not task.attempts for task in tasks)
 
-    journey.add_worker("worker-c", "worker-c:8080", cpu_millicores=4000)
+    journey.add_worker("worker-c", "worker-c:8080", cpu_millicores=replicas * cpu_per_replica)
     journey.run_until_task_state(replacement, job_pb2.TASK_STATE_RUNNING)
     assert {task.worker_id for task in journey.controller.list_tasks(replacement.job_id).tasks} == {"worker-c"}
 
@@ -220,7 +222,7 @@ def test_replacement_does_not_inherit_execution_timeout(worker_journey, monkeypa
     journey.advance(2)
     daemon.queue_observation(journey.task(job).attempts[0].attempt_uid, job_pb2.TASK_STATE_SUCCEEDED)
     other = journey.submit("other")
-    replacement = _resubmit_during_autoscale(journey, monkeypatch, lambda: journey.submit("train"))
+    replacement, _ = _resubmit_during_autoscale(journey, monkeypatch, lambda: journey.submit("train"))
 
     assert journey.task(other).state == job_pb2.TASK_STATE_ASSIGNED
     assert journey.task(replacement).state == job_pb2.TASK_STATE_PENDING
@@ -244,21 +246,19 @@ def test_finished_preemptor_leaves_unrelated_task_running(worker_journey):
 
 def test_cancelled_failed_launch_counts_transport_failure_without_build_failure(worker_journey, monkeypatch):
     journey = worker_journey
-    daemon = journey.add_worker("worker-a", "worker-a:8080", cpu_millicores=2000)
-    job = journey.submit("cancelled-launch", cpu_millicores=2000)
-    # Schedule assigns the task to worker-a; fail the subsequent launch reconcile RPC.
-    daemon.fail_next_reconciles(1)
+    daemon = journey.add_worker("worker-a", "worker-a:8080")
+    job = journey.submit("cancelled-launch")
     journey.step()
     assert journey.task(job).state == job_pb2.TASK_STATE_ASSIGNED
 
     daemon.fail_next_reconciles(1)
     with intercept_reconcile_commit(
-        journey, monkeypatch, lambda: journey.controller.terminate_job(job.job_id)
+        journey.controller, monkeypatch, lambda: journey.controller.terminate_job(job.job_id)
     ) as triggered:
         journey.step()
 
     assert triggered
     assert journey.task(job).state == job_pb2.TASK_STATE_KILLED
     liveness = journey.controller.worker_health.liveness(WorkerId("worker-a"))
-    assert liveness.consecutive_failures >= 1
+    assert liveness.consecutive_failures == 1
     assert liveness.build_failures == 0

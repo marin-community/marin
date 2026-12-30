@@ -38,7 +38,7 @@ def test_parent_cancel_during_reconcile_keeps_child_attempt_killed(journey, monk
     journey.settle()
     child = journey.submit_child(parent, "workers")
 
-    with intercept_reconcile_commit(journey, monkeypatch, lambda: journey.cancel(parent)) as triggered:
+    with intercept_reconcile_commit(journey.controller, monkeypatch, lambda: journey.cancel(parent)) as triggered:
         journey.step()
     journey.settle()
 
@@ -62,7 +62,7 @@ def test_child_submitted_before_parent_success_commit_has_monotonic_finish_time(
         journey.clock.advance(5)
         children.append(journey.submit_child(parent, "late-child"))
 
-    with intercept_reconcile_commit(journey, monkeypatch, submit_late_child) as triggered:
+    with intercept_reconcile_commit(journey.controller, monkeypatch, submit_late_child) as triggered:
         journey.step()
 
     assert triggered

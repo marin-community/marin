@@ -5,27 +5,28 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
 
 import pytest
+
+from iris.cluster.controller.controller import Controller
 
 
 @contextmanager
 def intercept_reconcile_commit(
-    journey: Any,
+    controller: Controller,
     monkeypatch: pytest.MonkeyPatch,
     on_commit: Callable[[], None],
 ) -> Iterator[list[bool]]:
     """Run ``on_commit`` once, between ``backend.reconcile`` and the next DB transaction."""
-    real_reconcile = journey.backend.reconcile
-    real_transaction = journey.controller._db.transaction
+    real_reconcile = controller.backend.reconcile
+    real_transaction = controller._db.transaction
     armed = False
     triggered: list[bool] = []
 
     def arm_after_reconcile(request):
         nonlocal armed
         observation = real_reconcile(request)
-        armed = True
+        armed = not triggered
         return observation
 
     def intercept_transaction():
@@ -37,6 +38,6 @@ def intercept_reconcile_commit(
         return real_transaction()
 
     with monkeypatch.context() as interleaving:
-        interleaving.setattr(journey.backend, "reconcile", arm_after_reconcile)
-        interleaving.setattr(journey.controller._db, "transaction", intercept_transaction)
+        interleaving.setattr(controller.backend, "reconcile", arm_after_reconcile)
+        interleaving.setattr(controller._db, "transaction", intercept_transaction)
         yield triggered

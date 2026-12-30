@@ -220,6 +220,12 @@ class ScheduleResult:
     def without_finished_jobs(self, finished: set[JobName]) -> "ScheduleResult":
         """Discard decisions for jobs that finished after the scheduler took its snapshot."""
         finished_ids = {job.to_wire() for job in finished}
+        finished_tasks: set[str] = set()
+        if self.residual_demand:
+            assert self.scheduling_context is not None
+            finished_tasks = {
+                task.task_id.to_wire() for task in self.scheduling_context.pending_task_rows if task.job_id in finished
+            }
         return replace(
             self,
             assignments=[a for a in self.assignments if a.task_id.parent not in finished],
@@ -229,10 +235,7 @@ class ScheduleResult:
                 if preemptor.parent not in finished and victim.parent not in finished
             ],
             unschedulable=[task for task in self.unschedulable if task.job_id not in finished],
-            # Each demand entry contains one task or a group from the same job.
-            residual_demand=[
-                entry for entry in self.residual_demand if JobName.from_wire(entry.task_ids[0]).parent not in finished
-            ],
+            residual_demand=[entry for entry in self.residual_demand if finished_tasks.isdisjoint(entry.task_ids)],
             diagnostics={job: reason for job, reason in self.diagnostics.items() if job not in finished_ids},
         )
 

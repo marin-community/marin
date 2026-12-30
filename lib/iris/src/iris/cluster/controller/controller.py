@@ -257,6 +257,35 @@ class SchedulePhaseResult:
     pins: list[tuple[JobName, str]]
 
 
+@dataclass(frozen=True)
+class _TickDecisions:
+    """Decisions from the tick's snapshot that still need to commit after reconciliation."""
+
+    schedule: SchedulePhaseResult | None
+    timeouts: list[TerminalDecision]
+    kicks: list[PendingKick]
+    promotions: list[Promotion]
+    expired_queued_federation: list[JobName]
+
+    def without_finished_jobs(self, finished: set[JobName]) -> "_TickDecisions":
+        """Leave jobs that reuse a finished job's name for the next snapshot."""
+        if not finished:
+            return self
+        schedule = self.schedule
+        if schedule is not None:
+            schedule = SchedulePhaseResult(
+                result=schedule.result.without_finished_jobs(finished),
+                pins=[pin for pin in schedule.pins if pin[0] not in finished],
+            )
+        return _TickDecisions(
+            schedule=schedule,
+            timeouts=[d for d in self.timeouts if d.task_id.parent not in finished],
+            kicks=[kick for kick in self.kicks if kick.task_id.parent not in finished],
+            promotions=[p for p in self.promotions if p.job_id not in finished],
+            expired_queued_federation=[job for job in self.expired_queued_federation if job not in finished],
+        )
+
+
 @dataclass
 class ControllerConfig:
     """Controller configuration."""
@@ -1068,12 +1097,10 @@ class Controller:
         autoscale_limiter: RateLimiter,
         force_timeout_scan: bool = False,
     ) -> None:
-        """Run one control tick: schedule -> reconcile -> autoscale.
+        """Run the control phases that are due.
 
-        Reconcile observations commit via :func:`apply_observation` right after
-        backend I/O; remaining decisions commit in :meth:`_commit_tick`. A wake
-        runs a schedule-only mini-tick; autoscale always pairs with a fresh
-        schedule so it provisions against this tick's residual demand.
+        A wake or an autoscale request also triggers scheduling. Reconciliation
+        commits first so autoscaling uses demand from jobs that remain active.
         """
         now = Timestamp.now()
 
@@ -1112,11 +1139,7 @@ class Controller:
             if scan_timeouts:
                 inputs.timeout_rows = reads.scan_execution_timeout_rows(snap)
 
-        sched_result: ScheduleResult | None = None
-        backend_pins: list[tuple[JobName, str]] = []
-        if run_schedule:
-            sched = self._schedule_phase(inputs)
-            sched_result, backend_pins = sched.result, sched.pins
+        schedule = self._schedule_phase(inputs) if run_schedule else None
 
         # Federation pass: assign queued federated jobs to peers that have room. A pure
         # decision over the tick's snapshot + the manager's reservation ledger; the
@@ -1127,28 +1150,23 @@ class Controller:
         if run_schedule and inputs.queued_federation:
             federation_promotions = self._federation.plan_federation(inputs.queued_federation)
 
-        expired_queued_federation = inputs.expired_queued_federation
+        decisions = _TickDecisions(
+            schedule=schedule,
+            timeouts=self._timeout_decisions(inputs.timeout_rows, now.epoch_ms()),
+            kicks=pending_kicks,
+            promotions=federation_promotions,
+            expired_queued_federation=inputs.expired_queued_federation,
+        )
         reaped_workers: list[WorkerId] = []
-        timeout_decisions: list[TerminalDecision] = []
         if run_reconcile:
-            timeout_decisions = self._timeout_decisions(inputs.timeout_rows, now.epoch_ms())
             assert inputs.reconcile_request is not None
             observation = self.backend.reconcile(inputs.reconcile_request)
             application = apply_observation(self._db, observation, self._worker_health)
             reaped_workers = application.reaped_workers
-
-            # A submitter can reuse a finished job's name as soon as the observation commits.
-            # Leave the replacement for the next tick's snapshot.
             finished = {job_id for job_id, delta in application.effects.jobs.items() if is_job_finished(delta.state)}
-            if finished:
-                if sched_result is not None:
-                    sched_result = sched_result.without_finished_jobs(finished)
-                backend_pins = [pin for pin in backend_pins if pin[0] not in finished]
-                timeout_decisions = [d for d in timeout_decisions if d.task_id.parent not in finished]
-                pending_kicks = [kick for kick in pending_kicks if kick.task_id.parent not in finished]
-                federation_promotions = [p for p in federation_promotions if p.job_id not in finished]
-                expired_queued_federation = [job for job in expired_queued_federation if job not in finished]
+            decisions = decisions.without_finished_jobs(finished)
 
+        sched_result = decisions.schedule.result if decisions.schedule is not None else None
         auto_result: AutoscaleResult | None = None
         if run_autoscale:
             residual_demand = sched_result.residual_demand if sched_result is not None else []
@@ -1156,16 +1174,7 @@ class Controller:
                 AutoscaleRequest(residual_demand=residual_demand, worker_status=inputs.worker_status)
             )
 
-        confirmed_promotions = self._commit_tick(
-            sched_result=sched_result,
-            backend_pins=backend_pins,
-            timeout_decisions=timeout_decisions,
-            pending_kicks=pending_kicks,
-            auto_result=auto_result,
-            federation_promotions=federation_promotions,
-            expired_queued_federation=expired_queued_federation,
-            now=now,
-        )
+        confirmed_promotions = self._commit_tick(decisions, auto_result, now)
 
         # Charge the reservation ledger only for promotions whose CAS committed, so a
         # promotion raced by a cancel does not hold phantom peer capacity. The sync
@@ -1180,7 +1189,7 @@ class Controller:
 
         # Force the next reconcile so workers are told to stop the kicked attempts
         # promptly instead of waiting a full reconcile interval.
-        if pending_kicks:
+        if decisions.kicks:
             self._force_reconcile = True
             self._tick_wake.set()
 
@@ -1302,14 +1311,8 @@ class Controller:
 
     def _commit_tick(
         self,
-        *,
-        sched_result: ScheduleResult | None,
-        backend_pins: list[tuple[JobName, str]],
-        timeout_decisions: list[TerminalDecision],
-        pending_kicks: list[PendingKick],
+        decisions: _TickDecisions,
         auto_result: AutoscaleResult | None,
-        federation_promotions: list[Promotion],
-        expired_queued_federation: list[JobName],
         now: Timestamp,
     ) -> list[Promotion]:
         """Apply this tick's scheduling, timeout, kick, and autoscaler writes in one transaction.
@@ -1324,41 +1327,42 @@ class Controller:
         """
         autoscaler_state = auto_result.autoscaler_state if auto_result is not None else None
 
-        has_sched = sched_result is not None and bool(
-            sched_result.unschedulable or sched_result.assignments or sched_result.evictions or backend_pins
+        schedule = decisions.schedule
+        has_sched = schedule is not None and bool(
+            schedule.result.unschedulable or schedule.result.assignments or schedule.result.evictions or schedule.pins
         )
         if not (
             has_sched
-            or timeout_decisions
-            or pending_kicks
+            or decisions.timeouts
+            or decisions.kicks
             or autoscaler_state is not None
-            or federation_promotions
-            or expired_queued_federation
+            or decisions.promotions
+            or decisions.expired_queued_federation
         ):
             return []
 
         confirmed: list[Promotion] = []
         with self._db.transaction() as cur:
-            if sched_result is not None:
-                self._commit_schedule_decisions(cur, sched_result, now, backend_pins)
+            if schedule is not None:
+                self._commit_schedule_decisions(cur, schedule.result, now, schedule.pins)
             # Fail queued handoffs past their scheduling deadline before promoting, so a
             # just-expired job's promotion CAS (guarded on job-nonterminal) rejects it.
-            for job_id in expired_queued_federation:
+            for job_id in decisions.expired_queued_federation:
                 writes.mark_federated_job_unschedulable(
                     cur,
                     job_id,
                     now_ms=now.epoch_ms(),
                     error="Scheduling timeout exceeded while queued for a federation peer",
                 )
-            for promotion in federation_promotions:
+            for promotion in decisions.promotions:
                 if writes.promote_queued_handoff(cur, promotion.job_id, promotion.peer_id):
                     confirmed.append(promotion)
-            if timeout_decisions:
-                finalize(cur, timeout_decisions, now=now)
-            if pending_kicks:
+            if decisions.timeouts:
+                finalize(cur, decisions.timeouts, now=now)
+            if decisions.kicks:
                 # Resolve after the schedule/reconcile writes so the attempt
                 # re-check sees this tick's reassignments.
-                kick_decisions = self._resolve_pending_kicks(cur, pending_kicks)
+                kick_decisions = self._resolve_pending_kicks(cur, decisions.kicks)
                 if kick_decisions:
                     finalize(cur, kick_decisions, now=now)
                     logger.info("Admin kick: finalized %d task attempt(s)", len(kick_decisions))

@@ -62,13 +62,7 @@ def apply_observation(
 
 
 def _commit_task_updates(db: ControllerDB, updates: list[TaskUpdate]) -> ControllerEffects:
-    """Project task updates on a read snapshot and commit if unchanged.
-
-    Steady ticks return on ``effects.is_empty`` without taking the write lock.
-    If another transaction advances ``cur.seq`` before the write lock is
-    acquired, projects again against ``cur`` so concurrent cancellations stay
-    terminal.
-    """
+    """Commit valid task transitions and preserve concurrent cancellations."""
     if not updates:
         return ControllerEffects()
     with db.control_read_snapshot() as snap:
@@ -77,6 +71,7 @@ def _commit_task_updates(db: ControllerDB, updates: list[TaskUpdate]) -> Control
     if effects.is_empty:
         return effects
     with db.transaction() as cur:
+        # A concurrent write can invalidate the transitions and their timestamps.
         if cur.seq != seq:
             effects = apply_reconcile_updates(cur, updates, now=Timestamp.now())
         if not effects.is_empty:

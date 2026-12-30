@@ -842,11 +842,11 @@ def test_apply_ignores_stale_attempt(state):
     assert task.state == job_pb2.TASK_STATE_ASSIGNED
 
 
-def test_apply_observation_reprojects_after_concurrent_cancellation(state, monkeypatch):
-    [task_id] = submit_direct_job(state, "canceled-before-observation")
+def _running_observation(state: ControllerTestState) -> ReconcileObservation:
+    [task_id] = submit_direct_job(state, "running-observation")
     with state._db.transaction() as cur:
         (attempt,) = dispatch.drain_for_dispatch(cur).tasks_to_run
-    observation = ReconcileObservation(
+    return ReconcileObservation(
         task_updates=[
             TaskUpdate(
                 task_id=task_id,
@@ -857,6 +857,11 @@ def test_apply_observation_reprojects_after_concurrent_cancellation(state, monke
         ]
     )
 
+
+def test_apply_observation_reprojects_after_concurrent_cancellation(state, monkeypatch):
+    observation = _running_observation(state)
+    (update,) = observation.task_updates
+    task_id = update.task_id
     real_transaction = state._db.transaction
     cancelled = False
 
@@ -873,42 +878,23 @@ def test_apply_observation_reprojects_after_concurrent_cancellation(state, monke
 
     assert result.effects.is_empty
     assert query_task(state, task_id).state == job_pb2.TASK_STATE_KILLED
-    assert query_attempt(state, task_id, attempt.attempt_id).state == job_pb2.TASK_STATE_KILLED
+    assert query_attempt(state, task_id, update.attempt_id).state == job_pb2.TASK_STATE_KILLED
 
 
-def test_apply_observation_is_idempotent_without_write_transaction(state, monkeypatch):
-    [task_id] = submit_direct_job(state, "idempotent-observation")
-    with state._db.transaction() as cur:
-        (attempt,) = dispatch.drain_for_dispatch(cur).tasks_to_run
-    observation = ReconcileObservation(
-        task_updates=[
-            TaskUpdate(
-                task_id=task_id,
-                attempt_id=attempt.attempt_id,
-                attempt_uid=AttemptUid(attempt.attempt_uid),
-                new_state=job_pb2.TASK_STATE_RUNNING,
-            )
-        ]
-    )
+def test_apply_observation_is_idempotent_without_write_transaction(state):
+    observation = _running_observation(state)
+    (update,) = observation.task_updates
 
     first = apply_observation(state._db, observation, state._health)
     assert not first.effects.is_empty
-    assert query_task(state, task_id).state == job_pb2.TASK_STATE_RUNNING
+    assert query_task(state, update.task_id).state == job_pb2.TASK_STATE_RUNNING
 
-    write_tx_calls = 0
-    real_transaction = state._db.transaction
-
-    def count_transactions():
-        nonlocal write_tx_calls
-        write_tx_calls += 1
-        return real_transaction()
-
-    monkeypatch.setattr(state._db, "transaction", count_transactions)
+    before = state._db.commit_seq
     second = apply_observation(state._db, observation, state._health)
 
     assert second.effects.is_empty
-    assert write_tx_calls == 0
-    assert query_task(state, task_id).state == job_pb2.TASK_STATE_RUNNING
+    assert state._db.commit_seq == before
+    assert query_task(state, update.task_id).state == job_pb2.TASK_STATE_RUNNING
 
 
 def test_apply_ignores_observation_from_recreated_job(state):
