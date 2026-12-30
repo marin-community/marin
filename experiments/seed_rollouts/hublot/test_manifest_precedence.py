@@ -15,6 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from experiments.seed_rollouts.hublot import store
+from experiments.seed_rollouts.training_quarantine import AUDITED_TRACES, REASON
 
 KEYS = [
     "programgym_programgym_1648:gocarina--gocsv.0735908",
@@ -36,6 +37,7 @@ def _write_rollout_parquet(
     keys: list[str] | None = None,
     source: str = SOURCE,
     harness: str = "pi",
+    training_exclusion_reason: str | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     keys = KEYS if keys is None else keys
@@ -51,6 +53,7 @@ def _write_rollout_parquet(
             "stop_reason": pa.array(["stop"] * n, type=pa.string()),
             "outcome": pa.array([outcome] * n, type=pa.string()),
             "grade": pa.array([grade] * n, type=pa.float64()),
+            "training_exclusion_reason": pa.array([training_exclusion_reason] * n, type=pa.string()),
             "error_class": pa.array([error_class] * n, type=pa.string()),
             "prompt_tokens": pa.array([100] * n, type=pa.int64()),
             "completion_tokens": pa.array([completion_tokens] * n, type=pa.int64()),
@@ -389,3 +392,39 @@ def test_checklist_excludes_openmed_assignments_and_preserves_archive_history(tm
     assert totals["shards_excluded"] == 2
     assert totals["shards_remaining"] == 0
     assert totals["indexed_rows"] == 2
+
+
+def test_quarantined_rows_keep_raw_grades_and_are_excluded_from_production(tmp_path: Path):
+    root = tmp_path / "agentic"
+    historical_shard, historical_key, source = AUDITED_TRACES[0]
+    new_shard = "v96-future-quarantined"
+    clean_shard = "v96-clean"
+    for shard, key, reason in [
+        (historical_shard, historical_key, None),
+        (new_shard, "future-key", REASON),
+        (clean_shard, "clean-key", None),
+    ]:
+        _write_rollout_parquet(
+            root / "rollouts" / f"{shard}.parquet",
+            shard_id=shard,
+            grade=1.0,
+            outcome="graded",
+            keys=[key],
+            source=source,
+            training_exclusion_reason=reason,
+        )
+    st = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(root),
+        configure_s3=False,
+    )
+    st.refresh()
+    with st._connect() as conn:
+        raw = {
+            row[0]: (row[1], row[2])
+            for row in conn.execute("SELECT pool_task_key, grade, training_exclusion_reason FROM rollout_rows")
+        }
+        visible = conn.execute("SELECT pool_task_key, grade FROM rollouts").fetchall()
+    assert raw == {historical_key: (1.0, None), "future-key": (1.0, REASON), "clean-key": (1.0, None)}
+    assert [tuple(row) for row in visible] == [("clean-key", 1.0)]

@@ -37,6 +37,7 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.hublot.source_intent import ATLAS_SOURCE_REVISION, SFT_ONLY_SOURCES
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+from experiments.seed_rollouts.training_quarantine import AUDITED_TRACES
 
 logger = logging.getLogger("hublot155.store")
 
@@ -217,6 +218,7 @@ META_COLUMNS: tuple[str, ...] = (
     "task_license",
     "harness",
     "sandbox_org",
+    "training_exclusion_reason",
     "stop_reason",
     "prompt_tokens",
     "completion_tokens",
@@ -1005,6 +1007,7 @@ def _init_db(db_path: Path) -> None:
                 teacher_license TEXT,
                 task_license TEXT,
                 sandbox_org TEXT,
+                training_exclusion_reason TEXT,
                 PRIMARY KEY (parquet_path, row_index)
             );
 
@@ -1092,6 +1095,9 @@ def _init_db(db_path: Path) -> None:
         ):
             if column not in overlay_cols:
                 conn.execute(f"ALTER TABLE grade_overlays ADD COLUMN {column} {data_type}")
+        raw_cols = {row[1] for row in conn.execute("PRAGMA table_info(rollout_rows)")}
+        if "training_exclusion_reason" not in raw_cols:
+            conn.execute("ALTER TABLE rollout_rows ADD COLUMN training_exclusion_reason TEXT")
         rollout_cols = {row[1] for row in conn.execute("PRAGMA table_info(rollouts)")}
         for column, data_type in (
             ("superseded_grade", "REAL"),
@@ -1668,6 +1674,7 @@ class SeedRolloutStore:
                     col_data.get("teacher_license", [None] * n)[i],
                     col_data.get("task_license", [None] * n)[i],
                     col_data.get("sandbox_org", [None] * n)[i],
+                    col_data.get("training_exclusion_reason", [None] * n)[i],
                 )
             )
         return path_str, shard_id, size, mtime, rows
@@ -2024,6 +2031,12 @@ class SeedRolloutStore:
                 children.append((sid, json.dumps(chat_parents[parent]["task_keys"])))
         conn.execute("CREATE TEMP TABLE verified_chat_children (shard_id TEXT PRIMARY KEY, task_keys TEXT NOT NULL)")
         conn.executemany("INSERT INTO verified_chat_children VALUES (?, ?)", children)
+        conn.execute(
+            "CREATE TEMP TABLE audited_training_exclusions ("
+            "shard_id TEXT NOT NULL, pool_task_key TEXT NOT NULL, source TEXT NOT NULL,"
+            " PRIMARY KEY (shard_id, pool_task_key, source))"
+        )
+        conn.executemany("INSERT INTO audited_training_exclusions VALUES (?, ?, ?)", AUDITED_TRACES)
         conn.execute("DELETE FROM rollouts")
         conn.execute(
             """
@@ -2140,11 +2153,16 @@ class SeedRolloutStore:
             LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
             -- Filter after canonical selection so older grades cannot reappear.
             LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
-            WHERE failures.parquet_path IS NULL
-               OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL
+            LEFT JOIN audited_training_exclusions quarantine
+                ON quarantine.shard_id = r.shard_id AND quarantine.pool_task_key = r.pool_task_key
+               AND quarantine.source = r.source
+            WHERE quarantine.shard_id IS NULL AND r.training_exclusion_reason IS NULL
+              AND (failures.parquet_path IS NULL
+                   OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL)
             """
         )
         conn.execute("DROP TABLE verified_chat_children")
+        conn.execute("DROP TABLE audited_training_exclusions")
 
     @staticmethod
     def _reconcile_checklist(conn: sqlite3.Connection, shards: dict[str, dict[str, Any]]) -> None:
@@ -2312,8 +2330,8 @@ class SeedRolloutStore:
                                         source, harness, shard_id, shard_revision, stop_reason, outcome,
                                         grade, error_class, prompt_tokens, completion_tokens,
                                         turns, wall_seconds, teacher_repo, teacher_revision,
-                                        teacher_license, task_license, sandbox_org
-                                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                        teacher_license, task_license, sandbox_org, training_exclusion_reason
+                                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                                     """,
                                     rows,
                                 )
