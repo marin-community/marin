@@ -1,13 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Audit every MEnvData-SWE repository at its pinned base_commit and build the retained cohort.
+"""Audit every MEnvData-SWE repository at its pinned base_commit and write the licence receipts.
 
-Runs inside an Iris CPU job on the marin cluster. Reads the inspection artifact written by
-`scratch/menvdata/inspect.py`, fetches each repository's license at the row's own base commit,
-classifies it against Marin's canonical allowed set, and writes a per-repository receipt plus the
-candidate/language/license funnel. Copyleft, source-available, share-alike, non-commercial and
-unestablished or missing licenses are banned.
+Runs inside an Iris CPU job on the marin cluster. Reads the pinned dataset file and the contributor
+archive's candidate ids itself, fetches each repository's licence at the row's own commit, classifies
+it, and writes one receipt per repository commit. Bans are copyleft, source-available, share-alike,
+non-commercial and unestablished or missing licences.
+
+Marin's canonical `finestore.rl.licenses` policy decides whether an id is permissive, and this audit
+adds the ingestion brief's stricter bans on top: share-alike data licences are on Marin's allowed
+list for data but are banned here, and an id the canonical list does not know is banned rather than
+reviewed. The receipt records the ids the file states, so a later pass can re-decide.
 """
 
 import hashlib
@@ -17,15 +21,34 @@ import re
 import time
 import zipfile
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 import requests
 from finestore.rl.licenses import ALLOWED_LICENSES
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 
-INSPECT_URI = "s3://marin-us-east-02a/marin/atlas/menvdata-swe/2026.12.30.1/inspect/detail.json"
+REPO = "ernie-research/MEnvData-SWE"
+REVISION = "edfaa7bf15ada849c3bd63f55a5e3ab9e85359c2"
+DATA_URL = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/swe-images.jsonl"
 ZIP_URL = "https://github.com/user-attachments/files/37028260/MEnvData-SWE-cohorts.zip"
+OUT_ROOT = "s3://marin-us-east-02a/marin/atlas/menvdata-swe/2026.12.30.1"
 COHORT_ENTRY = re.compile(r"^MEnvData-SWE-cohorts/cohorts/menvdata_swe_(?P<language>[a-z+]+)_cohort\.json$")
-OUT_ROOT = "s3://marin-us-east-02a/marin/atlas/menvdata-swe/2026.12.30.1/audit"
+FOLDER_LANGUAGE = {
+    "c": "C",
+    "cpp": "C++",
+    "go": "Go",
+    "java": "Java",
+    "javascript": "JavaScript",
+    "php": "PHP",
+    "python": "Python",
+    "ruby": "Ruby",
+    "rust": "Rust",
+    "typescript": "TypeScript",
+}
 LICENSE_FILES = (
     "LICENSE",
     "LICENSE.md",
@@ -58,65 +81,150 @@ LICENSE_FILES = (
     "license.txt",
     "licence",
 )
-MANIFESTS = (
-    "package.json",
-    "Cargo.toml",
-    "composer.json",
-    "pyproject.toml",
-    "setup.py",
-    "setup.cfg",
-)
-USER_AGENT = "marin-atlas-menvdata-license-audit"
-CONCURRENCY = 4
-QUOTE_LIMIT = 200
-MAX_LICENSE_BYTES = 200_000
-
+MANIFESTS = ("package.json", "Cargo.toml", "composer.json", "pyproject.toml", "setup.py", "setup.cfg")
+MANIFEST_ALIASES = {
+    "mit license": "MIT",
+    "mit": "MIT",
+    "apache license 2.0": "Apache-2.0",
+    "apache 2.0": "Apache-2.0",
+    "apache-2.0": "Apache-2.0",
+    "apache-2": "Apache-2.0",
+    "bsd": "BSD-3-Clause",
+    "bsd-3-clause": "BSD-3-Clause",
+    "bsd-3": "BSD-3-Clause",
+    "new bsd": "BSD-3-Clause",
+    "bsd-2-clause": "BSD-2-Clause",
+    "bsd-2": "BSD-2-Clause",
+    "simplified bsd": "BSD-2-Clause",
+    "isc": "ISC",
+    "unlicense": "Unlicense",
+    "cc0-1.0": "CC0-1.0",
+    "mpl-2.0": "MPL-2.0",
+    "gpl-2.0": "GPL-2.0",
+    "gpl-3.0": "GPL-3.0",
+    "lgpl-2.1": "LGPL-2.1",
+    "lgpl-3.0": "LGPL-3.0",
+    "agpl-3.0": "AGPL-3.0",
+    "epl-2.0": "EPL-2.0",
+    "epl-1.0": "EPL-1.0",
+    "php-3.01": "PHP-3.01",
+    "mulanpsl-2.0": "MulanPSL-2.0",
+    "wtfpl": "WTFPL",
+    "zlib": "Zlib",
+    "bsl-1.0": "BSL-1.0",
+    "ncsa": "NCSA",
+    "postgresql": "PostgreSQL",
+}
 COPYLEFT_PREFIXES = ("GPL", "LGPL", "AGPL", "MPL", "EPL", "CDDL", "OSL", "CPL", "EUPL", "IPL", "CPAL", "RPL")
 SOURCE_AVAILABLE_TOKENS = ("BUSL", "SSPL", "ELASTIC-2", "COMMONS-CLAUSE", "DSAL", "RSAL", "POLYFORM")
 SHARE_ALIKE_PREFIXES = ("CC-BY-SA",)
 NON_COMMERCIAL_PREFIXES = ("CC-BY-NC",)
+USER_AGENT = "marin-atlas-menvdata-license-audit"
+CONCURRENCY = 4
+FETCH_ATTEMPTS = 6
+QUOTE_LIMIT = 200
+MAX_LICENSE_BYTES = 200_000
+HTTP_UNREADABLE = -1
 
 
-def fetch(url: str, *, attempts: int = 6) -> tuple[int, bytes]:
+class Verdict(StrEnum):
+    RETAINED = "retained"
+    BANNED = "banned"
+    UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One licence the file states, and where in the file it first appears."""
+
+    spdx: str
+    quote: str
+    position: int
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """One repository commit's licence evidence and verdict."""
+
+    repo: str
+    base_commit: str
+    verdict: Verdict
+    reason: str
+    license_ids: str | None
+    evidence_url: str
+    sha256: str
+    quote: str
+    findings: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> str:
+        return f"{self.repo}@{self.base_commit}"
+
+    def to_record(self) -> dict:
+        return {
+            "license_id": self.license_ids,
+            "verdict": str(self.verdict),
+            "reason": self.reason,
+            "evidence_url": self.evidence_url,
+            "sha256": self.sha256,
+            "quote": self.quote,
+            "findings": list(self.findings),
+        }
+
+
+@dataclass
+class Census:
+    """What the pinned file and the candidate archive say about each instance."""
+
+    language: Mapping[str, str] = field(default_factory=dict)
+    repo: Mapping[str, str] = field(default_factory=dict)
+    commit: Mapping[str, str] = field(default_factory=dict)
+
+
+class ManifestUnreadable(Exception):
+    """A package manifest that cannot be parsed, which is not the same as declaring no licence."""
+
+
+def fetch(url: str, *, attempts: int = FETCH_ATTEMPTS) -> tuple[int, bytes]:
+    """The URL's status and body, retrying transport failures and provider throttling."""
     delay = 1.0
     for _ in range(attempts):
         try:
             response = requests.get(url, timeout=60, headers={"User-Agent": USER_AGENT})
             if response.status_code in (200, 404):
                 return response.status_code, response.content
-            if response.status_code in (429, 500, 502, 503, 504):
-                time.sleep(delay)
-                delay *= 2
-                continue
-            return response.status_code, response.content
+            if response.status_code not in (429, 500, 502, 503, 504):
+                return response.status_code, response.content
         except requests.RequestException:
-            time.sleep(delay)
-            delay *= 2
-    return 0, b""
+            pass
+        time.sleep(delay)
+        delay = min(delay * 2, 30.0)
+    return HTTP_UNREADABLE, b""
 
 
 def _quote_for(head: str, needle: str) -> str:
     for line in head.splitlines():
         if needle.lower() in line.lower() and line.strip():
             return line.strip()[:QUOTE_LIMIT]
-    first = head.strip().splitlines()
-    return first[0][:QUOTE_LIMIT] if first else ""
+    lines = head.strip().splitlines()
+    return lines[0][:QUOTE_LIMIT] if lines else ""
 
 
-def classify_text(text: str) -> list[tuple[str, str, int]]:
-    """SPDX id, quoted line and character position for every license a license file states.
+def classify_text(text: str) -> list[Finding]:
+    """Every licence a licence file's text states, with its position in the file.
 
-    The position decides which license the file leads with: a file that enumerates historical or
-    bundled licenses still names its own license first.
+    The position decides which licence the file leads with: a file that enumerates historical or
+    bundled licences still names its own licence first.
     """
     head = text[:MAX_LICENSE_BYTES]
     lowered = head.lower()
-    found: list[tuple[str, str, int]] = []
+    found: list[Finding] = []
 
     def add(spdx: str, needle: str) -> None:
-        if all(existing != spdx for existing, _, _ in found):
-            position = lowered.find(needle.lower())
-            found.append((spdx, _quote_for(head, needle), position if position >= 0 else len(lowered)))
+        if any(existing.spdx == spdx for existing in found):
+            return
+        position = lowered.find(needle.lower())
+        found.append(Finding(spdx, _quote_for(head, needle), position if position >= 0 else len(lowered)))
 
     for match in re.finditer(r"SPDX-License-Identifier:\s*([A-Za-z0-9.\-+ ]+)", head):
         for part in re.split(r"\s+(?:OR|AND)\s+|[/|]", match.group(1).strip()):
@@ -181,39 +289,28 @@ def classify_text(text: str) -> list[tuple[str, str, int]]:
     return found
 
 
-def _declared_ids(path: str, text: str) -> list[str]:
-    """License ids a package manifest declares, as written, before normalization."""
-    if path == "package.json":
+def declared_ids(path: str, text: str) -> list[str]:
+    """Licence ids a package manifest declares, as written."""
+    if path in ("package.json", "composer.json"):
         try:
             data = json.loads(text)
-        except json.JSONDecodeError:
-            return []
-        ids: list[str] = []
-        value = data.get("license")
-        if isinstance(value, str):
-            ids.append(value)
-        elif isinstance(value, dict) and isinstance(value.get("type"), str):
-            ids.append(value["type"])
-        for entry in data.get("licenses") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("type"), str):
-                ids.append(entry["type"])
-            elif isinstance(entry, str):
-                ids.append(entry)
-        return ids
-    if path == "Cargo.toml":
-        match = re.search(r"^\s*license\s*=\s*\"([^\"]+)\"", text, re.MULTILINE)
-        return [match.group(1)] if match else []
-    if path == "composer.json":
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return []
+        except json.JSONDecodeError as error:
+            raise ManifestUnreadable(f"{path} is not valid JSON: {error}") from error
         value = data.get("license")
         if isinstance(value, str):
             return [value]
         if isinstance(value, list):
             return [item for item in value if isinstance(item, str)]
-        return []
+        if isinstance(value, dict) and isinstance(value.get("type"), str):
+            return [value["type"]]
+        return [
+            entry["type"] if isinstance(entry, dict) else entry
+            for entry in data.get("licenses") or []
+            if isinstance(entry, (str, dict))
+        ]
+    if path == "Cargo.toml":
+        match = re.search(r"^\s*license\s*=\s*\"([^\"]+)\"", text, re.MULTILINE)
+        return [match.group(1)] if match else []
     if path in ("pyproject.toml", "setup.cfg"):
         match = re.search(r"^\s*license\s*=\s*(?:\{[^}]*text\s*=\s*)?[\"']([^\"'}]+)[\"']", text, re.MULTILINE)
         return [match.group(1).strip()] if match else []
@@ -223,312 +320,230 @@ def _declared_ids(path: str, text: str) -> list[str]:
     return []
 
 
-MANIFEST_ALIASES = {
-    "mit license": "MIT",
-    "mit": "MIT",
-    "apache license 2.0": "Apache-2.0",
-    "apache 2.0": "Apache-2.0",
-    "apache-2.0": "Apache-2.0",
-    "apache-2": "Apache-2.0",
-    "bsd": "BSD-3-Clause",
-    "bsd-3-clause": "BSD-3-Clause",
-    "bsd-3": "BSD-3-Clause",
-    "new bsd": "BSD-3-Clause",
-    "bsd-2-clause": "BSD-2-Clause",
-    "bsd-2": "BSD-2-Clause",
-    "simplified bsd": "BSD-2-Clause",
-    "isc": "ISC",
-    "unlicense": "Unlicense",
-    "cc0-1.0": "CC0-1.0",
-    "mpl-2.0": "MPL-2.0",
-    "gpl-2.0": "GPL-2.0",
-    "gpl-3.0": "GPL-3.0",
-    "lgpl-2.1": "LGPL-2.1",
-    "lgpl-3.0": "LGPL-3.0",
-    "agpl-3.0": "AGPL-3.0",
-    "epl-2.0": "EPL-2.0",
-    "epl-1.0": "EPL-1.0",
-    "php-3.01": "PHP-3.01",
-    "mulanpsl-2.0": "MulanPSL-2.0",
-    "wtfpl": "WTFPL",
-    "zlib": "Zlib",
-    "bsl-1.0": "BSL-1.0",
-    "ncsa": "NCSA",
-    "postgresql": "PostgreSQL",
-}
-
-
-def manifest_findings(path: str, text: str) -> list[tuple[str, str, int]]:
-    findings: list[tuple[str, str, int]] = []
-    for position, declared in enumerate(_declared_ids(path, text)):
+def manifest_findings(path: str, text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for position, declared in enumerate(declared_ids(path, text)):
         for part in re.split(r"\s+(?:OR|AND)\s+|[()]", declared):
             part = part.strip()
             if not part or part.upper().startswith("SEE LICENSE"):
                 continue
-            candidate = part.lower().replace(" ", "-")
-            spdx = MANIFEST_ALIASES.get(part.lower()) or MANIFEST_ALIASES.get(candidate) or part
-            if all(existing != spdx for existing, _, _ in findings):
-                findings.append((spdx, f'{path}: license = "{part}"', position))
+            normalised = part.lower().replace(" ", "-")
+            spdx = MANIFEST_ALIASES.get(part.lower()) or MANIFEST_ALIASES.get(normalised) or part
+            if any(existing.spdx == spdx for existing in findings):
+                continue
+            findings.append(Finding(spdx, f'{path}: license = "{part}"', position))
     return findings
 
 
-def _ban_reason(spdx: str) -> str | None:
+def ban_reason(spdx: str) -> str | None:
+    """The reason an id is banned, or None when Marin admits it and no stricter ban applies."""
     upper = spdx.upper().replace("_", "-")
-    if upper in {license_id.upper() for license_id in ALLOWED_LICENSES}:
-        return None
-    if any(upper.startswith(prefix) for prefix in SOURCE_AVAILABLE_TOKENS):
-        return f"source-available {spdx}"
     if any(upper.startswith(prefix) for prefix in SHARE_ALIKE_PREFIXES):
         return f"share-alike {spdx}"
     if any(upper.startswith(prefix) for prefix in NON_COMMERCIAL_PREFIXES):
         return f"non-commercial {spdx}"
+    if any(upper.startswith(prefix) for prefix in SOURCE_AVAILABLE_TOKENS):
+        return f"source-available {spdx}"
     if any(upper.startswith(prefix) for prefix in COPYLEFT_PREFIXES):
         return f"copyleft {spdx}"
+    if upper in {license_id.upper() for license_id in ALLOWED_LICENSES}:
+        return None
     return f"unestablished {spdx}"
 
 
-def verdict_for(findings: list[tuple[str, str, int]]) -> tuple[str, str, str | None]:
-    """Verdict from the license the file leads with, and the id the receipt reports.
-
-    A file that also enumerates historical, vendored or bundled licenses records them beside the
-    primary license, so a review can see them without the primary license deciding the verdict.
-    """
-    if not findings:
-        return "banned", "missing: no license file or declared license", None
-    primary, _, _ = min(findings, key=lambda item: item[2])
-    license_id = ", ".join(spdx for spdx, _, _ in findings)[:160]
-    reason = _ban_reason(primary)
+def verdict_for(findings: Iterable[Finding]) -> tuple[Verdict, str, str | None]:
+    """The verdict, ban reason and licence id a receipt reports, decided by the leading licence."""
+    ordered = list(findings)
+    if not ordered:
+        return Verdict.BANNED, "missing: no license file or declared license", None
+    primary = min(ordered, key=lambda finding: finding.position)
+    license_ids = ", ".join(finding.spdx for finding in ordered)[:160]
+    reason = ban_reason(primary.spdx)
     if reason is not None:
-        return "banned", reason, license_id
-    return "retained", "", license_id
+        return Verdict.BANNED, reason, license_ids
+    return Verdict.RETAINED, "", license_ids
 
 
-def audit(repo: str, base_commit: str) -> dict:
-    record = {
-        "repo": repo,
-        "base_commit": base_commit,
-        "evidence_url": "",
-        "sha256": "",
-        "quote": "",
-        "findings": [],
-        "license_id": None,
-        "verdict": "banned",
-        "reason": "",
-    }
-    findings: list[tuple[str, str, int]] = []
-    unreachable = False
+def audit_repo(repo: str, base_commit: str) -> Receipt:
+    findings: list[Finding] = []
+    evidence_url = ""
+    sha256 = ""
+    quote = ""
+    unreadable = False
     for name in LICENSE_FILES:
         url = f"https://raw.githubusercontent.com/{repo}/{base_commit}/{name}"
         status, body = fetch(url)
-        if status == 200 and body.strip():
-            head = body.decode("utf-8", "replace")
-            findings = classify_text(head)
-            record["evidence_url"] = url
-            record["sha256"] = hashlib.sha256(body).hexdigest()
-            record["quote"] = (
-                min(findings, key=lambda item: item[2])[1] if findings else head.strip().splitlines()[0][:QUOTE_LIMIT]
-            )
-            break
-        if status == 0:
-            unreachable = True
-    if not findings:
+        if status == HTTP_UNREADABLE:
+            unreadable = True
+            continue
+        if status != 200 or not body.strip():
+            continue
+        head = body.decode("utf-8", "replace")
+        findings = classify_text(head)
+        evidence_url = url
+        sha256 = hashlib.sha256(body).hexdigest()
+        quote = min(findings, key=lambda finding: finding.position).quote if findings else ""
+        break
+    if not findings and not unreadable:
         for name in MANIFESTS:
             url = f"https://raw.githubusercontent.com/{repo}/{base_commit}/{name}"
             status, body = fetch(url)
-            if status == 0:
-                unreachable = True
+            if status == HTTP_UNREADABLE:
+                unreadable = True
+                continue
             if status != 200:
                 continue
-            text = body.decode("utf-8", "replace")
-            declared = manifest_findings(name, text)
+            try:
+                declared = manifest_findings(name, body.decode("utf-8", "replace"))
+            except ManifestUnreadable as error:
+                return Receipt(repo, base_commit, Verdict.UNREADABLE, str(error), None, url, "", "")
             if declared:
                 findings = declared
-                record["evidence_url"] = url
-                record["sha256"] = hashlib.sha256(body).hexdigest()
-                record["quote"] = declared[0][1]
+                evidence_url = url
+                sha256 = hashlib.sha256(body).hexdigest()
+                quote = min(declared, key=lambda finding: finding.position).quote
                 break
-    if unreachable and not findings:
-        record["verdict"] = "unreachable"
-        record["reason"] = "the repository could not be read from its pinned commit"
-        record["license_id"] = None
-        return record
-    verdict, reason, license_id = verdict_for(findings)
-    record["findings"] = [spdx for spdx, _, _ in findings]
-    record["verdict"] = verdict
-    record["reason"] = reason
-    record["license_id"] = license_id
-    return record
+    if unreadable and not findings:
+        return Receipt(
+            repo,
+            base_commit,
+            Verdict.UNREADABLE,
+            "the repository could not be read from its pinned commit",
+            None,
+            "",
+            "",
+            "",
+        )
+    verdict, reason, license_ids = verdict_for(findings)
+    return Receipt(
+        repo,
+        base_commit,
+        verdict,
+        reason,
+        license_ids,
+        evidence_url,
+        sha256,
+        quote,
+        tuple(finding.spdx for finding in findings),
+    )
 
 
-FOLDER_LANGUAGE = {
-    "c": "C",
-    "cpp": "C++",
-    "c++": "C++",
-    "go": "Go",
-    "java": "Java",
-    "javascript": "JavaScript",
-    "js": "JavaScript",
-    "php": "PHP",
-    "python": "Python",
-    "ruby": "Ruby",
-    "rust": "Rust",
-    "typescript": "TypeScript",
-    "ts": "TypeScript",
-}
-
-
-def candidate_languages() -> tuple[dict[str, str], dict]:
+def read_candidate_languages() -> dict[str, str]:
     """Instance id to language, from the contributor archive's per-language cohort files.
 
-    The archive is untrusted and only names the candidate ids; its converted tasks and license
+    The archive is untrusted and only names the candidate ids; its converted tasks and its licence
     verdicts are never read.
     """
     response = requests.get(ZIP_URL, timeout=300)
     response.raise_for_status()
     languages: dict[str, str] = {}
-    shape: dict = {"entries": [], "document_keys": {}, "per_file": {}}
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         for info in archive.infolist():
-            if info.is_dir():
-                continue
-            shape["entries"].append(info.filename)
             match = COHORT_ENTRY.match(info.filename)
             if match is None:
                 continue
             document = json.loads(archive.read(info).decode("utf-8"))
-            shape["document_keys"][info.filename] = sorted(document.keys()) if isinstance(document, dict) else "list"
-            if not isinstance(document, dict):
-                continue
-            ids = document.get("instance_ids") or []
-            shape["per_file"][info.filename] = len(ids)
+            ids = document["instance_ids"]
+            print("ARCHIVE", info.filename, FOLDER_LANGUAGE[match.group("language")], len(ids), flush=True)
             for instance in ids:
-                if isinstance(instance, str) and instance:
-                    languages[instance] = FOLDER_LANGUAGE.get(match.group("language"), match.group("language"))
-    return languages, shape
+                languages[instance] = FOLDER_LANGUAGE[match.group("language")]
+    return languages
+
+
+def read_census() -> Census:
+    """Language, repository and base commit of every pinned row."""
+    response = requests.get(DATA_URL, timeout=600)
+    response.raise_for_status()
+    census = Census()
+    with io.BytesIO(response.content) as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            instance = str(row.get("instance_id"))
+            census.language[instance] = str(row.get("language"))
+            census.repo[instance] = str(row.get("repo"))
+            census.commit[instance] = str(row.get("base_commit"))
+    return census
+
+
+def audit_all(pairs: Iterable[tuple[str, str]]) -> dict[str, Receipt]:
+    receipts: dict[str, Receipt] = {}
+    with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
+        futures = {pool.submit(audit_repo, repo, commit): (repo, commit) for repo, commit in pairs}
+        for done, future in enumerate(as_completed(futures), start=1):
+            receipt = future.result()
+            receipts[receipt.key] = receipt
+            if done % 200 == 0:
+                print("PROGRESS", done, len(futures), flush=True)
+    return receipts
+
+
+def per_language(candidates: Mapping[str, str], census: Census, receipts: Mapping[str, Receipt]) -> dict:
+    """Every candidate's journey from its language to a licence verdict, per language."""
+    counts: dict[str, Counter] = defaultdict(Counter)
+    unreadable: dict[str, list[str]] = defaultdict(list)
+    for instance, language in candidates.items():
+        counts[language]["candidate"] += 1
+        declared = census.language.get(instance)
+        if declared is None:
+            counts[language]["missing_from_pin"] += 1
+            continue
+        if declared.lower() != language.lower():
+            counts[language]["language_mismatch"] += 1
+            continue
+        counts[language]["language_matched"] += 1
+        repo, commit = census.repo.get(instance), census.commit.get(instance)
+        receipt = receipts.get(f"{repo}@{commit}") if repo and commit else None
+        if receipt is None:
+            counts[language]["unattributed_repo"] += 1
+            continue
+        if receipt.verdict is Verdict.RETAINED:
+            counts[language]["retained"] += 1
+        elif receipt.verdict is Verdict.BANNED:
+            counts[language]["license_excluded"] += 1
+        else:
+            counts[language]["unreadable"] += 1
+            unreadable[receipt.key].append(instance)
+    return {
+        "per_language": {language: dict(count) for language, count in sorted(counts.items())},
+        "unreadable": unreadable,
+    }
 
 
 def main() -> None:
-    from rigging.filesystem.s3_compat import configure_coreweave_s3
-    from rigging.filesystem.storage_path import StoragePath
-
     configure_coreweave_s3()
-    detail = json.loads(StoragePath(INSPECT_URI).read_bytes())
-    candidate_lang, shape = candidate_languages()
-    print("ARCHIVE_SHAPE", json.dumps(shape, sort_keys=True)[:4000])
-    pairs = sorted({(str(repo), str(commit)) for repo, commit in detail["repo_commits"]})
-    audits: dict[tuple[str, str], dict] = {}
-    with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
-        futures = {pool.submit(audit, repo, commit): (repo, commit) for repo, commit in pairs}
-        for done, future in enumerate(as_completed(futures), start=1):
-            record = future.result()
-            audits[(record["repo"], record["base_commit"])] = record
-            if done % 200 == 0:
-                print("PROGRESS", done, len(pairs), flush=True)
-
-    instance_languages = {str(key): str(value) for key, value in detail["instance_languages"].items()}
-    instance_repos = {str(key): str(value) for key, value in detail["instance_repos"].items()}
-    instance_commits = {str(key): str(value) for key, value in detail["instance_commits"].items()}
-
-    per_language: dict[str, Counter] = defaultdict(Counter)
-    retained: dict[str, list[str]] = defaultdict(list)
-    banned_ids: dict[str, list[str]] = defaultdict(list)
-    unreachable_ids: dict[str, list[str]] = defaultdict(list)
-    excluded_reasons: Counter = Counter()
-    for instance, language in candidate_lang.items():
-        per_language[language]["candidate"] += 1
-        declared = instance_languages.get(instance)
-        if declared is None:
-            per_language[language]["missing_from_pin"] += 1
-            continue
-        if declared.lower() != language.lower():
-            per_language[language]["language_mismatch"] += 1
-            continue
-        per_language[language]["language_matched"] += 1
-        repo = instance_repos.get(instance)
-        commit = instance_commits.get(instance)
-        record = audits.get((repo, commit)) if repo and commit else None
-        if record is None:
-            per_language[language]["unattributed_repo"] += 1
-            continue
-        if record["verdict"] == "banned":
-            per_language[language]["license_excluded"] += 1
-            excluded_reasons[
-                record["reason"].split(" ")[0] + ":" + (record["license_id"] or "missing").split(",")[0]
-            ] += 1
-            banned_ids[f"{repo}@{commit}"].append(instance)
-        elif record["verdict"] == "retained":
-            per_language[language]["retained"] += 1
-            retained[language].append(instance)
-        else:
-            per_language[language]["unreachable"] += 1
-            unreachable_ids[f"{repo}@{commit}"].append(instance)
-
-    banned_repos = {
-        f"{record['repo']}@{record['base_commit']}": f"{record['license_id'] or 'missing'}: {record['reason']}"
-        for record in audits.values()
-        if record["verdict"] == "banned"
-    }
+    candidates = read_candidate_languages()
+    census = read_census()
+    pairs = sorted({(census.repo[instance], census.commit[instance]) for instance in census.repo})
+    print("REPO_COMMITS", len(pairs), "CANDIDATES", len(candidates), flush=True)
+    receipts = audit_all(pairs)
+    funnel = per_language(candidates, census, receipts)
     summary = {
-        "candidates": len(candidate_lang),
-        "archive_per_file": shape["per_file"],
-        "repo_commits": len(audits),
-        "retained_repo_commits": sum(1 for record in audits.values() if record["verdict"] == "retained"),
-        "unreachable_repo_commits": sum(1 for record in audits.values() if record["verdict"] == "unreachable"),
-        "banned_repo_commits": len(banned_repos),
-        "per_language": {language: dict(counts) for language, counts in sorted(per_language.items())},
+        "repo_commits": len(receipts),
+        "retained_repo_commits": sum(1 for r in receipts.values() if r.verdict is Verdict.RETAINED),
+        "banned_repo_commits": sum(1 for r in receipts.values() if r.verdict is Verdict.BANNED),
+        "unreadable_repo_commits": sum(1 for r in receipts.values() if r.verdict is Verdict.UNREADABLE),
+        "per_language": funnel["per_language"],
+        "unreadable": {key: len(ids) for key, ids in funnel["unreadable"].items()},
         "banned_license_counts": dict(
             Counter(
-                (record["license_id"] or "missing").split(",")[0]
-                for record in audits.values()
-                if record["verdict"] == "banned"
-            ).most_common(30)
+                (r.license_ids or "missing").split(",")[0] for r in receipts.values() if r.verdict is Verdict.BANNED
+            ).most_common(20)
         ),
-        "excluded_row_reasons": dict(excluded_reasons.most_common(30)),
-        "retained_total": sum(len(ids) for ids in retained.values()),
-        "sample_banned": dict(list(banned_repos.items())[:10]),
     }
-
     licenses = {
-        "revision": detail["revision"],
+        "revision": REVISION,
         "audited_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "repositories": {
-            f"{record['repo']}@{record['base_commit']}": {
-                key: value for key, value in record.items() if key not in ("repo", "base_commit")
-            }
-            for _, record in sorted(audits.items())
-        },
+        "repositories": {key: receipt.to_record() for key, receipt in sorted(receipts.items())},
     }
-    cohort = {
-        "revision": detail["revision"],
-        "retained_instance_ids": {language: sorted(ids) for language, ids in sorted(retained.items())},
-        "banned_repositories": dict(sorted(banned_repos.items())),
-        "banned_instance_ids": {key: sorted(ids) for key, ids in sorted(banned_ids.items())},
-    }
-    StoragePath(f"{OUT_ROOT}/licenses.json").write_bytes(json.dumps(licenses, indent=2, sort_keys=True).encode())
-    StoragePath(f"{OUT_ROOT}/cohort.json").write_bytes(json.dumps(cohort, indent=2, sort_keys=True).encode())
-
+    StoragePath(f"{OUT_ROOT}/audit/licenses.json").write_bytes(json.dumps(licenses, indent=2, sort_keys=True).encode())
     print("SUMMARY_BEGIN")
     print(json.dumps(summary, indent=2, sort_keys=True))
     print("SUMMARY_END")
-    for language, ids in sorted(retained.items()):
-        for instance in sorted(ids):
-            print("ID", language, instance)
-    for key, reason in sorted(banned_repos.items()):
-        print("BAN", key, "|", reason)
-    for key, ids in sorted(unreachable_ids.items()):
-        print("UNREACHABLE", key, len(ids))
-    for record in sorted(audits.values(), key=lambda item: (item["repo"], item["base_commit"])):
-        if record["verdict"] == "retained":
-            print(
-                "KEEP",
-                f"{record['repo']}@{record['base_commit']}",
-                "|",
-                record["license_id"],
-                "|",
-                record["sha256"][:16],
-                "|",
-                record["evidence_url"],
-            )
+    for key, ids in sorted(funnel["unreadable"].items()):
+        print("UNREADABLE", key, len(ids))
 
 
 if __name__ == "__main__":

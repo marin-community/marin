@@ -3,11 +3,15 @@
 
 """Resolve MEnvData-SWE tag digests from Docker Hub's public tag API.
 
-Docker Hub does not resolve from a Marin in-region pod, so this one metadata pass runs where it does.
-It reads only the committed cohort's instance ids, derives each row's image tag, and asks
-`hub.docker.com/v2/repositories/<repo>/tags/<tag>` for the manifest digest. It never reads dataset
-content, never writes object storage and never runs a container. Re-running it is incremental: refs
-already in the lock are kept.
+Docker Hub does not resolve from a Marin in-region pod, so this one metadata pass runs where it
+does. It reads the committed cohort's candidate ids, the row-to-image mapping an in-region job
+printed, and the existing lock; it asks `hub.docker.com/v2/repositories/<repo>/tags/<tag>` for each
+missing manifest digest. It never reads dataset content, never writes object storage and never runs
+a container.
+
+A reference the registry does not publish is recorded under `missing`, because the row has no
+environment. A reference that stays unreadable after every retry is recorded under `unresolved` and
+the pass exits nonzero: a transient failure must not become a permanent exclusion.
 """
 
 import json
@@ -20,25 +24,13 @@ from pathlib import Path
 
 import requests
 
-HERE = Path(__file__).resolve().parent
-COHORT = HERE.parents[1] / "datasets" / "menvdata_swe_cohort.json"
-LOCK = HERE.parents[1] / "datasets" / "menvdata_swe_images.json"
-LANGUAGE_SLUGS = {
-    "C": "c",
-    "C++": "cpp",
-    "Go": "go",
-    "Java": "java",
-    "JavaScript": "javascript",
-    "PHP": "php",
-    "Python": "python",
-    "Ruby": "ruby",
-    "Rust": "rust",
-    "TypeScript": "typescript",
-}
-REGISTRY = "registry-1.docker.io"
+HERE = Path(__file__).resolve().parents[1]
+COHORT = HERE / "datasets" / "menvdata_swe_cohort.json"
+LOCK = HERE / "datasets" / "menvdata_swe_images.json"
 USER_AGENT = "marin-atlas-menvdata-digest-lock"
 REQUESTS_PER_SECOND = 2.5
 WORKERS = 4
+INSTANCE = re.compile(r"^(?P<owner>.+?)__(?P<name>.+?)-(?P<pr>\d+)$")
 _PACE_LOCK = threading.Lock()
 _NEXT_ALLOWED = [0.0]
 
@@ -49,96 +41,100 @@ def _pace() -> None:
         if now < _NEXT_ALLOWED[0]:
             time.sleep(_NEXT_ALLOWED[0] - now)
         _NEXT_ALLOWED[0] = max(now, _NEXT_ALLOWED[0]) + 1.0 / REQUESTS_PER_SECOND
-INSTANCE = re.compile(r"^(?P<owner>.+?)__(?P<name>.+?)-(?P<pr>\d+)$")
 
 
 def load_names(path: Path) -> dict[str, str]:
-    """Instance id to the image name the pinned row itself declares."""
+    """Instance id to the image reference the pinned row declares."""
     names: dict[str, str] = {}
     for line in path.read_text().splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[0] == "IMAGE":
-            names[parts[1]] = parts[2]
+            names[parts[1]] = parts[2] if "/" in parts[2] else f"mcatwj/{parts[2]}"
     return names
 
 
-def image_reference(instance: str, language: str, names: dict[str, str]) -> str | None:
-    declared = names.get(instance)
-    if declared is not None:
-        return declared if "/" in declared else f"mcatwj/{declared}"
-    match = INSTANCE.match(instance)
-    if match is None:
-        return None
-    tag = f"{match.group('owner')}-{match.group('name')}-pr-{match.group('pr')}".lower()
-    return f"mcatwj/swe-images-{LANGUAGE_SLUGS[language]}:{tag}"
-
-
-def digest(reference: str) -> str | None:
+def digest(reference: str) -> tuple[str, str]:
+    """The manifest digest, or `(status, reference)` saying why it is unavailable."""
     repository, tag = reference.rsplit(":", 1)
     url = f"https://hub.docker.com/v2/repositories/{repository}/tags/{tag}"
-    for attempt in range(4):
+    delay = 2.0
+    for _ in range(5):
         try:
             response = requests.get(url, timeout=60, headers={"User-Agent": USER_AGENT})
-            if response.status_code == 200:
-                value = response.json().get("digest")
-                return value if isinstance(value, str) and value.startswith("sha256:") else None
-            if response.status_code in (429, 500, 502, 503, 504):
-                time.sleep(2.0 * (attempt + 1))
-                continue
-            print("STATUS", reference, response.status_code, flush=True)
-            return None
         except requests.RequestException as error:
             print("RETRY", reference, type(error).__name__, flush=True)
-            time.sleep(2.0 * (attempt + 1))
-    return None
+            time.sleep(delay)
+            delay *= 2
+            continue
+        if response.status_code == 200:
+            value = response.json().get("digest")
+            if isinstance(value, str) and value.startswith("sha256:"):
+                return value, reference
+            print("NO_DIGEST", reference, flush=True)
+            return "unresolved", reference
+        if response.status_code == 404:
+            return "missing", reference
+        print("RETRY_STATUS", reference, response.status_code, flush=True)
+        time.sleep(delay)
+        delay *= 2
+    return "unresolved", reference
 
 
 def main() -> None:
     names = load_names(Path(sys.argv[1]))
     cohort = json.loads(COHORT.read_text())
     lock = json.loads(LOCK.read_text())
-    images: dict[str, str] = dict(lock["images"])
+    images: dict[str, str] = dict(lock.get("images", {}))
+    missing: set[str] = set(lock.get("missing", []))
+    unresolved: set[str] = set(lock.get("unresolved", []))
     excluded = set(cohort["banned_instance_ids"]) | set(cohort["overlap_instance_ids"])
-    wanted: list[str] = []
-    for language, ids in cohort["candidate_instance_ids"].items():
+    wanted: list[tuple[str, str]] = []
+    for ids in cohort["candidate_instance_ids"].values():
         for instance in ids:
-            if instance in excluded:
+            reference = names.get(instance)
+            if instance in excluded or reference is None:
                 continue
-            reference = image_reference(instance, language, names)
-            if reference is None:
-                print("SKIP_UNPARSEABLE", instance, flush=True)
-                continue
-            if reference not in images:
-                wanted.append(reference)
+            if reference not in images and reference not in missing:
+                wanted.append((instance, reference))
     print("WANTED", len(wanted), "already locked", len(images), flush=True)
-    missing: list[str] = list(lock.get("missing", []))
-    def resolve(reference: str) -> tuple[str, str | None]:
+
+    def resolve(item: tuple[str, str]) -> tuple[str, tuple[str, str]]:
         _pace()
-        return reference, digest(reference)
+        return digest(item[1])[0], item
+
+    def write_lock() -> None:
+        LOCK.write_text(
+            json.dumps(
+                {
+                    **lock,
+                    "images": dict(sorted(images.items())),
+                    "missing": sorted(missing),
+                    "unresolved": sorted(unresolved),
+                },
+                indent=1,
+                sort_keys=True,
+            )
+            + "\n"
+        )
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = [pool.submit(resolve, reference) for reference in wanted]
+        futures = [pool.submit(resolve, item) for item in wanted]
         for done, future in enumerate(as_completed(futures), start=1):
-            reference, value = future.result()
-            if value is not None:
-                images[reference] = value
-            elif reference not in missing:
-                missing.append(reference)
-            if done % 100 != 0:
-                continue
-            print("PROGRESS", done, len(wanted), len(images), flush=True)
-            LOCK.write_text(
-                json.dumps(
-                    {**lock, "images": dict(sorted(images.items())), "missing": sorted(missing)}, indent=1, sort_keys=True
-                )
-                + "\n"
-            )
-            lock["images"] = images
-    LOCK.write_text(
-        json.dumps({**lock, "images": dict(sorted(images.items())), "missing": sorted(missing)}, indent=1, sort_keys=True)
-        + "\n"
-    )
-    print("LOCKED", len(images), "MISSING", len(missing), flush=True)
+            outcome, (_, reference) = future.result()
+            if outcome == "missing":
+                missing.add(reference)
+            elif outcome == "unresolved":
+                unresolved.add(reference)
+            else:
+                images[reference] = outcome
+            if done % 100 == 0:
+                print("PROGRESS", done, len(wanted), len(images), flush=True)
+                write_lock()
+    write_lock()
+    print("LOCKED", len(images), "MISSING", len(missing), "UNRESOLVED", len(unresolved), flush=True)
+    if unresolved:
+        print("UNRESOLVED_REFS", json.dumps(sorted(unresolved)), flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

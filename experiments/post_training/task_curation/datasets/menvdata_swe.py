@@ -41,6 +41,7 @@ from taskcompendium.models import (
     PlainText,
     ResourceGroups,
     ScriptGrader,
+    TaskResource,
     TaskSpec,
     TextMessage,
     VerifierArtifact,
@@ -67,6 +68,7 @@ IMAGE_LOCK_FILE = HERE / "menvdata_swe_images.json"
 EVAL_SCRIPT = HERE / "menvdata_swe_eval.sh"
 
 WORKDIR = "/testbed"
+BASE_REF = "refs/taskcompendium/base"
 PREEXISTING_UNTRACKED = "/tmp/taskcompendium/preexisting-untracked.txt"
 SUBMISSION_PATH = "/tmp/submission/model.patch"
 TEST_PATCH = "test_patch.diff"
@@ -173,11 +175,12 @@ def _setup_commands(base_commit: str) -> tuple[str, ...]:
     )
 
 
-BASE_REF = "refs/taskcompendium/base"
-
-
 def _environment(image: str, base_commit: str) -> EnvironmentRequirements:
-    """The row's own image, sized from the profiling grid and network-denied once setup finishes."""
+    """The row's own image, sized from the profiling grid, with the network denied throughout.
+
+    The images ship the repository built at ``base_commit``, so setup needs no network, and a task
+    that only passes with network access is a profiling finding rather than an assumption here.
+    """
     return EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=image,
@@ -192,7 +195,7 @@ def _environment(image: str, base_commit: str) -> EnvironmentRequirements:
     )
 
 
-def _verifier_files(eval_script: str, test_patch: str) -> tuple[Any, ...]:
+def _verifier_files(eval_script: str, test_patch: str) -> tuple[TaskResource, ...]:
     """The row's own evaluation script, its hidden test patch, and the wrapper that applies a patch."""
     return (
         inline_resource("evaluate.sh", EVAL_SCRIPT.read_bytes()),
@@ -201,7 +204,7 @@ def _verifier_files(eval_script: str, test_patch: str) -> tuple[Any, ...]:
     )
 
 
-def _oracle_files(patch: str) -> tuple[Any, ...]:
+def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
     return (inline_resource(GOLD_PATCH, patch.encode()),)
 
 
@@ -347,11 +350,18 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 license_receipt=license_receipt(),
                 daytona_snapshot_count=len(RETAINED),
                 daytona_count_basis=(
-                    "one distinct Docker Hub image per retained row, counted from the committed image "
-                    "lock rather than from the upstream image name list; the count exceeds the "
-                    "ten-snapshot budget, so the source can only be launched quota-aware and in batches"
+                    "one distinct Docker Hub image per retained row, and the committed image lock "
+                    "records a separate digest for each row, so the environment count is the retained "
+                    "row count; it exceeds the ten-snapshot budget, so the source can only be launched "
+                    "quota-aware and in batches"
                 ),
                 notes=(
+                    "Licence receipts: banned repositories keep their licence id, reason, file, SHA-256 "
+                    "and quoted line beside this declaration; a retained repository keeps its licence id "
+                    "and licence-file name, and the full receipt for every repository commit (URL, "
+                    f"SHA-256, quoted line) is the audit artifact at "
+                    f"https://huggingface.co/datasets/{REPO} and "
+                    "s3://marin-us-east-02a/marin/atlas/menvdata-swe/2026.12.30.1/audit/licenses.json. "
                     f"The {len(RETAINED)} retained rows of {REPO} at the {REVISION} pin, each a "
                     "repository repair in its own Docker Hub image at base_commit, graded by the row's "
                     "own evaluation script: apply the collected workspace patch, run the row's script "

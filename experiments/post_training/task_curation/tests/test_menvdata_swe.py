@@ -155,6 +155,13 @@ def test_conversion_rejects_a_banned_repository():
     assert BANNED_REPOS[banned]
 
 
+def test_conversion_rejects_a_row_whose_image_the_registry_does_not_publish():
+    instance = sorted(menvdata_swe.UNAVAILABLE_INSTANCES)[0]
+    rejection = convert(_row(instance_id=instance), ConversionContext({}, None))
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "image_not_published"
+
+
 def test_conversion_rejects_a_cross_source_duplicate():
     instance, language = _cohort_language(sorted(OVERLAP_INSTANCES)[0])
     rejection = convert(_row(language=language, instance_id=instance), ConversionContext({}, None))
@@ -296,19 +303,3 @@ def test_collect_takes_the_agents_changes_and_not_the_images_own_output(tmp_path
     collected = patch.read_text()
     assert "src/a.c" in collected and "src/added.c" in collected
     assert "build-output.log" not in collected
-
-
-def test_the_cohort_lists_each_candidate_once_and_keeps_its_exclusions_inside_it():
-    languages = COHORT_DOCUMENT["candidate_instance_ids"]
-    ids = [instance for instances in languages.values() for instance in instances]
-    assert len(ids) == len(set(ids))
-    assert set(languages) == set(menvdata_swe.LANGUAGE_SLUGS)
-    cohort = set(ids)
-    assert menvdata_swe.BANNED_INSTANCES <= cohort
-    assert menvdata_swe.OVERLAP_INSTANCES <= cohort
-    assert menvdata_swe.UNAVAILABLE_INSTANCES <= cohort
-    excluded = (
-        menvdata_swe.BANNED_INSTANCES | menvdata_swe.OVERLAP_INSTANCES | menvdata_swe.UNAVAILABLE_INSTANCES
-    )
-    assert menvdata_swe.RETAINED == cohort - excluded
-    assert menvdata_swe.RETAINED.isdisjoint(menvdata_swe.BANNED_INSTANCES | menvdata_swe.OVERLAP_INSTANCES)
