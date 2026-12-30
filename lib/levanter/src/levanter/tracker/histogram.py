@@ -10,11 +10,6 @@ import numpy as np
 from jax.sharding import PartitionSpec as P
 from jaxtyping import ArrayLike, Scalar
 
-import haliax as hax
-from haliax import NamedArray
-from haliax.partitioning import shard_map
-
-
 ReduceMesh: TypeAlias = tuple[str, ...]
 
 TILE_SIZE = 1024  # tile width for the chunked histogram loop; can tune based on memory pressure
@@ -89,8 +84,8 @@ class SummaryStats(equinox.Module):
         include_histogram: bool = True,
         min_value: Scalar | None = None,
         max_value: Scalar | None = None,
+        spec: P | None = None,
     ) -> "SummaryStats":
-        array = array.ravel()
         min = array.min() if min_value is None else jnp.asarray(min_value, dtype=array.dtype)
         max = array.max() if max_value is None else jnp.asarray(max_value, dtype=array.dtype)
         nonzero_count = jnp.count_nonzero(array)
@@ -100,27 +95,7 @@ class SummaryStats(equinox.Module):
         histogram = None
         if include_histogram:
             edges = jnp.histogram_bin_edges(jnp.stack([min, max]), bins=num_bins)
-            counts = sharded_histogram_array(array, edges)
-            histogram = Histogram(edges, counts)
-        return SummaryStats.from_reduced_values(min, max, num, nonzero_count, sum, sum_squares, histogram)
-
-    @staticmethod
-    def from_named_array(
-        array: hax.NamedArray,
-        num_bins: int = 31,
-        *,
-        include_histogram: bool = True,
-    ) -> "SummaryStats":
-        raw_array = array.array
-        min = raw_array.min()
-        max = raw_array.max()
-        nonzero_count = jnp.count_nonzero(raw_array)
-        num = jnp.asarray(array.size, dtype=nonzero_count.dtype)
-        sum = raw_array.sum()
-        sum_squares = (raw_array**2).sum()
-        histogram = None
-        if include_histogram:
-            counts, edges = sharded_histogram(array, bins=num_bins)
+            counts = sharded_histogram_array(array, edges, spec=spec)
             histogram = Histogram(edges, counts)
         return SummaryStats.from_reduced_values(min, max, num, nonzero_count, sum, sum_squares, histogram)
 
@@ -130,14 +105,9 @@ class SummaryStats(equinox.Module):
         return self.histogram.to_numpy_histogram()
 
 
-def sharded_histogram(a: NamedArray, bins: int | ArrayLike = 10) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Histogram for a NamedArray using its logical axis mapping to pick shard reductions."""
-    edges = jnp.histogram_bin_edges(a.array, bins=bins)
-    return _shardmap_histogram(a, edges), edges
-
-
-def sharded_histogram_array(a: jax.Array, bin_edges: ArrayLike) -> jnp.ndarray:
-    spec = _array_spec(a)
+def sharded_histogram_array(a: jax.Array, bin_edges: ArrayLike, *, spec: P | None = None) -> jnp.ndarray:
+    if spec is None:
+        spec = _array_spec(a)
     flattened_spec = _flattened_spec(spec)
 
     if len(flattened_spec) == 0:
@@ -152,22 +122,6 @@ def sharded_histogram_array(a: jax.Array, bin_edges: ArrayLike) -> jnp.ndarray:
         out_specs=P(None),
         check_vma=False,
     )(a, bin_edges)
-
-
-def _single_shard_histogram(a: NamedArray, bin_edges: jax.Array, reduce_mesh: ReduceMesh) -> jax.Array:
-    """Histogram counts for one NamedArray shard using logical axis mapping."""
-    a_flat = a.array.flatten()
-    left_edges = bin_edges[:-1, None]
-    right_edges = bin_edges[1:, None]
-    is_last_bin = (jnp.arange(bin_edges.shape[0] - 1) == (bin_edges.shape[0] - 2))[:, None]
-
-    a_exp = a_flat[None, :]
-    in_bin = (a_exp >= left_edges) & ((a_exp < right_edges) | (is_last_bin & (a_exp <= right_edges)))
-    counts = in_bin.sum(axis=1, dtype=jnp.int32)
-
-    if len(reduce_mesh):
-        counts = jax.lax.psum(counts, axis_name=reduce_mesh)
-    return counts
 
 
 def _single_shard_histogram_array(a: jax.Array, bin_edges: jax.Array, reduce_mesh: ReduceMesh) -> jax.Array:
@@ -198,17 +152,6 @@ def _single_shard_histogram_array(a: jax.Array, bin_edges: jax.Array, reduce_mes
     if len(reduce_mesh):
         counts = jax.lax.psum(counts, axis_name=reduce_mesh)
     return counts
-
-
-def _shardmap_histogram(a: NamedArray, bins: jax.Array) -> jax.Array:
-    spec = hax.partitioning.pspec_for_axis(a.axes)
-    flattened_spec = _flattened_spec(spec)
-
-    def _wrapped_hist(arr: NamedArray, bin_edges: jax.Array) -> jax.Array:
-        return _single_shard_histogram(arr, bin_edges=bin_edges, reduce_mesh=flattened_spec)
-
-    shard_h = shard_map(_wrapped_hist, in_specs=(spec, P(None)), out_specs=P(None))
-    return shard_h(a, bins)
 
 
 def _flattened_spec(spec: P) -> ReduceMesh:
