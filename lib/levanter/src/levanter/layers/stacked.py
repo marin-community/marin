@@ -170,8 +170,8 @@ class ArrayStacked(eqx.Module, Generic[M]):
                     key: _slice_with_axis(kwargs[key], axis, layer_index, self.num_layers, context=f"fold_via[{key}]")
                     for key, axis in kwargs_axes.items()
                 }
-                carry = _tree_checkpoint_name(carry, self._carry_ckpt_name)
-                layer_args, layer_kwargs = _tree_checkpoint_name((layer_args, layer_kwargs), self._input_ckpt_name)
+                carry = tree_checkpoint_name(carry, self._carry_ckpt_name)
+                layer_args, layer_kwargs = tree_checkpoint_name((layer_args, layer_kwargs), self._input_ckpt_name)
                 carry = fn(layer, carry, *layer_args, **layer_kwargs)
                 return carry, None
 
@@ -213,8 +213,8 @@ class ArrayStacked(eqx.Module, Generic[M]):
                     key: _slice_with_axis(kwargs[key], axis, layer_index, self.num_layers, context=f"scan_via[{key}]")
                     for key, axis in kwargs_axes.items()
                 }
-                carry = _tree_checkpoint_name(carry, self._carry_ckpt_name)
-                layer_args, layer_kwargs = _tree_checkpoint_name((layer_args, layer_kwargs), self._input_ckpt_name)
+                carry = tree_checkpoint_name(carry, self._carry_ckpt_name)
+                layer_args, layer_kwargs = tree_checkpoint_name((layer_args, layer_kwargs), self._input_ckpt_name)
                 carry, out = fn(layer, carry, *layer_args, **layer_kwargs)
                 return carry, out
 
@@ -402,7 +402,8 @@ def _resolve_in_axes(
     return resolved_args_axes, resolved_kwargs_axes
 
 
-def _tree_checkpoint_name(tree: Any, name: str) -> Any:
+def tree_checkpoint_name(tree: Any, name: str) -> Any:
+    """Name array leaves for rematerialization policies."""
     return jax.tree.map(lambda leaf: checkpoint_name(leaf, name) if _is_array_like(leaf) else leaf, tree)
 
 

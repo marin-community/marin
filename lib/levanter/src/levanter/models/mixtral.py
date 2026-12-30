@@ -16,12 +16,13 @@ from jax import shard_map
 import haliax as hax
 import haliax.nn as hnn
 from haliax import Axis, AxisSpec, NamedArray
-from haliax.jax_utils import maybe_rng_split, named_call, shaped_rng_split
+from haliax.jax_utils import maybe_rng_split, shaped_rng_split
 from haliax.nn.normalization import LayerNormBase
 from haliax.nn.scan import BlockFoldable, BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
 import levanter.tracker
+from levanter.layers.moe_linear import MoELinear
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.compat.hf_config import hf_config_from_kwargs, hf_rope_config
 from levanter.layers.attention import Attention, AttentionBackend, AttentionConfig, AttentionMask
@@ -33,6 +34,7 @@ from levanter.models.moe import dense_router_delta
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -253,9 +255,9 @@ class MixtralConfig(MistralConfig):
 class MixtralMoEMlp(ModuleWithStateDictSerialization):
     """Multi-layer Perceptron with Mixture of Experts"""
 
-    w1: hnn.MoELinear  # (gate_proj) projection from Embed to Mlp
-    w2: hnn.MoELinear  # (down_proj) projection from Mlp to Embed
-    w3: hnn.MoELinear  # (up_proj) projection from Embed to Mlp
+    w1: MoELinear  # (gate_proj) projection from Embed to Mlp
+    w2: MoELinear  # (down_proj) projection from Mlp to Embed
+    w3: MoELinear  # (up_proj) projection from Embed to Mlp
     Embed: hax.Axis = eqx.field(static=True)
     Mlp: hax.Axis = eqx.field(static=True)
     act: Callable = eqx.field(static=True)
@@ -271,9 +273,9 @@ class MixtralMoEMlp(ModuleWithStateDictSerialization):
         use_bias: bool = False,
     ) -> "MixtralMoEMlp":
         k1, k2, k3 = jrandom.split(key, 3)
-        w1 = hnn.MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k1, use_bias=use_bias)
-        w2 = hnn.MoELinear.init(Experts=Experts, Out=Embed, In=Mlp, key=k2, use_bias=use_bias)
-        w3 = hnn.MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k3, use_bias=use_bias)
+        w1 = MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k1, use_bias=use_bias)
+        w2 = MoELinear.init(Experts=Experts, Out=Embed, In=Mlp, key=k2, use_bias=use_bias)
+        w3 = MoELinear.init(Experts=Experts, Out=Mlp, In=Embed, key=k3, use_bias=use_bias)
         if isinstance(activation_fn, ActivationFunctionEnum):
             activation_fn = activation_fn.to_fn()
         return MixtralMoEMlp(w1, w2, w3, Embed, Mlp, activation_fn)

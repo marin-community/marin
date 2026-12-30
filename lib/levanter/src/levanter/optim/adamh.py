@@ -14,7 +14,7 @@ import haliax
 
 from levanter.optim.config import OptimizerConfig
 from levanter.optim.util import is_linear_like_module, label_linear_like_module, norm_preserving_update
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 
 @OptimizerConfig.register_subclass("adamH")

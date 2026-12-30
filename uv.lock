@@ -5261,7 +5261,6 @@ test = [
 name = "marin-haliax"
 source = { editable = "lib/haliax" }
 dependencies = [
-    { name = "aqtp" },
     { name = "equinox" },
     { name = "jax", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-10-marin-root-pipeline' or extra == 'extra-10-marin-core-cpu' and (extra == 'extra-10-marin-core-gpu' or extra == 'extra-10-marin-core-rocm' or extra == 'extra-14-marin-levanter-gpu' or extra == 'extra-14-marin-levanter-rocm') or extra == 'extra-10-marin-core-gpu' and (extra == 'extra-10-marin-core-rocm' or extra == 'extra-10-marin-core-tpu' or extra == 'extra-14-marin-levanter-rocm' or extra == 'extra-14-marin-levanter-tpu' or extra == 'group-10-marin-fray-fray-tpu-test') or extra == 'extra-10-marin-core-rocm' and (extra == 'extra-10-marin-core-tpu' or extra == 'extra-14-marin-levanter-gpu' or extra == 'extra-14-marin-levanter-tpu' or extra == 'group-10-marin-fray-fray-tpu-test' or extra == 'group-10-marin-iris-dev' or extra == 'group-10-marin-iris-test') or extra == 'extra-10-marin-core-tpu' and (extra == 'extra-14-marin-levanter-gpu' or extra == 'extra-14-marin-levanter-rocm') or extra == 'extra-14-marin-levanter-gpu' and (extra == 'extra-14-marin-levanter-rocm' or extra == 'extra-14-marin-levanter-tpu' or extra == 'group-10-marin-fray-fray-tpu-test') or extra == 'extra-14-marin-levanter-rocm' and (extra == 'extra-14-marin-levanter-tpu' or extra == 'group-10-marin-fray-fray-tpu-test' or extra == 'group-10-marin-iris-dev' or extra == 'group-10-marin-iris-test')" },
     { name = "jax", version = "0.11.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-10-marin-core-cpu' or extra == 'extra-10-marin-core-gpu' or extra == 'extra-10-marin-core-tpu' or extra == 'extra-14-marin-levanter-gpu' or extra == 'extra-14-marin-levanter-tpu' or extra == 'group-10-marin-fray-fray-tpu-test' or extra == 'group-10-marin-iris-dev' or extra == 'group-10-marin-iris-test' or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra != 'extra-10-marin-core-rocm' and extra != 'extra-10-marin-root-pipeline' and extra != 'extra-14-marin-levanter-rocm')" },
@@ -5297,7 +5296,6 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aqtp", specifier = ">=0.8.2" },
     { name = "equinox", specifier = ">=0.10.6" },
     { name = "jax", specifier = ">=0.9.2" },
     { name = "jaxtyping", specifier = ">=0.2.20" },
@@ -5552,6 +5550,7 @@ name = "marin-levanter"
 version = "0.2.0"
 source = { editable = "lib/levanter" }
 dependencies = [
+    { name = "aqtp" },
     { name = "async-lru" },
     { name = "braceexpand" },
     { name = "chex" },
@@ -5582,8 +5581,8 @@ dependencies = [
     { name = "marin-rigging" },
     { name = "marin-zephyr" },
     { name = "optax" },
-    { name = "protobuf" },
     { name = "pillow" },
+    { name = "protobuf" },
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pytimeparse" },
@@ -5698,6 +5697,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aqtp", specifier = ">=0.8.2" },
     { name = "async-lru", specifier = "~=2.0" },
     { name = "braceexpand", specifier = ">=0.1.7" },
     { name = "chex", specifier = ">=0.1.86" },
@@ -5747,8 +5747,8 @@ requires-dist = [
     { name = "openai", marker = "extra == 'serve'", specifier = ">=1.0.0" },
     { name = "optax", specifier = ">=0.1.9,<0.2.7" },
     { name = "peft", marker = "extra == 'torch-test'", specifier = ">=0.12.0" },
-    { name = "protobuf", specifier = ">=6" },
     { name = "pillow" },
+    { name = "protobuf", specifier = ">=6" },
     { name = "pyarrow", specifier = ">=23.0.0" },
     { name = "pydantic", specifier = "<3" },
     { name = "pytimeparse", specifier = ">=1.1.8" },
