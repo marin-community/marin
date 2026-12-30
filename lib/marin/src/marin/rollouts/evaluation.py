@@ -127,7 +127,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection, judge_call_window, judge_grading_time, judge_reply_time
-from verifyit.spec import JudgeSamplingParams
+from verifyit.spec import RUBRIC_ANSWERS, JudgeSamplingParams
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +149,8 @@ def _apply_judge_limits(task: TaskSpec, limits: JudgeLimits) -> TaskSpec:
     judge = judge_spec(grader)
     if judge is None:
         return task
+    if judge.rubric == RUBRIC_ANSWERS and limits.temperature is not None:
+        raise ValueError("Per-answer judge rubrics require provider-default sampling")
     updated = dataclasses.replace(
         judge,
         sampling=JudgeSamplingParams(temperature=limits.temperature),
@@ -162,8 +164,8 @@ def _apply_judge_limits(task: TaskSpec, limits: JudgeLimits) -> TaskSpec:
     if updated == judge:
         return task
     if isinstance(grader, ScriptGrader):
-        # Scripts may make single requests or spend both budgets on a reply.
-        # Preserve enough time for the authored sequence in either case.
+        # The script owns its sequence of judge calls. Keep its whole-command
+        # deadline proportional to the largest increase in request or reply time.
         scale = max(
             1.0,
             judge_call_window(updated) / judge_call_window(judge),

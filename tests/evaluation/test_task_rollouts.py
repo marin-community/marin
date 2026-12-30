@@ -980,11 +980,12 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("judge_endpoint", ["length-once"], indirect=True)
-async def test_policy_judge_limits_control_retry_and_grade(tmp_path, run_config, judge_endpoint):
+@pytest.mark.parametrize("temperature", [None, 0.5], ids=["provider-default", "specified"])
+async def test_policy_judge_limits_control_retry_and_grade(tmp_path, run_config, judge_endpoint, temperature):
     corpus = publish_policy_corpus(tmp_path, [{"prompt": "What is 1 + 1?"}], converter=convert_judged_row)
     requests, connection, _ = judge_endpoint
     limits = JudgeLimits(
-        temperature=None,
+        temperature=temperature,
         max_completion_tokens=256,
         incomplete_retry_tokens=512,
         strip_reasoning_blocks=True,
@@ -1002,7 +1003,10 @@ async def test_policy_judge_limits_control_retry_and_grade(tmp_path, run_config,
     await run_evaluation((corpus,), output, config, model, judge_connection=connection)
 
     assert [request["max_completion_tokens"] for request in requests] == [256, 512]
-    assert all("temperature" not in request for request in requests)
+    if temperature is None:
+        assert all("temperature" not in request for request in requests)
+    else:
+        assert [request["temperature"] for request in requests] == [temperature, temperature]
     reader = ReadView(output)
     [sample] = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert sample.grading.score == 0.0

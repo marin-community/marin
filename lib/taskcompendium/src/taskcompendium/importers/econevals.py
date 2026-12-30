@@ -74,7 +74,6 @@ def econevals_spec(question: str, baseline: str) -> JudgeSpec:
         label_weights=VERDICT_WEIGHTS,
         verdict_patterns=VERDICT_PATTERNS,
         label_case="upper",
-        # Give the pairwise judge the candidate's answer without its reasoning blocks.
         candidate_steps=(StripReasoningBlocks(),),
     )
 

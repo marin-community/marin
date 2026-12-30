@@ -271,9 +271,9 @@ outside the persisted run descriptor.
 
 The optional `judge.limits` block records the policy's temperature, completion
 cap, length-retry cap, reasoning stripping, and transport deadlines and attempts.
-Use `temperature: null` to select provider-default sampling. The runtime applies
-these settings before staging the grader and setting its deadline. Changing the
-judge identity or its limits requires a new run.
+Use `temperature: null` to select provider-default sampling, which per-answer
+rubrics require. The runtime applies these settings before staging the grader
+and setting its deadline. Changing judge limits requires a new run.
 
 Benchmark importers and Harbor rules define the rubric, truncation handling,
 and settings for grading outside a policy. Plain-label rubrics read the final
