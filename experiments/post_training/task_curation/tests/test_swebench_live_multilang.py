@@ -9,19 +9,19 @@ from typing import Any
 
 import pytest
 from taskcompendium.models import AnswerType, GraderMachine, ScriptGrader, Source
+from taskcompendium.pipeline.fingerprints import callable_identity
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets import swebench_live_cpp
-from experiments.post_training.task_curation.datasets.swebench_live_cpp import (
-    BANNED_REPOS,
-    COHORT,
-    RETAINED,
+from experiments.post_training.task_curation.datasets import swebench_live_multilang
+from experiments.post_training.task_curation.datasets.swebench_live_multilang import (
+    LANGUAGES,
+    LANGUAGES_BY_SPLIT,
     convert,
     sources,
 )
-from experiments.post_training.task_curation.datasets.swebench_live_cpp_grade import evaluate
+from experiments.post_training.task_curation.datasets.swebench_live_multilang_grade import evaluate
 
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
 GOLD_PATCH = "diff --git a/src/a.cpp b/src/a.cpp\n"
@@ -52,9 +52,13 @@ def _row(**overrides: Any) -> RawRow:
     return RawRow("row-1", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
 
 
+def _convert(**overrides: Any):
+    return convert(_row(**overrides), ConversionContext({}, None), language=LANGUAGES_BY_SPLIT["cpp"])
+
+
 def _task(monkeypatch: pytest.MonkeyPatch, **overrides: Any):
-    monkeypatch.setattr(swebench_live_cpp, "_pinned_image", lambda reference: f"{reference}@sha256:" + "1" * 64)
-    task = convert(_row(**overrides), ConversionContext({}, None))
+    monkeypatch.setattr(swebench_live_multilang, "_pinned_image", lambda reference: f"{reference}@sha256:" + "1" * 64)
+    task = _convert(**overrides)
     assert not isinstance(task, ImportRejection), task
     return task
 
@@ -69,10 +73,10 @@ def test_conversion_binds_the_row_image_and_the_workspace_patch_path(monkeypatch
     assert task.id == "fmtlib__fmt-4490"
     assert task.environment_requirements.docker_image == image
     assert task.answer_type is AnswerType.WORKSPACE_STATE
-    assert task.output_paths == (swebench_live_cpp.SUBMISSION_PATH,)
+    assert task.output_paths == (swebench_live_multilang.SUBMISSION_PATH,)
     assert isinstance(task.grader, ScriptGrader)
-    assert task.grader.argv == ("bash", "/tests/evaluate.sh", swebench_live_cpp.SUBMISSION_PATH)
-    assert task.grader.timeout == swebench_live_cpp.GRADER_TIMEOUT
+    assert task.grader.argv == ("bash", "/tests/evaluate.sh", swebench_live_multilang.SUBMISSION_PATH)
+    assert task.grader.timeout == swebench_live_multilang.GRADER_TIMEOUT
     assert task.grader.reward.kind == "exit_code"
     assert isinstance(task.grader.placement, GraderMachine)
     assert [command.argv[0] for command in task.grader.placement.collect] == ["sh"]
@@ -98,8 +102,8 @@ def test_the_oracle_submits_the_gold_patch_where_a_collected_patch_lands(monkeyp
         "config.json",
         "solution/gold.patch",
     }
-    control = swebench_live_cpp.golden_control(task)
-    assert control.files == {swebench_live_cpp.SUBMISSION_PATH: GOLD_PATCH.encode()}
+    control = swebench_live_multilang.golden_control(task)
+    assert control.files == {swebench_live_multilang.SUBMISSION_PATH: GOLD_PATCH.encode()}
 
 
 def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tree(monkeypatch):
@@ -108,6 +112,9 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
     setup = environment.setup_commands
     assert environment.network == "allow"
     assert environment.offline_after_setup is True
+    assert environment.cpus == swebench_live_multilang.COHORT_CPUS
+    assert environment.memory_mb == swebench_live_multilang.CONTROL_MEMORY_MB
+    assert environment.storage_mb == swebench_live_multilang.CONTROL_STORAGE_MB
     assert any("cmake --build build --parallel 2" in command for command in setup)
     assert any(command.endswith("|| true") for command in setup)
     assert "git -C /testbed reset --hard HEAD" in setup
@@ -123,62 +130,127 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
         ("root-project/root", "root-project__root-22854"),
     ],
 )
-def test_a_license_banned_repository_is_rejected_with_its_license(monkeypatch, repo, instance_id):
-    rejection = convert(_row(instance_id=instance_id, repo=repo), ConversionContext({}, None))
+def test_a_license_banned_repository_is_rejected_with_its_license(repo, instance_id):
+    rejection = _convert(instance_id=instance_id, repo=repo)
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "license_banned_repo"
-    assert BANNED_REPOS[repo] in rejection.detail
+    assert LANGUAGES_BY_SPLIT["cpp"].banned_repositories[repo] in rejection.detail
 
 
-def test_an_id_outside_the_contributor_cohort_is_rejected(monkeypatch):
-    rejection = convert(_row(instance_id="acme__widget-7"), ConversionContext({}, None))
+def test_a_reference_patch_outside_the_split_language_is_rejected_with_what_it_touches():
+    rejection = _convert(patch="diff --git a/tools/gen.py b/tools/gen.py\n")
     assert isinstance(rejection, ImportRejection)
-    assert rejection.reason == "outside_declared_cohort"
+    assert rejection.reason == "outside_language"
+    assert ".py" in rejection.detail
 
 
 @pytest.mark.parametrize(
-    ("overrides", "reason"),
+    ("language", "patch"),
     [
-        ({"test_patch": ""}, "empty_test_patch"),
-        ({"FAIL_TO_PASS": []}, "no_fail_to_pass"),
-        ({"log_parser": "def other(log):\n    return {}\n"}, "unsupported_log_parser"),
-        ({"base_commit": "HEAD"}, "invalid_base_commit"),
-        ({"test_cmds": "ctest"}, "malformed_swebench_live_row"),
+        ("c", "diff --git a/src/decode.c b/src/decode.c\n"),
+        ("rust", "diff --git a/src/lib.rs b/src/lib.rs\n"),
+        ("java", "diff --git a/src/Main.java b/src/Main.java\n"),
+        ("cs", "diff --git a/src/App.cs b/src/App.cs\n"),
+        ("go", "diff --git a/server.go b/server.go\n"),
+        ("js", "diff --git a/lib/index.js b/lib/index.js\n"),
+        ("cpp", "diff --git a/src/detail.hpp b/src/detail.hpp\n"),
     ],
 )
-def test_a_row_the_grader_could_not_run_is_a_source_defect(monkeypatch, overrides, reason):
-    rejection = convert(_row(**overrides), ConversionContext({}, None))
+def test_each_language_accepts_its_own_source_suffixes(language: str, patch: str):
+    task = convert(_row(patch=patch), ConversionContext({}, None), language=LANGUAGES_BY_SPLIT[language])
+    assert not isinstance(task, ImportRejection), task
+    assert LANGUAGES_BY_SPLIT[language].tag in task.tags
+
+
+def test_the_suffixes_of_one_language_do_not_accept_another(monkeypatch):
+    monkeypatch.setattr(swebench_live_multilang, "_pinned_image", lambda reference: reference)
+    for language in LANGUAGES:
+        other = "rust" if language.split != "rust" else "java"
+        rejection = convert(
+            _row(
+                patch="diff --git a/src/lib.rs b/src/lib.rs\n" if other == "rust" else "diff --git a/A.java b/A.java\n"
+            ),
+            ConversionContext({}, None),
+            language=language,
+        )
+        assert isinstance(rejection, ImportRejection), language.split
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"test_patch": ""},
+        {"FAIL_TO_PASS": []},
+        {"log_parser": "def other(log):\n    return {}\n"},
+        {"base_commit": "HEAD"},
+        {"test_cmds": "ctest"},
+    ],
+)
+def test_a_row_the_grader_could_not_run_is_a_source_defect(overrides):
+    rejection = _convert(**overrides)
     assert isinstance(rejection, ImportRejection)
-    assert rejection.reason in (reason, "malformed_swebench_live_row")
+    assert rejection.reason == "malformed_swebench_live_row"
 
 
-def test_the_declared_cohort_drops_only_the_banned_repositories_rows():
-    assert len(COHORT) == 121
-    assert len(RETAINED) == 99
-    assert COHORT - RETAINED == frozenset(swebench_live_cpp.BANNED_INSTANCES)
-    owner_prefixes = {repo.split("/")[0].lower() for repo in BANNED_REPOS}
-    for instance_id in swebench_live_cpp.BANNED_INSTANCES:
-        assert instance_id.split("__")[0].lower() in owner_prefixes
+def test_every_language_records_ordered_counts_and_one_source_per_split():
+    assert len(LANGUAGES) == 7
+    assert [language.split for language in LANGUAGES] == ["c", "cpp", "rust", "java", "cs", "go", "js"]
+    for language in LANGUAGES:
+        assert language.raw_rows >= language.language_rows >= language.retained_rows > 0
+        assert language.banned_rows == language.language_rows - language.retained_rows
+        assert language.banned_rows == 0 or language.banned_repositories
+        assert language.suffixes and all(suffix.startswith(".") for suffix in language.suffixes)
+
+
+def test_the_declared_bans_reproduce_the_cpp_cohort_reviewed_for_the_earlier_declaration():
+    """The generalised screen must not silently gain or lose a C++ ban against the reviewed list."""
+    assert set(LANGUAGES_BY_SPLIT["cpp"].banned_repositories) == {
+        "CleverRaven/Cataclysm-DDA",
+        "OpenRCT2/OpenRCT2",
+        "TrenchBroom/TrenchBroom",
+        "canonical/multipass",
+        "dragonflydb/dragonfly",
+        "esphome/esphome",
+        "musescore/MuseScore",
+        "root-project/root",
+    }
+    assert LANGUAGES_BY_SPLIT["cpp"].retained_rows == 99
 
 
 def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_golden_control():
-    source = sources()[0]
-    assert source.info.id == "SWE-bench-Live:SWE-bench-Live/MultiLang/cpp"
-    assert source.config.dataset.revision == REVISION
-    assert source.config.version == swebench_live_cpp.VERSION
-    assert source.config.controls is not None
-    source.require_license()
-    receipt = source.info.license_receipt
-    assert receipt is not None and receipt.license_ids == ("mit",)
+    declared = {source.info.id: source for source in sources()}
+    assert set(declared) == {
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/c",
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/cpp",
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/rust",
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/java",
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/cs",
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/go",
+        "SWE-bench-Live:SWE-bench-Live/MultiLang/js",
+    }
+    for source in declared.values():
+        assert source.config.dataset.revision == REVISION
+        assert source.config.version == swebench_live_multilang.VERSION
+        assert source.config.controls is not None
+        source.require_license()
+        receipt = source.info.license_receipt
+        assert receipt is not None and receipt.license_ids == ("mit",)
+        assert receipt.source_id == source.info.id
+
+
+def test_each_language_converter_has_its_own_identity():
+    identities = {json.dumps(callable_identity(source.config.convert), sort_keys=True) for source in sources()}
+    assert len(identities) == len(sources())
 
 
 def test_a_rebuild_job_count_is_capped_to_what_the_sandbox_holds():
-    capped = swebench_live_cpp._bounded_parallelism("cmake --build build --parallel 8")
+    capped = swebench_live_multilang._bounded_parallelism("cmake --build build --parallel 8")
     assert capped == "cmake --build build --parallel 2"
     unnumbered = "cmake --build build --parallel"
-    assert swebench_live_cpp._bounded_parallelism(unnumbered) == unnumbered
+    assert swebench_live_multilang._bounded_parallelism(unnumbered) == unnumbered
     assert (
-        swebench_live_cpp._bounded_parallelism("cmake --build build --parallel 1") == "cmake --build build --parallel 1"
+        swebench_live_multilang._bounded_parallelism("cmake --build build --parallel 1")
+        == "cmake --build build --parallel 1"
     )
 
 
@@ -250,7 +322,7 @@ def _stage(
     (tests / "log_parser.py").write_text(parser)
     (tests / "config.json").write_text(json.dumps({"FAIL_TO_PASS": ["buffer.move"], "PASS_TO_PASS": []}))
     script = tests / "evaluate.sh"
-    script.write_text(swebench_live_cpp._eval_script(rebuild, test, print_log))
+    script.write_text(swebench_live_multilang._eval_script(rebuild, test, print_log))
     return tests, script
 
 
@@ -284,7 +356,9 @@ def test_collect_takes_the_agents_changes_and_not_the_images_own_output(tmp_path
     (fixture_repository / "src" / "a.cpp").write_text("fixed\n")
     (fixture_repository / "src" / "added.cpp").write_text("added\n")
     patch = tmp_path / "model.patch"
-    script = swebench_live_cpp.COLLECT_PATCH.replace("/tmp/taskcompendium/preexisting-untracked.txt", str(preexisting))
+    script = swebench_live_multilang.COLLECT_PATCH.replace(
+        "/tmp/taskcompendium/preexisting-untracked.txt", str(preexisting)
+    )
     result = subprocess.run(
         ("bash", "-c", script, "collect-patch", str(patch), "HEAD"),
         cwd=fixture_repository,

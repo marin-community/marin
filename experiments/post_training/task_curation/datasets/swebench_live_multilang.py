@@ -1,14 +1,18 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SWE-bench-Live MultiLang C++ repository repairs, graded by each repository's own tests.
+"""SWE-bench-Live MultiLang repository repairs, graded by each repository's own tests.
 
-Every row of ``SWE-bench-Live/MultiLang``'s ``cpp`` split names one Docker image built at its
-``base_commit``, a hidden test patch, the repository's rebuild and test commands, a Python parser
-for that repository's test log, and the ``FAIL_TO_PASS``/``PASS_TO_PASS`` ids that decide
-resolution. The declaration keeps the contributor cohort of 121 instance ids minus the eight
-repositories whose licenses are copyleft or source-available; a row outside that cohort, or inside a
-banned repository, is rejected with its reason instead of being dropped silently.
+Every row of ``SWE-bench-Live/MultiLang`` names one Docker image built at its ``base_commit``, a
+hidden test patch, the repository's rebuild and test commands, a Python parser for that repository's
+test log, and the ``FAIL_TO_PASS``/``PASS_TO_PASS`` ids that decide resolution. This module declares
+one source per language split and shares a single converter between them.
+
+A row is kept when its repository's licence at the pinned ``base_commit`` is permissive and its
+reference patch changes a source file of the split's own language. The language test rejects the
+cross-language rows these splits carry: a ``c`` row whose fix only touches headers is not a C repair,
+and a ``cpp`` row whose fix only rewrites a dictionary data file is not a C++ repair. A row that fails
+either test is rejected with its reason rather than dropped silently.
 
 Grading follows SWE-bench-Live's own evaluator: apply the hidden test patch, apply the submitted
 patch, rebuild, run the row's test command, print the log, and resolve every declared id from the
@@ -24,10 +28,12 @@ pip, npm and submodule steps of a row's rebuild command keep the network they ne
 the graded command reach it.
 """
 
+import functools
 import json
 import re
 import shlex
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -64,16 +70,14 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-SPLIT = "cpp"
-SPLIT_FILES = ("data/cpp-*.parquet",)
-VERSION = "2026.12.30.7"
+VERSION = "2026.12.30.1"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
 HERE = Path(__file__).resolve().parent
-COHORT_FILE = HERE / "swebench_live_cpp_cohort.json"
-GRADE_SCRIPT = HERE / "swebench_live_cpp_grade.py"
-EVAL_SCRIPT = HERE / "swebench_live_cpp_eval.sh"
+COHORT_FILE = HERE / "swebench_live_multilang_cohorts.json"
+GRADE_SCRIPT = HERE / "swebench_live_multilang_grade.py"
+EVAL_SCRIPT = HERE / "swebench_live_multilang_eval.sh"
 
 WORKDIR = "/testbed"
 BASE_REF = "refs/taskcompendium/base"
@@ -84,8 +88,7 @@ TEST_PATCH = "test_patch.diff"
 GOLD_PATCH = "solution/gold.patch"
 CONTROL_MEMORY_MB = 8192
 CONTROL_STORAGE_MB = 10240
-"""The largest sandbox one Daytona account allows is 4 CPUs, 8 GiB of memory and 10 GiB of disk, and
-these C++ builds do not fit the smaller default tier."""
+"""The largest sandbox one Daytona account allows is 4 CPUs, 8 GiB of memory and 10 GiB of disk."""
 
 COHORT_CPUS = 4
 BUILD_JOBS = 2
@@ -101,23 +104,69 @@ GRADER_TIMEOUT = 9000.0
 REPORT_LIST_LIMIT = 20
 """How many ids of each verdict list the grader prints; the full verdict stays in the exit code."""
 
-COHORT_DOCUMENT = json.loads(COHORT_FILE.read_text(encoding="utf-8"))
-COHORT = frozenset(COHORT_DOCUMENT["instance_ids"])
-"""The 121 ``cpp`` instance ids the contributor offered."""
+DOCUMENT = json.loads(COHORT_FILE.read_text(encoding="utf-8"))
 
-BANNED_REPOS: Mapping[str, str] = MappingProxyType(COHORT_DOCUMENT["banned_repositories"])
-"""The eight repositories excluded before conversion, each with the license that excludes it."""
 
-BANNED_INSTANCES = frozenset(COHORT_DOCUMENT["banned_instance_ids"])
-"""The 22 cohort rows those repositories own, so a ban is one edit in one file."""
+@dataclass(frozen=True)
+class Language:
+    """One split of the dataset, with the licence verdicts and counts its declaration records.
 
-RETAINED = COHORT - BANNED_INSTANCES
-"""The 99 rows that reach conversion."""
+    ``suffixes`` are the source-file suffixes that decide the language test. ``banned_repositories``
+    maps each excluded repository to the licence that excludes it, so a ban is one edit in one file.
+    The counts are the audit's measurement at the pinned revision; a pin change that moves them
+    should be re-audited rather than absorbed silently.
+    """
 
-if len(COHORT) != 121 or len(BANNED_INSTANCES) != 22 or len(RETAINED) != 99:
-    raise ValueError(f"{COHORT_FILE.name} does not hold 121 cohort ids, 22 banned ids and 99 retained ids")
-if not BANNED_INSTANCES < COHORT:
-    raise ValueError(f"{COHORT_FILE.name} bans an id outside its own cohort")
+    split: str
+    suffixes: tuple[str, ...]
+    tag: str
+    contributor_candidates: int
+    raw_rows: int
+    language_rows: int
+    retained_rows: int
+    bans: tuple[tuple[str, str], ...]
+
+    @property
+    def banned_repositories(self) -> Mapping[str, str]:
+        return MappingProxyType(dict(self.bans))
+
+    @property
+    def name(self) -> str:
+        return f"swebench-live-multilang-{self.split}"
+
+    @property
+    def identifier(self) -> str:
+        return source_identifier(SourceOrigin.SWE_BENCH_LIVE, REPO, self.split, None)
+
+    @property
+    def banned_rows(self) -> int:
+        return self.language_rows - self.retained_rows
+
+
+def _language(document: Mapping[str, Any]) -> Language:
+    banned = document["banned_repositories"]
+    language = Language(
+        split=str(document["split"]),
+        suffixes=tuple(document["suffixes"]),
+        tag=str(document["tag"]),
+        contributor_candidates=int(document["contributor_candidates"]),
+        raw_rows=int(document["raw_rows"]),
+        language_rows=int(document["language_rows"]),
+        retained_rows=int(document["retained_rows"]),
+        bans=tuple(sorted(dict(banned).items())),
+    )
+    if language.language_rows > language.raw_rows or language.retained_rows > language.language_rows:
+        raise ValueError(f"{language.split}: declared counts are not ordered raw >= language >= retained")
+    if language.banned_rows > 0 and not banned:
+        raise ValueError(f"{language.split}: records {language.banned_rows} banned rows but names no banned repository")
+    return language
+
+
+LANGUAGES = tuple(_language(document) for document in DOCUMENT["languages"])
+LANGUAGES_BY_SPLIT = MappingProxyType({language.split: language for language in LANGUAGES})
+
+if len(LANGUAGES_BY_SPLIT) != len(LANGUAGES):
+    raise ValueError(f"{COHORT_FILE.name} declares a split twice")
 
 
 def _string_list(value: Any, field: str) -> tuple[str, ...]:
@@ -139,6 +188,16 @@ def _bounded_parallelism(command: str) -> str:
         return f"--parallel {min(int(match.group(2)), BUILD_JOBS)}"
 
     return re.sub(r"--parallel(\s+)(\d+)", cap, command)
+
+
+def _patch_paths(patch: str) -> tuple[str, ...]:
+    """The destination paths a unified diff writes, in order of appearance."""
+    return tuple(match.group(2) for match in re.finditer(r"^diff --git a/(.+) b/(.+)$", patch, re.MULTILINE))
+
+
+def _in_language(patch: str, suffixes: tuple[str, ...]) -> bool:
+    """Whether the reference patch changes a source file of the split's own language."""
+    return any(path.endswith(suffixes) for path in _patch_paths(patch))
 
 
 def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> EnvironmentRequirements:
@@ -217,7 +276,7 @@ def _verifier_files(
 
 def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
     """The row's gold patch, shipped as the task's oracle resource."""
-    return (inline_resource("solution/gold.patch", patch.encode()),)
+    return (inline_resource(GOLD_PATCH, patch.encode()),)
 
 
 def _pinned_image(reference: str) -> str:
@@ -269,20 +328,22 @@ def golden_control(task: TaskSpec) -> WorkspaceFiles:
     return WorkspaceFiles({SUBMISSION_PATH: resource_bytes(patch)})
 
 
-def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> TaskSpec | ImportRejection:
     data: Mapping[str, Any] = row.data
     instance_id = str(data.get("instance_id") or "")
     repo = str(data.get("repo") or "")
-    if instance_id not in COHORT:
-        return unsupported("outside_declared_cohort", f"{instance_id} is not one of the 121 contributor ids")
-    if repo in BANNED_REPOS:
-        return unsupported("license_banned_repo", f"{repo}: {BANNED_REPOS[repo]}")
-    if instance_id not in RETAINED:
-        return unsupported("outside_retained_cohort", f"{instance_id} is not one of the 99 retained ids")
+    if repo in language.banned_repositories:
+        return unsupported("license_banned_repo", f"{repo}: {language.banned_repositories[repo]}")
     try:
         fields = _row_fields(data)
     except _RowDefect as defect:
         return source_defect("malformed_swebench_live_row", f"{instance_id}: {defect}")
+    if not _in_language(fields["gold_patch"], language.suffixes):
+        touched = ", ".join(sorted({Path(path).suffix or path for path in _patch_paths(fields["gold_patch"])}))
+        return unsupported(
+            "outside_language",
+            f"{instance_id}: the reference patch changes no {language.split} source file (touches {touched or 'nothing'})",
+        )
 
     image = _pinned_image(fields["image"])
     environment = _pinned_environment(image, _setup_commands(fields["rebuild"]))
@@ -308,7 +369,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
                 print_log=fields["print_log"],
             ),
         ),
-        tags=("agentic", "multi-turn", "swe", "swe-repo", "language:cpp"),
+        tags=("agentic", "multi-turn", "swe", "swe-repo", language.tag),
         labels={
             "instance_id": instance_id,
             "repo": repo,
@@ -367,13 +428,13 @@ def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
     )
 
 
-def license_receipt() -> LicenseReceipt:
-    """The pinned dataset card's MIT data license."""
+def license_receipt(language: Language) -> LicenseReceipt:
+    """The pinned dataset card's MIT data license, which covers every split."""
     return LicenseReceipt(
-        source_id=SOURCE_ID,
+        source_id=language.identifier,
         dataset_id=REPO,
         revision=REVISION,
-        resolved_at="2026-12-30T15:00:00+00:00",
+        resolved_at="2026-12-30T22:20:00+00:00",
         resolver_version=LICENSE_RESOLVER_VERSION,
         evidence=[
             LicenseEvidence(
@@ -389,51 +450,53 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
-SOURCE_ID = source_identifier(SourceOrigin.SWE_BENCH_LIVE, REPO, SPLIT, None)
+def _notes(language: Language) -> str:
+    banned = ", ".join(sorted(language.banned_repositories))
+    return (
+        f"The {language.retained_rows} retained {language.split} rows of {REPO} at the {REVISION} pin, each a "
+        "repository repair in its own SWE-bench image at base_commit. A row is graded by applying the hidden "
+        "test patch, applying the collected workspace patch, rebuilding, running the row's test command and "
+        "resolving its FAIL_TO_PASS/PASS_TO_PASS ids with the row's own log parser. Of the "
+        f"{language.raw_rows} rows in the split, {language.language_rows} change a {language.split} source file "
+        f"and {language.banned_rows} of those are dropped with their repository. Excluded repositories: {banned}."
+    )
+
+
+def _source(language: Language) -> RlDataSource[CurationRecipe]:
+    return RlDataSource(
+        pipeline=process_rows,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            origin=SourceOrigin.SWE_BENCH_LIVE,
+            upstream_dataset=REPO,
+            upstream_name="SWE-bench-Live MultiLang",
+            subset=language.split,
+            variant=None,
+            upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
+            build_path=f"Pinned {language.split} repository repairs graded by each repository's own test command",
+            family="swe-repo",
+            tags=("agentic", "multi-turn", language.tag, "license:mit", "swe"),
+            task_format=TaskFormat.TASKCOMPENDIUM,
+            license_receipt=license_receipt(language),
+            daytona_snapshot_count=None,
+            daytona_count_basis=(
+                "one distinct digest-pinned sweb.eval image per retained row; the count is measured "
+                "on the conversion ledger rather than taken from the upstream image name list"
+            ),
+            notes=_notes(language),
+        ),
+        config=CurationRecipe(
+            name=language.name,
+            source=HfSource(REPO, REVISION, (f"data/{language.split}-*.parquet",), SourceFormat.PARQUET),
+            convert=functools.partial(convert, language=language),
+            version=VERSION,
+            intended_use=IntendedUse.TRAIN,
+            controls=Controls(golden=golden_control, memory_mb=CONTROL_MEMORY_MB, storage_mb=CONTROL_STORAGE_MB),
+            resource_budget_bytes=RESOURCE_BUDGET_BYTES,
+            web_hosts=REGISTRY_HOSTS,
+        ),
+    )
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [
-        RlDataSource(
-            pipeline=process_rows,
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                origin=SourceOrigin.SWE_BENCH_LIVE,
-                upstream_dataset=REPO,
-                upstream_name="SWE-bench-Live MultiLang",
-                subset=SPLIT,
-                variant=None,
-                upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
-                build_path="Pinned C++ repository repairs graded by each repository's own test command",
-                family="swe-repo",
-                tags=("agentic", "multi-turn", "language:cpp", "license:mit", "swe"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                license_receipt=license_receipt(),
-                daytona_snapshot_count=None,
-                daytona_count_basis=(
-                    "one distinct digest-pinned sweb.eval image per retained row; the count is measured "
-                    "on the conversion ledger rather than taken from the upstream image name list"
-                ),
-                notes=(
-                    f"The {len(RETAINED)} retained cpp rows of {REPO} at the {REVISION} pin, each a repository "
-                    "repair in its own SWE-bench image at base_commit. A row is graded by applying the hidden "
-                    "test patch, applying the collected workspace patch, rebuilding, running the row's test "
-                    "command and resolving its FAIL_TO_PASS/PASS_TO_PASS ids with the row's own log parser. "
-                    "Eight repositories are excluded for copyleft or source-available licenses "
-                    "(dragonflydb/dragonfly, CleverRaven/Cataclysm-DDA, OpenRCT2/OpenRCT2, "
-                    "TrenchBroom/TrenchBroom, canonical/multipass, musescore/MuseScore, esphome/esphome, "
-                    "root-project/root), and rows outside the contributor cohort are rejected unsupported."
-                ),
-            ),
-            config=CurationRecipe(
-                name="swebench-live-multilang-cpp",
-                source=HfSource(REPO, REVISION, SPLIT_FILES, SourceFormat.PARQUET),
-                convert=convert,
-                version=VERSION,
-                intended_use=IntendedUse.TRAIN,
-                controls=Controls(golden=golden_control, memory_mb=CONTROL_MEMORY_MB, storage_mb=CONTROL_STORAGE_MB),
-                resource_budget_bytes=RESOURCE_BUDGET_BYTES,
-                web_hosts=REGISTRY_HOSTS,
-            ),
-        )
-    ]
+    return [_source(language) for language in LANGUAGES]
