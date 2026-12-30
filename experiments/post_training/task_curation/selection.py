@@ -79,8 +79,8 @@ VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
 TASK_MANIFEST_FILENAME = "task_manifest.parquet"
-# Datakit marks of each source in a decontamination artifact; record IDs are task digests.
-DECONTAMINATION_MARKS = "sources/*/marks/outputs/main/*.parquet"
+# Flagged task digests written by the decontamination step.
+DECONTAMINATION_FILENAME = "flagged.parquet"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_JSON_COLUMN = "task_json"
 LOWERED_TASK_SPEC_COLUMN = "lowered_task_spec"
@@ -260,7 +260,7 @@ class SelectionConfig:
     heldout: tuple[HeldoutSource, ...]
     output_path: str
     exclusions: tuple[HeldoutSource, ...]
-    # Datakit marks of the decontamination step; omitted from fingerprints of recipes without one.
+    # Decontamination artifact directory holding flagged task digests; omitted from fingerprints of recipes without one.
     decontamination: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
 
@@ -767,12 +767,10 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
 
 
 def _flagged_digests(decontamination: str) -> frozenset[str]:
-    paths = list((StoragePath(decontamination) / DECONTAMINATION_MARKS).glob())
-    if not paths:
-        raise ValueError(f"Decontamination artifact {decontamination} has no marks")
-    return frozenset(
-        row["id"] for path in paths for row in _parquet_rows(path, "id", "contaminated") if row["contaminated"]
-    )
+    path = StoragePath(decontamination) / DECONTAMINATION_FILENAME
+    if not path.exists():
+        raise ValueError(f"Decontamination artifact {decontamination} has no {DECONTAMINATION_FILENAME}")
+    return frozenset(row["task_digest"] for row in _parquet_rows(path, "task_digest"))
 
 
 def prepare(config: SelectionConfig) -> None:
@@ -1039,7 +1037,7 @@ def task_selection_step(
 ) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection.
 
-    ``decontamination`` is the Datakit marks artifact that a recipe with a ``decontamination`` block requires.
+    ``decontamination`` is the flagged-task artifact that a recipe with a ``decontamination`` block requires.
     """
     if (recipe.decontamination is None) != (decontamination is None):
         raise ValueError("A decontamination artifact is required exactly when the recipe declares decontamination")

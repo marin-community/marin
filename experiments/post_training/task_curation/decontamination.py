@@ -3,53 +3,49 @@
 
 """Remove training tasks that pose an evaluation question from a selection, however each importer words it.
 
-The stage runs the post-training path of Datakit decontamination (:mod:`marin.datakit.decon`): each selection source
-is written as a normalized source whose record IDs are task digests and whose text is a task's user messages, scored
-by shingle containment (:mod:`marin.datakit.decon_shingles`) and marked by the Datakit mark step. The evaluation side
-is the Datakit eval item table (``experiments.datakit.decontam.items``), plus the recipe's heldout and exclusion
-panels and its decontamination ``targets``, such as the converted corpora of an eval policy.
+Each selection source is matched in memory against the Datakit eval item table
+(``experiments.datakit.decontam.items``), plus the recipe's heldout and exclusion panels and its decontamination
+``targets``, such as the converted corpora of an eval policy, using shingle containment
+(:mod:`experiments.post_training.task_curation.decon_shingles`).
 
-The step keeps each source's normalized records, scores and marks under ``sources/``. Selection drops the
-contaminated digests before sampling; each source's flagged records keep the evals and items they matched. Only the
-task-set lock command imports this module, so RL launch code that imports :mod:`selection` does not load the Datakit
-eval code.
+The step writes one ``flagged.parquet`` file listing every flagged task digest, its source, its best overlap score,
+and the evals and items it matched. Selection drops the flagged digests before sampling. Only the task-set lock
+command imports this module, so RL launch code that imports :mod:`selection` does not load the Datakit eval code.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 
-from fray.types import ResourceConfig
-from marin.datakit.decon import ITEMS_SUBDIR, mark_source
-from marin.datakit.decon_shingles import (
-    MIN_OVERLAP,
-    SHINGLE_RULE_VERSION,
-    Question,
-    item_questions,
-    question_shingles,
-    score_shingles,
-)
-from marin.datakit.normalize import NormalizedData
+import pyarrow as pa
+from marin.datakit.decon import ITEMS_SUBDIR
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from rigging.filesystem.storage_path import prefix_join
 from taskcompendium.identity import stored_task_digest
 from taskcompendium.models import TaskSpec, TextMessage
-from zephyr.context import ZephyrContext
-from zephyr.runners import InlineRunner
 from zephyr.writers import write_parquet_file
 
 from experiments.datakit.decontam.items import ITEMS_RELATIVE, ITEMS_VERSION
+from experiments.post_training.task_curation.decon_shingles import (
+    SHINGLE_RULE_VERSION,
+    Pair,
+    Question,
+    QuestionShingles,
+    item_questions,
+    posed_pairs,
+    question_shingles,
+)
 from experiments.post_training.task_curation.selection import (
+    DECONTAMINATION_FILENAME,
     HeldoutSource,
     PanelFormat,
     ReleasedSource,
     SelectionInput,
     SelectionRecipe,
-    _admitted_records,
+    TaskSource,
     _grader_environments,
     _panel_source_tasks,
     _pinned_inputs,
-    _release_tasks,
     selection_inputs,
     task_selection_step,
 )
@@ -59,8 +55,15 @@ DECONTAMINATION_PREFIX = "rl-data/decontamination"
 ITEMS_BUILT = "2026.11.24"
 # The eval item table and matcher a decontaminated selection was built with; locks record it.
 DECONTAMINATION_VERSION = f"{ITEMS_VERSION}+shingles-v{SHINGLE_RULE_VERSION}"
-# Each source is marked in the selection step's own process.
-MARK_RESOURCES = ResourceConfig(cpu=1, ram="4g")
+FLAGGED_SCHEMA = pa.schema(
+    [
+        ("source_id", pa.string()),
+        ("task_digest", pa.string()),
+        ("max_overlap", pa.float64()),
+        ("matched_evals", pa.list_(pa.string())),
+        ("matched_items", pa.list_(pa.string())),
+    ]
+)
 
 
 def task_text(task: TaskSpec) -> str:
@@ -81,16 +84,27 @@ class DecontaminationConfig:
     version: str = DECONTAMINATION_VERSION
 
 
-def _training_rows(source: SelectionInput, releases: Mapping[str, ReleasedSource]) -> Iterator[dict]:
-    """The normalized record (digest ID, user-message text) of each task of *source*."""
-    release = releases.get(source.source_id)
-    rows = _release_tasks(release) if release is not None else _admitted_records(source)
-    for task, task_json in rows:
-        yield {"id": stored_task_digest(task_json), "text": task_text(task)}
+def _flagged_rows(source: TaskSource, questions: QuestionShingles) -> Iterator[dict[str, object]]:
+    """The flagged task rows of *source* against *questions*."""
+    distinct = list({stored_task_digest(task_json): task_text(task) for task, task_json in source.records()}.items())
+    if not distinct:
+        return
+    by_digest: dict[str, list[Pair]] = {}
+    for pair in posed_pairs(questions, [text for _, text in distinct]):
+        by_digest.setdefault(distinct[pair.text][0], []).append(pair)
+    for digest, pairs in sorted(by_digest.items()):
+        ranked = sorted(pairs, key=lambda pair: (-pair.overlap, pair.item_id))
+        yield {
+            "source_id": source.source_id,
+            "task_digest": digest,
+            "max_overlap": ranked[0].overlap,
+            "matched_evals": sorted({pair.eval for pair in ranked}),
+            "matched_items": list(dict.fromkeys(pair.item_id for pair in ranked)),
+        }
 
 
 def decontaminate(config: DecontaminationConfig) -> None:
-    """Score and mark each training source of the selection against the item table and the panels."""
+    """Flag each training task of the selection that poses an item-table or panel question."""
     environments = _grader_environments(config.sources)
     panel = [
         Question(label, f"{label}:{task.id}", task_text(task))
@@ -98,29 +112,13 @@ def decontaminate(config: DecontaminationConfig) -> None:
         for task in _panel_source_tasks(source, environments)
     ]
     questions = question_shingles((*item_questions(prefix_join(config.items, ITEMS_SUBDIR)), *panel))
-    releases = {source.uri: source for source in config.released}
-    inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
-    for index, source in enumerate(inputs):
-        root = prefix_join(config.output_path, f"sources/{index:03d}")
-        training = list(_training_rows(source, releases))
-        if not training:
-            continue
-        records_dir = prefix_join(root, "normalized")
-        write_parquet_file(iter(training), prefix_join(records_dir, "part-00000.parquet"))
-        normalized = NormalizedData(main_output_dir=records_dir, dup_output_dir="", counters={})
-        scores = score_shingles(normalized=normalized, questions=questions, output_path=prefix_join(root, "score"))
-        mark_source(
-            normalized=normalized,
-            scores=scores,
-            cutoff=MIN_OVERLAP,
-            flagged_sample_size=len(training),
-            output_path=prefix_join(root, "marks"),
-            worker_resources=MARK_RESOURCES,
-            max_workers=1,
-            zephyr_context=ZephyrContext(
-                name="decon-mark", resources=MARK_RESOURCES, max_workers=1, stage_runner_factory=InlineRunner
-            ),
-        )
+    inputs: tuple[TaskSource, ...] = (*config.sources, *config.released)
+    flagged = [row for source in inputs for row in _flagged_rows(source, questions)]
+    write_parquet_file(
+        iter(flagged),
+        prefix_join(config.output_path, DECONTAMINATION_FILENAME),
+        schema=FLAGGED_SCHEMA,
+    )
 
 
 def eval_items_step() -> ArtifactStep[Artifact]:

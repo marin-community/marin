@@ -5,20 +5,16 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from fray.types import ResourceConfig
-from marin.datakit.decon import ATTRIBUTE_SCHEMA, ITEM_SCHEMA, mark_source
-from marin.datakit.decon_shingles import (
-    MIN_OVERLAP,
+import pytest
+from marin.datakit.decon import ITEM_SCHEMA
+
+from experiments.post_training.task_curation.decon_shingles import (
     Pair,
     Question,
     item_questions,
     posed_pairs,
     question_shingles,
-    score_shingles,
 )
-from marin.datakit.normalize import NormalizedData
-from zephyr.context import ZephyrContext
-from zephyr.runners import InlineRunner
 
 EVAL_PROBLEM = (
     r"Let $x$ satisfy $\dfrac{x}{3} + 17 = 42$. Find the value of $2x - 5$ and explain each step of your "
@@ -41,7 +37,6 @@ RENAMED = (
     r"In triangle $PQR$, let $S$ be the midpoint of $QR$, and let the circle through $P$, $Q$ and $S$ meet $PR$ again "
     r"at $T$. Prove that $ST = SR$."
 )
-RESOURCES = ResourceConfig(cpu=1, ram="1g")
 
 
 def _write(path: Path, rows: list[dict], schema: pa.Schema | None = None) -> None:
@@ -89,48 +84,16 @@ def test_stock_phrasing_shared_by_many_texts_does_not_pose_a_question_alone():
     assert [(pair.text, pair.item_id) for pair in posed_pairs(questions, texts)] == [(6030, "bench:1")]
 
 
-def test_shingle_scores_are_marked_by_the_datakit_mark_step(tmp_path):
+def test_item_questions_skips_excluded_rows_and_rejects_empty_dir(tmp_path):
     empty = {"suite": "test", "answer": "", "prompt": "", "passage": "", "choices_mode": "none", "reason": ""}
     _write(
         tmp_path / "items/bench.parquet",
-        [{"id": "bench:1", "eval": "bench", "question": EVAL_PROBLEM, "choices": [], **empty}],
+        [
+            {"id": "bench:1", "eval": "bench", "question": EVAL_PROBLEM, "choices": ["75", "80"], **empty},
+            {"id": "bench:2", "eval": "bench", "question": CLEAN, "choices": [], **{**empty, "reason": "skipped"}},
+        ],
         ITEM_SCHEMA,
     )
-    _write(
-        tmp_path / "normalized/part-00000-of-00002.parquet",
-        [{"id": "a0", "text": CLEAN}, {"id": "a1", "text": RESTATED}],
-    )
-    # A source normalized without deduplication repeats the ID of a repeated text.
-    _write(
-        tmp_path / "normalized/part-00001-of-00002.parquet",
-        [{"id": "b0", "text": CLEAN.upper()}, {"id": "a1", "text": RESTATED}],
-    )
-    normalized = NormalizedData(main_output_dir=str(tmp_path / "normalized"), dup_output_dir="", counters={})
-    scores = score_shingles(
-        normalized=normalized,
-        questions=question_shingles(item_questions(str(tmp_path / "items"))),
-        output_path=str(tmp_path / "score"),
-    )
-    attributes = mark_source(
-        normalized=normalized,
-        scores=scores,
-        cutoff=MIN_OVERLAP,
-        flagged_sample_size=4,
-        output_path=str(tmp_path / "marks"),
-        worker_resources=RESOURCES,
-        max_workers=1,
-        zephyr_context=ZephyrContext(name="mark", resources=RESOURCES, max_workers=1, stage_runner_factory=InlineRunner),
-    )
-    main = Path(attributes.main_output_dir)
-    first = pq.read_table(main / "part-00000-of-00002.parquet")
-    assert first.schema.equals(ATTRIBUTE_SCHEMA)
-    assert first.to_pylist() == [
-        {"id": "a0", "partition_id": 0, "contaminated": False, "max_score": 0.0, "matched_items": []},
-        {"id": "a1", "partition_id": 0, "contaminated": True, "max_score": 0.8, "matched_items": ["bench:1"]},
-    ]
-    assert pq.read_table(main / "part-00001-of-00002.parquet").to_pylist() == [
-        {"id": "b0", "partition_id": 1, "contaminated": False, "max_score": 0.0, "matched_items": []},
-        {"id": "a1", "partition_id": 1, "contaminated": True, "max_score": 0.8, "matched_items": ["bench:1"]},
-    ]
-    [row] = pq.read_table(Path(attributes.flagged_output_dir) / "part-00000-of-00002.parquet").to_pylist()
-    assert (row["id"], row["text"], row["matched_evals"]) == ("a1", RESTATED, ["bench"])
+    assert list(item_questions(str(tmp_path / "items"))) == [Question("bench", "bench:1", f"{EVAL_PROBLEM}\n75\n80")]
+    with pytest.raises(ValueError, match="no parquet shards"):
+        list(item_questions(str(tmp_path / "missing")))

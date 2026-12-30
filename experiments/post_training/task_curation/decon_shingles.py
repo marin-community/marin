@@ -1,12 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Score post-training text against eval questions by shingle containment, however each source words them.
-
-This is the post-training scoring stage of :mod:`marin.datakit.decon`. Pretraining sources take the rarest-key scan
-and a pair scorer; a post-training source takes :func:`score_shingles`, which writes the same scored pairs
-(:class:`~marin.datakit.decon.DeconScores`), so :func:`~marin.datakit.decon.mark_source` marks both with one
-attributes contract. Mark shingle scores at ``MIN_OVERLAP``.
+"""Match post-training text against eval questions by shingle containment, however each source words them.
 
 Each eval question and each training text is reduced to the shingles of its tokens after NFKC normalization,
 casefolding, dropping LaTeX layout commands and delimiters, and folding LaTeX synonyms, so a restatement with other
@@ -28,28 +23,20 @@ still fill half of a short question, so a pair must also share ``MIN_WEIGHTED_OV
 when each shingle weighs one over the number of the source's texts that hold it. Phrases that many training texts
 share then count little, and the problem's own wording counts in full.
 
-Every text of a source is compared with every question in memory, so the stage suits post-training sources (SFT
-conversations, RL tasks), not pretraining corpora.
+Every text of a source is compared with every question in memory, so this matcher suits post-training sources, not
+pretraining corpora.
 """
 
-import os
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-import pandas as pd
 import pyarrow.parquet as pq
-from rigging.filesystem.storage_path import StoragePath, prefix_join
-from zephyr.input_file import InputFileSpec
-from zephyr.readers import load_file
+from rigging.filesystem.storage_path import StoragePath
 
-from marin.datakit.decon import SCORE_COLUMNS, DeconScores, normalized_shards
-from marin.datakit.decon_tables import write_frame
-from marin.datakit.normalize import NormalizedData
-
-# Bump when the shingles, the template rule or the overlap rule change; every shingle score re-runs.
+# Bump when the shingles, the template rule or the overlap rule change; every decontaminated selection rebuilds.
 SHINGLE_RULE_VERSION = 3
 # Five-token shingles with numbered names find 183 of 226 hand-labelled IMO-AnswerBench restatements where eight-token
 # shingles without names find 88, at the same overlap and a similar count of hand-labelled false flags (#13095).
@@ -244,41 +231,3 @@ def item_questions(items_dir: str) -> Iterator[Question]:
             if reason:
                 continue
             yield Question(eval_name, item_id, "\n".join([question or "", *(choices or ())])[:MAX_QUESTION_CHARS])
-
-
-def score_shingles(*, normalized: NormalizedData, questions: QuestionShingles, output_path: str) -> DeconScores:
-    """Score every record of *normalized* that poses one of *questions*.
-
-    Writes one file of scored pairs per input shard that has one, with the shard's name, as the pair scorer does.
-    """
-    files = normalized_shards(normalized)
-    shards = [
-        [(str(row["id"]), row["text"]) for row in load_file(InputFileSpec(path=path, columns=["id", "text"]))]
-        for path in files
-    ]
-    # A record's ID derives from its text, so repeated rows are compared once and share their pairs; counting each
-    # repeat would make its text look like a template of the source.
-    distinct = list({record_id: text for records in shards for record_id, text in records}.items())
-    by_record: dict[str, list[Pair]] = {}
-    for pair in posed_pairs(questions, [text for _, text in distinct]):
-        by_record.setdefault(distinct[pair.text][0], []).append(pair)
-    texts = dict(distinct)
-    scores_dir = prefix_join(output_path, "scores")
-    scored = 0
-    for path, records in zip(files, shards, strict=True):
-        held = sorted({record_id for record_id, _ in records if record_id in by_record})
-        rows = [
-            {
-                "record": record_id,
-                "item": pair.item_id,
-                "eval": pair.eval,
-                "right": texts[record_id],
-                "score": pair.overlap,
-            }
-            for record_id in held
-            for pair in by_record[record_id]
-        ]
-        if rows:
-            write_frame(pd.DataFrame(rows, columns=SCORE_COLUMNS), prefix_join(scores_dir, os.path.basename(path)))
-            scored += len(rows)
-    return DeconScores(scores_dir=scores_dir, counters={"decon/scored_pairs": scored})
