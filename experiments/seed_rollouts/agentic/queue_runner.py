@@ -53,7 +53,7 @@ from experiments.seed_rollouts.agentic.runner import (
     sandbox_claimant_id,
 )
 from experiments.seed_rollouts.agentic.teachers import teachers
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES, includes_legacy_silicongym_tasks
 
 logger = logging.getLogger("seed-agentic-queue")
 FEEDER_TELEMETRY_SERVICE = "seed155-feeder"
@@ -101,7 +101,9 @@ class SourcePin:
 def should_skip(row, *, allow_blocked: bool = False) -> bool:
     """True when a claimed row cannot run on this deployment yet."""
     source = str(row.get("source") or "")
-    if source in AGGREGATE_ONLY_SOURCES:
+    if source in AGGREGATE_ONLY_SOURCES or includes_legacy_silicongym_tasks(
+        row.get("task_ids") or (), row.get("task_keys") or ()
+    ):
         return True
     if allow_blocked:
         return False

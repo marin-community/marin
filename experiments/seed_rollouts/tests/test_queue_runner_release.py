@@ -101,6 +101,16 @@ def test_a_blocked_source_is_skipped_before_it_runs():
     assert not should_skip({})
 
 
+@pytest.mark.parametrize("field", ["task_ids", "task_keys"])
+def test_only_legacy_silicongym_keys_are_blocked(field):
+    source = "silicon-evol/SiliconGym-Data"
+    legacy = {"source": source, field: ["silicon_evol_silicongym_data:2"]}
+    rebuilt = {"source": source, field: ["chipseek-vfc_4874--subdesigns--mux"]}
+
+    assert should_skip(legacy, allow_blocked=True)
+    assert not should_skip(rebuilt, allow_blocked=True)
+
+
 def test_a_blocked_source_runs_when_the_run_allows_it():
     source = {"source": "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"}
     assert should_skip(source)

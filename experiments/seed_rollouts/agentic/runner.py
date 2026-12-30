@@ -73,7 +73,7 @@ from experiments.seed_rollouts.agentic.placement import verified_vision_slots
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
 from experiments.seed_rollouts.agentic.toolscale import ToolScaleProvider
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
+from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES, includes_legacy_silicongym_tasks
 from experiments.seed_rollouts.training_quarantine import pack_training_exclusion
 
 logging.basicConfig(level=logging.INFO)
@@ -618,6 +618,8 @@ def run_shard_row(
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
+    if includes_legacy_silicongym_tasks(shard.task_ids, shard.task_keys):
+        raise ValueError(f"Shard {shard.shard_id} contains invalid legacy SiliconGym tasks")
     owner = claimant or current_root()
     if shard.sandbox_org not in SANDBOX_ORG_KEYS:
         raise ValueError(f"Shard {shard.shard_id} names no sandbox account")
