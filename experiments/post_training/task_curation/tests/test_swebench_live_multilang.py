@@ -213,13 +213,22 @@ def test_an_image_the_registry_does_not_serve_is_not_retried(monkeypatch):
 
 def test_a_row_whose_image_the_registry_does_not_serve_is_a_source_defect(monkeypatch):
     def refuse(reference: str) -> str:
-        raise RuntimeError("no such manifest")
+        raise RuntimeError("manifest unknown: no such manifest")
 
     monkeypatch.setattr(swebench_live_multilang, "_image_digest", refuse)
     rejection = _convert()
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "unresolvable_image"
-    assert "no such manifest" in rejection.detail
+    assert "manifest unknown" in rejection.detail
+
+
+def test_a_busy_registry_fails_the_stage_rather_than_dropping_the_row(monkeypatch):
+    def busy(reference: str) -> str:
+        raise RuntimeError("toomanyrequests: rate limit exceeded")
+
+    monkeypatch.setattr(swebench_live_multilang, "_image_digest", busy)
+    with pytest.raises(RuntimeError, match="toomanyrequests"):
+        _convert()
 
 
 @pytest.mark.parametrize(

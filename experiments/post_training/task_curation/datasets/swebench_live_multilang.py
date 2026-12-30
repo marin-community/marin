@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.3"
+VERSION = "2026.12.30.5"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -396,8 +396,10 @@ def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> 
     try:
         image = _pinned_image(fields["image"])
     except (RuntimeError, OSError) as error:
-        # A row whose image the registry no longer serves cannot be graded by anyone, so it is a
-        # defect of the source rather than a task that failed.
+        if _transient(str(error)):
+            # A busy registry says nothing about this row; failing the stage retries it later instead
+            # of writing a split that quietly lost every row behind the allowance.
+            raise
         return source_defect("unresolvable_image", f"{instance_id}: {error}")
     environment = _pinned_environment(image, _setup_commands(fields["rebuild"]))
     return TaskSpec(
