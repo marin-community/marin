@@ -613,6 +613,12 @@ CASES = [
     ),
     (
         "length_constraints:number_sentences",
+        {"relation": "at most", "num_sentences": 1},
+        "Lee et al. (2016) and Dr. Smith agree.",
+        "Lee and Smith agree. We agree.",
+    ),
+    (
+        "length_constraints:number_sentences",
         {"relation": "at least", "num_sentences": 2},
         "पहला वाक्य। दूसरा वाक्य",
         "पहला वाक्य दूसरा वाक्य",
