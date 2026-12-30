@@ -280,7 +280,8 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
     ("<|channel>thought", "<channel|>"),
 )
 
-LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens"})
+LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
+LENGTH_STOP_REWARD_SCHEMA_VERSION = 1
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -793,15 +794,7 @@ def parse_grader_evidence(
     rollout_grade = meta.get("grade")
     rollout_pass = _grade_pass_status(rollout_grade, meta.get("outcome"), meta.get("error_class"))
 
-    if (
-        meta.get("teacher") == "kimi-k3.1-pro-reap50-h100"
-        and meta.get("mode") == "chat"
-        and meta.get("stop_reason") in LENGTH_STOP_REASONS
-        and rollout_grade == 0
-        and (original_reward := meta.get("superseded_grade")) is not None
-        and original_reward > 0
-        and not meta.get("grade_overlay_release")
-    ):
+    if (original_reward := meta.get("length_stop_original_reward")) is not None:
         return {
             "recorded": True,
             "kind": "regraded",
@@ -812,10 +805,10 @@ def parse_grader_evidence(
             "error": meta.get("error_class"),
             "original_grade": {
                 "recorded": True,
-                "identity": "Raw grader result",
-                "status": meta.get("superseded_outcome"),
+                "identity": "Reward before length stop correction",
+                "status": meta.get("outcome"),
                 "reward": original_reward,
-                "pass_status": _grade_pass_status(original_reward, meta.get("superseded_outcome")),
+                "pass_status": _grade_pass_status(original_reward, meta.get("outcome")),
             },
         }
 
@@ -1129,6 +1122,7 @@ def _init_db(db_path: Path) -> None:
             ("superseded_grade", "REAL"),
             ("superseded_outcome", "TEXT"),
             ("grade_overlay_release", "TEXT"),
+            ("length_stop_original_reward", "REAL"),
         ):
             if column not in rollout_cols:
                 conn.execute(f"ALTER TABLE rollouts ADD COLUMN {column} {data_type}")
@@ -2064,8 +2058,9 @@ class SeedRolloutStore:
         )
         conn.executemany("INSERT INTO audited_training_exclusions VALUES (?, ?, ?)", AUDITED_TRACES)
         conn.execute("DELETE FROM rollouts")
+        length_stop_parameters = ", ".join("?" for _ in LENGTH_STOP_REASONS)
         conn.execute(
-            """
+            f"""
             WITH infra_only_packs AS (
                 SELECT parquet_path
                 FROM rollout_rows
@@ -2164,8 +2159,7 @@ class SeedRolloutStore:
                        CASE WHEN o.release IS NULL THEN r.error_class ELSE o.canonical_error_class END
                            AS resolved_error_class,
                        o.superseded_grade, o.superseded_outcome, o.release,
-                       r.teacher = 'kimi-k3.1-pro-reap50-h100' AND r.mode = 'chat'
-                           AND r.stop_reason IN ('length', 'context_length', 'max_tokens') AS length_stop
+                       r.stop_reason IN ({length_stop_parameters}) AS length_stop
                 FROM selected
                 JOIN rollout_rows r ON r.rowid = selected.raw_id
                 LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
@@ -2175,7 +2169,8 @@ class SeedRolloutStore:
                 shard_id, row_index, parquet_path, stop_reason, outcome,
                 grade, error_class, prompt_tokens, completion_tokens,
                 turns, wall_seconds, teacher_repo, teacher_revision, teacher_license,
-                task_license, sandbox_org, superseded_grade, superseded_outcome, grade_overlay_release
+                task_license, sandbox_org, superseded_grade, superseded_outcome, grade_overlay_release,
+                length_stop_original_reward
             )
             SELECT
                 r.pool_task_key, r.teacher, r.mode, r.task_id, r.source, r.harness,
@@ -2185,11 +2180,8 @@ class SeedRolloutStore:
                 r.resolved_error_class,
                 r.prompt_tokens, r.completion_tokens, r.turns, r.wall_seconds, r.teacher_repo,
                 r.teacher_revision, r.teacher_license, r.task_license, r.sandbox_org,
-                CASE WHEN r.length_stop AND r.reward > 0 AND r.release IS NULL
-                     THEN r.grade ELSE r.superseded_grade END,
-                CASE WHEN r.length_stop AND r.reward > 0 AND r.release IS NULL
-                     THEN r.outcome ELSE r.superseded_outcome END,
-                r.release
+                r.superseded_grade, r.superseded_outcome, r.release,
+                CASE WHEN r.length_stop AND r.reward > 0 THEN r.reward END
             FROM canonical_rows r
             -- Filter after canonical selection so older grades cannot reappear.
             LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
@@ -2198,7 +2190,8 @@ class SeedRolloutStore:
                AND quarantine.source = r.source
             WHERE quarantine.shard_id IS NULL AND r.training_exclusion_reason IS NULL
               AND (failures.parquet_path IS NULL OR r.reward IS NOT NULL)
-            """
+            """,
+            tuple(sorted(LENGTH_STOP_REASONS)),
         )
         conn.execute("DROP TABLE verified_chat_children")
         conn.execute("DROP TABLE audited_training_exclusions")
@@ -2494,14 +2487,18 @@ class SeedRolloutStore:
                     conn.executemany(
                         f"INSERT INTO grade_overlays ({', '.join(columns)}) VALUES ({placeholders})", overlay_rows
                     )
+                policy_version = conn.execute("PRAGMA user_version").fetchone()[0]
                 if (
                     grade_overlay is not None
+                    or policy_version < LENGTH_STOP_REWARD_SCHEMA_VERSION
                     or pending_materialization
                     or removed_paths
                     or manifest_changed
                     or (rollouts_empty and raw_nonempty)
                 ):
                     self._materialize_rollouts(conn, shards_by_id)
+                    if policy_version < LENGTH_STOP_REWARD_SCHEMA_VERSION:
+                        conn.execute(f"PRAGMA user_version = {LENGTH_STOP_REWARD_SCHEMA_VERSION}")
                     conn.execute("UPDATE indexed_files SET indexed_at = ? WHERE indexed_at = 0", (time.time(),))
                 self._reconcile_checklist(conn, shards_by_id)
                 conn.execute(
@@ -2513,7 +2510,13 @@ class SeedRolloutStore:
             self._last_manifest_signature = manifest_signature
             if grade_overlay is not None:
                 self._grade_overlay_digest = grade_overlay[0]
-            if grade_overlay is not None or indexed_count or removed_paths or manifest_changed:
+            if (
+                grade_overlay is not None
+                or policy_version < LENGTH_STOP_REWARD_SCHEMA_VERSION
+                or indexed_count
+                or removed_paths
+                or manifest_changed
+            ):
                 with self._cache_lock:
                     self._row_cache_generation += 1
                     self._row_cache.clear()

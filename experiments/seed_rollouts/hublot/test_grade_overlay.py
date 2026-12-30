@@ -128,7 +128,7 @@ def test_overlay_keeps_attempt_identity(tmp_path: Path, mode: str, split_retry: 
     assert store.get_health()["grade_overlays"]["visible_regrades_by_source"] == {source: 1}
 
 
-def test_kimi_chat_length_stop_keeps_raw_grade_without_reward(tmp_path: Path) -> None:
+def test_length_stop_keeps_raw_grade_without_reward_for_all_teachers_and_modes(tmp_path: Path) -> None:
     chat = tmp_path / "chat"
     agentic = tmp_path / "agentic"
     teacher = "kimi-k3.1-pro-reap50-h100"
@@ -167,5 +167,15 @@ def test_kimi_chat_length_stop_keeps_raw_grade_without_reward(tmp_path: Path) ->
     assert parse_grader_evidence(None, length)["original_grade"]["reward"] == 1.0
     assert rows["chat", "stopped"]["grade"] == 0.5
     assert rows["chat", "no-grade"]["grade"] is None
-    assert rows["chat", "other-teacher"]["grade"] == 1.0
-    assert rows["agentic", "length"]["grade"] == 1.0
+    assert rows["chat", "other-teacher"]["grade"] == 0.0
+    assert rows["agentic", "length"]["grade"] == 0.0
+    assert rows["agentic", "other-teacher"]["grade"] == 0.0
+
+    # Simulate an existing canonical index created before the policy, without changing any archive files.
+    with store._connect() as conn:
+        conn.execute("PRAGMA user_version = 0")
+        conn.execute("UPDATE rollouts SET grade=1, length_stop_original_reward=NULL WHERE task_id='length'")
+    store.refresh()
+    with store._connect() as conn:
+        rewards = list(conn.execute("SELECT grade, length_stop_original_reward FROM rollouts WHERE task_id='length'"))
+    assert [tuple(row) for row in rewards] == [(0.0, 1.0), (0.0, 1.0)]
