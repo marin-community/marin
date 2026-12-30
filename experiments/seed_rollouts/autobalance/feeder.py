@@ -416,7 +416,7 @@ def decide_fallback_stream(
     if minimum is None or decision.reason != "daytona_reserve" or fallback_active:
         return decision
     low_load_limit = load.workers * route.running_per_worker / 2
-    if load.running > low_load_limit:
+    if load.running > low_load_limit and (load.workers > 1 or load.kv_cache_usage >= RECOVERY_KV_LIMIT):
         return decision
     if load.waiting > 0:
         serving_spare = int(spare_on_unqueued_workers(route, load))

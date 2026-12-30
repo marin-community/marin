@@ -616,7 +616,8 @@
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-2",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
       },
       {
         "name": "kimi-east08a-glmret-1045",

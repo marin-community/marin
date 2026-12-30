@@ -351,7 +351,7 @@ def test_opted_in_route_admits_only_a_width_that_fits_one_account(
     ("minimum", "running", "waiting", "starting", "fallback_active"),
     [
         (None, 0, 0, False, False),
-        (2, 9, 0, False, False),
+        (2, 13, 0, False, False),
         (2, 0, 1, False, False),
         (2, 0, 0, True, False),
         (2, 0, 0, False, True),
@@ -376,6 +376,20 @@ def test_bounded_stream_preserves_the_opt_in_and_route_guards(minimum, running, 
     )
 
     assert placement.start is None
+
+
+@pytest.mark.parametrize(("kv_cache_usage", "expected_width"), [(0.08, 7), (0.65, None)])
+def test_single_replica_uses_residual_sandbox_capacity_with_low_kv(kv_cache_usage, expected_width):
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
+    load = replace(WEST_LOAD, workers=1, running=9, kv_cache_usage=kv_cache_usage)
+    budget = {Account.EVAL: 7}
+    standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
+
+    placement = feeder.decide_fallback_stream(
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, fallback_active=False
+    )
+
+    assert placement.concurrency == expected_width
 
 
 @pytest.mark.parametrize(
