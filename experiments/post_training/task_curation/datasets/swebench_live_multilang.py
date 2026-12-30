@@ -105,10 +105,10 @@ budget would defer four rows before their golden control ran."""
 GRADER_TIMEOUT = 9000.0
 """One graded command may build and test a repository for up to 150 minutes, the source's own limit."""
 
-REPORT_LIST_LIMIT = 20
-"""How many ids of each verdict list the grader prints; the full verdict stays in the exit code."""
-
 DOCUMENT = json.loads(COHORT_FILE.read_text(encoding="utf-8"))
+
+if DOCUMENT["revision"] != REVISION:
+    raise ValueError(f"{COHORT_FILE.name} screens repositories at a revision this module does not pin")
 
 
 @dataclass(frozen=True)
@@ -289,7 +289,6 @@ def _verifier_files(
 
 
 def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
-    """The row's gold patch, shipped as the task's oracle resource."""
     return (inline_resource(GOLD_PATCH, patch.encode()),)
 
 
@@ -350,40 +349,61 @@ class _RowDefect(Exception):
     """A row that cannot become a task, with the defect the receipt records."""
 
 
-def _row_fields(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Every field the task needs, or a source-defect rejection for a row that does not carry it."""
+@dataclass(frozen=True)
+class RowFields:
+    """The fields one task is built from, after validation."""
+
+    image: str
+    base_commit: str
+    problem_statement: str
+    test_patch: str
+    gold_patch: str
+    parser: str
+    rebuild: str
+    test: str
+    print_log: str
+    fail_to_pass: tuple[str, ...]
+    pass_to_pass: tuple[str, ...]
+
+
+def _row_fields(data: Mapping[str, Any]) -> RowFields:
+    """The validated row fields; a row the grader could not run raises :class:`_RowDefect`."""
     try:
         base_commit = str(data["base_commit"])
         if len(base_commit) != 40 or any(character not in "0123456789abcdef" for character in base_commit):
             raise ValueError(f"base_commit is not a 40-character commit: {base_commit!r}")
-        fields = {
-            "base_commit": base_commit,
-            "fail_to_pass": _string_list(data["FAIL_TO_PASS"], "FAIL_TO_PASS"),
-            "pass_to_pass": _string_list(data["PASS_TO_PASS"], "PASS_TO_PASS"),
-            "rebuild": _bounded_parallelism(_command(data.get("rebuild_cmds") or [], "rebuild_cmds")),
-            "test": _command(data["test_cmds"], "test_cmds"),
-            "print_log": _command(data["print_cmds"], "print_cmds"),
-            "parser": str(data["log_parser"]),
-            "problem_statement": str(data["problem_statement"]),
-            "test_patch": str(data["test_patch"]),
-            "gold_patch": str(data["patch"]),
-            "image": str(data["docker_image"]),
-        }
+        fields = RowFields(
+            image=str(data["docker_image"]),
+            base_commit=base_commit,
+            problem_statement=str(data["problem_statement"]),
+            test_patch=str(data["test_patch"]),
+            gold_patch=str(data["patch"]),
+            parser=str(data["log_parser"]),
+            rebuild=_bounded_parallelism(_command(data.get("rebuild_cmds") or [], "rebuild_cmds")),
+            test=_command(data["test_cmds"], "test_cmds"),
+            print_log=_command(data["print_cmds"], "print_cmds"),
+            fail_to_pass=_string_list(data["FAIL_TO_PASS"], "FAIL_TO_PASS"),
+            pass_to_pass=_string_list(data["PASS_TO_PASS"], "PASS_TO_PASS"),
+        )
     except (KeyError, ValueError) as error:
         raise _RowDefect(str(error)) from error
-    if not fields["test_patch"].strip():
+    if not fields.test_patch.strip():
         raise _RowDefect("the row carries an empty test patch")
-    if not fields["fail_to_pass"]:
+    if not fields.fail_to_pass:
         raise _RowDefect("the row declares no FAIL_TO_PASS id")
-    if "def parser(" not in fields["parser"]:
+    if "def parser(" not in fields.parser:
         raise _RowDefect("the row's log parser does not define parser(log)")
-    if not fields["image"]:
+    if not fields.image:
         raise _RowDefect("the row names no docker image")
     return fields
 
 
 def golden_control(task: TaskSpec) -> WorkspaceFiles:
-    """The row's own gold patch, submitted where an agent's collected workspace patch lands."""
+    """The row's own gold patch, supplied where a graded submission is expected.
+
+    The grader's collector writes the agent's diff to ``COLLECTED_PATH``, so a supplied patch here is
+    never overwritten by an empty workspace diff.
+    """
     patch = next(resource for resource in task.resources.oracle if resource.path == GOLD_PATCH)
     return WorkspaceFiles({SUBMISSION_PATH: resource_bytes(patch)})
 
@@ -398,8 +418,8 @@ def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> 
         fields = _row_fields(data)
     except _RowDefect as defect:
         return source_defect("malformed_swebench_live_row", f"{instance_id}: {defect}")
-    if not _in_language(fields["gold_patch"], language.suffixes):
-        touched = ", ".join(sorted({Path(path).suffix or path for path in _patch_paths(fields["gold_patch"])}))
+    if not _in_language(fields.gold_patch, language.suffixes):
+        touched = ", ".join(sorted({Path(path).suffix or path for path in _patch_paths(fields.gold_patch)}))
         return unsupported(
             "outside_language",
             f"{instance_id}: the reference patch changes no {language.split} source file"
@@ -407,44 +427,44 @@ def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> 
         )
 
     try:
-        image = _pinned_image(fields["image"])
-    except (RuntimeError, OSError) as error:
+        image = _pinned_image(fields.image)
+    except RuntimeError as error:
         if _transient(str(error)):
             # A busy registry says nothing about this row; failing the stage retries it later instead
             # of writing a split that quietly lost every row behind the allowance.
             raise
         return source_defect("unresolvable_image", f"{instance_id}: {error}")
-    environment = _pinned_environment(image, _setup_commands(fields["rebuild"]))
+    environment = _pinned_environment(image, _setup_commands(fields.rebuild))
     return TaskSpec(
         # The row's own instance id keeps the task's identity stable across re-conversions; the
         # pipeline's row id is the position in the pinned file.
         id=instance_id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=fields["problem_statement"]),)),
+        context=ConversationInput(events=(TextMessage(role="user", content=fields.problem_statement),)),
         environment_requirements=environment,
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         output_paths=(SUBMISSION_PATH,),
         grader=_grader(environment),
         resources=ResourceGroups(
-            oracle=_oracle_files(fields["gold_patch"]),
+            oracle=_oracle_files(fields.gold_patch),
             verifier=_verifier_files(
                 data,
-                fail_to_pass=fields["fail_to_pass"],
-                pass_to_pass=fields["pass_to_pass"],
-                rebuild=fields["rebuild"],
-                test=fields["test"],
-                print_log=fields["print_log"],
+                fail_to_pass=fields.fail_to_pass,
+                pass_to_pass=fields.pass_to_pass,
+                rebuild=fields.rebuild,
+                test=fields.test,
+                print_log=fields.print_log,
             ),
         ),
         tags=("agentic", "multi-turn", "swe", "swe-repo", language.tag),
         labels={
             "instance_id": instance_id,
             "repo": repo,
-            "base_commit": fields["base_commit"],
+            "base_commit": fields.base_commit,
             "docker_image": image,
-            "fail_to_pass": str(len(fields["fail_to_pass"])),
-            "pass_to_pass": str(len(fields["pass_to_pass"])),
+            "fail_to_pass": str(len(fields.fail_to_pass)),
+            "pass_to_pass": str(len(fields.pass_to_pass)),
         },
     )
 
@@ -465,10 +485,11 @@ COLLECT_PATCH = (
 
 
 def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
-    """Grade a collected workspace patch in a fresh machine from the row's own image.
+    """Grade a submission in a fresh machine from the row's own image.
 
-    The collect step runs on the agent's machine and writes the same file the oracle writes, so both
-    submissions reach the grader as one patch.
+    The collect step runs on the agent's machine and writes the agent's workspace diff beside the
+    supplied one; the evaluator grades the supplied patch when there is one and the collected diff
+    otherwise.
     """
     return ScriptGrader(
         placement=GraderMachine(

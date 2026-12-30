@@ -79,7 +79,10 @@ def test_conversion_binds_the_row_image_and_the_workspace_patch_path(monkeypatch
     assert task.grader.timeout == swebench_live_multilang.GRADER_TIMEOUT
     assert task.grader.reward.kind == "exit_code"
     assert isinstance(task.grader.placement, GraderMachine)
-    assert [command.argv[0] for command in task.grader.placement.collect] == ["bash"]
+    collect = task.grader.placement.collect[0]
+    assert collect.argv[1:3] == ("-c", swebench_live_multilang.COLLECT_PATCH)
+    assert collect.argv[4] == swebench_live_multilang.COLLECTED_PATH
+    assert [artifact.source for artifact in task.grader.placement.artifacts] == [swebench_live_multilang.COLLECTED_PATH]
 
 
 def test_conversion_ships_the_hidden_patch_the_ids_and_the_rows_own_parser(monkeypatch):
