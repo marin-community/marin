@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -20,6 +19,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
+from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
@@ -34,7 +34,7 @@ def is_text_only(row: dict[str, Any], _context: ConversionContext) -> bool:
 
 def physics_verified_judge(row: Mapping[str, Any]) -> JudgeSpec:
     return replace(
-        eval_reasoning_judge(),
+        benchmark_judge(),
         rubric="answers",
         question=row["questions"],
         references=tuple(

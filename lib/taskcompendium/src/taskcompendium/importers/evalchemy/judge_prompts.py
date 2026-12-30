@@ -14,8 +14,9 @@ the judge, including empty and exact candidates.
 import json
 from dataclasses import replace
 
-from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
+
+from taskcompendium.importers.judge_defaults import benchmark_judge
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -339,7 +340,7 @@ def classification_spec(
     """Map complete source labels to all classification observations."""
     correct, incorrect, not_attempted = labels
     return replace(
-        eval_reasoning_judge(),
+        benchmark_judge(),
         question=question,
         references=(reference,),
         model=model,
@@ -413,7 +414,7 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         "NOT ATTEMPTED": "not_attempted",
     }
     return replace(
-        eval_reasoning_judge(),
+        benchmark_judge(),
         question=question,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.

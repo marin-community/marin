@@ -13,12 +13,12 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
+from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -148,7 +148,7 @@ ANSWERBENCH_CATEGORIES = frozenset({"Algebra", "Combinatorics", "Geometry", "Num
 def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
     """Score the boxed verdict, ignoring the judge's thinking block."""
     return replace(
-        eval_reasoning_judge(),
+        benchmark_judge(),
         question=problem,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -166,7 +166,7 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
     # Guidelines are literal LaTeX inside a format template; braces must survive formatting.
     template = PROOF_GRADER_TEMPLATE.replace("{guidelines}", guidelines.replace("{", "{{").replace("}", "}}"))
     return replace(
-        eval_reasoning_judge(),
+        benchmark_judge(),
         question=problem,
         references=(solution,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -177,8 +177,8 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
         label_scores=dict(PROOF_LABEL_SCORES),
         label_scan="pattern",
         verdict_patterns=(PROOF_VERDICT_PATTERN,),
-        # GLM-5.3-Flash reasons for up to ~85K tokens on IMO-ProofBench proofs, some past 450 s, and
-        # can reason without end at temperature 0. Together returns 503s under load.
+        # GLM-5.3-Flash reasons for up to ~85K tokens on IMO-ProofBench proofs and can reason
+        # without end at temperature 0. Some proofs take more than 450 s to judge.
         max_completion_tokens=131_072,
         incomplete_retry_tokens=0,
         request_timeout=900,

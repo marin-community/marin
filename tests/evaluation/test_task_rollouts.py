@@ -27,6 +27,7 @@ from evalrecords.records import (
     EvalTaskRef,
     HardwareRef,
     JudgeIdentity,
+    JudgeLimits,
     ModelRef,
     Provenance,
     RunStatus,
@@ -852,6 +853,12 @@ def judge_endpoint(monkeypatch, request):
             if request.param in ("always-400", "always-408"):
                 body = {"error": {"message": "fixture rejects the request"}}
                 status = int(request.param.removeprefix("always-"))
+            elif request.param == "length-once":
+                choice = body["choices"][0]
+                if len(requests) == 1:
+                    choice["finish_reason"] = "length"
+                else:
+                    choice["message"]["content"] = "<think>A</think>\nB"
             elif len(requests) == 1 or request.param == "always-503":
                 if request.param in ("http-503", "always-503"):
                     body = {"error": {"message": "fixture unavailable"}}
@@ -969,6 +976,44 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
     with pytest.raises(ValueError, match="Resume requires"):
         await run_evaluation((corpus,), output, changed, model, judge_connection=connection)
     assert len(model_requests) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("judge_endpoint", ["length-once"], indirect=True)
+async def test_policy_judge_limits_control_retry_and_grade(tmp_path, run_config, judge_endpoint):
+    corpus = publish_policy_corpus(tmp_path, [{"prompt": "What is 1 + 1?"}], converter=convert_judged_row)
+    requests, connection, _ = judge_endpoint
+    limits = JudgeLimits(
+        temperature=None,
+        max_completion_tokens=256,
+        incomplete_retry_tokens=512,
+        strip_reasoning_blocks=True,
+        request_timeout=10,
+        transport_attempts=1,
+        transport_budget=10,
+    )
+    judge = JudgeIdentity(deployment="fixture", models={"judge": "judge-revision"}, default_model="judge", limits=limits)
+    config = run_config.model_copy(update={"judge": judge})
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "4"}, (), (), None, "stop", usage=TokenUsage(10, 1))
+
+    output = str(tmp_path / "results")
+    await run_evaluation((corpus,), output, config, model, judge_connection=connection)
+
+    assert [request["max_completion_tokens"] for request in requests] == [256, 512]
+    assert all("temperature" not in request for request in requests)
+    reader = ReadView(output)
+    [sample] = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
+    assert sample.grading.score == 0.0
+    grade = json.loads(sample.grading.detail)
+    assert (grade["status"], grade["detail"]["finish_reason"], grade["detail"]["verdict"]) == ("graded", "stop", "B")
+
+    changed = judge.model_copy(update={"limits": limits.model_copy(update={"incomplete_retry_tokens": 768})})
+    with pytest.raises(ValueError, match="Resume requires"):
+        await run_evaluation(
+            (corpus,), output, config.model_copy(update={"judge": changed}), model, judge_connection=connection
+        )
 
 
 @pytest.mark.asyncio

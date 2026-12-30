@@ -21,12 +21,12 @@ from dataclasses import replace
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
 
 from taskcompendium.convert.answers import answer_task, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
+from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -60,7 +60,7 @@ VERDICT_WEIGHTS = {"A>>B": 3.0, "A<<B": 3.0, "B>>A": 3.0, "B<<A": 3.0}
 def econevals_spec(question: str, baseline: str) -> JudgeSpec:
     """Compare a candidate with the baseline answer using the judge chosen by the launcher."""
     return replace(
-        eval_reasoning_judge(),
+        benchmark_judge(),
         references=(baseline,),
         question=question,
         rubric=RUBRIC_PAIRWISE,

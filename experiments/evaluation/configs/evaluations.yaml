@@ -6,6 +6,14 @@ judges:
       models:
         openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
       default_model: openai/gpt-oss-120b
+      limits: &reasoning_judge_limits
+        temperature: null
+        max_completion_tokens: 32768
+        incomplete_retry_tokens: 65536
+        strip_reasoning_blocks: true
+        request_timeout: 300
+        transport_attempts: 3
+        transport_budget: 900
     judge_endpoint: https://api.together.xyz/v1
     judge_api_key:
     - secret:TOGETHER_API_KEY
@@ -106,6 +114,7 @@ evaluations:
         models:
           zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
         default_model: zai-org/GLM-5.3-Flash
+        limits: *reasoning_judge_limits
       judge_endpoint: https://api.together.xyz/v1
       judge_api_key:
       - secret:TOGETHER_API_KEY

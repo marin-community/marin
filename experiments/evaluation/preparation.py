@@ -20,12 +20,12 @@ from taskcompendium.evaluation.spec import (
     ResponseSelection,
 )
 from taskcompendium.identity import canonical_sha256
+from taskcompendium.importers.judge_defaults import BENCHMARK_JUDGE_REVISION
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.fingerprints import callable_identity
 from taskcompendium.pipeline.models import SourceStatus
 from taskcompendium.pipeline.sources import source_files_identity
-from verifyit.judge_presets import EVAL_REASONING_JUDGE_REVISION
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
@@ -84,7 +84,7 @@ class EvaluationCorpusRecipe:
     @property
     def version(self) -> str:
         if self.protocol.requires_judge:
-            return f"{self.recipe.version}-{EVAL_REASONING_JUDGE_REVISION}"
+            return f"{self.recipe.version}-{BENCHMARK_JUDGE_REVISION}"
         return self.recipe.version
 
     @property

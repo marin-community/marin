@@ -102,8 +102,8 @@ and a corpus with a rejection does not publish. A dataset's grading rule runs ea
 package's `tests/test.sh` by default.
 Packages whose tests call an LLM judge with host credentials instead use a rule from
 `experiments.evaluation.benchmarks.harbor_judges`, which captures the answer file and
-grades it on the host with the package's rubric and the shared evaluation judge
-preset. The dataset sets `requires_judge` and records the rule's model in the
+grades it on the host with the package's rubric and the shared benchmark judge
+defaults. The dataset sets `requires_judge` and records the rule's model in the
 run's judge identity. FinanceAgent's tools also read `SEC_EDGAR_API_KEY`, `SERPAPI_API_KEY`,
 `MODEL_FOR_TOOLS` and `OPENAI_API_KEY` on the task machine, which its runs supply
 through `task_secrets`. A dataset's `edits` change its packages before lowering;
@@ -264,20 +264,22 @@ Judge tasks also require `--judge-endpoint`, a credential selected by
 ```
 
 Read requested aliases from `taskcompendium.models.judge_spec(case.task.grader)`
-while iterating `evaluation_cases(root)`; tasks without a judge return `None`.
-`deployment` identifies the service; `models` maps every requested alias to an
-immutable revision. `default_model` supplies the alias for source graders that
-omit one. These fields record the operator's pin; they cannot verify the
-provider's deployment. Endpoint URLs and credentials stay outside the persisted
-run descriptor. Changing judge identity requires a new run.
+while iterating `evaluation_cases(root)`. `deployment` identifies the service,
+`models` maps every requested alias to an immutable revision, and `default_model`
+supplies the alias for graders that omit one. Endpoint URLs and credentials stay
+outside the persisted run descriptor.
 
-Benchmark graders build on `verifyit.judge_presets.eval_reasoning_judge()`. The
-preset uses provider-default sampling, strips reasoning blocks and requires a
-completed verdict. Plain-label rubrics read the final line and reject competing
-label lines. The preset starts with 32,768 completion tokens and retries a
-length-stopped response once at 65,536. ProofBench uses a higher cap for proofs
-that require longer judge reasoning. Judged corpora include the preset revision
-in their identity, so a preset change publishes new corpora and run inputs.
+The optional `judge.limits` block records the policy's temperature, completion
+cap, length-retry cap, reasoning stripping, and transport deadlines and attempts.
+Use `temperature: null` to select provider-default sampling. The runtime applies
+these settings before staging the grader and setting its deadline. Changing the
+judge identity or its limits requires a new run.
+
+Benchmark importers and Harbor rules define the rubric, truncation handling,
+and settings for grading outside a policy. Plain-label rubrics read the final
+line and reject conflicting labels. A length-stopped reply is incomplete and
+cannot produce a score. ProofBench allows a longer judging window for proofs
+that require more reasoning.
 
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark
