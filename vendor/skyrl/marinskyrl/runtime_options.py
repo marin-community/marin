@@ -19,11 +19,20 @@ class RemoteJudgeSettings:
 def _session_clock_seconds(settings: Mapping[str, Any]) -> float | None:
     """Return the longest clock an RL task session can hold a sandbox, when it declares one."""
     clocks = []
-    for tier in (settings.get("session"), (settings.get("task_spec") or {}).get("session")):
+
+    def add(tier: Mapping[str, Any] | None) -> None:
         for key in ("attempt_timeout", "total_turn_timeout"):
             value = (tier or {}).get(key)
             if value is not None:
                 clocks.append(float(value))
+
+    task_spec = settings.get("task_spec") or {}
+    add(settings.get("session"))
+    add(task_spec.get("session"))
+    # Per-dataset limits reach each row after the deployment exists, so they count too.
+    for override in (task_spec.get("by_dataset") or {}).values():
+        if isinstance(override, Mapping):
+            add(override)
     return max(clocks) if clocks else None
 
 

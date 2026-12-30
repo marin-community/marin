@@ -1212,7 +1212,7 @@ class Trial(ABC):
             return {}
         from shellbox.backends.daytona.lifecycle import lifecycle_for_clock  # noqa: PLC0415
 
-        clock_seconds = math.fsum(
+        phase_seconds = math.fsum(
             timeout or 0.0
             for timeout in (
                 self._agent_setup_timeout_sec,
@@ -1221,6 +1221,9 @@ class Trial(ABC):
                 self._environment_build_timeout_sec,
             )
         )
+        # An unset phase clock runs until the attempt deadline cancels it, so that
+        # deadline can outlast the phases this trial declares.
+        clock_seconds = max(phase_seconds, self.config.trial_attempt_timeout_sec or 0.0)
         return {"lifecycle": lifecycle_for_clock(self.config.environment.kwargs.get("lifecycle"), clock_seconds)}
 
     def _init_agent_environment(self) -> None:

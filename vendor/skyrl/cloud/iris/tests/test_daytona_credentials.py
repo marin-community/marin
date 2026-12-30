@@ -28,6 +28,21 @@ def test_shellbox_configs_derive_the_daytona_lifecycle_from_the_session_clock():
     assert lifecycle.auto_delete_interval > 0
 
 
+def test_shellbox_configs_size_the_lifecycle_from_per_dataset_limits():
+    sessions = {
+        "factory_order": ["daytona"],
+        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+        "session": {"attempt_timeout": 600},
+        "task_spec": {"by_dataset": {"long": {"total_turn_timeout": 7200}}},
+    }
+
+    training, _ = shellbox_configs(sessions)
+
+    lifecycle = training.options["daytona"]["lifecycle"]
+    assert lifecycle.ttl_minutes * 60 > 7200
+    assert lifecycle.auto_stop_interval * 60 > 7200
+
+
 def test_shellbox_configs_refuse_a_lifecycle_shorter_than_the_session_clock():
     sessions = {
         "factory_order": ["daytona"],
