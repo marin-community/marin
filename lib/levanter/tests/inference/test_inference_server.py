@@ -31,7 +31,7 @@ try:
         InferenceEngineConfig,
         score_token_sequence_logprobs,
     )
-    from levanter.inference.openai import (
+    from levanter.inference.server import (
         InferenceResponse,
         InferenceServer,
         InferenceServerConfig,

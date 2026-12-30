@@ -1,13 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-OpenAI-compatible inference API for Levanter models.
-
-This module provides FastAPI-based endpoints that are compatible with OpenAI's
-completions and chat completions APIs, allowing Levanter models to be used as
-drop-in replacements for OpenAI models.
-"""
+"""Serve OpenAI HTTP requests and vLLM gRPC generation on one inference queue."""
 
 import asyncio
 import collections
@@ -72,7 +66,7 @@ RESERVED_CHAT_TEMPLATE_KWARGS = frozenset({"add_generation_prompt", "chat_templa
 
 @dataclass
 class InferenceServerConfig:
-    """Configuration for OpenAI-compatible inference server."""
+    """Configuration for the HTTP and optional gRPC listeners."""
 
     trainer: TrainerConfig = field(default_factory=TrainerConfig)
     tokenizer: str | None = None
@@ -936,10 +930,7 @@ class _GrpcInference:
 
 
 class InferenceServer:
-    """Wraps a FastAPI server around the inference context.
-
-    Provides OpenAI compatible endpoints for text and chat completions.
-    """
+    """Manage the HTTP and gRPC listeners sharing one inference context."""
 
     _server: uvicorn.Server | None
     app: FastAPI
