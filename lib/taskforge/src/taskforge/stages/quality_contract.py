@@ -230,7 +230,12 @@ def _prepare_judge_draft(task: TaskSpec, profile: QualityProfile) -> TaskSpec:
     grader = task.grader
     if not isinstance(grader, VerifyitGrader) or (judge := judge_spec(grader)) is None or judge.model:
         return task
-    spec = _proof_template(judge) if profile is QualityProfile.PROOF else _short_answer_template(task, judge)
+    if profile is QualityProfile.PROOF:
+        spec = _proof_template(judge)
+    elif profile is QualityProfile.SHORT_ANSWER:
+        spec = _short_answer_template(task, judge)
+    else:
+        spec = binary_judge_template(task, judge, profile)
     if spec is None:
         return task
     canonical = verifyit_package(spec, placement=grader.placement).grader
@@ -283,14 +288,7 @@ def binary_judge_template(task: TaskSpec, judge: JudgeSpec, profile: QualityProf
 
 def prepare_binary_judge_draft(task: TaskSpec, profile: QualityProfile) -> TaskSpec:
     """Replace author-supplied scoring with the common binary judge contract."""
-    grader = task.grader
-    if not isinstance(grader, VerifyitGrader) or (judge := judge_spec(grader)) is None or judge.model:
-        return task
-    spec = binary_judge_template(task, judge, profile)
-    if spec is None:
-        return task
-    canonical = verifyit_package(spec, placement=grader.placement).grader
-    return task.model_copy(update={"grader": canonical})
+    return _prepare_judge_draft(task, profile)
 
 
 def prepare_numeric_fields_draft(task: TaskSpec) -> TaskSpec:
@@ -355,7 +353,7 @@ def science_scalar_findings(spec: MathSpec) -> tuple[QualityFinding, ...]:
 
 
 def _numeric_parameters(value: object):
-    if type(value) in (int, float):
+    if isinstance(value, int | float) and not isinstance(value, bool):
         yield value
     elif isinstance(value, Mapping):
         for member in value.values():
