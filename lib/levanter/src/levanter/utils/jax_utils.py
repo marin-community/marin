@@ -20,7 +20,6 @@ from jax._src.mesh import get_concrete_mesh
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 from jaxtyping import PRNGKeyArray, PyTree
 
-from levanter.utils.mesh import create_mesh_from_axis_specs
 
 T = TypeVar("T", bound=PyTree)
 L = TypeVar("L")
@@ -41,29 +40,6 @@ def use_cpu_device():
     cpu = jax.local_devices(backend="cpu")[0]
     with jax.default_device(cpu):
         yield cpu
-
-
-@contextlib.contextmanager
-def local_cpu_mesh(axis_type: AxisType = AxisType.Auto):
-    """Temporarily sets the default device to CPU and creates a mesh with a single CPU device.
-
-    Pass ``AxisType.Explicit`` for models that reshard over raw PartitionSpecs (see
-    ``LmConfig.requires_explicit_mesh_axes``).
-    """
-    cpu = jax.local_devices(backend="cpu")[0]
-    mesh = create_mesh_from_axis_specs(
-        ici_axes={
-            ResourceAxis.REPLICA: 1,
-            ResourceAxis.DATA: 1,
-            ResourceAxis.MODEL: 1,
-            ResourceAxis.CONTEXT: 1,
-        },
-        dcn_axes={},
-        devices=[cpu],
-        axis_types=(axis_type,) * 4,
-    )
-    with use_cpu_device(), haliax.partitioning.set_mesh(mesh):
-        yield mesh
 
 
 def is_inside_jit():
