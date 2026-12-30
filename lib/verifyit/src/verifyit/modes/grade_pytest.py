@@ -49,7 +49,12 @@ class _PytestFailure:
 
 
 # The recorder uses builtins so candidate modules can shadow stdlib dependencies.
-PYTEST_RUNNER = """import sys
+PYTEST_RUNNER = """import os
+import sys
+
+# Like ``python -m pytest``, keep the workspace importable after a test changes the working directory.
+if sys.path[0] == "":
+    sys.path[0] = os.getcwd()
 
 def record(error, nodeid=None):
     kind = "error"
