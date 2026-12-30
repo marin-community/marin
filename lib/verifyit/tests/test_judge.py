@@ -364,6 +364,24 @@ def test_checklist_scores_the_fraction_of_criteria_the_judge_passes(tmp_path, fa
     assert CRITERIA[1] in fake_judge.prompts[1] and CRITERIA[0] not in fake_judge.prompts[1]
 
 
+@pytest.mark.parametrize("finish_reason", ["stop", "length"])
+def test_checklist_retry_requests_only_the_score(tmp_path, fake_judge, finish_reason):
+    fake_judge.replies = ["The answer satisfies the requirement.", "SCORE: 1"]
+    fake_judge.finish_reasons = [finish_reason, "stop"]
+    spec = JudgeSpec(rubric="checklist", criteria=(CRITERIA[0],), parse_attempts=2)
+    candidate = "First, prepare. Second, execute. Third, verify."
+
+    reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, candidate))
+
+    assert (reward.reward, reward.status) == (1.0, Status.SCORED)
+    first, retry = fake_judge.prompts
+    assert candidate in first and CRITERIA[0] in first
+    assert retry.startswith(first.rstrip() + "\n\n")
+    assert "one line in the form SCORE: <number>" in retry
+    assert "Use one of 0, 1. Omit reasoning and all other text." in retry
+    assert reward.detail["criteria"][0]["attempt_count"] == 2
+
+
 def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
     fake_judge.replies = ["SCORE: 1", "SCORE: 1", "SCORE: 0"]
     fake_judge.finish_reasons = ["length", "stop", "stop"]

@@ -925,9 +925,15 @@ def _ask(
     """Parse a final SCORE, retrying truncated replies with the larger budget."""
     attempts: list[_CompletionAttempt] = []
     budgets = _completion_budgets(spec)
+    allowed = ", ".join(format(score, "g") for score in allowed_scores)
+    retry_prompt = (
+        f"{prompt.rstrip()}\n\nOn this retry, return one line in the form SCORE: <number>. "
+        f"Use one of {allowed}. Omit reasoning and all other text."
+    )
+    request_prompt = prompt
     for attempt in range(1, spec.parse_attempts + 1):
         for index, budget in enumerate(budgets):
-            response = _complete(spec, client, model, prompt, budget)
+            response = _complete(spec, client, model, request_prompt, budget)
             choice = _completion_choice(response)
             attempts.append(
                 _CompletionAttempt(
@@ -938,6 +944,7 @@ def _ask(
             )
             if choice.finish_reason == "length":
                 if index + 1 < len(budgets):
+                    request_prompt = retry_prompt
                     continue
                 raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
             try:
@@ -948,6 +955,7 @@ def _ask(
             if score is not None:
                 return _ScoreResult(score, reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
+            request_prompt = retry_prompt
             break
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
