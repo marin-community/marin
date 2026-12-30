@@ -68,6 +68,7 @@ from taskforge.stages.quality_contract import (
     prepare_binary_judge_draft,
     prepare_numeric_fields_draft,
     prepare_proof_draft,
+    prepare_research_draft,
     prepare_short_answer_draft,
 )
 from taskforge.stages.rules import default_review
@@ -232,6 +233,7 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
         QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
         QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
         QualityProfile.PHYSICS: prepare_numeric_fields_draft,
+        QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),

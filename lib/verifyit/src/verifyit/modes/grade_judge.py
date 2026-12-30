@@ -105,6 +105,7 @@ class _TransportAttempt(TypedDict, total=False):
 COMMITMENT_ACCEPT = "COMMITTED"
 COMMITMENT_REJECT = "UNCOMMITTED"
 COMMITMENT_GATE = "answer_commitment"
+COMMITMENT_ENDORSEMENT_FIELD = "solver_endorses_claim"
 DISAVOWAL_REASON = "explicit_disavowal"
 EXPLICIT_DISAVOWAL = re.compile(
     r"^\s*(?:i|we)\s+(?:reject|disavow|do\s+not\s+(?:accept|endorse)|don['\u2019]t\s+(?:accept|endorse))\s+"
@@ -124,7 +125,6 @@ ANSWER_COMMITMENT_PROMPT = (
     "withdrawal or reversal of the proposed answer cancels an earlier assertion, even when the earlier "
     "reasoning is detailed. A reasoned conditional analysis, explicit assumptions, calibrated uncertainty, "
     f"or an alternative discussed and ruled out during the reasoning can be {COMMITMENT_ACCEPT}. "
-    f"Return exactly one line containing {COMMITMENT_ACCEPT} or {COMMITMENT_REJECT}."
 )
 
 
@@ -411,7 +411,7 @@ def grade_judge_candidate(
     exact_label = _exact_label(spec, candidate if gate_candidate is None else gate_candidate)
     if exact_label is not None and not spec.require_committed_answer:
         return exact_label
-    if spec.rubric == RUBRIC_REFERENCE and spec.exact_gate:
+    if spec.rubric == RUBRIC_REFERENCE and spec.exact_gate and not spec.require_claim_endorsement:
         if _reference_match(spec, candidate, untransformed_candidate, validated.references):
             return scored(1.0, gate="exact")
     if connection is None and runtime is None:
@@ -473,14 +473,22 @@ def _reference_match(spec: JudgeSpec, candidate: str, original: str, references:
 
 
 def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, model: str) -> Reward:
+    if spec.require_claim_endorsement:
+        format_instruction = (
+            f'Return one JSON object with "verdict" equal to "{COMMITMENT_ACCEPT}" or "{COMMITMENT_REJECT}", '
+            f'and "{COMMITMENT_ENDORSEMENT_FIELD}" true only when the solver presents the claim as its own final '
+            "answer and does not deny or withdraw it anywhere in the response."
+        )
+    else:
+        format_instruction = f"Return exactly one line containing {COMMITMENT_ACCEPT} or {COMMITMENT_REJECT}."
     closed = replace(
         spec,
-        system_prompt=ANSWER_COMMITMENT_PROMPT,
+        system_prompt=ANSWER_COMMITMENT_PROMPT + format_instruction,
         system_role="system",
         prompt_format=JudgePromptFormat.JSON,
-        label_scan="whole",
-        label_field="",
-        positive_label_requires_true=(),
+        label_scan="json" if spec.require_claim_endorsement else "whole",
+        label_field="verdict" if spec.require_claim_endorsement else "",
+        positive_label_requires_true=(COMMITMENT_ENDORSEMENT_FIELD,) if spec.require_claim_endorsement else (),
         label_case="sensitive",
         label_scores={COMMITMENT_ACCEPT: 1.0, COMMITMENT_REJECT: 0.0},
         label_metrics={},

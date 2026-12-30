@@ -122,6 +122,7 @@ def canonical_proof_spec(question: str, reference: str, criteria: tuple[str, ...
         rubric=RUBRIC_LABELS,
         exact_gate=False,
         require_committed_answer=True,
+        require_claim_endorsement=True,
         system_prompt=PROOF_JUDGE_INSTRUCTIONS,
         prompt_format=JudgePromptFormat.JSON,
         label_scores=dict(PROOF_SCORES),
@@ -152,6 +153,7 @@ def proof_grader_issues(task: TaskSpec) -> tuple[str, ...]:
         or judge.exact_gate
         or judge.exact_gate_answers
         or not judge.require_committed_answer
+        or not judge.require_claim_endorsement
         or judge.label_scan != expected.label_scan
         or judge.label_field != expected.label_field
         or judge.positive_label_requires_true != expected.positive_label_requires_true
@@ -306,6 +308,15 @@ def prepare_numeric_fields_draft(task: TaskSpec) -> TaskSpec:
     return task.model_copy(update={"grader": prepared})
 
 
+def prepare_research_draft(task: TaskSpec) -> TaskSpec:
+    """Require explicit solver endorsement before running a research checklist."""
+    grader = task.grader
+    if not isinstance(grader, VerifyitGrader) or (spec := judge_spec(grader)) is None or spec.model:
+        return task
+    spec = replace(spec, require_committed_answer=True, require_claim_endorsement=True)
+    return task.model_copy(update={"grader": verifyit_package(spec, placement=grader.placement).grader})
+
+
 def uses_script(task: TaskSpec) -> bool:
     return isinstance(task.grader, ScriptGrader) or (
         isinstance(task.grader, VerifyitGrader) and isinstance(verifyit_spec(task.grader), ScriptSpec)
@@ -433,6 +444,8 @@ def grader_contract_findings(
         findings.append(
             QualityFinding("research_grader_needs_explicit_checklist_criteria", "grader.parameters.criteria")
         )
+    if profile is QualityProfile.RESEARCH_CHECKLIST and judge is not None and not judge.require_claim_endorsement:
+        findings.append(QualityFinding("research_grader_requires_claim_endorsement", "grader"))
     if profile is QualityProfile.RESEARCH_CHECKLIST and not any(
         resource.path == RESEARCH_PROMPT_ONLY_FILE and resource_bytes(resource).strip()
         for resource in task.resources.oracle

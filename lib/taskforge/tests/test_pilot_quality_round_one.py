@@ -51,6 +51,7 @@ from taskforge.stages.quality_contract import (
     prepare_binary_judge_draft,
     prepare_numeric_fields_draft,
     prepare_proof_draft,
+    prepare_research_draft,
     prepare_short_answer_draft,
     proof_grader_issues,
     science_scalar_findings,
@@ -572,7 +573,11 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"Evaporation cools the liquid."),)),
     )
     findings = grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
-    assert {finding.rule for finding in findings} == {"research_checklist_needs_prompt_only_control"}
+    assert {finding.rule for finding in findings} == {
+        "research_checklist_needs_prompt_only_control",
+        "research_grader_requires_claim_endorsement",
+    }
+    task = prepare_research_draft(task)
     concise = b"The liquid consumed energy as it evaporated."
     task = task.model_copy(
         update={

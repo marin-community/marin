@@ -119,6 +119,8 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
         _validate_answer_fields(spec)
     if spec.rubric == RUBRIC_CHECKLIST and not criteria and not spec.answer_fields:
         raise InvalidTask("judge rubric 'checklist' needs non-empty criteria")
+    if spec.require_claim_endorsement and not spec.require_committed_answer:
+        raise InvalidTask("require_claim_endorsement needs require_committed_answer")
     if spec.positive_label_requires_true and (
         spec.rubric != RUBRIC_LABELS
         or spec.label_scan != "json"
