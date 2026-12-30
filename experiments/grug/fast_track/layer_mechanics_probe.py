@@ -113,14 +113,16 @@ def variants(num_layers: int, num_heads: int, shared_width: int) -> list[Variant
 def final_scale(model: Transformer, mixed: jax.Array) -> tuple[jax.Array, jax.Array]:
     """The final norm at each token, frozen: ``hidden = mixed * scale``, and ``hidden``."""
     norm, gated = model.final_norm, model.final_gated_norm
-    x = mixed.astype(jnp.float32)
+    x = reshard(mixed.astype(jnp.float32), P(BATCH_AXES, None, None))
     inv = jax.lax.rsqrt(jnp.mean(jnp.square(x), axis=-1, keepdims=True) + norm.eps)
-    gain = norm.gain().astype(jnp.float32)
+    gain = reshard(norm.gain().astype(jnp.float32), P(None))
     n = x * inv * gain
     if gated is None:
         return inv * gain, n
-    hidden = jax.nn.silu(jnp.einsum("bsd,dr->bsr", n, gated.w_down.astype(jnp.float32)))
-    gate = jax.nn.sigmoid(jnp.einsum("bsr,rd->bsd", hidden, gated.w_up.astype(jnp.float32)))
+    w_down = reshard(gated.w_down.astype(jnp.float32), P(None, None))
+    w_up = reshard(gated.w_up.astype(jnp.float32), P(None, None))
+    hidden = jax.nn.silu(jnp.einsum("bsd,dr->bsr", n, w_down))
+    gate = jax.nn.sigmoid(jnp.einsum("bsr,rd->bsd", hidden, w_up))
     return inv * gain * gate, n * gate
 
 
@@ -150,8 +152,8 @@ def head_terms(model: Transformer, hidden: jax.Array, labels: jax.Array) -> dict
 
 def target_direction(model: Transformer, labels: jax.Array, scale: jax.Array) -> jax.Array:
     """``scale * (W_U[:, y] - mean_v W_U[:, v])``: a vector's dot with it is its share of the centered target logit."""
-    head = model.output_proj.astype(jnp.float32)  # [D, V]
-    columns = reshard(head.T, P(None, None)).at[labels].get(out_sharding=P(BATCH_AXES, None, None))
+    head = reshard(model.output_proj.astype(jnp.float32), P(None, None))  # [D, V]
+    columns = head.T.at[labels].get(out_sharding=P(BATCH_AXES, None, None))
     return scale * (columns - jnp.mean(head, axis=1))
 
 
@@ -166,9 +168,13 @@ def make_trace_step(cfg):
         mask = AttentionMask.causal().with_segment_ids(segments)
         hidden_model, metrics = model(tokens, mask=mask, return_routing=True)
         out = head_terms(model, hidden_model, labels)
+
         sources = metrics[f"{PROBE_STAT}trace_final_sources"].astype(jnp.float32)  # [N, B, S, D]
+        sources = reshard(sources, P(None, BATCH_AXES, None, None))
         weights = metrics[f"{PROBE_STAT}trace_final_weights"].astype(jnp.float32)  # [N, B, S]
-        mixed = metrics[f"{PROBE_STAT}trace_final_mixed"].astype(jnp.float32)
+        weights = reshard(weights, P(None, BATCH_AXES, None))
+        mixed = reshard(metrics[f"{PROBE_STAT}trace_final_mixed"].astype(jnp.float32), P(BATCH_AXES, None, None))
+        hidden_model = reshard(hidden_model, P(BATCH_AXES, None, None))
         scale, hidden = final_scale(model, mixed)
         direction = target_direction(model, labels, scale)
         out["weights"] = weights
@@ -183,6 +189,7 @@ def make_trace_step(cfg):
             source = layer // per_block + 1
             for part in SUBLAYERS:
                 v = metrics[f"{_LAYER_KNOB_PREFIX}trace_{part}_out_L{layer}"].astype(jnp.float32)
+                v = reshard(v, P(BATCH_AXES, None, None))
                 w = weights[source][..., None]
                 dla.append(jnp.sum(w * v * direction, axis=-1))
                 writes.append(jnp.sum(w * v * scale * vmask, axis=(0, 1)) / count)

@@ -2326,7 +2326,8 @@ class KimiDeltaAttention(eqx.Module):
             gate = rearrange(gate_heads, "... n d -> ... (n d)")
         o = o * gate
         if _LAYER_HEAD_SCALE is not None or HEAD_DLA_DIRECTION is not None:
-            o_heads = _probe_heads(rearrange(o, "... (n d) -> ... n d", d=head_dim), self.w_o, stats)
+            o_flat = reshard(o, P(_BATCH_AXES, None, None))
+            o_heads = _probe_heads(rearrange(o_flat, "... (n d) -> ... n d", d=head_dim), self.w_o, stats)
             o = jnp.reshape(o_heads, (b, s, cfg.num_heads * head_dim), out_sharding=P(_BATCH_AXES, None, "model"))
         out = _proj(cfg, o, self.w_o, out_sharding=_batch_spec())
         return out, stats
