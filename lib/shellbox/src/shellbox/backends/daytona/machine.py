@@ -91,6 +91,8 @@ from shellbox.transfer import upload_resource_archive
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
 DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
+COMMAND_POLL_DELAY = 5 * 60
+COMMAND_POLL_INTERVAL = 30
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
@@ -478,6 +480,10 @@ class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
 
+class _CommandShellGone(RuntimeError):
+    """The command shell died before its exit trap recorded a status."""
+
+
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
@@ -663,6 +669,13 @@ class DaytonaMachine(ProcessMachine):
             # No earlier request started the command, so this response is the command's own.
             return response.exit_code, diagnostic
         backoff = ExponentialBackoff(initial=0.5, maximum=5, factor=2, jitter=0)
+        while True:
+            code = await self._command_status(pidfile, completed)
+            if code is not None:
+                return code, ""
+            await sleep(backoff.next_interval())
+
+    async def _command_status(self, pidfile: str, completed: str) -> int | None:
         pidfile, completed = shlex.quote(pidfile), shlex.quote(completed)
         # The exit trap writes the exit code before it removes the pidfile. A pidfile that names a dead
         # process next to an empty exit code means the command shell was killed, so no exit code will come.
@@ -671,14 +684,49 @@ class DaytonaMachine(ProcessMachine):
             f'elif {{ read -r pid < {pidfile}; }} 2>/dev/null && ! kill -0 "$pid" 2>/dev/null '
             f"&& [ ! -s {completed} ]; then echo {GONE_MARKER}; fi"
         )
+        status = (await self._control(probe)).result or ""
+        match = re.search(rf"(?m)^{EXIT_PREFIX}([0-9]+)$", status)
+        if match is not None:
+            return int(match.group(1))
+        if re.search(rf"(?m)^{GONE_MARKER}$", status):
+            raise _CommandShellGone("Daytona command ended without an exit code")
+        return None
+
+    async def _watch_command(self, pidfile: str, completed: str) -> ExecuteResponse:
+        # An idle exec connection can disappear without raising. Leave short commands alone.
+        await asyncio.sleep(COMMAND_POLL_DELAY)
         while True:
-            status = (await self._control(probe)).result or ""
-            match = re.search(rf"(?m)^{EXIT_PREFIX}([0-9]+)$", status)
-            if match is not None:
-                return int(match.group(1)), ""
-            if re.search(rf"(?m)^{GONE_MARKER}$", status):
-                raise RuntimeError("Daytona command ended without an exit code after its request was lost")
-            await sleep(backoff.next_interval())
+            try:
+                async with asyncio.timeout(INTERRUPT_TIMEOUT):
+                    code = await self._command_status(pidfile, completed)
+                if code is not None:
+                    return ExecuteResponse(exit_code=code, result="")
+            except _CommandShellGone:
+                # A killed shell leaves no exit file, but the pending exec can still report its signal status.
+                await asyncio.sleep(INTERRUPT_TIMEOUT)
+                raise
+            except (DaytonaError, TimeoutError) as error:
+                # A failed probe says nothing about the pending exec or its command.
+                logger.warning("Cannot check a pending Daytona command: %s", type(error).__name__)
+            await asyncio.sleep(COMMAND_POLL_INTERVAL)
+
+    async def _command_reply(self, request: Awaitable[ExecuteResponse], pidfile: str, completed: str) -> ExecuteResponse:
+        caller = asyncio.current_task()
+        assert caller is not None
+        prior_cancellations = caller.cancelling()
+        reply = asyncio.ensure_future(request)
+        watch = asyncio.create_task(self._watch_command(pidfile, completed))
+        watch.add_done_callback(lambda _: reply.cancel())
+        try:
+            # Await the SDK directly so caller cancellation reaches it with the original reason.
+            return await reply
+        except asyncio.CancelledError:
+            if caller.cancelling() > prior_cancellations or not watch.done():
+                raise
+            return watch.result()
+        finally:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
 
     async def _stop_command(self, pidfile: str, completed_path: str) -> None:
         async with asyncio.timeout(INTERRUPT_TIMEOUT):
@@ -811,13 +859,14 @@ class DaytonaMachine(ProcessMachine):
                     await retry_transient(lambda: self.sandbox.fs.upload_file_stream(script.encode(), script_path))
                     launch_requested = True
 
-                    def request():
-                        return self.sandbox.process.exec(
+                    async def request() -> ExecuteResponse:
+                        execution = self.sandbox.process.exec(
                             _control_command(shlex.join(("/bin/sh", script_path))),
                             cwd=command.cwd or self.spec.workdir or None,
                             env=environment,
                             timeout=math.ceil(command.timeout + 10) if command.timeout is not None else None,
                         )
+                        return await self._command_reply(execution, pidfile, completed_path)
 
                     try:
                         response = await request()

@@ -1722,6 +1722,88 @@ def test_daytona_command_runs_once_when_its_request_fails_in_transit(tmp_path, n
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+@pytest.mark.requires_host_setsid
+@pytest.mark.parametrize("lost", ["reply", "probe"])
+async def test_daytona_command_returns_when_one_connection_falls_silent(tmp_path, monkeypatch, lost):
+    advance = _patch_loop_clock(monkeypatch, asyncio.get_running_loop())
+    probing = asyncio.Event()
+
+    class SilentConnection(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if "candidate-run" in command_script(command):
+                response = await super().exec(command, **kwargs)
+                # The guest finished, but the client is still waiting for the reply.
+                advance(daytona_machine.COMMAND_POLL_DELAY + 1)
+                if lost == "reply":
+                    await asyncio.Future()
+                await probing.wait()
+                return response
+            if daytona_machine.EXIT_PREFIX in command:
+                probing.set()
+                if lost == "probe":
+                    await asyncio.Future()
+            return await super().exec(command, **kwargs)
+
+    client = LocalDaytona()
+    client.sandbox.process = SilentConnection()
+    machine = await DaytonaMachineFactory(lambda: client).create(
+        MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+    )
+    try:
+        command = Command(("sh", "-c", "echo candidate-run >> runs; printf out; printf err >&2; exit 7"))
+        async with asyncio.timeout(daytona_machine.COMMAND_POLL_DELAY + 5):
+            result = await machine.run(command)
+        assert (result.reason, result.exit_code, result.stdout, result.stderr) == (ExitReason.EXITED, 7, b"out", b"err")
+        assert (tmp_path / "runs").read_text() == "candidate-run\n"
+    finally:
+        await machine.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.requires_host_setsid
+@pytest.mark.parametrize("reply_arrives", [True, False])
+async def test_daytona_killed_shell_waits_briefly_for_the_exec_reply(tmp_path, monkeypatch, reply_arrives):
+    loop = asyncio.get_running_loop()
+    advance = _patch_loop_clock(monkeypatch, loop)
+    release = asyncio.Event()
+
+    class DelayedReply(LocalProcess):
+        async def exec(self, command, **kwargs):
+            launch = "candidate-run" in command_script(command)
+            response = await super().exec(command, **kwargs)
+            if launch:
+                advance(daytona_machine.COMMAND_POLL_DELAY + 1)
+                await release.wait()
+            elif daytona_machine.GONE_MARKER in response.result:
+                # Deliver the real reply 200 ms after the probe, or advance past the grace period.
+                if reply_arrives:
+                    loop.call_later(0.2, release.set)
+                    loop.call_soon(advance, 1)
+                else:
+                    loop.call_soon(advance, daytona_machine.INTERRUPT_TIMEOUT + 1)
+            return response
+
+    client = LocalDaytona()
+    client.sandbox.process = DelayedReply()
+    machine = await DaytonaMachineFactory(lambda: client).create(
+        MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+    )
+    try:
+        # Killing the wrapper bypasses its EXIT trap. Only the exec reply carries the status.
+        command = Command(("sh", "-c", "echo candidate-run >> runs; printf out; kill -9 $PPID"))
+        async with asyncio.timeout(daytona_machine.COMMAND_POLL_DELAY + daytona_machine.INTERRUPT_TIMEOUT + 5):
+            if reply_arrives:
+                result = await machine.run(command)
+                assert (result.reason, result.exit_code, result.stdout) == (ExitReason.EXITED, 137, b"out")
+            else:
+                with pytest.raises(RuntimeError, match="without an exit code"):
+                    await machine.run(command)
+        assert (tmp_path / "runs").read_text() == "candidate-run\n"
+    finally:
+        await machine.close()
+
+
 @pytest.mark.requires_host_setsid
 def test_daytona_command_fails_when_its_request_keeps_losing_the_connection(tmp_path, no_retry_wait):
     async def scenario():
