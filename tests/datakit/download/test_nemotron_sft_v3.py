@@ -5,7 +5,6 @@ import gzip
 import hashlib
 import json
 
-import msgspec
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -20,7 +19,6 @@ from marin.datakit.download.nemotron_lean_upgrade import load_lean_upgrade
 from marin.datakit.download.nemotron_sft_v3 import (
     INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     load_excluded_uuids,
-    load_jsonl_with_skips,
     row_to_chat_doc,
     train_messages_from_source,
     transform_chat,
@@ -167,6 +165,21 @@ def test_train_messages_follow_split_assistant_turns():
 def test_train_messages_reject_mismatched_assistant_turns():
     with pytest.raises(ValueError):
         train_messages_from_source(["user", "assistant"], [False, True], ["user", "assistant", "user", "assistant"])
+
+
+def test_a_blank_tools_string_declares_no_tools():
+    """The science_v2 vendor export writes "no tools" as an empty string rather than null."""
+    row = {
+        "messages": [
+            {"role": "user", "content": "A question"},
+            {"role": "assistant", "content": "An answer"},
+        ],
+        "tools": "",
+    }
+
+    [document] = row_to_chat_doc(row, family="science_v2", partition_name="vendor")
+
+    assert document["chat_template_kwargs"] == "{}"
 
 
 def test_v2_anonymized_name_is_retained():
@@ -318,15 +331,6 @@ def test_empty_source_system_prompt_adds_no_system_turn():
 
     assert [message["role"] for message in document["messages"]] == ["user", "assistant"]
     assert document["source_train_turns"] == [False, True]
-
-
-def test_load_jsonl_with_skips_only_ignores_pinned_bad_lines(tmp_path):
-    path = tmp_path / "data.jsonl"
-    path.write_text('{"id": 1}\n{bad json}\n{"id": 2}\n')
-
-    assert list(load_jsonl_with_skips(str(path), frozenset({2}))) == [{"id": 1}, {"id": 2}]
-    with pytest.raises(msgspec.DecodeError):
-        list(load_jsonl_with_skips(str(path), frozenset()))
 
 
 def test_lean_rows_on_the_failed_attempt_list_are_dropped(tmp_path):

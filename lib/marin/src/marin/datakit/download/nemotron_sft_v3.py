@@ -8,7 +8,6 @@ from collections.abc import Iterator, Mapping
 from functools import cache
 from types import MappingProxyType
 
-import msgspec
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
@@ -18,7 +17,6 @@ from rigging.filesystem.storage_path import prefix_join
 from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
-from zephyr.readers import open_file
 from zephyr.worker_context import zephyr_worker_ctx
 
 from marin.datakit.chat_normalize import (
@@ -31,6 +29,7 @@ from marin.datakit.chat_render import TRAIN_MESSAGES_COLUMN
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
 from marin.datakit.download.nemotron_lean_upgrade import LeanUpgrade, upgrade_messages
+from marin.datakit.download.quarantined_lines import load_jsonl_rows, quarantined_jsonl_lines
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
 from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
@@ -39,7 +38,6 @@ TRANSFORM_VERSION = "2026.09.17.chat-v4"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 TRAIN_MESSAGES_VERSION = "2026.12.05"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
-_SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
 _RESTORED_CHAT_PARTITION = "chat"
 _OPENCODE_FAMILY = "opencode_v1"
@@ -55,6 +53,7 @@ _OPENCODE_PARTITIONS = (
 # so every other partition keeps its cache.
 _UNQUOTED_PROMPT_VERSION = "2026.11.11.unquoted-prompt"
 _NO_EMPTY_SYSTEM_VERSION = "2026.11.11.no-empty-system"
+_BLANK_TOOLS_VERSION = "2026.12.30.blank-tools"
 _PARTITION_REPAIR_VERSIONS = MappingProxyType(
     {
         **{(_OPENCODE_FAMILY, partition): _UNQUOTED_PROMPT_VERSION for partition in _OPENCODE_PARTITIONS},
@@ -62,6 +61,7 @@ _PARTITION_REPAIR_VERSIONS = MappingProxyType(
         ("finance_v1", "train"): _NO_EMPTY_SYSTEM_VERSION,
         ("instruction_following_chat_v2", "reasoning_off"): _NO_EMPTY_SYSTEM_VERSION,
         ("instruction_following_chat_v2", "reasoning_on"): _NO_EMPTY_SYSTEM_VERSION,
+        ("science_v2", "vendor"): _BLANK_TOOLS_VERSION,
     }
 )
 _SWE_V2_FAMILY = "swe_v2"
@@ -375,6 +375,9 @@ def _tool_definitions(value: object) -> list[dict]:
     if value is None:
         return []
     if isinstance(value, str):
+        # The science_v2 vendor export writes "no tools" as an empty string rather than null.
+        if not value.strip():
+            return []
         value = json.loads(value)
     if not isinstance(value, list):
         raise ValueError("tools must be a list")
@@ -482,24 +485,6 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
     return [document]
 
 
-def load_jsonl_with_skips(source: str, skipped_lines: frozenset[int]) -> Iterator[dict]:
-    """Load JSONL while skipping exact malformed lines in an immutable source revision."""
-    decoder = msgspec.json.Decoder()
-    with open_file(source, "rt") as f:
-        for line_number, line in enumerate(f, start=1):
-            if line_number in skipped_lines:
-                counters.pipeline.update_counter("nemotron_sft_v3/skipped_jsonl_line", 1)
-                continue
-            line = line.strip()
-            if not line:
-                continue
-            record = decoder.decode(line)
-            if not isinstance(record, dict):
-                raise ValueError(f"Line {line_number} in {source} must be a JSON object")
-            counters.pipeline.update_counter(counters.RECORDS_IN, 1)
-            yield record
-
-
 @cache
 def download_nemotron_sft_v3_step(family: str) -> StepSpec:
     """Create one pinned raw-file download shared by a repository's partitions."""
@@ -568,13 +553,14 @@ def transform_chat(
     Rows whose `uuid` is in `excluded_uuids` are dropped. With `lean_upgrade`, only the rows it keeps remain, with its
     renames carried into the conversation.
     """
-    _, _, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
+    hf_dataset_id, revision, partitions = NEMOTRON_SFT_V3_REPOSITORIES[family]
     file_glob = partitions[partition_name]
     files = Dataset.from_files(prefix_join(input_path, file_glob))
+    quarantined = quarantined_jsonl_lines(hf_dataset_id, revision, file_glob)
     if file_glob.endswith(".parquet"):
         rows = files.flat_map(load_parquet_batched)
-    elif skipped_lines := _SKIPPED_JSONL_LINES.get((family, partition_name)):
-        rows = files.flat_map(lambda path: load_jsonl_with_skips(path, skipped_lines))
+    elif quarantined:
+        rows = files.flat_map(lambda path: load_jsonl_rows(path, quarantined))
     else:
         rows = files.load_jsonl()
 
