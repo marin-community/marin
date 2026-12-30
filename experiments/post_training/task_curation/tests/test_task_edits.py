@@ -10,16 +10,12 @@ import pytest
 from finestore.rl.strata import read_selection_manifest
 from marin.execution.lazy import ArtifactStep, run
 from taskcompendium.models import (
-    AnswerType,
-    Boxed,
     ConversationInput,
-    EnvironmentRequirements,
-    Source,
     TaskSpec,
     TextMessage,
-    VerifyitGrader,
 )
 
+from experiments.post_training.task_curation.driver import _write_corpus
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
@@ -30,28 +26,12 @@ from experiments.post_training.task_curation.task_edits import (
     EditOutcome,
     MatchedEdits,
     TaskEdits,
-    current_edits,
     pin_edits,
+    stored_edits,
 )
-from experiments.post_training.task_curation.tests.test_selection import (
-    _write_corpus,
-    admitted_source,
-    read_tasks,
-)
+from experiments.post_training.task_curation.tests.selection_fixtures import admitted_source, math_task, read_tasks
 from experiments.post_training.task_sets import training_source_ids
 from experiments.post_training.task_sets.lock import lock_task_set
-
-
-def math_task(row: int, *, expected: str = "12", revision: str = "r1", prompt: str | None = None) -> TaskSpec:
-    return TaskSpec(
-        id=f"math-{revision}-{row}",
-        source=Source(dataset="math", revision=revision, row=str(row), importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=prompt or f"Problem {row}?"),)),
-        environment_requirements=EnvironmentRequirements(),
-        answer_type=AnswerType.TEXT,
-        answer_format=Boxed(),
-        grader=VerifyitGrader(mode="math", parameters={"expected": expected}),
-    )
 
 
 def answer(value: str):
@@ -68,7 +48,7 @@ def prompt(text: str):
 
 
 def matched(root: str, *tasks: TaskSpec) -> MatchedEdits:
-    return MatchedEdits.match(current_edits(root, ("math",)), [("math", task) for task in tasks])
+    return MatchedEdits.match(stored_edits(root, ("math",)), [("math", task) for task in tasks])
 
 
 @pytest.fixture
@@ -114,6 +94,31 @@ def test_a_fix_does_not_apply_to_another_task_that_takes_its_row(root):
     with TaskEdits.open(root) as edits:
         edits.replace("math", math_task(1), answer("15"), reason="the answer is 15")
     assert matched(root, math_task(1, revision="r2", prompt="New?")) == MatchedEdits({}, (math_task(1).id,))
+
+
+def test_the_latest_edit_of_a_task_wins_across_source_revisions(root):
+    old, current, republished = (math_task(1, revision=revision, prompt="Same?") for revision in ("r1", "r2", "r3"))
+    with TaskEdits.open(root) as edits:
+        edits.replace("math", old, answer("15"), reason="the answer is 15")
+        # A second fix keeps the fields of the fix that it inherits.
+        edits.replace("math", current, prompt("Better?"), reason="clearer text")
+        assert matched(root, republished).apply(republished) == (
+            EditOutcome.REPLACED,
+            prompt("Better?")(answer("15")(republished)),
+        )
+        edits.disable("math", current, reason="still wrong")
+        for task in (old, current, republished):
+            assert matched(root, task).apply(task) == (EditOutcome.DISABLED, None)
+        edits.withdraw("math", current, reason="the source is right")
+    for task in (old, current, republished):
+        assert matched(root, task).by_task_id == {}
+
+
+def test_an_edit_does_not_apply_to_another_row_of_its_revision(root):
+    task, twin = math_task(1, prompt="Same?"), math_task(2, prompt="Same?")
+    with TaskEdits.open(root) as edits:
+        edits.disable("math", task, reason="wrong answer")
+    assert matched(root, twin) == MatchedEdits({}, (task.id,))
 
 
 def test_a_disable_reports_a_task_that_its_source_changed(root):

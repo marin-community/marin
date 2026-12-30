@@ -320,7 +320,9 @@ def _task_edits(
     if unfinished:
         kept = unfinished[0]
     elif resume is not None:
-        kept = _resumed_task_edits(preset, resume)
+        source = _resumed_task_edits(preset, resume)
+        # The selection can have other sources than the resumed run, so its edits at that commit can differ.
+        kept = recipe.selection_edits(selection, source.commit_id) if source is not None else None
     else:
         return latest
     if (kept.sha256 if kept is not None else None) != (latest.sha256 if latest is not None else None):

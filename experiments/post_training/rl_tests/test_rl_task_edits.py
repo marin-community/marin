@@ -17,7 +17,7 @@ from experiments.post_training.rl_presets import StoredResume
 from experiments.post_training.rl_tests.fixtures import RL_TEST_MARKS, SELECTION_IDENTITY, FakeIris, cli
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.task_curation.task_edits import TaskEdits
-from experiments.post_training.task_curation.tests.test_task_edits import math_task
+from experiments.post_training.task_curation.tests.selection_fixtures import math_task
 
 pytestmark = RL_TEST_MARKS
 PRESET = SNOWBALL.by_name["train-medium-agentic"]
@@ -102,6 +102,31 @@ def test_a_resumed_run_keeps_the_edits_of_its_source(editable, tmp_path):
     )
     assert edits_of(editable(resume=resume)) == edits_of(source)
     assert edits_of(editable(rl.TaskEditsChoice.LATEST, resume=resume)) != edits_of(source)
+
+
+def test_a_resume_onto_a_changed_selection_pins_the_same_commit_for_its_sources(editable, selection, tmp_path):
+    with TaskEdits.open(recipe.TASK_EDITS_ROOT) as edits:
+        edits.disable("code", math_task(9), reason="wrong answer")
+    disable(math_task(1))
+    source = editable()
+    output = started(source, tmp_path)
+    (output / RESOLVED_LAUNCH_FILENAME).touch()
+    resume = StoredResume(
+        artifact_name=source.runs[0].name,
+        artifact_version=source.runs[0].version,
+        step=4,
+        checkpoint=str(output / "global_step_4"),
+    )
+    path = Path(selection.path()) / recipe.SUMMARY_FILENAME
+    summary = json.loads(path.read_text())
+    summary["recipe"]["sources"]["code"] = "agentic"
+    path.write_text(json.dumps(summary))
+
+    assert source.inputs is not None and source.inputs.task_edits is not None
+    launched = editable(resume=resume)
+    # The coordinator receives only the commit, and must build the run that the launcher named.
+    coordinator = editable(source.inputs.task_edits.commit_id, resume=resume)
+    assert launched.runs[0].name == coordinator.runs[0].name
 
 
 def test_gated_presets_train_on_the_locked_tasks(editable, selection):

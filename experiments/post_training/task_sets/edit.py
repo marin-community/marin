@@ -32,10 +32,12 @@ from experiments.post_training.task_curation.selection import (
 )
 from experiments.post_training.task_curation.task_edits import (
     TASK_EDITS_PREFIX,
+    EditAction,
+    MatchedEdits,
     TaskEdit,
     TaskEdits,
-    current_edits,
     field_changes,
+    stored_edits,
     update_field,
 )
 from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, read_lock, training_source_ids
@@ -120,9 +122,9 @@ def show(edits_context: EditContext, name: str, task_id: str) -> None:
     """Print a task as the locked set holds it, then its edit."""
     source_id, task = edits_context.locked(name).find(task_id)
     click.echo(task.model_dump_json(indent=2))
-    for edit in current_edits(edits_context.edits_root, (source_id,)):
-        if edit.task_id == task_id:
-            click.echo(describe(edit))
+    edits = MatchedEdits.match(stored_edits(edits_context.edits_root, (source_id,)), [(source_id, task)])
+    if (edit := edits.by_task_id.get(task_id)) is not None:
+        click.echo(describe(edit))
 
 
 @main.command("list")
@@ -130,8 +132,9 @@ def show(edits_context: EditContext, name: str, task_id: str) -> None:
 @click.pass_obj
 def list_edits(edits_context: EditContext, name: str) -> None:
     """Print the active edits of a task set's sources."""
-    for edit in current_edits(edits_context.edits_root, edits_context.locked(name).source_ids.values()):
-        click.echo(describe(edit))
+    for edit in stored_edits(edits_context.edits_root, edits_context.locked(name).source_ids.values()):
+        if edit.action != EditAction.WITHDRAWN:
+            click.echo(describe(edit))
 
 
 @main.command()

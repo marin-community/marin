@@ -1001,8 +1001,12 @@ def publish_edited_training(config: EditedTrainingConfig) -> None:
                     yield row.model_dump(mode="json")
 
         write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
-        if matched.not_in_set:
-            outcomes[EditOutcome.NOT_IN_SET].extend(matched.not_in_set)
+        for outcome, task_ids in (
+            (EditOutcome.NOT_IN_SET, matched.not_in_set),
+            (EditOutcome.SUPERSEDED, matched.superseded),
+        ):
+            if task_ids:
+                outcomes[outcome].extend(task_ids)
         logger.info("Task edits of %s: %s", config.name, {key: len(value) for key, value in outcomes.items()})
         edited = definition.model_copy(
             update={

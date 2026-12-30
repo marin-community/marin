@@ -30,16 +30,13 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256, stored_task_digest
 from taskcompendium.models import (
     AgentMachine,
-    AnswerType,
     Boxed,
     ConversationInput,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
-    PlainText,
     ResourceGroups,
     ScriptGrader,
-    Source,
     TaskSpec,
     TextMessage,
     grader_environment,
@@ -87,6 +84,7 @@ from experiments.post_training.task_curation.selection import (
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
+from experiments.post_training.task_curation.tests.selection_fixtures import admitted_source, read_tasks, source_task
 from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, content_sha256, read_lock
 from experiments.post_training.task_sets import lock as lock_command
 from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
@@ -99,28 +97,6 @@ ZERO_SHA256 = "0" * 64
 def local_artifacts(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
-
-
-def source_task(identifier: str, *, dataset: str = "fixture", image: bool = False) -> TaskSpec:
-    return TaskSpec(
-        id=identifier,
-        source=Source(dataset=dataset, revision="release", row=identifier, importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {identifier}."),)),
-        environment_requirements=EnvironmentRequirements(),
-        answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
-        grader=ScriptGrader(
-            argv=("python", "/tests/grade.py"),
-            env={"MODE": "fixture"},
-            placement=GraderMachine(
-                environment=EnvironmentRequirements(
-                    command_semantics=CommandSemantics.LINUX_PROCESS,
-                    **({"docker_image": "python@sha256:" + "a" * 64} if image else {"packages_lock": "numpy==2.3.5\n"}),
-                )
-            ),
-        ),
-        resources=ResourceGroups(verifier=(inline_resource("private.txt", identifier.encode()),)),
-    )
 
 
 def heldout_rows() -> list[dict]:
@@ -195,32 +171,6 @@ def released_agentic_json(task: TaskSpec) -> str:
     if "agentic" not in document["tags"]:
         document["tags"].append("agentic")
     return json.dumps(document)
-
-
-def admitted_source(
-    root: Path,
-    tasks: list[TaskSpec],
-    intended_use: str = "train",
-    mode: str = "full",
-    *,
-    task_json: Callable[[TaskSpec], str] = TaskSpec.model_dump_json,
-) -> ArtifactStep:
-    (root / "final").mkdir(parents=True)
-    (root / "normalize").mkdir()
-    (root / "manifest.json").write_text(json.dumps({"intended_use": intended_use, "mode": mode}))
-    pq.write_table(
-        pa.Table.from_pylist([{"task_json": task_json(task)} for task in tasks]),
-        root / "final/part-00000.parquet",
-    )
-    pq.write_table(
-        pa.Table.from_pylist([{"task_json": source_task("unadmitted").model_dump_json()}]),
-        root / "normalize/part-00000.parquet",
-    )
-    return ArtifactStep.adopt(f"curated/{root.name}", "2026.10.23.1", str(root))
-
-
-def read_tasks(path: Path) -> list[TaskSpec]:
-    return [TaskSpec.model_validate_json(row["task_spec"]) for row in pq.read_table(path).to_pylist()]
 
 
 def test_a_selection_recipe_resolves_historical_source_ids(tmp_path: Path):

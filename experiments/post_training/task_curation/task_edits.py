@@ -10,7 +10,8 @@ row came from, and either disables the task or replaces some of its fields:
         edits.replace(source_id, task, fix_answer, reason="the smallest n is 100000")
         edits.disable(source_id, other, reason="the text does not fix the area ratio")
 
-A task has at most one edit. A later edit supersedes it, so disabling a replaced task withdraws a bad fix.
+The latest edit of a task wins, also when an earlier one names the task in another source revision. Disabling a
+replaced task thus withdraws a bad fix.
 ``pin_edits`` fixes the edits a training run reads, and ``MatchedEdits`` applies them.
 """
 
@@ -60,6 +61,8 @@ class EditOutcome(StrEnum):
     CONFLICT = "conflict"
     # The set holds no such task, or more than one task with its prompt.
     NOT_IN_SET = "not_in_set"
+    # A later edit names the same task in another source revision.
+    SUPERSEDED = "superseded"
 
 
 class TaskEdit(BaseModel):
@@ -79,8 +82,16 @@ class TaskEdit(BaseModel):
     author: str
     edited_at: str
 
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.source_id, self.source_revision, self.source_row)
+
 
 TASK_EDITS_SCHEMA = pa.schema([pa.field(name, pa.string(), nullable=name == "fixed") for name in TaskEdit.model_fields])
+
+
+def _key(source_id: str, task: TaskSpec) -> tuple[str, str, str]:
+    return (source_id, task.source.revision, task.source.row)
 
 
 class TaskEditsPin(BaseModel):
@@ -181,13 +192,13 @@ class TaskEdits:
     def replace(self, source_id: str, task: TaskSpec, fix: Callable[[TaskSpec], TaskSpec], *, reason: str) -> TaskEdit:
         """Replace the task with ``fix(task)``.
 
-        ``task`` is the task in the locked set. ``fix`` receives it with an earlier replacement applied, and
-        runs again when another writer edits the task first, so it must be safe to repeat.
+        ``task`` is the task in the locked set. ``fix`` receives it with its current replacement applied, also when
+        that replacement names an earlier source revision. ``fix`` runs again when another writer edits the task
+        first, so it must be safe to repeat.
         """
 
         def fixed(existing: TaskEdit | None) -> str:
-            replaced = existing is not None and existing.action == EditAction.REPLACE
-            current = apply_replacement(existing, task) if replaced else task
+            current = self._inherited(source_id, task, existing)
             result = TaskSpec.model_validate(fix(current).model_dump(mode="json"))
             if (result.id, result.source) != (task.id, task.source):
                 raise ValueError(f"A fix cannot change the id or source of {task.id}")
@@ -201,6 +212,15 @@ class TaskEdits:
         """Return the task to what the locked set holds."""
         return self._write(source_id, task, EditAction.WITHDRAWN, reason, lambda _: None)
 
+    def _inherited(self, source_id: str, task: TaskSpec, own: TaskEdit | None) -> TaskSpec:
+        """The task with its current replacement applied. ``own`` is the edit of its row in the open transaction."""
+        others = [edit for edit in stored_edits(self._store.root, (source_id,)) if edit.key != _key(source_id, task)]
+        matched = MatchedEdits.match([*others, *([own] if own is not None else [])], [(source_id, task)])
+        if task.id not in matched.by_task_id:
+            return task
+        _, current = matched.apply(task)
+        return current if current is not None else task
+
     def _write(
         self,
         source_id: str,
@@ -211,7 +231,7 @@ class TaskEdits:
     ) -> TaskEdit:
         if not reason:
             raise ValueError("An edit requires a reason")
-        key = (source_id, task.source.revision, task.source.row)
+        key = _key(source_id, task)
         if (author := launch_user()) is None:
             raise ValueError("An edit requires an author, and no launch user is set")
 
@@ -228,7 +248,7 @@ class TaskEdits:
                     fixed=fixed(TaskEdit.model_validate(row) if row is not None else None),
                     reason=reason,
                     author=author,
-                    edited_at=datetime.now(UTC).isoformat(timespec="seconds"),
+                    edited_at=datetime.now(UTC).isoformat(timespec="microseconds"),
                 )
                 transaction.table(TASK_EDITS_TABLE).add(edit.model_dump(mode="json"))
             return edit
@@ -248,27 +268,26 @@ def _read(view: ReadView, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
     rows = view.iter_rows(
         TASK_EDITS_TABLE, columns=list(TaskEdit.model_fields), where=[("source_id", "in", sorted(source_ids))]
     )
-    edits = (TaskEdit.model_validate(row) for row in rows)
-    return tuple(edit for edit in edits if edit.action != EditAction.WITHDRAWN)
+    return tuple(TaskEdit.model_validate(row) for row in rows)
 
 
 def _edits_sha256(edits: Iterable[TaskEdit]) -> str:
     return canonical_sha256({"edits": [edit.model_dump(mode="json") for edit in edits]})
 
 
-def current_edits(root: str, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
-    """The active edits of the given sources at this moment."""
+def stored_edits(root: str, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
+    """The edits of the given sources at this moment, with the withdrawn ones."""
     return _read(ReadView(root), source_ids)
 
 
 def pin_edits(root: str, source_ids: Iterable[str], commit_id: str | None = None) -> TaskEditsPin | None:
-    """Pin the active edits of the given sources at a commit, or at this moment when it is ``None``.
+    """Pin the edits of the given sources at a commit, or at this moment when it is ``None``.
 
     Returns ``None`` when the sources have no active edit.
     """
     view = ReadView(root) if commit_id is None else ReadView.at(root, commit_id)
     edits = _read(view, source_ids)
-    if not edits:
+    if all(edit.action == EditAction.WITHDRAWN for edit in edits):
         return None
     return TaskEditsPin(root=root, commit_id=view.token.commit_id, sha256=_edits_sha256(edits))
 
@@ -288,39 +307,48 @@ def statement_sha256(task: TaskSpec) -> str | None:
 
 @dataclass(frozen=True)
 class MatchedEdits:
-    """The edits whose tasks a training set holds, by task ID, and the task IDs of the other edits."""
+    """The edit of each edited task in a training set, by task ID, and the task IDs of the edits that do not apply."""
 
     by_task_id: Mapping[str, TaskEdit]
     not_in_set: tuple[str, ...] = ()
+    superseded: tuple[str, ...] = ()
 
     @classmethod
     def match(cls, edits: Iterable[TaskEdit], tasks: Iterable[tuple[str, TaskSpec]]) -> "MatchedEdits":
         """Find each edit's task among ``(source ID, task)`` pairs.
 
-        A row of the same source revision is the same raw row, so it matches directly. In a new revision the row
-        number means nothing, and the edit matches the only task of its source with its old or new prompt.
+        In the edit's own source revision, only its row matches. In another revision the row number means nothing,
+        and the edit matches the only task of its source with its old or new prompt. When several edits match one
+        task, the latest one wins.
         """
-        by_row = {(edit.source_id, edit.source_revision, edit.source_row): edit for edit in edits}
-        by_task_id: dict[str, TaskEdit] = {}
-        statements: dict[tuple[str, str], list[str]] = defaultdict(list)
+        by_row = {edit.key: edit for edit in edits}
+        matches: dict[str, list[TaskEdit]] = defaultdict(list)
+        statements: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
         for source_id, task in tasks:
-            if (edit := by_row.pop((source_id, task.source.revision, task.source.row), None)) is not None:
-                by_task_id[task.id] = edit
-            elif (digest := statement_sha256(task)) is not None:
-                statements[source_id, digest].append(task.id)
+            if (edit := by_row.pop(_key(source_id, task), None)) is not None:
+                matches[task.id].append(edit)
+            if (digest := statement_sha256(task)) is not None:
+                statements[source_id, digest].append((task.source.revision, task.id))
         not_in_set = []
         for edit in by_row.values():
             versions = [TaskSpec.model_validate_json(raw) for raw in (edit.original, edit.fixed) if raw is not None]
             candidates = {
                 task_id
                 for task in versions
-                for task_id in statements.get((edit.source_id, statement_sha256(task) or ""), ())
+                for revision, task_id in statements.get((edit.source_id, statement_sha256(task) or ""), ())
+                if revision != edit.source_revision
             }
-            if len(candidates) == 1 and (task_id := candidates.pop()) not in by_task_id:
-                by_task_id[task_id] = edit
-            else:
+            if len(candidates) == 1:
+                matches[candidates.pop()].append(edit)
+            elif edit.action != EditAction.WITHDRAWN:
                 not_in_set.append(edit.task_id)
-        return cls(by_task_id, tuple(not_in_set))
+        by_task_id, superseded = {}, []
+        for task_id, competing in matches.items():
+            *earlier, latest = sorted(competing, key=lambda edit: edit.edited_at)
+            superseded += [edit.task_id for edit in earlier if edit.action != EditAction.WITHDRAWN]
+            if latest.action != EditAction.WITHDRAWN:
+                by_task_id[task_id] = latest
+        return cls(by_task_id, tuple(not_in_set), tuple(superseded))
 
     def apply(self, task: TaskSpec) -> tuple[EditOutcome, TaskSpec | None]:
         """Apply the edit of a matched task. ``None`` leaves the task out of the set."""

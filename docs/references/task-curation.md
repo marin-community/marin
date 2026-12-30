@@ -145,8 +145,9 @@ keeps the fields that the first one changed, `disable` overrides a wrong fix, an
 locked task. `list` prints the active edits of a set.
 
 An edit belongs to the source row, so it applies to every set that holds the task. It also follows the task
-into a new source revision when exactly one task has the same prompt. If the new revision changed an edited
-field to another value, the task is left out and reported as a `conflict`.
+into another source revision when exactly one task there has the same prompt. When edits of several revisions match
+one task, the latest one wins. If the new revision changed an edited field to another value, the task is left out and
+reported as a `conflict`.
 
 The launcher applies edits to the locked training rows and publishes the result as `NAME-edited-HASH`.
 Its `summary.json` lists the outcome of each edit in `task_edits`. The locked set and the evaluation files do
