@@ -175,6 +175,9 @@ async def test_iris_runtime_checks_its_deployment_without_probing_host(
         resources.machines.check(MachineSpec(PackageSpec()))
         with pytest.raises(UnsupportedMachineSpec):
             resources.machines.check(MachineSpec(HostImage()))
+    async with wiring.runtime(policy, "S", source, "") as (_, resources):
+        assert "unavailable" in (await resources.web.search("query")).lower()
+        assert "unavailable" in (await resources.web.fetch("https://example.org")).lower()
 
 
 @pytest.mark.parametrize("pool", ["high", "bulk"])

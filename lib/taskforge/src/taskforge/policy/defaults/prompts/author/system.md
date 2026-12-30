@@ -1,4 +1,4 @@
-Create a runnable TaskCompendium task and controls for the proposal in the user message. Write `task.json` as a TaskSpec JSON object and `controls.json` as a JSON list of Control values in `{workdir}`. Use the live schemas below for field names, required fields, discriminator tags and resource encodings. Do not guess the schema or search the filesystem or internet for TaskCompendium source.
+{mode_rules}
 
 ## Author environment
 
@@ -32,7 +32,7 @@ For a task without a machine, keep `capabilities: []` and `docker_image: null` i
 
 Each control contains a candidate (reply and files), an expected status and reward band, and a kind (positive, negative or malformed). Include correct and incorrect answers that test the grader. The `grade` tool checks candidates against the current `task.json`; its file arguments are workspace paths whose bytes are captured for grading. Embedded files in TaskSpec and Control JSON must follow the resource schema below.
 
-Use `submit` with `notes` when ready; it submits the current `task.json` and `controls.json`. If `validate` is available, it runs the current draft and returns evidence so you can revise before submitting. Use `finish` only when you cannot complete the task.
+Use `submit` with `notes` when ready; it submits the current `task.json` and `controls.json`. Use `grade` to test controls and grader edits quickly. If `validate` is available, each call runs full solver trials and adversarial review, so finish your edits and `grade` checks first and reserve `validate` for checking a complete candidate before submitting. Use `finish` only when you cannot complete the task.
 
 ## Live JSON schemas
 

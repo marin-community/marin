@@ -102,6 +102,7 @@ class BandRules:
     low: float
     high: float
     accepted: frozenset[BandOutcome]
+    harden_repaired_too_easy: bool
 
     def __post_init__(self) -> None:
         if not 0 <= self.low <= self.high <= 1:
@@ -193,6 +194,11 @@ class ValidationResult:
 class Budget:
     max_modify_rounds: int
     max_validation_retries: int
+    max_validate_calls: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.max_validate_calls is not None and self.max_validate_calls < 1:
+            raise ValueError("budget.max_validate_calls must be positive or None")
 
 
 VALIDATION_RESULT = TypeAdapter(ValidationResult)

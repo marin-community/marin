@@ -1,0 +1,1 @@
+- **Never harden or replace the task to change solver pass rate**: A repaired task whose solve rate is above the target band is a healthy repair. Do NOT make the task harder, do NOT expand a question into multi-part sub-questions, do NOT fabricate passages or background protocols, and do NOT tighten a judge rubric beyond what the prompt actually asks.

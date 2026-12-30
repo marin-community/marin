@@ -252,7 +252,7 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
     )
     ctx = Context(log=EventLog())
     env = await ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, ctx.emit).create(
-        requirements(image=None)
+        requirements(image=None), role="author"
     )
     try:
         install_env(ctx, env)

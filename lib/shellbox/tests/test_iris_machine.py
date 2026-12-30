@@ -710,7 +710,8 @@ def test_command_exec_carries_the_command_deadline(tmp_path):
     asyncio.run(machine.close())
 
 
-def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("workdir", ["/app", "/workspace/project"])
+def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch, workdir):
     # Rewrite Python literals before reset shell-quotes the script.
     reset = iris_backend.RESET.replace("Path('/proc')", f"Path({str(tmp_path / 'proc')!r})")
     reset = reset.replace("os.listdir('/')", f"os.listdir({str(tmp_path)!r})")
@@ -753,13 +754,16 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
     runtime = tmp_path / "tmp/.shellbox-state"
     runtime.write_text("keep")
     machine, job = local_machine(tmp_path, rpc=SandboxRpc())
-    machine.spec = replace(machine.spec, workdir="/app")
+    machine.spec = replace(machine.spec, workdir=workdir)
+    local_workdir = tmp_path / workdir.lstrip("/")
 
     async def scenario():
         try:
             assert await machine.reset()
+            assert local_workdir.is_dir()
             for name in inodes:
                 (tmp_path / name / "residue").write_text("old candidate")
+            (local_workdir / "nested-residue").write_text("old candidate")
             (tmp_path / "new-file").write_text("old candidate")
             child = subprocess.Popen(("sleep", "60"))
             proc_stat = tmp_path / "proc" / str(child.pid) / "stat"
@@ -776,6 +780,8 @@ def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
                 proc_stat.parent.rmdir()
             for _ in range(2):
                 await machine.reset()
+                assert local_workdir.is_dir()
+                assert not (local_workdir / "nested-residue").exists()
                 assert (await machine.run(Command(("printf", "after reset"), timeout=1))).stdout == b"after reset"
                 assert all((tmp_path / name).stat().st_ino == inode for name, inode in inodes.items())
                 assert all(not (tmp_path / name / "residue").exists() for name in inodes)

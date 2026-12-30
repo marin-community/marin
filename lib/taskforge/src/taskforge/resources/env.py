@@ -4,7 +4,9 @@
 """Single-writer environments with replayable command and binary-file effects."""
 
 import errno
+import json
 import os
+import posixpath
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -90,7 +92,9 @@ class Env(Protocol):
 class EnvFactory(Protocol):
     """Start an environment; ``resources`` are installed before its setup commands run, as RolloutEngine does."""
 
-    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env: ...
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
+    ) -> Env: ...
 
 
 def _stable(result: CommandResult) -> tuple[str, ...]:
@@ -127,7 +131,7 @@ class _RecordedEnv(Env):
         self.closed = True
 
 
-def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
+def machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     if isinstance(error, MachineOutputLimitExceeded):
         return OutputBudgetExhausted("output budget exhausted")
     if isinstance(error, MachineTerminated):
@@ -136,43 +140,158 @@ def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     return Transient(str(error))
 
 
+# Directories that ``IrisMachine.reset`` clears between leases (excluding ``/tmp/.shellbox*``).
+RESET_ROOTS = frozenset({"app", "workspace", "tests", "tmp"})
+
+# Resolves each raw target path physically (preserving ``..`` symlink traversal and nonexistent suffixes)
+# so symlink escapes outside reset roots or into preserved ``/tmp/.shellbox*`` paths poison the pooled env.
+_RESOLVE_TARGETS_SCRIPT = (
+    "import json, os, sys\n"
+    "out = []\n"
+    "for p in sys.argv[1:]:\n"
+    "    r = os.path.realpath(p)\n"
+    "    cur, loop = r, False\n"
+    "    while cur and cur != '/':\n"
+    "        if os.path.islink(cur):\n"
+    "            loop = True\n"
+    "            break\n"
+    "        cur = os.path.dirname(cur)\n"
+    "    out.append('LOOP' if loop else r)\n"
+    "print(json.dumps(out))\n"
+)
+
+
+def _is_preserved_tmp_path(resolved: PurePosixPath) -> bool:
+    return len(resolved.parts) >= 3 and resolved.parts[:2] == ("/", "tmp") and resolved.parts[2].startswith(".shellbox")
+
+
+def is_reset_safe_workdir(workdir: str) -> bool:
+    """Whether ``workdir`` can be safely cleared by ``IrisMachine.reset``."""
+    if not workdir.startswith("/"):
+        return False
+    resolved = PurePosixPath(posixpath.normpath(workdir))
+    return (
+        len(resolved.parts) >= 2
+        and resolved.parts[0] == "/"
+        and resolved.parts[1] in RESET_ROOTS
+        and not _is_preserved_tmp_path(resolved)
+    )
+
+
+def _within_reset_roots(path: PurePosixPath, workdir: PurePosixPath) -> bool:
+    resolved = PurePosixPath(posixpath.normpath(str(workdir / path)))
+    return (
+        len(resolved.parts) >= 2
+        and resolved.parts[0] == "/"
+        and resolved.parts[1] in RESET_ROOTS
+        and not _is_preserved_tmp_path(resolved)
+    )
+
+
 class ShellboxEnv(_RecordedEnv):
     """An owned Shellbox machine; nonzero command exits remain ordinary results."""
 
     def __init__(
-        self, machine: Machine, image: str, notify: Notify, owned: AsyncExitStack, workdir: str = DEFAULT_MACHINE_WORKDIR
+        self,
+        machine: Machine,
+        image: str,
+        notify: Notify,
+        owned: AsyncExitStack,
+        workdir: str = DEFAULT_MACHINE_WORKDIR,
+        *,
+        pooled: bool = False,
     ) -> None:
         self.machine, self.owned = machine, owned
         self.workdir = PurePosixPath(workdir)
+        self.pooled = pooled
+        self.poisoned = False
+        self._ran_command = False
         super().__init__(image, notify)
+
+    async def _check_write_targets_for_pool(self, paths: Sequence[PurePosixPath]) -> None:
+        if self.poisoned or not paths:
+            return
+        if any(not _within_reset_roots(path, self.workdir) for path in paths):
+            self.poisoned = True
+            return
+        if not self.pooled or not self._ran_command:
+            return
+        # Pass the raw unnormalized path so ``..`` segments traverse symlinks the same way upload does.
+        targets = tuple(str(self.workdir / path) for path in paths)
+        try:
+            result = await self.machine.run(
+                Command(("python3", "-c", _RESOLVE_TARGETS_SCRIPT, *targets), cwd="/", timeout=10.0)
+            )
+        except (
+            MachineTerminated,
+            ExecSetupFailed,
+            MachineCancelled,
+            CommandOutcomeUnknown,
+            GuestHelperFailed,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+        ):
+            self.poisoned = True
+            return
+        if result.exit_code != 0 or result.reason != ExitReason.EXITED:
+            self.poisoned = True
+            return
+        try:
+            resolved = json.loads(result.stdout.decode(errors="replace"))
+        except json.JSONDecodeError:
+            self.poisoned = True
+            return
+        if not isinstance(resolved, list) or len(resolved) != len(targets):
+            self.poisoned = True
+            return
+        for line in resolved:
+            if (
+                not isinstance(line, str)
+                or not line.startswith("/")
+                or not _within_reset_roots(PurePosixPath(line), PurePosixPath("/"))
+            ):
+                self.poisoned = True
+                return
 
     @asynccontextmanager
     async def _operation(self, path: PurePosixPath | None = None) -> AsyncIterator[None]:
         self._check_open()
         try:
             yield
+        except GuestPathError as error:
+            # Report the guest's errno against the path the caller asked for; valid path errors leave the machine clean.
+            if error.errno is None:
+                self.poisoned = True
+                raise
+            raise OSError(error.errno, os.strerror(error.errno), str(path or error.filename)) from error
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
-            raise _machine_issue(error) from error
+            self.poisoned = True
+            raise machine_issue(error) from error
         except CommandOutcomeUnknown as error:
             # Retrying in place could run the command twice; a stage replay issues it once on a fresh machine.
             # That is safe only for roles without network: one that can mutate an external service needs a
             # durable command identity, or a hold on an unknown outcome.
+            self.poisoned = True
             raise Restart(f"command outcome unknown: {error}") from error
         except GuestHelperFailed as error:
+            self.poisoned = True
             raise Hold(f"environment helper failed: {describe_exception(error)}") from error
         except (TimeoutError, ConnectionError) as error:
+            self.poisoned = True
             raise Transient("Environment operation did not resolve") from error
-        except GuestPathError as error:
-            # Report the guest's errno against the path the caller asked for.
-            if error.errno is None:
-                raise
-            raise OSError(error.errno, os.strerror(error.errno), str(path or error.filename)) from error
         except OSError as error:
             # Any other OS error is the host's own I/O, such as staging a transfer, never the caller's path.
+            self.poisoned = True
             raise Hold(f"environment host I/O failed: {describe_exception(error)}") from error
+        except BaseException:
+            # Poison by default on cancellations or unexpected errors so in-flight helpers cannot contaminate reuse.
+            self.poisoned = True
+            raise
 
     @override
     async def run(self, cmd: str, *, timeout: float) -> CommandResult:
+        self._ran_command = True
         started = time.monotonic()
         command = Command(("sh", "-c", cmd), timeout=timeout)
         async with self._operation():
@@ -180,6 +299,7 @@ class ShellboxEnv(_RecordedEnv):
         elapsed = time.monotonic() - started
         code = 124 if result.reason == ExitReason.TIMED_OUT else result.exit_code
         if code is None:
+            self.poisoned = True
             raise Hold("environment terminated: command ended without an exit status")
         value = CommandResult(
             code,
@@ -205,12 +325,14 @@ class ShellboxEnv(_RecordedEnv):
 
     @override
     async def write(self, path: PurePosixPath, data: bytes) -> None:
+        await self._check_write_targets_for_pool((path,))
         async with self._operation(path):
             await self.machine.upload_files([(str(self.workdir / path), data)])
         self._record_write(path, data)
 
     @override
     async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
+        await self._check_write_targets_for_pool([path for path, _ in files])
         async with self._operation():
             await self.machine.upload_files([(str(self.workdir / path), data) for path, data in files])
         for path, data in files:
@@ -233,7 +355,7 @@ class ShellboxEnvFactory(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         owned = AsyncExitStack()
         try:
@@ -243,7 +365,7 @@ class ShellboxEnvFactory(EnvFactory):
                 )
             )
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
-            raise _machine_issue(error) from error
+            raise machine_issue(error) from error
         except (TimeoutError, ConnectionError) as error:
             raise Transient("Environment startup did not resolve") from error
         except MachineSetupError as error:

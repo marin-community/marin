@@ -81,6 +81,7 @@ class WorkpieceChanges(TypedDict, total=False):
     terminal: Terminal | None
     too_easy_baseline: Submission | None
     accepted_with: BandOutcome | None
+    session_tool_validations: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,7 @@ class Workpiece:
     terminal: Terminal | None = None
     too_easy_baseline: Submission | None = None
     accepted_with: BandOutcome | None = None
+    session_tool_validations: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.origin, Repaired) and self.submission is None:

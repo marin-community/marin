@@ -520,7 +520,7 @@ for pid, (_, started) in processes.items():
 task_roots = {'/app', '/workspace', '/tests', '/tmp', sys.argv[2]}
 roots = set(task_roots)
 roots.update('/' + name for name in set(os.listdir('/')) - set(baseline[1]))
-for root in roots:
+for root in sorted(roots):
     path = Path(root)
     entries = list(path.iterdir()) if path.is_dir() and not path.is_symlink() else [path]
     for entry in entries:
@@ -530,8 +530,8 @@ for root in roots:
             shutil.rmtree(entry)
         else:
             entry.unlink(missing_ok=True)
-    if root in task_roots:
-        path.mkdir(parents=True, exist_ok=True)
+for root in sorted(task_roots):
+    Path(root).mkdir(parents=True, exist_ok=True)
 print(json.dumps(baseline))
 """
 
