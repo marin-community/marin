@@ -88,11 +88,15 @@ def test_v3_chat_reconstruction_leaves_a_prompt_the_seeds_no_longer_carry(tmp_pa
     )
     monkeypatch.setattr(nemotron_chat_prompts, "load_dataset", lambda _dataset, **_kwargs: [])
 
-    nemotron_chat_prompts.restore_chat_prompts(str(tmp_path / "input"), str(tmp_path / "output"))
+    report = nemotron_chat_prompts.restore_chat_prompts(str(tmp_path / "input"), str(tmp_path / "output"))
 
     restored = json.loads((tmp_path / "output" / "data" / "chat.jsonl").read_text())
     assert [message["content"] for message in restored["messages"]] == [None, None, "Answer"]
     assert row_to_chat_doc(restored, family="instruction_following_chat_v3", partition_name="chat") == []
+    assert report == {
+        "prompts_needed": {"allenai/WildChat-1M": 1, "lmsys/lmsys-chat-1m": 0},
+        "prompts_unavailable": {"allenai/WildChat-1M": 1},
+    }
 
 
 def test_v3_chat_enrichment_joins_seed_conversations(tmp_path, monkeypatch):
