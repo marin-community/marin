@@ -338,8 +338,9 @@ def _write_immutable_json(uri: str, payload: Any) -> str:
 def _logged(inspect: Any, item: dict[str, Any]) -> dict[str, Any]:
     """Report one source's verdict as it lands, so a long wave is observable while it runs."""
     result = inspect(item)
+    fields = ("source_id", "status", "error")
     print(
-        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({k: result[k] for k in ('source_id', 'status') if k in result})}",
+        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({key: result[key] for key in fields if key in result})}",
         flush=True,
     )
     return result
