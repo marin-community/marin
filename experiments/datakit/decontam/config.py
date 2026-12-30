@@ -37,10 +37,11 @@ GPU_SCORE_WORKERS = ScoreWorkers(
     pairs_per_worker=1_000_000,
     extras=("gpu",),
 )
-# The GCP cluster that runs the ferries has no GPUs; there the workers score on CPU in the driver's environment.
-# CPU throughput is not measured.
+# The clusters that run the registrations and the ferries have no GPUs; there the workers score on CPU. They
+# sync the cpu extra for the CPU build of torch, so a driver launched without any extra still scores; reusing
+# such a driver's environment leaves the scorer without torch. CPU throughput is not measured.
 CPU_SCORE_WORKERS = ScoreWorkers(
-    resources=ResourceConfig(cpu=8, ram="16g", disk="20g"), max_workers=16, pairs_per_worker=10_000, extras=()
+    resources=ResourceConfig(cpu=8, ram="16g", disk="20g"), max_workers=16, pairs_per_worker=10_000, extras=("cpu",)
 )
 
 
