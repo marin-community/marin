@@ -72,5 +72,7 @@
   "judge.relay_job": "",
   "judge.reasoning_effort_placement": "chat_template",
   "judge.model": "",
+  "judge.hosted_base_url": "",
+  "judge.hosted_secret_name": "",
   "judge.pool": "high"
 }
