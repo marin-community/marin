@@ -1813,6 +1813,7 @@ def test_research_checklist_requires_its_own_answer_to_stand(
         fake_judge.replies.append("SCORE: 1")
     spec = JudgeSpec(
         rubric="checklist",
+        question="What explains the temperature change?",
         criteria=("Explains evaporation.",),
         require_committed_answer=True,
         require_claim_endorsement=True,
@@ -1822,7 +1823,9 @@ def test_research_checklist_requires_its_own_answer_to_stand(
     assert result.reward == reward
     commitment_calls = 1 + (closing_verdict is not None)
     assert len(fake_judge.requests) == commitment_calls + (reward > 0)
-    for request in fake_judge.requests[:commitment_calls]:
-        fields = json.loads(request["messages"][-1]["content"])
-        assert fields["candidate"] == candidate
-        assert fields["context"].endswith(ending) and len(fields["context"]) < len(candidate)
+    first = json.loads(fake_judge.requests[0]["messages"][-1]["content"])
+    assert first["candidate"] == candidate
+    assert first["context"].endswith(ending) and len(first["context"]) < len(candidate)
+    if closing_verdict is not None:
+        closing = json.loads(fake_judge.requests[1]["messages"][-1]["content"])
+        assert closing == {"question": "", "reference": "", "candidate": first["context"]}
