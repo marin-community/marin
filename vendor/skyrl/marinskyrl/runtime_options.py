@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from shellbox.backends.daytona.lifecycle import DaytonaLifecycle, daytona_lifecycle
+from shellbox.backends.daytona.lifecycle import lifecycle_for_clock
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
 
@@ -39,14 +39,7 @@ def _with_daytona_lifecycle(deployment: Mapping[str, Any], clock_seconds: float)
     if daytona is None:
         return {"order": tuple(deployment["order"]), "options": options}
     daytona = dict(daytona)
-    declared = daytona.get("lifecycle")
-    if declared is None:
-        lifecycle = daytona_lifecycle(clock_seconds)
-    else:
-        lifecycle = DaytonaLifecycle(**declared)
-        if lifecycle.auto_stop_interval * 60 < clock_seconds or lifecycle.ttl_minutes * 60 < clock_seconds:
-            raise ValueError("Daytona lifecycle must outlast the task session clock")
-    daytona["lifecycle"] = lifecycle.as_kwargs()
+    daytona["lifecycle"] = lifecycle_for_clock(daytona.get("lifecycle"), clock_seconds)
     options["daytona"] = daytona
     return {"order": tuple(deployment["order"]), "options": options}
 

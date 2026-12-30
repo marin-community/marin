@@ -23,9 +23,9 @@ def test_shellbox_configs_derive_the_daytona_lifecycle_from_the_session_clock():
     training, _ = shellbox_configs(sessions)
 
     lifecycle = training.options["daytona"]["lifecycle"]
-    assert lifecycle["ttl_minutes"] * 60 > 7200
-    assert lifecycle["auto_stop_interval"] * 60 > 7200
-    assert lifecycle["auto_delete_interval"] > 0
+    assert lifecycle.ttl_minutes * 60 > 7200
+    assert lifecycle.auto_stop_interval * 60 > 7200
+    assert lifecycle.auto_delete_interval > 0
 
 
 def test_shellbox_configs_refuse_a_lifecycle_shorter_than_the_session_clock():

@@ -33,7 +33,7 @@ from harbor.environments.model_relay import (
 )
 from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.paths import EnvironmentPaths
-from shellbox.backends.daytona.lifecycle import DaytonaLifecycle, daytona_lifecycle
+from shellbox.backends.daytona.lifecycle import DaytonaLifecycle
 from shellbox.backends.daytona.machine import (
     DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
     DaytonaImageBuild,
@@ -53,18 +53,6 @@ from shellbox.process_session import (
     finish_owned,
     own_cleanup,
 )
-
-
-def trial_lifecycle(declared: Mapping[str, int] | None, clock_seconds: float) -> dict[str, int]:
-    """Return the lifecycle a Daytona sandbox needs to outlive a trial's own clocks.
-
-    A policy may declare ``lifecycle`` explicitly; it then has to outlast the trial,
-    because a shorter window stops and deletes the sandbox mid-trial.
-    """
-    lifecycle = daytona_lifecycle(clock_seconds) if declared is None else DaytonaLifecycle(**declared)
-    if lifecycle.auto_stop_interval * 60 < clock_seconds or lifecycle.ttl_minutes * 60 < clock_seconds:
-        raise ValueError("Daytona lifecycle must outlast the trial's agent and verifier clocks")
-    return lifecycle.as_kwargs()
 
 
 def task_snapshot_source(docker_image: str | None, environment_dir: Path) -> RegistryImage | DockerfileSource:
@@ -111,7 +99,7 @@ class DaytonaEnvironment(BaseEnvironment):
         *args,
         client_factory: Callable[[], AsyncDaytona] | None = None,
         network_policy: dict[str, str] | None = None,
-        lifecycle: dict[str, int],
+        lifecycle: DaytonaLifecycle | Mapping[str, int],
         create_timeout: float = 600,
         image_build: str = DaytonaImageBuild.SNAPSHOT,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
@@ -139,13 +127,13 @@ class DaytonaEnvironment(BaseEnvironment):
                 connection.client_factory() if connection is not None else None
             )
         self.image_build = DaytonaImageBuild(image_build)
-        self.lifecycle = DaytonaLifecycle(**lifecycle)
+        self.lifecycle = lifecycle if isinstance(lifecycle, DaytonaLifecycle) else DaytonaLifecycle(**lifecycle)
         self.deployment = ShellboxConfig(
             order=(Backend.DAYTONA,),
             options={
                 Backend.DAYTONA: {
                     "client_factory": client_factory,
-                    "lifecycle": self.lifecycle.as_kwargs(),
+                    "lifecycle": self.lifecycle,
                     "create_timeout": create_timeout,
                     "output_collection_timeout": output_collection_timeout,
                     "network_policy": network_policy,

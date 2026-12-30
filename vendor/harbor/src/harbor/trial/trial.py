@@ -1210,7 +1210,7 @@ class Trial(ABC):
         """Return provider lifecycle settings a long-lived sandbox needs for this trial's clocks."""
         if self.config.environment.type is not EnvironmentType.DAYTONA:
             return {}
-        from harbor.environments.daytona import trial_lifecycle  # noqa: PLC0415
+        from shellbox.backends.daytona.lifecycle import lifecycle_for_clock  # noqa: PLC0415
 
         clock_seconds = math.fsum(
             timeout or 0.0
@@ -1221,7 +1221,7 @@ class Trial(ABC):
                 self._environment_build_timeout_sec,
             )
         )
-        return {"lifecycle": trial_lifecycle(self.config.environment.kwargs.get("lifecycle"), clock_seconds)}
+        return {"lifecycle": lifecycle_for_clock(self.config.environment.kwargs.get("lifecycle"), clock_seconds)}
 
     def _init_agent_environment(self) -> None:
         session_id = self.config.trial_name

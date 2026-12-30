@@ -273,11 +273,10 @@ class _Renewal:
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float, renewal: _Renewal) -> None:
-    """Renew activity while the machine is open; running guest processes do not renew it.
+    """Renew the sandbox's activity until the machine closes; running guest processes do not renew it.
 
-    A renewal that keeps failing means the provider will stop and then delete the sandbox
-    under the trial. The failure is recorded for the machine, which reports it to its owner
-    on the next command, instead of being swallowed.
+    A renewal that keeps failing leaves the provider free to stop the sandbox, so the
+    machine reports the failure on its next command.
     """
     while True:
         await sleep(interval)

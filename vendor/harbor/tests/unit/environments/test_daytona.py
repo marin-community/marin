@@ -36,11 +36,7 @@ from harbor.agents.terminus_2.tmux_session import (
     TmuxSession,
 )
 from harbor.environments import model_relay
-from harbor.environments.daytona import (
-    DaytonaEnvironment,
-    task_snapshot_source,
-    trial_lifecycle,
-)
+from harbor.environments.daytona import DaytonaEnvironment, task_snapshot_source
 from harbor.environments.local import LocalEnvironment
 from harbor.environments.model_relay import ModelRelay
 from harbor.environments.qemu import QemuEnvironment
@@ -50,6 +46,7 @@ from harbor.models.task.task import Task
 from harbor.models.trial.paths import TrialPaths
 from harbor.verifier.verifier import Verifier
 from shellbox.context import ShellboxContext
+from shellbox.backends.daytona.lifecycle import lifecycle_for_clock
 from shellbox.http_service import HttpRequest, serve_http
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Backend, Command, MachineSpec, NetworkPolicy, PackageSpec, Result, UnsupportedMachineSpec
@@ -58,17 +55,17 @@ from tests.unit.environments.transport import ProcessMachine, available_port
 TEST_LIFECYCLE = {"ttl_minutes": 120, "auto_stop_interval": 120, "auto_delete_interval": 60}
 
 
-def test_trial_lifecycle_derives_windows_that_outlast_the_trial_clock():
-    lifecycle = trial_lifecycle(None, 10800)
+def test_lifecycle_for_clock_derives_windows_that_outlast_the_trial_clock():
+    lifecycle = lifecycle_for_clock(None, 10800)
 
-    assert lifecycle["ttl_minutes"] * 60 > 10800
-    assert lifecycle["auto_stop_interval"] * 60 > 10800
-    assert lifecycle["auto_delete_interval"] > 0
+    assert lifecycle.ttl_minutes * 60 > 10800
+    assert lifecycle.auto_stop_interval * 60 > 10800
+    assert lifecycle.auto_delete_interval > 0
 
 
-def test_trial_lifecycle_refuses_a_declared_window_shorter_than_the_trial_clock():
+def test_lifecycle_for_clock_refuses_a_declared_window_shorter_than_the_trial_clock():
     with pytest.raises(ValueError, match="outlast"):
-        trial_lifecycle({"ttl_minutes": 60, "auto_stop_interval": 60, "auto_delete_interval": 60}, 10800)
+        lifecycle_for_clock({"ttl_minutes": 60, "auto_stop_interval": 60, "auto_delete_interval": 60}, 10800)
 
 
 class ProcessFactory:

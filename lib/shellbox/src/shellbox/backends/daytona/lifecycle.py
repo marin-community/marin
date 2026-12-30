@@ -4,6 +4,7 @@
 """Daytona sandbox lifecycle windows, independent of the provider SDK."""
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 LIFECYCLE_GRACE_MINUTES = 60
@@ -50,3 +51,19 @@ def daytona_lifecycle(session_seconds: float) -> DaytonaLifecycle:
     return DaytonaLifecycle(
         ttl_minutes=minutes, auto_stop_interval=minutes, auto_delete_interval=LIFECYCLE_GRACE_MINUTES
     )
+
+
+def lifecycle_for_clock(
+    declared: DaytonaLifecycle | Mapping[str, int] | None, session_seconds: float
+) -> DaytonaLifecycle:
+    """Return the lifecycle a deployment must configure for a session of ``session_seconds``.
+
+    A caller may declare the windows itself; they then have to outlast the session,
+    because a shorter idle window or TTL stops and deletes the sandbox mid-session.
+    """
+    if declared is None:
+        return daytona_lifecycle(session_seconds)
+    lifecycle = DaytonaLifecycle(**declared) if isinstance(declared, Mapping) else declared
+    if min(lifecycle.auto_stop_interval, lifecycle.ttl_minutes) * 60 < session_seconds:
+        raise ValueError("Daytona lifecycle must outlast the session clock")
+    return lifecycle
