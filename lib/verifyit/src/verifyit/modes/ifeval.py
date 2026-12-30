@@ -31,9 +31,9 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from itertools import chain, pairwise
 
+from verifyit.compat import StrEnum
 from verifyit.modes import ifeval_ids
 
 Check = Callable[[str, dict], tuple[bool, str]]

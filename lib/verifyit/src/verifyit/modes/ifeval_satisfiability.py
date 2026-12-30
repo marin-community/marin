@@ -18,9 +18,9 @@ means updating the rule that mirrors it here.
 import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TypeGuard
 
+from verifyit.compat import StrEnum
 from verifyit.modes import ifeval_ids
 from verifyit.modes.ifeval import (
     ANSWER_WRAPPERS,
