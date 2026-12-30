@@ -1,6 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-# DeepSeek-V4.1-Flash-1017 through OpenRouter, pinned to DeepInfra FP8 at low reasoning effort.
+
 deepseek_judge: &deepseek_judge
   deployment: openrouter
   models:
