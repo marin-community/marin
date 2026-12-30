@@ -14,9 +14,7 @@ the judge, including empty and exact candidates.
 import json
 from dataclasses import replace
 
-from verifyit.spec import EmptyOutputPolicy, JudgeSpec
-
-from taskcompendium.importers.judge_defaults import benchmark_judge
+from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -335,15 +333,15 @@ FACTS_PARAMETRIC_OUTPUT_LINE = (
 
 
 def classification_spec(
-    question: str, reference: str, template: str, labels: tuple[str, str, str], *, model: str
+    question: str, reference: str, template: str, labels: tuple[str, str, str], *, judge: JudgeSpec
 ) -> JudgeSpec:
     """Map complete source labels to all classification observations."""
     correct, incorrect, not_attempted = labels
     return replace(
-        benchmark_judge(),
+        judge,
         question=question,
         references=(reference,),
-        model=model,
+        label_scan="lines",
         rubric="labels",
         parse_attempts=1,
         prompt_template=template,
@@ -371,8 +369,15 @@ def financebench_spec(question: str, answer: str) -> JudgeSpec:
             "{candidate_answer}", "{candidate}"
         ),
         ("correct", "incorrect", "not_attempted"),
-        # Use the judge deployment selected by the evaluation launcher.
-        model="",
+        judge=JudgeSpec(
+            sampling=JudgeSamplingParams(),
+            max_completion_tokens=32_768,
+            incomplete_retry_tokens=65_536,
+            request_timeout=300,
+            transport_attempts=3,
+            transport_budget=900,
+            strip_reasoning_blocks=True,
+        ),
     )
 
 
@@ -382,7 +387,16 @@ def simpleqa_spec(question: str, answer: str) -> JudgeSpec:
         answer,
         SIMPLEQA_GRADER_TEMPLATE.replace("{target}", "{reference}").replace("{predicted_answer}", "{candidate}"),
         ("A", "B", "C"),
-        model=DEFAULT_JUDGE_MODEL,
+        judge=JudgeSpec(
+            model=DEFAULT_JUDGE_MODEL,
+            sampling=JudgeSamplingParams(),
+            max_completion_tokens=8192,
+            incomplete_retry_tokens=32_768,
+            request_timeout=300,
+            transport_attempts=3,
+            transport_budget=900,
+            strip_reasoning_blocks=True,
+        ),
     )
 
 
@@ -394,8 +408,15 @@ def simpleqa_verified_spec(question: str, answer: str) -> JudgeSpec:
             "{predicted_answer}", "{candidate}"
         ),
         ("A", "B", "C"),
-        # Use the judge deployment selected by the evaluation launcher.
-        model="",
+        judge=JudgeSpec(
+            sampling=JudgeSamplingParams(),
+            max_completion_tokens=32_768,
+            incomplete_retry_tokens=65_536,
+            request_timeout=300,
+            transport_attempts=3,
+            transport_budget=900,
+            strip_reasoning_blocks=True,
+        ),
     )
 
 
@@ -413,8 +434,14 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         "NOT_ATTEMPTED": "not_attempted",
         "NOT ATTEMPTED": "not_attempted",
     }
-    return replace(
-        benchmark_judge(),
+    return JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=8192,
+        incomplete_retry_tokens=32_768,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=600,
+        strip_reasoning_blocks=True,
         question=question,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.

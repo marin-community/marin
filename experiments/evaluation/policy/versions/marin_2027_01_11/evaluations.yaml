@@ -3,10 +3,10 @@
 
 deepseek_judge: &deepseek_judge
   deployment: openrouter
-  models: &deepseek_models
+  models:
     deepseek/deepseek-v4.1-flash-1017: provider-managed:deepseek/deepseek-v4.1-flash-1017
-  default_model: &deepseek_model deepseek/deepseek-v4.1-flash-1017
-  extra_body: &deepseek_route
+  default_model: deepseek/deepseek-v4.1-flash-1017
+  extra_body:
     provider:
       only: [deepinfra/fp8]
       allow_fallbacks: false
@@ -19,19 +19,6 @@ deepseek_judge: &deepseek_judge
     request_timeout: 300
     transport_attempts: 3
     transport_budget: 900
-proofbench_judge: &proofbench_judge
-  deployment: openrouter
-  models: *deepseek_models
-  default_model: *deepseek_model
-  extra_body: *deepseek_route
-  limits:
-    temperature: null
-    max_completion_tokens: 131072
-    incomplete_retry_tokens: 0
-    strip_reasoning_blocks: true
-    request_timeout: 900
-    transport_attempts: 6
-    transport_budget: 1200
 
 # Reasoning chat cap; OutputFit.SHRINK benchmarks clamp per item to the served context window.
 reply_cap: &reply_cap 131072
@@ -72,7 +59,16 @@ evaluations:
     benchmark: imo-proofbench
     run:
       max_tokens: *reply_cap
-      judge: *proofbench_judge
+      judge:
+        <<: *deepseek_judge
+        limits:
+          temperature: null
+          max_completion_tokens: 131072
+          incomplete_retry_tokens: 0
+          strip_reasoning_blocks: true
+          request_timeout: 900
+          transport_attempts: 6
+          transport_budget: 1200
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
   genomeqa:

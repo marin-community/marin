@@ -115,10 +115,7 @@ def test_simpleqa_sends_harbors_judge_request_and_credits_only_grade_a(judge_ser
     result = grade(SIMPLEQA, rule, {rule.path: b"Michio Sugeno\n"}, judge_server)
 
     assert (result.status, result.reward) == (status, reward)
-    request = judge_server.requests[0]
-    expected = harbor_request("simpleqa-0")
-    assert request["max_output_tokens"] >= expected["max_output_tokens"]
-    assert request == expected | {"max_output_tokens": request["max_output_tokens"]}
+    assert judge_server.requests[0] == harbor_request("simpleqa-0")
     assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
 
 
@@ -184,9 +181,7 @@ def test_bixbench_sends_harbors_judge_request_and_reads_its_binary_score(judge_s
     expected = harbor_request("bixbench-bix-1-q1")
     expected["max_completion_tokens"] = expected.pop("max_tokens")
     del expected["stream"]
-    request = judge_server.requests[0]
-    assert request["max_completion_tokens"] >= expected["max_completion_tokens"]
-    assert request == expected | {"max_completion_tokens": request["max_completion_tokens"]}
+    assert judge_server.requests[0] == expected
     assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
 
 

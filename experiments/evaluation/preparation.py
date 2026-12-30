@@ -20,7 +20,6 @@ from taskcompendium.evaluation.spec import (
     ResponseSelection,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.importers.judge_defaults import BENCHMARK_JUDGE_REVISION
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.fingerprints import callable_identity
@@ -83,14 +82,7 @@ class EvaluationCorpusRecipe:
 
     @property
     def version(self) -> str:
-        if self.protocol.requires_judge:
-            return f"{self.recipe.version}-{BENCHMARK_JUDGE_REVISION}"
         return self.recipe.version
-
-    @property
-    def versioned_recipe(self) -> CurationRecipe:
-        """Return the curation recipe at the version used to publish this corpus."""
-        return replace(self.recipe, version=self.version)
 
     @property
     def dataset(self) -> RecipeSource:
@@ -158,17 +150,16 @@ def _build_run(
 def _publish(
     dataset: EvaluationCorpusRecipe, options: PipelineOptions, identity: dict, run: EvaluationRun
 ) -> CampaignArtifact:
-    recipe = dataset.versioned_recipe
-    validate_input_identity(recipe, options.inputs, identity)
+    validate_input_identity(dataset.recipe, options.inputs, identity)
     grader_environment = None
-    if recipe.grader is not None:
+    if dataset.recipe.grader is not None:
         built = EnvironmentArtifact.raw_load(run.grader_artifact) if run.grader_artifact is not None else None
-        grader_environment = environment_requirements(recipe.grader, built)
+        grader_environment = environment_requirements(dataset.recipe.grader, built)
     item_builder = dataset.item_builder
     if dataset.agent is not None:
         item_builder = partial(agent_episode_item, item_builder=item_builder, agent=dataset.agent)
     publish_evaluation_corpus(
-        source_recipe(recipe, run.inputs, grader_environment),
+        source_recipe(dataset.recipe, run.inputs, grader_environment),
         dataset.protocol,
         item_builder,
         options.runtime.context,
@@ -180,7 +171,7 @@ def _publish(
     )
     validated = False
     try:
-        validate_input_identity(recipe, options.inputs, identity)
+        validate_input_identity(dataset.recipe, options.inputs, identity)
         validated = True
     finally:
         if not validated:
@@ -206,35 +197,34 @@ def prepare_evaluation(
     """Publish the complete evaluation population without RL admission or model review."""
     dataset = source.config
     assert dataset is not None
-    curation = dataset.versioned_recipe
-    downloaded, auxiliary = source_downloads(curation, options)
+    downloaded, auxiliary = source_downloads(dataset.recipe, options)
     grader = None
     built = None
-    if curation.grader is not None and placement(curation.grader) != Placement.IMAGE:
-        grader = environment_artifact(curation.grader)
+    if dataset.recipe.grader is not None and placement(dataset.recipe.grader) != Placement.IMAGE:
+        grader = environment_artifact(dataset.recipe.grader)
         # Package-only environments have no image output. Their declared build identity is
         # sufficient for planning; the dependency builds the lock before publication reads it.
         built = (
-            built_environment(curation.grader)
-            if placement(curation.grader) == Placement.BUILT_IMAGE
-            else EnvironmentArtifact(path=grader.path(), identity=identity_digest(curation.grader))
+            built_environment(dataset.recipe.grader)
+            if placement(dataset.recipe.grader) == Placement.BUILT_IMAGE
+            else EnvironmentArtifact(path=grader.path(), identity=identity_digest(dataset.recipe.grader))
         )
-    recipe = source_recipe(curation, {}, None)
+    recipe = source_recipe(dataset.recipe, {}, None)
     identity = {
         "source": {
-            **download_identity(curation.source),
+            **download_identity(dataset.recipe.source),
             "reader": source_files_identity(recipe.source),
         },
-        "inputs": {name: download_identity(value) for name, value in sorted(curation.inputs.items())},
-        "grader": environment_record(curation.grader, built) if curation.grader is not None else None,
-        "recipe": curation.version,
-        "intended_use": curation.intended_use,
-        "resource_budget_bytes": curation.resource_budget_bytes,
-        "convert": callable_identity(curation.convert),
+        "inputs": {name: download_identity(value) for name, value in sorted(dataset.recipe.inputs.items())},
+        "grader": environment_record(dataset.recipe.grader, built) if dataset.recipe.grader is not None else None,
+        "recipe": dataset.recipe.version,
+        "intended_use": dataset.recipe.intended_use,
+        "resource_budget_bytes": dataset.recipe.resource_budget_bytes,
+        "convert": callable_identity(dataset.recipe.convert),
         "item_builder": callable_identity(dataset.item_builder),
         "protocol": dataset.protocol.model_dump(mode="json"),
         "protocol_name": dataset.protocol_name,
-        "input_overrides": input_overrides_identity(curation, options.inputs),
+        "input_overrides": input_overrides_identity(dataset.recipe, options.inputs),
         # Added only for agent corpora so the identities of published chat corpora stay unchanged.
         **({"agent": dataset.agent.model_dump(mode="json")} if dataset.agent is not None else {}),
     }

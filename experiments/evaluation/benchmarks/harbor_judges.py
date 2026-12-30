@@ -11,13 +11,11 @@ require a judge; the run's judge identity must map the rule's model to its revis
 """
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.harbor.package import AnswerFile
-from taskcompendium.importers.judge_defaults import benchmark_judge
-from verifyit.spec import EmptyOutputPolicy, ExtractGroup, StripOuterWhitespace
+from verifyit.spec import EmptyOutputPolicy, ExtractGroup, JudgeSamplingParams, JudgeSpec, StripOuterWhitespace
 
 SIMPLEQA_ANSWER = "/workspace/answer.txt"
 SIMPLEQA_JUDGE_MODEL = "openai/gpt-oss-120b"
@@ -167,8 +165,15 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
     The judge uses the Responses API with low reasoning effort and reads a grade letter on the final line.
     """
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
-    judge = replace(
-        benchmark_judge(),
+    judge = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=1024,
+        incomplete_retry_tokens=8192,
+        request_timeout=600,
+        transport_attempts=3,
+        transport_budget=600,
+        strip_reasoning_blocks=True,
+        label_scan="lines",
         question=truth["question"],
         references=(truth["expected_answer"],),
         model=SIMPLEQA_JUDGE_MODEL,
@@ -196,8 +201,13 @@ def financeagent_answer(directory: Path) -> AnswerFile:
     options, as the script does.
     """
     config = json.loads((directory / "tests" / "config.json").read_text())
-    judge = replace(
-        benchmark_judge(),
+    judge = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=128_000,
+        request_timeout=600,
+        transport_attempts=3,
+        transport_budget=600,
+        strip_reasoning_blocks=True,
         question=config["question"],
         references=(config["expected_answer"],),
         model=FINANCEAGENT_JUDGE_MODEL,
@@ -227,8 +237,13 @@ def bixbench_answer(directory: Path) -> AnswerFile:
     """
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
     schema = json.dumps(BIXBENCH_RESPONSE_SCHEMA).replace("{", "{{").replace("}", "}}")
-    judge = replace(
-        benchmark_judge(),
+    judge = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=1024,
+        request_timeout=600,
+        transport_attempts=3,
+        transport_budget=600,
+        strip_reasoning_blocks=True,
         question=truth["question"],
         references=(truth["ideal_answer"],),
         model=BIXBENCH_JUDGE_MODEL,

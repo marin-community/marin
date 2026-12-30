@@ -3,18 +3,17 @@
 
 """FACTS Grounding v2 public examples as single-turn tasks graded by a multi-step judge protocol."""
 
-from dataclasses import replace
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
 from verifyit.modes.grade_judge import judge_reply_time
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
@@ -49,8 +48,14 @@ def read_facts_grounding(file: StoragePath, _context: ConversionContext):
 
 def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec:
     """Send the official full prompt as one user message; the judge contract carries the request and document."""
-    judge = replace(
-        benchmark_judge(),
+    judge = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=32_768,
+        incomplete_retry_tokens=65_536,
+        request_timeout=600,
+        transport_attempts=3,
+        transport_budget=1200,
+        strip_reasoning_blocks=True,
         # The scorer reads the user request and context document from the judge contract.
         question=row.data["user_request"],
         references=(row.data["context_document"],),

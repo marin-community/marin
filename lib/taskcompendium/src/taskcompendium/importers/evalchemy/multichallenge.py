@@ -7,16 +7,14 @@ The solver writes the final assistant turn of a fixed user/assistant history. Th
 that reply and the row's target question, as in the reference evaluator.
 """
 
-from dataclasses import replace
 
-from verifyit.spec import EmptyOutputPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
@@ -49,8 +47,15 @@ def multichallenge_spec(target_question: str, pass_criteria: str) -> JudgeSpec:
     labels = ("YES", "NO")
     if pass_criteria not in labels:
         raise ValueError(f"MultiChallenge pass criteria must be YES or NO: {pass_criteria!r}")
-    return replace(
-        benchmark_judge(),
+    return JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=4096,
+        incomplete_retry_tokens=32_768,
+        request_timeout=60,
+        transport_attempts=3,
+        transport_budget=180,
+        strip_reasoning_blocks=True,
+        label_scan="lines",
         references=(target_question,),
         # Use the judge deployment selected by the evaluation launcher.
         model="",

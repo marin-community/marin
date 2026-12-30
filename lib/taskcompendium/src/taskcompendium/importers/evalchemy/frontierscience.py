@@ -4,12 +4,11 @@
 """OpenAI FrontierScience source rows and Appendix B grading."""
 
 import hashlib
-from dataclasses import replace
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
 from verifyit.modes.grade_judge import judge_reply_time
-from verifyit.spec import EmptyOutputPolicy
+from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
@@ -17,7 +16,6 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import GraderPackage
-from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import (
     FileReward,
     GraderMachine,
@@ -45,8 +43,15 @@ RESEARCH_SCORER_REVISION = hashlib.sha256(
 def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
     """Keep the published solver prompt intact and package the reference privately."""
     problem = row.data["problem"]
-    spec = replace(
-        benchmark_judge(),
+    spec = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=32_768,
+        incomplete_retry_tokens=65_536,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=300,
+        strip_reasoning_blocks=True,
+        label_scan="lines",
         rubric="labels",
         question=problem,
         references=(row.data["answer"],),
@@ -62,8 +67,14 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
 def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
     """Keep each released row and use its answer field as the private scoring rubric."""
     problem = row.data["problem"]
-    spec = replace(
-        benchmark_judge(),
+    spec = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=32_768,
+        incomplete_retry_tokens=65_536,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=300,
+        strip_reasoning_blocks=True,
         question=problem,
         references=(row.data["answer"],),
         reasoning_effort="high",

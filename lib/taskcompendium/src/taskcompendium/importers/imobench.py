@@ -10,15 +10,13 @@ adds one rule that marks hedged answers incorrect. Each solver sees only the pro
 """
 
 import re
-from dataclasses import replace
 from typing import Any
 
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -147,8 +145,15 @@ ANSWERBENCH_CATEGORIES = frozenset({"Algebra", "Combinatorics", "Geometry", "Num
 
 def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
     """Score the boxed verdict, ignoring the judge's thinking block."""
-    return replace(
-        benchmark_judge(),
+    return JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=32_768,
+        incomplete_retry_tokens=65_536,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=900,
+        strip_reasoning_blocks=True,
+        label_scan="lines",
         question=problem,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -165,8 +170,9 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
     """Score a closing <points> verdict (optionally wrapped in answer/reply/response tags) out of 7."""
     # Guidelines are literal LaTeX inside a format template; braces must survive formatting.
     template = PROOF_GRADER_TEMPLATE.replace("{guidelines}", guidelines.replace("{", "{{").replace("}", "}}"))
-    return replace(
-        benchmark_judge(),
+    return JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        strip_reasoning_blocks=True,
         question=problem,
         references=(solution,),
         # Use the judge deployment selected by the evaluation launcher.

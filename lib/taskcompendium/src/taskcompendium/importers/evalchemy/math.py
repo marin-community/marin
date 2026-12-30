@@ -4,9 +4,9 @@
 """Evalchemy math prompts and source conversion."""
 
 import json
-from dataclasses import replace
 
 from verifyit.modes.grade_judge import judge_grading_time
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -14,7 +14,6 @@ from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.judge_prompts import EQUIVALENCE_JUDGE_TEMPLATE
 from taskcompendium.importers.evalchemy.scorers.olympiad import reference_answers
 from taskcompendium.importers.fewshot import Document, FewshotPolicy, FewshotSampling, GenerationTemplate, pinned_prompts
-from taskcompendium.importers.judge_defaults import benchmark_judge
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -94,8 +93,15 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
     answers = reference_answers(row.data["answer"])
     judge = (
-        replace(
-            benchmark_judge(),
+        JudgeSpec(
+            sampling=JudgeSamplingParams(),
+            max_completion_tokens=32_768,
+            incomplete_retry_tokens=65_536,
+            request_timeout=300,
+            transport_attempts=1,
+            transport_budget=300,
+            strip_reasoning_blocks=True,
+            label_scan="lines",
             references=(json.dumps(list(answers), ensure_ascii=False),),
             question=row.data["problem"],
             rubric="labels",

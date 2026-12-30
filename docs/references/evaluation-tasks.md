@@ -102,8 +102,7 @@ and a corpus with a rejection does not publish. A dataset's grading rule runs ea
 package's `tests/test.sh` by default.
 Packages whose tests call an LLM judge with host credentials instead use a rule from
 `experiments.evaluation.benchmarks.harbor_judges`, which captures the answer file and
-grades it on the host with the package's rubric and the shared benchmark judge
-defaults. The dataset sets `requires_judge` and records the rule's model in the
+grades it on the host with the package's rubric and judge settings. The dataset sets `requires_judge` and records the rule's model in the
 run's judge identity. FinanceAgent's tools also read `SEC_EDGAR_API_KEY`, `SERPAPI_API_KEY`,
 `MODEL_FOR_TOOLS` and `OPENAI_API_KEY` on the task machine, which its runs supply
 through `task_secrets`. A dataset's `edits` change its packages before lowering;
@@ -273,10 +272,11 @@ The optional `judge.limits` block records the policy's temperature, completion
 cap, length-retry cap, reasoning stripping, and transport deadlines and attempts.
 Use `temperature: null` to select provider-default sampling, which per-answer
 rubrics require. The runtime applies these settings before staging the grader
-and setting its deadline. Changing judge limits requires a new run.
+and setting its deadline. Declare suite-specific overrides in that suite's
+evaluation config. Changing judge limits requires a new run.
 
-Benchmark importers and Harbor rules define the rubric, truncation handling,
-and settings for grading outside a policy. Plain-label rubrics read the final
+Each benchmark importer or Harbor rule declares its rubric, truncation
+handling, and standalone judge settings. Plain-label rubrics read the final
 line and reject conflicting labels. A length-stopped reply is incomplete and
 cannot produce a score. ProofBench allows a longer judging window for proofs
 that require more reasoning.
