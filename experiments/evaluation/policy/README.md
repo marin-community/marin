@@ -2,6 +2,8 @@
 
 An eval policy declares which baseline models run which curated benchmarks, with which settings and compliance thresholds. Marin's canonical eval policy is tracked in [#10197](https://github.com/marin-community/marin/issues/10197). For the end-to-end architecture across `evalrecords`, `policy`, and EvalDash, see [the eval policy explanation](../../../docs/explanations/eval-policy.md).
 
+Propose changes for the January 11 release in [`versions/marin_2027_01_11/`](versions/marin_2027_01_11/README.md).
+
 | File | Responsibility |
 | --- | --- |
 | [`versions/`](versions/) | one directory per policy version, registered in `versions/__init__.py` |
