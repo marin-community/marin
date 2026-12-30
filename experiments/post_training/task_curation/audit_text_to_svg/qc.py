@@ -172,6 +172,7 @@ def main(argv: list[str] | None = None) -> None:
         raise ValueError(f"converted tasks without a judge contract: {without_judge}")
     endpoint = svg_figure.JudgeEndpoint(JUDGE_BASE_URL, require_secret(JUDGE_SECRET), svg_vl_judge.JUDGE_MODEL)
     print(f"judge={svg_vl_judge.judge_pin()}", flush=True)
+    print(f"judge_catalog_weights={svg_vl_judge.judge_catalog_weights()}", flush=True)
 
     def one(item: tuple[int, tuple[dict, object]]) -> dict:
         index, (row, task) = item
@@ -201,6 +202,7 @@ def main(argv: list[str] | None = None) -> None:
     ]
     summary = {
         "judge": svg_vl_judge.judge_pin(),
+        "judge_catalog_weights": svg_vl_judge.judge_catalog_weights(),
         "sampled_rows": len(rows),
         "converted": len(tasks),
         "rejected": len(rejected),

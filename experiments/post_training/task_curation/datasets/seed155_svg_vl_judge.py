@@ -8,11 +8,13 @@ where the prompt forbids it, visible ink - say nothing about what the picture sh
 the rendered drawing against the prompt and reports whether it depicts the subject and the details the
 prompt names.
 
-The pin is a model, a weights revision and a rubric digest. The model is NVIDIA's Nemotron 3.5 Super
-VL, whose card names the OpenMDW 1.1 license that the Marin license policy allows (``licenses.py``
-accepts ``openmdw-<major>.<minor>``). It is served serverless as ``nvidia/NVIDIA-Nemotron-3.5-Super-VL``
-on Together's approved judge route and as ``nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16`` from
-the Marin evaluation serve catalog, whose pinned weights revision this module records.
+The pin is a model, a rubric digest and the serve-catalog weights revision. The model is NVIDIA's
+Nemotron 3.5 Super VL, whose card names the OpenMDW 1.1 license that the Marin license policy allows
+(``licenses.py`` accepts ``openmdw-<major>.<minor>``). The request names only the Together serverless
+alias ``nvidia/NVIDIA-Nemotron-3.5-Super-VL``, which does not bind weights: the provider decides what
+that alias serves on the day of grading, and each verdict records the ``response_model`` the provider
+reported. :data:`JUDGE_WEIGHTS` and :data:`JUDGE_REVISION` record the checkpoint and commit the Marin
+evaluation serve catalog pins for the same model, which issue #13938 will bind into the judge contract.
 """
 
 import hashlib
@@ -20,11 +22,11 @@ import hashlib
 from verifyit.spec import RUBRIC_LABELS, JudgeSamplingParams, JudgeSpec
 
 JUDGE_MODEL = "nvidia/NVIDIA-Nemotron-3.5-Super-VL"
-"""The judge's served name, as the approved Together judge route accepts it."""
+"""The serverless alias the judge request names; the provider chooses the weights behind it."""
 JUDGE_WEIGHTS = "nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"
-"""The Hugging Face checkpoint whose revision the pin records."""
+"""The serve-catalog checkpoint the judge alias is expected to serve."""
 JUDGE_REVISION = "fb0ee0bc6b3f70342afd8d84cb80dbadbaa8a1fe"
-"""The immutable weights revision of :data:`JUDGE_WEIGHTS`."""
+"""The serve-catalog weights commit recorded beside the judge; the serverless request cannot enforce it."""
 JUDGE_LICENSE = "openmdw-1.1"
 """The license the model card names, which the Marin license policy allows."""
 JUDGE_SYSTEM = (
@@ -77,8 +79,22 @@ def rubric_digest() -> str:
 
 
 def judge_pin() -> str:
-    """The judge pin: served model, weights revision and rubric digest."""
-    return f"{JUDGE_MODEL}@{JUDGE_REVISION}#{RUBRIC_SHA256}"
+    """The judge contract the request binds: the alias it names and the rubric digest it sends.
+
+    The Together alias is not bound to weights, so this record deliberately omits the revision.
+    :func:`judge_catalog_weights` records the revision the Marin serve catalog pins for the same model,
+    and each verdict's judge detail carries the ``response_model`` the provider reported.
+    """
+    return f"{JUDGE_MODEL}#{RUBRIC_SHA256}"
+
+
+def judge_catalog_weights() -> str:
+    """The serve-catalog weights the judge alias is expected to serve, which the request does not enforce.
+
+    Issue #13938 binds a judge contract to a pinned serving revision, at which point the revision
+    belongs to :func:`judge_pin` as well.
+    """
+    return f"{JUDGE_WEIGHTS}@{JUDGE_REVISION}"
 
 
 def judge_spec(prompt: str) -> JudgeSpec:

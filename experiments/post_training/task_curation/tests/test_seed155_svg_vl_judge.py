@@ -29,6 +29,12 @@ def test_the_weights_revision_is_an_immutable_commit():
     assert svg_vl_judge.JUDGE_WEIGHTS.startswith(svg_vl_judge.JUDGE_MODEL.split("/")[0] + "/")
 
 
+def test_the_judge_pin_records_the_alias_the_request_binds():
+    """The serverless alias is not revision-bound, so the pin must not claim the catalog revision."""
+    assert svg_vl_judge.judge_pin() == f"{svg_vl_judge.JUDGE_MODEL}#{svg_vl_judge.RUBRIC_SHA256}"
+    assert svg_vl_judge.JUDGE_REVISION in svg_vl_judge.judge_catalog_weights()
+
+
 def test_the_contract_validates_and_survives_the_staged_toml_round_trip():
     spec = svg_vl_judge.judge_spec(PROMPT)
 

@@ -641,13 +641,19 @@ def main(argv: list[str] | None = None) -> None:
         flush=True,
     )
     print(f"judge={svg_vl_judge.judge_pin()}", flush=True)
+    print(f"judge_catalog_weights={svg_vl_judge.judge_catalog_weights()}", flush=True)
     scratch_root = Path("/tmp/vl-calibration")
     results = [
         *run("answer", sampled, endpoint, scratch_root),
         *run("repeat", repeats, endpoint, scratch_root),
         *run("reference", references, endpoint, scratch_root),
     ]
-    summary = {"judge": svg_vl_judge.judge_pin(), "population": population, **summarize(results)}
+    summary = {
+        "judge": svg_vl_judge.judge_pin(),
+        "judge_catalog_weights": svg_vl_judge.judge_catalog_weights(),
+        "population": population,
+        **summarize(results),
+    }
     root = StoragePath(arguments.output)
     (root / "verdicts.jsonl").write_bytes(("\n".join(json.dumps(result) for result in results) + "\n").encode())
     (root / "summary.json").write_bytes(json.dumps(summary, indent=1).encode())
