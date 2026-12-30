@@ -5,6 +5,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import replace
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from types import MappingProxyType
@@ -18,7 +19,7 @@ PRECISION = re.compile(
     r"(?P<kind>decimal places?|significant (?:digits?|figures?))",
     re.IGNORECASE,
 )
-NUMBERS = MappingProxyType(
+NUMBERS: Mapping[str, int] = MappingProxyType(
     {word: index for index, word in enumerate("zero one two three four five six seven eight nine".split())}
 )
 
