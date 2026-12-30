@@ -60,6 +60,7 @@ from marin.datakit.sft_sources import (
     all_sft_registrations,
     all_sft_sources,
     excluded_sft_sources,
+    first_party_sft_repair,
     primary_source_pin,
     registered_source_pin,
 )
@@ -374,9 +375,16 @@ def pending_sft_source(source: DatakitChatSource, review: SftLicenseReview) -> A
 
     The registry declares the source and its rough mixture weight, but nothing has
     measured or qualified it, so the row states the intake stage rather than a
-    population, a grade or an exclusion it has not earned.
+    population, a grade or an exclusion it has not earned. A first-party export whose
+    own card states no license states the card repair it waits on.
     """
     identity = sft_source_identity(source.name)
+    repair = first_party_sft_repair(source.name)
+    intake_notes = (
+        f"Datakit SFT source {source.name} is declared in the SFT registry at roughly "
+        f"{source.rough_token_count_b:.3f}B tokens. No registration receipt covers it yet, so no "
+        "population, mixing summary, PII scan, curriculum panel or content review is recorded."
+    )
     declaration = sft_declaration(
         registry_source=source.name,
         dataset=identity.dataset,
@@ -385,12 +393,8 @@ def pending_sft_source(source: DatakitChatSource, review: SftLicenseReview) -> A
         revision=identity.revision,
         status=SourceStatus.PENDING,
         stage=PendingStage.INTAKE_QUEUED,
-        tags=[SFT_FAMILY, SourceUse.TRAIN.value, "pending"],
-        notes=(
-            f"Datakit SFT source {source.name} is declared in the SFT registry at roughly "
-            f"{source.rough_token_count_b:.3f}B tokens. No registration receipt covers it yet, so no "
-            "population, mixing summary, PII scan, curriculum panel or content review is recorded."
-        ),
+        tags=[SFT_FAMILY, SourceUse.TRAIN.value, "pending", *([] if repair is None else ["openmdw-repair"])],
+        notes=intake_notes if repair is None else f"{intake_notes} {repair}",
         intended_use=SourceUse.TRAIN,
         daytona_safety=DaytonaSafety.NOT_APPLICABLE,
         review=review,

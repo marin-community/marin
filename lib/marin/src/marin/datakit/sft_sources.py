@@ -365,19 +365,37 @@ model-license registry answers for. No model-license registry is merged into thi
 an unresolved verdict rather than a licence.
 """
 
-# Registry families whose pinned card establishes no permissive dataset licence. The value
-# is the finding at the pin, shared by every source the prefix covers; the evidence link is
-# each source's own pinned page.
-UNLICENSED_SFT_PREFIXES: Mapping[str, str] = MappingProxyType(
+# First-party exports whose own card establishes no licence yet. A Marin, Open Athena or
+# marin-community export is ours to license, so a missing card or missing LICENSE file is a
+# repair item that keeps the source Pending, never an exclusion (settled ruling,
+# atlas-rulings/first-party-openmdw-20261219.md). The value states the repair the card needs.
+FIRST_PARTY_SFT_REPAIRS: Mapping[str, str] = MappingProxyType(
     {
         "penfever-traces/": (
-            "The canonical repository's pinned card declares no license at all. These are our own generated "
-            "traces, so no upstream grant covers them and no first-party licence ruling names this family, and "
-            "each trace also inherits the output terms of the generating model its name records, which no "
-            "model-license record in this tree answers for (marin-community/marin#13949)."
+            "A first-party Marin Open Athena trace export: the rows are our own generated traces, so the grant "
+            "is ours to publish. Its pinned card declares no license, which is the card repair this source "
+            "waits on: the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE file, and "
+            "the source then registers for training."
+        ),
+        "glm-5.2-kernelgym-rollouts": (
+            "A first-party marin-community rollout export: the rows are our own generated rollouts, so the "
+            "grant is ours to publish. Its pinned card declares no license, which is the card repair this "
+            "source waits on: the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE "
+            "file, and the source then registers for training."
         ),
     }
 )
+
+
+def first_party_sft_repair(registry_source: str) -> str | None:
+    """The card repair a first-party SFT export waits on, when the registry source is one."""
+    for prefix, repair in FIRST_PARTY_SFT_REPAIRS.items():
+        if registry_source == prefix.rstrip("/") or registry_source.startswith(
+            prefix if prefix.endswith("/") else f"{prefix}/"
+        ):
+            return repair
+    return None
+
 
 # Sources whose own pinned card states terms that cannot admit them, with the repository the
 # card was read from. Clearing evidence is a republished card that names an accepted licence
@@ -456,26 +474,6 @@ UNLICENSED_SFT_SOURCES: Mapping[str, tuple[str, str]] = MappingProxyType(
             "The pinned card of the source's own traces repository states no licence (the CalibForge benchmark "
             "reference it subtracts is the CC-BY-4.0 decontaminated set, not the traces).",
         ),
-        "glm-5.2-kernelgym-rollouts": (
-            "marin-community/glm-5.2-kernelgym-rollouts",
-            "The pinned card states no licence. These are our own generated rollouts, so the grant exists only "
-            "once the card declares it.",
-        ),
-        "penfever-traces/minimax-m27-131k/llm-verifier-freelancer": (
-            "penfever/llm-verifier-freelancer-minimax-m27-131k-traces",
-            "The pinned repository does not exist: the Hub answers 404 at the pinned revision, so no card "
-            "establishes any grant.",
-        ),
-        "penfever-traces/qwen35-122b-131k-opencode/llm-verifier-freelancer": (
-            "penfever/llm-verifier-freelancer-qwen3.5-122b-131k-opencode-traces",
-            "The pinned repository does not exist: the Hub answers 404 at the pinned revision, so no card "
-            "establishes any grant.",
-        ),
-        "penfever-traces/qwen35-122b-32k/llm-verifier-freelancer": (
-            "penfever/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
-            "The pinned repository does not exist: the Hub answers 404 at the pinned revision, so no card "
-            "establishes any grant.",
-        ),
     }
 )
 
@@ -498,29 +496,25 @@ def all_sft_registrations() -> dict[str, SftRegistration]:
 
 @cache
 def _unlicensed_sft_exclusions() -> dict[str, ExcludedSftSource]:
-    """The declared SFT sources whose pinned card establishes no permissive dataset license.
+    """The declared SFT sources whose own pinned card establishes no permissive dataset license.
 
     A source is excluded at the dataset level when its own pinned card states no
-    accepted license, or when no single pinned card covers it at all. The finding is
-    quoted from the pin, and the evidence link is that pin's own page.
+    accepted license. The finding is quoted from the pin, and the evidence link is
+    that pin's own page. Only a third-party source reaches this path: a first-party
+    export whose card is missing its license is a repair item and stays Pending.
     """
     exclusions: dict[str, ExcludedSftSource] = {}
     for name in all_sft_sources():
         if name in SFT_EXCLUSIONS:
             continue
         stated = UNLICENSED_SFT_SOURCES.get(name)
-        family = next((detail for prefix, detail in UNLICENSED_SFT_PREFIXES.items() if name.startswith(prefix)), None)
-        if stated is None and family is None:
+        if stated is None:
             continue
+        if first_party_sft_repair(name) is not None:
+            raise ValueError(f"A first-party SFT export is repaired, never excluded: {name}")
+        repository, detail = stated
         pin = primary_source_pin(name)
-        if stated is not None:
-            repository, detail = stated
-            revision = pin[1] if pin is not None and pin[0] == repository else None
-        else:
-            if pin is None:
-                raise ValueError(f"An unlicensed SFT family names no pinned repository: {name}")
-            repository, revision = pin
-            detail = family
+        revision = pin[1] if pin is not None and pin[0] == repository else None
         exclusions[name] = ExcludedSftSource(
             name=name,
             hf_repo=repository,
@@ -541,6 +535,8 @@ def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
             raise ValueError(f"Excluded SFT source key differs from its name: {name}")
         if excluded.hf_repo in admitted:
             raise ValueError(f"Excluded SFT candidate is registered for training: {name}")
+        if first_party_sft_repair(name) is not None:
+            raise ValueError(f"A first-party SFT export is repaired, never excluded: {name}")
         if excluded.exclusion_reason not in REASON_EXPLANATIONS:
             raise ValueError(f"Excluded SFT source carries an unexplained reason: {name}")
         if excluded.revision is not None and _FULL_REVISION.fullmatch(excluded.revision) is None:

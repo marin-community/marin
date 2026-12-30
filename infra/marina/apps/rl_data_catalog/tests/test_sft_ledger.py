@@ -34,7 +34,12 @@ from finestore.sft_qc import (
 from finestore.sft_sample import SFT_SAMPLE_SEED
 from marin.datakit.sft_license import SftLicenseDisposition
 from marin.datakit.sft_qc import require_published_sft_qc
-from marin.datakit.sft_sources import all_sft_registrations, all_sft_sources, registered_source_pin
+from marin.datakit.sft_sources import (
+    all_sft_registrations,
+    all_sft_sources,
+    first_party_sft_repair,
+    registered_source_pin,
+)
 from marina.db import UrlDatabase, engine_for
 from rl_data_catalog.migrate import apply_migrations
 from rl_data_catalog.server.atlas_v2_bridge import (
@@ -420,3 +425,30 @@ def test_a_source_without_one_pinned_repository_publishes_no_dataset_pin() -> No
     assert row.declaration.dataset_id is None
     assert row.declaration.dataset_revision is None
     assert row.declaration.url is None
+
+
+def test_a_first_party_export_waits_for_its_card_repair_as_pending() -> None:
+    """A first-party export is repaired, never excluded, so it stays Pending until its card states its license."""
+    first_party = {name: first_party_sft_repair(name) for name in all_sft_sources() if first_party_sft_repair(name)}
+    assert first_party
+    assert not set(first_party) & set(excluded_sft_sources())
+
+    rows = {source.declaration.name: source for source in inventory_rows()}
+    for name, repair in first_party.items():
+        declaration = rows[name].declaration
+        assert declaration.status == SourceStatus.PENDING.value
+        assert "openmdw-repair" in declaration.tags
+        assert declaration.notes.endswith(repair)
+        assert declaration.exclusion_claims == []
+
+
+def test_every_license_exclusion_is_third_party_with_a_pinned_page() -> None:
+    """A license exclusion is a third-party finding at its pin; no first-party export reaches that status."""
+    declared = set(all_sft_sources())
+    licensed = {name: excluded for name, excluded in excluded_sft_sources().items() if name in declared}
+    assert licensed
+    for name, excluded in licensed.items():
+        assert first_party_sft_repair(name) is None
+        assert not excluded.hf_repo.startswith(("penfever/", "open-athena/", "marin-community/"))
+        assert excluded.exclusion_reason == ExclusionReason.LICENSE_NOT_ESTABLISHED
+        assert excluded.evidence_url.startswith("https://huggingface.co/datasets/")
