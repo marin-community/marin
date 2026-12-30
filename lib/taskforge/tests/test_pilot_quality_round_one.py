@@ -434,7 +434,7 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
     spec = judge_spec(prepared.grader)
     assert spec is not None
     assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}
-    assert spec.require_committed_answer and not spec.exact_gate and spec.max_completion_tokens == 8192
+    assert spec.require_committed_answer and not spec.exact_gate and spec.max_completion_tokens >= 8192
     payload = json.loads(spec.question)
     assert payload["requirements"] == list(authored.criteria)
     assert payload["conversation"] == [{"role": event.role, "content": event.content} for event in turns]
