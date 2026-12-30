@@ -72,7 +72,6 @@ from experiments.evaluation.policy.tests.support import (
     write_policy_record,
 )
 from experiments.evaluation.policy.verify import check_record, newest_compliant
-from experiments.evaluation.policy.versions.marin_2026_12_10.policy import POLICY as DECEMBER_POLICY
 
 
 def _convert_exact_red(row: RawRow, _context: ConversionContext):
@@ -408,27 +407,6 @@ def test_dedicated_server_evaluations_isolate_target_from_shared_agent_group(qwe
         frozenset(evaluation.identity.eval_ref.name for evaluation in batch.evaluations) for batch in launch_plan.batches
     }
     assert groups == {frozenset({"math500"}), frozenset({"swebench-verified"}), frozenset({"ds-1000-local"})}
-
-
-def test_december_policy_runs_one_agent_benchmark_at_a_time_per_server(offline_hub, tmp_path):
-    model = prepare_model(DECEMBER_POLICY.baseline("marin-snowball-67b-a2b-v0.1"))
-    plan = plan_launch(
-        DECEMBER_POLICY,
-        model,
-        baseline=True,
-        checkout=HEAD_CHECKOUT,
-        evaluations={"tb2", "ot-tblite", "swebench-multilingual", "gpqa-diamond", "ifbench"},
-        records_prefix=str(tmp_path / "records"),
-    )
-    by_evals = {
-        frozenset(evaluation.identity.eval_ref.name for evaluation in batch.evaluations): batch.max_concurrent
-        for batch in plan.batches
-    }
-    assert by_evals == {
-        frozenset({"tb2"}): 1,
-        frozenset({"ot-tblite", "swebench-multilingual"}): 1,
-        frozenset({"gpqa-diamond", "ifbench"}): 4,
-    }
 
 
 def test_run_id_round_trips_clean_and_dirty_checkouts():

@@ -9,13 +9,6 @@ full versions of the 23 benchmark families from [`configs/mini_2026_11_30/`](../
 uv run python -m experiments.evaluation.cli policy show --policy marin-2026-12-10
 ```
 
-## Server sharing
-
-The launcher runs one agent benchmark at a time per server so another benchmark cannot consume
-part of a timed trial’s inference budget. Terminal-Bench has its own server. The other agent
-benchmarks reuse a server sequentially, each with its [configured task concurrency](evaluations.yaml).
-Up to four chat benchmarks can run together on a separate server.
-
 ## Baselines
 
 Each baseline is served at the settings declared in its [model catalog](../../../serve/models/README.md) entry rather
