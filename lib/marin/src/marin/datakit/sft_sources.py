@@ -386,9 +386,10 @@ FIRST_PARTY_SFT_REPAIRS: Mapping[str, str] = MappingProxyType(
         "calibforge-relay/": (
             "A first-party trace export: our own student worked our CalibForge tasks and the teacher is an "
             "Apache-2.0 open-weight model, so hosting the traces in the `laion` org does not change their "
-            "provenance. Its pinned card declares no license, which is the card repair this source waits on: "
-            "the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE file, and the grant "
-            "is recorded in the ruling and the source declaration when the hosting org's card cannot be edited."
+            "provenance. Its pinned card declares no license, and the hosting org's card cannot be edited with "
+            "this project's write token (the Hub answers 403), so the `openmdw-1.1` grant is recorded here and in "
+            "atlas-rulings/first-party-openmdw-20261219.md instead of on the card, and the source registers for "
+            "training under it."
         ),
     }
 )
