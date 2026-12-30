@@ -11,7 +11,6 @@ import tempfile
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor
-from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,7 +45,7 @@ from openai_harmony import Message
 from pydantic import Field
 from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
+from zephyr.readers import SUPPORTED_EXTENSIONS
 
 from marin.datakit.chat_normalize import (
     ChatSourceData,
@@ -56,6 +55,7 @@ from marin.datakit.chat_normalize import (
 )
 from marin.datakit.chat_render import to_template_messages
 from marin.datakit.decon import ITEMS_SUBDIR, DeconAttributes, DeconKeys, DeconScan, DeconScores
+from marin.datakit.download.quarantined_lines import load_jsonl_rows, quarantined_jsonl_lines
 from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from marin.datakit.low_value.model import read_pinned_bytes
 from marin.datakit.normalize import NormalizedData
@@ -491,7 +491,14 @@ def _validate_evals(plan: SftRegistrationPlan, records: dict[SftStage, ArtifactR
     return ValidatedSftEvals(coverage, policy_sha256, keys_evidence.locators_path, covered)
 
 
-def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
+def count_download_rows(
+    download: StoragePath, files: tuple[SftEvidenceReference, ...], *, repository: str, revision: str
+) -> int:
+    """Count the raw rows a pinned download holds, under the source's own quarantine rule.
+
+    A source's conversion skips the lines its revision declares undecodable, so the row
+    count that pins the population skips exactly those lines too.
+    """
     total = 0
     for reference in files:
         _verify_file(reference)
@@ -499,9 +506,9 @@ def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
         if path.name.endswith(".parquet"):
             with path.open() as stream:
                 total += pq.ParquetFile(stream).metadata.num_rows
-        else:
-            with closing(load_file(reference.uri)) as reader:
-                total += sum(1 for _ in reader)
+            continue
+        quarantined = quarantined_jsonl_lines(repository, revision, path.relative_to(download))
+        total += sum(1 for _ in load_jsonl_rows(reference.uri, quarantined))
     return total
 
 
@@ -509,11 +516,22 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
     if set(plan.stages) != set(SftStage):
         raise ValueError("SFT qualification requires all completed Datakit stages")
     inputs = SftFileManifest.model_validate_json(read_pinned(plan.input_manifest))
-    if count_download_rows(inputs.files) != inputs.rows:
+    records = {stage: ArtifactRecord.model_validate_json(read_pinned(ref)) for stage, ref in plan.stages.items()}
+    download = records[SftStage.DOWNLOAD]
+    download_path = StoragePath(download.output_path)
+    for reference in inputs.files:
+        location = StoragePath(reference.uri)
+        if any(segment in {".", ".."} for segment in location.segments):
+            raise ValueError("SFT input file has an ambiguous storage path")
+        if not location.relative_to(download_path):
+            raise ValueError("SFT input files are outside the pinned download")
+    if (
+        count_download_rows(download_path, inputs.files, repository=plan.input.repository, revision=plan.input.revision)
+        != inputs.rows
+    ):
         raise ValueError("SFT input manifest row count differs from its files")
     if plan.stage_files.keys() != SFT_FILE_STAGES:
         raise ValueError("SFT preparation requires content-pinned stage manifests")
-    records = {stage: ArtifactRecord.model_validate_json(read_pinned(ref)) for stage, ref in plan.stages.items()}
     stage_dirs = {stage: _stage_dir(plan, stage) for stage in SftStage}
     for stage, record in records.items():
         stage_dir = stage_dirs[stage]
@@ -530,13 +548,7 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
         plan.input.revision,
     ):
         raise ValueError("SFT download does not match the selected repository and revision")
-    for reference in inputs.files:
-        location = StoragePath(reference.uri)
-        if any(segment in {".", ".."} for segment in location.segments):
-            raise ValueError("SFT input file has an ambiguous storage path")
-        if not location.relative_to(StoragePath(download.output_path)):
-            raise ValueError("SFT input files are outside the pinned download")
-    if dataset_digest(inputs, StoragePath(download.output_path)) != plan.input.data_sha256:
+    if dataset_digest(inputs, download_path) != plan.input.data_sha256:
         raise ValueError("SFT input manifest does not match the dataset variant")
     stage_by_dir = {directory: stage for stage, directory in stage_dirs.items()}
     pending = [stage_dirs[SftStage.TRAINING]]
@@ -910,7 +922,7 @@ def _measure_preparation_files(config: SftPreparationInput, root: StoragePath) -
     if not files:
         raise ValueError("The selected download has no supported dataset files")
     references = tuple(pin_file(file) for file in files)
-    raw_count = count_download_rows(references)
+    raw_count = count_download_rows(download, references, repository=config.repository, revision=config.revision)
     input_manifest = write_file_manifest(root / "input-manifest.json", files, raw_count)
     manifests = {}
     datasets_by_stage = {}
