@@ -6,9 +6,10 @@
 AnalogGym's open path runs ngspice on the SkyWater sky130 kit. Each task ships one released circuit
 netlist, its released AC/DC testbench and its design variables, and asks for a value for every
 variable. The grader simulates the sizing with the released testbench and reads the measurement files
-it writes, scoring each specification by the ratio of the measured value to its target. Only the
-open-PDK AMP and LDO topologies are ingested; AnalogGym's Spectre/HSPICE and closed-PDK circuits are
-not part of this source.
+it writes, scoring each specification by its target-attainment ratio (``measured / target`` for
+``min`` specs, ``target / measured`` for ``max`` specs, capped at 1). Only the open-PDK AMP and LDO
+topologies are ingested; AnalogGym's Spectre/HSPICE and closed-PDK circuits are not part of this
+source.
 """
 
 import tarfile
@@ -168,6 +169,7 @@ def read_archive(path: StoragePath, _context: ConversionContext) -> Iterator[dic
                 for spec in topology.specs
             ],
             "measurements": list(topology.measurements),
+            "pdk_root": CHIP_PDK_ROOT,
         }
 
 
@@ -200,8 +202,9 @@ The simulation must meet these specifications:
 
 {specs}
 
-Each specification scores the ratio of its measured value to its target (at most 1), and the reward
-is their mean. A sizing whose simulation fails, or that omits or misnames a variable, scores 0.
+Each specification scores its target-attainment ratio (`measured / target` for at-least specs,
+`target / measured` for at-most specs, capped at 1), and the reward is their mean. A sizing whose
+simulation fails, or that omits or misnames a variable, scores 0.
 """
 
 

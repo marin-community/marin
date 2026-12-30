@@ -7,9 +7,10 @@
 The task ships the released circuit netlist, testbench and sizing variables in ``/tests/config.json``
 and the submission names a value for each variable in ``/app/sizes.json``. The grader writes the
 sizing, points the released testbench at it and at the installed sky130 kit, runs ngspice, and reads
-the measurement files the released ``.control`` block writes. Each specification contributes the
-ratio of the measured value to its target, capped at one; a sizing whose simulation fails scores 0.
-The last line of standard output is the reward.
+the measurement files the released ``.control`` block writes. Each specification contributes its
+target-attainment ratio (``measured / target`` for ``min`` specs, ``target / measured`` for ``max``
+specs), capped at one; a sizing whose simulation fails scores 0. The last line of standard output is
+the reward.
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ from sizing import (
 
 CONFIG = Path("/tests/config.json")
 WORK = Path("/tmp/analoggym")
-PDK = Path(os.environ.get("PDK_ROOT", "/opt/pdk")) / "sky130A/libs.tech/ngspice"
 NGSPICE_TIMEOUT = 900
 
 
@@ -47,6 +47,11 @@ def _variables(config: dict) -> tuple[Variable, ...]:
 
 def _specs(config: dict) -> tuple[Spec, ...]:
     return tuple(Spec(item["name"], item["kind"], float(item["target"]), item["unit"]) for item in config["specs"])
+
+
+def _pdk_ngspice(config: dict) -> Path:
+    root = os.environ.get("PDK_ROOT") or config["pdk_root"]
+    return Path(root) / "sky130A/libs.tech/ngspice"
 
 
 def _write_workspace(config: dict, sizing: dict[str, float]) -> Path:
@@ -61,7 +66,7 @@ def _write_workspace(config: dict, sizing: dict[str, float]) -> Path:
     )
     model = WORK / "mosfet_model/sky130_pdk/libs.tech"
     model.mkdir(parents=True)
-    (model / "ngspice").symlink_to(PDK)
+    (model / "ngspice").symlink_to(_pdk_ngspice(config))
     return simulations
 
 

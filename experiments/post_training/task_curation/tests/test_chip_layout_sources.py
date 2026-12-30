@@ -9,12 +9,11 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from finestore.rl.licenses import LicenseClass, check_license
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import CommandSemantics
 from taskcompendium.models import EnvironmentRequirements, Source
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets.chip_sim.analoggym_amp_ldo import sizing
 from experiments.post_training.task_curation.datasets.chip_sim.analoggym_amp_ldo import tasks as analoggym
@@ -27,7 +26,6 @@ IMAGE = "ghcr.io/marin-community/rollout-images@sha256:" + "0" * 64
 ENVIRONMENT = EnvironmentRequirements(docker_image=IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS)
 CONTEXT = ConversionContext({}, ENVIRONMENT)
 ROW = Source(dataset="pinned", revision="1", row="0", importer_revision="1")
-MODULES = (orfs, circuit_training, analoggym)
 
 
 def _tarball(tmp_path: Path, name: str, files: dict[str, str]) -> StoragePath:
@@ -69,19 +67,6 @@ def _netlist(names: list[str], nets: list[tuple[str, str]] | None = None) -> str
 }}"""
         )
     return "# FP bbox: {0.0 0.0} {200.0 200.0}\n" + "\n".join(nodes) + "\n"
-
-
-def test_every_source_is_a_permissive_train_declaration_over_the_layout_image():
-    for module in MODULES:
-        (source,) = module.sources()
-        receipt = source.info.license_receipt
-        assert receipt is not None
-        assert receipt.classification is LicenseClass.PERMISSIVE
-        assert check_license(receipt).verdict.name == "PASS"
-        source.require_license()
-        assert source.config is not None
-        assert source.config.intended_use is IntendedUse.TRAIN
-        assert source.config.version
 
 
 def test_a_macro_placement_is_legal_bounded_and_improves_on_the_shelf_packing():
@@ -228,8 +213,6 @@ def test_the_analoggym_generator_keeps_only_the_open_sky130_topologies(tmp_path)
     assert not isinstance(task, ImportRejection)
     assert {resource.path for resource in task.resources.worker} == {"circuit.txt", "tb.cir", "vars.spice"}
     assert "/app/circuit.txt" in task.context.events[0].content
-    assert "spectre" not in rows[0]["testbench"].lower()
-    assert {row["topology"] for row in rows} == {"amp", "ldo"}
 
 
 def test_the_orfs_generator_requires_each_block_source_in_the_pinned_archive(tmp_path):

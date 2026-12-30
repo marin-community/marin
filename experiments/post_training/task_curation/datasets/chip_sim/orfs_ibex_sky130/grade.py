@@ -8,9 +8,10 @@ The task ships one ibex block's flow configuration and constraints in ``/tests/c
 the agent for ``/app/design/config.mk`` and ``/app/design/constraint.sdc``. The grader copies the
 installed OpenROAD-flow-scripts tree, writes the task's design from the shipped golden configuration,
 overlays the submission, and runs ``finish``, ``drc`` and ``lvs``. The reward is 0 unless the flow
-completes, DRC reports no violations and LVS matches uniquely; otherwise it is the weighted sum of
-timing slack, cell area and total power against the task's targets. The design's RTL is restored from
-the image, so a submission cannot change the circuit's function. The last line is the reward.
+completes with zero DRC violations and a unique LVS match; when all three pass, it is the weighted
+sum of timing slack, cell area and total power against the task's targets. The design's RTL is
+restored from the image, so a submission cannot change the circuit's function. The last line is the
+reward.
 """
 
 from __future__ import annotations
