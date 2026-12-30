@@ -1448,6 +1448,11 @@ def run_pass(
     now = int(time.time())
     rates = update_throughput(shared, cluster, rate_window, dry_run=dry_run)
     feeder = config["feeder"]
+    approved_legacy_rl_slots = (feeder.get("canonical_refill") or {}).get("legacy_rl_slots", 0)
+    if type(approved_legacy_rl_slots) is not int or approved_legacy_rl_slots < 0:
+        raise ValueError("The approved legacy RL reservation must be a nonnegative integer")
+    legacy_reserved = Counter(legacy_reserved)
+    legacy_reserved[Account.RL] = max(legacy_reserved[Account.RL], approved_legacy_rl_slots)
     accounts = tuple(Account(account) for account in feeder["sandbox_accounts"])
     rl_enabled = Account.RL in accounts
     r13_draining = rl_enabled and r13_drain_requested(client, shared, cluster, dry_run=dry_run)

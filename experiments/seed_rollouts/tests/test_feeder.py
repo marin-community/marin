@@ -730,6 +730,54 @@ def test_pass_refills_around_claimants_near_a_shard_boundary(
     assert report["teachers"][MISTRAL.teacher]["leased"] == int(state is JobState.RUNNING)
 
 
+def test_pass_reserves_the_approved_global_legacy_rl_demand(tmp_path, monkeypatch, capsys):
+    shared = StoragePath(str(tmp_path))
+    counts = {"total": 0, "compute_charged": 0, "disk_charged": 0}
+    provider = feeder.DaytonaCapacity(42, counts, {})
+    monkeypatch.setattr(feeder, "daytona_capacity", AsyncMock(return_value={Account.RL: provider}))
+    client = Mock()
+    client.list_jobs.return_value = []
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    coverage = shared / "coverage.json"
+    coverage.write_text("{}")
+    config = {
+        "queue_root": str(shared / "queue"),
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "out_root": str(shared / "rollouts"),
+            "queues": {},
+            "routes": [],
+            "sandbox_accounts": [Account.RL],
+        },
+    }
+    approved = {**config, "feeder": {**config["feeder"], "canonical_refill": {"legacy_rl_slots": 37}}}
+    (shared / feeder.FLEET_FILE).write_text(json.dumps(approved))
+    config = feeder.read_approved_fleet(config, shared)
+
+    feeder.run_pass(
+        client,
+        log,
+        config,
+        (),
+        shared,
+        [],
+        {},
+        dry_run=True,
+        cluster=MISTRAL.cluster,
+        parent=JobName.from_string("/benfeuer/feeder-west-test"),
+        retiring=(),
+        shared=shared,
+        source_selection={},
+        legacy_reserved=Counter({Account.RL: 6}),
+        lease=None,
+    )
+
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["daytona_remaining_budget"][Account.RL] == 5
+
+
 def test_pass_uses_residual_capacity_in_two_accounts(tmp_path, monkeypatch, capsys):
     mistral = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
     muse = replace(mistral, name="muse-west", teacher="muse", endpoint="/serve/teacher-muse-west")
