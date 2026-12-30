@@ -1872,6 +1872,15 @@ wheels = [
 ]
 
 [[package]]
+name = "langdetect"
+version = "1.0.9"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "six" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/72/a3add0e4eec4eb9e2569554f7c70f4a3c27712f40e3284d483e88094cc0e/langdetect-1.0.9.tar.gz", hash = "sha256:cbc1fef89f8d062739774bd51eda3da3274006b3661d199c2655f6b3f6d605a0", size = 981474, upload-time = "2021-05-07T07:54:13.562Z" }
+
+[[package]]
 name = "latex2sympy2-extended"
 version = "1.11.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2098,7 +2107,7 @@ source = { editable = "../../lib/taskcompendium" }
 dependencies = [
     { name = "marin-rigging" },
     { name = "marin-shellbox" },
-    { name = "marin-verifyit", extra = ["judge", "math", "reasoning-gym", "schema"] },
+    { name = "marin-verifyit", extra = ["judge", "language", "math", "reasoning-gym", "schema"] },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "tomli" },
@@ -2112,7 +2121,7 @@ requires-dist = [
     { name = "marin-finestore", marker = "extra == 'pipeline'", editable = "../../lib/finestore" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
     { name = "marin-shellbox", editable = "../../lib/shellbox" },
-    { name = "marin-verifyit", extras = ["judge", "math", "reasoning-gym", "schema"], editable = "../../lib/verifyit" },
+    { name = "marin-verifyit", extras = ["judge", "language", "math", "reasoning-gym", "schema"], editable = "../../lib/verifyit" },
     { name = "marin-zephyr", marker = "extra == 'pipeline'", editable = "../../lib/zephyr" },
     { name = "numpy", marker = "extra == 'pipeline'", specifier = ">=1.26" },
     { name = "pyarrow", marker = "extra == 'pipeline'", specifier = ">=15.0" },
@@ -2151,6 +2160,9 @@ dependencies = [
 judge = [
     { name = "openai" },
 ]
+language = [
+    { name = "langdetect" },
+]
 math = [
     { name = "math-verify" },
     { name = "sympy" },
@@ -2168,7 +2180,8 @@ schema = [
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", marker = "extra == 'schema'", specifier = ">=4.20" },
-    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
+    { name = "langdetect", marker = "extra == 'language'", specifier = "==1.0.9" },
+    { name = "marin-verifyit", extras = ["math", "schema", "language", "judge", "reasoning-gym"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
     { name = "math-verify", marker = "extra == 'math'", specifier = ">=0.9" },
     { name = "openai", marker = "extra == 'judge'", specifier = ">=1.59.9" },
     { name = "openapi-schema-validator", marker = "extra == 'schema'", specifier = ">=0.6" },
@@ -2179,7 +2192,7 @@ requires-dist = [
     { name = "tomli-w", specifier = ">=1.2" },
     { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
 ]
-provides-extras = ["math", "schema", "judge", "reasoning-gym", "all"]
+provides-extras = ["math", "schema", "language", "judge", "reasoning-gym", "all"]
 
 [package.metadata.requires-dev]
 test = [

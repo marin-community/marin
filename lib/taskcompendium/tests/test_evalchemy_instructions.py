@@ -9,6 +9,7 @@ import json
 import sys
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import ModuleType, SimpleNamespace
 
@@ -16,6 +17,7 @@ import nltk
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
+from langdetect import detector_factory
 from shellbox.machine import CommandSemantics, PackageSpec
 from verifyit.spec import Constraint
 from zephyr.context import ZephyrContext
@@ -239,6 +241,16 @@ def test_harness_response_language_uses_detector(language, response, expected):
         (Constraint("language:response_language", {"language": language}),), InstructionProfile.HARNESS, ""
     )
     assert grade_source_instructions(spec, response).reward == expected
+
+
+def test_harness_response_language_first_checks_can_run_concurrently(monkeypatch):
+    monkeypatch.setattr(detector_factory, "_factory", None)
+    spec = InstructionSpec(
+        (Constraint("language:response_language", {"language": "de"}),), InstructionProfile.HARNESS, ""
+    )
+    with ThreadPoolExecutor(8) as pool:
+        grades = list(pool.map(grade_source_instructions, [spec] * 8, ["Das ist ein deutscher Satz."] * 8))
+    assert [grade.reward for grade in grades] == [1.0] * 8
 
 
 def test_harness_response_language_detector_error_fails_closed(monkeypatch):
