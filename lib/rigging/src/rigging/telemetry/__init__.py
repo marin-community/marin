@@ -647,6 +647,7 @@ def _emit_to_runtime(
     body: serialization.EventBody | None = None,
     unit: str = "",
     attributes: Mapping[str, str] | None = None,
+    timestamp_ms: int | None = None,
 ) -> bool:
     """Return whether one validated record was queued in the selected runtime."""
     try:
@@ -659,7 +660,7 @@ def _emit_to_runtime(
             "attributes": attrs,
             "kind": kind,
             "name": name,
-            "timestamp_ms": int(time.time() * 1_000),
+            "timestamp_ms": int(time.time() * 1_000) if timestamp_ms is None else timestamp_ms,
         }
         if kind == _EVENT_KIND:
             record_budget = runtime.max_record_bytes()
