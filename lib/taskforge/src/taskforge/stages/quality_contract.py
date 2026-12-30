@@ -422,7 +422,9 @@ def grader_contract_findings(
         spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
         if recall is None:
             findings.append(QualityFinding("mrcr_needs_matching_requests_and_valid_ordinal", "context"))
-        elif spec != ExactSpec((recall.prefix + recall.reply,), required_prefix=recall.prefix):
+        elif not isinstance(visible_format(task.answer_format), PlainText) or spec != ExactSpec(
+            (recall.prefix + recall.reply,), required_prefix=recall.prefix
+        ):
             findings.append(QualityFinding("mrcr_requires_exact_selected_response_and_prefix", "grader"))
     if profile is QualityProfile.IFBENCH and isinstance(task.grader, VerifyitGrader):
         spec = verifyit_spec(task.grader)

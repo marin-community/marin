@@ -8,7 +8,7 @@ import pytest
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader, TextMessage, judge_spec
+from taskcompendium.models import AgentMachine, Boxed, PlainText, ResourceGroups, ScriptGrader, TextMessage, judge_spec
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.modes.ifeval import CONSTRAINTS
 from verifyit.spec import (
@@ -505,6 +505,10 @@ def test_mrcr_contract_binds_the_matching_request_and_exact_prefix() -> None:
         }
     )
     assert not grader_contract_findings(task, QualityProfile.MRCR, verifyit_modes=("exact",))
+    boxed = task.model_copy(update={"answer_format": Boxed()})
+    assert grader_contract_findings(boxed, QualityProfile.MRCR) == (
+        QualityFinding("mrcr_requires_exact_selected_response_and_prefix", "grader"),
+    )
     correct, wrong, no_prefix = contract_probes(task, QualityProfile.MRCR)
     assert (correct.reply, wrong.reply, no_prefix.reply) == (prefix + targets[1], prefix + targets[0], targets[1])
     assert (correct.expectation, wrong.expectation, no_prefix.expectation) == (
