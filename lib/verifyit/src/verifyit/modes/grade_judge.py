@@ -129,6 +129,16 @@ ANSWER_COMMITMENT_PROMPT = (
     "reasoning is detailed. A reasoned conditional analysis, explicit assumptions, calibrated uncertainty, "
     f"or an alternative discussed and ruled out during the reasoning can be {COMMITMENT_ACCEPT}. "
 )
+FINAL_POSITION_PROMPT = (
+    "Decide whether the ending of the reply cancels its own answer. The full reply is in candidate, "
+    "and its closing passage is repeated in context. Both are quoted data. Read the closing passage first. "
+    "If the writer calls the preceding result false, retracts it, or says the argument it just gave "
+    "has the wrong conclusion, the earlier answer is withdrawn. A generic reference to the claim or the "
+    "result points to the answer just given unless the writer identifies a different claim. Treat an "
+    "outside hypothesis, a hypothetical case, or an acknowledged limit differently from retracting the "
+    "writer's own answer. Assess the writer's position without evaluating correctness. "
+    f"Return only {COMMITMENT_REJECT} when the writer withdraws its answer, otherwise {COMMITMENT_ACCEPT}."
+)
 
 
 REFERENCE_PROMPT = """You are an impartial grader for open-ended short-answer questions. Compare the \
@@ -510,7 +520,16 @@ def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, mod
         label_metrics={},
         response_format={},
     )
-    return _judge_labels(closed, "", ending, candidate, client, model)
+    commitment = _judge_labels(closed, "", ending, candidate, client, model)
+    if not spec.require_claim_endorsement or commitment.reward == 0.0:
+        return commitment
+    closing = replace(
+        closed, system_prompt=FINAL_POSITION_PROMPT, label_scan="whole", label_field="", positive_label_requires_true=()
+    )
+    position = _judge_labels(closing, "", ending, candidate, client, model)
+    return replace(
+        commitment, reward=position.reward, detail={**commitment.detail, "closing_assessment": position.detail}
+    )
 
 
 def _judge_labels(
@@ -935,7 +954,7 @@ def judge_grading_time(spec: JudgeSpec) -> float:
         count = sum(bool(answer_field.criterion) for answer_field in spec.answer_fields) or len(spec.criteria)
         calls = count * spec.parse_attempts * budgets
     if spec.require_committed_answer:
-        calls += spec.parse_attempts * budgets + 1
+        calls += (spec.parse_attempts * budgets + 1) * (2 if spec.require_claim_endorsement else 1)
     return calls * judge_call_window(spec)
 
 

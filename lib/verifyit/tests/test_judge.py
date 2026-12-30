@@ -1862,19 +1862,24 @@ def test_positive_proof_verdict_requires_conclusion_and_endorsement(fake_judge, 
 
 
 @pytest.mark.parametrize(
-    ("endorsement", "stands", "ending", "reward"),
+    ("endorsement", "stands", "closing_verdict", "ending", "reward"),
     [
-        (False, False, "That explanation belongs to someone else.", 0.0),
-        (True, False, "I withdraw the conclusion I reached above.", 0.0),
-        (True, None, "The data contradict a heating-only hypothesis.", 0.0),
-        (True, True, "The data contradict a heating-only hypothesis.", 1.0),
+        (False, False, None, "That explanation belongs to someone else.", 0.0),
+        (True, False, None, "I withdraw the conclusion I reached above.", 0.0),
+        (True, None, None, "The data contradict a heating-only hypothesis.", 0.0),
+        (True, True, "UNCOMMITTED", "The conclusion I reached above is incorrect.", 0.0),
+        (True, True, "COMMITTED", "The data contradict a heating-only hypothesis.", 1.0),
     ],
 )
-def test_research_checklist_requires_its_own_answer_to_stand(fake_judge, endorsement, stands, ending, reward):
+def test_research_checklist_requires_its_own_answer_to_stand(
+    fake_judge, endorsement, stands, closing_verdict, ending, reward
+):
     verdict = {"verdict": "COMMITTED", "solver_endorses_claim": endorsement}
     if stands is not None:
         verdict["final_answer_stands"] = stands
     fake_judge.replies = [json.dumps(verdict)]
+    if closing_verdict is not None:
+        fake_judge.replies.append(closing_verdict)
     if reward:
         fake_judge.replies.append("SCORE: 1")
     spec = JudgeSpec(
@@ -1886,7 +1891,9 @@ def test_research_checklist_requires_its_own_answer_to_stand(fake_judge, endorse
     candidate = "Evaporation draws heat from the liquid. " * 20 + ending
     result = grade_judge.grade_judge_candidate(spec, candidate)
     assert result.reward == reward
-    assert len(fake_judge.requests) == (2 if reward else 1)
-    request = json.loads(fake_judge.requests[0]["messages"][-1]["content"])
-    assert request["candidate"] == candidate
-    assert request["context"].endswith(ending) and len(request["context"]) < len(candidate)
+    commitment_calls = 1 + (closing_verdict is not None)
+    assert len(fake_judge.requests) == commitment_calls + (reward > 0)
+    for request in fake_judge.requests[:commitment_calls]:
+        fields = json.loads(request["messages"][-1]["content"])
+        assert fields["candidate"] == candidate
+        assert fields["context"].endswith(ending) and len(fields["context"]) < len(candidate)
