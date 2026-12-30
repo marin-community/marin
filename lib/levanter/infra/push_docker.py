@@ -10,7 +10,10 @@ It is not necessary to run this yourself unless you are deploying a new base ima
 script will automatically build and deploy an image based on your current code.
 """
 import argparse
+import sys
 from pathlib import Path
+
+import click
 
 from levanter.infra import cli_helpers as cli
 from levanter.infra.docker import build_docker, push_to_gcp, push_to_github
@@ -40,7 +43,13 @@ if __name__ == "__main__":
     if not docker_file.is_absolute():
         docker_file = repo_root / docker_file
 
-    local_id = build_docker(docker_file=str(docker_file), image_name=args.image, tag=args.tag, context=str(repo_root))
+    try:
+        local_id = build_docker(
+            docker_file=str(docker_file), image_name=args.image, tag=args.tag, context=str(repo_root)
+        )
+    except click.ClickException as e:
+        print(f"Error: {e.format_message()}", file=sys.stderr)
+        sys.exit(e.exit_code)
 
     if args.docker_target in ["github", "ghcr"]:
         assert args.github_user, "Must specify --github_user when pushing to Github"
