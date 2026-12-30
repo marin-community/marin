@@ -204,6 +204,16 @@ class SandboxDemand:
             self.worker_slots[worker] = pending_trials
 
 
+def read_matrix_source_priority(out_root: str) -> tuple[frozenset[str], frozenset[str]]:
+    """Read the current display-priority cohort and held sources."""
+    path = StoragePath(out_root) / "control" / "matrix-source-priority.json"
+    current = conditional_object(str(path)).read()
+    if current is None:
+        return frozenset(), frozenset()
+    document = json.loads(current.data)
+    return frozenset(document["preferred_sources"]), frozenset(document["held_sources"])
+
+
 def stop_requested(arguments) -> bool:
     """Drain after the current shard when the claimant or route marker exists."""
     return stop_marker(arguments.out_root, str(iris_ctx().job_id)).exists() or (
@@ -249,11 +259,15 @@ def run_worker(
     sources = frozenset(arguments.only_source)
     source_order = {source: index for index, source in enumerate(arguments.only_source)}
 
+    preferred_sources: frozenset[str] = frozenset()
+    held_sources: frozenset[str] = frozenset()
+
     def eligible(entry: QueueEntry) -> bool:
         source = str(entry.row.get("source") or "")
         pin = source_pins.get(source)
         return (
             entry.shard_id not in covered_shards
+            and source not in held_sources
             and (not sources or source in sources)
             and (
                 not arguments.release_prefix
@@ -263,8 +277,6 @@ def run_worker(
             and (pin is None or pin.matches(entry))
             and not should_skip(entry.row, allow_blocked=arguments.allow_blocked_source)
         )
-
-    source_filter = eligible if sources or covered_shards or source_pins or arguments.release_prefix else None
 
     def priority(entry: QueueEntry) -> int:
         if arguments.release_prefix:
@@ -278,11 +290,19 @@ def run_worker(
         if stop_requested(arguments):
             logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
             break
-        claim = queue.claim_next(
-            owner=claimant,
-            eligible=source_filter,
-            priority=priority if arguments.prioritize_sources or arguments.release_prefix else None,
-        )
+        preferred_sources, held_sources = read_matrix_source_priority(arguments.out_root)
+        ordering = priority if arguments.prioritize_sources or arguments.release_prefix else None
+        claim = None
+        if preferred_sources and (not sources or sources & preferred_sources):
+            claim = queue.claim_next(
+                owner=claimant,
+                eligible=lambda entry, preferred=preferred_sources: entry.row.get("source") in preferred
+                and eligible(entry),
+                priority=ordering,
+            )
+        if claim is None:
+            filter_sources = sources or covered_shards or source_pins or arguments.release_prefix or held_sources
+            claim = queue.claim_next(owner=claimant, eligible=eligible if filter_sources else None, priority=ordering)
         if claim is None:
             break
         logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)

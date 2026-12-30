@@ -28,6 +28,7 @@ from shellbox.backends.daytona.connection import Account
 from shellbox.backends.daytona.inventory import InventoryChangedError
 from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity, SandboxProfile
 
+from experiments.seed_rollouts.agentic import queue_runner
 from experiments.seed_rollouts.agentic.daytona_discards import OfflineDiscard, record_discards
 from experiments.seed_rollouts.agentic.queue_runner import SandboxDemand, sandbox_demand_path
 from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
@@ -1039,6 +1040,7 @@ def test_canonical_refill_publishes_new_work_and_reuses_existing_shard(tmp_path,
         "log_root": str(tmp_path),
         "feeder": {
             "coverage_receipt": str(coverage),
+            "out_root": str(tmp_path / "rollouts"),
             "routes": [],
             "queues": {"mistral": {"queue": "mistral", "backlog": []}},
             "canonical_refill": {
@@ -1174,6 +1176,76 @@ def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
     assert earlier is not None and earlier.shard_id == "math"
     fallback = queue.claim_next(owner="feeder-second", priority=priority)
     assert fallback is not None and fallback.shard_id == "spreadsheet"
+
+
+@pytest.mark.parametrize(
+    ("preferred", "expected"),
+    [
+        (["blank"], ["blank", "partial", "regular"]),
+        ([], ["partial", "regular", "blank"]),
+    ],
+)
+def test_matrix_priority_prefers_blank_sources_and_keeps_normal_work_available(
+    tmp_path, monkeypatch, preferred, expected
+):
+    queue = TeacherQueue(str(tmp_path / "queue"), "muse")
+    rows = []
+    for source in ("partial", "regular", "blank", "held"):
+        rows.append(
+            {
+                "shard_id": source,
+                "source": source,
+                "teacher": "muse",
+                "teacher_repo": "test/repo",
+                "teacher_revision": "test-revision",
+                "teacher_license": "mit",
+                "region": "cw-rno2a",
+                "agentic": True,
+                "harness": "shell",
+                "task_ids": [source],
+                "task_keys": [f"key-{source}"],
+                "pool": "test-pool.parquet",
+                "pool_revision": "pool-revision",
+                "hublot_state": "partial" if source == "partial" else "not_started",
+            }
+        )
+    queue.publish(rows, release="hublot-v96-test", source="test-pool.parquet")
+    control = tmp_path / "rollouts" / "control"
+    control.mkdir(parents=True)
+    (control / "matrix-source-priority.json").write_text(
+        json.dumps({"preferred_sources": preferred, "held_sources": ["held"]})
+    )
+    arguments = SimpleNamespace(
+        out_root=str(control.parent),
+        teacher="muse",
+        only_source=["partial", "regular", "blank", "held"],
+        allow_blocked_source=False,
+        release_prefix="hublot-v",
+        prioritize_sources=True,
+        route_stop_marker=None,
+        sandbox_org=None,
+        backend="daytona",
+        endpoint="/serve/test-muse",
+        accept_observed_egress=False,
+        region="cw-rno2a",
+    )
+    observed = []
+
+    def finish(row, **kwargs):
+        observed.append(row.shard.source)
+        return {"state": "complete", "rows_written": 1, "tasks": 1}
+
+    monkeypatch.setattr(queue_runner, "iris_ctx", lambda: SimpleNamespace(job_id="/test/claimant"))
+    monkeypatch.setattr(queue_runner, "run_shard_row", finish)
+
+    canonical = {"partial": 0, "regular": 1, "blank": 1, "held": 1}
+    count = queue_runner.run_worker(
+        arguments, None, queue, "endpoint", 4, 0, 4, {"shards": set()}, frozenset(), {}, canonical
+    )
+
+    assert count == len(expected)
+    assert observed == expected
+    assert queue.receipt_ids() == set(expected)
 
 
 def test_controller_handoff_keeps_existing_claims_and_bypasses_the_legacy_lease(tmp_path, monkeypatch):

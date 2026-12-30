@@ -56,6 +56,7 @@ from experiments.seed_rollouts.agentic.daytona_discards import DISCARD_RUNNER, r
 from experiments.seed_rollouts.agentic.queue_runner import (
     SourcePin,
     covered_queue_shards,
+    read_matrix_source_priority,
     sandbox_demand_path,
     should_skip,
     stop_marker,
@@ -1139,7 +1140,8 @@ def publish_hublot_stock(
         logger.warning("Canonical Hublot has no registered endpoint for %s", queue.teacher)
         return ()
     url = canonical.url.rstrip("/")
-    holds = set(settings["held_sources"]) | {FACET_SOURCE, POSTGRES_HOLD_SOURCE}
+    preferred_sources, held_sources = read_matrix_source_priority(config["feeder"]["out_root"])
+    holds = set(settings["held_sources"]) | {FACET_SOURCE, POSTGRES_HOLD_SOURCE} | held_sources
     holds.update(settings["teacher_holds"].get(route.teacher, ()))
     unavailable = hublot_reserved_keys(config, route, queue, context.client)
     if unavailable is None:
@@ -1159,13 +1161,14 @@ def publish_hublot_stock(
     if pending is None:
         return ()
     work, indexed = pending
+    canonical_work = sorted(work["shards"], key=lambda shard: shard["source"] not in preferred_sources)
 
     existing = queue.entries()
     blocked = unavailable | indexed
     canonical_rows = {row["shard_id"]: row for row in rows}
     key_order = {
         (row["source"], row["pool_revision"], key): order
-        for order, shard in enumerate(work["shards"])
+        for order, shard in enumerate(canonical_work)
         if (row := canonical_rows.get(shard["shard_id"])) is not None and row["source"] == shard["source"]
         for key in row["task_keys"]
         if key in assigned and key not in blocked
@@ -1187,7 +1190,7 @@ def publish_hublot_stock(
             "teacher": queue.teacher,
             "digest": queue.plan.digest,
             "shards": [shard for _, shard, _ in chosen],
-            "partial_shards": [shard for order, shard, _ in chosen if work["shards"][order]["state"] == "partial"],
+            "partial_shards": [shard for order, shard, _ in chosen if canonical_work[order]["state"] == "partial"],
             "sources": list(dict.fromkeys(source for _, _, source in chosen)),
         }
         payload = json.dumps(snapshot, sort_keys=True)
@@ -1208,7 +1211,7 @@ def publish_hublot_stock(
     planned = {key for entry in existing for key in entry.row.get("task_keys", ())}
     remaining = hublot_remainder_rows(
         rows,
-        work["shards"],
+        canonical_work,
         assigned_keys=assigned,
         unavailable_keys=blocked | planned,
         held_sources=holds,
@@ -1264,6 +1267,7 @@ def reconcile_queues(
     source_selection: dict[str, frozenset[str]],
     lease: DistributedLease | None,
     claim_executor: Executor | None = None,
+    held_sources: frozenset[str] = frozenset(),
 ) -> dict[str, QueueRunway]:
     """Read approved queue runway and publish a pending manifest when work runs low."""
     feeder = config["feeder"]
@@ -1346,6 +1350,7 @@ def reconcile_queues(
             pin = source_pins.get(source)
             return (
                 row.shard_id not in fully_covered
+                and source not in held_sources
                 and source in valid_sources
                 and (prefix is None or row.shard_id in allowed_shards or (row.plan_release or "").startswith(prefix))
                 and (pin is None or pin.matches(row))
@@ -1464,6 +1469,7 @@ def run_pass(
             if route.teacher in configured and route.teacher not in reconciliation_sources and not route.handoff:
                 reconciliation_sources[route.teacher] = frozenset()
                 reconciliation_routes += (replace(route, cluster=RNO_CLUSTER, queue_receipt=None),)
+    _, held_sources = read_matrix_source_priority(out_root)
     with ThreadPoolExecutor(max_workers=8) as claim_executor:
         queue_reports = reconcile_queues(
             config,
@@ -1476,6 +1482,7 @@ def run_pass(
             source_selection=reconciliation_sources,
             lease=lease,
             claim_executor=claim_executor,
+            held_sources=held_sources,
         )
     resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
     route_queues: dict[Route, str] = {}
