@@ -43,6 +43,11 @@ class _JudgeHandler(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
         reply = server.replies[len(server.requests) - 1] if server.replies else server.reply
+        status_code = (
+            server.status_codes[len(server.requests) - 1]
+            if server.status_codes is not None and len(server.requests) <= len(server.status_codes)
+            else server.status_code
+        )
         body = json.dumps(
             {
                 "id": "chatcmpl-fixture",
@@ -52,7 +57,7 @@ class _JudgeHandler(BaseHTTPRequestHandler):
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
             }
         ).encode()
-        self.send_response(server.status_code)
+        self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -67,6 +72,7 @@ class _JudgeServer(ThreadingHTTPServer):
     reply: str
     replies: list[str] | None
     status_code: int
+    status_codes: list[int] | None
 
 
 @pytest.fixture
@@ -74,6 +80,7 @@ def judge_server():
     server = _JudgeServer(("127.0.0.1", 0), _JudgeHandler)
     server.requests = []
     server.status_code = 200
+    server.status_codes = None
     server.replies = None
     server.reply = json.dumps({"verdict": "some_issues", "reason": "the second reply is cut off"})
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -207,6 +214,22 @@ def test_a_served_reviewer_that_cannot_answer_concludes_nothing(judge_server):
     judgment = judge.review(conversation("row", "question", "answer"))
     assert judgment.verdict is Verdict.UNKNOWN
     assert judgment.note.startswith("reviewer did not answer")
+
+
+def test_a_transient_reviewer_failure_is_retried(judge_server, monkeypatch):
+    """A rate limit or a dropped connection must not spend one of the five inconclusive
+    answers a hundred-conversation panel may carry."""
+    judge_server.status_codes = [429, 200]
+    monkeypatch.setattr("marin.datakit.sft_qc.time.sleep", lambda _seconds: None)
+    judge = ServeSftQcJudge(
+        JudgeConnection(f"http://127.0.0.1:{judge_server.server_port}/v1", "fixture-key"),
+        replace(SFT_QC_JUDGE_SPEC, transport_attempts=1),
+    )
+
+    judgment = judge.review(conversation("row", "question", "answer"))
+
+    assert judgment.verdict is Verdict.SOME_ISSUES
+    assert len(judge_server.requests) == 2
 
 
 def test_personal_data_is_a_recorded_finding_that_changes_no_verdict():
