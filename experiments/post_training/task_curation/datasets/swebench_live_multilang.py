@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.5"
+VERSION = "2026.12.30.6"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -85,6 +85,9 @@ BASE_REF = "refs/taskcompendium/base"
 PREEXISTING_UNTRACKED = "/tmp/taskcompendium/preexisting-untracked.txt"
 """The paths the image and its warm build leave untracked, so a submission is not their diff."""
 SUBMISSION_PATH = "/tmp/submission/model.patch"
+"""Where a supplied submission (the golden control's gold patch) lands."""
+COLLECTED_PATH = "/tmp/submission/collected.patch"
+"""Where the collector writes the agent's workspace diff, so it never overwrites a supplied one."""
 TEST_PATCH = "test_patch.diff"
 GOLD_PATCH = "solution/gold.patch"
 CONTROL_MEMORY_MB = 8192
@@ -183,12 +186,17 @@ def _command(value: Any, field: str) -> str:
 
 
 def _bounded_parallelism(command: str) -> str:
-    """Cap a rebuild command's explicit job count, leaving every other argument untouched."""
+    """Bound a rebuild command's job count, whether it names one or leaves it to the machine.
 
-    def cap(match: re.Match[str]) -> str:
-        return f"--parallel {min(int(match.group(2)), BUILD_JOBS)}"
-
-    return re.sub(r"--parallel(\s+)(\d+)", cap, command)
+    Every other argument is left untouched. An unnumbered ``--parallel`` builds at the machine's CPU
+    count, and that many concurrent translation units of these projects do not fit the sandbox.
+    """
+    command = re.sub(
+        r"--parallel(\s+)(\d+)",
+        lambda match: f"--parallel {min(int(match.group(2)), BUILD_JOBS)}",
+        command,
+    )
+    return re.sub(r"--parallel(?!\s*\d)(\s|$)", lambda match: f"--parallel {BUILD_JOBS}{match.group(1)}", command)
 
 
 def _patch_paths(patch: str) -> tuple[str, ...]:
@@ -247,7 +255,12 @@ def _setup_commands(rebuild: str) -> tuple[str, ...]:
 
 def _eval_script(rebuild: str, test: str, print_log: str) -> str:
     template = EVAL_SCRIPT.read_text(encoding="utf-8")
-    for marker, value in (("@@REBUILD@@", rebuild), ("@@TEST@@", test), ("@@PRINT@@", print_log)):
+    for marker, value in (
+        ("@@REBUILD@@", rebuild),
+        ("@@TEST@@", test),
+        ("@@PRINT@@", print_log),
+        ("@@BUILD_JOBS@@", str(BUILD_JOBS)),
+    ):
         template = template.replace(marker, value)
     return template
 
@@ -462,18 +475,11 @@ def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
             environment=environment,
             collect=(
                 VerifierCommand(
-                    argv=(
-                        "sh",
-                        "-c",
-                        'mkdir -p "$(dirname "$1")" && git add -A && git diff --cached --binary "$2" > "$1"',
-                        "collect-patch",
-                        SUBMISSION_PATH,
-                        BASE_REF,
-                    ),
+                    argv=("bash", "-c", COLLECT_PATCH, "collect-patch", COLLECTED_PATH, BASE_REF),
                     cwd=WORKDIR,
                 ),
             ),
-            artifacts=(VerifierArtifact(source=SUBMISSION_PATH, target=SUBMISSION_PATH, kind=ArtifactKind.FILE),),
+            artifacts=(VerifierArtifact(source=COLLECTED_PATH, target=COLLECTED_PATH, kind=ArtifactKind.FILE),),
         ),
         argv=("bash", "/tests/evaluate.sh", SUBMISSION_PATH),
         cwd=WORKDIR,

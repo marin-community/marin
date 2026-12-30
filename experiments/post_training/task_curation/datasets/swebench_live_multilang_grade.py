@@ -10,20 +10,27 @@ token matches when every such key carries the same status. A row is resolved whe
 on an unresolved row makes the exit-code reward score an unapplied patch or a broken build as zero.
 """
 
-import importlib
 import json
 import os
 import sys
 from pathlib import Path
 
-TESTS = os.environ.get("SWEBENCH_TESTS", "/tests")
 REPORT_LIST_LIMIT = 20
 
 
-def load_parser():
-    """The row's own parser module, staged beside this script."""
-    sys.path.insert(0, TESTS)
-    return importlib.import_module("log_parser").parser
+def load_parser(tests: str):
+    """The row's own ``parser(log)`` callable from the module staged beside this script.
+
+    The source writes its parser with annotations such as ``dict[str, str]``, which a 3.8 image
+    cannot evaluate at definition time, so the module is compiled under postponed annotations.
+    """
+    source = Path(tests, "log_parser.py").read_text(encoding="utf-8")
+    namespace: dict[str, object] = {}
+    exec(compile("from __future__ import annotations\n" + source, "log_parser.py", "exec"), namespace)
+    parser = namespace["parser"]
+    if not callable(parser):
+        raise TypeError("log_parser.py defines no parser callable")
+    return parser
 
 
 def resolve_test_case(case, statuses):
@@ -81,7 +88,7 @@ def main() -> int:
     config_path, log_path = sys.argv[1], sys.argv[2]
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
     log = Path(log_path).read_text(encoding="utf-8", errors="replace")
-    report = evaluate(config, log, load_parser())
+    report = evaluate(config, log, load_parser(os.environ.get("SWEBENCH_TESTS", "/tests")))
     printable = dict(report)
     for field in ("fail_to_pass", "pass_to_pass"):
         printable[field] = {key: value[:REPORT_LIST_LIMIT] for key, value in report[field].items()}

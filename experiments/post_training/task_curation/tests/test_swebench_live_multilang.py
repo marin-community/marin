@@ -79,7 +79,7 @@ def test_conversion_binds_the_row_image_and_the_workspace_patch_path(monkeypatch
     assert task.grader.timeout == swebench_live_multilang.GRADER_TIMEOUT
     assert task.grader.reward.kind == "exit_code"
     assert isinstance(task.grader.placement, GraderMachine)
-    assert [command.argv[0] for command in task.grader.placement.collect] == ["sh"]
+    assert [command.argv[0] for command in task.grader.placement.collect] == ["bash"]
 
 
 def test_conversion_ships_the_hidden_patch_the_ids_and_the_rows_own_parser(monkeypatch):
@@ -298,15 +298,12 @@ def test_each_language_converter_has_its_own_identity():
     assert len(identities) == len(sources())
 
 
-def test_a_rebuild_job_count_is_capped_to_what_the_sandbox_holds():
-    capped = swebench_live_multilang._bounded_parallelism("cmake --build build --parallel 8")
-    assert capped == "cmake --build build --parallel 2"
-    unnumbered = "cmake --build build --parallel"
-    assert swebench_live_multilang._bounded_parallelism(unnumbered) == unnumbered
-    assert (
-        swebench_live_multilang._bounded_parallelism("cmake --build build --parallel 1")
-        == "cmake --build build --parallel 1"
-    )
+def test_a_rebuild_job_count_is_bounded_to_what_the_sandbox_holds():
+    bound = swebench_live_multilang._bounded_parallelism
+    assert bound("cmake --build build --parallel 8") == "cmake --build build --parallel 2"
+    assert bound("cmake --build build --parallel") == "cmake --build build --parallel 2"
+    assert bound("cmake --build build --parallel 1") == "cmake --build build --parallel 1"
+    assert bound("make -j4 && cargos --parallelism 9") == "make -j4 && cargos --parallelism 9"
 
 
 def test_the_grader_resolves_a_row_whose_ids_all_pass():
@@ -436,6 +433,7 @@ def _run_grader(tmp_path: Path, repository: Path, tests: Path, script: Path, pat
             "SWEBENCH_WORKDIR": str(repository),
             "SWEBENCH_TESTS": str(tests),
             "SWEBENCH_LOG": str(tmp_path / "log.txt"),
+            "SWEBENCH_COLLECTED": str(tmp_path / "absent-collected.patch"),
         },
     )
 
