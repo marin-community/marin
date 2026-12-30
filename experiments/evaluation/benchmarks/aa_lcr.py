@@ -49,7 +49,7 @@ AA_LCR_DOCUMENTS_URL = (
     f"https://huggingface.co/datasets/ArtificialAnalysis/AA-LCR/resolve/{AA_LCR_REVISION}/"
     "extracted_text/AA-LCR_extracted-text.zip"
 )
-VERSION = "2026.12.22"
+VERSION = "2026.12.30"
 # Every question carries a ~100k-token document set. The pinned CSV's largest ``input_tokens`` is
 # 114,563, so fit that bound and the benchmark stays available to a 128k-served model rather than
 # only to a 262k one. The reader rejects any row over the same bound.
