@@ -70,6 +70,7 @@ from experiments.post_training.task_curation.sources import all_sources, runnabl
 from experiments.post_training.task_curriculum.catalog_artifact import TASK_CURRICULUM
 
 LOCAL_MAX_WORKERS = 4
+ALL_TASKS = "all"
 LOCAL_MEMORY = "4g"
 LOCAL_NORMALIZED_SHARDS = 4
 WORKER_CONTAINER_PROFILE = "CONTAINER_PROFILE_PRIVILEGED"
@@ -337,6 +338,17 @@ def _embedding_pass(
         click.echo(json.dumps({"stage": stage, "root": result.path, "paths": result.paths}, indent=2))
 
 
+class VerificationSampleSize(click.ParamType):
+    """A positive sample size, or ``all`` (``None``) to control every task."""
+
+    name = f"INTEGER|{ALL_TASKS}"
+
+    def convert(self, value, param, ctx) -> int | None:
+        if value == ALL_TASKS:
+            return None
+        return click.IntRange(min=1).convert(value, param, ctx)
+
+
 @click.command(help=__doc__)
 @click.option("--model", default=GLM_MODEL, show_default=True)
 @click.option("--model-revision", help="Required when a recipe uses model review.")
@@ -390,7 +402,13 @@ def _embedding_pass(
     default=SOURCE_QUALITY_SAMPLE_SIZE,
     show_default=True,
 )
-@click.option("--verification-sample-size", type=click.IntRange(min=1), default=20)
+@click.option(
+    "--verification-sample-size",
+    type=VerificationSampleSize(),
+    default="20",
+    show_default=True,
+    help=f"Sampled tasks whose controls can admit the rest unchecked; '{ALL_TASKS}' controls every task.",
+)
 @click.option(
     "--curation-attempt",
     type=click.IntRange(min=0),
@@ -477,7 +495,7 @@ def main(
     simulator_catalog: str | None,
     seed: int,
     quality_sample_size: int,
-    verification_sample_size: int,
+    verification_sample_size: int | None,
     curation_attempt: int,
     assess: bool | None,
     assessment_sample_size: int,
