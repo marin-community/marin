@@ -21,7 +21,6 @@ from levanter.tracker.tensorboard import TensorboardTracker
 from levanter.tracker.trackio import TrackioTracker
 from levanter.tracker.tracker import CompositeTracker, DictTracker, Tracker
 from levanter.tracker.wandb import WandbTracker
-from levanter.utils.jax_utils import is_inside_jit
 
 
 logger = logging.getLogger(__name__)
@@ -63,7 +62,7 @@ def log(metrics: typing.Mapping[str, LoggableValue | Any], *, step: Optional[int
     if tracker is None:
         return
 
-    if is_inside_jit():
+    if isinstance(jax.numpy.zeros(()), jax.core.Tracer):
         # we're inside a jit, so we need to log from the host
         if commit:
             raise ValueError("Cannot commit from inside jit")
