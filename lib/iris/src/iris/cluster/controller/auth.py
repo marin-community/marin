@@ -36,14 +36,24 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from urllib.parse import unquote
 
-from rigging.auth import RefreshingTokenProvider, TokenProvider
+from rigging.auth import (
+    FINELOG_JWT_AUDIENCE,
+    RefreshingTokenProvider,
+    TokenProvider,
+)
+from rigging.auth import (
+    finelog_token_provider as build_finelog_token_provider,
+)
+from rigging.openbao import OPENBAO_AUDIENCE, OPENBAO_TASK_JWT_TTL_SECONDS, TASK_SECRETS_ROLE
+from rigging.openbao_secrets import validate_openbao_user_segment
 from rigging.server_auth import (
-    ANONYMOUS_ADMIN,
     IAP_ISSUER,
     IAP_PUBLIC_KEYS_URL,
     AuthDecision,
     AuthOutcome,
     AuthRequest,
+    CfAccessAssertionVerifier,
+    CfAccessServiceToken,
     IapAssertionVerifier,
     RequestAuthPolicy,
     TokenVerifier,
@@ -57,7 +67,7 @@ from rigging.token_authority import (
     signing_key_from_private_pem,
 )
 
-from iris.cluster.config import AuthConfig, PeerConfig
+from iris.cluster.config import AuthConfig, CfAccessAuthConfig, PeerConfig, StorageCredentialsBrokerConfig
 from iris.cluster.types import JobName
 from iris.rpc.auth import FEDERATION_PEER_ROLE, SESSION_COOKIE, authorize_resource_owner
 
@@ -85,10 +95,9 @@ TASK_ROLE = "task"
 # authenticate users via IAP and mint no user tokens, so this is dev-only.
 SESSION_TOKEN_TTL_SECONDS = 3600  # 1 hour
 # Worker machine identity (aud="iris", role="worker"). Workers renew while
-# their credential remains valid; the controller also renews its bootstrap
-# credential before provisioning. Tokens are not individually revocable: a
-# stolen worker credential can renew until the cluster signing key is rotated.
-WORKER_TOKEN_TTL_SECONDS = 86400 * 30  # 30 days
+# their credential remains valid via RefreshingTokenProvider; the controller
+# also renews its bootstrap credential before provisioning.
+WORKER_TOKEN_TTL_SECONDS = 86400  # 24 hours
 # Task token lifetime. Not revocable; a fresh token is minted for each dispatch,
 # so a retried or rescheduled attempt starts a new lifetime. It must outlive one
 # attempt of a long training task.
@@ -151,6 +160,15 @@ FEDERATION_AUDIENCE = "federation"
 # Short-lived and unrevocable: a fresh token is minted per outgoing RPC, so replay is
 # bounded by the TTL plus the IP allowlist and the issuer/aud/requester binding.
 FEDERATION_TOKEN_TTL_SECONDS = 300  # 5 minutes
+# Finelog plane: EdDSA JWT with aud="finelog" presented by the controller's LogClient
+# to an authenticated Finelog server. Kept distinct from CONTROL_PLANE_AUDIENCE so a
+# finelog token cannot authenticate against controller RPCs.
+FINELOG_AUDIENCE = FINELOG_JWT_AUDIENCE
+FINELOG_TOKEN_TTL_SECONDS = 3600  # 1 hour
+FINELOG_TOKEN_REFRESH_MARGIN_SECONDS = 600  # 10 minutes
+# OpenBao task-secrets plane constants (OPENBAO_AUDIENCE, TASK_SECRETS_ROLE,
+# OPENBAO_TASK_JWT_TTL_SECONDS) are imported from rigging.openbao and kept strictly
+# OUT of CONTROL_PLANE_AUDIENCES so they have zero Iris RPC authority.
 
 
 class NativeProxyAuthMode(StrEnum):
@@ -180,6 +198,12 @@ class NativeProxyAuthConfig:
     iap_public_keys_url: str = IAP_PUBLIC_KEYS_URL
     iap_issuer: str = IAP_ISSUER
     iap_audience: str | None = None
+    cf_access_team_domain: str | None = None
+    cf_access_audience: str | None = None
+    cf_access_allowed_domains: tuple[str, ...] = ()
+    cf_access_domain_role: str = DEFAULT_USER_ROLE
+    cf_access_service_tokens: dict[str, CfAccessServiceToken] = dataclasses.field(default_factory=dict)
+    cf_access_unprovisioned_role: str | None = None
     federation_keys: dict[str, str] = dataclasses.field(default_factory=dict)
     admin_users: tuple[str, ...] = ()
     user_roles: dict[str, str] = dataclasses.field(default_factory=dict)
@@ -188,12 +212,12 @@ class NativeProxyAuthConfig:
 
 @dataclasses.dataclass(frozen=True)
 class NativeProxyIdentityAuthenticator:
-    """Trust the private listener and use its verified identity stamp when present."""
+    """Trust the private listener's verified identity stamp; fail closed when absent."""
 
     def authenticate(self, request: AuthRequest) -> AuthOutcome:
         encoded_identity = request.headers.get(VERIFIED_IDENTITY_HEADER)
         if encoded_identity is None:
-            return AuthOutcome(AuthDecision.AUTHENTICATED, identity=ANONYMOUS_ADMIN)
+            return AuthOutcome(AuthDecision.ABSENT)
         try:
             payload = json.loads(unquote(encoded_identity))
         except (json.JSONDecodeError, TypeError):
@@ -205,15 +229,20 @@ class NativeProxyIdentityAuthenticator:
         role = payload.get("role")
         audience = payload.get("audience")
         job_id = payload.get("job_id")
+        attempt_uid = payload.get("attempt_uid")
         if not isinstance(user_id, str) or not user_id or not isinstance(role, str) or not role:
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if audience is not None and not isinstance(audience, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if job_id is not None and not isinstance(job_id, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
+        if attempt_uid is not None and not isinstance(attempt_uid, str):
+            return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         return AuthOutcome(
             AuthDecision.AUTHENTICATED,
-            identity=VerifiedIdentity(user_id=user_id, role=role, audience=audience, job_id=job_id),
+            identity=VerifiedIdentity(
+                user_id=user_id, role=role, audience=audience, job_id=job_id, attempt_uid=attempt_uid
+            ),
         )
 
 
@@ -287,19 +316,24 @@ class JwtTokenManager:
             ttl_seconds=ttl_seconds,
         )
 
-    def create_task_token(self, job_id: JobName) -> str:
+    def create_task_token(self, job_id: JobName, attempt_uid: str | None) -> str:
         """Mint the control-plane token a task of ``job_id`` presents as its owner.
 
         The ``job_id`` claim binds the token to ``job_id``, so the controller lets
         it pass the parent's elevated band or profile only to ``job_id``'s children.
+        An ``attempt_uid`` claim binds the token to one attempt, which a later job
+        of the same name cannot reuse.
         """
+        claims = {
+            "sub": job_id.user,
+            "role": TASK_ROLE,
+            "jti": f"iris_task_{secrets.token_urlsafe(8)}",
+            "job_id": job_id.to_wire(),
+        }
+        if attempt_uid is not None:
+            claims["attempt_uid"] = attempt_uid
         return self._signer.mint(
-            {
-                "sub": job_id.user,
-                "role": TASK_ROLE,
-                "jti": f"iris_task_{secrets.token_urlsafe(8)}",
-                "job_id": job_id.to_wire(),
-            },
+            claims,
             audience=CONTROL_PLANE_AUDIENCE,
             ttl_seconds=TASK_TOKEN_TTL_SECONDS,
         )
@@ -349,6 +383,32 @@ class JwtTokenManager:
             ttl_seconds=ttl_seconds,
         )
 
+    def create_openbao_task_token(
+        self,
+        user_id: str,
+        job_id: JobName,
+        *,
+        secret_groups: Sequence[str] = (),
+    ) -> str:
+        """Mint a 5-minute EdDSA JWT for OpenBao task secret login (``aud="openbao"``).
+
+        The ``aud="openbao"`` audience is kept outside :data:`CONTROL_PLANE_AUDIENCES`,
+        so this token carries zero Iris RPC authority. OpenBao binds ``sub`` to
+        ``secret/tasks/users/<email>/*`` and ``secret_groups`` to external team groups.
+        """
+        validated_user = validate_openbao_user_segment(user_id)
+        return self._signer.mint(
+            {
+                "sub": validated_user,
+                "role": TASK_SECRETS_ROLE,
+                "job_id": job_id.to_wire(),
+                "secret_groups": list(secret_groups),
+                "jti": f"iris_bao_{secrets.token_urlsafe(8)}",
+            },
+            audience=OPENBAO_AUDIENCE,
+            ttl_seconds=OPENBAO_TASK_JWT_TTL_SECONDS,
+        )
+
     def verify(self, token: str) -> VerifiedIdentity:
         """Verify a control-plane token and apply the aud↔scope policy.
 
@@ -380,6 +440,7 @@ class JwtTokenManager:
             role=claims.claims.get("role", "user"),
             audience=endpoint,
             job_id=None if is_proxy_scope else claims.claims.get("job_id"),
+            attempt_uid=None if is_proxy_scope else claims.claims.get("attempt_uid"),
         )
 
 
@@ -470,29 +531,38 @@ class RolePolicy:
     """
 
     admins: frozenset[str]
-    default_role: str
+    default_role: str | None
     user_roles: Mapping[str, str] = dataclasses.field(default_factory=dict)
 
-    def role_for(self, user_id: str) -> str:
+    def explicit_role_for(self, user_id: str) -> str | None:
         if user_id == WORKER_USER:
             return WORKER_ROLE
         if user_id in self.user_roles:
             return self.user_roles[user_id]
         if user_id in self.admins:
             return ADMIN_ROLE
+        return None
+
+    def role_for(self, user_id: str) -> str | None:
+        explicit = self.explicit_role_for(user_id)
+        if explicit is not None:
+            return explicit
         return self.default_role
 
 
 def _build_role_policy(auth_config: AuthConfig | None, provider: str | None) -> RolePolicy:
     """Build the in-memory :class:`RolePolicy` from ``auth_config``.
 
-    ``default_role`` is the IAP ``unprovisioned_role`` for an iap provider and
-    ``"user"`` otherwise (cidr, null-auth); the cidr/null-auth default is never
-    consulted since those identities are assigned by the auth chain.
+    ``default_role`` is the IAP or CF Access ``unprovisioned_role`` for those
+    providers (``None`` for CF Access by default, failing closed) and ``"user"``
+    otherwise (cidr, null-auth).
     """
     admins = frozenset(auth_config.admin_users) if auth_config is not None else frozenset()
+    default_role: str | None
     if provider == "iap" and auth_config is not None and auth_config.iap is not None:
         default_role = auth_config.iap.unprovisioned_role
+    elif provider == "cf_access" and auth_config is not None and auth_config.cf_access is not None:
+        default_role = auth_config.cf_access.unprovisioned_role
     else:
         default_role = DEFAULT_USER_ROLE
     user_roles = dict(auth_config.user_roles) if auth_config is not None else {}
@@ -511,11 +581,16 @@ class ControllerAuth:
     verifier: TokenVerifier | None = None
     provider: str | None = None
     worker_token_provider: TokenProvider | None = None
+    # Mints this controller's Finelog JWTs (``aud="finelog"``, ``sub`` = cluster name).
+    finelog_token_provider: TokenProvider | None = None
     jwt_manager: JwtTokenManager | None = None
     optional: bool = False
     # Verifies IAP's signed-header assertion to authenticate tokenless callers
     # behind IAP (only when an IAP signed_header_audience is set).
     iap_assertion_verifier: IapAssertionVerifier | None = None
+    # Verifies Cloudflare Access's signed JWT assertion (header or cookie) when
+    # auth.cf_access is configured.
+    cf_access_assertion_verifier: CfAccessAssertionVerifier | None = None
     # Direct transport peers inside these CIDRs authenticate as anonymous
     # admin (network-location trust; forwarded requests never match).
     trusted_cidrs: tuple[str, ...] = ()
@@ -526,7 +601,12 @@ class ControllerAuth:
     # verifier that checks it is folded into ``verifier``.
     allowed_submitters: tuple[str, ...] = ()
     iap_audience: str | None = None
+    cf_access_config: CfAccessAuthConfig | None = None
     federation_keys: dict[str, str] = dataclasses.field(default_factory=dict)
+    storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
+    openbao_api_addr: str = ""
+    cluster_name: str = ""
+    secret_group_members: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
     @property
     def worker_token(self) -> str | None:
@@ -555,6 +635,7 @@ def request_auth_policy(auth: ControllerAuth | None) -> RequestAuthPolicy:
     return RequestAuthPolicy.enforcing(
         verifier=auth.verifier,
         iap_assertion_verifier=auth.iap_assertion_verifier,
+        cf_access_assertion_verifier=auth.cf_access_assertion_verifier,
         trusted_cidrs=auth.trusted_cidrs,
         optional=auth.optional,
     )
@@ -667,6 +748,12 @@ def create_controller_auth(
     worker_token_provider = RefreshingTokenProvider(
         mint_worker_token(jwt_mgr), lambda _token: mint_worker_token(jwt_mgr)
     )
+    finelog_token_provider = build_finelog_token_provider(
+        jwt_mgr.signer,
+        jwt_mgr.signer.issuer,
+        ttl_seconds=FINELOG_TOKEN_TTL_SECONDS,
+        refresh_margin=FINELOG_TOKEN_REFRESH_MARGIN_SECONDS,
+    )
 
     # Inbound federation trust: a dedicated verifier over the configured peer keys.
     # When present, the request verifier accepts both control-plane tokens and (via
@@ -674,6 +761,13 @@ def create_controller_auth(
     federation_peers = dict(auth_config.federation_peers) if auth_config is not None else {}
     federation_verifier = FederationTokenVerifier(federation_peers) if federation_peers else None
     allowed_submitters = tuple(auth_config.allowed_submitters) if auth_config is not None else ()
+    storage_credentials_broker = auth_config.storage_credentials_broker if auth_config is not None else None
+    openbao_api_addr = auth_config.openbao_api_addr if auth_config is not None else ""
+    secret_group_members = (
+        {group: tuple(members) for group, members in auth_config.secret_group_members.items()}
+        if auth_config is not None
+        else {}
+    )
     request_verifier: TokenVerifier = (
         _ControlPlaneOrFederationVerifier(jwt_mgr, federation_verifier) if federation_verifier is not None else jwt_mgr
     )
@@ -685,10 +779,15 @@ def create_controller_auth(
         return ControllerAuth(
             verifier=request_verifier,
             worker_token_provider=worker_token_provider,
+            finelog_token_provider=finelog_token_provider,
             jwt_manager=jwt_mgr,
             role_policy=_build_role_policy(auth_config, None),
             allowed_submitters=allowed_submitters,
             federation_keys=federation_peers,
+            storage_credentials_broker=storage_credentials_broker,
+            openbao_api_addr=openbao_api_addr,
+            cluster_name=cluster_name,
+            secret_group_members=secret_group_members,
         )
 
     provider = auth_config.provider_kind() or CIDR_PROVIDER
@@ -701,11 +800,46 @@ def create_controller_auth(
     # in-memory RolePolicy (explicit roles, then admins, then unprovisioned_role).
     # No DB, no cache.
     iap_assertion_verifier: IapAssertionVerifier | None = None
+    signed_header_audience: str | None = None
     if provider == "iap":
+        assert auth_config.iap is not None
         signed_header_audience = auth_config.iap.signed_header_audience
         if not signed_header_audience:
             raise ValueError("IAP auth config requires signed_header_audience (the IAP assertion audience)")
         iap_assertion_verifier = IapAssertionVerifier(signed_header_audience, role_resolver=role_policy.role_for)
+
+    cf_access_assertion_verifier: CfAccessAssertionVerifier | None = None
+    if provider == "cf_access":
+        assert auth_config.cf_access is not None
+        cf = auth_config.cf_access
+        if not cf.team_domain:
+            raise ValueError("CF Access auth config requires team_domain")
+        if not cf.audience:
+            raise ValueError("CF Access auth config requires audience")
+        allowed_domains = frozenset(d.strip().lower().lstrip("@") for d in cf.allowed_domains if d.strip())
+
+        def _cf_role_resolver(identity: str) -> str | None:
+            explicit = role_policy.explicit_role_for(identity)
+            if explicit is not None:
+                return explicit
+            if "@" in identity:
+                _, _, domain = identity.rpartition("@")
+                if domain in allowed_domains:
+                    return cf.domain_role
+                return cf.unprovisioned_role
+            return None
+
+        cf_access_assertion_verifier = CfAccessAssertionVerifier(
+            team_domain=cf.team_domain,
+            audience=cf.audience,
+            role_resolver=_cf_role_resolver,
+            allowed_domains=cf.allowed_domains,
+            service_tokens={
+                common_name: CfAccessServiceToken(user_id=entry.user_id, role=entry.role)
+                for common_name, entry in cf.service_tokens.items()
+            },
+            domain_role=cf.domain_role,
+        )
 
     optional = auth_config.optional
     # Only the CIDR count is logged: CodeQL's sensitive-data heuristics treat
@@ -722,14 +856,21 @@ def create_controller_auth(
         verifier=request_verifier,
         provider=provider,
         worker_token_provider=worker_token_provider,
+        finelog_token_provider=finelog_token_provider,
         jwt_manager=jwt_mgr,
         optional=optional,
         iap_assertion_verifier=iap_assertion_verifier,
+        cf_access_assertion_verifier=cf_access_assertion_verifier,
         trusted_cidrs=tuple(auth_config.trusted_cidrs),
         role_policy=role_policy,
         allowed_submitters=allowed_submitters,
         iap_audience=signed_header_audience if provider == "iap" else None,
+        cf_access_config=auth_config.cf_access if provider == "cf_access" else None,
         federation_keys=federation_peers,
+        storage_credentials_broker=storage_credentials_broker,
+        openbao_api_addr=openbao_api_addr,
+        cluster_name=cluster_name,
+        secret_group_members=secret_group_members,
     )
 
 

@@ -276,13 +276,6 @@ def test_the_mounted_api_serves_what_the_reconciler_committed(engine, records, d
         evaldash_app.migrate(migration_connection)
     monkeypatch.setenv("RECORDS_PREFIXES", records)
     monkeypatch.delenv("EVALDASH_STORE", raising=False)
-    monkeypatch.setenv("EVALDASH_INGEST_JOB", "projects/hai-gcp-models/locations/us-central1/jobs/marina-evaldash")
-    triggered = []
-    monkeypatch.setattr(
-        evaldash_app,
-        "trigger_cloud_run_job",
-        lambda job: triggered.append(job) or "operations/evaldash-ingest",
-    )
     services = SourceServices(name=APP, data_url="memory://evaldash", database=UrlDatabase(url=database_url))
 
     api = evaldash_app.create_api(services)
@@ -294,9 +287,8 @@ def test_the_mounted_api_serves_what_the_reconciler_committed(engine, records, d
         )
         assert asyncio.run(ingestor.run_once()) == ()
         response = client.post("/refresh")
-        assert response.status_code == 202
+        assert response.status_code == 200
         assert response.json()["store"]["backend"] == "postgres"
-        assert triggered == ["projects/hai-gcp-models/locations/us-central1/jobs/marina-evaldash"]
 
         runs = client.get("/catalog", params={"view": "runs", "limit": 100}).json()["rows"]
         assert len(runs) == 21

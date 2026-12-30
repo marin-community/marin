@@ -14,7 +14,7 @@ from typing import Literal
 
 from fray.types import ResourceConfig
 from levanter.checkpoint import discover_checkpoint_candidates
-from levanter.grug.grug_moe import ShadowExperts
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
 from levanter.infra.cli_helpers import get_git_commit
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply
 from marin.execution.remote import remote
@@ -43,7 +43,7 @@ from experiments.grug.moe_hero_ep.ops.export_cpu import (
 from experiments.grug.moe_hero_ep.ops.upload_hf import write_tokenizer_metadata
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
-from experiments.sft.launcher import sft_child_resources
+from experiments.sft.launcher import PreparedData, sft_child_resources
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -61,14 +61,22 @@ class MochiSFT:
     capacity_factor: float
     shadow_experts: ShadowExperts | None
     version: str
-    source_revision: str
+    source_revision: str | None
+    """The commit that trained the pinned run; ``None`` takes the submission's commit."""
     export_resources: ResourceConfig
     tokenizer_uri: str
     tokenizer_revision: str
     checkpoints: Literal["periodic", "final", "none"]
+    overflow_rounds: OverflowRounds | None = None
     stop_after_steps: int | None = None
     eval_every: int = 0
     expert_placement: ExpertPlacement | None = None
+    prepared_data: PreparedData | None = None
+    """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
+    updates: int | None = None
+    """The schedule length on ``prepared_data``, which defines no epoch."""
+    expert_bank_lr_multiplier: float = 1.0
+    """Scales ``muon_lr`` for the routed expert banks only."""
 
     def trained(
         self,
@@ -127,12 +135,16 @@ class MochiSFT:
             router_bias_mode=self.router_bias_mode,
             capacity_factor=self.capacity_factor,
             shadow_experts=self.shadow_experts,
+            overflow_rounds=self.overflow_rounds,
             stop_after_steps=self.stop_after_steps,
             eval_every=self.eval_every,
             expert_placement=self.expert_placement,
             version=self.version,
             resources=resources,
             checkpoints=self.checkpoints,
+            prepared_data=self.prepared_data,
+            updates=self.updates,
+            expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
         )
         if prefix is None:
             return step
@@ -150,13 +162,14 @@ class MochiSFT:
         source_revision = self.source_revision
         export_resources = self.export_resources
         export_fn: Callable[..., None] = _export_final_sft
-        if self.checkpoints == "final":
+        if source_revision is None or self.checkpoints == "final":
             try:
                 source_revision = os.environ.get("GIT_COMMIT") or get_git_commit()
             except (CalledProcessError, OSError) as error:
                 raise ValueError("Set GIT_COMMIT to the source revision when exporting a new Mochi SFT run") from error
             if not source_revision:
-                raise ValueError("A final Mochi SFT export requires the submission's source revision")
+                raise ValueError("A new Mochi SFT export requires the submission's source revision")
+        if self.checkpoints == "final":
             # A final-only checkpoint can store a whole expert bank in one native chunk.
             gib = 1024**3
             reservation_increment = 64 * gib
@@ -212,12 +225,18 @@ def _export_final_sft(
     # Export identity omits the training-only shadow option.
     model = sft_model_config(capacity_factor, None)
     destination = StoragePath(output) / relative_path
-    config = CpuExportConfig(
-        final.path, digest(final.metadata), model, str(destination), source_revision, read_host_budget_bytes
-    )
     with TemporaryDirectory() as directory:
         metadata = Path(directory)
-        write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        generation_config = write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        config = CpuExportConfig(
+            checkpoint=final.path,
+            metadata_digest=digest(final.metadata),
+            model=model,
+            destination=str(destination),
+            source_revision=source_revision,
+            generation_config=generation_config,
+            read_host_budget_bytes=read_host_budget_bytes,
+        )
         export(config, accept_completed=True)
         for path in metadata.rglob("*"):
             relative = path.relative_to(metadata)

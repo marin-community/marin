@@ -10,18 +10,12 @@ from pathlib import Path
 
 import pytest
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec
+from shellbox.task import MachineFactory
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
-from taskcompendium.models import (
-    CommandSemantics,
-    EnvironmentRequirements,
-    GraderMachine,
-    ResourceGroups,
-    ScriptGrader,
-    Source,
-)
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -42,15 +36,15 @@ print(float(numeric_literal(Path('/app/answer.txt').read_text()) == 12))
 
 
 @dataclass(frozen=True)
-class DelegatingLocalFactory:
+class DelegatingLocalFactory(MachineFactory):
     base: MachineFactory
 
     @property
     def backend(self) -> Backend:
         return Backend.LOCAL
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self.base.check_environment(requirements, spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return self.base.matches(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         return await self.base.create(replace(spec, env={**spec.env, "WRAPPER_MARKER": "wrapped"}))

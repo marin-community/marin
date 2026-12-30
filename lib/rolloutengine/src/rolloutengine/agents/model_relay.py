@@ -159,8 +159,9 @@ class ModelRelay:
 
     A context rejection answers with an OpenAI ``context_length_exceeded`` error, so the agent can compact and
     retry. A request after the end of the attempt waits for the cleanup, then gets a 503 response. An
-    authentication failure of ``tokenize`` answers as one; any other failure answers with a 502 response, and
-    ``upstream_failure`` keeps the first such failure.
+    authentication failure of ``tokenize`` answers as one. Any other failure of ``tokenize`` or ``complete``, such
+    as a chat request sent while another one runs, answers with a 502 response. ``upstream_failure`` keeps the latest
+    such failure until a chat request that starts after it completes.
     """
 
     complete: AgentCompletion
@@ -182,12 +183,21 @@ class ModelRelay:
             return await self._tokenize(payload)
         if payload.get("n", 1) != 1:
             return HttpResponse(400, b'{"error":"one completion per request is required"}')
+        prompt = chat_prompt(payload)
+        earlier_failure = self.upstream_failure
         try:
-            turn = await self.complete(chat_prompt(payload))
+            turn = await self.complete(prompt)
         except ContextWindowExceeded:
             return CONTEXT_LENGTH_RESPONSE
         except RolloutEnded:
             return ENDED_RESPONSE
+        except Exception as error:
+            # The HTTP service logs the error and answers with a 502 response.
+            self.upstream_failure = error
+            raise
+        if self.upstream_failure is earlier_failure:
+            # The agent recovered. A failure recorded while this request ran is of a later request, so keep it.
+            self.upstream_failure = None
         completion = chat_completion(turn, str(payload.get("model", "")))
         if payload.get("stream") is True:
             return HttpResponse(200, completion_events(completion), "text/event-stream")
@@ -201,25 +211,27 @@ class ModelRelay:
         except openai.APIStatusError as error:
             response = upstream_error(error.status_code, error.response.content)
             if response is FAILED_RESPONSE:
-                self._record_failure(error)
+                self.upstream_failure = error
             return response
         except PromptTokenizationError as error:
             response = upstream_error(error.status_code or 500, b"{}")
             if response is FAILED_RESPONSE:
-                self._record_failure(error)
+                self.upstream_failure = error
             return response
         except openai.APIError as error:
-            self._record_failure(error)
+            self.upstream_failure = error
             return FAILED_RESPONSE
         return HttpResponse(200, json.dumps(tokens).encode())
 
-    def _record_failure(self, error: Exception) -> None:
-        if self.upstream_failure is None:
-            self.upstream_failure = error
-
 
 @asynccontextmanager
-async def serve_model_relay(machine: Machine, relay: ModelRelay, *, port: int) -> AsyncIterator[str]:
+async def serve_model_relay(
+    machine: Machine,
+    relay: ModelRelay,
+    *,
+    port: int,
+    request_timeout: float | None = None,
+) -> AsyncIterator[str]:
     """Serve ``relay`` at ``http://127.0.0.1:{port}`` inside ``machine`` until the context exits.
 
     The machine must support persistent process sessions and run ``python3``. A failure of the relay's transport
@@ -230,7 +242,9 @@ async def serve_model_relay(machine: Machine, relay: ModelRelay, *, port: int) -
     """
     try:
         async with asyncio.TaskGroup() as services:
-            async with serve_http(machine, relay.handle, port=port, task_group=services) as url:
+            async with serve_http(
+                machine, relay.handle, port=port, task_group=services, request_timeout=request_timeout
+            ) as url:
                 yield url
     except BaseExceptionGroup as group:
         # The task group wraps the one failure of the body or of the relay's transport; raise it as it is.

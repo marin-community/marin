@@ -95,7 +95,11 @@ def test_run_search_draft_preserves_pagination_history(journey: Journey) -> None
 
 def test_eval_detail_links_to_the_native_marina_attempt(journey: Journey) -> None:
     journey.visit("/runs/snowball-2026.07.20-mmlu")
-    link = journey.page.get_by_role("link", name="RL attempt wanted")
+    link = journey.page.get_by_role("link", name="RL attempt wanted · Step 0")
     expect(link).to_have_attribute(
-        "href", "/a/6c971887-1e22-45b1-9dcb-dd775829df57/#run=native%2Ffixture&attempt=wanted"
+        "href",
+        "https://applets.marina.oa.dev/a/6c971887-1e22-45b1-9dcb-dd775829df57/#run=native%2Ffixture&attempt=wanted",
     )
+    journey.visit("/runs?view=runs&rl_run=native%2Ffixture&rl_attempt=wanted&rl_step=0")
+    expect(journey.page.get_by_role("button", name="Remove rl attempt filter")).to_be_visible()
+    expect(journey.page.get_by_role("button", name="Remove rl step filter")).to_be_visible()

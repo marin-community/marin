@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
 
@@ -17,10 +19,8 @@ from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
@@ -458,6 +458,46 @@ def test_only_schema_0_30_upgrades():
     payload["schema_version"] = "0.29"
     with pytest.raises(ValidationError, match=r"Unsupported TaskSpec schema: 0\.29"):
         TaskSpec.model_validate(payload)
+
+
+def test_schema_0_30_nulls_from_a_sibling_publisher_are_dropped_but_values_fail():
+    """Sibling-schema publishers serialize fields this schema never defined as explicit nulls."""
+    payload = json.loads(TASK_SPEC_0_30.read_text())[0]
+    payload["integrity_contract"] = None
+    payload["execution_requirements"] = None
+    payload["verifier_execution_requirements"] = None
+    payload["completion_protocol"] = None
+    baseline = TaskSpec.model_validate(json.loads(TASK_SPEC_0_30.read_text())[0])
+    assert TaskSpec.model_validate(payload) == baseline
+
+    payload["execution_requirements"] = {"agent_timeout_sec": 60}
+    with pytest.raises(ValidationError, match=r"execution_requirements\s+Extra inputs"):
+        TaskSpec.model_validate(payload)
+
+
+def test_a_published_null_on_a_non_nullable_grader_field_takes_the_schema_default():
+    """A sibling publisher's explicit null carries no data; a nullable field keeps its null."""
+    script = ScriptGrader(
+        argv=("python", "/tests/grade.py"),
+        placement=GraderMachine(environment=GRADING_ENVIRONMENT),
+        answer_path=None,
+    )
+    published = TaskSpec(
+        id="schema-null-grader",
+        context=ConversationInput(events=(TextMessage(role="user", content="Repair the project."),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=script,
+        source=Source(dataset="org/project", revision="pinned-revision", row="0", importer_revision="1"),
+    )
+    payload = json.loads(published.model_dump_json())
+    payload["grader"]["timeout"] = None
+    payload["grader"]["answer_path"] = None
+
+    restored = TaskSpec.model_validate(payload)
+
+    assert restored.grader == script
 
 
 def test_grading_trace_keeps_an_empty_model_reply_that_a_source_conversation_rejects():

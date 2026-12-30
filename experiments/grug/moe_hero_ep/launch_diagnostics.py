@@ -227,7 +227,7 @@ def build_diagnostic_run(
     if pooled and model.pooled_transport_capacity_factor is None:
         raise AssertionError("the pooled-wave hero requires a transport capacity factor")
     backend_tag = model.moe_implementation.replace("_", "-")
-    capacity_tag = f"capacity-{model.capacity_factor:g}"
+    capacity_tag = "dropless" if model.capacity_factor is None else f"capacity-{model.capacity_factor:g}"
     # Only the pooled transport has a receiver capacity of its own to report.
     transport_capacity_tags = (f"transport-capacity-{model.pooled_transport_capacity_factor:g}",) if pooled else ()
     wave_tag = f"expert-waves-{model.num_expert_waves}"

@@ -130,11 +130,18 @@ class RolloutReader:
 
 
 @dataclass(frozen=True)
-class MemoryRolloutWriter:
-    """Store payloads in Ray's object store, owned by the writing process, and commit their verdicts."""
+class _BufferWriter:
 
     buffer: ActorHandle
     content_policy: RolloutContentPolicy
+
+    async def finish_response(self, lease_id: str, index: int) -> None:
+        await self.buffer.finish_response.remote(lease_id, index)
+
+
+@dataclass(frozen=True)
+class MemoryRolloutWriter(_BufferWriter):
+    """Store payloads in Ray's object store, owned by the writing process, and commit their verdicts."""
 
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None:
         verdict = self.content_policy.verdict(group)
@@ -178,11 +185,9 @@ class MemoryPayloads:
 
 
 @dataclass(frozen=True)
-class ObjectStoreRolloutWriter:
+class ObjectStoreRolloutWriter(_BufferWriter):
     """Write each trainable group to its own object, then commit its verdict with the object's URI."""
 
-    buffer: ActorHandle
-    content_policy: RolloutContentPolicy
     object_store_root: str
 
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None:

@@ -13,7 +13,7 @@ from iris.cluster.platforms.k8s.fake import InMemoryK8sService
 from iris.cluster.worker.env_probe import HardwareProbe
 from iris.rpc import job_pb2
 from rigging import telemetry
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 
 NODE_EXPORTER_TEXT = """
 node_memory_MemAvailable_bytes 100
@@ -51,7 +51,7 @@ def reset_telemetry() -> Iterator[None]:
 
 def _transport(monkeypatch: pytest.MonkeyPatch) -> RecordingTelemetryTransport:
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(
         endpoint="http://finelog/v1/telemetry",
         service="iris-node-agent",

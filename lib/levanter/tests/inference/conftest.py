@@ -21,9 +21,10 @@ class _FixedTokenModel(eqx.Module):
     def initial_cache(self, spec, *, dtype):
         return KvPageCache.init(spec, hax.Axis("kv_head", jax.device_count()), hax.Axis("embed", 1), dtype=dtype)
 
-    def decode(self, input_ids, kv_cache, batch_info, pos_ids):
+    def decode(self, input_ids, kv_cache, batch_info, pos_ids, *, logit_positions=None):
+        positions = input_ids if logit_positions is None else logit_positions
         logits = hax.nn.one_hot(self.token_id, self.Vocab, dtype=jnp.float32)
-        return logits.broadcast_axis(input_ids.resolve_axis("position")), kv_cache
+        return logits.broadcast_axis(positions.resolve_axis("position")), kv_cache
 
 
 @pytest.fixture(scope="module")

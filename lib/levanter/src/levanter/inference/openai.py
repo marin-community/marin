@@ -18,7 +18,7 @@ import queue
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import List, Optional, Union
@@ -87,6 +87,7 @@ class InferenceServerConfig:
     seed: int = 42
 
     batch_timeout: float = 0.1  # seconds to wait for more requests before processing batch
+    shutdown_timeout: float = 30.0  # seconds for the inference and batch workers to exit
 
     host: str = "localhost"
     port: int = 0  # auto-assign port
@@ -182,11 +183,17 @@ class InferenceContext:
         self.batch_thread.start()
 
     def shutdown(self):
-        """Signal shutdown and wait for threads to finish"""
+        """Signal shutdown and raise TimeoutError if a worker misses the shared deadline."""
         logger.info("Shutting down inference context.")
         self.shutdown_event.set()
-        self.inference_thread.join(timeout=1)
-        self.batch_thread.join(timeout=1)
+        deadline = time.monotonic() + self.config.shutdown_timeout
+        workers = (("admission", self.inference_thread), ("generation", self.batch_thread))
+        for _, worker in workers:
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        active_workers = [name for name, worker in workers if worker.is_alive()]
+        if active_workers:
+            names = ", ".join(active_workers)
+            raise TimeoutError(f"Inference workers still active after the shutdown deadline: {names}")
 
     def unload(self):
         """Unload the inference model to free up resources."""
@@ -268,31 +275,8 @@ class InferenceContext:
                 continue
 
             batch = InferenceBatch()
-            max_tokens_per_seq = self.engine.config.max_seq_len
             max_tokens_per_batch = self.engine.config.page_size * self.engine.config.max_pages  # type: ignore
-            logger.info(f"Max tokens per seq: {max_tokens_per_seq}, per batch: {max_tokens_per_batch}")
-
             for r in requests:
-                if len(r.prompt_tokens) > max_tokens_per_seq:
-                    # slice down requests that are too long
-                    logger.warning(
-                        "Request %s prompt too long (%d tokens), truncating to last %d tokens",
-                        r.request_id,
-                        len(r.prompt_tokens),
-                        max_tokens_per_seq,
-                    )
-                    r.prompt_tokens = r.prompt_tokens[-max_tokens_per_seq:]
-
-                if r.n_generations > self.engine.config.max_seqs:
-                    # fail requests that are too large
-                    error_msg = (
-                        f"Request {r.request_id} has n={r.n_generations} which exceeds "
-                        f"the maximum allowed {self.engine.config.max_seqs}"
-                    )
-                    logger.error(error_msg)
-                    r.future.get_loop().call_soon_threadsafe(r.future.set_exception, ValueError(error_msg))
-                    continue
-
                 if (
                     batch.num_seqs() + r.n_generations <= self.engine.config.max_seqs
                     and batch.total_tokens() + (len(r.prompt_tokens) + r.max_tokens) <= max_tokens_per_batch
@@ -572,6 +556,8 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                         f"max_seq_len={ctx.config.service.max_seq_len}"
                     ),
                 )
+            if error := ctx.config.service.prompt_length_error(len(prompt_tokens)):
+                raise HTTPException(status_code=400, detail=error)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -737,6 +723,8 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
             request.chat_template_kwargs,
         )
 
+        if error := ctx.config.service.prompt_length_error(len(prompt_tokens)):
+            raise HTTPException(status_code=400, detail=error)
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
         num_choices = request.n or 1
         if error := _generation_options_error(ctx.config.service, num_choices, stop_tokens, ctx.model.Vocab.size):
@@ -744,9 +732,10 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
 
         # Create future and submit request
         future: asyncio.Future = asyncio.Future()
+        max_tokens = request.max_completion_tokens if request.max_completion_tokens is not None else request.max_tokens
         ctx.submit_request(
             prompt_tokens=prompt_tokens,
-            max_tokens=request.max_tokens,
+            max_tokens=max_tokens,
             temperature=request.temperature,
             top_p=request.top_p,
             stop_tokens=stop_tokens,
@@ -842,13 +831,9 @@ class _GrpcInference:
         stops = [list(sequence.token_ids) for sequence in request.stop_sequences]
 
         config = ctx.engine.config
-        max_prefill_size = config.max_prefill_size or ctx.model.Pos.size
-        if (
-            not prompt
-            or not max_tokens
-            or len(prompt) + max_tokens > config.max_seq_len
-            or len(prompt) > max_prefill_size
-        ):
+        if error := config.prompt_length_error(len(prompt)):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, error)
+        if not max_tokens or len(prompt) + max_tokens > config.max_seq_len:
             await context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT, "Prompt and generation must fit the configured context"
             )
@@ -867,8 +852,9 @@ class _GrpcInference:
         try:
             # The inference thread completes the queue's future even when the caller disconnects.
             outputs = await asyncio.shield(future)
-        except ValueError as exc:
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except ValueError:
+            logger.exception("Generation failed after request validation")
+            await context.abort(grpc.StatusCode.INTERNAL, "Generation failed")
 
         return inference_pb2.GenerateResponse(
             prompt_token_ids=prompt,
@@ -1024,22 +1010,32 @@ class InferenceServer:
         return None
 
     def serve(self):
-        try:
+        with self.shutdown_on_exit():
             logger.info(f"Starting Levanter inference server on {self.config.host}:{self.config.port}")
             self._server = uvicorn.Server(uvicorn.Config(self.app, host=self.config.host, port=self.config.port))
             self._server.run()
-        finally:
-            self.shutdown()
 
     async def serve_async(self):
-        try:
+        with self.shutdown_on_exit():
             logger.info(f"Starting Levanter inference server on {self.config.host}:{self.config.port}")
             config = uvicorn.Config(self.app, host=self.config.host, port=self.config.port)
             self._server = uvicorn.Server(config)
             await self._server.serve()
-        finally:
+
+    @contextmanager
+    def shutdown_on_exit(self) -> collections.abc.Iterator[None]:
+        """Shut down after serving. Log a timeout during error recovery."""
+        try:
+            yield
+        except BaseException:
+            try:
+                self.shutdown()
+            except TimeoutError:
+                logger.exception("Shutdown failed during error recovery")
+            raise
+        else:
             self.shutdown()
 
     def shutdown(self):
-        """Shutdown the inference context."""
+        """Shut down the inference context, raising on a worker timeout."""
         self.inference_context.shutdown()

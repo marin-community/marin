@@ -73,7 +73,8 @@ watch(() => props.step, scrollToStep)
         >
           <span class="w-6 shrink-0 text-right font-mono tabular-nums text-text-muted">{{ item.id }}</span>
           <span class="w-10 shrink-0 text-[10px] uppercase tracking-wider text-text-muted">{{ item.source }}</span>
-          <span class="truncate" :class="item.calls.length ? 'font-mono' : ''">{{ stepSummary(item) }}</span>
+          <span v-if="item.notRun" class="shrink-0 font-semibold text-status-danger" title="The harness ran nothing from this reply">✗</span>
+          <span class="truncate" :class="[item.calls.length ? 'font-mono' : '', item.notRun ? 'text-status-danger' : '']">{{ stepSummary(item) }}</span>
         </a>
       </nav>
 

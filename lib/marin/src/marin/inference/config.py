@@ -8,21 +8,27 @@ Accelerator-heavy serving implementations translate them inside worker jobs.
 """
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, ResourceConfig, TpuConfig
+from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
+from iris.cluster.types import JobCategory
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
 
 from marin.external_dependencies import VllmGpuRelease
+from marin.inference.vllm_release_schema import CUDA_TOOLCHAIN_VERSION_BY_BACKEND
 
 # Worker and isolated vLLM environments use one Python version so cloudpickle
 # and the launched callable stay compatible.
 WORKER_PYTHON_VERSION = "3.12"
+# Iris job tags of every job the inference launcher submits: servers, broker
+# workers, the broker and weight preparation.
+INFERENCE_JOB_TAGS = JobTags(category=JobCategory.INFERENCE)
 # Stock CUDA vLLM runs in an isolated uv-tool environment and does not
 # participate in Marin's workspace dependency resolution.
 DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
@@ -163,6 +169,7 @@ class EffectiveServing:
     pipeline_parallel_size: int
     task_count: int
     max_model_len: int | None
+    expert_parallel_size: int | None = None
 
 
 # This standard set includes families consumed by Marin's inference dashboards or needed for
@@ -221,6 +228,43 @@ class VllmLauncherType(StrEnum):
     PREINSTALLED = "preinstalled"
     CUDA = "cuda"
     TPU = "tpu"
+
+
+UPSTREAM_VLLM_WHEEL_INDEX_BASE = "https://wheels.vllm.ai"
+_GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class UpstreamVllmNightly:
+    """An upstream vLLM main commit whose per-commit wheel index supplies the pinned ``vllm_version``.
+
+    ``torch_backend`` is the CUDA build the commit's wheels were compiled against, for example
+    ``cu132``; it selects the matching PyTorch index. ``cuda_toolchain_version`` pins the CUDA
+    compiler packages to the toolkit that PyTorch build requires, for example ``13.2.78``.
+    """
+
+    commit: str
+    torch_backend: str
+    cuda_toolchain_version: str
+
+    def __post_init__(self) -> None:
+        if not _GIT_COMMIT.fullmatch(self.commit):
+            raise ValueError(f"vLLM nightly commit must be a full 40-character lowercase SHA, got {self.commit!r}")
+        if self.torch_backend not in CUDA_TOOLCHAIN_VERSION_BY_BACKEND:
+            raise ValueError(
+                f"vLLM nightly torch_backend must be one of {sorted(CUDA_TOOLCHAIN_VERSION_BY_BACKEND)}, "
+                f"got {self.torch_backend!r}"
+            )
+        cuda_minor = CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.torch_backend].rsplit(".", 1)[0]
+        if not self.cuda_toolchain_version.startswith(f"{cuda_minor}."):
+            raise ValueError(
+                f"vLLM nightly cuda_toolchain_version {self.cuda_toolchain_version!r} does not match "
+                f"{self.torch_backend} (CUDA {cuda_minor})"
+            )
+
+    @property
+    def index_url(self) -> str:
+        return f"{UPSTREAM_VLLM_WHEEL_INDEX_BASE}/{self.commit}/"
 
 
 class VllmSource(StrEnum):
@@ -282,6 +326,30 @@ class SpeculativeServingConfig:
             },
             separators=(",", ":"),
         )
+
+
+_TOKENIZER_SPEC_USAGE = "--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'."
+
+
+def parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
+    """Split ``org/tokenizer@revision`` into its source and optional pinned revision.
+
+    Raises:
+        ValueError: If ``spec`` is not a valid repository reference.
+    """
+    if spec is None:
+        return None, None
+    # Keep Levanter's JAX and Transformers imports out of this config module, which CPU
+    # coordinators and CLI processes import directly.
+    from levanter.compat.hf_checkpoints import RepoRef  # noqa: PLC0415
+
+    try:
+        reference = RepoRef.from_string(spec)
+    except ValueError as error:
+        raise ValueError(_TOKENIZER_SPEC_USAGE.format(spec=spec)) from error
+    if not reference.model_name_or_path or reference.revision == "":
+        raise ValueError(_TOKENIZER_SPEC_USAGE.format(spec=spec))
+    return reference.model_name_or_path, reference.revision
 
 
 @dataclass(frozen=True)
@@ -365,6 +433,7 @@ class VllmEngineConfig:
     launcher: VllmLauncherType = VllmLauncherType.PREINSTALLED
     source: VllmSource = VllmSource.UPSTREAM
     version: str | None = None
+    nightly: UpstreamVllmNightly | None = None
     release: VllmGpuRelease | None = None
     extra_requirements: tuple[str, ...] = ()
     compilation_cache: VllmCompilationCacheMode = VllmCompilationCacheMode.MANAGED
@@ -387,6 +456,8 @@ class VllmEngineConfig:
             raise ValueError("the Marin vLLM fork source requires the CUDA launcher")
         if self.release is not None and self.source is not VllmSource.MARIN_FORK:
             raise ValueError("a vLLM release pin requires the Marin CUDA fork")
+        if self.nightly is not None and (self.source is not VllmSource.UPSTREAM or self.version is None):
+            raise ValueError("a vLLM nightly pin requires upstream vLLM and an exact version")
         extra_metric_families = _normalize_vllm_metric_families(
             self.extra_metric_families,
             source="VllmEngineConfig.extra_metric_families",
@@ -394,13 +465,31 @@ class VllmEngineConfig:
         object.__setattr__(self, "extra_metric_families", extra_metric_families)
 
 
+DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE = 1
+
+
+def levanter_data_parallel_size(num_chips: int, tensor_parallel_size: int, expert_parallel_size: int) -> int:
+    """Return the data axis width for a Levanter serving mesh."""
+    if min(num_chips, tensor_parallel_size, expert_parallel_size) < 1:
+        raise ValueError("Serving mesh dimensions must be positive")
+    data, remainder = divmod(num_chips, tensor_parallel_size * expert_parallel_size)
+    if remainder:
+        raise ValueError(
+            f"The serving mesh {tensor_parallel_size} x {expert_parallel_size} does not divide {num_chips} chips."
+        )
+    return data
+
+
 @dataclass(frozen=True)
 class LevanterEngineConfig:
     max_seqs: int = 16
     page_size: int = 128
     hbm_utilization: float = 0.8
+    expert_parallel_size: int = DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE
 
     def __post_init__(self) -> None:
+        if self.expert_parallel_size < 1:
+            raise ValueError("expert_parallel_size must be positive")
         if self.max_seqs <= 0:
             raise ValueError("max_seqs must be positive")
         if self.page_size <= 0:

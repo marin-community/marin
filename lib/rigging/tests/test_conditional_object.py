@@ -1,15 +1,18 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import hashlib
+import http.server
 import os
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import MagicMock, patch
 
 import fsspec
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, FlexibleChecksumError
 from rigging.filesystem.conditional_object import (
     ConditionalWriteError,
     GcsConditionalObject,
@@ -244,3 +247,66 @@ def test_s3_conditional_object_reconciles_accepted_put_after_transport_failure(m
     assert version == '"v2"'
     client.put_object.assert_called_once()
     client.get_object.assert_called_once_with(Bucket="bucket", Key="HEAD")
+
+
+@pytest.mark.parametrize(
+    ("expected_statuses", "corrupt_status", "expected_error"),
+    [
+        ([503, 200], None, None),
+        ([503, 200], 200, FlexibleChecksumError),
+        ([503], 503, FlexibleChecksumError),
+        ([403], None, ClientError),
+    ],
+)
+def test_s3_conditional_read_validates_checksums_and_retries_service_errors(
+    monkeypatch, tmp_path, expected_statuses, corrupt_status, expected_error
+):
+    statuses = []
+    bodies = {
+        503: b"<Error><Code>ServiceUnavailable</Code></Error>",
+        403: b"<Error><Code>AccessDenied</Code></Error>",
+        200: b"committed-head",
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status = expected_statuses[0] if not statuses else 200
+            statuses.append(status)
+            body = bodies[status]
+            checksum = hashlib.sha256(b"different-object" if status == corrupt_status else body).digest()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("x-amz-checksum-sha256", base64.b64encode(checksum).decode())
+            self.send_header("ETag", '"head-version"')
+            self.end_headers()
+            self.wfile.write(body)
+
+    # Exercise Rigging's retry policy even when botocore would retry the 503 itself.
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_supported")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "absent"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "absent-config"))
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.setitem(fsspec.config.conf, "s3", {"key": "synthetic-key", "secret": "synthetic-secret"})
+    S3ConditionalObject._client.cache_clear()
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        try:
+            obj = S3ConditionalObject("s3://bucket/HEAD", endpoint_url=f"http://127.0.0.1:{server.server_port}")
+            if expected_error:
+                with pytest.raises(expected_error) as caught:
+                    obj.read()
+                if expected_error is ClientError:
+                    assert caught.value.response["Error"]["Code"] == "AccessDenied"
+            else:
+                result = obj.read()
+                assert result is not None
+                assert result.data == b"committed-head"
+                assert result.version == '"head-version"'
+            assert statuses == expected_statuses
+        finally:
+            server.shutdown()
+            thread.join()
+            S3ConditionalObject._client.cache_clear()

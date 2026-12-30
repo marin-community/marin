@@ -62,6 +62,7 @@ def grade_cause(grade: GradeResult, task: TaskSpec | None = None) -> Cause | Non
         return Cause.VERIFIER_SKIPPED if task is not None and isinstance(task.grader, NoGrader) else Cause.NO_GRADE
     return {
         GradingFailure.GRADER_TIMEOUT: Cause.GRADER_TIMEOUT,
+        GradingFailure.VERIFIER_DEADLINE: Cause.GRADER_TIMEOUT,
         GradingFailure.TIMEOUT: Cause.GRADER_INFRA,
         GradingFailure.MISSING_REWARD: Cause.GRADER_MISSING_REWARD,
         GradingFailure.EMPTY_REWARD: Cause.GRADER_EMPTY_REWARD,

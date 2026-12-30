@@ -23,8 +23,13 @@ from taskcompendium.pipeline.models import RawRow
         ("### Analysis\nAnswer: A\n### Answer\nB", "B"),
         ("### Answer\nAnswer: A", "A"),
         ("Answer: B", "B"),
-        ("I considered A or B.", ""),
+        ("<answer>### Answer\nAnswer: A</answer> Answer: B", "A"),
         ("### Answer\nC", ""),
+        ("### Answer\nB. No", "B"),
+        ("### Answer\n**B**", "B"),
+        ("### Answer: A", "A"),
+        ("### Answer\nA variant is unlikely, so I pick B", "B"),
+        ("### Answer\nAll options fail", ""),
     ],
 )
 def test_final_answer_grading(response, answer):

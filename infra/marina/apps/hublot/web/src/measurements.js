@@ -383,6 +383,33 @@ function dispatchWaitTimes(rows, window) {
   }]]));
 }
 
+// Trials count logical rollouts, including masked results. Retries and projected
+// training rows are not additional trials. Never pair across producers or steps.
+function submissionSeries(rows, window) {
+  const metrics = rows.filter((row) => includes(row, signals.trials) || includes(row, signals.submissionFailure));
+  const batches = bySeries(metrics, (row) => seriesKey(row, { step: row.attributes.step, kind: row.attributes.payload_kind }));
+  const data = [];
+  for (const batch of batches.values()) {
+    const trials = batch.filter((row) => includes(row, signals.trials));
+    const failures = batch.filter((row) => includes(row, signals.submissionFailure));
+    for (const row of failures) {
+      const [point] = points([row], signals.submissionFailure, window);
+      if (!point) continue;
+      const total = trials[0]?.value;
+      const matched = point.step != null && trials.length === 1 && failures.length === 1 &&
+        Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(point.value) &&
+        point.value >= 0 && point.value <= total;
+      data.push({ ...point, trials: matched ? total : null, rate: matched ? 100 * point.value / total : null });
+    }
+  }
+  data.sort((a, b) => a.t - b.t);
+  const rates = data.map((point) => ({ ...point, value: point.rate, failures: point.value }));
+  return {
+    submissionFailure: [plotSeries('submissionFailure', signals.submissionFailure, data)],
+    submissionRate: [plotSeries('submissionRate', { label: 'Submission failures', unit: '%' }, rates)],
+  };
+}
+
 function evaluationSummaries(rows, window) {
   const fields = new Map([
     [signals.evalGraded.filter.metric, 'graded'],
@@ -435,12 +462,12 @@ function decode(row) {
 
 function addPerGpuRates(series, inferenceGpus) {
   if (!Number.isSafeInteger(inferenceGpus) || inferenceGpus <= 0) return;
-  for (const id of ['promptTokens', 'generation']) {
+  for (const id of ['promptTokens', 'generation', 'running']) {
     if (!(id in series)) continue;
     const [total] = series[id];
     const normalized = id + 'PerGpu';
     series[normalized] = total ? [{
-      ...total, id: normalized, unit: 'tokens/s/GPU',
+      ...total, id: normalized, unit: total.unit + '/GPU',
       data: total.data.map((point) => ({
         ...point, value: point.value === null ? null : point.value / inferenceGpus,
       })),
@@ -587,6 +614,7 @@ export function createMeasurements(rawRows, window, configRows = [], inferenceGp
   });
   const series = {};
   for (const [id, signal] of Object.entries(signals)) {
+    if (signal === signals.trials || signal === signals.submissionFailure) continue;
     if (signal.transform !== 'event' && signal.transform !== 'config') {
       series[id] = entriesForSignal(id, signal, rows, window, phases);
     }
@@ -609,7 +637,7 @@ export function createMeasurements(rawRows, window, configRows = [], inferenceGp
   const initial = rows.find((row) => includes(row, signals.sync) && row.attributes.reason === 'initial');
   const supplemental = [...startupPhases(context.startMs, initial && eventDetails(initial)), ...(context.driverPhases ?? [])];
   return {
-    series: { ...series, ...dispatchWaitTimes(rows, window) },
+    series: { ...series, ...dispatchWaitTimes(rows, window), ...submissionSeries(rows, window) },
     phases: [...phases, ...supplemental].sort((a, b) => a.start - b.start),
     events, evaluations: evaluationSummaries(rows, window), configuration,
     batchTarget: Number.isFinite(batchTarget) ? batchTarget : null,
