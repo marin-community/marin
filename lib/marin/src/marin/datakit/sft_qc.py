@@ -111,10 +111,17 @@ SFT_QC_JUDGE_SPEC = JudgeSpec(
     model=SFT_QC_JUDGE_MODEL,
     sampling=JudgeSamplingParams(temperature=0.0),
     max_completion_tokens=2048,
+    incomplete_retry_tokens=16384,
     reasoning_effort="low",
     request_timeout=300.0,
 )
-"""The pinned SFT content reviewer: one JSON verdict per conversation, sampled at temperature zero."""
+"""The pinned SFT content reviewer: one JSON verdict per conversation, sampled at temperature zero.
+
+A completion that runs out of tokens (a long proof or a long agent transcript, where the
+reviewer reasons past the initial budget) is retried once with ``incomplete_retry_tokens``
+instead of counting as inconclusive; the initial budget, the model, the rubric and the
+sampling stay pinned, and the reviewer's served id hashes only those.
+"""
 
 
 def sft_qc_judge_spec_id(spec: JudgeSpec) -> str:
