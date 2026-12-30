@@ -6,7 +6,7 @@
 import json
 import re
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from enum import StrEnum
 from typing import Any, NamedTuple, TypedDict
 
@@ -31,6 +31,7 @@ from marin.datakit.normalize import (
     _make_split_writer,
 )
 from marin.datakit.source_key import DatakitArtifactPath
+from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY
 from marin.execution.step_spec import StepSpec
 
 CHAT_NORMALIZE_VERSION = "2026.09.18.1"
@@ -443,6 +444,25 @@ def normalize_chat_source(
         main_output_dir=normalized.main_output_dir,
         dup_output_dir=normalized.dup_output_dir,
         counters={"conversion": source.counters, "normalization": normalized.counters},
+    )
+
+
+def chat_source_data(record: Mapping[str, Any]) -> ChatSourceData:
+    """Read a chat stage record in either artifact format the chat steps write.
+
+    A source normalized from a :class:`ConvertedChatData` step records both counter
+    groups. A conversion that writes its parquet directly hands the normalization
+    step no conversion counters, so its record carries the normalization group alone
+    and its conversion group stays empty rather than restating counts the artifact
+    does not hold.
+    """
+    if "conversion" in record.get("counters", {}):
+        return ChatSourceData.model_validate(record, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    normalized = NormalizedData.model_validate(record, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    return ChatSourceData(
+        main_output_dir=normalized.main_output_dir,
+        dup_output_dir=normalized.dup_output_dir,
+        counters={"conversion": {}, "normalization": normalized.counters},
     )
 
 

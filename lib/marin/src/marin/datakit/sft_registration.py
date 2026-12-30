@@ -7,7 +7,7 @@ import hashlib
 import json
 import sqlite3
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -47,6 +47,7 @@ from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
 
 from marin.datakit.chat_normalize import (
     ChatSourceData,
+    chat_source_data,
     validate_chat_messages,
     validate_tool_definitions,
 )
@@ -207,13 +208,19 @@ def _row_ids(files: tuple[SftEvidenceReference, ...]) -> Iterator[str]:
                 yield from batch.column("id").to_pylist()
 
 
-def _stage_rows(
-    plan: SftRegistrationPlan,
-    stage: SftStage,
-    record: ArtifactRecord,
-    schema: type[ChatSourceData] | type[NormalizedData] | type[DeconAttributes],
-) -> Iterator[dict[str, Any]]:
-    value = schema.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+_STAGE_READERS: dict[SftStage, Callable[[dict[str, Any]], ChatSourceData | NormalizedData | DeconAttributes]] = {
+    SftStage.CHAT: chat_source_data,
+    SftStage.NORMALIZE: lambda result: NormalizedData.model_validate(
+        result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
+    ),
+    SftStage.DECONTAM: lambda result: DeconAttributes.model_validate(
+        result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
+    ),
+}
+
+
+def _stage_rows(plan: SftRegistrationPlan, stage: SftStage, record: ArtifactRecord) -> Iterator[dict[str, Any]]:
+    value = _STAGE_READERS[stage](record.result)
     manifest = SftFileManifest.model_validate_json(read_pinned(plan.stage_files[stage]))
     actual = {str(path) for path in (StoragePath(value.main_output_dir) / _PARQUET_SHARDS).glob()}
     if actual != {str(StoragePath(ref.uri)) for ref in manifest.files}:
@@ -631,12 +638,12 @@ def _audit_training(
             db.execute("CREATE TABLE marks (id TEXT PRIMARY KEY, contaminated INTEGER NOT NULL)")
             db.execute("CREATE TABLE hits (id TEXT, item_id TEXT)")
             db.execute("CREATE TABLE selected (id TEXT PRIMARY KEY, encoding_sha TEXT UNIQUE NOT NULL)")
-            for row in _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData):
+            for row in _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT]):
                 db.execute("INSERT INTO chat VALUES (?,?)", (row["id"], _chat_digest(row)))
             chat_rows = db.execute("SELECT COUNT(*) FROM chat").fetchone()[0]
-            for row in _stage_rows(plan, SftStage.NORMALIZE, records[SftStage.NORMALIZE], NormalizedData):
+            for row in _stage_rows(plan, SftStage.NORMALIZE, records[SftStage.NORMALIZE]):
                 db.execute("INSERT INTO text VALUES (?,?)", (row["id"], row["source_id"]))
-            for row in _stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM], DeconAttributes):
+            for row in _stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM]):
                 row_id, contaminated = _contamination_mark(row)
                 db.execute("INSERT INTO marks VALUES (?,?)", (row_id, contaminated))
                 matched_items = row["matched_items"]
@@ -676,7 +683,7 @@ def _audit_training(
                 if row["id"] in panel_id_set:
                     messages_by_id[row["id"]] = tuple(row["messages"])
             dropped, duplicate_dropped = _audit_dropped_rows(
-                db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData), processor, template
+                db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT]), processor, template
             )
             if (
                 count != output.rows
@@ -743,9 +750,7 @@ def qualify_sft_variant(
         dropped_rows=training.dropped_rows,
         duplicate_dropped_rows=training.duplicate_dropped_rows,
         chat_rows=training.chat_rows,
-        normalization_counters=ChatSourceData.model_validate(
-            records[SftStage.CHAT].result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
-        ).counters,
+        normalization_counters=chat_source_data(records[SftStage.CHAT].result).counters,
         stage_files=plan.stage_files,
         training_tokens=training.training_tokens,
         supervised_tokens=training.supervised_tokens,
@@ -829,14 +834,13 @@ def _measure_preparation_files(config: SftPreparationInput, root: StoragePath) -
     references = tuple(pin_file(file) for file in sorted(files, key=str))
     raw_count = count_download_rows(references)
     input_manifest = write_file_manifest(root / "input-manifest.json", sorted(files, key=str), raw_count)
-    schemas = {SftStage.CHAT: ChatSourceData, SftStage.NORMALIZE: NormalizedData, SftStage.DECONTAM: DeconAttributes}
     manifests = {}
     datasets_by_stage = {}
-    for stage, schema in schemas.items():
+    for stage in (SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM):
         record = ArtifactRecord.model_validate_json(
             (StoragePath(config.stage_paths[stage]) / RECORD_FILENAME).read_bytes()
         )
-        result = schema.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+        result = _STAGE_READERS[stage](record.result)
         paths = sorted((StoragePath(result.main_output_dir) / _PARQUET_SHARDS).glob(), key=str)
         measured = 0
         for path in paths:

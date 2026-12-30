@@ -14,6 +14,7 @@ from marin.datakit.chat_normalize import (
     ChatSourceData,
     ConvertedChatData,
     _normalize_chat_record,
+    chat_source_data,
     normalize_chat_source,
     normalize_chat_to_parquet,
     validate_chat_messages,
@@ -22,6 +23,7 @@ from marin.datakit.chat_render import render_chat_record
 from marin.datakit.download.coderforge import SOURCE_CHAT_SCHEMA
 from marin.datakit.download.coderforge import transform_chat as transform_coderforge_chat
 from marin.datakit.download.superior_reasoning import STAGES, transform_chat
+from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import read_artifact, write_artifact
 from openai_harmony import Author, Message, Role
 
@@ -62,6 +64,34 @@ def test_chat_source_retains_conversion_drops_and_normalization_counts(tmp_path:
     rows = [row for path in Path(loaded.main_output_dir).glob("*.parquet") for row in pq.read_table(path).to_pylist()]
     assert len(rows) == 1
     assert rows[0]["messages"][-1]["content"] == [{"type": "text", "text": "Answer"}]
+
+
+def test_flat_chat_artifact_reads_as_the_sft_chat_stage_with_no_conversion_counters():
+    """A conversion that writes its parquet directly records only the normalization
+    group; the SFT chat stage still reads it instead of refusing the artifact."""
+    record = NormalizedData(
+        main_output_dir="s3://bucket/normalized/outputs/main",
+        dup_output_dir="s3://bucket/normalized/outputs/dups",
+        counters={"zephyr/records_in": 4, "normalize_chat/records_validated": 4},
+    ).model_dump(mode="json")
+
+    data = chat_source_data(record)
+
+    assert data.main_output_dir == "s3://bucket/normalized/outputs/main"
+    assert data.counters == {
+        "conversion": {},
+        "normalization": {"zephyr/records_in": 4, "normalize_chat/records_validated": 4},
+    }
+
+
+def test_grouped_chat_artifact_keeps_both_counter_groups():
+    record = ChatSourceData(
+        main_output_dir="s3://bucket/normalized/outputs/main",
+        dup_output_dir="s3://bucket/normalized/outputs/dups",
+        counters={"conversion": {"source/chat/quarantined": 2}, "normalization": {"zephyr/records_in": 4}},
+    ).model_dump(mode="json")
+
+    assert chat_source_data(record).counters["conversion"] == {"source/chat/quarantined": 2}
 
 
 def test_normalization_preserves_native_harmony_channels_without_interpreting_text():
