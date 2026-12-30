@@ -9,17 +9,18 @@ Each selection source is matched in memory against the Datakit eval item table
 (:mod:`experiments.post_training.task_curation.decon_shingles`).
 
 The step writes one ``flagged.parquet`` file listing every flagged task digest, its source, its best overlap score,
-and the evals and items it matched. Selection drops the flagged digests before sampling. Only the task-set lock
-command imports this module, so RL launch code that imports :mod:`selection` does not load the Datakit eval code.
+and the evals and items it matched. Selection drops the flagged digests before sampling. Kept separate from
+:mod:`selection` so RL launch code importing selection does not load the Datakit eval code.
 """
 
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-import pyarrow as pa
+from finestore.schema import arrow_schema
 from marin.datakit.decon import ITEMS_SUBDIR
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
+from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import prefix_join
 from taskcompendium.identity import stored_task_digest
 from taskcompendium.models import TaskSpec, TextMessage
@@ -36,6 +37,7 @@ from experiments.post_training.task_curation.decon_shingles import (
     question_shingles,
 )
 from experiments.post_training.task_curation.selection import (
+    DECONTAMINATION_DIGEST_COLUMN,
     DECONTAMINATION_FILENAME,
     HeldoutSource,
     PanelFormat,
@@ -55,15 +57,22 @@ DECONTAMINATION_PREFIX = "rl-data/decontamination"
 ITEMS_BUILT = "2026.11.24"
 # The eval item table and matcher a decontaminated selection was built with; locks record it.
 DECONTAMINATION_VERSION = f"{ITEMS_VERSION}+shingles-v{SHINGLE_RULE_VERSION}"
-FLAGGED_SCHEMA = pa.schema(
-    [
-        ("source_id", pa.string()),
-        ("task_digest", pa.string()),
-        ("max_overlap", pa.float64()),
-        ("matched_evals", pa.list_(pa.string())),
-        ("matched_items", pa.list_(pa.string())),
-    ]
-)
+
+
+class FlaggedTask(BaseModel):
+    """One training task flagged as posing an evaluation question."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
+    task_digest: str
+    max_overlap: float
+    matched_evals: list[str]
+    matched_items: list[str]
+
+
+assert DECONTAMINATION_DIGEST_COLUMN in FlaggedTask.model_fields
+FLAGGED_SCHEMA = arrow_schema(FlaggedTask)
 
 
 def task_text(task: TaskSpec) -> str:
@@ -84,7 +93,7 @@ class DecontaminationConfig:
     version: str = DECONTAMINATION_VERSION
 
 
-def _flagged_rows(source: TaskSource, questions: QuestionShingles) -> Iterator[dict[str, object]]:
+def _flagged_rows(source: TaskSource, questions: QuestionShingles) -> Iterator[FlaggedTask]:
     """The flagged task rows of *source* against *questions*."""
     distinct = list({stored_task_digest(task_json): task_text(task) for task, task_json in source.records()}.items())
     if not distinct:
@@ -94,13 +103,13 @@ def _flagged_rows(source: TaskSource, questions: QuestionShingles) -> Iterator[d
         by_digest.setdefault(distinct[pair.text][0], []).append(pair)
     for digest, pairs in sorted(by_digest.items()):
         ranked = sorted(pairs, key=lambda pair: (-pair.overlap, pair.item_id))
-        yield {
-            "source_id": source.source_id,
-            "task_digest": digest,
-            "max_overlap": ranked[0].overlap,
-            "matched_evals": sorted({pair.eval for pair in ranked}),
-            "matched_items": list(dict.fromkeys(pair.item_id for pair in ranked)),
-        }
+        yield FlaggedTask(
+            source_id=source.source_id,
+            task_digest=digest,
+            max_overlap=ranked[0].overlap,
+            matched_evals=sorted({pair.eval for pair in ranked}),
+            matched_items=list(dict.fromkeys(pair.item_id for pair in ranked)),
+        )
 
 
 def decontaminate(config: DecontaminationConfig) -> None:
@@ -113,7 +122,7 @@ def decontaminate(config: DecontaminationConfig) -> None:
     ]
     questions = question_shingles((*item_questions(prefix_join(config.items, ITEMS_SUBDIR)), *panel))
     inputs: tuple[TaskSource, ...] = (*config.sources, *config.released)
-    flagged = [row for source in inputs for row in _flagged_rows(source, questions)]
+    flagged = [row.model_dump() for source in inputs for row in _flagged_rows(source, questions)]
     write_parquet_file(
         iter(flagged),
         prefix_join(config.output_path, DECONTAMINATION_FILENAME),

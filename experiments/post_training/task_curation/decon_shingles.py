@@ -43,9 +43,8 @@ SHINGLE_RULE_VERSION = 3
 SHINGLE_TOKENS = 5
 MIN_SHINGLES = 8
 MIN_OVERLAP = 0.5
-# On the Polaris tasks of the big-mochi mix this condition flags 123 tasks instead of 227 and raises read precision from
-# 0.32 to 0.61; it misses 58 of 150 flagged hand-labelled NuminaMath rewrites of SuperGPQA questions, which NuminaMath
-# repeats with other numbers (#13172).
+# Downweights stock phrasing shared by many training texts; a higher cut misses real competition problems repeated
+# across a source with other numbers.
 MIN_WEIGHTED_OVERLAP = 0.25
 TEMPLATE_COUNT = 5
 TEMPLATE_SHARE = 0.005

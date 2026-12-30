@@ -81,6 +81,7 @@ FULL_VALIDATION_FILENAME = "full_validation.parquet"
 TASK_MANIFEST_FILENAME = "task_manifest.parquet"
 # Flagged task digests written by the decontamination step.
 DECONTAMINATION_FILENAME = "flagged.parquet"
+DECONTAMINATION_DIGEST_COLUMN = "task_digest"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_JSON_COLUMN = "task_json"
 LOWERED_TASK_SPEC_COLUMN = "lowered_task_spec"
@@ -770,7 +771,7 @@ def _flagged_digests(decontamination: str) -> frozenset[str]:
     path = StoragePath(decontamination) / DECONTAMINATION_FILENAME
     if not path.exists():
         raise ValueError(f"Decontamination artifact {decontamination} has no {DECONTAMINATION_FILENAME}")
-    return frozenset(row["task_digest"] for row in _parquet_rows(path, "task_digest"))
+    return frozenset(row[DECONTAMINATION_DIGEST_COLUMN] for row in _parquet_rows(path, DECONTAMINATION_DIGEST_COLUMN))
 
 
 def prepare(config: SelectionConfig) -> None:
