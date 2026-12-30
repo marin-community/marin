@@ -231,7 +231,8 @@ def test_spend_and_worker_scheduler_use_job_owner():
 
 def test_batch_jobs_share_budget_snapshot_until_next_scheduling_pass(make_controller):
     batch = job_pb2.PRIORITY_BAND_BATCH
-    controller = make_controller(user_budget_defaults=UserBudgetDefaults(budget_limit=6, max_band=batch))
+    # The first assignment alone costs 6 units and crosses the limit.
+    controller = make_controller(user_budget_defaults=UserBudgetDefaults(budget_limit=5, max_band=batch))
     state = ControllerTestState(controller._db, health=controller.worker_health)
     harness = ControllerTestHarness(state)
     harness.add_worker(cpu=4)

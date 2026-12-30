@@ -28,13 +28,19 @@ def test_budget_spend_tracks_running_tasks_and_ignores_pending_or_resource_less_
     assert journey.budget_spent(user) == 0
 
 
-@pytest.mark.parametrize("cap", [job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_SCAVENGER])
-def test_budget_spend_ignores_running_work_in_unbudgeted_bands(journey, cap):
-    """A capped user's band-less job runs at the cap, and BATCH or SCAVENGER work costs no budget."""
+@pytest.mark.parametrize(
+    ("cap", "limit", "expected_spend"),
+    [
+        (job_pb2.PRIORITY_BAND_BATCH, 10_000, 12),
+        (job_pb2.PRIORITY_BAND_BATCH, 0, 0),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, 10_000, 0),
+    ],
+)
+def test_budget_spend_for_jobs_submitted_at_owner_band_cap(journey, cap, limit, expected_spend):
     user = "capped-user"
-    journey.set_budget(user, max_band=cap)
-    job = journey.submit("unbudgeted", user=user, tasks=2)
+    journey.set_budget(user, limit=limit, max_band=cap)
+    job = journey.submit("capped", user=user, tasks=2)
     journey.settle()
 
     assert [journey.task(job[i]).state for i in range(2)] == [job_pb2.TASK_STATE_RUNNING] * 2
-    assert journey.budget_spent(user) == 0
+    assert journey.budget_spent(user) == expected_spend
