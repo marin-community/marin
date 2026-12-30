@@ -430,7 +430,7 @@
       },
       {
         "name": "deepseek-rno",
-        "shards_per_claimant": 4,
+        "shards_per_claimant": 1,
         "teacher": "deepseek",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-deepseek",
