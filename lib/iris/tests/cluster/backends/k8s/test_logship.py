@@ -98,6 +98,33 @@ def test_partial_lines_join_onto_following_full_line():
     assert line.stream == "stdout"
 
 
+def test_carriage_return_redraws_keep_the_last_segment():
+    buffer = _LineBuffer()
+    line = buffer.feed("2026-06-24T12:00:00Z stderr F \rUpload: 10%\rUpload: 55%\rUpload: 90%")
+    assert line is not None
+    assert line.message == "Upload: 90%"
+
+
+def test_carriage_return_in_partial_fragment_drops_earlier_redraws():
+    buffer = _LineBuffer()
+    assert buffer.feed("2026-06-24T12:00:00Z stderr P \rUpload: 10%\rUpload: 5") is None
+    assert buffer.pending == "Upload: 5"
+    line = buffer.feed("2026-06-24T12:00:00Z stderr F 5%")
+    assert line is not None
+    assert line.message == "Upload: 55%"
+
+
+def test_crlf_line_ending_keeps_the_text():
+    buffer = _LineBuffer()
+    line = buffer.feed("2026-06-24T12:00:00Z stdout F done\r")
+    assert line is not None
+    assert line.message == "done"
+    assert buffer.feed("2026-06-24T12:00:00Z stdout P done\r") is None
+    line = buffer.feed("2026-06-24T12:00:00Z stdout F ")
+    assert line is not None
+    assert line.message == "done"
+
+
 # ---------------------------------------------------------------------------
 # IRIS_TASK_ID -> (key, attempt)
 # ---------------------------------------------------------------------------
@@ -183,6 +210,35 @@ def test_tail_ships_full_lines(tmp_path):
     assert by_data["it broke"].source == "stderr"
     assert by_data["it broke"].level == str_to_log_level("ERROR")
     assert all(key == "/u/job/0:1" for key, _batch in writer.batches)
+
+
+def test_tail_ships_progress_redraws_as_one_line(tmp_path):
+    """A record whose message contains carriage returns ships as one entry holding
+    the last redraw, not as an empty entry with the redraws dropped."""
+    log_dir = tmp_path / "iris_pod_uid" / "task"
+    log_dir.mkdir(parents=True)
+    _write_cri_lines(
+        log_dir / "0.log",
+        [
+            "2026-06-24T12:00:00.000000000Z stderr F \rUpload: 10%\rUpload: 100%",
+            "2026-06-24T12:00:01.000000000Z stdout F shard 7: uploaded and verified in 40s",
+        ],
+    )
+
+    writer = FakeLogWriter()
+    stop = threading.Event()
+    shipper = LogShipper(writer, str(tmp_path / "*" / "task"), key="/u/job/0:0", attempt_id=0, stop=stop)
+    thread = _run_shipper_until_drained(shipper)
+    try:
+        wait_for_condition(lambda: len(writer.entries()) >= 2)
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+    assert [(e.source, e.data) for e in writer.entries()] == [
+        ("stderr", "Upload: 100%"),
+        ("stdout", "shard 7: uploaded and verified in 40s"),
+    ]
 
 
 def test_tail_continues_across_rotation_without_duplicates(tmp_path):
