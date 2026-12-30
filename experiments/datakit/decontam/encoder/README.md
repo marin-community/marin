@@ -30,7 +30,8 @@ JSON dump loses about a third of its windows, because `\n` before a word reads a
 
 - The item is its question with its choices. The same question with changed, removed or added
   choices is a copy (`EDITED`, note "choices changed"); the order of the choices does not matter.
-- A changed number, name, condition or asked quantity makes a `VARIANT`, not a copy.
+- A changed number, condition or asked quantity makes a `VARIANT`, not a copy. Points, variables or
+  other letters renamed consistently, with the same answer, are `EDITED`.
 - A short generic stem ("Which of the following is true?") is the item only together with its
   choices; the stem alone is `GENERIC`.
 - An item with a passage is the passage and the question together. The passage alone, or the

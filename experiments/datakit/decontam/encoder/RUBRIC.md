@@ -14,8 +14,9 @@ signs, names, conditions, and what is asked.
 - `COPY`: the excerpt has the eval question itself, complete, with the same content. The choices can
   be present, absent, or in another order. Text before or after the question does not matter.
 - `EDITED`: the same question (it asks the same thing and has the same answer), but the wording is not
-  identical: a word dropped or replaced, a typo, a sentence reordered, harmless text inserted, or the
-  question is cut off but most of it is there and nothing contradicts it.
+  identical: a word dropped or replaced, a typo, a sentence reordered, harmless text inserted, points,
+  variables or other letters renamed consistently through the full question (with the same answer after
+  the same rename), or the question is cut off but most of it is there and nothing contradicts it.
 - `VARIANT`: a different problem made from the same template or source: a number, operator, name or
   condition in the question, or the asked quantity, is changed, or a constraint is added, so the answer
   can differ. Changed choices alone do not make a variant (see below).
@@ -64,8 +65,11 @@ The eval answer is given in `eval_answer`.
 - The document can be a data dump (JSON): a question and its choices stored as fields of one row count
   as shown together.
 - The eval question can be in any language; judge it in that language.
-- Label `VARIANT` when a number, symbol, name or condition of the question is changed, or a requirement
-  is added.
+- Label `VARIANT` when a number, symbol, name or condition of the question is changed so that the answer
+  can differ, or a requirement is added.
+- A consistent rename of letters is `EDITED`. To check it, read the excerpt with the eval question's
+  letters in place of its own, in the conditions and in what is asked. Label `VARIANT` only when a
+  number, a condition or the asked quantity still differs after that.
 - When the document has the eval question unchanged (or with the small edits of `EDITED`) but its
   choices are changed, removed, added or replaced, the question is copied: label `EDITED` and start the
   note with "choices changed". This does not apply to a short generic stem (next rules).
