@@ -36,15 +36,17 @@ from experiments.data_belay.prepare import (
 )
 from experiments.data_belay.results import (
     CHOICE_DIR,
-    CONTROL_SEEDS,
     DILUTION_REFERENCE_SOURCES,
     REFERENCE_SEEDS,
+    WANDB_PROJECT,
+    arm_label,
     arm_metrics,
     arm_mix,
     arm_share,
-    control_run_id,
+    control_run_ids,
     dilution_arm,
     dilution_references,
+    label_accelerator,
     run_exists,
     run_scored,
     treatment_run_id,
@@ -52,6 +54,7 @@ from experiments.data_belay.results import (
 from experiments.grug.fast_track.launch import (
     SEQ_LEN,
     V16384_TOKENIZER,
+    Accelerator,
     baseline_steps,
     h100_ladder_rung,
 )
@@ -61,9 +64,13 @@ from experiments.grug.fast_track.launch import (
 DATA_BELAY_RUNGS = ("d512", "d768", "d1024")
 # The rung whose control seeds set the harm limits at every rung: it has the most seeds.
 HARM_LIMIT_RUNG = "d512"
-# The cluster and Iris band of the runs. prepare's tokenize job runs there too, beside the caches it writes.
+# The cluster of the prepare and score jobs. Its MARIN_PREFIX holds the caches, the runs and the scores that
+# `report` reads. BAND is the Iris band of all Data Belay jobs.
 CLUSTER = "cw-us-east-02a"
 BAND = "batch"
+# The cluster that trains each accelerator's runs. `train` refuses a cluster whose MARIN_PREFIX is not CLUSTER's, so
+# runs on each cluster write to the same RUNS_ROOT, and `score` and `report` read them in one place.
+TRAIN_CLUSTERS = {Accelerator.H100: CLUSTER, Accelerator.GB200: "cw-us-east-08a"}
 # The launcher's --version, which only the run step takes: the validation caches pin their own.
 LAUNCH_VERSION = "2026.09.25"
 # Runs write their outputs here, under the cluster's MARIN_PREFIX, with a 30-day TTL.
@@ -83,13 +90,24 @@ def _tracking_flags(category: str | None, gh_issue: str | None) -> list[str]:
     return [*flags, "--tracking-gh-issue", gh_issue] if gh_issue else flags
 
 
-def train_command(rung: str, run_id: str, flags: list[str], seed: int) -> list[str]:
+def train_command(rung: str, run_id: str, flags: list[str], seed: int, accelerator: Accelerator) -> list[str]:
     """The launch of one run of the dense baseline at ``rung`` plus ``flags``, writing under RUNS_ROOT."""
     return [
         *("uv", "run", "python", "-m", "experiments.grug.fast_track.launch"),
-        *("--size", rung, "--dense", "--save-checkpoints", "--version", LAUNCH_VERSION, *flags),
+        *(
+            "--size",
+            rung,
+            "--dense",
+            "--save-checkpoints",
+            "--version",
+            LAUNCH_VERSION,
+            "--wandb-project",
+            WANDB_PROJECT,
+        ),
+        *flags,
         *("--seed", str(seed), "--run-id", run_id, "--output-path", prefix_join(RUNS_ROOT, run_id)),
-        *("--submit", "--target-cluster", CLUSTER, "--priority", BAND),
+        *("--accelerator", accelerator.value, "--submit"),
+        *("--target-cluster", TRAIN_CLUSTERS[accelerator], "--priority", BAND),
     ]
 
 
@@ -150,13 +168,18 @@ def _dataset_options(command):
     return command
 
 
-def _training_prefix() -> str:
-    """``MARIN_PREFIX`` that the training cluster sets for its tasks: the caches and evals that its runs read."""
-    config = load_config(resolve_cluster_config(CLUSTER, dirs=IRIS_CLUSTER_CONFIG_DIRS))
+def _cluster_prefix(cluster: str) -> str:
+    """``MARIN_PREFIX`` that ``cluster`` sets for its tasks."""
+    config = load_config(resolve_cluster_config(cluster, dirs=IRIS_CLUSTER_CONFIG_DIRS))
     prefix = config.defaults.task_env.get("MARIN_PREFIX")
     if prefix is None:
-        raise click.ClickException(f"cluster {CLUSTER} sets no MARIN_PREFIX in its task_env")
+        raise click.ClickException(f"cluster {cluster} sets no MARIN_PREFIX in its task_env")
     return prefix
+
+
+def _training_prefix() -> str:
+    """``MARIN_PREFIX`` of CLUSTER: the caches and evals that runs read, and the runs and scores that `report` reads."""
+    return _cluster_prefix(CLUSTER)
 
 
 def _choice_root() -> str:
@@ -307,13 +330,21 @@ def prepare_datakit(
     help="The cache path that `prepare` printed; omit for the control. It names the runs and sets the share.",
 )
 @click.option("--num-steps", type=int, default=None, help="Smoke run of this many steps; the run id gets -smoke<N>.")
-@click.option("--submit", is_flag=True, help=f"Submit to {CLUSTER}; without it, print the command.")
+@click.option(
+    "--accelerator",
+    type=click.Choice([a.value for a in Accelerator]),
+    default=Accelerator.H100.value,
+    show_default=True,
+    help="GPU node of the run, on its cluster in TRAIN_CLUSTERS. A GB200 run's label ends in -gb200.",
+)
+@click.option("--submit", is_flag=True, help="Submit the run; without it, print the command.")
 @tracking_options
 def train(
     rung: str,
     seed: int,
     mix_cache: str | None,
     num_steps: int | None,
+    accelerator: str,
     submit: bool,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
@@ -321,8 +352,9 @@ def train(
     """Train one arm of the dense baseline: the control, or the base cache mixed with a prepared cache."""
     # Without --tracking-category the launcher tags the run pre-training.
     flags = ["--eval-policy-answer-bpb", *_tracking_flags(tracking_category, tracking_gh_issue)]
+    node = Accelerator(accelerator)
     if mix_cache is None:
-        run_id = control_run_id(rung, seed)
+        run_id = treatment_run_id(rung, arm_label("control", node), seed)
     else:
         configure_coreweave_s3()
         cache = PreparedCache.read(mix_cache)
@@ -330,12 +362,17 @@ def train(
             cache.check_rung(rung, rung_tokens(rung))
         except ValueError as e:
             raise click.ClickException(str(e)) from e
-        run_id = treatment_run_id(rung, cache.candidate, seed)
+        run_id = treatment_run_id(rung, arm_label(cache.candidate, node), seed)
         flags += ["--mix-cache", cache.train_cache, "--mix-share", str(cache.share)]
     if num_steps is not None:
         run_id += f"-smoke{num_steps}"
         flags += ["--num-steps", str(num_steps)]
-    command = train_command(rung, run_id, flags, seed)
+    train_cluster = TRAIN_CLUSTERS[node]
+    if _cluster_prefix(train_cluster) != _training_prefix():
+        raise click.ClickException(
+            f"{train_cluster} sets another MARIN_PREFIX than {CLUSTER}, so `score` and `report` cannot find its runs"
+        )
+    command = train_command(rung, run_id, flags, seed, node)
     if not submit:
         click.echo(shlex.join(command))
         return
@@ -384,7 +421,7 @@ def report(rung: str, candidate: str, seeds: str, against: str | None) -> None:
     baseline_name = against or "control"
     configure_coreweave_s3()
     choice_root = _choice_root()
-    limits = harm_limits(_control_values(choice_root, HARM_LIMIT_RUNG))
+    limits = harm_limits(_control_values(choice_root, HARM_LIMIT_RUNG, label_accelerator(candidate)))
     result, against_dilution = _rung_result(choice_root, rung, candidate, seed_list, against, limits)
     harm_name = "dilution" if against_dilution else baseline_name
     click.echo(f"{candidate} against {baseline_name} at {rung}: {result.verdict}")
@@ -459,6 +496,12 @@ def _rung_result(
     choice_root: str, rung: str, candidate: str, seeds: list[int], against: str | None, limits: dict[str, float]
 ) -> tuple[RungResult, bool]:
     """The candidate's result at ``rung``, and whether its harm is against the dilution references."""
+    accelerator = label_accelerator(candidate)
+    if against is not None and label_accelerator(against) is not accelerator:
+        raise click.ClickException(
+            f"{candidate} trained on {accelerator} and {against} on {label_accelerator(against)}; "
+            "compare arms on one accelerator"
+        )
     baseline_ids, treatment_ids = _arm_run_ids(rung, candidate, seeds, against)
     share = arm_share(treatment_ids)
     # Against another candidate, both arms give up the same share of the base mix, so the harm is against it too.
@@ -470,7 +513,8 @@ def _rung_result(
     if against is None:
         require_dilution_references(candidate, share, rung)
     dilution = dilution_arm(choice_root, rung, candidate, share) if against is None else None
-    baseline, treatment = arm_metrics(choice_root, rung, baseline_ids), arm_metrics(choice_root, rung, treatment_ids)
+    baseline = arm_metrics(choice_root, rung, accelerator, baseline_ids)
+    treatment = arm_metrics(choice_root, rung, accelerator, treatment_ids)
     return judge(baseline, treatment, limits, dilution), dilution is not None
 
 
@@ -499,7 +543,7 @@ def reference_commands(share: float) -> list[list[str]]:
 def _arm_run_ids(rung: str, candidate: str, seeds: list[int], against: str | None) -> tuple[list[str], list[str]]:
     """Run ids of the baseline arm (the shared control, or ``against``) and of the candidate at ``rung``."""
     if against is None:
-        baseline = [control_run_id(rung, s) for s in CONTROL_SEEDS[rung]]
+        baseline = control_run_ids(rung, label_accelerator(candidate))
     else:
         baseline = [treatment_run_id(rung, against, s) for s in seeds]
     return baseline, [treatment_run_id(rung, candidate, s) for s in seeds]
@@ -507,10 +551,12 @@ def _arm_run_ids(rung: str, candidate: str, seeds: list[int], against: str | Non
 
 @cli.command()
 @click.option("--rung", type=click.Choice(DATA_BELAY_RUNGS), required=True)
-def noise(rung: str) -> None:
-    """Seed spread of the control's group values, and the harm limits it sets; `report` uses those of the d512 rung."""
+@click.option("--accelerator", type=click.Choice([a.value for a in Accelerator]), required=True)
+def noise(rung: str, accelerator: str) -> None:
+    """Seed spread of the control's group values on ``accelerator``, and the harm limits it sets; `report` uses those
+    of the d512 rung."""
     configure_coreweave_s3()
-    control = _control_values(_choice_root(), rung)
+    control = _control_values(_choice_root(), rung, Accelerator(accelerator))
     limits = harm_limits(control)
     click.echo("| group | mean | seed SD | SD / mean | harm limit |")
     click.echo("|---|---:|---:|---:|---:|")
@@ -520,9 +566,9 @@ def noise(rung: str) -> None:
         click.echo(f"| {group} | {mean:.4f} | {sd:.4f} | {sd / mean:.3%} | {limits[group]:.2%} |")
 
 
-def _control_values(choice_root: str, rung: str) -> dict[str, list[float]]:
-    """Each group's value on each of the shared control's seeds at ``rung``."""
-    return arm_metrics(choice_root, rung, [control_run_id(rung, s) for s in CONTROL_SEEDS[rung]])
+def _control_values(choice_root: str, rung: str, accelerator: Accelerator) -> dict[str, list[float]]:
+    """Each group's value on each of the shared control's seeds on ``accelerator`` at ``rung``."""
+    return arm_metrics(choice_root, rung, accelerator, control_run_ids(rung, accelerator))
 
 
 if __name__ == "__main__":
