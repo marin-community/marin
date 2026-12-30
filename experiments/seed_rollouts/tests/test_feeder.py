@@ -459,6 +459,21 @@ def test_residual_stream_uses_measured_unqueued_workers(unqueued, kv_cache_usage
     assert placement.start == (Account.EVAL if expected_width else None)
 
 
+def test_kimi_rno_uses_residual_slots_when_worker_queues_are_empty():
+    route = Route("kimi-rno", "kimi", "cw-rno2a", "/serve/teacher-kimi", 16, 8, fallback_min_concurrency=2)
+    load = replace(
+        WEST_LOAD, workers=5, running=53, waiting=0, unqueued=autoscaler.UnqueuedLoad(5, 53), kv_cache_usage=0.30
+    )
+    budget = {Account.EVAL: 7}
+    standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
+
+    placement = feeder.decide_fallback_stream(
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, fallback_active=False
+    )
+
+    assert (placement.start, placement.concurrency) == (Account.EVAL, 7)
+
+
 @pytest.mark.parametrize(
     ("running", "waiting", "queue_shards", "data", "evaluation", "rl", "eligible", "expected"),
     [

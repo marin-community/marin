@@ -415,7 +415,7 @@ def decide_fallback_stream(
     minimum = route.fallback_min_concurrency
     if minimum is None or decision.reason != "daytona_reserve" or fallback_active:
         return decision
-    measured_unqueued = load.waiting > 0 and load.unqueued is not None
+    measured_unqueued = load.unqueued is not None and load.broker_queue == 0 and load.kv_cache_usage < RECOVERY_KV_LIMIT
     low_load_limit = load.workers * route.running_per_worker / 2
     if not measured_unqueued and load.running > low_load_limit:
         if load.workers > 1 or load.kv_cache_usage >= RECOVERY_KV_LIMIT:
