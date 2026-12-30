@@ -247,6 +247,21 @@ theorem demo (U : Subspace \u211d \u211d) :
     assert statement in row["task"]
 
 
+def test_goedel_legacy_complex_abs_matches_the_workspace_contract():
+    task = """```lean4
+import Mathlib
+
+theorem demo (z : Complex) : Complex.abs z = Complex.abs z := by sorry
+```"""
+    row = lean_workspace_row("GoedelLM:RL_dataset_V2/lean4_revision", task)
+
+    assert row is not None
+    config = json.loads(base64.b64decode(row["verifier_resources"][-1]["source"]["content_base64"]))
+    statement = config["statement"]
+    assert statement == "theorem demo (z : Complex) : (‖·‖ : Complex → Real) z = (‖·‖ : Complex → Real) z :="
+    assert statement in row["task"]
+
+
 def test_goedel_keeps_documented_helper_in_frozen_prefix():
     task = """```lean4
 import Mathlib

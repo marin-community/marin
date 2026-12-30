@@ -71,6 +71,7 @@ PARENTHESIZED_BIG_OPERATOR = re.compile(r"([∑∏]\s+\([^()]+\))\s+in\b")
 KIMINA_OFFICIAL_SOLUTION = re.compile(r"(?m)^## Solution[ \t]*\n\s*## Official\b")
 LEGACY_FINRANK = re.compile(r"(?<![\w.])FiniteDimensional\.finrank\b")
 LEGACY_SUBSPACE = re.compile(r"(?<![\w.])Subspace(?=\s+[\u211d\u211a\u2102]\b)")
+LEGACY_COMPLEX_ABS = re.compile(r"(?<![\w.'])Complex\.abs(?![\w.'])")
 KIMINA_VIETA_HELPER = re.compile(
     r"(lemma vieta_cubic_eq : ∀ x y z, x \+ y \+ z = 3 → x \^ 2 \+ y \^ 2 \+ z \^ 2 = 3 → "
     r"x \^ 3 \+ y \^ 3 \+ z \^ 3 = 3 → x \* y \* z = 1 → CubicEq x ∧ CubicEq y ∧ CubicEq z := by)\s+sorry\b"
@@ -128,6 +129,7 @@ def normalize_goedel_v2(code: str) -> str:
     code = LEGACY_BIG_OPERATOR.sub(r"\1 ∈", code)
     code = LEGACY_FINRANK.sub("Module.finrank", code)
     code = LEGACY_SUBSPACE.sub("Submodule", code)
+    code = LEGACY_COMPLEX_ABS.sub("(‖·‖ : Complex → Real)", code)
     for target, repairs in GOEDEL_V2_SUBTYPE_PROOFS.items():
         if f"theorem {target} " in code:
             for pattern, replacement in repairs:
