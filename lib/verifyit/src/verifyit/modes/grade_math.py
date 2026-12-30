@@ -205,6 +205,9 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
+    # A line break in LaTeX is a space. math-verify's inline pattern stops at one and would then
+    # recover a fragment, such as the last number.
+    text = " ".join(text.splitlines())
     value = _prepare_math_latex(text)
     return _math_verify_parse(
         f"${value}$",
