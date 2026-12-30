@@ -60,6 +60,8 @@ fast-track = "experiments.grug.fast_track.launch:main"
 data-belay = "experiments.data_belay.__main__:cli"
 
 [project.optional-dependencies]
+seed-rollout-verifiers = ["rdkit==2025.9.3"]
+
 # Keep this CUDA stack separate from marin-levanter[gpu] while JaxPP requires
 # JAX <=0.11.0 and Levanter GPU pins 0.11.1. Once those versions align, make
 # this extra depend on marin-levanter[gpu] instead of listing its GPU packages.
