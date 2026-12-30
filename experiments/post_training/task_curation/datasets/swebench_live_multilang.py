@@ -70,7 +70,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.1"
+VERSION = "2026.12.30.2"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -279,11 +279,17 @@ def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
     return (inline_resource(GOLD_PATCH, patch.encode()),)
 
 
+@functools.cache
+def _image_digest(reference: str) -> str:
+    """The digest a tag names now, read once per process for every row that shares the image."""
+    return resolve_image_digest(reference)
+
+
 def _pinned_image(reference: str) -> str:
     """Pin the row's image to the manifest digest the registry serves now."""
     if "@sha256:" in reference:
         return reference
-    return f"{reference}@{resolve_image_digest(reference)}"
+    return f"{reference}@{_image_digest(reference)}"
 
 
 class _RowDefect(Exception):
@@ -342,10 +348,16 @@ def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> 
         touched = ", ".join(sorted({Path(path).suffix or path for path in _patch_paths(fields["gold_patch"])}))
         return unsupported(
             "outside_language",
-            f"{instance_id}: the reference patch changes no {language.split} source file (touches {touched or 'nothing'})",
+            f"{instance_id}: the reference patch changes no {language.split} source file"
+            f" (touches {touched or 'nothing'})",
         )
 
-    image = _pinned_image(fields["image"])
+    try:
+        image = _pinned_image(fields["image"])
+    except (RuntimeError, OSError) as error:
+        # A row whose image the registry no longer serves cannot be graded by anyone, so it is a
+        # defect of the source rather than a task that failed.
+        return source_defect("unresolvable_image", f"{instance_id}: {error}")
     environment = _pinned_environment(image, _setup_commands(fields["rebuild"]))
     return TaskSpec(
         # The row's own instance id keeps the task's identity stable across re-conversions; the

@@ -176,6 +176,17 @@ def test_the_suffixes_of_one_language_do_not_accept_another(monkeypatch):
         assert isinstance(rejection, ImportRejection), language.split
 
 
+def test_a_row_whose_image_the_registry_does_not_serve_is_a_source_defect(monkeypatch):
+    def refuse(reference: str) -> str:
+        raise RuntimeError("no such manifest")
+
+    monkeypatch.setattr(swebench_live_multilang, "_image_digest", refuse)
+    rejection = _convert()
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "unresolvable_image"
+    assert "no such manifest" in rejection.detail
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
