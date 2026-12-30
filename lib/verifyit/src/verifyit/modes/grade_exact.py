@@ -143,6 +143,12 @@ def validate_exact(spec: ExactSpec) -> None:
         raise InvalidTask("exact normalization flags must be booleans")
     if spec.substring and (len(spec.expected) != 1 or not _normalize(spec.expected[0], spec)):
         raise InvalidTask("exact substring expects one nonempty normalized reference")
+    if not isinstance(spec.required_prefix, str):
+        raise InvalidTask("exact required_prefix must be a string")
+    if spec.required_prefix and (
+        len(spec.expected) != 1 or not spec.expected[0].lstrip().startswith(spec.required_prefix) or spec.substring
+    ):
+        raise InvalidTask("exact required_prefix needs one whole reference that starts with the prefix")
     empty_output_policy(spec)
 
 
@@ -154,6 +160,8 @@ def grade_exact_candidate(spec: ExactSpec, candidate: str) -> Reward:
         raise InvalidTask("exact candidate must be text")
     if policy is EmptyOutputPolicy.ZERO and not candidate.strip():
         return scored(0.0, reason="empty_output")
+    if spec.required_prefix and not candidate.lstrip().startswith(spec.required_prefix):
+        return scored(0.0, reason="missing_required_prefix")
     return scored(
         float(_matches(candidate, spec)),
         extracted=candidate.strip()[:MAX_DETAIL_CHARS],
@@ -274,6 +282,8 @@ def grade(spec: ExactSpec, tests_dir: Path, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
+    if spec.required_prefix:
+        return grade_exact_candidate(spec, text)
     boxed = extract_boxed(text)
     candidates = [boxed, text] if boxed is not None else [text]
     result = grade_exact_candidate(spec, candidates[0])

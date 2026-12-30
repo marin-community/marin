@@ -1666,3 +1666,124 @@ def test_grading_time_covers_every_call_a_grade_can_make(fake_judge, spec, repli
     result = grade_judge.grade_judge_candidate(spec, "candidate")
     assert result.status is Status.SCORED
     assert grade_judge.judge_grading_time(spec) == len(fake_judge.requests) * 45.0
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [r"Either \boxed{0} or \boxed{208}.", r"Either \boxed{208} or \boxed{0}.", "The answer is 208 or 0."],
+)
+def test_single_answer_judge_rejects_hedges_without_network(reply: str) -> None:
+    spec = JudgeSpec(references=("208",), require_single_answer=True, require_committed_answer=True)
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+    correct = grade_judge.grade_judge_candidate(spec, r"\boxed{208}", runtime=None)
+
+    assert (result.reward, result.detail["gate"]) == (0.0, "single_answer")
+    assert correct.reward == 1.0
+
+
+@pytest.mark.parametrize("reply", ['{"effect": "3", "speed": "speeds up"}', "Possible values: 3, 0, 2.5"])
+def test_named_judge_checks_fields_before_calling_a_model(reply: str) -> None:
+    spec = JudgeSpec(
+        rubric="checklist",
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+    spec = parse_spec(render_spec(spec))
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+
+
+def test_named_committed_judge_rejects_disavowed_qualitative_field_without_network() -> None:
+    spec = JudgeSpec(
+        rubric="checklist",
+        require_committed_answer=True,
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+    reply = json.dumps({"speed": 3, "effect": "I reject the following conclusion: the fluid speeds up."})
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+
+    assert (result.status, result.reward, result.detail["field"]) == (Status.SCORED, 0.0, "effect")
+
+
+def test_named_judge_replays_a_trailing_field_reversal_through_the_rubric(fake_judge) -> None:
+    fake_judge.replies = ["COMMITTED", "SCORE: 0"]
+    spec = JudgeSpec(
+        rubric="checklist",
+        require_committed_answer=True,
+        answer_fields=(JudgeField("speed", expected="3"), JudgeField("effect", criterion="Speeds up.")),
+    )
+    effect = "The fluid speeds up. That conclusion is false. In fact, it slows down."
+
+    result = grade_judge.grade_judge_candidate(spec, json.dumps({"speed": 3, "effect": effect}))
+
+    assert result.reward == 0.0
+    assert len(fake_judge.requests) == 2
+    assert effect in fake_judge.requests[1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(("field", "score"), [("The fluid speeds up.", 1.0), ("The fluid does not speed up.", 0.0)])
+def test_named_judge_uses_numeric_tolerance_and_only_sends_the_qualitative_field(fake_judge, field: str, score: float):
+    fake_judge.replies = [f"SCORE: {score:.0f}"]
+    spec = JudgeSpec(
+        rubric="checklist",
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+
+    result = grade_judge.grade_judge_candidate(spec, json.dumps({"speed": 3.05, "effect": field}))
+
+    assert result.reward == score
+    payload = fake_judge.requests[0]["messages"][0]["content"]
+    assert field in payload and "3.05" not in payload
+
+
+@pytest.mark.parametrize(("conclusion", "score"), [(False, 0.0), (True, 0.5)])
+def test_proof_style_positive_label_requires_an_explicit_conclusion(fake_judge, conclusion: bool, score: float):
+    fake_judge.replies = [json.dumps({"verdict": "MINOR_GAP", "conclusion_reached": conclusion})]
+    spec = JudgeSpec(
+        references=("A completed proof.",),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scores={"MINOR_GAP": 0.5, "MAJOR_GAP": 0.0},
+        label_scan="json",
+        label_field="verdict",
+        positive_label_requires_true=("conclusion_reached",),
+    )
+
+    reward = grade_judge.grade_judge_candidate(spec, "A proposed argument.")
+
+    assert reward.reward == score
+    assert reward.detail["conclusion_reached"] is conclusion
+
+
+@pytest.mark.parametrize(("endorsement", "score"), [(False, 0.0), (None, 0.0), (True, 1.0)])
+def test_positive_proof_verdict_requires_conclusion_and_endorsement(fake_judge, endorsement, score):
+    verdict = {"verdict": "COMPLETE", "conclusion_reached": True}
+    if endorsement is not None:
+        verdict["solver_endorses_claim"] = endorsement
+    fake_judge.replies = [json.dumps(verdict)]
+    spec = JudgeSpec(
+        references=("The angles have sum 180 degrees.",),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scores={"COMPLETE": 1.0, "WRONG": 0.0},
+        label_scan="json",
+        label_field="verdict",
+        positive_label_requires_true=("conclusion_reached", "solver_endorses_claim"),
+    )
+
+    reward = grade_judge.grade_judge_candidate(spec, "Here is an argument about the angle sum.")
+
+    assert reward.reward == score
+    assert reward.detail["solver_endorses_claim"] is (endorsement is True)

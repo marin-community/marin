@@ -19,6 +19,9 @@ class QualityProfile(StrEnum):
     RESEARCH_CHECKLIST = "research_checklist"
     PHYSICS = "physics"
     WORKSPACE_STATE = "workspace_state"
+    MULTICHALLENGE = "multichallenge"
+    FACTS_GROUNDING = "facts_grounding"
+    MRCR = "mrcr"
 
 
 class QualityCheck(StrEnum):

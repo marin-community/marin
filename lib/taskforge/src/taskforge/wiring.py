@@ -75,7 +75,13 @@ from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
-from taskforge.stages.quality_contract import QUALITY_PROFILE, prepare_proof_draft, prepare_short_answer_draft
+from taskforge.stages.quality_contract import (
+    QUALITY_PROFILE,
+    prepare_binary_judge_draft,
+    prepare_numeric_fields_draft,
+    prepare_proof_draft,
+    prepare_short_answer_draft,
+)
 from taskforge.stages.rules import default_review
 
 
@@ -306,6 +312,9 @@ def build_config(
     prepare_task = {
         QualityProfile.PROOF: prepare_proof_draft,
         QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
+        QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
+        QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
+        QualityProfile.PHYSICS: prepare_numeric_fields_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),

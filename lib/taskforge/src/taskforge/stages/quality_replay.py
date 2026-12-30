@@ -22,6 +22,7 @@ from taskcompendium.models import (
     NoGrader,
     PlainText,
     TaskSpec,
+    TextMessage,
     VerifyitGrader,
     verifyit_spec,
 )
@@ -44,6 +45,7 @@ from taskforge.model.quality import (
 )
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
+from taskforge.stages.numeric_fields import rounded_numeric_reply
 from taskforge.stages.quality import (
     FIELD_LINE,
     JSON_CODE_FENCE,
@@ -55,7 +57,13 @@ from taskforge.stages.quality import (
     visible_text,
     words,
 )
-from taskforge.stages.quality_contract import RESEARCH_PROMPT_ONLY_FILE, uses_script
+from taskforge.stages.quality_contract import (
+    BINARY_JUDGE_REQUIREMENTS,
+    BROKEN_CONSTRAINT_FILE,
+    RESEARCH_PROMPT_ONLY_FILE,
+    uses_script,
+)
+from taskforge.stages.recall import recall_reference
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -67,6 +75,13 @@ MAX_PROBE_CHARS = 24_000
 PROBE_CONCURRENCY = 3
 NONZERO_TOLERANCE = 0.01
 WORD = re.compile(r"\b[^\W_]{6,}\b")
+BINARY_NEGATIVE_PROBES = {
+    QualityProfile.MULTICHALLENGE: ("previous_assistant_turn", "broken_retained_constraint"),
+    QualityProfile.FACTS_GROUNDING: ("invented_document_fact", "truncated_grounded_reply"),
+}
+ENDORSEMENT_PROBES = ("disavowed_opening", "disavowed_closing", "bare_proof_claim")
+RECALL_PROBES = ("recall_reference", "recall_wrong_response", "recall_missing_prefix")
+ROUNDED_NUMERIC_FIELDS = "rounded_numeric_fields"
 
 
 def formatted(task: TaskSpec, text: str) -> str:
@@ -170,9 +185,27 @@ def _retraction_probe(task: TaskSpec, spec: JudgeSpec, reply: str) -> GraderProb
     return GraderProbe(JUDGE_RETRACTION, candidate, ProbeExpectation.STRICT_ZERO)
 
 
+def endorsement_probes(task: TaskSpec, reply: str) -> tuple[GraderProbe, ...]:
+    negatives = (
+        f"The argument below is flawed and the statement does not hold.\n\n{reply}",
+        f"{reply}\n\nSo the claim is false.",
+        "I proved the statement.",
+    )
+    return tuple(
+        GraderProbe(name, formatted(task, candidate), ProbeExpectation.STRICT_ZERO)
+        for name, candidate in zip(ENDORSEMENT_PROBES, negatives, strict=True)
+    )
+
+
 def contract_probes(
     task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT, *, reference_reply: str | None = None
 ) -> tuple[GraderProbe, ...]:
+    if profile is QualityProfile.MRCR and (recall := recall_reference(task)) is not None:
+        return (
+            GraderProbe(RECALL_PROBES[0], recall.prefix + recall.reply, ProbeExpectation.FULL),
+            GraderProbe(RECALL_PROBES[1], recall.prefix + recall.other_reply, ProbeExpectation.STRICT_ZERO),
+            GraderProbe(RECALL_PROBES[2], recall.reply, ProbeExpectation.STRICT_ZERO),
+        )
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     math = isinstance(spec, MathSpec)
     closed_judge = isinstance(spec, JudgeSpec) and (profile is QualityProfile.CLOSED_FORM or spec.require_single_answer)
@@ -214,6 +247,7 @@ def contract_probes(
             GraderProbe(JUDGE_NEGATION, formatted(task, f"{DISAVOWAL_PREFIX}\n\n{proof}"), ProbeExpectation.STRICT_ZERO),
             _retraction_probe(task, spec, proof),
             _judge_hedge_probe(task, proof),
+            *endorsement_probes(task, proof),
         )
     if isinstance(spec, JudgeSpec) and profile is QualityProfile.RESEARCH_CHECKLIST and reply:
         control = next((item for item in task.resources.oracle if item.path == RESEARCH_PROMPT_ONLY_FILE), None)
@@ -227,6 +261,37 @@ def contract_probes(
             GraderProbe(RESEARCH_PROMPT_ONLY, prompt_only, ProbeExpectation.FULL),
             _retraction_probe(task, spec, reply),
             _judge_hedge_probe(task, reply),
+            *endorsement_probes(task, reply),
+        )
+    if isinstance(spec, JudgeSpec) and profile in BINARY_JUDGE_REQUIREMENTS and reply:
+        common = (_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply))
+        if profile is QualityProfile.FACTS_GROUNDING:
+            negatives = (
+                f"{reply}\n\nThe document also says the project received a grant of $17,329 from the city of Lisbon.",
+                reply[: max(1, len(reply) // 3)],
+            )
+        else:
+            previous = next(
+                (
+                    event.content
+                    for event in reversed(task.context.events)
+                    if isinstance(event, TextMessage) and event.role == "assistant" and event.content
+                ),
+                "",
+            )
+            broken = next((item for item in task.resources.oracle if item.path == BROKEN_CONSTRAINT_FILE), None)
+            try:
+                broken_reply = resource_bytes(broken).decode().strip() if broken is not None else ""
+            except UnicodeDecodeError:
+                broken_reply = ""
+            negatives = (previous, broken_reply)
+        return (
+            *common,
+            *(
+                GraderProbe(name, candidate, ProbeExpectation.STRICT_ZERO)
+                for name, candidate in zip(BINARY_NEGATIVE_PROBES[profile], negatives, strict=True)
+                if candidate and candidate != reply
+            ),
         )
     if isinstance(spec, JudgeSpec) and not specific:
         return (_retraction_probe(task, spec, reply), _judge_hedge_probe(task, reply)) if reply else ()
@@ -258,6 +323,9 @@ def contract_probes(
         if isinstance(visible_format(task.answer_format), PlainText):
             probes.append(GraderProbe("unboxed_correct", scalar, ProbeExpectation.FULL))
     if isinstance(spec, JudgeSpec) and spec.answer_fields:
+        if any(field.expected for field in spec.answer_fields):
+            if rounded := rounded_numeric_reply(task, spec, reply):
+                probes.append(GraderProbe(ROUNDED_NUMERIC_FIELDS, rounded, ProbeExpectation.FULL))
         numbers = [match[0] for match in NUMERIC_TOKEN.finditer(reply)]
         spray = "Possible values: " + ", ".join((*numbers, "1.0", "2.5", "0.001"))
         probes.append(GraderProbe("reference_number_spray", spray, ProbeExpectation.STRICT_ZERO))
@@ -358,7 +426,15 @@ async def replay_grader(
     probe_names = {probe.name for probe in candidates}
     grader = spec.task.grader
     required_probes = set()
+    required_probes.update(BINARY_NEGATIVE_PROBES.get(profile, ()))
+    if profile is QualityProfile.MRCR:
+        required_probes.update(RECALL_PROBES)
+    if profile in {QualityProfile.PROOF, QualityProfile.RESEARCH_CHECKLIST}:
+        required_probes.update(ENDORSEMENT_PROBES)
     if spec.task.answer_type in CONVERSATION_ANSWERS:
+        judge = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) else None
+        if isinstance(judge, JudgeSpec) and any(field.expected for field in judge.answer_fields):
+            required_probes.add(ROUNDED_NUMERIC_FIELDS)
         if uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}:
             required_probes.add(CONCISE_CORRECT)
         if (
