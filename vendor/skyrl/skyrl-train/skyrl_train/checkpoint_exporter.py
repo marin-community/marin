@@ -13,6 +13,7 @@ from ray.util.placement_group import PlacementGroup, placement_group, remove_pla
 from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
+from marinskyrl.resource_locator import join_resource_path
 from skyrl_train import hf_model_io
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.tokenizer import tokenizer_from_config
@@ -34,6 +35,7 @@ class CheckpointExportPlan:
     checkpoint_path: str
     export_root: str
     model_path: str
+    parallel_writers: bool = False
 
     @property
     def policy_checkpoint_path(self) -> str:
@@ -69,15 +71,17 @@ class RayPolicyExportWorkers:
         self,
         actor_group: PPORayActorGroup,
         placement: PlacementGroup | None = None,
-        resolve: Callable[[Sequence[object]], object] = ray.get,
+        resolve: Callable[[Sequence[object]], Sequence[object]] = ray.get,
+        parallel_writers: bool = False,
     ):
         self._actor_group = actor_group
         self._placement = placement
         self._resolve = resolve
+        self._parallel_writers = parallel_writers
 
-    def _run(self, method_name: str, *args, **kwargs) -> None:
+    def _run(self, method_name: str, *args, **kwargs) -> Sequence[object]:
         refs = self._actor_group.async_run_ray_method("pass_through", method_name, *args, **kwargs)
-        self._resolve(refs)
+        return self._resolve(refs)
 
     def initialize(self, model_path: str) -> None:
         self._run("init_model_for_export", model_path)
@@ -90,7 +94,14 @@ class RayPolicyExportWorkers:
         )
 
     def save_hf_model(self, export_path: str, tokenizer: PreTrainedTokenizerBase) -> None:
-        self._run("save_hf_model", export_path, tokenizer)
+        if not self._parallel_writers:
+            self._run("save_hf_model", export_path, tokenizer)
+            return
+        results = self._run("save_hf_model", export_path, tokenizer, parallel_writers=True)
+        fragments = [result for result in results if isinstance(result, hf_model_io.HfExportFragment)]
+        if not fragments or len(fragments) != len(results):
+            raise RuntimeError(f"Expected {len(results)} export fragments, received {len(fragments)}")
+        hf_model_io.finish_hf_export_fragments(fragments, export_path)
 
     def close(self) -> None:
         self._actor_group.kill_actors()
@@ -128,6 +139,9 @@ class CheckpointExporter:
     def run(self) -> CheckpointExportResult:
         try:
             self._validate_checkpoint()
+            if self._plan.parallel_writers:
+                claim = join_resource_path(os.path.dirname(self._plan.policy_export_path), "export-writer-claim")
+                hf_model_io.claim_export_output(claim, self._plan.checkpoint_path)
             self._workers.initialize(self._plan.model_path)
             self._workers.load_model_checkpoint(self._plan.policy_checkpoint_path)
             self._workers.save_hf_model(self._plan.policy_export_path, self._tokenizer)
@@ -149,15 +163,21 @@ def checkpoint_export_plan(cfg: DictConfig) -> CheckpointExportPlan:
         raise ValueError("checkpoint_export.checkpoint_path is required")
     if not export_root:
         raise ValueError("checkpoint_export.export_root is required")
+    parallel_writers = export_cfg.get("parallel_writers", False)
+    if parallel_writers:
+        path = policy_export_path(export_root, step)
+        if not path.startswith("s3://") or io.exists(path):
+            raise ValueError("Per-rank export requires a fresh S3 policy prefix")
     return CheckpointExportPlan(
         step=step,
         checkpoint_path=str(checkpoint_path).rstrip("/"),
         export_root=str(export_root).rstrip("/"),
         model_path=str(cfg.trainer.policy.model.path),
+        parallel_writers=parallel_writers,
     )
 
 
-def policy_export_workers(cfg: DictConfig) -> RayPolicyExportWorkers:
+def policy_export_workers(cfg: DictConfig, *, parallel_writers: bool = False) -> RayPolicyExportWorkers:
     """Create exactly one policy worker per saved policy rank."""
     if cfg.trainer.strategy == "megatron":
         from skyrl_train.workers.megatron.megatron_worker import PolicyWorker
@@ -189,13 +209,14 @@ def policy_export_workers(cfg: DictConfig) -> RayPolicyExportWorkers:
     except Exception:
         remove_placement_group(policy_placement)
         raise
-    return RayPolicyExportWorkers(actor_group, placement=policy_placement)
+    return RayPolicyExportWorkers(actor_group, placement=policy_placement, parallel_writers=parallel_writers)
 
 
 def checkpoint_exporter(cfg: DictConfig) -> CheckpointExporter:
     """Construct the standalone exporter from a resolved Hydra configuration."""
+    plan = checkpoint_export_plan(cfg)
     return CheckpointExporter(
-        checkpoint_export_plan(cfg),
-        policy_export_workers(cfg),
+        plan,
+        policy_export_workers(cfg, parallel_writers=plan.parallel_writers),
         tokenizer_from_config(cfg),
     )
