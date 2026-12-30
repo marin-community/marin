@@ -195,24 +195,16 @@ class DaytonaCapacity:
     counts: RegionCounts
     charged: Mapping[str, SandboxProfile]
     resources: Mapping[str, CapacityReport] = field(default_factory=dict)
+    charged_sandboxes: Mapping[str, int] = field(default_factory=dict)
 
 
 class DaytonaInventoryUnavailable(RuntimeError):
     """The current pass has no usable, fresh provider inventory."""
 
 
-def reservation_credit(reservations: dict[str, int], charged: Mapping[str, SandboxProfile]) -> int:
-    """Count reserved slots already covered across all provider quota dimensions."""
-    return sum(
-        min(
-            reserved,
-            allocation.cpu // PROFILE.cpu,
-            allocation.memory_gib // PROFILE.memory_gib,
-            allocation.disk_gib // PROFILE.disk_gib,
-        )
-        for claimant, reserved in reservations.items()
-        if (allocation := charged.get(claimant)) is not None
-    )
+def reservation_credit(reservations: dict[str, int], charged_sandboxes: Mapping[str, int]) -> int:
+    """Credit each compute-charged sandbox once, independent of its size."""
+    return sum(min(reserved, charged_sandboxes.get(claimant, 0)) for claimant, reserved in reservations.items())
 
 
 @dataclass(frozen=True)
@@ -615,7 +607,11 @@ async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, Dayto
                 report = usage_report(usage, PROFILE, headroom=reserve)["regions"][DAYTONA_TARGET]
                 region = next(region for region in usage.regions if region.region == DAYTONA_TARGET)
                 capacity = DaytonaCapacity(
-                    report["max_concurrency"]["limit"], report["sandboxes"], region.labelled_compute, report["resources"]
+                    headroom=report["max_concurrency"]["limit"],
+                    counts=report["sandboxes"],
+                    charged=region.labelled_compute,
+                    resources=report["resources"],
+                    charged_sandboxes=region.labelled_compute_counts,
                 )
                 if account is Account.RL:
                     capacity = replace(capacity, headroom=rl_headroom(capacity))
@@ -1565,7 +1561,8 @@ def run_pass(
             if account in all_claimants:
                 all_claimants[account].update(peer_claimants)
     credited = {
-        account: reservation_credit(all_claimants[account], limits.charged) for account, limits in capacity.items()
+        account: reservation_credit(all_claimants[account], limits.charged_sandboxes)
+        for account, limits in capacity.items()
     }
     uncharged = {account: max(0, total_reserved[account] - credited.get(account, 0)) for account in accounts}
     for account in accounts:

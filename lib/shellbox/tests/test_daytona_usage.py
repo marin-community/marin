@@ -168,6 +168,7 @@ def test_labelled_allocations_credit_compute_charged_sandboxes_only():
         "alpha": SandboxProfile(4, 8, 20),
         "beta": SandboxProfile(2, 4, 10),
     }
+    assert usage.regions[0].labelled_compute_counts == {"alpha": 2, "beta": 1}
     assert usage.regions[0].compute_sandboxes == 4
     assert usage.regions[0].disk_sandboxes == 5
 

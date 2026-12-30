@@ -42,7 +42,7 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.models import Model, RolloutLimits
 from shellbox.context import ShellboxContext
 from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
-from shellbox.machine import DAYTONA_MAX_SANDBOX_DISK_MB, CommandSemantics, NetworkPolicy
+from shellbox.machine import DAYTONA_MAX_SANDBOX_DISK_MB, Backend, CommandSemantics, NetworkPolicy
 from shellbox.requirements import DOCKER_IMAGE_PATTERN
 from taskcompendium.evaluation.corpus import (
     MANIFEST_FILENAME,
@@ -126,6 +126,8 @@ TASK_FILENAME = "tasks.parquet"
 ITEM_FILENAME = "items.parquet"
 # Bump when a seed row's TaskSpec or item changes meaning, so every shard's corpus and archive get new identities.
 SEED_CONVERSION_REVISION = "2026.12.23.1"
+SEED_AGENTIC_CONVERSION_REVISION = "2026.12.30.1"
+UNSIZED_DAYTONA_EPISODE = EpisodeInputs(cpus=1, memory_mb=2048, storage_mb=2048)
 SEED_TASK_TAG = "eval"
 NO_GRADER_REASON = "Seed-task grading runs as a separate pass after generation"
 HARNESS_PI = "pi"
@@ -313,7 +315,7 @@ def setup_files(environment_files: str | None) -> tuple[dict[str, str], dict[str
 def environment_requirements(
     environment: str, environment_files: str | None, workdir: str | None
 ) -> EnvironmentRequirements:
-    """Translate the pool's own environment spec into Shellbox requirements, capping only the disk."""
+    """Translate the pool's environment spec into Shellbox requirements."""
     document = _environment_document(environment)
     kind = document.get("type")
     files, _ = setup_files(environment_files)
@@ -332,9 +334,7 @@ def environment_requirements(
     if document.get("environment_variables"):
         common["environment_variables"] = dict(document["environment_variables"])
     if document.get("storage_mb") is not None:
-        # The program applies the provider's disk cap on every deployment, so a task's applied disk
-        # matches between a local calibration and a cluster run; the row records both values.
-        common["storage_mb"] = min(document["storage_mb"], DAYTONA_MAX_SANDBOX_DISK_MB)
+        common["storage_mb"] = document["storage_mb"]
     if kind == "image":
         image = document.get("image")
         if not image:
@@ -370,7 +370,7 @@ def _build_context(dockerfile: str, files: dict[str, str]) -> DockerBuildContext
 def disk_gb(environment: str | None) -> tuple[int | None, int]:
     """The disk a row declares and the disk the program applies, both in whole GB."""
     declared_mb = None if not environment else _environment_document(environment).get("storage_mb")
-    applied_mb = min(declared_mb or DAYTONA_MAX_SANDBOX_DISK_MB, DAYTONA_MAX_SANDBOX_DISK_MB)
+    applied_mb = declared_mb or DAYTONA_MAX_SANDBOX_DISK_MB
     declared = None if declared_mb is None else math.ceil(declared_mb / 1024)
     return declared, math.ceil(applied_mb / 1024)
 
@@ -405,21 +405,20 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
 
     Rows carrying a canonical Atlas ``task_spec`` JSON document are validated and preserved verbatim
     (keeping their native context, tools, environment, verifier resources, and inline grader), with
-    the shard's provenance labels, mode gate and Daytona disk cap applied.
+    the shard's provenance labels and mode gate applied.
     """
     mode = require_task_mode(
         row,
         mode=TaskMode.AGENTIC if shard.agentic else TaskMode.CHAT,
         pool_revision=shard.pool_revision,
     )
+    revision = SEED_AGENTIC_CONVERSION_REVISION if shard.agentic else SEED_CONVERSION_REVISION
     canonical_json = row.get(TASK_SPEC_COLUMN)
     if isinstance(canonical_json, str) and canonical_json.strip():
         canonical = TaskSpec.model_validate_json(canonical_json)
         env = canonical.environment_requirements
         declared_mb = env.storage_mb
-        applied_mb = min(declared_mb or DAYTONA_MAX_SANDBOX_DISK_MB, DAYTONA_MAX_SANDBOX_DISK_MB)
-        if env.storage_mb is not None and env.storage_mb > DAYTONA_MAX_SANDBOX_DISK_MB:
-            env = env.model_copy(update={"storage_mb": DAYTONA_MAX_SANDBOX_DISK_MB})
+        applied_mb = declared_mb or DAYTONA_MAX_SANDBOX_DISK_MB
         tags = canonical.tags if SEED_TASK_TAG in canonical.tags else (*canonical.tags, SEED_TASK_TAG)
         return canonical.model_copy(
             update={
@@ -428,7 +427,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
                     dataset=shard.pool,
                     revision=shard.pool_revision,
                     row=source_row,
-                    importer_revision=SEED_CONVERSION_REVISION,
+                    importer_revision=revision,
                 ),
                 "environment_requirements": env,
                 "tags": tags,
@@ -472,7 +471,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
             dataset=shard.pool,
             revision=shard.pool_revision,
             row=source_row,
-            importer_revision=SEED_CONVERSION_REVISION,
+            importer_revision=revision,
         ),
         context=ConversationInput(events=(TextMessage(role="user", content=row["TASK"]),)),
         environment_requirements=(
@@ -500,7 +499,7 @@ def shard_protocol(shard: ShardRow) -> EvaluationProtocol:
         operation = "chat_generation"
     return EvaluationProtocol(
         benchmark=f"seed-rollout-{shard.shard_id}",
-        version=SEED_CONVERSION_REVISION,
+        version=SEED_AGENTIC_CONVERSION_REVISION if shard.agentic else SEED_CONVERSION_REVISION,
         operation=operation,
         # Both operations are generation operations; a harness that sends its own requests ignores these settings.
         sampling=Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}),
@@ -561,9 +560,15 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
     else:
         raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
     operation = AgentEpisode(harness=agent, limits=agent_limits(config.limits))
+    episode = EpisodeInputs()
+    if Backend.DAYTONA in config.deployment.order and all(
+        size is None for size in (environment.cpus, environment.memory_mb, environment.storage_mb)
+    ):
+        episode = UNSIZED_DAYTONA_EPISODE
+        task = task.model_copy(update={"labels": {**task.labels, "applied_disk_gb": "2"}})
     return EvaluationCase(
         task=task,
-        item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation, episode=EpisodeInputs()),
+        item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation, episode=episode),
     )
 
 
@@ -622,7 +627,7 @@ def publish_shard_corpus(
         "source": shard.source,
         "source_dataset": shard.pool,
         "source_revision": shard.pool_revision,
-        "recipe_revision": SEED_CONVERSION_REVISION,
+        "recipe_revision": protocol.version,
         "intended_use": "eval",
         "status": "completed",
         "mode": "quick",
@@ -637,7 +642,7 @@ def publish_shard_corpus(
     manifest = EvaluationManifest(
         source_dataset=shard.pool,
         source_revision=shard.pool_revision,
-        importer_revision=SEED_CONVERSION_REVISION,
+        importer_revision=protocol.version,
         protocol_hash=protocol.fingerprint,
         conversion_manifest_sha256=file_sha256(destination / CONVERSION_FILENAME),
         rows=len(cases),

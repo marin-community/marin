@@ -16,8 +16,9 @@ from marin.rollouts import shards
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, agent_extra_body_turn, generation_options
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
 from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile
-from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.machine import Backend, CommandSemantics, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -204,7 +205,7 @@ def test_environment_keeps_a_pinned_image_and_its_resources():
     )
 
     assert requirements.docker_image == IMAGE_ENVIRONMENT["image"]
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 10240)
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (4, 8192, 16384)
     assert requirements.docker_build is None
 
 
@@ -263,12 +264,12 @@ def test_a_tag_pinned_image_becomes_a_dockerfile_over_the_same_base():
     assert requirements.docker_image is None
 
 
-def test_a_large_declared_disk_is_capped_and_recorded(tmp_path):
+def test_declared_pool_resources_are_preserved():
     environment = json.dumps({**DOCKERFILE_ENVIRONMENT, "storage_mb": 32768, "cpus": 8, "memory_mb": 16384})
     requirements = shards.environment_requirements(environment, None, "/app")
 
-    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (8, 16384, 10240)
-    assert shards.disk_gb(environment) == (32, 10)
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb) == (8, 16384, 32768)
+    assert shards.disk_gb(environment) == (32, 32)
     assert shards.disk_gb(json.dumps(DOCKERFILE_ENVIRONMENT)) == (None, 10)
 
 
@@ -739,7 +740,7 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
     assert isinstance(built.grader, VerifyitGrader)
     assert built.grader.mode == "math"
     assert [e.role for e in built.context.events] == ["system", "user"]
-    assert built.environment_requirements.storage_mb == 10 * 1024
+    assert built.environment_requirements.storage_mb == 20 * 1024
     case = shards.seed_case(built, shard=fixture, config=run_config())
     assert case.item.operation.harness.kind == "shell"
     corpus_root = str(tmp_path / "atlas-corpus")
@@ -750,6 +751,25 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
     loaded_cases = list(EvaluationCorpus(corpus_root).cases())
     assert len(loaded_cases) == 1
     assert loaded_cases[0].task.id == "fixture:atlas-1"
+
+
+@pytest.mark.parametrize(
+    ("resources", "episode_resources"),
+    [({}, (1, 2048, 2048)), ({"cpus": 2}, (None, None, None)), ({"storage_mb": 4096}, (None, None, None))],
+)
+def test_daytona_seed_episode_defaults_only_without_declared_resources(tmp_path, resources, episode_resources):
+    key = "fixture:agentic-sizing"
+    row = pool_row(key, environment={**DOCKERFILE_ENVIRONMENT, **resources}, mode="agentic")
+    fixture = shard(str(tmp_path / "pool.parquet"), (key,), agentic=True, harness="shell")
+    task = shards.seed_task_spec(row, shard=fixture, source_row="fixture-sizing:0")
+    config = run_config().model_copy(update={"deployment": ShellboxConfig(order=(Backend.DAYTONA,))})
+
+    case = shards.seed_case(task, shard=fixture, config=config)
+
+    assert case.item.episode is not None
+    episode = case.item.episode
+    assert (episode.cpus, episode.memory_mb, episode.storage_mb) == episode_resources
+    assert case.task.environment_requirements.model_dump(include=set(resources)) == resources
 
 
 def test_json_pool_row_supplies_the_structured_verifier_envelope(tmp_path):

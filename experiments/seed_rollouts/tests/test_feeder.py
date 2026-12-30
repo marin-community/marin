@@ -26,7 +26,7 @@ from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
 from shellbox.backends.daytona.inventory import InventoryChangedError
-from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity, SandboxProfile
+from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity
 
 from experiments.seed_rollouts.agentic import queue_runner
 from experiments.seed_rollouts.agentic.daytona_discards import OfflineDiscard, record_discards
@@ -245,14 +245,11 @@ def test_account_selection_moves_off_a_route_with_a_recent_discard(tmp_path):
     assert discards.eligible_accounts(SimpleNamespace(name="muse-west"), accounts) == accounts
 
 
-def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
+def test_reservation_credit_matches_actual_sandbox_count():
     reserved = {"same": 5, "overlap": 1, "awaiting_sandbox": 4}
-    charged = {
-        "same": SandboxProfile(12, 32, 20),
-        "overlap": SandboxProfile(16, 32, 40),
-        "outside_reservation": SandboxProfile(16, 32, 40),
-    }
-    assert reservation_credit(reserved, charged) == 3
+    charged_sandboxes = {"same": 3, "overlap": 4, "outside_reservation": 4}
+
+    assert reservation_credit(reserved, charged_sandboxes) == 4
 
 
 @pytest.mark.asyncio
@@ -268,12 +265,9 @@ async def test_single_shard_releases_unused_allowance_without_reopening_prefetch
     assert demand is not None
     await asyncio.gather(demand.report(0, 2), demand.report(0, 5), demand.report(0, 4))
     takes = feeder.claimant_demand(active, widths, str(tmp_path))[Account.DATA]
-    charged = {
-        current_id: SandboxProfile(8, 16, 20),
-        previous_id: SandboxProfile(24, 48, 60),
-    }
+    charged_sandboxes = {current_id: 2, previous_id: 6}
 
-    assert sum(takes.values()) - reservation_credit(takes, charged) == 2
+    assert sum(takes.values()) - reservation_credit(takes, charged_sandboxes) == 2
     assert takes == {previous_id: 8, current_id: 2}
     assert SandboxDemand.start(path, (8,)) is None
 

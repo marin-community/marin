@@ -167,6 +167,7 @@ class RegionUsage:
     memory_gib: ResourceCapacity
     disk_gib: ResourceCapacity
     labelled_compute: Mapping[str, SandboxProfile] = field(default_factory=dict)
+    labelled_compute_counts: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -212,6 +213,7 @@ def _region_usage(
             )
             for label, group in labelled.items()
         },
+        labelled_compute_counts={label: len(group) for label, group in labelled.items()},
     )
 
 
