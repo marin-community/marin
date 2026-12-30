@@ -28,7 +28,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
 from taskcompendium.models import grades_with_judge
 
-from experiments.post_training.atlas_v2.models import TaskSpec
+from experiments.post_training.atlas_v2.models import TaskSpec, slug
 from experiments.post_training.atlas_v2.stages.env_profiling import (
     DEFAULT_PROFILE_SAMPLE_SIZE,
     ControlsSandboxProbe,
@@ -243,6 +243,11 @@ def main() -> None:
     parser.add_argument("--max-sources", type=int, default=None)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_PROFILE_SAMPLE_SIZE)
     parser.add_argument("--max-concurrent", type=int, default=8, help="Sandboxes one probe may open at once.")
+    parser.add_argument(
+        "--profile-prefix",
+        default=None,
+        help="Write each source's verdict here as its own immutable JSON, and resume past the ones already written.",
+    )
     args = parser.parse_args()
 
     manifest = _manifest(args.manifest_uri)
@@ -297,6 +302,33 @@ def _audit_summary(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "sources_by_role": dict(sorted(roles.items())),
         "sources_missing_field": dict(sorted(missing.items())),
     }
+
+
+def _profile_and_record(
+    item: dict[str, Any], *, sample_size: int, concurrency: int, profile_prefix: str | None
+) -> dict[str, Any]:
+    """Profile one source and keep its verdict, skipping a source a previous wave already profiled."""
+    per_source_uri = f"{profile_prefix.rstrip('/')}/{slug(str(item['source_id']))}.json" if profile_prefix else None
+    if per_source_uri is not None and StoragePath(per_source_uri).exists():
+        stored = json.loads(StoragePath(per_source_uri).read_bytes().decode("utf-8"))
+        print(
+            f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
+            flush=True,
+        )
+        return {**stored, "resumed": True}
+    result = _logged(lambda source: profile_source(source, sample_size=sample_size, concurrency=concurrency), item)
+    if per_source_uri is not None:
+        _write_immutable_json(per_source_uri, result)
+    return result
+
+
+def _write_immutable_json(uri: str, payload: Any) -> str:
+    """Write one JSON document and refuse to overwrite an existing object."""
+    target = StoragePath(uri)
+    if target.exists():
+        raise FileExistsError(f"Refusing to overwrite {target}")
+    target.write_bytes(json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
+    return str(target)
 
 
 def _logged(inspect: Any, item: dict[str, Any]) -> dict[str, Any]:
