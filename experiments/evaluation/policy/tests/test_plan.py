@@ -72,6 +72,7 @@ from experiments.evaluation.policy.tests.support import (
     write_policy_record,
 )
 from experiments.evaluation.policy.verify import check_record, newest_compliant
+from experiments.evaluation.policy.versions import MARIN_2027_01_11
 
 
 def _convert_exact_red(row: RawRow, _context: ConversionContext):
@@ -385,6 +386,26 @@ def test_plan_launch_separates_agent_and_non_agent_servers_with_distinct_concurr
         frozenset({"math500", "gsm8k-0shot"}): 5,
         frozenset({"swebench-verified", "ds-1000-local"}): 3,
     }
+
+
+def test_january_policy_runs_one_agent_benchmark_at_a_time_per_server(offline_hub, tmp_path):
+    model = prepare_model(MARIN_2027_01_11.baseline("marin-snowball-67b-a2b-v0.1"))
+    agents = {"tb2", "ot-tblite", "swebench-multilingual"}
+    chat = {"gpqa-diamond", "ifbench"}
+    plan = plan_launch(
+        MARIN_2027_01_11,
+        model,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations=agents | chat,
+        records_prefix=str(tmp_path / "records"),
+    )
+    concurrency = {
+        evaluation.identity.eval_ref.name: batch.max_concurrent
+        for batch in plan.batches
+        for evaluation in batch.evaluations
+    }
+    assert concurrency == {"tb2": 1, "ot-tblite": 1, "swebench-multilingual": 1, "gpqa-diamond": 4, "ifbench": 4}
 
 
 def test_run_id_round_trips_clean_and_dirty_checkouts():

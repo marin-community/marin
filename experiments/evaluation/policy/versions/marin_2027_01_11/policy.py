@@ -32,5 +32,6 @@ POLICY = Policy(
         max_agent_infra_failure_fraction=0.02,
     ),
     evaluations_per_server=4,
+    agent_evaluations_per_server=1,
     smoke_limit=20,
 )
