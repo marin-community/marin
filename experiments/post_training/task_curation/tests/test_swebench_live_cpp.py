@@ -21,7 +21,7 @@ from experiments.post_training.task_curation.datasets.swebench_live_cpp import (
     convert,
     sources,
 )
-from experiments.post_training.task_curation.datasets.swebench_live_cpp_grade import evaluate
+from experiments.post_training.task_curation.datasets.swebench_live_cpp_grade import evaluate, load_parser
 
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
 GOLD_PATCH = "diff --git a/src/a.cpp b/src/a.cpp\n"
@@ -210,8 +210,6 @@ def test_the_grader_fails_a_row_whose_regression_test_failed():
 
 
 def test_a_parser_with_modern_annotations_loads_on_an_old_interpreter(tmp_path):
-    from experiments.post_training.task_curation.datasets.swebench_live_cpp_grade import load_parser
-
     (tmp_path / "log_parser.py").write_text("def parser(log: str) -> dict[str, str]:\n    return {'a': 'PASSED'}\n")
     assert load_parser(str(tmp_path))("") == {"a": "PASSED"}
 
