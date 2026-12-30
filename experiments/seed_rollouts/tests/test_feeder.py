@@ -306,15 +306,31 @@ def test_idle_route_uses_org_with_room_for_a_whole_stream():
 
 
 @pytest.mark.parametrize(
-    ("data", "evaluation", "expected_account", "expected_width"),
-    [(3, 7, Account.DATA, 3), (1, 7, Account.EVAL, 7), (1, 1, None, None), (8, 3, Account.DATA, None)],
+    ("rl", "data", "evaluation", "expected_account", "expected_width"),
+    [
+        (0, 3, 7, Account.DATA, 3),
+        (0, 1, 7, Account.EVAL, 7),
+        (0, 1, 1, None, None),
+        (0, 8, 3, Account.DATA, None),
+        (5, 1, 1, Account.RL, 5),
+    ],
 )
-def test_opted_in_route_admits_only_a_width_that_fits_one_account(data, evaluation, expected_account, expected_width):
+def test_opted_in_route_admits_only_a_width_that_fits_one_account(
+    rl, data, evaluation, expected_account, expected_width
+):
     route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
     load = replace(WEST_LOAD, workers=1, running=3)
-    budget = {Account.RL: 50, Account.DATA: data, Account.EVAL: evaluation}
+    budget = {Account.RL: rl, Account.DATA: data, Account.EVAL: evaluation}
+    priority = (Account.RL, Account.DATA, Account.EVAL)
     decision = feeder.decide_streams(
-        route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False
+        route,
+        load,
+        (),
+        starting=False,
+        unclaimed_tasks=32,
+        headroom=budget,
+        handed_off=False,
+        account_priority=priority,
     )
 
     placement = feeder.decide_fallback_stream(
@@ -322,7 +338,7 @@ def test_opted_in_route_admits_only_a_width_that_fits_one_account(data, evaluati
         load,
         decision,
         budget,
-        (Account.RL, Account.DATA, Account.EVAL),
+        priority,
         measured_running_per_worker=16,
         fallback_active=False,
     )

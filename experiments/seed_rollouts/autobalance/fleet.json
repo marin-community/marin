@@ -390,6 +390,7 @@
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-mistral-east02a-glmret-1045",
         "running_per_worker": 16,
+        "fallback_min_concurrency": 4,
         "concurrency": 8,
         "max_starts_per_pass": 2
       },
@@ -508,6 +509,7 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-ergo-w2",
         "running_per_worker": 35,
+        "fallback_min_concurrency": 4,
         "concurrency": 8
       },
       {

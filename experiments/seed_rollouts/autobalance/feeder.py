@@ -425,10 +425,9 @@ def decide_fallback_stream(
     else:
         serving_spare = int(load.workers * measured_running_per_worker - load.running)
     for account in account_priority:
-        if account in (Account.DATA, Account.EVAL):
-            concurrency = min(route.concurrency - 1, serving_spare, headroom.get(account, 0))
-            if concurrency >= minimum:
-                return StreamDecision("bounded_spare_capacity", start=account, concurrency=concurrency)
+        concurrency = min(route.concurrency - 1, serving_spare, headroom.get(account, 0))
+        if concurrency >= minimum:
+            return StreamDecision("bounded_spare_capacity", start=account, concurrency=concurrency)
     return decision
 
 
