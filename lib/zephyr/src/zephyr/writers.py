@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 import fsspec.config
 import msgspec
@@ -106,7 +106,9 @@ def infer_arrow_schema(records: list[dict[str, Any]]) -> pa.Schema:
     """Infer a PyArrow schema from every field in a batch of record dicts."""
     if not records:
         return pa.schema([])
-    return pa.schema(pa.array(records).type)
+    schema = pa.schema(pa.array(records).type)
+    order = list(dict.fromkeys(key for record in records for key in record))
+    return pa.schema([schema.field(name) for name in order])
 
 
 def _utc_type(data_type: pa.DataType) -> pa.DataType:
@@ -141,27 +143,30 @@ def _rows_to_table(dicts: list[dict[str, Any]]) -> pa.Table:
 
 def _build_explicit_table(dicts: list[dict[str, Any]], schema: pa.Schema) -> pa.Table:
     """Convert *dicts* under an explicit caller *schema*, rejecting mismatches and extra top-level keys."""
+
+    def _raise_mismatch(reason: object, cause: Exception | None = None) -> NoReturn:
+        actual_schema = infer_arrow_schema(dicts)
+        raise pa.ArrowInvalid(
+            f"Schema mismatch converting batch to Arrow: {reason}\n"
+            f"Expected schema (explicitly provided by caller):\n{schema}\n"
+            f"Got schema:\n{actual_schema}"
+        ) from cause
+
     try:
         table = pa.Table.from_pylist(dicts, schema=schema)
     except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as e:
-        actual_schema = infer_arrow_schema(dicts)
-        raise pa.ArrowInvalid(
-            f"Schema mismatch converting batch to Arrow: {e}\n"
-            f"Expected schema (explicitly provided by caller):\n{schema}\n"
-            f"Got schema:\n{actual_schema}"
-        ) from e
+        _raise_mismatch(e, cause=e)
     extra_keys = {k for d in dicts for k in d.keys()} - set(schema.names)
     if extra_keys:
-        actual_schema = infer_arrow_schema(dicts)
-        raise pa.ArrowInvalid(
-            f"Schema mismatch converting batch to Arrow: extra top-level keys not in schema: {sorted(extra_keys)}\n"
-            f"Expected schema (explicitly provided by caller):\n{schema}\n"
-            f"Got schema:\n{actual_schema}"
-        )
+        _raise_mismatch(f"extra top-level keys not in schema: {sorted(extra_keys)}")
     return table
 
 
-def _reconcile_inferred_chunks(chunks: list[pa.Table], fixed_schema: pa.Schema | None) -> pa.Table:
+def _reconcile_inferred_chunks(
+    chunks: list[pa.Table],
+    fixed_schema: pa.Schema | None,
+    column_order: list[str] | None = None,
+) -> pa.Table:
     """Unify schema-free chunks into one table, enforcing *fixed_schema* once the file schema is locked."""
     utc_schemas: dict[pa.Schema, pa.Schema] = {}
     normalized: list[pa.Table] = []
@@ -189,6 +194,8 @@ def _reconcile_inferred_chunks(chunks: list[pa.Table], fixed_schema: pa.Schema |
             f"Expected schema (inferred from first flush):\n{fixed_schema}\n"
             f"Got schema:\n{table.schema}"
         )
+    if fixed_schema is None and column_order is not None:
+        table = table.select(column_order)
     return table
 
 
@@ -206,35 +213,31 @@ def _accumulate_row_tables(
 ) -> Iterable[pa.Table]:
     """Yield PyArrow tables of approximately ``target_bytes`` each.
 
-    Converts records to PyArrow in micro-batches of ``_MICRO_BATCH_SIZE``,
-    tracks byte size incrementally, and yields a single ``concat_tables``
-    result each time the threshold is reached.
+    With an explicit ``schema``, mismatches and unexpected top-level keys raise
+    :class:`pa.ArrowInvalid`.
 
-    When the caller did not pass an explicit schema, each micro-batch is
-    converted schema-free via ``pa.array`` and unified once per flush with
-    ``concat_tables(promote_options="default")`` (normalizing timezone-aware
-    timestamps to ``UTC``). That merges late top-level and nested struct keys
-    and widens ``null`` columns without lossy cross-type coercions (such as
-    truncating floats under ``int64``, rounding decimals to ``double``, or
-    converting strings to ``binary``). Flush 1 locks the file schema; later
-    flushes fill missing optional fields and null columns against that schema
-    and raise :class:`pa.ArrowInvalid` on any widening or conflict.
-
-    An explicit caller-provided schema is treated as a contract: mismatches
-    raise without silent widening.
+    With ``schema=None``, the schema is inferred across all rows buffered before
+    the first flush — merging late top-level and nested struct keys, widening
+    ``null`` columns, normalizing timezone-aware timestamps to ``UTC``, and
+    rejecting cross-batch type mismatches. Flush 1 locks the file schema; later
+    flushes fill missing optional fields against it and raise
+    :class:`pa.ArrowInvalid` on any widening or conflict.
     """
     chunks: list[pa.Table] = []
     bytesize = 0
     convert: Callable | None = None
     fixed_schema: pa.Schema | None = None
+    seen_columns: dict[str, None] = {}
 
     def _flush() -> pa.Table:
         nonlocal fixed_schema
         if schema is not None:
             return pa.concat_tables(chunks)
-        table = _reconcile_inferred_chunks(chunks, fixed_schema)
+        column_order = list(seen_columns) if fixed_schema is None else None
+        table = _reconcile_inferred_chunks(chunks, fixed_schema, column_order=column_order)
         if fixed_schema is None:
             fixed_schema = table.schema
+            seen_columns.clear()
         return table
 
     for micro_batch in batchify(records, n=_MICRO_BATCH_SIZE):
@@ -243,7 +246,13 @@ def _accumulate_row_tables(
         if convert is None:
             convert = asdict if is_dataclass(micro_batch[0]) else (lambda x: x)
         dicts = [convert(r) for r in micro_batch]
-        table = _build_explicit_table(dicts, schema) if schema is not None else _rows_to_table(dicts)
+        if schema is not None:
+            table = _build_explicit_table(dicts, schema)
+        else:
+            if fixed_schema is None:
+                for record in dicts:
+                    seen_columns.update(dict.fromkeys(record))
+            table = _rows_to_table(dicts)
         chunks.append(table)
         bytesize += table.nbytes
         if bytesize >= target_bytes:

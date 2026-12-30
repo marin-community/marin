@@ -315,11 +315,20 @@ def test_write_parquet_file_fills_missing_optional_fields_after_first_flush(tmp_
     write_parquet_file(records, output_path, target_buffer_bytes=1)
 
     table = pq.read_table(output_path)
+    assert table.schema.names == ["id", "meta"]
     assert table.to_pylist() == [
         *[{"id": i, "meta": {"a": i, "b": "x"}} for i in range(8)],
         {"id": 8, "meta": {"a": 8, "b": None}},
         {"id": 9, "meta": None},
     ]
+
+
+def test_write_parquet_file_preserves_first_seen_column_order(tmp_path):
+    records = [{"z": 1, "a": 2}, {"a": 3, "m": 4, "z": 5}]
+    output_path = str(tmp_path / "ordered.parquet")
+    write_parquet_file(records, output_path)
+
+    assert pq.read_table(output_path).schema.names == ["z", "a", "m"]
 
 
 def test_write_parquet_file_raises_on_incompatible_type_conflict():
