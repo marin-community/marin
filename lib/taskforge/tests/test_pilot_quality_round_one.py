@@ -55,6 +55,7 @@ from taskforge.stages.quality_contract import (
     proof_grader_issues,
     science_scalar_findings,
     script_source_issue,
+    short_answer_findings,
 )
 from taskforge.stages.quality_cues import split_semantic_checks
 from taskforge.stages.quality_replay import ProbeExpectation, contract_probes, replay_grader, replay_one
@@ -373,6 +374,35 @@ def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -
     assert expected.max_completion_tokens >= 8192 and expected.require_single_answer
 
 
+@pytest.mark.parametrize(
+    ("question", "answers", "rules"),
+    [
+        (
+            "Which state does the Washington National Guard serve?",
+            ("Washington (state)",),
+            ("short_answer_visible_alias",),
+        ),
+        (
+            "Which Maryland county does the Montgomery County Council serve?",
+            ("Montgomery County, Maryland",),
+            ("short_answer_visible_alias",),
+        ),
+        (
+            "Who created the exhibit about the United Kingdom?",
+            ("Britain", "United Kingdom"),
+            ("short_answer_visible_alias",),
+        ),
+        ("In which year was the hall built?", ("1898",), ("short_answer_date_needs_precise_event",)),
+        ("In which year was the hall inaugurated?", ("1898",), ()),
+        ("Which city hosts the annual workshop?", ("York",), ()),
+    ],
+)
+def test_factual_contract_rejects_self_answers_and_unspecific_date_events(question, answers, rules) -> None:
+    assert (
+        tuple(finding.rule for finding in short_answer_findings(canonical_short_answer_spec(question, answers))) == rules
+    )
+
+
 @pytest.mark.parametrize("profile", (QualityProfile.MULTICHALLENGE, QualityProfile.FACTS_GROUNDING))
 def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(profile: QualityProfile) -> None:
     reference = "A 40-minute power outage happened on Monday. The archive reopened on Tuesday."
@@ -502,9 +532,10 @@ def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> N
         answer_fields=(
             JudgeField("ratio", expected="36/35", tolerance_abs=1e-9),
             JudgeField("rate", expected="1/9", tolerance_abs=1e-9),
+            JudgeField("trend", criterion="States that the rate rises."),
         ),
     )
-    reference = b'{"ratio":"36/35","rate":"1/9"}'
+    reference = b'{"ratio":"36/35","rate":"1/9","trend":"The rate rises."}'
     base = arithmetic_task(
         grader=verifyit_package(draft).grader,
         resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, reference),)),
@@ -526,7 +557,7 @@ def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> N
     probe = next(
         item for item in contract_probes(prepared, QualityProfile.PHYSICS) if item.name == "rounded_numeric_fields"
     )
-    assert json.loads(probe.reply) == {"ratio": "1.02857", "rate": "0.111"}
+    assert json.loads(probe.reply) == {"ratio": "1.02857", "rate": "0.111", "trend": "The rate rises."}
     assert probe.expectation is ProbeExpectation.FULL
 
 
