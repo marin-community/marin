@@ -3,25 +3,24 @@
 
 """Reject a spec that no harness can run, before an attempt acquires resources."""
 
-from collections.abc import Mapping
-
-from shellbox.machine import MachineFactory
+from shellbox.context import ShellboxContext
+from shellbox.machine import MachineCapability
+from shellbox.requirements import machine_spec, resource_capabilities
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
-    AgentMachine,
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
     TaskSpec,
     VerifyitGrader,
+    grader_collects_task_machine,
+    grades_in_agent_machine,
     grades_with_judge,
 )
-from taskcompendium.runtime.environment import validate_machine_spec
+from taskcompendium.runtime.grading import required_verifier_capabilities
 
 from rolloutengine.grading import judge_connection
-from rolloutengine.machines import _machine_spec
 from rolloutengine.models import TaskRolloutSpec
 
 WORKSPACE_ANSWERS = frozenset({AnswerType.FILE, AnswerType.STATE, AnswerType.WORKSPACE_STATE})
@@ -44,15 +43,26 @@ def task_machine_reason(task: TaskSpec) -> str | None:
         return "Output paths require a task machine"
     if not isinstance(grader, NoGrader) and task.answer_type in WORKSPACE_ANSWERS:
         return "Workspace tasks require a task machine"
-    placement = None if isinstance(grader, NoGrader) else grader.placement
-    if isinstance(placement, GraderMachine) and (placement.collect or placement.artifacts):
+    if grader_collects_task_machine(grader):
         return "Artifact grading requires a task machine"
-    if isinstance(placement, AgentMachine):
+    if grades_in_agent_machine(grader):
         return "Grading in the agent's machine requires a task machine"
     return None
 
 
-def validate_spec(spec: TaskRolloutSpec, machine_factories: Mapping[str, MachineFactory]) -> None:
+def agent_verifier_capabilities(task: TaskSpec) -> MachineCapability:
+    """Return the capabilities to install verifier resources in the agent machine."""
+    if grades_in_agent_machine(task.grader):
+        return resource_capabilities(task.resources.verifier)
+    return MachineCapability.NONE
+
+
+def validate_spec(
+    spec: TaskRolloutSpec,
+    machines: ShellboxContext,
+    *,
+    required_capabilities: MachineCapability = MachineCapability.NONE,
+) -> None:
     """Check the machine selections against the task's environments, resources, and grader."""
     task = spec.task
     grader = task.grader
@@ -72,21 +82,24 @@ def validate_spec(spec: TaskRolloutSpec, machine_factories: Mapping[str, Machine
         raise ValueError("A grader with an environment requires a verifier machine")
     if grader_environment is None and spec.verifier_machine is not None:
         raise ValueError("The task's grader does not use a verifier machine")
-    task_resources = task.resources.all + task.resources.worker
-    staged = task.resources.verifier if isinstance(placement, AgentMachine) else ()
-    selections = [(spec.task_machine, task.environment_requirements, task_resources + staged)]
+    if required_capabilities and spec.task_machine is None:
+        raise ValueError("The harness requires a task machine")
+    if spec.task_machine is not None:
+        machines.check(
+            machine_spec(
+                task.environment_requirements,
+                spec.task_machine,
+                required_capabilities=required_capabilities | agent_verifier_capabilities(task),
+                resources=task.resources.all + task.resources.worker,
+            )
+        )
     if grader_environment is not None:
-        selections.append((spec.verifier_machine, grader_environment, task_resources + task.resources.verifier))
-    for selection, requirements, resources in selections:
-        if selection is None:
-            continue
-        if selection.backend not in machine_factories:
-            raise ValueError(f"Unknown Shellbox factory: {selection.backend!r}")
-        with _machine_spec(requirements, selection) as machine_spec:
-            validate_machine_spec(requirements, machine_factories[selection.backend], machine_spec)
-        if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
-            resource.mtime_ns is not None for resource in resources
-        ):
-            raise NotImplementedError("The built-in filesystem cannot preserve resource timestamps")
+        machines.check(
+            machine_spec(
+                grader_environment,
+                spec.verifier_machine,
+                required_capabilities=required_verifier_capabilities(task),
+            )
+        )
     if spec.task_machine is None and (reason := task_machine_reason(task)) is not None:
         raise ValueError(reason)

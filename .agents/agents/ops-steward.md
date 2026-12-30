@@ -133,7 +133,7 @@ The ops surface you're stewarding, and where its truth currently lives:
 - **Rigging** (filesystem / bucket canon): `rigging.filesystem` —
   `REGION_TO_DATA_BUCKET`, `ALLOWED_TTL_DAYS`, the canonical bucket↔region map.
 - **infra/** (the ops toolbox): `configure_buckets.py`,
-  `configure_gcp_registry.py`, `pre-commit.py`, `grafana/`, `tpu-ci/`,
+  `configure_gcp_registry.py`, `pre-commit.py`, `grafana/`,
   `probes/`, `codehealth/`, `lint/`.
 - **GCP project**: `hai-gcp-models`. State dir convention:
   `gs://marin-<region>/iris/<cluster>/state/`.

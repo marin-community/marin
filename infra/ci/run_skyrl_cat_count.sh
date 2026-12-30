@@ -16,7 +16,7 @@ for attempt in 1 2; do
   start=$(date +%s)
   if (cd "$MARIN_ROOT" && timeout --signal=INT --kill-after=30s "${DEADLINE}s" \
     uv run --frozen --package marin-core --extra cpu --no-default-groups iris --cluster marin job run \
-    --target-cluster "$TARGET_CLUSTER" --job-name "${JOB_NAME:?}-a$attempt" \
+    --target-cluster "$TARGET_CLUSTER" --job-name "${JOB_NAME:?}-a$attempt" --tracking-category ci-testing \
     --cpu 4 --memory 16GB --disk 8GB --extra cpu --priority interactive --max-retries 0 \
     --timeout "$DEADLINE" --enable-extra-resources -- python -m experiments.post_training.cat_count_canary \
     --preset gate --version "$version" --cluster "$TARGET_CLUSTER" \

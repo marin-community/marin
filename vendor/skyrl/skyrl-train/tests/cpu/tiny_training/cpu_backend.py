@@ -13,6 +13,7 @@ from typing import Any
 
 import torch
 import torch.distributed as dist
+from marinskyrl.runtime_options import POLICY_MODEL_ID
 from skyrl_train.distributed.dispatch import MeshRank
 from skyrl_train.distributed.strategy import DistributedStrategy
 from skyrl_train.inference_engines.base import (
@@ -438,7 +439,7 @@ class CPUInferenceEngine(InferenceEngineInterface):
         return {
             "id": request_payload.get("headers", {}).get("x-request-id", "cpu-completion"),
             "object": "chat.completion",
-            "model": body["model"],
+            "model": POLICY_MODEL_ID,
             "choices": [
                 {
                     "index": 0,
@@ -483,7 +484,7 @@ class CPUInferenceEngine(InferenceEngineInterface):
         """The CPU engine never releases its memory."""
 
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         """Weights arrive through the Ray object store."""
 

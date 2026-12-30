@@ -1,27 +1,23 @@
+import { element, fmt, table, themePreference } from './progress.js';
+
 const params = new URLSearchParams(location.search);
 const run = params.get('run');
 const attempt = params.get('attempt');
 const status = document.getElementById('status');
 const results = document.getElementById('results');
-const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
-const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
-function element(tag, value) {
-  const node = document.createElement(tag);
-  if (value != null) node.textContent = value;
-  return node;
-}
-
 const successColumns = [
   ['Attempted', (row) => row.attempted],
   ['Verified', (row) => row.verified],
-  ['Coverage', (row) => row.verification_coverage == null ? null : percent.format(row.verification_coverage)],
-  ['Success rate', (row) => row.success_rate == null ? null : percent.format(row.success_rate)],
+  ['Coverage', (row) => row.verification_coverage == null ? null : fmt.pct(row.verification_coverage)],
+  ['Success rate', (row) => row.success_rate == null ? null : fmt.pct(row.success_rate)],
 ];
 
+const subset = (row) => row.subset_id ?? row.data_source ?? row.environment;
+const source = (row) => row.data_sources?.join(', ') || row.data_source;
+const sourceColumn = ['Task source', source];
 const subsetColumns = [
-  ['Subset', (row) => row.subset_id ?? row.data_source ?? row.environment],
-  ['Task source', (row) => row.data_sources?.join(', ') || row.data_source],
+  ['Subset', (row) => { const id = subset(row); return id && element('span', id.split('/').at(-1), { title: id }); }],
+  sourceColumn,
   ...successColumns,
   ['Grader failures', (row) => counts(row.grading_failures)],
   ['Rollout failures', (row) => counts(row.rollout_failures)],
@@ -43,28 +39,15 @@ function counts(values) {
 
 function latency(row, key) {
   const value = row.grading_latency_seconds?.[key];
-  return value == null ? null : seconds.format(value);
+  return value == null ? null : fmt.number(value);
 }
 
 const failureCount = (row) => Object.values(row.grading_failures ?? {}).reduce((total, value) => total + value, 0);
 
 function resultsTable(rows, columns) {
-  const table = element('table');
-  const head = table.createTHead().insertRow();
-  for (const [label] of columns) {
-    const cell = element('th', label);
-    cell.scope = 'col';
-    head.append(cell);
-  }
-  const body = table.createTBody();
-  for (const row of rows) {
-    const tr = body.insertRow();
-    for (const [, value] of columns) tr.append(element('td', value(row) ?? '—'));
-  }
-  const container = element('div');
-  container.className = 'table-scroll grader-table';
-  container.append(table);
-  return container;
+  const selected = rows.some((row) => source(row) !== subset(row)) ? columns : columns.filter((column) => column !== sourceColumn);
+  return table(selected.map(([label]) => label), rows.map((row) => selected.map(([, value]) => value(row))),
+    { className: 'grader-table' });
 }
 
 function section(title, rows, tasks) {
@@ -126,4 +109,5 @@ async function load() {
   }
 }
 
+themePreference();
 load();

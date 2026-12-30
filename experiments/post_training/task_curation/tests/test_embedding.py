@@ -82,8 +82,9 @@ class DescriptionHandler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def description_server(monkeypatch):
-    monkeypatch.setenv("GLM_BULK_TOKEN", "fixture-token")
+def description_server(monkeypatch, tmp_path):
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "GLM_BULK_TOKEN").write_text("fixture-token")
     server = DescriptionServer(("127.0.0.1", 0), DescriptionHandler)
     server.requests = []
     thread = threading.Thread(target=server.serve_forever, daemon=True)

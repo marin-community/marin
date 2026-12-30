@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import click
-from rigging.secrets import resolve_secret_spec
+from rigging.secrets import GCP_SECRET_SCHEME, resolve_secret_spec
 
 from finelog.deploy.bootstrap import HEALTH_OK, REGISTRATION_FAILED, health_probe_command
 from finelog.deploy.config import (
@@ -118,12 +118,18 @@ def _s3_env(cfg: FinelogConfig) -> dict[str, str]:
 def _forwarding_env(cfg: FinelogConfig) -> dict[str, str]:
     """The forwarding private key, resolved from its secret reference, or ``{}``.
 
-    Raises `SecretResolutionError` if no configured source yields the key: a server
-    that cannot authenticate to its hub forwards nothing, and looks exactly like a
-    quiet cluster.
+    Refuses ``gcp-secret://`` references so Finelog deploys never touch GCP
+    Secret Manager. Raises `SecretResolutionError` if no configured source
+    yields the key.
     """
     if cfg.forwarding is None:
         return {}
+    gcp_refs = [ref for ref in cfg.forwarding.signing_key if ref.startswith(GCP_SECRET_SCHEME)]
+    if gcp_refs:
+        raise click.ClickException(
+            f"finelog config {cfg.name!r} uses GCP Secret Manager ({gcp_refs[0]}), which is disabled; "
+            "use a VSO-mounted `file:` path or `env:` reference instead"
+        )
     resolved = resolve_secret_spec(cfg.forwarding.signing_key)
     click.echo(f"Resolved forwarding signing key from {resolved.source}")
     return {"FINELOG_SIGNING_KEY": resolved.value}

@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
+from shellbox.machine import CommandSemantics
 
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 
 
 class JudgeServer(ThreadingHTTPServer):

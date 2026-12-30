@@ -157,7 +157,7 @@ def test_local_eval_plan_schedules_missing_grader_under_cache(tmp_path):
         ],
     )
     assert result.exit_code == 0, result.output
-    plan = json.loads(result.output)
+    plan = json.loads(result.stdout)
     assert plan["cache_dir"] == str(cache)
     assert any(dependency.startswith("images/env-") for dependency in plan["sources"][0]["dependencies"])
     assert not (tmp_path / "remote").exists()

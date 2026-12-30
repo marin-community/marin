@@ -2,8 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { verifierTests } from '../src/utils/samples.ts'
+import { blocks } from '../../../../web/markdown.ts'
 import { startsExpanded } from '../src/utils/jsonTree.ts'
-import { stepMatches, stepSummary, toolArguments, transcriptFromTrajectory } from '../src/utils/transcript.ts'
+import {
+  stepMatches,
+  stepSummary,
+  toolArguments,
+  transcriptFromTrajectory,
+  escapesWrittenOut,
+  wrappedOutput,
+  writtenAsData,
+} from '../src/utils/transcript.ts'
 
 const trajectory = {
   agent: { name: 'terminus', version: '2', model_name: 'snowball' },
@@ -70,7 +79,7 @@ test('search covers messages, reasoning, tool arguments and output', () => {
     assert.equal(stepMatches(user, query), false, query)
   }
   assert.equal(stepMatches(user, '  '), true)
-  assert.equal(stepSummary(agent), 'bash, read_file')
+  assert.equal(stepSummary(agent), 'git log --oneline +1')
   assert.equal(stepSummary(user), 'Fix the merge.')
 })
 
@@ -87,9 +96,10 @@ test('tool arguments separate short values from long text and mark edits', () =>
   assert.equal(shown[0].structure, null)
 })
 
-test('a nested group starts expanded only when it is small', () => {
+test('a nested group starts expanded only when it has few entries', () => {
   assert.equal(startsExpanded({ force: true, paths: ['a.py', 'b.py'] }), true)
-  assert.equal(startsExpanded({ patch: { body: 'x'.repeat(100_000) } }), false)
+  assert.equal(startsExpanded({ judge: { text: 'x'.repeat(100_000) } }), true)
+  assert.equal(startsExpanded(Array.from({ length: 500 }, (_, i) => i)), false)
 })
 
 test('verifier tests are read from pytest summary and verbose lines', () => {
@@ -104,4 +114,46 @@ test('verifier tests are read from pytest summary and verbose lines', () => {
     { name: 'tests/test_outputs.py::test_merge', outcome: 'PASSED' },
     { name: 'tests/test_outputs.py::test_history', outcome: 'FAILED' },
   ])
+})
+
+test('output wrapped in a JSON object reads as lines, and other text is left as written', () => {
+  assert.deepEqual(wrappedOutput('{"returncode": 1, "output": "a.go:3: error\\nFAIL"}'), {
+    returncode: 1,
+    output: 'a.go:3: error\nFAIL',
+  })
+  // a file the agent printed is its own text, even when it is JSON
+  assert.equal(wrappedOutput('{"version": 18446744073709551615, "name": "pkg"}'), null)
+  // an id too long for a JavaScript number would be shown rounded
+  assert.equal(wrappedOutput('{"job": 18446744073709551615, "output": "a\\nb"}'), null)
+  assert.equal(wrappedOutput('{not json'), null)
+  assert.equal(wrappedOutput('total 0\ndrwxr-xr-x 2 root root'), null)
+})
+
+test('a reply written as JSON is not read as prose', () => {
+  assert.equal(writtenAsData('{"analysis": "if [[ -z $x ]]; then"'), true)
+  assert.equal(writtenAsData('Looking at the log.'), false)
+})
+
+test('a numbered list keeps the numbers it was written with', () => {
+  const [list] = blocks('3. third\n4. fourth\n7. seventh')
+  assert.deepEqual(list.numbers, [3, 4, 7])
+})
+
+test('string escapes in an unreadable reply are written out for reading', () => {
+  const reply = String.raw`{"keystrokes": "echo \"hi\"\nsed 's/\\n/x/' a\tb`
+  assert.equal(escapesWrittenOut(reply), '{"keystrokes": "echo "hi"\nsed \'s/\\n/x/\' a\tb')
+})
+
+test('the step list names the tool unless the call is a command', () => {
+  const summary = (name, args) =>
+    stepSummary(
+      transcriptFromTrajectory({
+        steps: [{ step_id: 1, source: 'agent', tool_calls: [{ tool_call_id: 'a', function_name: name, arguments: args }] }],
+      }).steps[0],
+    )
+  assert.equal(summary('bash', { command: 'ls -la' }), 'ls -la')
+  assert.equal(summary('bash_command', { keystrokes: 'make\n', duration: 1 }), 'make')
+  assert.equal(summary('edit', { path: 'src/foo.py', old_text: 'a' }), 'edit src/foo.py')
+  assert.equal(summary('read', { path: 'src/foo.py' }), 'read src/foo.py')
+  assert.equal(summary('finish', {}), 'finish')
 })

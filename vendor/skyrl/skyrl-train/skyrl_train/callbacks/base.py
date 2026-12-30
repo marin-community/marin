@@ -116,6 +116,7 @@ class TrainerState:
     is_epoch_end: bool = False
     metrics: Dict[str, Any] = field(default_factory=dict)
     timings: Dict[str, float] = field(default_factory=dict)
+    checkpoint_resume_step: int | None = None
 
     @property
     def step_in_epoch(self) -> int:

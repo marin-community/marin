@@ -1,28 +1,16 @@
 <script setup lang="ts">
 /**
- * Renders a free-form generative sample: the prompt (as a chat transcript when the row carries
- * `prompt_messages`, else a collapsed text block), the generated output with code fences split
- * out, and an extracted-vs-reference answer strip.
+ * Renders a free-form generative sample that recorded no conversation: the prompt (as a chat
+ * transcript when the row carries `prompt_messages`, else a collapsed text block), the generated
+ * output with code fences split out, and the extracted answer beside its reference.
  */
-import { computed } from 'vue'
 import type { SampleRow } from '@/types/api'
+import AnswerStrip from '@/components/samples/AnswerStrip.vue'
 import PromptBlock from '@/components/samples/PromptBlock.vue'
 import ChatTranscript from '@/components/samples/ChatTranscript.vue'
 import FencedText from '@/components/samples/FencedText.vue'
-import { gsm8kGradedReference } from '@/utils/samples'
 
-const props = defineProps<{ sample: SampleRow }>()
-
-const extractedClass = computed(() =>
-  props.sample.correct
-    ? 'border-status-success-border bg-status-success-bg'
-    : 'border-status-danger-border bg-status-danger-bg',
-)
-const targetClass = computed(() =>
-  props.sample.correct ? 'border-status-success-border bg-status-success-bg' : 'border-surface-border bg-surface-sunken',
-)
-
-const gradedReference = computed(() => gsm8kGradedReference(props.sample))
+defineProps<{ sample: SampleRow }>()
 </script>
 
 <template>
@@ -40,22 +28,6 @@ const gradedReference = computed(() => gsm8kGradedReference(props.sample))
       </div>
     </div>
 
-    <div class="grid grid-cols-2 gap-3">
-      <div class="rounded border p-3" :class="extractedClass">
-        <h4 class="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-1">Extracted</h4>
-        <p class="text-sm font-mono whitespace-pre-wrap">{{ sample.extracted || '—' }}</p>
-      </div>
-      <div class="rounded border p-3" :class="targetClass">
-        <h4 class="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-1">
-          {{ gradedReference === null ? 'Target' : 'Graded reference' }}
-        </h4>
-        <p class="text-sm font-mono whitespace-pre-wrap">{{ gradedReference ?? sample.target_text ?? '—' }}</p>
-      </div>
-    </div>
-
-    <div v-if="gradedReference !== null">
-      <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">Reference rationale</h3>
-      <div class="rounded border border-surface-border bg-surface-sunken p-3 text-[13px] font-mono whitespace-pre-wrap">{{ sample.target_text }}</div>
-    </div>
+    <AnswerStrip :sample="sample" />
   </div>
 </template>
