@@ -102,8 +102,9 @@ and a corpus with a rejection does not publish. A dataset's grading rule runs ea
 package's `tests/test.sh` by default.
 Packages whose tests call an LLM judge with host credentials instead use a rule from
 `experiments.evaluation.benchmarks.harbor_judges`, which captures the answer file and
-grades it on the host with the package's rubric and judge settings. The dataset sets `requires_judge` and records the rule's model in the
-run's judge identity. FinanceAgent's tools also read `SEC_EDGAR_API_KEY`, `SERPAPI_API_KEY`,
+grades it on the host with a judge that sends the script's request; such a dataset
+sets `requires_judge`, and its runs name the rule's judge model in their judge
+identity. FinanceAgent's tools also read `SEC_EDGAR_API_KEY`, `SERPAPI_API_KEY`,
 `MODEL_FOR_TOOLS` and `OPENAI_API_KEY` on the task machine, which its runs supply
 through `task_secrets`. A dataset's `edits` change its packages before lowering;
 FinanceAgent's replace LiteLLM in its image and `retrieve_information` tool with the
@@ -263,23 +264,12 @@ Judge tasks also require `--judge-endpoint`, a credential selected by
 ```
 
 Read requested aliases from `taskcompendium.models.judge_spec(case.task.grader)`
-while iterating `evaluation_cases(root)`. `deployment` identifies the service,
-`models` maps every requested alias to an immutable revision, and `default_model`
-supplies the alias for graders that omit one. Endpoint URLs and credentials stay
-outside the persisted run descriptor.
-
-The optional `judge.limits` block records the policy's temperature, completion
-cap, length-retry cap, reasoning stripping, and transport deadlines and attempts.
-Use `temperature: null` to select provider-default sampling, which per-answer
-rubrics require. The runtime applies these settings before staging the grader
-and setting its deadline. Declare suite-specific overrides in that suite's
-evaluation config. Changing judge limits requires a new run.
-
-Each benchmark importer or Harbor rule declares its rubric, truncation
-handling, and standalone judge settings. Plain-label rubrics read the final
-line and reject conflicting labels. A length-stopped reply is incomplete and
-cannot produce a score. ProofBench allows a longer judging window for proofs
-that require more reasoning.
+while iterating `evaluation_cases(root)`; tasks without a judge return `None`.
+`deployment` identifies the service; `models` maps every requested alias to an
+immutable revision. `default_model` supplies the alias for source graders that
+omit one. These fields record the operator's pin; they cannot verify the
+provider's deployment. Endpoint URLs and credentials stay outside the persisted
+run descriptor. Changing judge identity requires a new run.
 
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark

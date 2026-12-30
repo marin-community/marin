@@ -17,7 +17,6 @@ from typing import Any
 from evalrecords.records import (
     DEFAULT_EVALUATION_CONCURRENCY,
     JudgeIdentity,
-    JudgeLimits,
     TaskEvidence,
     TaskEvidenceSetting,
     scoring_settings,
@@ -112,7 +111,6 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
     UnscorableChoice,
 )
-from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, judge_provider_unavailable
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
@@ -126,8 +124,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
-from verifyit.modes.grade_judge import JudgeConnection, judge_call_window, judge_grading_time, judge_reply_time
-from verifyit.spec import RUBRIC_ANSWERS, JudgeSamplingParams
+from verifyit.modes.grade_judge import JudgeConnection, judge_grading_time
 
 logger = logging.getLogger(__name__)
 
@@ -141,40 +138,6 @@ EVALUATION_EXECUTION_REVISION = "2026.12.14"
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
 JUDGE_GRADING_MARGIN = 30.0
-
-
-def _apply_judge_limits(task: TaskSpec, limits: JudgeLimits) -> TaskSpec:
-    """Bind a policy's judge settings before staging the grader or calculating its deadlines."""
-    grader = task.grader
-    judge = judge_spec(grader)
-    if judge is None:
-        return task
-    if judge.rubric == RUBRIC_ANSWERS and limits.temperature is not None:
-        raise ValueError("Per-answer judge rubrics require provider-default sampling")
-    updated = dataclasses.replace(
-        judge,
-        sampling=JudgeSamplingParams(temperature=limits.temperature),
-        max_completion_tokens=limits.max_completion_tokens,
-        incomplete_retry_tokens=limits.incomplete_retry_tokens,
-        strip_reasoning_blocks=limits.strip_reasoning_blocks,
-        request_timeout=limits.request_timeout,
-        transport_attempts=limits.transport_attempts,
-        transport_budget=limits.transport_budget,
-    )
-    if updated == judge:
-        return task
-    if isinstance(grader, ScriptGrader):
-        # A script can make multiple judge calls within its existing deadline.
-        scale = max(
-            1.0,
-            judge_call_window(updated) / judge_call_window(judge),
-            judge_reply_time(updated) / judge_reply_time(judge),
-        )
-        grader = grader.model_copy(update={"judge": updated, "timeout": grader.timeout * scale})
-    else:
-        assert isinstance(grader, VerifyitGrader)
-        grader = verifyit_package(updated, placement=grader.placement).grader
-    return task.model_copy(update={"grader": grader})
 
 
 def grading_limits(limits: RolloutLimits, task: TaskSpec) -> RolloutLimits:
@@ -1407,8 +1370,6 @@ async def run_evaluation(
                     records.append(decision.record.model_dump(mode="json"))
                     case = decision.case
                     if case is not None:
-                        if config.judge is not None and config.judge.limits is not None:
-                            case = dataclasses.replace(case, task=_apply_judge_limits(case.task, config.judge.limits))
                         _validate_judge(case.task, config.judge)
                         _validate_task_secrets(case.task, config.task_secrets)
                         operation = case.item.operation

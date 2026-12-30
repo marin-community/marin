@@ -12,7 +12,7 @@ adds one rule that marks hedged answers incorrect. Each solver sees only the pro
 import re
 from typing import Any
 
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
@@ -146,14 +146,6 @@ ANSWERBENCH_CATEGORIES = frozenset({"Algebra", "Combinatorics", "Geometry", "Num
 def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
     """Score the boxed verdict, ignoring the judge's thinking block."""
     return JudgeSpec(
-        sampling=JudgeSamplingParams(),
-        max_completion_tokens=32_768,
-        incomplete_retry_tokens=65_536,
-        request_timeout=300,
-        transport_attempts=3,
-        transport_budget=900,
-        strip_reasoning_blocks=True,
-        label_scan="lines",
         question=problem,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -162,7 +154,14 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
         prompt_template=ANSWER_GRADER_TEMPLATE,
         exact_gate=False,
         label_scores={r"\boxed{Correct}": 1.0, r"\boxed{Incorrect}": 0.0},
+        label_scan="whole",
         label_case="upper",
+        strip_reasoning_blocks=True,
+        max_completion_tokens=8192,
+        completion_policy=JudgeCompletionPolicy.CONTENT,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=900,
     )
 
 
@@ -171,8 +170,6 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
     # Guidelines are literal LaTeX inside a format template; braces must survive formatting.
     template = PROOF_GRADER_TEMPLATE.replace("{guidelines}", guidelines.replace("{", "{{").replace("}", "}}"))
     return JudgeSpec(
-        sampling=JudgeSamplingParams(),
-        strip_reasoning_blocks=True,
         question=problem,
         references=(solution,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -183,9 +180,11 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
         label_scores=dict(PROOF_LABEL_SCORES),
         label_scan="pattern",
         verdict_patterns=(PROOF_VERDICT_PATTERN,),
-        # GLM used about 85K reasoning tokens on ProofBench, with some calls taking over 450 s.
-        max_completion_tokens=131_072,
-        incomplete_retry_tokens=0,
+        # GLM-5.3-Flash reasons for up to ~85K tokens on IMO-ProofBench proofs, some past 450 s, and
+        # can reason without end at temperature 0. Together returns 503s under load.
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=131072,
+        completion_policy=JudgeCompletionPolicy.CONTENT,
         request_timeout=900,
         transport_attempts=6,
         transport_budget=1200,

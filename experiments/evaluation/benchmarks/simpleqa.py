@@ -59,13 +59,13 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
                     read=partial(read_simpleqa, mini=mini),
                 ),
                 convert=partial(convert_simpleqa, benchmark=benchmark),
-                version="2026.12.30",
+                version="2026.11.02",
                 intended_use=IntendedUse.EVAL,
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.12.30",
+                version="2026.11.24",
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -117,13 +117,13 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                 ),
                 # Both variants grade the same task corpus.
                 convert=partial(convert_simpleqa_verified, benchmark="SimpleQAVerified"),
-                version="2026.12.30",
+                version="2026.11.13",
                 intended_use=IntendedUse.EVAL,
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.12.30",
+                version="2026.11.28",
                 operation=OperationKind.CHAT_GENERATION,
                 # Like the reference notebook, keep each model's own sampling defaults; greedy decoding
                 # sends reasoning models such as gpt-oss into repetition loops that exhaust the cap.

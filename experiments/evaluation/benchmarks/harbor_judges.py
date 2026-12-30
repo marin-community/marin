@@ -5,8 +5,8 @@
 
 A judged package's ``tests/test.sh`` runs in the agent's container with the host's judge
 credentials, which a TaskSpec never gives the agent machine. Each rule here captures the package's
-answer file and grades it on the host with a verifyit judge that uses the package's rubric
-and the model its Harbor policy named. The protocol declaring a rule must
+answer file and grades it on the host with a verifyit judge that sends the request the package's
+script sends, for the judge the dataset's Harbor policy named. The protocol declaring a rule must
 require a judge; the run's judge identity must map the rule's model to its revision.
 """
 
@@ -16,6 +16,11 @@ from pathlib import Path
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.harbor.package import AnswerFile
 from verifyit.spec import EmptyOutputPolicy, ExtractGroup, JudgeSamplingParams, JudgeSpec, StripOuterWhitespace
+
+JUDGE_REQUEST_TIMEOUT = 600
+"""Each package's verifier timeout, which bounds its script's judge call and SDK retries."""
+JUDGE_TRANSPORT_ATTEMPTS = 3
+"""The OpenAI SDK's default of one request and two retries of transient failures."""
 
 SIMPLEQA_ANSWER = "/workspace/answer.txt"
 SIMPLEQA_JUDGE_MODEL = "openai/gpt-oss-120b"
@@ -103,6 +108,8 @@ Just return the letters "A", "B", or "C", with no text around it."""  # noqa: E5
 FINANCEAGENT_ANSWER = "/app/answer.txt"
 FINANCEAGENT_JUDGE_MODEL = "gpt-5-2025-08-07"
 """Every package's ``[verifier.env] MODEL_NAME``, without LiteLLM's ``openai/`` provider prefix."""
+FINANCEAGENT_MAX_OUTPUT_TOKENS = 128_000
+"""GPT-5's output limit; the package's script sets none."""
 # From tests/run_test.py of DCAgent/financeagent_terminal@86f788bc, a str.format template.
 FINANCEAGENT_JUDGE_PROMPT = """You are a fair judge evaluating financial question answers.
 
@@ -162,18 +169,11 @@ BIXBENCH_RESPONSE_FORMAT = {
 def simpleqa_answer(directory: Path) -> AnswerFile:
     """SimpleQA's ``tests/llm_judge.py``: grade A (correct) scores 1; B (incorrect) and C (not attempted) score 0.
 
-    The judge uses the Responses API with low reasoning effort and reads a grade letter on the final line.
+    The script sends the stripped answer through the Responses API with a 1,024-token output limit
+    and low reasoning effort, and accepts a reply that is exactly one grade letter in any case.
     """
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
     judge = JudgeSpec(
-        sampling=JudgeSamplingParams(),
-        max_completion_tokens=1024,
-        incomplete_retry_tokens=8192,
-        request_timeout=600,
-        transport_attempts=3,
-        transport_budget=600,
-        strip_reasoning_blocks=True,
-        label_scan="lines",
         question=truth["question"],
         references=(truth["expected_answer"],),
         model=SIMPLEQA_JUDGE_MODEL,
@@ -182,11 +182,17 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
             "{predicted_answer}", "{candidate}"
         ),
         label_scores={"A": 1.0, "B": 0.0, "C": 0.0},
+        label_scan="whole",
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
         api="responses",
+        sampling=JudgeSamplingParams(),
         parse_attempts=1,
+        max_completion_tokens=1024,
         reasoning_effort="low",
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
+        transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
+        transport_budget=JUDGE_REQUEST_TIMEOUT,
     )
     return AnswerFile(SIMPLEQA_ANSWER, verifyit_package(judge).grader)
 
@@ -202,12 +208,6 @@ def financeagent_answer(directory: Path) -> AnswerFile:
     """
     config = json.loads((directory / "tests" / "config.json").read_text())
     judge = JudgeSpec(
-        sampling=JudgeSamplingParams(),
-        max_completion_tokens=128_000,
-        request_timeout=600,
-        transport_attempts=3,
-        transport_budget=600,
-        strip_reasoning_blocks=True,
         question=config["question"],
         references=(config["expected_answer"],),
         model=FINANCEAGENT_JUDGE_MODEL,
@@ -222,7 +222,12 @@ def financeagent_answer(directory: Path) -> AnswerFile:
         label_field="judgment",
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
+        sampling=JudgeSamplingParams(),
         parse_attempts=1,
+        max_completion_tokens=FINANCEAGENT_MAX_OUTPUT_TOKENS,
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
+        transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
+        transport_budget=JUDGE_REQUEST_TIMEOUT,
     )
     return AnswerFile(FINANCEAGENT_ANSWER, verifyit_package(judge).grader)
 
@@ -233,17 +238,11 @@ def bixbench_answer(directory: Path) -> AnswerFile:
     The script judges the first ``<answer>...</answer>`` span within one line, or the whole file
     when there is none, without stripping it; an empty answer still goes to the judge, and a missing
     file scores 0. It states the JSON schema in a developer message and requests it as a strict
-    structured output and uses the endpoint's sampling defaults.
+    structured output, with a 1,024-token limit and no sampling options, so the endpoint's defaults apply.
     """
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
     schema = json.dumps(BIXBENCH_RESPONSE_SCHEMA).replace("{", "{{").replace("}", "}}")
     judge = JudgeSpec(
-        sampling=JudgeSamplingParams(),
-        max_completion_tokens=1024,
-        request_timeout=600,
-        transport_attempts=3,
-        transport_budget=600,
-        strip_reasoning_blocks=True,
         question=truth["question"],
         references=(truth["ideal_answer"],),
         model=BIXBENCH_JUDGE_MODEL,
@@ -254,9 +253,14 @@ def bixbench_answer(directory: Path) -> AnswerFile:
         label_scan="json",
         label_field="binary_score",
         parse_attempts=1,
+        max_completion_tokens=1024,
+        request_timeout=JUDGE_REQUEST_TIMEOUT,
+        transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
+        transport_budget=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
         candidate_steps=(ExtractGroup(r"<answer>(.*)</answer>"),),
         system_role="developer",
         response_format=BIXBENCH_RESPONSE_FORMAT,
+        sampling=JudgeSamplingParams(),
     )
     return AnswerFile(BIXBENCH_ANSWER, verifyit_package(judge).grader)

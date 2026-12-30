@@ -368,27 +368,6 @@ class HarborRef(BaseModel):
     )
 
 
-class JudgeLimits(BaseModel):
-    """Effective judge request settings selected by an evaluation policy."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    temperature: float | None = Field(ge=0, le=2)
-    """Null uses the provider's sampling defaults."""
-    max_completion_tokens: int = Field(gt=0)
-    incomplete_retry_tokens: int = Field(ge=0)
-    strip_reasoning_blocks: bool
-    request_timeout: float = Field(gt=0)
-    transport_attempts: int = Field(ge=1)
-    transport_budget: float = Field(gt=0)
-
-    @model_validator(mode="after")
-    def _validate_retry_budget(self) -> "JudgeLimits":
-        if self.incomplete_retry_tokens and self.incomplete_retry_tokens <= self.max_completion_tokens:
-            raise ValueError("The incomplete retry budget must exceed the initial completion budget")
-        return self
-
-
 class JudgeIdentity(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
@@ -397,8 +376,6 @@ class JudgeIdentity(BaseModel):
     default_model: str | None = None
     extra_body: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Allowlisted judge request-body overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
-    limits: JudgeLimits | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Policy-owned request settings applied to every judged task."""
 
     @field_validator("extra_body")
     @classmethod

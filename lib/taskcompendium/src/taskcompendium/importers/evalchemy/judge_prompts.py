@@ -12,9 +12,8 @@ the judge, including empty and exact candidates.
 """
 
 import json
-from dataclasses import replace
 
-from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -333,15 +332,14 @@ FACTS_PARAMETRIC_OUTPUT_LINE = (
 
 
 def classification_spec(
-    question: str, reference: str, template: str, labels: tuple[str, str, str], *, judge: JudgeSpec
+    question: str, reference: str, template: str, labels: tuple[str, str, str], *, model: str
 ) -> JudgeSpec:
     """Map complete source labels to all classification observations."""
     correct, incorrect, not_attempted = labels
-    return replace(
-        judge,
+    return JudgeSpec(
         question=question,
         references=(reference,),
-        label_scan="lines",
+        model=model,
         rubric="labels",
         parse_attempts=1,
         prompt_template=template,
@@ -357,7 +355,13 @@ def classification_spec(
             }
             for label in labels
         },
+        label_scan="whole",
         label_case="upper",
+        max_completion_tokens=2048,
+        completion_policy=JudgeCompletionPolicy.CONTENT,
+        request_timeout=60,
+        transport_attempts=3,
+        transport_budget=180,
     )
 
 
@@ -369,15 +373,8 @@ def financebench_spec(question: str, answer: str) -> JudgeSpec:
             "{candidate_answer}", "{candidate}"
         ),
         ("correct", "incorrect", "not_attempted"),
-        judge=JudgeSpec(
-            sampling=JudgeSamplingParams(),
-            max_completion_tokens=32_768,
-            incomplete_retry_tokens=65_536,
-            request_timeout=300,
-            transport_attempts=3,
-            transport_budget=900,
-            strip_reasoning_blocks=True,
-        ),
+        # Use the judge deployment selected by the evaluation launcher.
+        model="",
     )
 
 
@@ -387,16 +384,7 @@ def simpleqa_spec(question: str, answer: str) -> JudgeSpec:
         answer,
         SIMPLEQA_GRADER_TEMPLATE.replace("{target}", "{reference}").replace("{predicted_answer}", "{candidate}"),
         ("A", "B", "C"),
-        judge=JudgeSpec(
-            model=DEFAULT_JUDGE_MODEL,
-            sampling=JudgeSamplingParams(),
-            max_completion_tokens=8192,
-            incomplete_retry_tokens=32_768,
-            request_timeout=300,
-            transport_attempts=3,
-            transport_budget=900,
-            strip_reasoning_blocks=True,
-        ),
+        model=DEFAULT_JUDGE_MODEL,
     )
 
 
@@ -408,15 +396,8 @@ def simpleqa_verified_spec(question: str, answer: str) -> JudgeSpec:
             "{predicted_answer}", "{candidate}"
         ),
         ("A", "B", "C"),
-        judge=JudgeSpec(
-            sampling=JudgeSamplingParams(),
-            max_completion_tokens=32_768,
-            incomplete_retry_tokens=65_536,
-            request_timeout=300,
-            transport_attempts=3,
-            transport_budget=900,
-            strip_reasoning_blocks=True,
-        ),
+        # Use the judge deployment selected by the evaluation launcher.
+        model="",
     )
 
 
@@ -435,13 +416,6 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         "NOT ATTEMPTED": "not_attempted",
     }
     return JudgeSpec(
-        sampling=JudgeSamplingParams(),
-        max_completion_tokens=8192,
-        incomplete_retry_tokens=32_768,
-        request_timeout=300,
-        transport_attempts=3,
-        transport_budget=600,
-        strip_reasoning_blocks=True,
         question=question,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -466,4 +440,7 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         label_case="upper",
         label_scan="pattern",
         verdict_patterns=(FACTS_PARAMETRIC_OUTPUT_LINE,),
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=600,
     )
