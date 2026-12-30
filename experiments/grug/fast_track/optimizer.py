@@ -675,6 +675,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """Adam beta1 of the ``attn_res_query`` group. None: ``beta1``."""
     attn_res_query_beta2: float | None = None
     """Adam beta2 of the ``attn_res_query`` group. None: ``beta2``."""
+    attn_res_query_decay: bool = True
+    """With ``muonc_anneal_decay``: the ``attn_res_query`` group takes the Adam groups' rank >= 2 decoupled decay
+    (``MUONC_ANNEAL_ADAMW_DECAY``, which reaches the stacked per-layer queries). False: no decay on the queries."""
     sconv_beta1: float | None = None
     """With ``sconv_beta1`` or ``sconv_beta2``: the short-convolution kernels (``sconv_*.weight``) leave the ``adam``
     group for an ``sconv`` group, the same Adam (LR and decay) with these betas. None: ``beta1``."""
@@ -840,11 +843,21 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 beta1, beta2, _ademamix_beta3_schedule(beta1, self.adam_ademamix_beta3, warmup), alpha, self.epsilon
             )
 
-        def adam_at(lr, *, decay: bool = False, beta1: float | None = None, beta2: float | None = None):
+        def adam_at(
+            lr,
+            *,
+            decay: bool = False,
+            beta1: float | None = None,
+            beta2: float | None = None,
+            anneal_decay: bool = True,
+        ):
             """Adam at ``lr`` (``beta1``/``beta2`` override ``self.beta1``/``self.beta2``); ``decay`` adds the
-            annealed decoupled ``gate_router_weight_decay``."""
+            annealed decoupled ``gate_router_weight_decay``. Under ``muonc_anneal_decay``, ``anneal_decay=False``
+            drops the rank >= 2 ``MUONC_ANNEAL_ADAMW_DECAY``."""
             adam = adam_moments(self.beta1 if beta1 is None else beta1, self.beta2 if beta2 is None else beta2)
             if self.muonc_anneal_decay:
+                if not anneal_decay:
+                    return optax.chain(adam, optax.scale(-lr))
                 return optax.chain(adam, _matrix_decoupled_decay(MUONC_ANNEAL_ADAMW_DECAY), optax.scale(-lr))
             if decay and self.gate_router_weight_decay > 0.0:
                 adam = _scale_by_adam_decoupled_decay(adam, self.gate_router_weight_decay, 0.0, num_train_steps)
@@ -869,6 +882,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                     adam_lr * self.attn_res_query_lr_scale,
                     beta1=self.attn_res_query_beta1,
                     beta2=self.attn_res_query_beta2,
+                    anneal_decay=self.attn_res_query_decay,
                 ),
                 "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
