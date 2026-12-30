@@ -72,8 +72,8 @@ from experiments.post_training.task_curation.task_edits import (
     EditOutcome,
     MatchedEdits,
     TaskEditsPin,
-    pinned_edits,
     statement_sha256,
+    stored_edits,
 )
 
 SELECTION_PREFIX = "rl-data/task-selection"
@@ -956,7 +956,7 @@ def publish_edited_training(config: EditedTrainingConfig) -> None:
     summary = json.loads((source / SUMMARY_FILENAME).read_text())
     definition = SelectionDefinition.model_validate(summary["selection_strata"])
     pin = TaskEditsPin(root=config.edits_root, commit_id=config.edits_commit_id, sha256=config.edits_sha256)
-    edits = pinned_edits(pin, set(config.source_ids.values()))
+    edits = stored_edits(pin.root, set(config.source_ids.values()), pin.commit_id)
     edited_sources = {edit.source_id for edit in edits}
     task_files = tuple(dict.fromkeys((*definition.task_files, *definition.active_files)))
     outcomes: defaultdict[str, list[str]] = defaultdict(list)

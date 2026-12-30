@@ -160,7 +160,9 @@ not change. Edits do not run deduplication or held-out checks again. `--task-edi
 | `none` | The locked tasks. |
 | `COMMIT` | The edits at a commit that an earlier plan printed as `task_edits`. |
 
-Gated presets always train on the locked tasks.
+Gated presets always train on the locked tasks. To leave a task out of them, add it to `skip` in the definition
+and lock the set again. If a converter or a grader causes the defect, fix it there: an edit stays in the store and
+does not change the source. Each new combination of edits stores a full copy of the training file.
 
 ### Checkpoint evaluation cohorts
 

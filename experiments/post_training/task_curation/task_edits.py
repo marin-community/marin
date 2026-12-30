@@ -21,9 +21,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from operator import itemgetter
 
 import pyarrow as pa
-from finestore.layout import OnConflict
+from finestore.layout import OnConflict, SystemColumns
 from finestore.reader import ReadView
 from finestore.store import DataStore, RowConflict
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
@@ -214,8 +215,11 @@ class TaskEdits:
 
     def _inherited(self, source_id: str, task: TaskSpec, own: TaskEdit | None) -> TaskSpec:
         """The task with its current replacement applied. ``own`` is the edit of its row in the open transaction."""
-        others = [edit for edit in stored_edits(self._store.root, (source_id,)) if edit.key != _key(source_id, task)]
-        matched = MatchedEdits.match([*others, *([own] if own is not None else [])], [(source_id, task)])
+        edits = list(stored_edits(self._store.root, (source_id,)))
+        if own is not None and own not in edits:
+            # Another writer committed it after that read.
+            edits = [*(edit for edit in edits if edit.key != own.key), own]
+        matched = MatchedEdits.match(edits, [(source_id, task)])
         if task.id not in matched.by_task_id:
             return task
         _, current = matched.apply(task)
@@ -248,7 +252,7 @@ class TaskEdits:
                     fixed=fixed(TaskEdit.model_validate(row) if row is not None else None),
                     reason=reason,
                     author=author,
-                    edited_at=datetime.now(UTC).isoformat(timespec="microseconds"),
+                    edited_at=datetime.now(UTC).isoformat(timespec="seconds"),
                 )
                 transaction.table(TASK_EDITS_TABLE).add(edit.model_dump(mode="json"))
             return edit
@@ -266,18 +270,25 @@ def _read(view: ReadView, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
     if TASK_EDITS_TABLE not in view.table_names():
         return ()
     rows = view.iter_rows(
-        TASK_EDITS_TABLE, columns=list(TaskEdit.model_fields), where=[("source_id", "in", sorted(source_ids))]
+        TASK_EDITS_TABLE,
+        columns=[*TaskEdit.model_fields, SystemColumns.COMMIT],
+        where=[("source_id", "in", sorted(source_ids))],
     )
-    return tuple(TaskEdit.model_validate(row) for row in rows)
+    # Writers' clocks can disagree, so the order of the commits decides which edit is the latest.
+    committed = sorted(((row.pop(SystemColumns.COMMIT), row) for row in rows), key=itemgetter(0))
+    return tuple(TaskEdit.model_validate(row) for _, row in committed)
 
 
-def _edits_sha256(edits: Iterable[TaskEdit]) -> str:
-    return canonical_sha256({"edits": [edit.model_dump(mode="json") for edit in edits]})
+def stored_edits(root: str, source_ids: Iterable[str], commit_id: str | None = None) -> tuple[TaskEdit, ...]:
+    """The edits of the given sources at a commit, or at this moment when it is ``None``.
+
+    The earliest commit comes first. Withdrawn edits are included.
+    """
+    return _read(_view(root, commit_id), source_ids)
 
 
-def stored_edits(root: str, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
-    """The edits of the given sources at this moment, with the withdrawn ones."""
-    return _read(ReadView(root), source_ids)
+def _view(root: str, commit_id: str | None) -> ReadView:
+    return ReadView(root) if commit_id is None else ReadView.at(root, commit_id)
 
 
 def pin_edits(root: str, source_ids: Iterable[str], commit_id: str | None = None) -> TaskEditsPin | None:
@@ -285,18 +296,12 @@ def pin_edits(root: str, source_ids: Iterable[str], commit_id: str | None = None
 
     Returns ``None`` when the sources have no active edit.
     """
-    view = ReadView(root) if commit_id is None else ReadView.at(root, commit_id)
+    view = _view(root, commit_id)
     edits = _read(view, source_ids)
     if all(edit.action == EditAction.WITHDRAWN for edit in edits):
         return None
-    return TaskEditsPin(root=root, commit_id=view.token.commit_id, sha256=_edits_sha256(edits))
-
-
-def pinned_edits(pin: TaskEditsPin, source_ids: Iterable[str]) -> tuple[TaskEdit, ...]:
-    edits = _read(ReadView.at(pin.root, pin.commit_id), source_ids)
-    if _edits_sha256(edits) != pin.sha256:
-        raise ValueError(f"The task edits at {pin.commit_id} in {pin.root} differ from their pin")
-    return edits
+    sha256 = canonical_sha256({"edits": [edit.model_dump(mode="json") for edit in edits]})
+    return TaskEditsPin(root=root, commit_id=view.token.commit_id, sha256=sha256)
 
 
 def statement_sha256(task: TaskSpec) -> str | None:
@@ -315,12 +320,14 @@ class MatchedEdits:
 
     @classmethod
     def match(cls, edits: Iterable[TaskEdit], tasks: Iterable[tuple[str, TaskSpec]]) -> "MatchedEdits":
-        """Find each edit's task among ``(source ID, task)`` pairs.
+        """Find each edit's task among ``(source ID, task)`` pairs. ``edits`` are in commit order.
 
         In the edit's own source revision, only its row matches. In another revision the row number means nothing,
         and the edit matches the only task of its source with its old or new prompt. When several edits match one
         task, the latest one wins.
         """
+        edits = tuple(edits)
+        order = {edit.key: index for index, edit in enumerate(edits)}
         by_row = {edit.key: edit for edit in edits}
         matches: dict[str, list[TaskEdit]] = defaultdict(list)
         statements: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
@@ -344,7 +351,7 @@ class MatchedEdits:
                 not_in_set.append(edit.task_id)
         by_task_id, superseded = {}, []
         for task_id, competing in matches.items():
-            *earlier, latest = sorted(competing, key=lambda edit: edit.edited_at)
+            *earlier, latest = sorted(competing, key=lambda edit: order[edit.key])
             superseded += [edit.task_id for edit in earlier if edit.action != EditAction.WITHDRAWN]
             if latest.action != EditAction.WITHDRAWN:
                 by_task_id[task_id] = latest

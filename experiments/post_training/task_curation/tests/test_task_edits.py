@@ -3,7 +3,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 
+from experiments.post_training.task_curation import task_edits
 from experiments.post_training.task_curation.driver import _write_corpus
 from experiments.post_training.task_curation.selection import (
     SELECTION_PREFIX,
@@ -112,6 +113,21 @@ def test_the_latest_edit_of_a_task_wins_across_source_revisions(root):
         edits.withdraw("math", current, reason="the source is right")
     for task in (old, current, republished):
         assert matched(root, task).by_task_id == {}
+
+
+def test_the_latest_commit_wins_when_an_earlier_writer_has_a_fast_clock(root, monkeypatch):
+    class FastClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=1)
+
+    old, current = math_task(1, prompt="Same?"), math_task(1, revision="r2", prompt="Same?")
+    with TaskEdits.open(root) as edits:
+        with monkeypatch.context() as patch:
+            patch.setattr(task_edits, "datetime", FastClock)
+            edits.replace("math", old, answer("15"), reason="the answer is 15")
+        edits.disable("math", current, reason="still wrong")
+    assert matched(root, current).apply(current) == (EditOutcome.DISABLED, None)
 
 
 def test_an_edit_does_not_apply_to_another_row_of_its_revision(root):
