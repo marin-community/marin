@@ -45,6 +45,7 @@ class BandOutcome(StrEnum):
 class DifficultyUse(StrEnum):
     ADMISSION = "admission"
     MEASUREMENT = "measurement"
+    TARGET = "target"
 
 
 class RejectKind(StrEnum):
@@ -130,6 +131,7 @@ class TrialResult:
     trial: int
     grade: GradeResult | None
     cause: Cause | None = None
+    final_reply: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
