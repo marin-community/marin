@@ -18,7 +18,9 @@ EVAL_REASONING_JUDGE = JudgeSpec(
     request_timeout=300,
     transport_attempts=3,
     transport_budget=900,
+    # In IMO-AnswerBench, 58 of 1,596 greedy GLM calls exhausted even the 65,536-token budget.
     sampling=JudgeSamplingParams(),
+    label_scan="lines",
 )
 """Use with the model, endpoint and reasoning effort selected by the policy or launcher."""
 

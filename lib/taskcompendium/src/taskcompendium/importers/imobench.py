@@ -157,7 +157,6 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
         prompt_template=ANSWER_GRADER_TEMPLATE,
         exact_gate=False,
         label_scores={r"\boxed{Correct}": 1.0, r"\boxed{Incorrect}": 0.0},
-        label_scan="whole",
         label_case="upper",
     )
 

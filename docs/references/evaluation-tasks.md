@@ -273,7 +273,8 @@ run descriptor. Changing judge identity requires a new run.
 
 Benchmark graders build on `verifyit.judge_presets.EVAL_REASONING_JUDGE`. The
 preset uses provider-default sampling, strips reasoning blocks and requires a
-completed verdict. It starts with 32,768 completion tokens and retries a
+completed verdict. Plain-label rubrics read the final line and reject competing
+label lines. The preset starts with 32,768 completion tokens and retries a
 length-stopped response once at 65,536. ProofBench uses a higher cap for proofs
 that require longer judge reasoning. Judged corpora include the preset revision
 in their identity, so a preset change publishes new corpora and run inputs.

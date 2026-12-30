@@ -54,7 +54,6 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         prompt_template=_OLYMPIAD_PROMPT,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
-        label_scan="lines",
     )
     task = answer_task(row, prompt=problem, spec=spec, evidence=row.data)
     return task.model_copy(update={"tags": ("eval", "benchmark:frontierscience-olympiad")})

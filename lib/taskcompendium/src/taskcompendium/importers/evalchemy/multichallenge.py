@@ -60,7 +60,6 @@ def multichallenge_spec(target_question: str, pass_criteria: str) -> JudgeSpec:
         empty_output=EmptyOutputPolicy.GRADE,
         label_scores={label: float(label == pass_criteria) for label in labels},
         label_metrics={label: {"accuracy": float(label == pass_criteria)} for label in labels},
-        label_scan="lines",
         label_case="upper",
     )
 

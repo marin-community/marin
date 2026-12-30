@@ -358,7 +358,6 @@ def classification_spec(
             }
             for label in labels
         },
-        label_scan="whole",
         label_case="upper",
     )
 

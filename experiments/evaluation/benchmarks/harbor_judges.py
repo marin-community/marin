@@ -164,7 +164,7 @@ BIXBENCH_RESPONSE_FORMAT = {
 def simpleqa_answer(directory: Path) -> AnswerFile:
     """SimpleQA's ``tests/llm_judge.py``: grade A (correct) scores 1; B (incorrect) and C (not attempted) score 0.
 
-    The judge uses the Responses API with low reasoning effort and accepts a single grade letter in any case.
+    The judge uses the Responses API with low reasoning effort and reads a grade letter on the final line.
     """
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
     judge = replace(
@@ -177,7 +177,6 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
             "{predicted_answer}", "{candidate}"
         ),
         label_scores={"A": 1.0, "B": 0.0, "C": 0.0},
-        label_scan="whole",
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
         api="responses",

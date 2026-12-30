@@ -114,7 +114,6 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
                 }
                 for label in ("correct", "incorrect", "not_attempted")
             },
-            label_scan="whole",
             label_case="upper",
         )
         if judged
