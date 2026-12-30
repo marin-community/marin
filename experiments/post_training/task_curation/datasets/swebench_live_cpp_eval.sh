@@ -20,6 +20,7 @@ WORKDIR="${SWEBENCH_WORKDIR:-/testbed}"
 TESTS="${SWEBENCH_TESTS:-/tests}"
 LOG="${SWEBENCH_LOG:-/tmp/verifier/post_patch_log.txt}"
 PATCH="$1"
+COLLECTED="${SWEBENCH_COLLECTED:-/tmp/submission/collected.patch}"
 MAX_HIDDEN_SIZE=1048576
 MAX_SUBMITTED_SIZE=8388608
 
@@ -71,6 +72,11 @@ apply_patch() {
   fi
   git apply --verbose --whitespace=nowarn "${excludes[@]}" "$patch_file" 2>&1
 }
+
+# A submitted patch (the golden control's gold patch) wins; otherwise grade the collected diff.
+if [ ! -s "$PATCH" ] && [ -s "$COLLECTED" ]; then
+  PATCH="$COLLECTED"
+fi
 
 mkdir -p "$(dirname "$LOG")"
 cd "$WORKDIR" || fail "no workspace at $WORKDIR"

@@ -67,7 +67,7 @@ REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
 SPLIT = "cpp"
 SPLIT_FILES = ("data/cpp-*.parquet",)
-VERSION = "2026.12.30.8"
+VERSION = "2026.12.30.9"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -81,6 +81,9 @@ BASE_REF = "refs/taskcompendium/base"
 PREEXISTING_UNTRACKED = "/tmp/taskcompendium/preexisting-untracked.txt"
 """The paths the image and its warm build leave untracked, so a submission is not their diff."""
 SUBMISSION_PATH = "/tmp/submission/model.patch"
+"""Where a supplied submission (the golden control's gold patch) lands."""
+COLLECTED_PATH = "/tmp/submission/collected.patch"
+"""Where the collector writes the agent's workspace diff, so it never overwrites a supplied one."""
 TEST_PATCH = "test_patch.diff"
 GOLD_PATCH = "solution/gold.patch"
 CONTROL_MEMORY_MB = 8192
@@ -373,11 +376,11 @@ def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
             environment=environment,
             collect=(
                 VerifierCommand(
-                    argv=("bash", "-c", COLLECT_PATCH, "collect-patch", SUBMISSION_PATH, BASE_REF),
+                    argv=("bash", "-c", COLLECT_PATCH, "collect-patch", COLLECTED_PATH, BASE_REF),
                     cwd=WORKDIR,
                 ),
             ),
-            artifacts=(VerifierArtifact(source=SUBMISSION_PATH, target=SUBMISSION_PATH, kind=ArtifactKind.FILE),),
+            artifacts=(VerifierArtifact(source=COLLECTED_PATH, target=COLLECTED_PATH, kind=ArtifactKind.FILE),),
         ),
         argv=("bash", "/tests/evaluate.sh", SUBMISSION_PATH),
         cwd=WORKDIR,

@@ -331,6 +331,48 @@ def test_the_rendered_grader_passes_an_applied_patch_whose_ids_resolve(tmp_path,
     assert (fixture_repository / "test" / "t.cc").read_text() == "updated\n"
 
 
+def test_the_rendered_grader_prefers_a_supplied_patch_over_the_collected_diff(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
+    collected = tmp_path / "collected.patch"
+    collected.write_text("not a patch\n")
+    patch = _model_patch(tmp_path)
+    result = subprocess.run(
+        ["bash", str(script), str(patch)],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SWEBENCH_WORKDIR": str(fixture_repository),
+            "SWEBENCH_TESTS": str(tests),
+            "SWEBENCH_LOG": str(tmp_path / "log.txt"),
+            "SWEBENCH_COLLECTED": str(collected),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "fixed\n"
+
+
+def test_the_rendered_grader_falls_back_to_the_collected_diff(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
+    collected = _model_patch(tmp_path)
+    result = subprocess.run(
+        ["bash", str(script), str(tmp_path / "absent.patch")],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SWEBENCH_WORKDIR": str(fixture_repository),
+            "SWEBENCH_TESTS": str(tests),
+            "SWEBENCH_LOG": str(tmp_path / "log.txt"),
+            "SWEBENCH_COLLECTED": str(collected),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "fixed\n"
+
+
 def test_the_rendered_grader_fails_when_the_submitted_patch_does_not_apply(tmp_path, fixture_repository, monkeypatch):
     task = _task(monkeypatch)
     tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
