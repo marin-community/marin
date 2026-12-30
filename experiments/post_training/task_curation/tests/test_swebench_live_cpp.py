@@ -209,6 +209,13 @@ def test_the_grader_fails_a_row_whose_regression_test_failed():
     assert report["pass_to_pass"]["failure"] == ["format.round"]
 
 
+def test_a_parser_with_modern_annotations_loads_on_an_old_interpreter(tmp_path):
+    from experiments.post_training.task_curation.datasets.swebench_live_cpp_grade import load_parser
+
+    (tmp_path / "log_parser.py").write_text("def parser(log: str) -> dict[str, str]:\n    return {'a': 'PASSED'}\n")
+    assert load_parser(str(tmp_path))("") == {"a": "PASSED"}
+
+
 def test_a_legacy_id_resolves_only_when_its_matches_agree():
     agreeing = lambda _: {"test_x[a b]": "PASSED"}  # noqa: E731
     disagreeing = lambda _: {"test_x[a b]": "PASSED", "test_x[a c]": "FAILED"}  # noqa: E731
