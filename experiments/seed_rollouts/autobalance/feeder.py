@@ -410,11 +410,11 @@ def decide_fallback_stream(
     account_priority: tuple[Account, ...],
     *,
     measured_running_per_worker: float,
-    fallback_active: bool,
+    active_fallback_accounts: set[Account],
 ) -> StreamDecision:
-    """Use residual capacity for one bounded shard after standard admissions."""
+    """Use residual capacity for a bounded shard in an account without one on the route."""
     minimum = route.fallback_min_concurrency
-    if minimum is None or decision.reason != "daytona_reserve" or fallback_active:
+    if minimum is None or decision.reason != "daytona_reserve":
         return decision
     measured_unqueued = load.unqueued is not None and load.broker_queue == 0 and load.kv_cache_usage < RECOVERY_KV_LIMIT
     low_load_limit = load.workers * route.running_per_worker / 2
@@ -426,6 +426,8 @@ def decide_fallback_stream(
     else:
         serving_spare = int(load.workers * measured_running_per_worker - load.running)
     for account in account_priority:
+        if account in active_fallback_accounts:
+            continue
         concurrency = min(route.concurrency - 1, serving_spare, headroom.get(account, 0))
         if concurrency >= minimum:
             return StreamDecision("bounded_spare_capacity", start=account, concurrency=concurrency)
@@ -1740,15 +1742,17 @@ def run_pass(
         ):
             fallback_candidates.append((route, queue_state, load, target, decision, report))
 
+    fallback_starts: set[Account] = set()
     for route, runway, load, target, standard_decision, report in fallback_candidates:
         if queue_starts[runway.root, runway.queue] >= runway.unclaimed:
             continue
-        fallback_active = any(
-            widths.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
-            and not stop_marker(out_root, str(job.job_id)).exists()
+        active_fallback_accounts = {
+            account
             for streams in regional_streams
             for job, account in streams[route]
-        )
+            if widths.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
+            and not stop_marker(out_root, str(job.job_id)).exists()
+        }
         decision = decide_fallback_stream(
             route,
             load,
@@ -1756,13 +1760,13 @@ def run_pass(
             available,
             discards.eligible_accounts(route, eligible),
             measured_running_per_worker=target.running_per_worker,
-            fallback_active=fallback_active,
+            active_fallback_accounts=active_fallback_accounts | fallback_starts,
         )
         if decision.start is not None:
             launch(route, runway, decision)
+            fallback_starts.add(decision.start)
             report["streams"] += 1
             report["decision"] = asdict(decision)
-            break
     for route, runway, load, target, account_priority, report in extra_candidates:
         accounts = extra_stream_accounts(
             route,

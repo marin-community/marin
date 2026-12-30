@@ -342,23 +342,25 @@ def test_opted_in_route_admits_only_a_width_that_fits_one_account(
         budget,
         priority,
         measured_running_per_worker=16,
-        fallback_active=False,
+        active_fallback_accounts=set(),
     )
 
     assert (placement.start, placement.concurrency) == (expected_account, expected_width)
 
 
 @pytest.mark.parametrize(
-    ("minimum", "running", "waiting", "starting", "fallback_active"),
+    ("minimum", "running", "waiting", "starting", "active_fallback_accounts"),
     [
-        (None, 0, 0, False, False),
-        (2, 13, 0, False, False),
-        (2, 0, 1, False, False),
-        (2, 0, 0, True, False),
-        (2, 0, 0, False, True),
+        (None, 0, 0, False, set()),
+        (2, 13, 0, False, set()),
+        (2, 0, 1, False, set()),
+        (2, 0, 0, True, set()),
+        (2, 0, 0, False, {Account.DATA, Account.EVAL}),
     ],
 )
-def test_bounded_stream_preserves_the_opt_in_and_route_guards(minimum, running, waiting, starting, fallback_active):
+def test_bounded_stream_preserves_the_opt_in_and_route_guards(
+    minimum, running, waiting, starting, active_fallback_accounts
+):
     route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=minimum)
     load = replace(WEST_LOAD, workers=1, running=running, waiting=waiting)
     budget = {Account.DATA: 4, Account.EVAL: 7}
@@ -373,10 +375,30 @@ def test_bounded_stream_preserves_the_opt_in_and_route_guards(minimum, running, 
         budget,
         (Account.DATA, Account.EVAL),
         measured_running_per_worker=16,
-        fallback_active=fallback_active,
+        active_fallback_accounts=active_fallback_accounts,
     )
 
     assert placement.start is None
+
+
+def test_bounded_stream_can_use_a_second_account_with_residual_capacity():
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
+    load = replace(WEST_LOAD, workers=3, running=14)
+    budget = {Account.DATA: 3, Account.EVAL: 7}
+    priority = (Account.DATA, Account.EVAL)
+    standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
+
+    placement = feeder.decide_fallback_stream(
+        route,
+        load,
+        standard,
+        budget,
+        priority,
+        measured_running_per_worker=16,
+        active_fallback_accounts={Account.DATA},
+    )
+
+    assert (placement.start, placement.concurrency) == (Account.EVAL, 7)
 
 
 @pytest.mark.parametrize(("kv_cache_usage", "expected_width"), [(0.08, 7), (0.65, None)])
@@ -387,7 +409,7 @@ def test_single_replica_uses_residual_sandbox_capacity_with_low_kv(kv_cache_usag
     standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
 
     placement = feeder.decide_fallback_stream(
-        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, fallback_active=False
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, active_fallback_accounts=set()
     )
 
     assert placement.concurrency == expected_width
@@ -423,7 +445,7 @@ def test_expanded_route_uses_residual_sandboxes_only_with_low_serving_load(
         budget,
         (Account.DATA, Account.EVAL),
         measured_running_per_worker=target,
-        fallback_active=False,
+        active_fallback_accounts=set(),
     )
     assert placement.concurrency == expected_width
     assert placement.start == (Account.EVAL if expected_width else None)
@@ -453,7 +475,7 @@ def test_residual_stream_uses_measured_unqueued_workers(unqueued, kv_cache_usage
     standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
 
     placement = feeder.decide_fallback_stream(
-        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=40, fallback_active=False
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=40, active_fallback_accounts=set()
     )
 
     assert placement.concurrency == expected_width
@@ -469,7 +491,7 @@ def test_kimi_rno_uses_residual_slots_when_worker_queues_are_empty():
     standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
 
     placement = feeder.decide_fallback_stream(
-        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, fallback_active=False
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, active_fallback_accounts=set()
     )
 
     assert (placement.start, placement.concurrency) == (Account.EVAL, 7)
@@ -688,6 +710,74 @@ def test_pass_refills_around_draining_claimants(
     assert report["routes"][0]["decision"]["reason"] == decision
     assert report["daytona_remaining_budget"][Account.EVAL] == remaining
     assert report["teachers"][MISTRAL.teacher]["leased"] == int(draining)
+
+
+def test_pass_uses_residual_capacity_in_two_accounts(tmp_path, monkeypatch, capsys):
+    mistral = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
+    muse = replace(mistral, name="muse-west", teacher="muse", endpoint="/serve/teacher-muse-west")
+    routes = (mistral, muse)
+    counts = {"total": 0, "compute_charged": 0, "disk_charged": 0}
+    providers = {
+        Account.DATA: feeder.DaytonaCapacity(5, counts, {}),
+        Account.EVAL: feeder.DaytonaCapacity(7, counts, {}),
+    }
+    monkeypatch.setattr(feeder, "daytona_capacity", AsyncMock(return_value=providers))
+    monkeypatch.setattr(feeder, "read_route_load", lambda *_args: WEST_LOAD)
+    client = Mock()
+    client.list_jobs.return_value = []
+    client.list_endpoints.return_value = []
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+
+    queue_root = str(tmp_path / "queue")
+    receipt = {}
+    queues = {}
+    for route in routes:
+        queue = TeacherQueue(queue_root, route.teacher)
+        queue.publish(
+            [{"shard_id": route.teacher, "source": "approved", "task_keys": [route.teacher]}],
+            release="base",
+            source="approved.parquet",
+        )
+        receipt[route.teacher] = {"digest": queue.plan.digest, "covered_shards": []}
+        queues[route.teacher] = {"queue": route.teacher, "backlog": [{"source": "approved"}]}
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps(receipt))
+    config = {
+        "queue_root": queue_root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "out_root": str(tmp_path / "rollouts"),
+            "queues": queues,
+            "routes": [asdict(route) for route in routes],
+            "sandbox_accounts": list(providers),
+        },
+    }
+    directory = StoragePath(str(tmp_path))
+
+    feeder.run_pass(
+        client,
+        log,
+        config,
+        routes,
+        directory,
+        [],
+        {},
+        dry_run=True,
+        cluster=mistral.cluster,
+        parent=JobName.from_string("/benfeuer/feeder-west-test"),
+        retiring=(),
+        shared=directory,
+        source_selection={route.teacher: frozenset() for route in routes},
+        legacy_reserved=Counter(),
+        lease=None,
+    )
+
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    decisions = [(entry["decision"]["start"], entry["decision"]["concurrency"]) for entry in report["routes"]]
+    assert set(decisions) == {(Account.DATA, 5), (Account.EVAL, 7)}
+    assert report["daytona_remaining_budget"] == {Account.DATA: 0, Account.EVAL: 0, Account.RL: 0}
 
 
 def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
