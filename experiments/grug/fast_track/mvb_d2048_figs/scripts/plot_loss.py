@@ -1,6 +1,11 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Loss and eval curves of mvb-d2048 runs 1-5 for the issue comment (reads pull.py / pull_full.py output)."""
-import json
-import numpy as np, matplotlib
+
+import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -8,16 +13,30 @@ from matplotlib.lines import Line2D
 D = "/private/tmp/claude-501/s/462385201261/scratchpad/mvbfigs/"
 z = np.load(D + "hist.npz")
 FULL = np.load(D + "full_step.npz")
-RUNS = [("mvb-d2048-1-mochi", "Run 1: Mochi"), ("mvb-d2048-2-mxfp8", "Run 2: + MXFP8"),
-        ("mvb-d2048-3-belayarch", "Run 3: + Belay architecture"), ("mvb-d2048-4-belayopt", "Run 4: + Belay optimizer"),
-        ("mvb-d2048-5-simple", "Run 5: simplified (running)")]
+RUNS = [
+    ("mvb-d2048-1-mochi", "Run 1: Mochi"),
+    ("mvb-d2048-2-mxfp8", "Run 2: + MXFP8"),
+    ("mvb-d2048-3-belayarch", "Run 3: + Belay architecture"),
+    ("mvb-d2048-4-belayopt", "Run 4: + Belay optimizer"),
+    ("mvb-d2048-5-simple", "Run 5: simplified (running)"),
+]
 COL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#8b5cf6"]
 INK, MUTE, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 LAW_RUN0 = 2.349
 # Run 5's train/loss includes its early aux LM loss until step 2,000; its curve starts after that window.
 AUX_END = 2000
-plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 11, "axes.edgecolor": AXIS, "axes.labelcolor": MUTE,
-                     "xtick.color": MUTE, "ytick.color": MUTE, "axes.titlecolor": INK, "axes.titlelocation": "left"})
+plt.rcParams.update(
+    {
+        "font.family": "DejaVu Sans",
+        "font.size": 11,
+        "axes.edgecolor": AXIS,
+        "axes.labelcolor": MUTE,
+        "xtick.color": MUTE,
+        "ytick.color": MUTE,
+        "axes.titlecolor": INK,
+        "axes.titlelocation": "left",
+    }
+)
 
 
 def clean(ax, ygrid=True):
@@ -32,12 +51,18 @@ def rolling(x, w, fn):
     pad = w // 2
     xp = np.pad(x, pad, mode="edge")
     from numpy.lib.stride_tricks import sliding_window_view
+
     return fn(sliding_window_view(xp, w), axis=-1)[: len(x)]
 
 
 def legend(fig):
-    fig.legend([Line2D([], [], color=c, lw=2.2) for c in COL], [t for _, t in RUNS],
-               loc="outside upper center", ncol=5, frameon=False)
+    fig.legend(
+        [Line2D([], [], color=c, lw=2.2) for c in COL],
+        [t for _, t in RUNS],
+        loc="outside upper center",
+        ncol=5,
+        frameon=False,
+    )
 
 
 # Loss curves: train CE, eval Paloma macro, eval delta vs run 1.
@@ -58,8 +83,14 @@ for (r, _), c in zip(RUNS[1:], COL[1:]):
     d = [e[np.round(e[:, 0]) == s, 1][0] - e1[np.round(e1[:, 0]) == s, 1][0] for s in common]
     axes[2].plot(common / 1e3, d, color=c, lw=2, marker="o", ms=4)
 axes[1].plot([80.68], [LAW_RUN0], marker="D", ms=8, color=MUTE, ls="none")
-axes[1].annotate("Run 0: ladder law\nprediction 2.349", (80.68, LAW_RUN0), (62, 2.43), color=INK, fontsize=10,
-                 arrowprops=dict(arrowstyle="-", color=MUTE))
+axes[1].annotate(
+    "Run 0: ladder law\nprediction 2.349",
+    (80.68, LAW_RUN0),
+    (62, 2.43),
+    color=INK,
+    fontsize=10,
+    arrowprops=dict(arrowstyle="-", color=MUTE),
+)
 axes[0].set(title="Training loss (centered 800-step mean)", xlabel="step (thousands)", ylim=(1.25, 1.75))
 axes[1].set(title="Eval Paloma macro loss (dropless)", xlabel="step (thousands)", ylim=(2.25, 2.75))
 axes[2].axhline(0, color=AXIS, lw=1)

@@ -1,19 +1,46 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Every-step spike detection and zoomed windows (20 steps before, 50 after) for mvb-d2048 runs 1-4."""
-import json, math
-import numpy as np, matplotlib
+
+import json
+import math
+
+import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from numpy.lib.stride_tricks import sliding_window_view as sw
 
 D = "/private/tmp/claude-501/s/462385201261/scratchpad/mvbfigs/"
 z = np.load(D + "full_step.npz")
-RUNS = [("mvb-d2048-1-mochi", "Run 1"), ("mvb-d2048-2-mxfp8", "Run 2"),
-        ("mvb-d2048-3-belayarch", "Run 3"), ("mvb-d2048-4-belayopt", "Run 4")]
-COL = {"mvb-d2048-1-mochi": "#257de0", "mvb-d2048-2-mxfp8": "#f47230", "mvb-d2048-3-belayarch": "#00b894", "mvb-d2048-4-belayopt": "#f2a600"}
+RUNS = [
+    ("mvb-d2048-1-mochi", "Run 1"),
+    ("mvb-d2048-2-mxfp8", "Run 2"),
+    ("mvb-d2048-3-belayarch", "Run 3"),
+    ("mvb-d2048-4-belayopt", "Run 4"),
+]
+COL = {
+    "mvb-d2048-1-mochi": "#257de0",
+    "mvb-d2048-2-mxfp8": "#f47230",
+    "mvb-d2048-3-belayarch": "#00b894",
+    "mvb-d2048-4-belayopt": "#f2a600",
+}
 INK, MUTE, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 THRESH, BEFORE, AFTER = 0.06, 20, 50
-plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.edgecolor": AXIS, "axes.labelcolor": MUTE,
-                     "xtick.color": MUTE, "ytick.color": MUTE, "axes.titlecolor": INK, "axes.titlelocation": "left"})
+plt.rcParams.update(
+    {
+        "font.family": "DejaVu Sans",
+        "font.size": 10,
+        "axes.edgecolor": AXIS,
+        "axes.labelcolor": MUTE,
+        "xtick.color": MUTE,
+        "ytick.color": MUTE,
+        "axes.titlecolor": INK,
+        "axes.titlelocation": "left",
+    }
+)
 
 spikes = []
 summary = {}
@@ -38,8 +65,9 @@ json.dump(summary, open(D + "loss_spikes_full.json", "w"))
 n = len(spikes)
 cols = 3
 rows = math.ceil(n / cols)
-fig, axes = plt.subplots(rows * 2, cols, figsize=(15, 3.1 * rows * 2), constrained_layout=True,
-                         gridspec_kw={"height_ratios": [1.6, 1] * rows})
+fig, axes = plt.subplots(
+    rows * 2, cols, figsize=(15, 3.1 * rows * 2), constrained_layout=True, gridspec_kw={"height_ratios": [1.6, 1] * rows}
+)
 for k, (r, name, step, d, base) in enumerate(spikes):
     ax, axg = axes[2 * (k // cols), k % cols], axes[2 * (k // cols) + 1, k % cols]
     s, l = z[f"{r}/loss"].T
@@ -57,11 +85,18 @@ for k, (r, name, step, d, base) in enumerate(spikes):
     for a in (ax, axg):
         a.axvline(0, color=AXIS, lw=1)
         a.set_xlim(-BEFORE - 1, AFTER + 1)
-        a.grid(axis="y", color=GRID, lw=0.8); a.set_axisbelow(True)
+        a.grid(axis="y", color=GRID, lw=0.8)
+        a.set_axisbelow(True)
         for sp in ("top", "right"):
             a.spines[sp].set_visible(False)
 for k in range(n, rows * cols):
-    axes[2 * (k // cols), k % cols].axis("off"); axes[2 * (k // cols) + 1, k % cols].axis("off")
-fig.suptitle(f"Loss spikes (> {THRESH} above the 101-step median), {BEFORE} steps before to {AFTER} after; dotted line = local median",
-             x=0.01, ha="left", color=INK, fontsize=12)
+    axes[2 * (k // cols), k % cols].axis("off")
+    axes[2 * (k // cols) + 1, k % cols].axis("off")
+fig.suptitle(
+    f"Loss spikes (> {THRESH} above the 101-step median), {BEFORE} steps before to {AFTER} after; dotted line = local median",
+    x=0.01,
+    ha="left",
+    color=INK,
+    fontsize=12,
+)
 fig.savefig(D + "spike_zoom.png", dpi=120, facecolor="white")
