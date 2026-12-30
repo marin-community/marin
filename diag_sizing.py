@@ -41,3 +41,19 @@ for name, factory in factories.items():
         print("factory", name, "matches", factory.matches(request), flush=True)
     except Exception as error:
         print("factory", name, "raised", type(error).__name__, str(error)[:200], flush=True)
+
+from taskcompendium.pipeline.controls import _task_machine_environment  # noqa: PLC0415
+from experiments.post_training.atlas_v2.stages.env_profiling import _probe_sizings  # noqa: PLC0415
+
+agent_env = sandbox_environment(spec, SandboxRole.AGENT)
+print("agent env", agent_env.model_dump(exclude_none=True) if agent_env else None, flush=True)
+if agent_env is not None:
+    task_request = control_machine_spec(agent_env, controls)
+    print("task request source", type(task_request.source).__name__, "cpus", task_request.cpus, "mem", task_request.memory_mb,
+          "storage", task_request.storage_mb, "network", task_request.network, "caps", task_request.capabilities,
+          "backend", task_request.required_backend, "user", task_request.required_command_user, flush=True)
+    for name, factory in factories.items():
+        try:
+            print("task factory", name, "matches", factory.matches(task_request), flush=True)
+        except Exception as error:
+            print("task factory", name, "raised", type(error).__name__, str(error)[:200], flush=True)
