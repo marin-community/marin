@@ -143,7 +143,6 @@ def test_source_judge_grades_empty_and_exact_candidates_and_retains_model_identi
 def test_source_judge_retries_length_and_scores_only_the_completed_verdict(judged_corpus, judge_http, retry_finishes):
     inputs, cases = judged_corpus
     state, connection = judge_http
-    # Even a valid-looking partial label must not count as the grade.
     state.replies = [
         judge_response(inputs["name"], reply="A", finish_reason="length"),
         judge_response(
@@ -183,7 +182,7 @@ def test_classification_length_stops_are_unscored(judged_corpus, judge_http, bui
     connection = replace(connection, default_model="fixture-judge")
     spec = build_spec("How much revenue?", "$7")
     if legacy:
-        # Recreate the completion settings in corpora published before the preset.
+        # Reproduce the judge settings stored in older corpora.
         spec = replace(
             spec,
             completion_policy=JudgeCompletionPolicy.CONTENT,

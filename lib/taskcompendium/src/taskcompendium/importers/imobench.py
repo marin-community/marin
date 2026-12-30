@@ -177,8 +177,7 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
         label_scores=dict(PROOF_LABEL_SCORES),
         label_scan="pattern",
         verdict_patterns=(PROOF_VERDICT_PATTERN,),
-        # GLM-5.3-Flash reasons for up to ~85K tokens on IMO-ProofBench proofs and can reason
-        # without end at temperature 0. Some proofs take more than 450 s to judge.
+        # GLM used about 85K reasoning tokens on ProofBench, with some calls taking over 450 s.
         max_completion_tokens=131_072,
         incomplete_retry_tokens=0,
         request_timeout=900,

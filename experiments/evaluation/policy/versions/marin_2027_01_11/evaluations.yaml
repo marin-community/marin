@@ -12,7 +12,6 @@ deepseek_judge: &deepseek_judge
       allow_fallbacks: false
     reasoning_effort: low
   limits:
-    # December completion maxima were 31,974 (FACTS Grounding) and 30,513 (FrontierScience Research).
     temperature: null
     max_completion_tokens: 32768
     incomplete_retry_tokens: 65536
@@ -20,14 +19,12 @@ deepseek_judge: &deepseek_judge
     request_timeout: 300
     transport_attempts: 3
     transport_budget: 900
-# ProofBench proofs can reason past 450 s.
 proofbench_judge: &proofbench_judge
   deployment: openrouter
   models: *deepseek_models
   default_model: *deepseek_model
   extra_body: *deepseek_route
   limits:
-    # GLM judges have used about 85K reasoning tokens on ProofBench proofs.
     temperature: null
     max_completion_tokens: 131072
     incomplete_retry_tokens: 0

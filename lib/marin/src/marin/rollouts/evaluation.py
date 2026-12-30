@@ -164,8 +164,7 @@ def _apply_judge_limits(task: TaskSpec, limits: JudgeLimits) -> TaskSpec:
     if updated == judge:
         return task
     if isinstance(grader, ScriptGrader):
-        # The script owns its sequence of judge calls. Keep its whole-command
-        # deadline proportional to the largest increase in request or reply time.
+        # A script can make multiple judge calls within its existing deadline.
         scale = max(
             1.0,
             judge_call_window(updated) / judge_call_window(judge),
