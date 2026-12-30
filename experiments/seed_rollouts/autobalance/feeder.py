@@ -1738,6 +1738,7 @@ def run_pass(
             continue
         fallback_active = any(
             widths.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
+            and not stop_marker(out_root, str(job.job_id)).exists()
             for streams in regional_streams
             for job, account in streams[route]
         )

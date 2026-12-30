@@ -596,12 +596,18 @@ def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
 
 
 @pytest.mark.parametrize(
-    ("draining", "provider_slots", "decision", "remaining"),
-    [(True, 8, "spare_serving_capacity", 0), (True, 7, "daytona_reserve", 5), (False, 12, "claimant_starting", 6)],
+    ("draining", "provider_slots", "fallback_min", "decision", "remaining"),
+    [
+        (True, 8, None, "spare_serving_capacity", 0),
+        (True, 7, None, "daytona_reserve", 5),
+        (True, 7, 2, "bounded_spare_capacity", 0),
+        (False, 12, None, "claimant_starting", 6),
+    ],
 )
 def test_pass_refills_around_draining_claimants(
-    tmp_path, monkeypatch, capsys, draining, provider_slots, decision, remaining
+    tmp_path, monkeypatch, capsys, draining, provider_slots, fallback_min, decision, remaining
 ):
+    route = replace(MISTRAL, fallback_min_concurrency=fallback_min)
     parent = JobName.from_string("/benfeuer/feeder-west-test")
     child = parent.child(f"{MISTRAL.prefix}eval-123456789abc")
     state = JobState.RUNNING if draining else JobState.PENDING
@@ -640,17 +646,30 @@ def test_pass_refills_around_draining_claimants(
             "coverage_receipt": str(coverage),
             "out_root": out_root,
             "queues": {MISTRAL.teacher: {"queue": MISTRAL.teacher, "backlog": [{"source": "approved"}]}},
-            "routes": [asdict(MISTRAL)],
+            "routes": [asdict(route)],
             "sandbox_accounts": [Account.EVAL],
         },
     }
     directory = StoragePath(str(tmp_path))
+    if fallback_min is not None:
+        reservations = tmp_path / "reservations"
+        reservations.mkdir()
+        (reservations / f"{route.cluster}.json").write_text(
+            json.dumps(
+                {
+                    "time": 0,
+                    "slots": {},
+                    "claimants": {},
+                    "launch_widths": {Account.EVAL: {sandbox_claimant_id(str(child)): 5}},
+                }
+            )
+        )
 
     feeder.run_pass(
         client,
         log,
         config,
-        (MISTRAL,),
+        (route,),
         directory,
         [],
         {},
