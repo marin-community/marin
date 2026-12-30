@@ -247,10 +247,13 @@ def admitted_sft_source(
     registration: SftRegistration, receipt: SftPreparationReceipt, review: SftLicenseReview
 ) -> AtlasSftSource:
     """Project a registered SFT source whose license review admits it as an Available training source."""
+    identity = sft_source_identity(registration.registry_source)
     declaration = sft_declaration(
         registry_source=registration.registry_source,
-        repository=registration.hf_repo,
-        revision=registration.revision,
+        dataset=identity.dataset,
+        subset=identity.subset,
+        repository=identity.repository,
+        revision=identity.revision,
         status=SourceStatus.AVAILABLE,
         tags=[SFT_FAMILY, SourceUse.TRAIN.value],
         notes=(

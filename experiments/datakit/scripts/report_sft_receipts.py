@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from finestore.sft import SftPreparationReceipt
+from marin.datakit.sft_registration import qualification_implementation_sha256
 from marin.datakit.sft_sources import (
     SFT_RECEIPT_PREFIX,
     all_sft_registrations,
@@ -34,6 +35,7 @@ DEFAULT_AUDIT = (
     "s3://marin-us-east-02a/marin/scratch/atlas-manager/sft-251-backfill/20261229/sft-license-audit-final.json"
 )
 ROW_PREFIX = "SFT-RECEIPT "
+STALE_PREFIX = "SFT-RECEIPT-STALE "
 SUMMARY_PREFIX = "SFT-RECEIPT-SUMMARY "
 UNDER_WEIGHT_RATIO = 0.5
 """A receipt measuring less than this share of its source's rough token count is reported."""
@@ -53,16 +55,56 @@ def audit_rows(audit_uri: str) -> dict[str, dict[str, Any]]:
     return {row["registry_source"]: row for row in archive["rows"]}
 
 
-def stored_receipts(prefix: str) -> dict[str, StoredReceipt]:
-    """Every receipt under *prefix*, keyed by the source it registers."""
-    pattern = str(StoragePath.parse(prefix) / "*" / "receipt.json")
-    found: dict[str, StoredReceipt] = {}
-    for path in StoragePath(pattern).glob():
-        receipt = SftPreparationReceipt.model_validate_json(path.read_bytes())
-        if receipt.registry_source in found:
-            raise ValueError(f"Two receipts register one source: {receipt.registry_source}")
-        found[receipt.registry_source] = StoredReceipt(uri=str(path), receipt=receipt)
+RECEIPT_DEPTH = 6
+"""Registry keys nest as deep as their slashes, so a receipt sits under as many directories."""
+
+
+def stored_receipts(prefix: str) -> dict[str, list[StoredReceipt]]:
+    """Every receipt under *prefix*, grouped by the source it registers.
+
+    A step's output directory is named after the registry key, so a key with slashes puts
+    its receipt that many levels down. A source re-registered under later code leaves the
+    receipt of its earlier attempt behind, so one source can hold several; the caller picks
+    the live one.
+    """
+    root = StoragePath.parse(prefix)
+    found: dict[str, list[StoredReceipt]] = {}
+    for depth in range(1, RECEIPT_DEPTH + 1):
+        pattern = root
+        for _ in range(depth):
+            pattern = pattern / "*"
+        for path in (pattern / "receipt.json").glob():
+            receipt = SftPreparationReceipt.model_validate_json(path.read_bytes())
+            found.setdefault(receipt.registry_source, []).append(StoredReceipt(uri=str(path), receipt=receipt))
     return found
+
+
+def live_receipts(prefix: str) -> tuple[dict[str, StoredReceipt], dict[str, list[str]]]:
+    """The receipt each source's current pipeline wrote, and the sources that only hold older ones.
+
+    A registered source's receipt is the one its declaration pins. An unregistered source
+    is live only when exactly one receipt under *prefix* was written by the current
+    implementation; an earlier attempt's receipt is evidence for code the tree no longer
+    carries, so it is reported beside the source rather than served as its registration.
+    """
+    registrations = all_sft_registrations()
+    current = qualification_implementation_sha256()
+    live: dict[str, StoredReceipt] = {}
+    stale: dict[str, list[str]] = {}
+    for name, stored in stored_receipts(prefix).items():
+        if name in registrations:
+            declared = registrations[name].receipt_uri
+            pinned = next((candidate for candidate in stored if candidate.uri == declared), None)
+            live[name] = pinned or StoredReceipt(
+                uri=declared, receipt=SftPreparationReceipt.model_validate_json(StoragePath(declared).read_bytes())
+            )
+            continue
+        newest = [candidate for candidate in stored if candidate.receipt.implementation_sha256 == current]
+        if len(newest) == 1:
+            live[name] = newest[0]
+        else:
+            stale[name] = sorted(candidate.uri for candidate in stored)
+    return live, stale
 
 
 def receipt_row(name: str, stored: StoredReceipt, audit: dict[str, Any], registered: bool) -> dict[str, Any]:
@@ -103,11 +145,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     audit = audit_rows(args.audit)
-    stored = stored_receipts(args.receipt_prefix)
+    stored, stale = live_receipts(args.receipt_prefix)
+    for name, uris in sorted(stale.items()):
+        print(STALE_PREFIX + json.dumps({"registry_source": name, "receipts": uris}, sort_keys=True), flush=True)
     names = args.sources or sorted(stored)
     missing = [name for name in names if name not in stored]
     if missing:
-        raise SystemExit(f"No receipt under {args.receipt_prefix}: {missing}")
+        raise SystemExit(f"No live receipt under {args.receipt_prefix}: {missing}")
     registered = all_sft_registrations()
     rows = [receipt_row(name, stored[name], audit.get(name, {}), name in registered) for name in names]
     for row in rows:
@@ -120,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     summary = {
         "sources": len(rows),
+        "stale_receipts": sorted(stale),
         "registered": sum(row["registered"] for row in rows),
         "training_rows": sum(row["training_rows"] for row in rows),
         "training_tokens": sum(row["training_tokens"] for row in rows),
