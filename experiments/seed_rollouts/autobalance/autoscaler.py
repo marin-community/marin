@@ -367,11 +367,15 @@ def probe_vllm(addresses: list[str]) -> AliasLoad | None:
     )
 
 
-def alias_roots(client: IrisClient, endpoint: str) -> set[str]:
-    """Root jobs registering the alias in this cluster, from the endpoint rows' task ids."""
-    return {
-        str(JobName.from_string(str(instance.task_id)).root_job) for instance in client.list_endpoint_instances(endpoint)
-    }
+def alias_roots(client: IrisClient, endpoint: str, auto_roots: list[str]) -> set[str]:
+    """Resolve registrations to their serving roots, including nested automatic replicas."""
+    automatic = [JobName.from_string(root) for root in auto_roots]
+    roots = set()
+    for instance in client.list_endpoint_instances(endpoint):
+        task = JobName.from_string(str(instance.task_id))
+        root = next((job for job in automatic if job.is_ancestor_of(task)), task.root_job)
+        roots.add(str(root))
+    return roots
 
 
 def read_queue(queue_root: str, teacher: Teacher) -> QueueReport | None:
@@ -487,7 +491,7 @@ def observe(
     client: IrisClient, config: Config, teacher: Teacher, load: AliasLoad, state: TeacherState
 ) -> tuple[ReplicaSignal, QueueReport | None]:
     """Build the teacher's signal and queue state for this pass."""
-    roots = alias_roots(client, teacher.endpoint)
+    roots = alias_roots(client, teacher.endpoint, state.auto_roots)
     starting = sum(1 for root in state.auto_roots if root not in roots)
     return (
         ReplicaSignal(

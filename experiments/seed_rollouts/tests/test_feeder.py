@@ -31,7 +31,7 @@ from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceC
 from experiments.seed_rollouts.agentic.daytona_discards import OfflineDiscard, record_discards
 from experiments.seed_rollouts.agentic.queue_runner import SandboxDemand, sandbox_demand_path
 from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
-from experiments.seed_rollouts.autobalance import feeder
+from experiments.seed_rollouts.autobalance import autoscaler, feeder
 from experiments.seed_rollouts.autobalance.autoscaler import VLLM_TABLE, AliasLoad, TelemetrySnapshot
 from experiments.seed_rollouts.autobalance.feeder import (
     ApprovedManifest,
@@ -1366,6 +1366,26 @@ def test_nested_teacher_load_ignores_sibling_workers_and_queue(monkeypatch):
         route, load, (), starting=False, unclaimed_tasks=32, headroom={Account.DATA: 8}, handed_off=False
     )
     assert decision.start is Account.DATA
+
+
+@pytest.mark.parametrize("warming_replicas", [0, 1])
+def test_autoscaler_counts_nested_serving_replicas_once(warming_replicas):
+    endpoint = "/serve/teacher-kimi"
+    manual = "/test/teacher-kimi"
+    first = "/test/autoscaler/teacher-kimi-auto-1"
+    second = "/test/autoscaler/teacher-kimi-auto-2"
+    pending = "/test/autoscaler/teacher-kimi-auto-3"
+    registrations = [f"{manual}/0", f"{first}/worker/0", f"{first}/worker/1", f"{second}/0"]
+    client = Mock()
+    client.list_endpoint_instances.return_value = [SimpleNamespace(task_id=task) for task in registrations]
+    teacher = autoscaler.Teacher("kimi", "kimi", endpoint, "kimi.yaml", "cw-rno2a", 1, 8)
+    config = autoscaler.Config("unused", "unused", (teacher,))
+    load = AliasLoad(3, 35, 6, 0.6, 0, 0.15, 1200)
+    state = autoscaler.TeacherState(auto_roots=[first, second, *([pending] if warming_replicas else [])])
+
+    signal, _ = autoscaler.observe(client, config, teacher, load, state)
+
+    assert signal.replicas == 3 + warming_replicas
 
 
 def test_telemetry_export_queue_cannot_block_an_idle_teacher():
