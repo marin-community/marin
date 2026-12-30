@@ -486,7 +486,7 @@
       },
       {
         "name": "ergo-rno",
-        "shards_per_claimant": 4,
+        "shards_per_claimant": 1,
         "teacher": "ergo",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-ergo",
