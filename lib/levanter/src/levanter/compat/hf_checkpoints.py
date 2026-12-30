@@ -88,6 +88,12 @@ from transformers import (  # noqa: E402  # noqa: E402
 )
 from transformers import PretrainedConfig as HfConfig  # noqa: E402
 from transformers.dynamic_module_utils import get_class_from_dynamic_module  # noqa: E402
+from transformers.tokenization_utils_base import (  # noqa: E402
+    ADDED_TOKENS_FILE,
+    FULL_TOKENIZER_FILE,
+    SPECIAL_TOKENS_MAP_FILE,
+    TOKENIZER_CONFIG_FILE,
+)
 from transformers.models.auto.tokenization_auto import get_tokenizer_config  # noqa: E402
 
 DEFAULT_MAX_SHARD_SIZE = int(5e9)
@@ -195,7 +201,7 @@ def _embed_chat_template_in_tokenizer_config(
         with open(jinja_path, "w") as f:
             f.write(template)
 
-    config_path = os.path.join(local_path, "tokenizer_config.json")
+    config_path = os.path.join(local_path, TOKENIZER_CONFIG_FILE)
     if not os.path.exists(config_path):
         logger.warning("Tokenizer config missing at %s; cannot embed chat_template", config_path)
         return
@@ -216,11 +222,11 @@ def _normalize_fast_tokenizer_class(tokenizer: PreTrainedTokenizerBase, local_pa
     if tokenizer.__class__ is not PreTrainedTokenizerFast:
         return
 
-    tokenizer_json_path = os.path.join(local_path, "tokenizer.json")
+    tokenizer_json_path = os.path.join(local_path, FULL_TOKENIZER_FILE)
     if not os.path.exists(tokenizer_json_path):
         return
 
-    config_path = os.path.join(local_path, "tokenizer_config.json")
+    config_path = os.path.join(local_path, TOKENIZER_CONFIG_FILE)
     with open(config_path) as f:
         tokenizer_config = json.load(f)
 
@@ -1385,19 +1391,21 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         if _is_url_like(repo):
             root = StoragePath(repo)
             with tempfile.TemporaryDirectory() as directory:
-                if not fetch_file_atomic(str(root / "tokenizer.json"), os.path.join(directory, "tokenizer.json")):
+                if not fetch_file_atomic(
+                    str(root / FULL_TOKENIZER_FILE), os.path.join(directory, FULL_TOKENIZER_FILE)
+                ):
                     return None
-                for name in ("tokenizer_config.json", "added_tokens.json", "special_tokens_map.json"):
+                for name in (TOKENIZER_CONFIG_FILE, ADDED_TOKENS_FILE, SPECIAL_TOKENS_MAP_FILE):
                     fetch_file_atomic(str(root / name), os.path.join(directory, name))
                 return PreTrainedTokenizerFast.from_pretrained(directory).get_vocab()
 
         if os.path.isdir(repo):
-            if not os.path.isfile(os.path.join(repo, "tokenizer.json")):
+            if not os.path.isfile(os.path.join(repo, FULL_TOKENIZER_FILE)):
                 return None
         else:
             # Only a missing file permits fallback. Propagate Hub access errors.
             try:
-                hf_hub_download(repo_id=repo, filename="tokenizer.json", revision=revision)
+                hf_hub_download(repo_id=repo, filename=FULL_TOKENIZER_FILE, revision=revision)
             except RemoteEntryNotFoundError:
                 return None
         return PreTrainedTokenizerFast.from_pretrained(repo, revision=revision).get_vocab()
@@ -1416,7 +1424,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
             return config
         reference_vocab = self._reference_vocab()
         if reference_vocab is None:
-            logger.info("No tokenizer.json in %s", self.reference_checkpoint)
+            logger.info("No %s in %s", FULL_TOKENIZER_FILE, self.reference_checkpoint)
             return None
         preserved = compatible_reference_config(
             config, reference_vocab, self.tokenizer.get_vocab(), export_pad_token_id=self.tokenizer.pad_token_id
@@ -1460,10 +1468,11 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         This is useful when using custom architectures, as it will allow the model to be loaded without the custom
         architecture code being present (using trust_remote_code=True). "Code" here means anything not stored in LFS.
         If None, will save code for models that aren't in the HF repo.
-        :param generation_config: explicit generation settings. Otherwise, preserves fields from
-        the pinned reference checkpoint's generation config, when present and when the exported
-        tokenizer preserves the reference vocabulary. If the reference has no token at its
-        padding ID, the export uses the tokenizer's padding ID when available.
+        :param generation_config: explicit generation settings. Otherwise, the export checks the
+        reference settings when a tokenizer is available. It derives new settings if the tokenizer
+        does not preserve the reference vocabulary or a ``*_token_id`` or suppression ID has no
+        reference token. For an unmapped padding ID alone, the export uses the tokenizer's padding
+        ID or omits the field.
         :param generation_config_defaults: caller policy for generation fields missing from the explicit or
         preserved generation config.
         :param chat_template: if given, overrides the tokenizer's chat template in the exported checkpoint

@@ -65,6 +65,7 @@ from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.utils.byte_budget import HostByteBudget
 
 SAMPLING_DEFAULTS = {"do_sample": True, "temperature": 0.6, "top_p": 0.95}
+DERIVED_GENERATION_CONFIG = {"bos_token_id": 1, "eos_token_id": [2, 3], **SAMPLING_DEFAULTS}
 
 
 @skip_if_no_torch
@@ -233,13 +234,6 @@ def test_export_preserves_reference_generation_config(
     assert saved["do_sample"] is True
 
 
-DERIVED_GENERATION_CONFIG = {
-    "bos_token_id": 1,
-    "eos_token_id": [2, 3],
-    "do_sample": True,
-    "temperature": 0.6,
-    "top_p": 0.95,
-}
 REFERENCE_VOCAB = {"[UNK]": 0, "<|begin_of_text|>": 1, "<|end_of_text|>": 2, "<|eot_id|>": 3}
 
 
@@ -804,11 +798,8 @@ def test_save_pretrained_to_memory_fs(local_gpt2_tokenizer_path):
 @pytest.mark.parametrize(
     ("explicit", "expected"),
     [
-        (None, {"bos_token_id": 1, "eos_token_id": [2, 3], "do_sample": True, "temperature": 0.6, "top_p": 0.95}),
-        (
-            {"eos_token_id": [2], "temperature": 0.3},
-            {"bos_token_id": 1, "eos_token_id": [2, 3], "do_sample": True, "temperature": 0.3, "top_p": 0.95},
-        ),
+        (None, DERIVED_GENERATION_CONFIG),
+        ({"eos_token_id": [2], "temperature": 0.3}, {**DERIVED_GENERATION_CONFIG, "temperature": 0.3}),
     ],
 )
 def test_save_pretrained_writes_complete_generation_config(local_gpt2_tokenizer_path, tmp_path, explicit, expected):
