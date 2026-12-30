@@ -362,6 +362,7 @@ async def runtime(
         },
     )
     headers = {"x-api-key": parallel_api_key}
+    hosted_judge = bool(policy.setting(HOSTED_JUDGE_URL, str))
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         roles = (
@@ -376,7 +377,9 @@ async def runtime(
             if role == "judge":
                 role_source = judge_endpoint(role_source, policy)
             logging.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
-            client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
+            client = await owned.enter_async_context(
+                GlmClient(role_source, provider, limit_output=role == "judge" and hosted_judge)
+            )
             clients[role] = WaitingBackend(
                 client,
                 policy.setting("provider.unavailable_wait", float),

@@ -112,6 +112,7 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
             for record in log.records
             if isinstance(record.event, Resolved) and isinstance(record.event.request, InferenceRequest)
         ]
+        assert recorded[-1].request.sampling.top_p == 1.0
         assert recorded[-1].replayed is replay
         history = log.records
 
