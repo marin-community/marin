@@ -366,6 +366,8 @@ RUBRICS = frozenset({RUBRIC_REFERENCE, RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_A
 
 
 class JudgeCompletionPolicy(StrEnum):
+    """Chat completion acceptance policy. Both policies treat a length stop as incomplete."""
+
     COMPLETED_TEXT = "completed_text"
     CONTENT = "content"
 

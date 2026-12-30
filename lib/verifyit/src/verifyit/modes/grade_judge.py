@@ -651,7 +651,7 @@ def _label_completion(
             choice = response.choices[0]
             return _LabelCompletion(
                 choice.message.content or "",
-                False,
+                choice.finish_reason == "length",
                 response.model,
                 response.id,
                 choice.finish_reason,

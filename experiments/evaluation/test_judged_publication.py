@@ -12,13 +12,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
-from taskcompendium.importers.evalchemy.judge_prompts import SIMPLEQA_VERIFIED_GRADER_TEMPLATE
+from taskcompendium.importers.evalchemy.judge_prompts import (
+    SIMPLEQA_VERIFIED_GRADER_TEMPLATE,
+    financebench_spec,
+    simpleqa_spec,
+    simpleqa_verified_spec,
+)
 from taskcompendium.importers.evalchemy.multichallenge import MULTICHALLENGE_JUDGE_TEMPLATE
 from taskcompendium.models import ConversationTrace, GradingAttempt, TextMessage
 from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import JudgeCompletionPolicy
 
 from experiments.evaluation.benchmarks.multichallenge import sources as multichallenge_sources
 from experiments.evaluation.benchmarks.simpleqa import simpleqa_source, simpleqa_verified_source
@@ -153,6 +160,48 @@ def test_source_judge_retries_length_and_scores_only_the_completed_verdict(judge
     initial, retry = state.requests
     assert initial["max_completion_tokens"] > 2048
     assert retry["max_completion_tokens"] > initial["max_completion_tokens"]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["standard", "legacy-content"])
+@pytest.mark.parametrize(
+    "build_spec,label,reward",
+    [
+        (financebench_spec, "CORRECT", 1.0),
+        (financebench_spec, "INCORRECT", 0.0),
+        (financebench_spec, "NOT_ATTEMPTED", 0.0),
+        (simpleqa_spec, "A", 1.0),
+        (simpleqa_spec, "B", 0.0),
+        (simpleqa_spec, "C", 0.0),
+        (simpleqa_verified_spec, "A", 1.0),
+        (simpleqa_verified_spec, "B", 0.0),
+        (simpleqa_verified_spec, "C", 0.0),
+    ],
+)
+def test_classification_length_stops_are_unscored(judged_corpus, judge_http, build_spec, label, reward, legacy):
+    _, (case,) = judged_corpus
+    state, connection = judge_http
+    connection = replace(connection, default_model="fixture-judge")
+    spec = build_spec("How much revenue?", "$7")
+    if legacy:
+        # Recreate the completion settings in corpora published before the preset.
+        spec = replace(
+            spec,
+            completion_policy=JudgeCompletionPolicy.CONTENT,
+            label_scan="whole",
+            max_completion_tokens=2048,
+            incomplete_retry_tokens=0,
+        )
+    task = case.task.model_copy(update={"grader": verifyit_package(spec).grader})
+    attempt = judged_attempt(task, "Revenue was $7.")
+
+    state.response = judge_response("classification", reply=label, finish_reason="stop")
+    complete = grade_remote_judge_answer(task, attempt, connection)
+    assert (complete.status, complete.reward, complete.detail["finish_reason"]) == (Outcome.GRADED, reward, "stop")
+
+    state.response = judge_response("classification", reply=label, finish_reason="length")
+    truncated = grade_remote_judge_answer(task, attempt, connection)
+    assert (truncated.status, truncated.reward) == (Outcome.INFRA_ERROR, None)
+    assert truncated.detail["finish_reason"] == "length"
 
 
 def test_simpleqa_verified_publishes_bare_question_and_judges_only_the_final_answer(tmp_path, monkeypatch, judge_http):
