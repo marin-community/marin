@@ -54,7 +54,7 @@ AUDIT_ROWS = 16
 """Rows read per source for the audit: enough to see a sandbox role without reading a whole artifact."""
 PROFILE_SCAN_ROWS = 200
 """Rows read per source for the profile sample; warm-up rows bias no control trial."""
-MAX_SAMPLED_COLUMN_BYTES = 512 * 1024 * 1024
+MAX_SAMPLED_COLUMN_BYTES = 2 * 1024 * 1024 * 1024
 """Refuse a row group whose sampled columns are larger than this: reading it would exhaust the worker."""
 DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
@@ -269,8 +269,28 @@ def main() -> None:
     report["unsized_ids"] = sorted(
         str(result["source_id"]) for result in results if str(result["status"]).startswith("unsized")
     )
+    report["audit_summary"] = _audit_summary(results)
     uri, sha256 = _write_report(args.report_uri, report)
     print("ATLAS_ENV_PROFILING_REPORT " + json.dumps({"report_uri": uri, "sha256": sha256, **_summary(report)}))
+    if "audit_summary" in report:
+        print("ATLAS_ENV_PROFILING_AUDIT " + json.dumps(report["audit_summary"]))
+
+
+def _audit_summary(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Count which sandbox roles and which fields the unsized sources are missing."""
+    roles: dict[str, int] = {}
+    missing: dict[str, int] = {}
+    for result in results:
+        for role in result.get("roles") or ():
+            roles[role] = roles.get(role, 0) + 1
+        for role, fields in (result.get("gaps") or {}).items():
+            for field in fields:
+                key = f"{role}:{field}"
+                missing[key] = missing.get(key, 0) + 1
+    return {
+        "sources_by_role": dict(sorted(roles.items())),
+        "sources_missing_field": dict(sorted(missing.items())),
+    }
 
 
 def _logged(inspect: Any, item: dict[str, Any]) -> dict[str, Any]:
