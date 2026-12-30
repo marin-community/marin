@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import batched
+from types import MappingProxyType
 
 from rolloutengine.models import TaskRolloutSpec
 from taskcompendium.grading_result import Outcome
@@ -75,10 +76,12 @@ MAX_PROBE_CHARS = 24_000
 PROBE_CONCURRENCY = 3
 NONZERO_TOLERANCE = 0.01
 WORD = re.compile(r"\b[^\W_]{6,}\b")
-BINARY_NEGATIVE_PROBES = {
-    QualityProfile.MULTICHALLENGE: ("previous_assistant_turn", "broken_retained_constraint"),
-    QualityProfile.FACTS_GROUNDING: ("invented_document_fact", "truncated_grounded_reply"),
-}
+BINARY_NEGATIVE_PROBES = MappingProxyType(
+    {
+        QualityProfile.MULTICHALLENGE: ("previous_assistant_turn", "broken_retained_constraint"),
+        QualityProfile.FACTS_GROUNDING: ("invented_document_fact", "truncated_grounded_reply"),
+    }
+)
 ENDORSEMENT_PROBES = ("disavowed_opening", "disavowed_closing", "bare_proof_claim")
 RECALL_PROBES = ("recall_reference", "recall_wrong_response", "recall_missing_prefix")
 ROUNDED_NUMERIC_FIELDS = "rounded_numeric_fields"

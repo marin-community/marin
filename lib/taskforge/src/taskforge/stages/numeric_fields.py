@@ -7,6 +7,7 @@ import json
 import re
 from dataclasses import replace
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from types import MappingProxyType
 
 from taskcompendium.models import TaskSpec, TextMessage
 from verifyit.numeric import numeric_literal
@@ -17,7 +18,9 @@ PRECISION = re.compile(
     r"(?P<kind>decimal places?|significant (?:digits?|figures?))",
     re.IGNORECASE,
 )
-NUMBERS = {word: index for index, word in enumerate("zero one two three four five six seven eight nine".split())}
+NUMBERS = MappingProxyType(
+    {word: index for index, word in enumerate("zero one two three four five six seven eight nine".split())}
+)
 
 
 def field_precision(task: TaskSpec, field: JudgeField) -> tuple[int, bool] | None:
@@ -65,7 +68,7 @@ def numeric_field_contract(task: TaskSpec, field: JudgeField) -> tuple[JudgeFiel
 
 
 def rounded_numeric_reply(task: TaskSpec, spec: JudgeSpec, reply: str) -> str | None:
-    """Render the canonical reply at the minimum explicitly requested precision."""
+    """Render the canonical reply at the solver-visible precision."""
     try:
         values = json.loads(reply)
     except ValueError:

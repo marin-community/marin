@@ -5,7 +5,6 @@
 
 import json
 import re
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -45,7 +44,7 @@ from taskforge.model.quality import (
 )
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
-from taskforge.stages.quality_contract import grader_contract_findings
+from taskforge.stages.quality_contract import grader_contract_findings, words
 
 CANONICAL_REPLY = "solution/answer.txt"
 REQUIRE_CANONICAL_REPLY = "quality.require_canonical_reply"
@@ -103,7 +102,6 @@ LEAK_CUES = re.compile(
 )
 CHOICES = re.compile(r"(?m)^\s*(?:\(?([A-J])[).:]|\[([A-J])\])[ \t]+([^\n]+)$")
 NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)")
-WORD = re.compile(r"[^\W_]+")
 OUTPUT_PATH = re.compile(
     r"\b(?:write|save|store|place)\s+(?:your|the)\s+(?:final\s+)?"
     r"(?:answer|output|result|response)\s+(?:to|at|in|as)\s+[`'\"]?(/[\w./-]+)",
@@ -114,10 +112,6 @@ OUTPUT_PATH = re.compile(
 def checked(check: QualityCheck, findings: Sequence[QualityFinding]) -> QualityResult:
     """Record the check result and up to twenty finding locations."""
     return QualityResult(check, QualityStatus.FAIL if findings else QualityStatus.PASS, tuple(findings[:MAX_FINDINGS]))
-
-
-def words(text: str) -> tuple[str, ...]:
-    return tuple(WORD.findall(unicodedata.normalize("NFKC", text).casefold()))
 
 
 def visible_text(task: TaskSpec) -> tuple[tuple[str, str], ...]:
