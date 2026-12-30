@@ -151,7 +151,7 @@ def head_terms(model: Transformer, hidden: jax.Array, labels: jax.Array) -> dict
 def target_direction(model: Transformer, labels: jax.Array, scale: jax.Array) -> jax.Array:
     """``scale * (W_U[:, y] - mean_v W_U[:, v])``: a vector's dot with it is its share of the centered target logit."""
     head = model.output_proj.astype(jnp.float32)  # [D, V]
-    columns = reshard(jnp.take(reshard(head.T, P(None, None)), labels, axis=0), P(BATCH_AXES, None, None))
+    columns = reshard(head.T, P(None, None)).at[labels].get(out_sharding=P(BATCH_AXES, None, None))
     return scale * (columns - jnp.mean(head, axis=1))
 
 
