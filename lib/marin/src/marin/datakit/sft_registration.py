@@ -3,6 +3,7 @@
 
 """Prepare and verify completed Datakit artifacts before issuing SFT qualification."""
 
+import functools
 import hashlib
 import json
 import sqlite3
@@ -266,21 +267,16 @@ and each process binds one of them.
 ENCODE_MIN_ROWS = 512
 """The smallest population that pays for a process pool; a fixture encodes in place."""
 
-_encode_worker: ChatProcessor | None = None
-_encode_worker_template = ""
+
+@functools.lru_cache(maxsize=1)
+def _encode_processor(tokenizer_dir: str, template: str) -> ChatProcessor:
+    """The processor an encode process loads once from the staged tokenizer files."""
+    return ChatProcessor(load_tokenizer(tokenizer_dir), chat_template=template)
 
 
-def _start_encode_worker(tokenizer_dir: str, template: str) -> None:
-    """Load one encode process's processor from the staged tokenizer files."""
-    global _encode_worker, _encode_worker_template
-    _encode_worker = ChatProcessor(load_tokenizer(tokenizer_dir), chat_template=template)
-    _encode_worker_template = template
-
-
-def _encode_with_worker(row: dict[str, Any]) -> tuple[list[int], list[int], str]:
-    """Encode one row in its process and return plain lists the parent can unpickle cheaply."""
-    encoded = _encode_chat(row, _encode_worker, _encode_worker_template)
-    return encoded.input_ids.tolist(), encoded.assistant_masks.tolist(), encoded.encoding_sha256
+def _encode_in_pool(tokenizer_dir: str, template: str, row: dict[str, Any]) -> EncodedChat:
+    """Encode one row in its process."""
+    return _encode_chat(row, _encode_processor(tokenizer_dir, template), template)
 
 
 def encode_rows(
@@ -298,23 +294,16 @@ def encode_rows(
         for row in rows:
             yield row, _encode_chat(row, processor, template)
         return
-    with ProcessPoolExecutor(
-        max_workers=processes, initializer=_start_encode_worker, initargs=(tokenizer_dir, template)
-    ) as pool:
-        pending: deque[tuple[dict[str, Any], Future]] = deque()
+    with ProcessPoolExecutor(max_workers=processes) as pool:
+        pending: deque[tuple[dict[str, Any], Future[EncodedChat]]] = deque()
         for row in rows:
-            pending.append((row, pool.submit(_encode_with_worker, row)))
+            pending.append((row, pool.submit(_encode_in_pool, tokenizer_dir, template, row)))
             if len(pending) >= 2 * processes:
                 queued, future = pending.popleft()
-                yield queued, _encoded_chat(future.result())
+                yield queued, future.result()
         while pending:
             queued, future = pending.popleft()
-            yield queued, _encoded_chat(future.result())
-
-
-def _encoded_chat(result: tuple[list[int], list[int], str]) -> EncodedChat:
-    input_ids, assistant_masks, digest = result
-    return EncodedChat(np.array(input_ids, dtype=np.int32), np.array(assistant_masks, dtype=np.int32), digest)
+            yield queued, future.result()
 
 
 @dataclass(frozen=True)
