@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from taskcompendium.models import TaskSpec, TextMessage
 
-REQUEST = re.compile(r"Write a (?P<format>[^\n.]+?) about (?P<topic>[^\n.]+)\.")
+REQUEST = re.compile(r"Write (?:a|an|one) (?P<format>[^\n.]+?) about (?P<topic>[^\n.]+)\.")
 FINAL = re.compile(
     r"Prepend (?P<prefix>[0-9a-f]{12}) directly to response (?P<ordinal>[1-9][0-9]*) "
     r"among the (?P<format>[^\n.]+?) requests about (?P<topic>[^\n.]+)\. "
