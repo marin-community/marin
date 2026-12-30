@@ -22,11 +22,14 @@ from collections.abc import Iterable
 from typing import Any
 
 from finestore.sft import SftPreparationReceipt
-from marin.datakit.sft_qc import ServeSftQcJudge
+from marin.datakit.sft_qc import (
+    DEFAULT_JUDGE_BASE_URL,
+    DEFAULT_JUDGE_KEY,
+    ServeSftQcJudge,
+    judge_connection,
+)
 from marin.datakit.sft_sources import all_sft_registrations, all_sft_sources
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from rigging.secrets import require_secret
-from verifyit.modes.grade_judge import JudgeConnection
 
 from experiments.datakit.register_sft import refresh_sft_receipt
 from infra.marina.apps.rl_data_catalog.sft_inventory import (
@@ -37,16 +40,9 @@ from infra.marina.apps.rl_data_catalog.sft_inventory import (
 )
 
 DEFAULT_SCRATCH_PREFIX = "s3://marin-us-east-02a/marin/scratch/atlas-manager/sft-phase2c/20261229"
-DEFAULT_JUDGE_BASE_URL = "https://api.together.xyz/v1"
-DEFAULT_JUDGE_KEY = "TOGETHER_API_KEY"
 ROW_PREFIX = "SFT-ROW "
 INVENTORY_PREFIX = "SFT-INVENTORY "
 SUMMARY_PREFIX = "SFT-SUMMARY "
-
-
-def judge_connection(base_url: str, key_name: str) -> JudgeConnection:
-    """The served reviewer endpoint, read from the job's mounted secrets."""
-    return JudgeConnection(base_url, require_secret(key_name))
 
 
 def receipt_summary(name: str, receipt: SftPreparationReceipt) -> dict[str, Any]:

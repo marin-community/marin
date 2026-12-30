@@ -4,7 +4,7 @@
 import json
 
 import pytest
-from marin.datakit.download.rollout_transforms import openai_chat_document
+from marin.datakit.download.rollout_transforms import degenerate_repetition, openai_chat_document
 from openai_harmony import Conversation, Message
 
 
@@ -125,3 +125,11 @@ def test_separate_reasoning_without_answer_matches_inline_reasoning(content):
     )
     assert separate["id"] == inline["id"]
     assert separate["messages"][-1]["channel"] == "analysis"
+
+
+def test_a_runaway_generation_is_a_degenerate_repetition():
+    """A message that repeats one character beyond any generation's output cannot be
+    tokenized by the pinned tokenizer, so the conversion quarantines the row."""
+    assert degenerate_repetition([{"role": "assistant", "content": "x" * 1_000}])
+    assert not degenerate_repetition([{"role": "assistant", "content": "x" * 999 + "y"}])
+    assert not degenerate_repetition([{"role": "assistant", "content": [{"type": "text", "text": "x" * 5_000}]}])

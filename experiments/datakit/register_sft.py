@@ -22,7 +22,13 @@ from marin.datakit.decon import (
     decon_scan_step,
     decon_score_step,
 )
-from marin.datakit.sft_qc import SftQcJudge
+from marin.datakit.sft_qc import (
+    DEFAULT_JUDGE_BASE_URL,
+    DEFAULT_JUDGE_KEY,
+    ServeSftQcJudge,
+    SftQcJudge,
+    judge_connection,
+)
 from marin.datakit.sft_registration import (
     TRAINING_MANIFEST_FILENAME,
     PreparedSftData,
@@ -121,7 +127,10 @@ def _training_output(filter_path: str, output_path: str) -> dict:
 
 
 def _register(
-    request: SftRegistrationRequest, stages: dict[SftStage, StepSpec], output_path: str
+    request: SftRegistrationRequest,
+    stages: dict[SftStage, StepSpec],
+    qc_judge: SftQcJudge | None,
+    output_path: str,
 ) -> SftPreparationReceipt:
     prepared = PreparedSftData.model_validate(read_record(stages[SftStage.FILTER].output_path).result)
     plan = SftRegistrationPlan(
@@ -142,7 +151,7 @@ def _register(
         tokenizer=request.tokenizer,
         chat_template=request.chat_template,
     )
-    return qualify_sft_variant(plan, prefix_join(output_path, "receipt.json"))
+    return qualify_sft_variant(plan, prefix_join(output_path, "receipt.json"), qc_judge=qc_judge)
 
 
 def prepared_keys_step(keys_path: str) -> StepSpec:
@@ -219,6 +228,7 @@ def registration_step(
     score_workers: ScoreWorkers = GPU_SCORE_WORKERS,
     keys_path: str | None = None,
     reference_sources: Mapping[str, StepSpec] | None = None,
+    qc_judge: SftQcJudge | None = None,
 ) -> StepSpec:
     source = all_sft_sources()[request.registry_source]
     stages = {
@@ -309,7 +319,7 @@ def registration_step(
         name=f"datakit/sft-registration/{request.registry_source}",
         deps=[training],
         hash_attrs={"request": request.model_dump(mode="json"), "implementation": qualification_implementation_sha256()},
-        fn=partial(_register, request, stages),
+        fn=partial(_register, request, stages, qc_judge),
         output_path_prefix=output_prefix,
     )
 
@@ -320,14 +330,19 @@ def main() -> None:
     parser.add_argument("--output-prefix")
     parser.add_argument("--keys-path", help="Pre-built DeconKeys directory (defaults to the PT reference keys step)")
     parser.add_argument("--score-workers", choices=tuple(_SCORE_WORKERS), default="gpu")
+    parser.add_argument("--judge-base-url", default=DEFAULT_JUDGE_BASE_URL)
+    parser.add_argument("--judge-key", default=DEFAULT_JUDGE_KEY)
+    parser.add_argument("--no-judge", action="store_true", help="Register without the pinned content review")
     parser.add_argument("--run", action="store_true")
     args = parser.parse_args()
     request = SftRegistrationRequest.model_validate_json(StoragePath(args.request).read_bytes())
+    judge = None if args.no_judge else ServeSftQcJudge(judge_connection(args.judge_base_url, args.judge_key))
     step = registration_step(
         request,
         output_prefix=args.output_prefix,
         score_workers=_SCORE_WORKERS[args.score_workers],
         keys_path=args.keys_path,
+        qc_judge=judge,
     )
     print(step.output_path)
     if args.run:

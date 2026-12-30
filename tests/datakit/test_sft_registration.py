@@ -19,6 +19,7 @@ from finestore.sft import (
     SftStage,
 )
 from finestore.sft_qc import SftConversation, SftPiiHit, SftPiiKind, SftPiiScan
+from marin.datakit import sft_registration
 from marin.datakit.chat_normalize import CHAT_SCHEMA, ChatChannel, _normalize_chat_record
 from marin.datakit.chat_render import render_chat_record
 from marin.datakit.normalize import _make_normalize_fn
@@ -28,9 +29,11 @@ from marin.datakit.sft_registration import (
     SftFileManifest,
     SftPreparationInput,
     SftRegistrationPlan,
+    _stage_tokenizer,
     _validate_evals,
     dataset_digest,
     download_row_files,
+    encode_rows,
     prepare_sft_training,
     qualify_sft_variant,
     training_schema,
@@ -712,6 +715,37 @@ def test_a_download_metadata_document_is_not_a_source_row_file(tmp_path):
     files = download_row_files(StoragePath(str(tmp_path / "download")))
 
     assert [file.name for file in files] == ["data.parquet"]
+
+
+def test_encode_rows_encodes_on_a_process_pool_in_the_order_given(tmp_path, monkeypatch):
+    """A population large enough for a pool encodes the same rows in the same order with
+    the same tokens and digests as an in-place encode."""
+    tokenizer_manifest, template = _tokenizer_fixture(tmp_path)
+    tokenizer_files = SftFileManifest.model_validate_json(Path(tokenizer_manifest.uri).read_text())
+    tokenizer_dir = tmp_path / "staged-tokenizer"
+    tokenizer_dir.mkdir()
+    _stage_tokenizer(tokenizer_dir, tokenizer_files)
+    template_text = Path(template.uri).read_text()
+    rows = []
+    for index in range(6):
+        messages = [
+            Message.from_role_and_content(Role.USER, "question" if index % 2 else "different"),
+            Message.from_role_and_content(Role.ASSISTANT, "answer").with_channel(ChatChannel.FINAL),
+        ]
+        row = _normalize_chat_record({"messages": [m.to_dict() for m in messages]}, "messages", "id")
+        row["id"] = f"row-{index}"
+        rows.append(row)
+
+    inline = list(encode_rows(rows, tokenizer_dir=str(tokenizer_dir), template=template_text, population=1))
+    monkeypatch.setattr(sft_registration, "ENCODE_MIN_ROWS", 1)
+    monkeypatch.setattr(sft_registration, "ENCODE_PROCESSES", 2)
+    pooled = list(encode_rows(rows, tokenizer_dir=str(tokenizer_dir), template=template_text, population=len(rows)))
+
+    assert [row["id"] for row, _ in pooled] == [row["id"] for row, _ in inline]
+    for (_, inline_encoded), (_, pooled_encoded) in zip(inline, pooled, strict=True):
+        assert (pooled_encoded.input_ids == inline_encoded.input_ids).all()
+        assert (pooled_encoded.assistant_masks == inline_encoded.assistant_masks).all()
+        assert pooled_encoded.encoding_sha256 == inline_encoded.encoding_sha256
 
 
 def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_across_batches(tmp_path):

@@ -7,7 +7,9 @@ import hashlib
 import json
 import sqlite3
 import tempfile
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -217,12 +219,8 @@ def _row_ids(files: tuple[SftEvidenceReference, ...]) -> Iterator[str]:
 
 _STAGE_READERS: dict[SftStage, Callable[[dict[str, Any]], ChatSourceData | NormalizedData | DeconAttributes]] = {
     SftStage.CHAT: chat_source_data,
-    SftStage.NORMALIZE: lambda result: NormalizedData.model_validate(
-        result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
-    ),
-    SftStage.DECONTAM: lambda result: DeconAttributes.model_validate(
-        result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
-    ),
+    SftStage.NORMALIZE: lambda result: NormalizedData.model_validate(result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}),
+    SftStage.DECONTAM: lambda result: DeconAttributes.model_validate(result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}),
 }
 
 
@@ -255,6 +253,68 @@ def _encode_chat(row: dict[str, Any], processor: ChatProcessor, template: str) -
     actual = processor([{"messages": list(to_template_messages(messages)), "chat_template_kwargs": kwargs}])[0]
     pair = json.dumps([actual["input_ids"].tolist(), actual["assistant_masks"].tolist()], separators=(",", ":")).encode()
     return EncodedChat(actual["input_ids"], actual["assistant_masks"], hashlib.sha256(pair).hexdigest())
+
+
+ENCODE_PROCESSES = 8
+"""Processes one registration encodes chat rows on.
+
+Encoding holds the GIL for the template render and the mask mapping and measures about
+35 rows per second per process, so a source of several hundred thousand conversations
+takes hours on one core; threads buy nothing. The registration job requests eight CPUs,
+and each process binds one of them.
+"""
+ENCODE_MIN_ROWS = 512
+"""The smallest population that pays for a process pool; a fixture encodes in place."""
+
+_encode_worker: ChatProcessor | None = None
+_encode_worker_template = ""
+
+
+def _start_encode_worker(tokenizer_dir: str, template: str) -> None:
+    """Load one encode process's processor from the staged tokenizer files."""
+    global _encode_worker, _encode_worker_template
+    _encode_worker = ChatProcessor(load_tokenizer(tokenizer_dir), chat_template=template)
+    _encode_worker_template = template
+
+
+def _encode_with_worker(row: dict[str, Any]) -> tuple[list[int], list[int], str]:
+    """Encode one row in its process and return plain lists the parent can unpickle cheaply."""
+    encoded = _encode_chat(row, _encode_worker, _encode_worker_template)
+    return encoded.input_ids.tolist(), encoded.assistant_masks.tolist(), encoded.encoding_sha256
+
+
+def encode_rows(
+    rows: Iterable[dict[str, Any]], *, tokenizer_dir: str, template: str, population: int
+) -> Iterator[tuple[dict[str, Any], EncodedChat]]:
+    """Encode each chat row, in the order given.
+
+    A population large enough to pay for it encodes on ``ENCODE_PROCESSES`` processes; a
+    fixture encodes in place. Rows are handed out in order and resolved in order, so the
+    caller sees no difference beyond the wall clock.
+    """
+    processes = min(ENCODE_PROCESSES, max(1, population // ENCODE_MIN_ROWS))
+    if processes == 1:
+        processor = ChatProcessor(load_tokenizer(tokenizer_dir), chat_template=template)
+        for row in rows:
+            yield row, _encode_chat(row, processor, template)
+        return
+    with ProcessPoolExecutor(
+        max_workers=processes, initializer=_start_encode_worker, initargs=(tokenizer_dir, template)
+    ) as pool:
+        pending: deque[tuple[dict[str, Any], Future]] = deque()
+        for row in rows:
+            pending.append((row, pool.submit(_encode_with_worker, row)))
+            if len(pending) >= 2 * processes:
+                queued, future = pending.popleft()
+                yield queued, _encoded_chat(future.result())
+        while pending:
+            queued, future = pending.popleft()
+            yield queued, _encoded_chat(future.result())
+
+
+def _encoded_chat(result: tuple[list[int], list[int], str]) -> EncodedChat:
+    input_ids, assistant_masks, digest = result
+    return EncodedChat(np.array(input_ids, dtype=np.int32), np.array(assistant_masks, dtype=np.int32), digest)
 
 
 @dataclass(frozen=True)
@@ -519,13 +579,13 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
     return inputs, records
 
 
-def _load_processor(root: Path, files: SftFileManifest, template: str) -> ChatProcessor:
+def _stage_tokenizer(root: Path, files: SftFileManifest) -> None:
+    """Write the pinned tokenizer files under *root*, where every encode process loads them."""
     for reference in files.files:
         name = StoragePath(reference.uri).name
         if not name.startswith(("tokenizer", "special_tokens", "added_tokens", "vocab", "merges", "chat_template")):
             raise ValueError("SFT tokenizer manifest contains a non-tokenizer file")
         (root / name).write_bytes(read_pinned(reference))
-    return ChatProcessor(load_tokenizer(str(root)), chat_template=template)
 
 
 def _contamination_mark(row: dict[str, Any]) -> tuple[str, bool]:
@@ -562,10 +622,8 @@ def _count_contaminated_by_eval(db: sqlite3.Connection, evals: ValidatedSftEvals
     )
 
 
-def _audit_dropped_rows(
-    db: sqlite3.Connection, rows: Iterable[dict[str, Any]], processor: ChatProcessor, template: str
-) -> tuple[int, int]:
-    dropped = duplicate_dropped = 0
+def _unselected_clean_rows(db: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The chat rows the selection did not keep and contamination does not explain."""
     for row in rows:
         if db.execute("SELECT 1 FROM selected WHERE id=?", (row["id"],)).fetchone():
             continue
@@ -573,9 +631,24 @@ def _audit_dropped_rows(
             "SELECT 1 FROM text JOIN marks USING(id) WHERE chat_id=? AND contaminated=1", (row["id"],)
         ).fetchone()
         if contaminated:
-            dropped += 1
             continue
-        encoded = _encode_chat(row, processor, template)
+        yield row
+
+
+def _audit_dropped_rows(
+    db: sqlite3.Connection, rows: Iterable[dict[str, Any]], tokenizer_dir: Path, template: str, population: int
+) -> tuple[int, int]:
+    dropped = sum(
+        1
+        for _ in db.execute(
+            "SELECT 1 FROM text JOIN marks USING(id) LEFT JOIN selected USING(id) "
+            "WHERE marks.contaminated=1 AND selected.id IS NULL"
+        )
+    )
+    duplicate_dropped = 0
+    for _row, encoded in encode_rows(
+        _unselected_clean_rows(db, rows), tokenizer_dir=str(tokenizer_dir), template=template, population=population
+    ):
         if not db.execute("SELECT 1 FROM selected WHERE encoding_sha=?", (encoded.encoding_sha256,)).fetchone():
             raise ValueError("SFT filtering discarded a distinct clean conversation")
         duplicate_dropped += 1
@@ -638,7 +711,7 @@ def _audit_training(
     messages_by_id: dict[str, tuple[dict[str, Any], ...]] = {}
     with tempfile.TemporaryDirectory(prefix="datakit-sft-registration-") as temporary:
         root = Path(temporary)
-        processor = _load_processor(root, tokenizer_files, template)
+        _stage_tokenizer(root, tokenizer_files)
         with sqlite3.connect(root / "selection.sqlite") as db:
             db.execute("CREATE TABLE chat (id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
             db.execute("CREATE TABLE text (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL UNIQUE)")
@@ -668,7 +741,9 @@ def _audit_training(
                 0,
             ):
                 raise ValueError("SFT decontamination does not cover the complete normalized population")
-            for row in _rows(output.files):
+            for row, encoded in encode_rows(
+                _rows(output.files), tokenizer_dir=str(root), template=template, population=output.rows
+            ):
                 original = db.execute("SELECT digest FROM chat WHERE id=?", (row["id"],)).fetchone()
                 mark = db.execute(
                     "SELECT text.chat_id,marks.contaminated FROM text JOIN marks USING(id) WHERE id=?",
@@ -676,7 +751,6 @@ def _audit_training(
                 ).fetchone()
                 if original != (_chat_digest(row),) or mark != (row["id"], 0):
                     raise ValueError("SFT output changed an original chat or retained unmeasured/contaminated text")
-                encoded = _encode_chat(row, processor, template)
                 if not np.array_equal(encoded.input_ids, row["input_ids"]) or not np.array_equal(
                     encoded.assistant_masks, row["assistant_masks"]
                 ):
@@ -690,7 +764,7 @@ def _audit_training(
                 if row["id"] in panel_id_set:
                     messages_by_id[row["id"]] = tuple(row["messages"])
             dropped, duplicate_dropped = _audit_dropped_rows(
-                db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT]), processor, template
+                db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT]), root, template, chat_rows
             )
             if (
                 count != output.rows
@@ -903,6 +977,18 @@ def _append_training_batch(
     return writer
 
 
+def _clean_chat_rows(db: sqlite3.Connection, chat_files: tuple[SftEvidenceReference, ...]) -> Iterator[dict[str, Any]]:
+    """The chat rows a decontamination mark keeps, which are the rows a preparation encodes."""
+    for row in _rows(chat_files):
+        mark = db.execute("SELECT contaminated FROM texts JOIN marks USING(id) WHERE chat_id=?", (row["id"],)).fetchone()
+        if mark is None:
+            continue
+        if mark[0] is None:
+            raise ValueError("SFT preparation has a missing decontamination mark")
+        if not mark[0]:
+            yield row
+
+
 def _write_selected_training(
     config: SftPreparationInput, datasets_by_stage: dict[SftStage, SftFileManifest], destination: StoragePath
 ) -> int:
@@ -912,7 +998,7 @@ def _write_selected_training(
     selected_count = 0
     with tempfile.TemporaryDirectory(prefix="datakit-sft-prepare-") as temporary:
         local = Path(temporary)
-        processor = _load_processor(local, tokenizer, template)
+        _stage_tokenizer(local, tokenizer)
         with sqlite3.connect(local / "selection.sqlite") as db, destination.open("wb") as stream:
             db.execute("CREATE TABLE texts(id TEXT PRIMARY KEY, chat_id TEXT UNIQUE)")
             db.execute("CREATE TABLE marks(id TEXT PRIMARY KEY, contaminated INTEGER)")
@@ -926,25 +1012,20 @@ def _write_selected_training(
             writer = None
             batch = []
             try:
-                for row in _rows(datasets_by_stage[SftStage.CHAT].files):
-                    mark = db.execute(
-                        "SELECT texts.id,marks.contaminated FROM texts LEFT JOIN marks USING(id) WHERE chat_id=?",
-                        (row["id"],),
-                    ).fetchone()
-                    if mark is None:
-                        continue
-                    if mark[1] is None:
-                        raise ValueError("SFT preparation has a missing decontamination mark")
-                    if mark[1]:
-                        continue
-                    encoded = _encode_chat(row, processor, template)
+                for row, encoded in encode_rows(
+                    _clean_chat_rows(db, datasets_by_stage[SftStage.CHAT].files),
+                    tokenizer_dir=str(local),
+                    template=template,
+                    population=datasets_by_stage[SftStage.CHAT].rows,
+                ):
+                    normalized_id = db.execute("SELECT id FROM texts WHERE chat_id=?", (row["id"],)).fetchone()[0]
                     if db.execute("SELECT 1 FROM encodings WHERE digest=?", (encoded.encoding_sha256,)).fetchone():
                         continue
                     db.execute("INSERT INTO encodings VALUES (?)", (encoded.encoding_sha256,))
                     batch.append(
                         {
                             **row,
-                            "normalized_id": mark[0],
+                            "normalized_id": normalized_id,
                             "input_ids": encoded.input_ids.tolist(),
                             "assistant_masks": encoded.assistant_masks.tolist(),
                         }

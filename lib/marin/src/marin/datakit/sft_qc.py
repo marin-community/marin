@@ -41,11 +41,21 @@ from finestore.sft_qc import (
     verdict_for_counts,
 )
 from finestore.sft_sample import SFT_SAMPLE_SEED
+from rigging.secrets import require_secret
 from taskcompendium.identity import canonical_sha256
 from verifyit.grade import GradingInfraError
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSamplingParams, JudgeSpec
+
+DEFAULT_JUDGE_BASE_URL = "https://api.together.xyz/v1"
+DEFAULT_JUDGE_KEY = "TOGETHER_API_KEY"
+
+
+def judge_connection(base_url: str = DEFAULT_JUDGE_BASE_URL, key_name: str = DEFAULT_JUDGE_KEY) -> JudgeConnection:
+    """The served reviewer endpoint, read from the job's mounted secrets."""
+    return JudgeConnection(base_url, require_secret(key_name))
+
 
 SFT_QC_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 """The served reviewer this rubric is pinned to; the endpoint is the caller's."""
