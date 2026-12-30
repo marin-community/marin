@@ -123,7 +123,18 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
         if setup is not None:
             return TrialResult(trial, setup, Cause.INVALID_TASK)
         if result is not None:
-            return TrialResult(trial, result.grade, trial_cause(result, spec.task), first_prompt_tokens(result))
+            final_reply = next(
+                (
+                    content
+                    for conversation in reversed(result.rollout.conversations)
+                    for step in reversed(conversation.steps)
+                    if isinstance(content := step.turn.message.get("content"), str) and content.strip()
+                ),
+                None,
+            )
+            return TrialResult(
+                trial, result.grade, trial_cause(result, spec.task), first_prompt_tokens(result), final_reply
+            )
     return TrialResult(trial, GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "output budget exhausted"))
 
 

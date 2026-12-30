@@ -133,6 +133,7 @@ class TrialResult:
     grade: GradeResult | None
     cause: Cause | None = None
     first_prompt_tokens: int | None = None
+    final_reply: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
