@@ -90,7 +90,8 @@ from shellbox.transfer import upload_resource_archive
 
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
-DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
+DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 300
+OUTPUT_COLLECTION_ATTEMPT_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
@@ -474,6 +475,27 @@ def _runner_fault(error: DaytonaError) -> bool:
     )
 
 
+async def _collect_with_retry[T](request: Callable[[], Awaitable[T]]) -> T:
+    """Retry an idempotent output-collection RPC across per-attempt timeouts and transient Daytona errors until the
+    caller's outer ``output_collection_timeout`` cancels it."""
+    backoff = ExponentialBackoff(initial=0.5, maximum=8, factor=2, jitter=0.5)
+    while True:
+        try:
+            async with asyncio.timeout(OUTPUT_COLLECTION_ATTEMPT_TIMEOUT):
+                return await request()
+        except TimeoutError:
+            delay = backoff.next_interval()
+            logger.warning("Retrying Daytona output collection after per-attempt timeout: delay=%.3f", delay)
+            await asyncio.sleep(delay)
+        except DaytonaError as error:
+            failure = daytona_error_identity(error, operation="request")
+            if failure.retry_disposition is not RetryDisposition.TRANSIENT:
+                raise
+            delay = backoff.next_interval()
+            logger.warning("Retrying Daytona output collection after %s: delay=%.3f", type(error).__name__, delay)
+            await asyncio.sleep(delay)
+
+
 class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
@@ -615,7 +637,7 @@ class DaytonaMachine(ProcessMachine):
     async def _command_result(self, exit_code: int, stdout_path: str, stderr_path: str, limit: int) -> Result:
         # Measure and cap both streams in a single provider round trip. The files
         # stay under the command directory until its normal cleanup.
-        count = await self._control(
+        measure_script = (
             "measure_and_cap() { "
             'size=$(wc -c < "$1") || return; '
             'if [ "$size" -gt "$2" ] && [ "$2" -gt 0 ]; then '
@@ -624,6 +646,9 @@ class DaytonaMachine(ProcessMachine):
             f"out=$(measure_and_cap {shlex.quote(stdout_path)} {limit}) && "
             f"err=$(measure_and_cap {shlex.quote(stderr_path)} {limit}) && "
             f'printf \'{COUNT_PREFIX}%s %s\\n\' "$out" "$err"'
+        )
+        count = await _collect_with_retry(
+            lambda: self.sandbox.process.exec(_control_command(measure_script), cwd=CONTROL_CWD)
         )
         if count.exit_code:
             raise CommandOutputLost(f"Failed to measure command output: {count.result}")
@@ -649,7 +674,7 @@ class DaytonaMachine(ProcessMachine):
         if not size or not limit:
             return b"", truncated
         source = f"{path}{CLIPPED_OUTPUT_SUFFIX}" if truncated else path
-        data = await retry_transient(lambda: self.sandbox.fs.download_file(source))
+        data = await _collect_with_retry(lambda: self.sandbox.fs.download_file(source))
         assert isinstance(data, bytes)
         return data, truncated
 
