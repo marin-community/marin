@@ -29,6 +29,8 @@ def _named_scope_transform(name: str, tx: optax.GradientTransformation) -> optax
 
 
 ATTN_RES_QUERY_GROUP = "attn_res_query"
+SCONV_GROUP = "sconv"
+_SCONV_LEAF = re.compile(r"(?:^|\.)sconv_\w+\.weight$")
 
 
 def clip_split_attn_res_norm(max_norm: float, attn_res_max_norm: float, labels_fn) -> optax.GradientTransformation:
@@ -673,6 +675,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     """Adam beta1 of the ``attn_res_query`` group. None: ``beta1``."""
     attn_res_query_beta2: float | None = None
     """Adam beta2 of the ``attn_res_query`` group. None: ``beta2``."""
+    sconv_beta1: float | None = None
+    """With ``sconv_beta1`` or ``sconv_beta2``: the short-convolution kernels (``sconv_*.weight``) leave the ``adam``
+    group for an ``sconv`` group, the same Adam (LR and decay) with these betas. None: ``beta1``."""
+    sconv_beta2: float | None = None
+    """Adam beta2 of the ``sconv`` group. None: ``beta2``."""
     normuon_experts: bool = False
     """With ``muonc_anneal_decay``: NorMuon (arXiv 2510.05491) on the routed experts (``scale_by_expert_normuon``):
     after Newton-Schulz, each expert matrix's rows along ``normuon_axis`` are divided by an EMA of their mean square,
@@ -866,6 +873,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 "kda_beta": muonh_at(learning_rate * KDA_BETA_LR_MULT),
                 "kda_beta_adam": adam_at(adam_lr, decay=True),
                 "kda_decay": adam_at(adam_lr),
+                SCONV_GROUP: adam_at(adam_lr, decay=True, beta1=self.sconv_beta1, beta2=self.sconv_beta2),
                 # Learned output gains (moe_null_learned_gain, extra_mlp_gain) and the entropy head: no decay pull.
                 "null_gain": adam_at(adam_lr),
                 "embed2": adam_at(adam_lr * self.embed2_lr_mult),
@@ -959,6 +967,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # AttnRes pseudo-queries are per-layer vectors (2D once stacked, which would route to MuonH).
             if "attn_res_query" in path_lower:
                 return ATTN_RES_QUERY_GROUP
+            if _SCONV_LEAF.search(path_lower) and (self.sconv_beta1 is not None or self.sconv_beta2 is not None):
+                return SCONV_GROUP
             # Inkling rel-pos weights; value embeddings and their mixing weights; small per-layer gates.
             if ".rel_pos." in path_lower or _ADAM_LEAVES.search(path_lower):
                 return "adam"
