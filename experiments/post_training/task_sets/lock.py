@@ -185,8 +185,15 @@ def _selection(request: LockRequest) -> Resolved:
             )
             for child, manifest in published_skip_lists(root / SKIP_PREFIX / name)
         )
+        decontamination_version = DECONTAMINATION_VERSION if recipe.decontamination is not None else None
     else:
         summary, stored = _stored(root, recipe, adopt, (*_FILES, TRAIN_FILENAME))
+        if recipe.decontamination is not None:
+            decontamination_version = summary.get("decontamination_version")
+            if not isinstance(decontamination_version, str) or not decontamination_version:
+                raise ValueError(f"Stored selection {name}@{adopt} has no decontamination_version")
+        else:
+            decontamination_version = None
         pins = {
             canonical_source_id(source["source_id"]): {"root": source["root"], "source_key": source_key(source["root"])}
             for source in summary["sources"]
@@ -221,7 +228,12 @@ def _selection(request: LockRequest) -> Resolved:
             for held, pinned in sorted(held_out.items())
             for panel in (root / SELECTION_PREFIX / held / pinned,)
         )
-        update = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
+        update: dict[str, object] = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
+        if recipe.decontamination is not None:
+            extra = tuple(panel for panel in evaluation if panel not in recipe.decontamination.targets)
+            update["decontamination"] = recipe.decontamination.model_copy(
+                update={"targets": (*recipe.decontamination.targets, *extra)}
+            )
         resolved = recipe.model_copy(update=update)
         if adopt is None:
             built = _build(selection_step(_curated(name, version, pins), resolved), resolved, root)
@@ -235,8 +247,8 @@ def _selection(request: LockRequest) -> Resolved:
         return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
     inputs = {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}
-    if recipe.decontamination is not None:
-        inputs["decontamination"] = DECONTAMINATION_VERSION
+    if decontamination_version is not None:
+        inputs["decontamination"] = decontamination_version
     return inputs, build, {}
 
 

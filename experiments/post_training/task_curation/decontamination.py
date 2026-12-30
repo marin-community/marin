@@ -4,9 +4,10 @@
 """Remove training tasks that pose an evaluation question from a selection, however each importer words it.
 
 Each selection source is matched in memory against the Datakit eval item table
-(``experiments.datakit.decontam.items``), plus the recipe's heldout and exclusion panels and its decontamination
-``targets``, such as the converted corpora of an eval policy, using shingle containment
-(:mod:`experiments.post_training.task_curation.decon_shingles`).
+(``experiments.datakit.decontam.items``), plus the recipe's heldout panels and its decontamination ``targets``
+(including ``held_out_sets`` and any extra evaluation panels such as the converted corpora of an eval policy), using
+shingle containment (:mod:`experiments.post_training.task_curation.decon_shingles`). Training drop lists in
+``exclusions`` are not used as evaluation questions.
 
 The step writes one ``flagged.parquet`` file listing every flagged task digest, its source, its best overlap score,
 and the evals and items it matched. Selection drops the flagged digests before sampling. Kept separate from
@@ -39,6 +40,7 @@ from experiments.post_training.task_curation.decon_shingles import (
 from experiments.post_training.task_curation.selection import (
     DECONTAMINATION_DIGEST_COLUMN,
     DECONTAMINATION_FILENAME,
+    DECONTAMINATION_VERSION_METADATA,
     HeldoutSource,
     PanelFormat,
     ReleasedSource,
@@ -126,7 +128,7 @@ def decontaminate(config: DecontaminationConfig) -> None:
     write_parquet_file(
         iter(flagged),
         prefix_join(config.output_path, DECONTAMINATION_FILENAME),
-        schema=FLAGGED_SCHEMA,
+        schema=FLAGGED_SCHEMA.with_metadata({DECONTAMINATION_VERSION_METADATA: config.version.encode()}),
     )
 
 
@@ -143,17 +145,20 @@ def decontamination_step(curated: dict[str, ArtifactStep], recipe: SelectionReci
     assert recipe.decontamination is not None
     labelled = (
         ("heldout", recipe.heldout),
-        ("exclusion", recipe.exclusions),
         ("target", recipe.decontamination.targets),
     )
+    for _, sources in labelled:
+        for source in sources:
+            if source.format == PanelFormat.TASK_DIGEST:
+                raise ValueError(
+                    f"Decontamination panels require task text, not {PanelFormat.TASK_DIGEST}: {source.uri}"
+                )
     panels = tuple(
         (f"{kind}-{index}", source, step)
         for kind, sources in labelled
         for index, (source, step) in enumerate(
             zip(sources, _pinned_inputs(f"{recipe.name}-decontamination-{kind}", sources), strict=True)
         )
-        # Digest exclusions list training tasks, not evaluation text.
-        if source.format != PanelFormat.TASK_DIGEST
     )
     items = eval_items_step()
 

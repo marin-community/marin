@@ -70,12 +70,18 @@ SYNONYMS = {
     r"\gt": ">",
 }
 _MATH_BODY = r"(?:(?!\n[ \t]*\n).)+?"
+# Single-dollar inline math forbids whitespace adjacent to `$`, unescaped `$` inside, and a trailing digit, so
+# currency amounts such as `$5 and Bob has $10` or `$5 for $x$` do not pair as a math region.
+_INLINE_MATH_BODY = r"(?:(?!\n[ \t]*\n)(?:\\.|[^$\\]))+?"
 MATH = re.compile(
-    rf"\$\${_MATH_BODY}\$\$|(?<!\\)\${_MATH_BODY}(?<!\\)\$|\\\({_MATH_BODY}\\\)|\\\[{_MATH_BODY}\\\]", re.DOTALL
+    rf"\$\${_MATH_BODY}\$\$|(?<!\\)\$(?![ \t\r\n]){_INLINE_MATH_BODY}(?<![ \t\r\n\\])\$(?!\d)"
+    rf"|\\\({_MATH_BODY}\\\)|\\\[{_MATH_BODY}\\\]",
+    re.DOTALL,
 )
 """A math region; it never spans a blank line, so a lone ``$`` (``Answer: $LETTER``) pairs with nothing."""
-MATH_WORD = re.compile(r"\\(?:[A-Za-z]+|.)|[A-Za-z]+")
-"""Inside math: a LaTeX command or escaped character, kept as is, or a run of letters, which is a name."""
+_MATH_TEXT = r"\\(?:text|textrm|textbf|textit|mathrm|mathbf|mbox|operatorname)\s*\{[^{}]*\}"
+MATH_WORD = re.compile(rf"{_MATH_TEXT}|\\(?:[A-Za-z]+|.)|[A-Za-z]+")
+"""Inside math: text/operator commands or other LaTeX commands stay as is; bare letter runs are names."""
 NAME_MARK = "zqxjname"
 """Prefixes a math name so it stays one token through normalization; no word of English or LaTeX starts with it."""
 
@@ -174,8 +180,14 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
     """Every (text, question) pair of one source where the text poses the question (see the module docstring)."""
     if not texts:
         return []
-    text_shingles = [shingles(text) for text in texts]
-    template = _common(text_shingles, max(TEMPLATE_COUNT, TEMPLATE_SHARE * len(texts)))
+    # Compare each distinct text once so repeated prompts (e.g. shared across different graders) do not inflate
+    # template counts or discount shingle weights.
+    indices_by_text: dict[str, list[int]] = {}
+    for index, text in enumerate(texts):
+        indices_by_text.setdefault(text, []).append(index)
+    unique_texts = list(indices_by_text)
+    text_shingles = [shingles(text) for text in unique_texts]
+    template = _common(text_shingles, max(TEMPLATE_COUNT, TEMPLATE_SHARE * len(unique_texts)))
     text_shingles = [_without(value, template) for value in text_shingles]
     question_values = [_without(value, template) for value in questions.shingles]
     for members in questions.by_eval.values():
@@ -185,13 +197,13 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
     text_sizes = np.array([len(value) for value in text_shingles], dtype=np.int64)
     # Every text shingle with its text, sorted by hash, so that each question finds its holders by search.
     hashes = np.concatenate(text_shingles)
-    owners = np.repeat(np.arange(len(texts)), text_sizes)
+    owners = np.repeat(np.arange(len(unique_texts)), text_sizes)
     order = np.argsort(hashes, kind="stable")
     hashes, owners = hashes[order], owners[order]
     # Each shingle weighs one over the number of texts that hold it.
     _, holder_counts = np.unique(hashes, return_counts=True)
     weights = np.repeat(1.0 / holder_counts, holder_counts)
-    text_weights = np.bincount(owners, weights=weights, minlength=len(texts))
+    text_weights = np.bincount(owners, weights=weights, minlength=len(unique_texts))
     pairs = []
     for (eval_name, item_id), value in zip(questions.keys, question_values, strict=True):
         if len(value) < MIN_SHINGLES:
@@ -210,8 +222,9 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
         weighted = np.bincount(slots, weights=holder_weights) / np.minimum(text_weights[candidates], question_weight)
         posed = (text_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP) & (weighted >= MIN_WEIGHTED_OVERLAP)
         pairs.extend(
-            Pair(int(index), eval_name, item_id, float(score))
+            Pair(orig_index, eval_name, item_id, float(score))
             for index, score in zip(candidates[posed], overlap[posed], strict=True)
+            for orig_index in indices_by_text[unique_texts[int(index)]]
         )
     return pairs
 

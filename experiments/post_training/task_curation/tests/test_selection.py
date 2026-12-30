@@ -694,12 +694,18 @@ def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypa
     heldout = worded_task("panel-task", PANEL_PROBLEM).model_copy(
         update={"source": Source(dataset="structure-closure", revision="release", row="1", importer_revision="1")}
     )
+    # A task_spec drop list in exclusions (like big-mochi-drops*) removes its exact task, not similar clean tasks.
+    dropped_training = worded_task(
+        "dropped-sibling",
+        "Problem: Name a prime number between twenty and thirty and explain how you checked that it has no divisors.",
+    )
     plain = SelectionRecipe(
         name="decontaminated",
         version="2026.12.10.1",
         sources={"fixture:first": "math"},
         family_limits={"math": 9},
         heldout=(task_file(tmp_path / "heldout.parquet", [heldout]),),
+        exclusions=(task_file(tmp_path / "drops.parquet", [dropped_training]),),
         validation_per_family=1,
         seed=20261210,
     )
@@ -818,6 +824,9 @@ def test_lock_records_decontamination_and_rebuilds_when_it_changes(tmp_path, loc
     lock = lock_task_set("fixture", (str(corpus),), **options)
     assert lock.decontamination == DECONTAMINATION_VERSION
     monkeypatch.setattr(lock_command, "DECONTAMINATION_VERSION", "other-items+shingles-v2")
+    # Adopting the previously built version must keep the stored build's version, not stamp the new constant.
+    adopted = lock_task_set("fixture", (), adopt=lock.version, **options)
+    assert adopted.decontamination == DECONTAMINATION_VERSION
     rebuilt = lock_task_set("fixture", (), **options)
     assert (rebuilt.decontamination, rebuilt.version != lock.version) == ("other-items+shingles-v2", True)
 

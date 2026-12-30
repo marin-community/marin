@@ -82,6 +82,7 @@ TASK_MANIFEST_FILENAME = "task_manifest.parquet"
 # Flagged task digests written by the decontamination step.
 DECONTAMINATION_FILENAME = "flagged.parquet"
 DECONTAMINATION_DIGEST_COLUMN = "task_digest"
+DECONTAMINATION_VERSION_METADATA = b"decontamination_version"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_JSON_COLUMN = "task_json"
 LOWERED_TASK_SPEC_COLUMN = "lowered_task_spec"
@@ -180,8 +181,8 @@ class ReleasedSource(BaseModel):
 class Decontamination(BaseModel):
     """Removal of training tasks that pose an evaluation question, before sampling.
 
-    The Datakit eval item table, the recipe's heldout and exclusion panels, and ``targets`` are the evaluation
-    side.
+    The Datakit eval item table, the recipe's heldout panels, and ``targets`` (including ``held_out_sets`` when built
+    through ``lock``) are the evaluation side.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -767,11 +768,21 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
     return row.model_copy(update={"task_digest": canonical_sha256(json.loads(raw))})
 
 
-def _flagged_digests(decontamination: str) -> frozenset[str]:
+def _read_decontamination(decontamination: str) -> tuple[frozenset[str], str]:
     path = StoragePath(decontamination) / DECONTAMINATION_FILENAME
     if not path.exists():
         raise ValueError(f"Decontamination artifact {decontamination} has no {DECONTAMINATION_FILENAME}")
-    return frozenset(row[DECONTAMINATION_DIGEST_COLUMN] for row in _parquet_rows(path, DECONTAMINATION_DIGEST_COLUMN))
+    with path.open("rb") as stream:
+        parquet = pq.ParquetFile(stream)
+        raw_version = (parquet.schema_arrow.metadata or {}).get(DECONTAMINATION_VERSION_METADATA)
+        if not raw_version:
+            raise ValueError(f"Decontamination artifact {decontamination} has no decontamination version metadata")
+        digests = frozenset(
+            row[DECONTAMINATION_DIGEST_COLUMN]
+            for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[DECONTAMINATION_DIGEST_COLUMN])
+            for row in batch.to_pylist()
+        )
+    return digests, raw_version.decode()
 
 
 def prepare(config: SelectionConfig) -> None:
@@ -793,15 +804,16 @@ def prepare(config: SelectionConfig) -> None:
                 digests.update(stored_task_digest(row[TASK_SPEC_COLUMN]) for row in rows)
             else:
                 excluded.extend(_panel_source_tasks(source, environments))
+        decontaminated_digests, decontamination_version = (
+            _read_decontamination(config.decontamination) if config.decontamination is not None else (frozenset(), None)
+        )
         counts, skipped_ids, training_families = write_training(
             config,
             selection.full,
             tuple(excluded),
             directory / TRAIN_FILENAME,
             excluded_digests=frozenset(digests),
-            decontaminated_digests=(
-                _flagged_digests(config.decontamination) if config.decontamination is not None else frozenset()
-            ),
+            decontaminated_digests=decontaminated_digests,
         )
         annotations = tuple(_manifest_records(selection.full, {task.id for task in selection.sample}))
         strata = {
@@ -850,6 +862,8 @@ def prepare(config: SelectionConfig) -> None:
             "validation_family_counts": selection.family_counts,
             "validation_task_ids": [task.id for task in selection.sample],
         }
+        if decontamination_version is not None:
+            summary["decontamination_version"] = decontamination_version
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
