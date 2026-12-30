@@ -72,7 +72,6 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         request_timeout=300,
         transport_attempts=3,
         transport_budget=300,
-        strip_reasoning_blocks=True,
         question=problem,
         references=(row.data["answer"],),
         reasoning_effort="high",

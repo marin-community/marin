@@ -54,7 +54,6 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
         request_timeout=600,
         transport_attempts=3,
         transport_budget=1200,
-        strip_reasoning_blocks=True,
         # The scorer reads the user request and context document from the judge contract.
         question=row.data["user_request"],
         references=(row.data["context_document"],),
