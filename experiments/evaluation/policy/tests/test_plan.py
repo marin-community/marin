@@ -410,6 +410,23 @@ def test_dedicated_server_evaluations_isolate_target_from_shared_agent_group(qwe
     assert groups == {frozenset({"math500"}), frozenset({"swebench-verified"}), frozenset({"ds-1000-local"})}
 
 
+def test_january_policy_gives_tb2_its_own_server(offline_hub, tmp_path):
+    # tb2 is timed, so the January policy keeps it off the server the other agent benchmarks share.
+    model = prepare_model(MARIN_2027_01_11.baseline("marin-snowball-67b-a2b-v0.1"))
+    launch_plan = plan_launch(
+        MARIN_2027_01_11,
+        model,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"tb2", "ot-tblite", "swebench-multilingual"},
+        records_prefix=str(tmp_path / "records"),
+    )
+    groups = {
+        frozenset(evaluation.identity.eval_ref.name for evaluation in batch.evaluations) for batch in launch_plan.batches
+    }
+    assert groups == {frozenset({"tb2"}), frozenset({"ot-tblite", "swebench-multilingual"})}
+
+
 def test_run_id_round_trips_clean_and_dirty_checkouts():
     clean = PolicyRunId.make(
         version=POLICY.version,
@@ -654,7 +671,12 @@ def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_pa
     ("policy", "model_name", "eval_names", "limit"),
     [
         (replace(POLICY, evaluations_per_server=2), QWEN_NAME, {"aime24", "math500", "mrcr-32k"}, 2),
-        (MARIN_2027_01_11, "marin-snowball-67b-a2b-v0.1", {"tb2", "ot-tblite", "swebench-multilingual"}, 1),
+        (
+            MARIN_2027_01_11,
+            "marin-snowball-67b-a2b-v0.1",
+            {"ot-tblite", "swebench-multilingual", "swebench-pro-hard"},
+            1,
+        ),
     ],
     ids=["chat", "january-agents"],
 )
