@@ -8,8 +8,9 @@ counted item list. The row carries its chat messages, the accepted answers and w
 Conversion binds the row's own ``verifyit.ExactSpec`` over those answers. Every prompt asks the solver
 to put its answer in ``\\boxed{...}``, so the reply is read as ``Boxed``: the last ``\\boxed{...}``
 when the reply carries one and the whole message when it does not, which keeps a bare accepted answer
-scoring one. The golden control replies with the accepted answer, the negative control states that
-answer and then boxes a different one, and an empty reply scores zero by the spec's
+scoring one. ``Boxed`` also appends the user turn "Put your final answer within \\boxed{}." after the
+row's own prompt; it repeats the prompt's own contract, so the extra turn is accepted. The golden
+control replies with the accepted answer, and an empty reply scores zero by the spec's
 ``EmptyOutputPolicy.ZERO``.
 """
 
