@@ -50,8 +50,11 @@ STARTUP_TIMEOUT_SAFETY_FACTOR = 3.0
 """A control trial measures a cold sandbox start on a warmed image, so the stamp keeps headroom."""
 TURN_TIMEOUT_SAFETY_FACTOR = 1.5
 
-SIZING_FIELDS: tuple[str, ...] = ("cpus", "memory_mb", "storage_mb", "network")
-"""The per-environment fields a machine-bearing environment must declare."""
+IMAGE_SIZING_FIELDS: tuple[str, ...] = ("cpus", "memory_mb", "storage_mb", "network")
+"""The per-environment fields a machine-bearing image environment must declare."""
+
+HOST_SIZING_FIELDS: tuple[str, ...] = ("cpus", "memory_mb", "network")
+"""The fields a host or package-lock environment must declare: its backend allocates no disk."""
 
 TASK_TIMEOUT_FIELDS: tuple[str, ...] = ("declared_startup_timeout", "declared_turn_timeout")
 """The per-task fields a machine-bearing task must declare."""
@@ -83,9 +86,9 @@ class ResourcePoint:
 
     cpus: int
     memory_mb: int
-    storage_mb: int
+    storage_mb: int | None = None
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, int | None]:
         return asdict(self)
 
 
@@ -279,6 +282,16 @@ class EnvironmentProfile:
         }
 
 
+def image_backed(environment: MachineRequirements) -> bool:
+    """Whether the environment runs a container image, the only case a backend allocates disk for."""
+    return environment.docker_image is not None or environment.docker_build is not None
+
+
+def required_sizing_fields(environment: MachineRequirements) -> tuple[str, ...]:
+    """The fields this environment must declare; a host environment has no disk quota."""
+    return IMAGE_SIZING_FIELDS if image_backed(environment) else HOST_SIZING_FIELDS
+
+
 def requires_machine(environment: MachineRequirements) -> bool:
     """Whether an environment asks for a sandbox or machine at all."""
     return any(getattr(environment, name) not in (None, (), [], {}) for name in MACHINE_REQUIREMENT_FIELDS)
@@ -310,7 +323,7 @@ def sizing_gaps(task: TaskSpec) -> list[TaskSizingGap]:
     for role in roles:
         environment = sandbox_environment(spec, role)
         assert environment is not None
-        missing = tuple(name for name in SIZING_FIELDS if getattr(environment, name) is None)
+        missing = tuple(name for name in required_sizing_fields(environment) if getattr(environment, name) is None)
         if missing:
             gaps.append(TaskSizingGap(task_id=task.task_id, role=role, missing=missing))
     if roles:
@@ -337,16 +350,16 @@ def needs_profiling(tasks: Sequence[TaskSpec]) -> bool:
 
 
 def _sized_environment(environment: EnvironmentRequirements, sizing: SandboxSizing) -> EnvironmentRequirements:
-    return EnvironmentRequirements.model_validate(
-        {
-            **environment.model_dump(mode="json"),
-            "cpus": sizing.resources.cpus,
-            "memory_mb": sizing.resources.memory_mb,
-            "storage_mb": sizing.resources.storage_mb,
-            "network": sizing.network.value,
-            "offline_after_setup": sizing.offline_after_setup,
-        }
-    )
+    sized = {
+        **environment.model_dump(mode="json"),
+        "cpus": sizing.resources.cpus,
+        "memory_mb": sizing.resources.memory_mb,
+        "network": sizing.network.value,
+        "offline_after_setup": sizing.offline_after_setup,
+    }
+    if sizing.resources.storage_mb is not None:
+        sized["storage_mb"] = sizing.resources.storage_mb
+    return EnvironmentRequirements.model_validate(sized)
 
 
 def stamp_sandbox_sizing(task: TaskSpec, sizing_by_role: Mapping[SandboxRole, SandboxSizing]) -> TaskSpec:
@@ -411,7 +424,13 @@ def _profile_role(
     attempts: list[ProfileAttempt] = []
     phases = NETWORK_GRID if start is None or start.network is NetworkPolicy.DENY else (NetworkPolicy.ALLOW,)
     measured = _probe_role_resources(
-        role=role, sample=sample, probe=probe, start=start, phases=phases, attempts=attempts
+        role=role,
+        sample=sample,
+        probe=probe,
+        start=start,
+        phases=phases,
+        attempts=attempts,
+        image_backed_role=image_backed(_role_environment(sample[0], role)),
     )
     if measured is None:
         raise EnvironmentProfileFailedError(source_id, role, attempts)
@@ -455,6 +474,15 @@ def _probe_once(
     return outcome
 
 
+def _role_environment(task: TaskSpec, role: SandboxRole) -> EnvironmentRequirements:
+    """The environment one task's role runs in; the caller knows the role needs a machine."""
+    spec = embedded_taskcompendium_spec(task)
+    assert spec is not None
+    environment = sandbox_environment(spec, role)
+    assert environment is not None
+    return environment
+
+
 def _probe_sizings(role: SandboxRole, sizing: SandboxSizing) -> dict[SandboxRole, SandboxSizing]:
     """The candidate sizing for the probed role and a non-limiting one for the other role."""
     baseline = SandboxSizing(
@@ -476,10 +504,11 @@ def _probe_role_resources(
     start: "_DeclaredSizing | None",
     phases: Sequence[NetworkPolicy],
     attempts: list[ProfileAttempt],
+    image_backed_role: bool,
 ) -> tuple[ResourcePoint, NetworkPolicy, ProbeOutcome] | None:
     """Probe each resource point from the smallest up, at the largest timeouts so the trial can finish."""
     for network in phases:
-        for resources in _role_resource_points(start):
+        for resources in _role_resource_points(start, image_backed_role=image_backed_role):
             sizing = SandboxSizing(
                 resources=resources,
                 network=network,
@@ -529,17 +558,27 @@ class _DeclaredSizing:
     network: NetworkPolicy
 
 
-def _role_resource_points(start: "_DeclaredSizing | None") -> Sequence[ResourcePoint]:
-    """The points to probe: the whole grid, or the grid at or above an already-declared size."""
-    if start is None:
-        return RESOURCE_GRID
-    declared = start.resources
+def _role_resource_points(start: "_DeclaredSizing | None", *, image_backed_role: bool) -> Sequence[ResourcePoint]:
+    """The points to probe, at or above any declared size, without a disk for a host environment."""
+    points = RESOURCE_GRID if start is None else _covering_points(start.resources)
+    if image_backed_role:
+        return points
+    diskless: list[ResourcePoint] = []
+    for point in points:
+        diskless_point = ResourcePoint(cpus=point.cpus, memory_mb=point.memory_mb)
+        if diskless_point not in diskless:
+            diskless.append(diskless_point)
+    return tuple(diskless)
+
+
+def _covering_points(declared: ResourcePoint) -> Sequence[ResourcePoint]:
+    """Grid points at or above a declared size, or the declared point itself when the grid cannot cover it."""
     covering = tuple(
         point
         for point in RESOURCE_GRID
         if point.cpus >= declared.cpus
         and point.memory_mb >= declared.memory_mb
-        and point.storage_mb >= declared.storage_mb
+        and (declared.storage_mb is None or (point.storage_mb or 0) >= declared.storage_mb)
     )
     return covering or (declared,)
 
@@ -553,17 +592,21 @@ def _declared_sizing(sample: Sequence[TaskSpec], role: SandboxRole) -> "_Declare
         assert spec is not None
         environment = sandbox_environment(spec, role)
         assert environment is not None
-        if any(getattr(environment, name) is None for name in SIZING_FIELDS):
+        if any(getattr(environment, name) is None for name in required_sizing_fields(environment)):
             return None
         assert environment.cpus is not None
         assert environment.memory_mb is not None
-        assert environment.storage_mb is not None
         cpus = max(cpus, environment.cpus)
         memory_mb = max(memory_mb, environment.memory_mb)
-        storage_mb = max(storage_mb, environment.storage_mb)
+        if environment.storage_mb is not None:
+            storage_mb = max(storage_mb, environment.storage_mb)
         allow = allow or environment.network is NetworkPolicy.ALLOW
     return _DeclaredSizing(
-        resources=ResourcePoint(cpus=cpus, memory_mb=memory_mb, storage_mb=storage_mb),
+        resources=ResourcePoint(
+            cpus=cpus,
+            memory_mb=memory_mb,
+            storage_mb=storage_mb if image_backed(environment) else None,
+        ),
         network=NetworkPolicy.ALLOW if allow else NetworkPolicy.DENY,
     )
 

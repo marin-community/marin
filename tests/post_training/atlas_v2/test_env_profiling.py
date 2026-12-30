@@ -40,6 +40,7 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
     EnvironmentProfileFailedError,
     ProbeOutcome,
     ProbeRequest,
+    ResourcePoint,
     SandboxRole,
     SandboxSizing,
     UnsizedSandboxError,
@@ -177,6 +178,46 @@ def test_unsized_grader_environment_fails_conversion() -> None:
     gaps = [gap for gap in sizing_gaps(sized_agent) if gap.role is SandboxRole.GRADER]
     assert gaps and gaps[0].role is SandboxRole.GRADER
     assert gaps[0].missing == ("cpus", "memory_mb", "storage_mb", "network")
+
+
+def test_host_environment_needs_no_disk_quota() -> None:
+    """The local backend that runs a package lock allocates no disk, so disk is never its gap."""
+    host = _task(
+        _spec(
+            "host-graded",
+            agent_environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="s3://bucket/lock"
+            ),
+            grader_environment_=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="s3://bucket/grader.lock"
+            ),
+        )
+    )
+    sized = stamp_sandbox_sizing(
+        host,
+        {
+            SandboxRole.AGENT: SandboxSizing(
+                resources=ResourcePoint(cpus=1, memory_mb=2048),
+                network=NetworkPolicy.DENY,
+                offline_after_setup=False,
+                startup_timeout=60.0,
+                turn_timeout=60.0,
+            ),
+            SandboxRole.GRADER: SandboxSizing(
+                resources=ResourcePoint(cpus=1, memory_mb=2048),
+                network=NetworkPolicy.DENY,
+                offline_after_setup=False,
+                startup_timeout=60.0,
+                turn_timeout=60.0,
+            ),
+        },
+    )
+
+    require_sized_sandboxes([sized], source_id="demo/host")
+    spec = embedded_taskcompendium_spec(sized)
+    assert spec is not None
+    assert spec.environment_requirements.storage_mb is None
+    assert spec.environment_requirements.memory_mb == 2048
 
 
 def test_nonagentic_task_is_exempt_from_resource_specs() -> None:
