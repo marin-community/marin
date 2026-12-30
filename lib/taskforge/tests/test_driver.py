@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import logging
 import subprocess
 import sys
 from dataclasses import replace
@@ -175,6 +176,51 @@ async def test_iris_runtime_checks_its_deployment_without_probing_host(
         resources.machines.check(MachineSpec(PackageSpec()))
         with pytest.raises(UnsupportedMachineSpec):
             resources.machines.check(MachineSpec(HostImage()))
+
+
+async def test_runtime_uses_the_hosted_endpoint_and_secret_only_for_judge(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("IRIS_CONTROLLER_URL", raising=False)
+    lookups: list[str] = []
+
+    def credential(name: str) -> str:
+        lookups.append(name)
+        return "private-judge-credential"
+
+    monkeypatch.setattr(wiring, "require_secret", credential)
+    policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults").overlaid(
+        {
+            "judge.model": "hosted-judge",
+            "judge.hosted_base_url": "https://grader.example/v1",
+            "judge.hosted_secret_name": "HOSTED_TEST_JUDGE",
+        }
+    )
+    source = wiring.endpoint_source(
+        "http://teacher.example/v1",
+        None,
+        "private-teacher-token",
+        policy.setting("author.model", str),
+        policy.setting("provider.pool", str),
+    )
+    with caplog.at_level(logging.INFO):
+        async with wiring.runtime(policy, "S", source, "fake"):
+            pass
+    model_routes = {
+        record.getMessage().split()[1].removeprefix("role="): record.getMessage().split()[-1].removeprefix("endpoint=")
+        for record in caplog.records
+        if record.getMessage().startswith("MODEL role=")
+    }
+    assert model_routes == {
+        "author": "http://teacher.example/v1",
+        "solver": "http://teacher.example/v1",
+        "adversary": "http://teacher.example/v1",
+        "judge": "https://grader.example/v1",
+    }
+    assert lookups == ["HOSTED_TEST_JUDGE"]
+    assert "private-judge-credential" not in caplog.text
+    assert "private-teacher-token" not in caplog.text
 
 
 @pytest.mark.parametrize("pool", ["high", "bulk"])

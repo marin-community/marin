@@ -16,6 +16,7 @@ from iris.client.client import iris_ctx
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
+from rigging.secrets import require_secret
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
@@ -113,6 +114,20 @@ class PooledEndpoint(EndpointSource):
         return replace(self.source.current(), pool=self.pool)
 
 
+def judge_endpoint(source: EndpointSource, policy: Policy) -> EndpointSource:
+    """Select the judge transport without changing the teacher or solver endpoint."""
+    pool = policy.setting("judge.pool", str)
+    url = policy.setting("judge.hosted_base_url", str)
+    secret_name = policy.setting("judge.hosted_secret_name", str)
+    if bool(url) != bool(secret_name):
+        raise ValueError("Set both judge.hosted_base_url and judge.hosted_secret_name")
+    if url:
+        if not url.startswith("https://") or not url.endswith("/v1"):
+            raise ValueError("judge.hosted_base_url must use HTTPS and end in /v1")
+        return endpoint_source(url, None, require_secret(secret_name), policy.setting("judge.model", str), pool)
+    return PooledEndpoint(source, Pool(pool))
+
+
 def install(ctx: Context, resources: Resources) -> None:
     async def cleanup_notes(event: Resolved[object]) -> None:
         value = event.value.grade if isinstance(event.value, GradedRollout) else event.value
@@ -174,12 +189,13 @@ def build_resources(
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
+    judge_url = policy.setting("judge.hosted_base_url", str)
     inference = {
         role: GlmInference(
             client,
             digest(
                 (
-                    provider,
+                    {**provider, "hosted_judge": judge_url} if role == "judge" and judge_url else provider,
                     role,
                     policy.setting(f"{'solver' if role == 'judge' else role}.context_tokens", int),
                     policy.entries.get(f"{role}.pool", policy.setting("provider.pool", str)),
@@ -348,7 +364,7 @@ async def runtime(
             provider = TypeAdapter(LLMProviderConfig).validate_python({**provider_fields, "model": model})
             role_source = replace(source, model=model) if isinstance(source, RelayEndpoint) else source
             if role == "judge":
-                role_source = PooledEndpoint(role_source, Pool(policy.setting("judge.pool", str)))
+                role_source = judge_endpoint(role_source, policy)
             logging.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
             client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
             clients[role] = WaitingBackend(

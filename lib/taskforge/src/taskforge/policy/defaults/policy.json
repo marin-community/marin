@@ -49,5 +49,7 @@
   "sampling.reasoning_effort": "high",
   "sampling.max_continuations": 0,
   "judge.model": "",
+  "judge.hosted_base_url": "",
+  "judge.hosted_secret_name": "",
   "judge.pool": "high"
 }
