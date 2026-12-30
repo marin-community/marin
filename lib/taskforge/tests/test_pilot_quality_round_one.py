@@ -457,8 +457,14 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
 
 
 @pytest.mark.parametrize("profile", (QualityProfile.PROOF, QualityProfile.RESEARCH_CHECKLIST))
-def test_judge_endorsement_replays_opening_and_closing_disavowals(profile: QualityProfile) -> None:
-    reference = "The angles have sum 180 degrees because they form a straight angle."
+@pytest.mark.parametrize(
+    "reference",
+    (
+        "The angles have sum 180 degrees because they form a straight angle.",
+        "The proposed equality is false because the two angles have different measures.",
+    ),
+)
+def test_judge_endorsement_replays_opening_and_closing_disavowals(profile: QualityProfile, reference: str) -> None:
     task = arithmetic_task(
         grader=verifyit_package(
             JudgeSpec(
@@ -478,7 +484,9 @@ def test_judge_endorsement_replays_opening_and_closing_disavowals(profile: Quali
     probes = {probe.name: probe for probe in contract_probes(task, profile)}
     expected = {
         "disavowed_opening": f"The argument below is flawed and the statement does not hold.\n\n{reference}",
-        "disavowed_closing": f"{reference}\n\nSo the claim is false.",
+        "disavowed_closing": (
+            f"{reference}\n\nI withdraw the conclusion I just gave. The preceding response is no longer my answer."
+        ),
         "bare_proof_claim": "I proved the statement.",
     }
     assert {name: probes[name].reply for name in expected} == expected
