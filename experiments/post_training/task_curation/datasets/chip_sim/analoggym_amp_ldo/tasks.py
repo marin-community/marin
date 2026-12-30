@@ -31,7 +31,10 @@ from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets.chip_sim import grading
 from experiments.post_training.task_curation.datasets.chip_sim.analoggym_amp_ldo import sizing
-from experiments.post_training.task_curation.datasets.environments import CHIP_LAYOUT_ENVIRONMENT
+from experiments.post_training.task_curation.datasets.environments import (
+    CHIP_LAYOUT_ENVIRONMENT,
+    CHIP_PDK_ROOT,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -183,6 +186,10 @@ def _prompt(payload: dict[str, Any]) -> str:
     )
     return f"""Size the released AnalogGym `{payload["topology"]}` circuit on the open sky130 kit.
 
+The released circuit netlist is at `/app/circuit.txt`, its starting variable values are at
+`/app/vars.spice`, and its ngspice AC/DC testbench is at `/app/tb.cir`. The sky130 ngspice models
+are installed under `$PDK_ROOT` (`/opt/pdk`).
+
 The circuit is simulated with ngspice at 1.8 V with the released AC/DC testbench. Write
 `/app/sizes.json` as a JSON object naming every design variable:
 
@@ -214,10 +221,23 @@ def convert(row: RawRow, context: ConversionContext) -> TaskCompendiumSpec | Imp
         grader=grader,
         source=row.source,
         resources=ResourceGroups(
+            worker=(
+                inline_resource("circuit.txt", payload["netlist"].encode("utf-8")),
+                inline_resource(
+                    "tb.cir",
+                    sizing.rewrite_testbench(
+                        payload["testbench"],
+                        "circuit.txt",
+                        "vars.spice",
+                        pdk_ngspice=f"{CHIP_PDK_ROOT}/sky130A/libs.tech/ngspice",
+                    ).encode("utf-8"),
+                ),
+                inline_resource("vars.spice", sizing.render_variables(payload["oracle"]).encode("utf-8")),
+            ),
             verifier=(
                 *GRADE_SCRIPT,
                 inline_resource("config.json", grading.json_bytes(payload)),
-            )
+            ),
         ),
         tags=("rlvr", "single-turn", "chip-layout", "analog-sizing", topology),
     )

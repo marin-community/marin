@@ -188,9 +188,10 @@ with this SDC for a {payload["period_ns"]} ns clock:
 {payload["constraint_sdc"]}```
 
 Write `/app/design/config.mk` and `/app/design/constraint.sdc` with the flow configuration and
-constraints you want graded. The design's RTL is restored from the image before the run, so only the
-configuration and constraints change: choose utilization, placement density, repair and timing-repair
-settings, routing options and clock constraints.
+constraints you want graded. The block identity, RTL sources, platform, SDC path and {payload["period_ns"]} ns
+clock period on `clk_i` are fixed task invariants and may not be changed; tune flow parameters
+(utilization, placement density, repair and timing-repair settings, routing options) and compatible
+non-relaxing SDC constraints.
 
 The grader runs `make finish drc lvs` on your configuration. The design must finish with route and
 finish reports, zero DRC violations and a unique LVS match; a run that fails any of those scores 0.

@@ -209,6 +209,7 @@ LAYOUT_APT = (
     "swig",
     "tcl-dev",
     "tk-dev",
+    "unzip",
     "zlib1g-dev",
 )
 CHIP_LAYOUT_ENVIRONMENT = Environment(

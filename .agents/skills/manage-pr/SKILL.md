@@ -161,6 +161,11 @@ gh pr create --title "<title>" --body-file "<body-file>" \
 - Never credit yourself in commits or PR descriptions.
 - Include `Fixes #NNNN` when addressing a pre-existing issue.
 
+After opening the PR, follow the `triage-pr` skill to decide whether it needs
+human review and to request reviewers. Triage again when a later push materially
+changes the scope. Do not merge a PR marked `REQUIRED` before a human other than
+the author approves it.
+
 ## 9. Monitor the PR
 
 Green CI is not an exit condition. Monitor every PR until it

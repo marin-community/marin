@@ -105,6 +105,10 @@ def test_a_placement_with_a_missing_or_overlapping_macro_is_rejected():
     netlist = placement.read_netlist(_netlist(["A", "B"]), "toy")
     with pytest.raises(placement.NetlistError, match="not placed"):
         placement.parse_placement("name,x,y\nA,0,0\n", netlist)
+    with pytest.raises(placement.NetlistError, match="non-finite"):
+        placement.parse_placement("name,x,y\nA,nan,0\nB,20,0\n", netlist)
+    with pytest.raises(placement.NetlistError, match="non-finite"):
+        placement.parse_placement("name,x,y\nA,inf,0\nB,20,0\n", netlist)
     with pytest.raises(placement.NetlistError, match="overlap"):
         placement.cost(netlist, placement.parse_placement("name,x,y\nA,10,10\nB,10,10\n", netlist))
     with pytest.raises(placement.NetlistError, match="outside the canvas"):
@@ -154,6 +158,8 @@ def test_the_released_testbench_is_pointed_at_the_grader_files_and_kit():
     assert "../mosfet_model/sky130_pdk" in rewritten
     assert "dev_params" not in rewritten
     assert ".control\nop\n.endc" in rewritten
+    worker_tb = sizing.rewrite_testbench(released, "circuit.txt", "vars.spice", "/opt/pdk/sky130A/libs.tech/ngspice")
+    assert ".include /opt/pdk/sky130A/libs.tech/ngspice/corners/tt.spice" in worker_tb
 
 
 def test_the_released_measurement_files_give_the_graded_specifications():
@@ -220,6 +226,8 @@ def test_the_analoggym_generator_keeps_only_the_open_sky130_topologies(tmp_path)
     assert "dropout_v" in {spec["name"] for spec in rows[1]["specs"]}
     task = analoggym.convert(RawRow(id="0", source=ROW, data=rows[0]), CONTEXT)
     assert not isinstance(task, ImportRejection)
+    assert {resource.path for resource in task.resources.worker} == {"circuit.txt", "tb.cir", "vars.spice"}
+    assert "/app/circuit.txt" in task.context.events[0].content
     assert "spectre" not in rows[0]["testbench"].lower()
     assert {row["topology"] for row in rows} == {"amp", "ldo"}
 
@@ -275,3 +283,35 @@ Total power 1.0e-03 Watts
     assert not flow.lvs_matches("Result: Netlists do not match.")
     with pytest.raises(flow.FlowError):
         flow.final_metrics("no summary here")
+
+
+def test_orfs_submission_keeps_block_and_clock_invariants_fixed():
+    golden_mk = orfs.CONFIG_MK.format(design_name="ibex_counter", platform="sky130hd", directory=flow.DESIGN_DIRECTORY)
+    golden_sdc = orfs.CONSTRAINT_SDC.format(period=4.0)
+
+    tuned = flow.sanitize_config_mk(golden_mk.replace("CORE_UTILIZATION = 40", "CORE_UTILIZATION = 55"), golden_mk)
+    assert "export DESIGN_NAME = ibex_counter" in tuned
+    assert "export CORE_UTILIZATION = 55" in tuned
+
+    tuning_only = flow.sanitize_config_mk("export CORE_UTILIZATION = 55\n", golden_mk)
+    assert "export DESIGN_NAME = ibex_counter" in tuning_only
+    assert "export CORE_UTILIZATION = 55" in tuning_only
+
+    with pytest.raises(flow.FlowError, match="invariant DESIGN_NAME"):
+        flow.sanitize_config_mk(golden_mk.replace("ibex_counter", "other_block"), golden_mk)
+    with pytest.raises(flow.FlowError, match="invariant VERILOG_FILES"):
+        flow.sanitize_config_mk("export VERILOG_FILES = /tmp/trivial.v\n", golden_mk)
+    with pytest.raises(flow.FlowError, match="disallowed syntax"):
+        flow.sanitize_config_mk("export CORE_UTILIZATION = $(shell echo 40)\n", golden_mk)
+    with pytest.raises(flow.FlowError, match="SKIP_DRC"):
+        flow.sanitize_config_mk("export SKIP_DRC = 1\n", golden_mk)
+
+    assert flow.validate_constraint_sdc(golden_sdc, 4.0) == golden_sdc
+    with pytest.raises(flow.FlowError, match=r"must stay at 4\.0 ns"):
+        flow.validate_constraint_sdc(golden_sdc.replace("-period 4.0", "-period 10.0"), 4.0)
+    with pytest.raises(flow.FlowError, match="not allowed"):
+        flow.validate_constraint_sdc(golden_sdc + "set_false_path -from [all_inputs]\n", 4.0)
+    with pytest.raises(flow.FlowError, match="may not relax"):
+        flow.validate_constraint_sdc(golden_sdc.replace("set_input_delay 0.5", "set_input_delay 0.0"), 4.0)
+    with pytest.raises(flow.FlowError, match="exactly once"):
+        flow.validate_constraint_sdc("set_load 0.05 [all_outputs]\n", 4.0)

@@ -520,6 +520,8 @@ def parse_placement(text: str, netlist: Netlist) -> dict[str, Placed]:
             x, y = float(row.get("x") or ""), float(row.get("y") or "")
         except ValueError as error:
             raise NetlistError(f"{name} has a non-numeric position") from error
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise NetlistError(f"{name} has a non-finite position")
         placement[name] = Placed(name, x, y)
     missing = sorted(movable - set(placement))
     if missing:

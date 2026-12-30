@@ -24,7 +24,16 @@ from pathlib import Path
 
 sys.path.insert(0, "/tests")
 
-from flow import DESIGN_DIRECTORY, FlowError, drc_violations, final_metrics, lvs_matches, score
+from flow import (
+    DESIGN_DIRECTORY,
+    FlowError,
+    drc_violations,
+    final_metrics,
+    lvs_matches,
+    sanitize_config_mk,
+    score,
+    validate_constraint_sdc,
+)
 
 CONFIG = Path("/tests/config.json")
 SUBMISSION = Path("/app/design")
@@ -43,20 +52,33 @@ def _overlay(config: dict) -> tuple[Path, Path]:
     WORK.mkdir(parents=True)
     flow = WORK / "flow"
     shutil.copytree(ORFS / "flow", flow, symlinks=True)
+    # ORFS flow/Makefile resolves OPENROAD_EXE and YOSYS_EXE under $(FLOW_HOME)/../tools/install.
+    (WORK / "tools").symlink_to(ORFS / "tools")
     design = flow / "designs/sky130hd" / NICKNAME
     design.mkdir(parents=True)
     (design / "config.mk").write_text(config["config_mk"], encoding="utf-8")
     (design / "constraint.sdc").write_text(config["constraint_sdc"], encoding="utf-8")
-    for name in ("config.mk", "constraint.sdc"):
-        submitted = SUBMISSION / name
-        if submitted.is_file():
-            (design / name).write_text(submitted.read_text(encoding="utf-8"), encoding="utf-8")
+    submitted_mk = SUBMISSION / "config.mk"
+    if submitted_mk.is_file():
+        (design / "config.mk").write_text(
+            sanitize_config_mk(submitted_mk.read_text(encoding="utf-8"), config["config_mk"]),
+            encoding="utf-8",
+        )
+    submitted_sdc = SUBMISSION / "constraint.sdc"
+    if submitted_sdc.is_file():
+        (design / "constraint.sdc").write_text(
+            validate_constraint_sdc(submitted_sdc.read_text(encoding="utf-8"), float(config["period_ns"])),
+            encoding="utf-8",
+        )
     return flow, design / "config.mk"
 
 
 def _run(flow: Path, design_config: Path) -> subprocess.CompletedProcess:
     environment = dict(os.environ)
-    environment["PATH"] = f"{ORFS}/flow:{ORFS}/tools/install/OpenROAD/bin:{ORFS}/.venv/bin:{environment.get('PATH', '')}"
+    environment["PATH"] = (
+        f"{ORFS}/flow:{ORFS}/tools/install/OpenROAD/bin:{ORFS}/tools/install/yosys/bin:"
+        f"{ORFS}/.venv/bin:{environment.get('PATH', '')}"
+    )
     return subprocess.run(
         [
             "make",
@@ -97,6 +119,8 @@ def grade(config: dict) -> tuple[float, dict]:
     try:
         flow, design_config = _overlay(config)
         completed = _run(flow, design_config)
+    except (FlowError, UnicodeDecodeError) as error:
+        return 0.0, {"reason": str(error)}
     except subprocess.TimeoutExpired:
         return 0.0, {"reason": f"the flow did not finish within {FLOW_TIMEOUT} s"}
     platform = config["platform"]

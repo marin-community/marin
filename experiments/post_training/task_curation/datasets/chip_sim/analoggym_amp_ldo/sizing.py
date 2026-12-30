@@ -106,15 +106,20 @@ def validate_sizing(text: str, variables: tuple[Variable, ...]) -> dict[str, flo
     return values
 
 
-def rewrite_testbench(testbench: str, netlist: str, variables: str) -> str:
+def rewrite_testbench(
+    testbench: str,
+    netlist: str,
+    variables: str,
+    pdk_ngspice: str | None = None,
+) -> str:
     """Point a released testbench at the grader's netlist, sizing and installed sky130 kit.
 
     The released testbench includes its circuit, its sizing and four kit files through
     repository-relative paths under ``../simulations`` and ``../mosfet_model``. The grader places
     the circuit and sizing beside the testbench and provides the kit through the mounted
-    ``mosfet_model`` tree, so those includes keep their paths and only the file names change. The
-    device-parameter include at the end of the ``.control`` block only feeds diagnostic ``let``
-    values and is dropped.
+    ``mosfet_model`` tree, so those includes keep their paths unless ``pdk_ngspice`` is given for
+    the worker copy. The device-parameter include at the end of the ``.control`` block only feeds
+    diagnostic ``let`` values and is dropped.
     """
     lines: list[str] = []
     for line in testbench.splitlines():
@@ -131,6 +136,8 @@ def rewrite_testbench(testbench: str, netlist: str, variables: str) -> str:
                 lines.append(f".include {netlist}")
                 continue
             if "mosfet_model" in target:
+                if pdk_ngspice is not None:
+                    stripped = stripped.replace("../mosfet_model/sky130_pdk/libs.tech/ngspice", pdk_ngspice)
                 lines.append(stripped)
                 continue
         lines.append(line)
