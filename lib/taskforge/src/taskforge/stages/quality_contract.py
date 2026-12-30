@@ -6,6 +6,7 @@
 import ast
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
@@ -89,6 +90,9 @@ SHORT_ANSWER_JUDGE_INSTRUCTIONS = (
     "hedged guesses, additional contradictory claims, or a different fact. "
     'Return one JSON object with "verdict" equal to "CORRECT" or "WRONG".'
 )
+FACTUAL_DISAMBIGUATOR = re.compile(r"\s*\([^()]*\)\s*$")
+FACTUAL_TOKEN = re.compile(r"[^\W_]+")
+IMPRECISE_DATE_EVENT = re.compile(r"\b(?:when|what (?:year|date)|which year)\b[^?]*\b(?:built|created)\b", re.IGNORECASE)
 BINARY_JUDGE_REQUIREMENTS = MappingProxyType(
     {
         QualityProfile.MULTICHALLENGE: (
@@ -195,6 +199,31 @@ def _short_answer_template(task: TaskSpec, judge: JudgeSpec) -> JudgeSpec | None
     if not question.strip() or not any(reference.strip() for reference in references):
         return None
     return canonical_short_answer_spec(question, references)
+
+
+def factual_tokens(text: str) -> tuple[str, ...]:
+    return tuple(FACTUAL_TOKEN.findall(unicodedata.normalize("NFKC", text).casefold()))
+
+
+def factual_answer_tokens(reference: str) -> tuple[str, ...]:
+    """Normalize a knowledge-base label without its display disambiguator."""
+    head = FACTUAL_DISAMBIGUATOR.sub("", reference).partition(",")[0]
+    return factual_tokens(head)
+
+
+def short_answer_findings(judge: JudgeSpec) -> tuple[QualityFinding, ...]:
+    """Catch visible aliases and imprecise event wording on factual questions."""
+    tokens = factual_tokens(judge.question)
+    for alias in judge.exact_gate_answers:
+        forms = {factual_tokens(alias), factual_answer_tokens(alias)}
+        if any(
+            span and any(tokens[index : index + len(span)] == span for index in range(len(tokens) - len(span) + 1))
+            for span in forms
+        ):
+            return (QualityFinding("short_answer_visible_alias", "context"),)
+    if IMPRECISE_DATE_EVENT.search(judge.question):
+        return (QualityFinding("short_answer_date_needs_precise_event", "context"),)
+    return ()
 
 
 def _prepare_judge_draft(task: TaskSpec, profile: QualityProfile) -> TaskSpec:
@@ -370,6 +399,8 @@ def grader_contract_findings(
         findings.append(QualityFinding("reasoning_judge_budget_too_small", "grader.parameters.max_completion_tokens"))
     if profile is QualityProfile.SHORT_ANSWER and (judge is None or judge != _short_answer_template(task, judge)):
         findings.append(QualityFinding("short_answer_judge_needs_canonical_contract", "grader"))
+    elif profile is QualityProfile.SHORT_ANSWER and judge is not None:
+        findings.extend(short_answer_findings(judge))
     if profile in BINARY_JUDGE_REQUIREMENTS and (judge is None or judge != binary_judge_template(task, judge, profile)):
         findings.append(QualityFinding("binary_judge_needs_canonical_contract", "grader"))
     if profile is QualityProfile.PROOF:
