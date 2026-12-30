@@ -410,9 +410,9 @@ def decide_fallback_stream(
     account_priority: tuple[Account, ...],
     *,
     measured_running_per_worker: float,
-    active_fallback_accounts: set[Account],
+    active_fallback_slots: Mapping[Account, int],
 ) -> StreamDecision:
-    """Use residual capacity for a bounded shard in an account without one on the route."""
+    """Fit a bounded shard alongside the remaining demand of earlier bounded shards."""
     minimum = route.fallback_min_concurrency
     if minimum is None or decision.reason != "daytona_reserve":
         return decision
@@ -426,9 +426,8 @@ def decide_fallback_stream(
     else:
         serving_spare = int(load.workers * measured_running_per_worker - load.running)
     for account in account_priority:
-        if account in active_fallback_accounts:
-            continue
-        concurrency = min(route.concurrency - 1, serving_spare, headroom.get(account, 0))
+        bounded_spare = route.concurrency - 1 - active_fallback_slots.get(account, 0)
+        concurrency = min(bounded_spare, serving_spare, headroom.get(account, 0))
         if concurrency >= minimum:
             return StreamDecision("bounded_spare_capacity", start=account, concurrency=concurrency)
     return decision
@@ -1746,13 +1745,20 @@ def run_pass(
     for route, runway, load, target, standard_decision, report in fallback_candidates:
         if queue_starts[runway.root, runway.queue] >= runway.unclaimed:
             continue
-        active_fallback_accounts = {
-            account
-            for streams in regional_streams
-            for job, account in streams[route]
-            if widths.get(account, {}).get(sandbox_claimant_id(str(job.job_id)), route.concurrency) < route.concurrency
-            and not stop_marker(out_root, str(job.job_id)).exists()
-        }
+        active_fallback_slots: Counter[Account] = Counter()
+        for streams in regional_streams:
+            for job, account in streams[route]:
+                claimant = sandbox_claimant_id(str(job.job_id))
+                width = widths.get(account, {}).get(claimant, route.concurrency)
+                if width >= route.concurrency or stop_marker(out_root, str(job.job_id)).exists():
+                    continue
+                # A one-shard claimant's demand receipt shrinks as its final tasks finish.
+                if route.shards_per_claimant == 1 and streams is jobs:
+                    active_fallback_slots[account] += demand[account][claimant]
+                else:
+                    active_fallback_slots[account] += route.concurrency - 1
+        for account in fallback_starts:
+            active_fallback_slots[account] = route.concurrency - 1
         decision = decide_fallback_stream(
             route,
             load,
@@ -1760,7 +1766,7 @@ def run_pass(
             available,
             discards.eligible_accounts(route, eligible),
             measured_running_per_worker=target.running_per_worker,
-            active_fallback_accounts=active_fallback_accounts | fallback_starts,
+            active_fallback_slots=active_fallback_slots,
         )
         if decision.start is not None:
             launch(route, runway, decision)

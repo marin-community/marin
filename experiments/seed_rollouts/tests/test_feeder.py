@@ -342,24 +342,24 @@ def test_opted_in_route_admits_only_a_width_that_fits_one_account(
         budget,
         priority,
         measured_running_per_worker=16,
-        active_fallback_accounts=set(),
+        active_fallback_slots={},
     )
 
     assert (placement.start, placement.concurrency) == (expected_account, expected_width)
 
 
 @pytest.mark.parametrize(
-    ("minimum", "running", "waiting", "starting", "active_fallback_accounts"),
+    ("minimum", "running", "waiting", "starting", "active_fallback_slots"),
     [
-        (None, 0, 0, False, set()),
-        (2, 13, 0, False, set()),
-        (2, 0, 1, False, set()),
-        (2, 0, 0, True, set()),
-        (2, 0, 0, False, {Account.DATA, Account.EVAL}),
+        (None, 0, 0, False, {}),
+        (2, 13, 0, False, {}),
+        (2, 0, 1, False, {}),
+        (2, 0, 0, True, {}),
+        (2, 0, 0, False, {Account.DATA: 7, Account.EVAL: 7}),
     ],
 )
 def test_bounded_stream_preserves_the_opt_in_and_route_guards(
-    minimum, running, waiting, starting, active_fallback_accounts
+    minimum, running, waiting, starting, active_fallback_slots
 ):
     route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=minimum)
     load = replace(WEST_LOAD, workers=1, running=running, waiting=waiting)
@@ -375,7 +375,7 @@ def test_bounded_stream_preserves_the_opt_in_and_route_guards(
         budget,
         (Account.DATA, Account.EVAL),
         measured_running_per_worker=16,
-        active_fallback_accounts=active_fallback_accounts,
+        active_fallback_slots=active_fallback_slots,
     )
 
     assert placement.start is None
@@ -395,7 +395,7 @@ def test_bounded_stream_can_use_a_second_account_with_residual_capacity():
         budget,
         priority,
         measured_running_per_worker=16,
-        active_fallback_accounts={Account.DATA},
+        active_fallback_slots={Account.DATA: 7},
     )
 
     assert (placement.start, placement.concurrency) == (Account.EVAL, 7)
@@ -409,7 +409,7 @@ def test_single_replica_uses_residual_sandbox_capacity_with_low_kv(kv_cache_usag
     standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
 
     placement = feeder.decide_fallback_stream(
-        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, active_fallback_accounts=set()
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, active_fallback_slots={}
     )
 
     assert placement.concurrency == expected_width
@@ -445,7 +445,7 @@ def test_expanded_route_uses_residual_sandboxes_only_with_low_serving_load(
         budget,
         (Account.DATA, Account.EVAL),
         measured_running_per_worker=target,
-        active_fallback_accounts=set(),
+        active_fallback_slots={},
     )
     assert placement.concurrency == expected_width
     assert placement.start == (Account.EVAL if expected_width else None)
@@ -475,7 +475,7 @@ def test_residual_stream_uses_measured_unqueued_workers(unqueued, kv_cache_usage
     standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
 
     placement = feeder.decide_fallback_stream(
-        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=40, active_fallback_accounts=set()
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=40, active_fallback_slots={}
     )
 
     assert placement.concurrency == expected_width
@@ -491,7 +491,7 @@ def test_kimi_rno_uses_residual_slots_when_worker_queues_are_empty():
     standard = decide_streams(route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False)
 
     placement = feeder.decide_fallback_stream(
-        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, active_fallback_accounts=set()
+        route, load, standard, budget, (Account.EVAL,), measured_running_per_worker=16, active_fallback_slots={}
     )
 
     assert (placement.start, placement.concurrency) == (Account.EVAL, 7)
@@ -619,22 +619,39 @@ def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
 
 
 @pytest.mark.parametrize(
-    ("draining", "provider_slots", "fallback_min", "decision", "remaining"),
+    ("draining", "provider_slots", "fallback_min", "shards_per_claimant", "tail_demand", "decision", "remaining"),
     [
-        (True, 8, None, "spare_serving_capacity", 0),
-        (True, 7, None, "daytona_reserve", 5),
-        (True, 7, 2, "bounded_spare_capacity", 0),
-        (False, 12, None, "claimant_starting", 6),
+        (True, 8, None, 1, None, "spare_serving_capacity", 0),
+        (True, 7, None, 1, None, "daytona_reserve", 5),
+        (True, 7, 2, 1, None, "bounded_spare_capacity", 0),
+        (False, 12, None, 1, None, "claimant_starting", 6),
+        (False, 7, 2, 1, 2, "bounded_spare_capacity", 0),
+        (False, 7, 2, 2, 2, "daytona_reserve", 5),
     ],
 )
-def test_pass_refills_around_draining_claimants(
-    tmp_path, monkeypatch, capsys, draining, provider_slots, fallback_min, decision, remaining
+def test_pass_refills_around_claimants_near_a_shard_boundary(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    draining,
+    provider_slots,
+    fallback_min,
+    shards_per_claimant,
+    tail_demand,
+    decision,
+    remaining,
 ):
-    route = replace(MISTRAL, fallback_min_concurrency=fallback_min)
+    route = replace(
+        MISTRAL,
+        concurrency=8 if tail_demand is not None else MISTRAL.concurrency,
+        fallback_min_concurrency=fallback_min,
+        shards_per_claimant=shards_per_claimant,
+    )
     parent = JobName.from_string("/benfeuer/feeder-west-test")
     child = parent.child(f"{MISTRAL.prefix}eval-123456789abc")
-    state = JobState.RUNNING if draining else JobState.PENDING
-    job = Mock(job_id=child, state=state, started_at=None)
+    state = JobState.RUNNING if draining or tail_demand is not None else JobState.PENDING
+    started_at = Mock(epoch_ms=lambda: 0) if tail_demand is not None else None
+    job = Mock(job_id=child, state=state, started_at=started_at)
     client = Mock()
     client.list_jobs.side_effect = lambda *, prefix, state: [job] if state == job.state else []
     client.list_endpoints.return_value = []
@@ -653,14 +670,15 @@ def test_pass_refills_around_draining_claimants(
         release="base",
         source="approved.parquet",
     )
-    if draining:
+    if state is JobState.RUNNING:
         assert queue.claim_next(owner=str(child)) is not None
+        demand = sandbox_demand_path(out_root, str(child))
+        demand.parent.mkdirs()
+        demand.write_text(str(tail_demand if tail_demand is not None else 2))
+    if draining:
         marker = feeder.stop_marker(out_root, str(child))
         marker.parent.mkdirs()
         marker.write_text("daytona_discard_spike\n")
-        demand = sandbox_demand_path(out_root, str(child))
-        demand.parent.mkdirs()
-        demand.write_text("2")
     coverage = tmp_path / "coverage.json"
     coverage.write_text(json.dumps({MISTRAL.teacher: {"digest": queue.plan.digest, "covered_shards": []}}))
     config = {
@@ -683,7 +701,7 @@ def test_pass_refills_around_draining_claimants(
                     "time": 0,
                     "slots": {},
                     "claimants": {},
-                    "launch_widths": {Account.EVAL: {sandbox_claimant_id(str(child)): 5}},
+                    "launch_widths": {Account.EVAL: {sandbox_claimant_id(str(child)): route.concurrency - 1}},
                 }
             )
         )
@@ -709,7 +727,7 @@ def test_pass_refills_around_draining_claimants(
     report = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert report["routes"][0]["decision"]["reason"] == decision
     assert report["daytona_remaining_budget"][Account.EVAL] == remaining
-    assert report["teachers"][MISTRAL.teacher]["leased"] == int(draining)
+    assert report["teachers"][MISTRAL.teacher]["leased"] == int(state is JobState.RUNNING)
 
 
 def test_pass_uses_residual_capacity_in_two_accounts(tmp_path, monkeypatch, capsys):
