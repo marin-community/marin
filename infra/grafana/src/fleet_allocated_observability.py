@@ -28,7 +28,12 @@ from dashboard_dataset import (
     bounded_bucket_ms,
     validate_values,
 )
-from iris_attempts import JOB_KEY, ROW_CLUSTER, held_attempts_sql, lookback_sql, newest_rows_sql
+from iris_attempts import (
+    JOB_KEY,
+    ROW_CLUSTER,
+    held_attempts_prefiltered_sql,
+    lookback_sql,
+)
 from node_observability import NODE_IDENTITY_MAX_LENGTH
 from vllm_observability import sql_string, sql_values
 
@@ -131,23 +136,40 @@ def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int
     """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
     lookback = lookback_sql(start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS)
     in_clusters = f"IN ({sql_values(clusters)})"
-    held = held_attempts_sql(
-        f'"cluster" {in_clusters}', f"{ROW_CLUSTER} {in_clusters}", start_ms, end_ms, FLEET_ALLOCATED_LOOKBACK_MS
+    held = held_attempts_prefiltered_sql(
+        f'"cluster" {in_clusters}',
+        f"{ROW_CLUSTER} {in_clusters}",
+        start_ms,
+        end_ms,
+        FLEET_ALLOCATED_LOOKBACK_MS,
     )
+    # Each held interval picks its job's newest config and jobs rows after joining them, so the newest-row sorts
+    # cover only the held jobs' rows rather than every job of the lookback. ``held`` is referenced once, and
+    # job_config and jobs are each read once (the hub inlines CTEs, so a second reference would read them again).
+    # ``hid`` tells held intervals apart, and the sorts break ties on (ts, seq) as newest_rows_sql does.
     return f"""
-WITH cfg AS ({
-        newest_rows_sql(
-            "iris.controller_db__job_config",
-            JOB_KEY,
-            "accelerator_kind, accelerator_type, accelerators_per_task, priority_band",
-            lookback,
-        )
-    }),
-owner AS ({newest_rows_sql("iris.controller_db__jobs", JOB_KEY, "user_id", lookback)})
-SELECT a."cluster", c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
-       SUM(c.accelerators_per_task) AS chips
-FROM ({held}) a JOIN cfg c USING ({JOB_KEY}) LEFT JOIN owner o USING ({JOB_KEY})
-WHERE c.accelerators_per_task > 0
+WITH held AS (SELECT *, row_number() OVER () AS hid FROM ({held})),
+configured AS (
+    SELECT * FROM (
+        SELECT a.hid, a."cluster", a.job_id, a.submitted_at_ms, a.started, a.ended,
+               c.accelerator_kind, c.accelerator_type, c.accelerators_per_task, c.priority_band,
+               row_number() OVER (PARTITION BY a.hid ORDER BY c.ts DESC, c.seq DESC) AS newest
+        FROM held a JOIN (
+            SELECT {JOB_KEY}, accelerator_kind, accelerator_type, accelerators_per_task, priority_band, ts, seq
+            FROM "iris.controller_db__job_config" WHERE {lookback}
+        ) c USING ({JOB_KEY})
+    ) WHERE newest = 1),
+owned AS (
+    SELECT * FROM (
+        SELECT g.*, o.user_id, row_number() OVER (PARTITION BY g.hid ORDER BY o.ts DESC, o.seq DESC) AS newest_owner
+        FROM configured g LEFT JOIN (
+            SELECT {JOB_KEY}, user_id, ts, seq FROM "iris.controller_db__jobs" WHERE {lookback}
+        ) o USING ({JOB_KEY})
+    ) WHERE newest_owner = 1)
+SELECT "cluster", accelerator_kind, accelerator_type, priority_band, user_id, started, ended,
+       SUM(accelerators_per_task) AS chips
+FROM owned
+WHERE accelerators_per_task > 0
 GROUP BY 1, 2, 3, 4, 5, 6, 7
 """
 
