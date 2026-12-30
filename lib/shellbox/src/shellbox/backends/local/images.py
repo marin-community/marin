@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
+from shellbox.image import OCI_ARCHITECTURE, OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
 
 ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
@@ -25,7 +25,9 @@ class PreparedLocalImage:
     arguments: tuple[str, ...]
 
 
-def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -> PreparedLocalImage:
+def prepare_local_image(
+    image: PreparedImage, directory: Path, *, umoci: Path, architecture: str = OCI_ARCHITECTURE
+) -> PreparedLocalImage:
     """Unpack a pinned image into a new private bundle using rootless umoci.
 
     The caller owns the entire bundle directory, including cleanup after failure.
@@ -35,7 +37,7 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
     config = prepared_image_config(image)
-    validate_image_platform(config)
+    validate_image_platform(config, architecture=architecture)
     process = config.get("config") or {}
     if process.get("User") not in (None, "", *ROOT_IMAGE_USERS):
         raise UnsupportedMachineSpec("Prepared local images currently support only root USER")

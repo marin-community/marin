@@ -8,6 +8,7 @@ import binascii
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import tempfile
@@ -141,12 +142,29 @@ class UnsupportedImagePlatform(ValueError):
 
 OCI_OS = "linux"
 OCI_ARCHITECTURE = "amd64"
+SUPPORTED_LOCAL_ARCHITECTURES: dict[str, str] = {
+    "amd64": "amd64",
+    "x86_64": "amd64",
+    "arm64": "arm64",
+    "aarch64": "arm64",
+}
 
 
-def validate_image_platform(config: dict[str, Any]) -> None:
+def host_oci_architecture() -> str:
+    """Return the OCI architecture name for the current host CPU."""
+    arch = SUPPORTED_LOCAL_ARCHITECTURES.get(platform.machine().lower())
+    if arch is None:
+        supported = sorted(SUPPORTED_LOCAL_ARCHITECTURES)
+        raise UnsupportedImagePlatform(
+            f"Unsupported host architecture {platform.machine()!r}; expected one of {supported}"
+        )
+    return arch
+
+
+def validate_image_platform(config: dict[str, Any], *, architecture: str = OCI_ARCHITECTURE) -> None:
     """Validate the platform selected for Shellbox OCI preparation."""
-    if config["os"] != OCI_OS or config["architecture"] != OCI_ARCHITECTURE:
-        raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
+    if config["os"] != OCI_OS or config["architecture"] != architecture:
+        raise UnsupportedImagePlatform(f"Only {OCI_OS}/{architecture} images are supported")
 
 
 def _skopeo_reference(reference: str) -> str:
@@ -240,21 +258,24 @@ class ImageCache:
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
 
-    def prepare(self, source: RegistryImage | DockerfileSource) -> PreparedImage:
+    def prepare(
+        self, source: RegistryImage | DockerfileSource, *, architecture: str = OCI_ARCHITECTURE
+    ) -> PreparedImage:
         """Serialize preparation per source, reusing content unless a policy requires verification."""
-        key = image_source_key(source)
+        key = f"{image_source_key(source)}@{architecture}"
         with self._guard:
             lock = self._locks.setdefault(key, threading.Lock())
         with lock:
             image = self._images.get(key)
             if image is not None and self.policy is None:
-                _manifest_digest(image.layout, expected=image.manifest_digest)
+                _manifest_digest(image.layout, expected=image.manifest_digest, architecture=architecture)
                 return replace(image, source=source)
             image = prepare_image(
                 source,
                 self.directory,
                 authfile=self.authfile,
                 policy=self.policy,
+                architecture=architecture,
             )
             self._images[key] = image
             return image
@@ -271,13 +292,13 @@ def _run(*args: str) -> None:
         raise RuntimeError(f"{' '.join(args[:2])} failed: {result.stderr[-2000:]}")
 
 
-def _manifest_digest(layout: Path, *, expected: str | None = None) -> str:
+def _manifest_digest(layout: Path, *, expected: str | None = None, architecture: str = OCI_ARCHITECTURE) -> str:
     digest = _tagged_manifest_digest(layout)
     if expected is not None and digest != expected:
         raise ValueError("Prepared image tag no longer selects its pinned manifest")
     manifest = _oci_json_blob(layout, digest)
     config = _oci_json_blob(layout, manifest["config"]["digest"])
-    validate_image_platform(config)
+    validate_image_platform(config, architecture=architecture)
     for layer in manifest["layers"]:
         _oci_blob(layout, layer["digest"])
     return digest
@@ -289,6 +310,7 @@ def prepare_image(
     *,
     authfile: Path | None = None,
     policy: Path | None = None,
+    architecture: str = OCI_ARCHITECTURE,
 ) -> PreparedImage:
     """Copy or build an image and retain its selected platform by manifest digest.
 
@@ -307,13 +329,13 @@ def prepare_image(
     if pinned_digest is not None and policy is None:
         destination = cache / pinned_digest.replace(":", "-")
         if destination.exists():
-            _manifest_digest(destination, expected=pinned_digest)
+            _manifest_digest(destination, expected=pinned_digest, architecture=architecture)
             return PreparedImage(destination, pinned_digest, source)
     with tempfile.TemporaryDirectory(prefix="image-", dir=cache) as temporary:
         layout = Path(temporary) / "oci"
         skopeo_args = ["skopeo"]
         skopeo_args.extend(("--policy", str(policy)) if policy is not None else ("--insecure-policy",))
-        skopeo_args.extend(("--override-os", OCI_OS, "--override-arch", OCI_ARCHITECTURE, "copy"))
+        skopeo_args.extend(("--override-os", OCI_OS, "--override-arch", architecture, "copy"))
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
@@ -325,7 +347,7 @@ def prepare_image(
                     "docker",
                     "build",
                     "--platform",
-                    f"{OCI_OS}/{OCI_ARCHITECTURE}",
+                    f"{OCI_OS}/{architecture}",
                     "-f",
                     str(source.dockerfile),
                     "-t",
@@ -338,12 +360,12 @@ def prepare_image(
                 subprocess.run(("docker", "image", "rm", tag), capture_output=True)
         if isinstance(source, RegistryImage):
             _run(*skopeo_args, source_ref, f"oci:{layout}:{OCI_TAG}")
-        digest = _manifest_digest(layout)
+        digest = _manifest_digest(layout, architecture=architecture)
         destination = cache / digest.replace(":", "-")
         if not destination.exists():
             try:
                 layout.rename(destination)
             except FileExistsError:
                 pass  # Another process published this content-addressed layout.
-        _manifest_digest(destination, expected=digest)
+        _manifest_digest(destination, expected=digest, architecture=architecture)
         return PreparedImage(destination, digest, source)

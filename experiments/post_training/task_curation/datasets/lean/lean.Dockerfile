@@ -9,16 +9,23 @@
 # that are already equal, so each one is compared through its own module's matchers, which
 # `unchangedDeps` relies on. Grading runs `lean` directly with the LEAN_PATH recorded here, so it needs
 # neither the network nor Lake.
+ARG TARGETARCH
 ARG ELAN_VERSION=4.2.4
-ARG ELAN_SHA256=42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+ARG ELAN_SHA256_AMD64=42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
+ARG ELAN_SHA256_ARM64=05febd124d84ebf994b2e7479922a5650b1e950c17ae3bd1ddd776b65bb72bf9
 ARG MATHLIB_COMMIT=d13f23b723b8a846827a245b89c10fc7d3f11612
 ARG LEAN_TOOLCHAIN=leanprover/lean4:v4.34.1
 ARG PRIME_ENVS_COMMIT=15e4e9d2f7d52d8d725a2668e483cf51a067e5ba
 ENV ELAN_HOME=/opt/elan
 ENV PATH=/opt/elan/bin:$PATH
-RUN curl -fsSL "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz" \
+RUN case "${TARGETARCH:-amd64}" in \
+      amd64) elan_triple="x86_64-unknown-linux-gnu"; elan_sha256="${ELAN_SHA256_AMD64}" ;; \
+      arm64) elan_triple="aarch64-unknown-linux-gnu"; elan_sha256="${ELAN_SHA256_ARM64}" ;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/leanprover/elan/releases/download/v${ELAN_VERSION}/elan-${elan_triple}.tar.gz" \
       -o /tmp/elan.tar.gz \
-    && echo "${ELAN_SHA256}  /tmp/elan.tar.gz" | sha256sum -c - \
+    && echo "${elan_sha256}  /tmp/elan.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/elan.tar.gz -C /tmp elan-init \
     && /tmp/elan-init -y --default-toolchain none --no-modify-path \
     && rm /tmp/elan.tar.gz /tmp/elan-init
@@ -34,8 +41,10 @@ RUN git init -q /opt/lean/mathlib \
     && lake build Mathlib \
     && lake env printenv LEAN_PATH > /opt/lean/lean-path \
     && readlink -f "$(elan which lean)" > /opt/lean/lean-bin \
+    && mkdir -p /deps \
+    && ln -s /opt/lean/mathlib /deps/mathlib \
     && rm -rf .git \
-    && chmod -R a+rX /opt/elan /opt/lean
+    && chmod -R a+rX /opt/elan /opt/lean /deps
 RUN git init -q /tmp/prime-envs \
     && cd /tmp/prime-envs \
     && git fetch -q --depth 1 https://github.com/PrimeIntellect-ai/prime-envs.git "${PRIME_ENVS_COMMIT}" \

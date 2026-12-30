@@ -59,6 +59,14 @@ DEFAULT_REPOSITORY = "ghcr.io/marin-community/rollout-images"
 IMAGE_SOURCE_LABEL = "org.opencontainers.image.source=https://github.com/marin-community/marin"
 BASE_IMAGE = "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 """The image built environments start from: iris-task as of 2026-10-07, python:3.12-slim with uv."""
+MULTIARCH_BASE_IMAGE = (
+    "ghcr.io/marin-community/iris-task@sha256:7570d83ffc15081b9af8f5dd915cd77b8ade35b1614504f595d4d13b8e882552"
+)
+"""Multi-arch OCI index of the same iris-task release (linux/amd64 + linux/arm64)."""
+ARCH_PLATFORMS: dict[str, tuple[str, str]] = {
+    "amd64": ("linux/amd64", "x86_64-unknown-linux-gnu"),
+    "arm64": ("linux/arm64", "aarch64-unknown-linux-gnu"),
+}
 PLATFORM = "linux/amd64"
 PYTHON_VERSION = "3.12"
 PYTHON_PLATFORM = "x86_64-unknown-linux-gnu"
@@ -161,7 +169,7 @@ def environment_artifact(
     )
 
 
-def compile_lock(requirements: tuple[str, ...], output: Path) -> None:
+def compile_lock(requirements: tuple[str, ...], output: Path, *, python_platform: str = PYTHON_PLATFORM) -> None:
     """Compile exact pins into a lock with hashes for the workers' Python version and platform.
 
     Transitive packages resolve to the newest release before ``EXCLUDE_NEWER``, so two builds of one
@@ -183,7 +191,7 @@ def compile_lock(requirements: tuple[str, ...], output: Path) -> None:
                 "--python-version",
                 PYTHON_VERSION,
                 "--python-platform",
-                PYTHON_PLATFORM,
+                python_platform,
                 "--output-file",
                 str(output),
                 str(source),
@@ -236,12 +244,12 @@ def materialize(archive: Archive, target: Path) -> None:
         path.write_bytes(content)
 
 
-def dockerfile(environment: Environment) -> str:
+def dockerfile(environment: Environment, *, base_image: str = BASE_IMAGE) -> str:
     """A Dockerfile that installs ``environment`` on the base image from a context holding its lock and files.
 
     The runtime packages arrive as named build contexts, ``--build-context <name>=<directory>``.
     """
-    lines = [f"FROM {BASE_IMAGE}"]
+    lines = [f"FROM {base_image}"]
     if environment.apt:
         lines.append(
             "RUN apt-get update"
@@ -270,16 +278,29 @@ def dockerfile(environment: Environment) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_context(environment: Environment, directory: Path) -> None:
+def write_context(
+    environment: Environment,
+    directory: Path,
+    *,
+    arch: str = "amd64",
+    base_image: str = BASE_IMAGE,
+) -> None:
     """Write the lock, the placed files and the Dockerfile an image of ``environment`` builds from into ``directory``.
 
     The files lie under ``files/`` at their guest paths, so ``COPY files/ /`` places them.
     """
+    if arch not in ARCH_PLATFORMS:
+        raise ValueError(f"Unsupported architecture {arch!r}; expected one of {sorted(ARCH_PLATFORMS)}")
+    _, python_platform = ARCH_PLATFORMS[arch]
     directory.mkdir(parents=True, exist_ok=True)
-    compile_lock(tuple(sorted({*environment.requirements, *runtime_requirements()})), directory / LOCK_FILE)
+    compile_lock(
+        tuple(sorted({*environment.requirements, *runtime_requirements()})),
+        directory / LOCK_FILE,
+        python_platform=python_platform,
+    )
     for path, archive in environment.files.items():
         materialize(archive, directory / FILES_DIRECTORY / path.removeprefix("/"))
-    (directory / "Dockerfile").write_text(dockerfile(environment))
+    (directory / "Dockerfile").write_text(dockerfile(environment, base_image=base_image))
 
 
 def _without_mtime(member: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -325,14 +346,21 @@ def _reject_executable_runtime_files() -> None:
             raise ValueError(f"{package} has executable files {executable}")
 
 
-def _buildx_command(context: Path, output: str, *, tag: str | None = None, labels: tuple[str, ...] = ()) -> list[str]:
+def _buildx_command(
+    context: Path,
+    output: str,
+    *,
+    tag: str | None = None,
+    labels: tuple[str, ...] = (),
+    platform: str = PLATFORM,
+) -> list[str]:
     package_contexts = [f"--build-context={package.name}={package}" for package in RUNTIME_PACKAGES]
     # Without provenance the built image is one platform manifest rather than an attestation index.
     command = [
         "docker",
         "buildx",
         "build",
-        f"--platform={PLATFORM}",
+        f"--platform={platform}",
         "--provenance=false",
         f"--output={output}",
     ]
@@ -344,17 +372,17 @@ def _buildx_command(context: Path, output: str, *, tag: str | None = None, label
     return command
 
 
-def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = ()) -> str:
-    """Build ``context`` for linux/amd64, secret-scan every layer, push ``tag``, and return its manifest digest."""
+def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = (), platform: str = PLATFORM) -> str:
+    """Build ``context`` for ``platform``, secret-scan every layer, push ``tag``, and return its manifest digest."""
     with TemporaryDirectory() as scan_dir:
         layout = Path(scan_dir) / "oci"
         # Export inherited layers with the selected compression too, so OCI
         # consumers can convert the image to Docker's schema2 format.
         oci_output = f"type=oci,tar=false,dest={layout},compression={IMAGE_COMPRESSION},force-compression=true"
-        subprocess.run(_buildx_command(context, oci_output, labels=labels), check=True)
+        subprocess.run(_buildx_command(context, oci_output, labels=labels, platform=platform), check=True)
         scan_image_layout(layout)
     registry_output = f"type=registry,compression={IMAGE_COMPRESSION},force-compression=true"
-    subprocess.run(_buildx_command(context, registry_output, tag=tag, labels=labels), check=True)
+    subprocess.run(_buildx_command(context, registry_output, tag=tag, labels=labels, platform=platform), check=True)
     inspected = subprocess.run(
         ["docker", "buildx", "imagetools", "inspect", tag, "--format", "{{json .Manifest}}"],
         check=True,
@@ -364,14 +392,24 @@ def _push_image(context: Path, tag: str, *, labels: tuple[str, ...] = ()) -> str
     return json.loads(inspected)["digest"]
 
 
-def publish_image(environment: Environment, *, tag: str, repository: str = DEFAULT_REPOSITORY) -> str:
+def publish_image(
+    environment: Environment,
+    *,
+    tag: str,
+    repository: str = DEFAULT_REPOSITORY,
+    arch: str = "amd64",
+    base_image: str = BASE_IMAGE,
+) -> str:
     """Build, secret-scan, and push ``environment`` as ``repository:tag`` and return its digest reference."""
+    if arch not in ARCH_PLATFORMS:
+        raise ValueError(f"Unsupported architecture {arch!r}; expected one of {sorted(ARCH_PLATFORMS)}")
+    platform, _ = ARCH_PLATFORMS[arch]
     _require_docker(repository)
     _reject_executable_runtime_files()
     with TemporaryDirectory() as directory:
         context = Path(directory)
-        write_context(environment, context)
-        digest = _push_image(context, f"{repository}:{tag}", labels=(IMAGE_SOURCE_LABEL,))
+        write_context(environment, context, arch=arch, base_image=base_image)
+        digest = _push_image(context, f"{repository}:{tag}", labels=(IMAGE_SOURCE_LABEL,), platform=platform)
     return f"{repository}@{digest}"
 
 
