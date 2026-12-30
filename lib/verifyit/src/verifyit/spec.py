@@ -465,7 +465,8 @@ class JudgeSpec:
     uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
     ``require_committed_answer`` adds a judge gate for a response that explicitly disclaims its answer
     or leaves incompatible answers unresolved. The reference exact gate then compares the whole reply.
-    With ``require_claim_endorsement``, that gate also requires an explicit true endorsement from the judge.
+    ``require_claim_endorsement`` requires an explicit true endorsement from the judge and disables
+    reference-mode scoring without a judge call.
     ``require_single_answer`` rejects distinct boxed expressions or final disjunctions before scoring.
     ``answer_fields`` uses an exact JSON field schema for a conjunctive checklist. Numeric fields use
     the numeric mode. Each qualitative criterion sees only its own submitted field.

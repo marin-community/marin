@@ -105,6 +105,7 @@ class _TransportAttempt(TypedDict, total=False):
 COMMITMENT_ACCEPT = "COMMITTED"
 COMMITMENT_REJECT = "UNCOMMITTED"
 COMMITMENT_GATE = "answer_commitment"
+COMMITMENT_VERDICT_FIELD = "verdict"
 COMMITMENT_ENDORSEMENT_FIELD = "solver_endorses_claim"
 DISAVOWAL_REASON = "explicit_disavowal"
 EXPLICIT_DISAVOWAL = re.compile(
@@ -475,7 +476,8 @@ def _reference_match(spec: JudgeSpec, candidate: str, original: str, references:
 def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, model: str) -> Reward:
     if spec.require_claim_endorsement:
         format_instruction = (
-            f'Return one JSON object with "verdict" equal to "{COMMITMENT_ACCEPT}" or "{COMMITMENT_REJECT}", '
+            f'Return one JSON object with "{COMMITMENT_VERDICT_FIELD}" equal to "{COMMITMENT_ACCEPT}" '
+            f'or "{COMMITMENT_REJECT}", '
             f'and "{COMMITMENT_ENDORSEMENT_FIELD}" true only when the solver presents the claim as its own final '
             "answer and does not deny or withdraw it anywhere in the response."
         )
@@ -487,7 +489,7 @@ def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, mod
         system_role="system",
         prompt_format=JudgePromptFormat.JSON,
         label_scan="json" if spec.require_claim_endorsement else "whole",
-        label_field="verdict" if spec.require_claim_endorsement else "",
+        label_field=COMMITMENT_VERDICT_FIELD if spec.require_claim_endorsement else "",
         positive_label_requires_true=(COMMITMENT_ENDORSEMENT_FIELD,) if spec.require_claim_endorsement else (),
         label_case="sensitive",
         label_scores={COMMITMENT_ACCEPT: 1.0, COMMITMENT_REJECT: 0.0},
