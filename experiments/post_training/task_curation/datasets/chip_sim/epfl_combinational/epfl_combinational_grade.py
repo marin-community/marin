@@ -7,7 +7,7 @@
 The grader maps the initial binary AIGER netlist to 6-input LUTs to measure its structural label,
 runs the submitted ABC commands on a copy, checks the result equivalent to the initial netlist, and
 maps the result to compare LUT-6 count or logic depth. A submission scores 1 only when the netlists
-are equivalent and the target metric improves by at least the task's percentage.
+are equivalent and the target metric strictly improves.
 
 The script imports only the standard library: it runs in the chip-synthesis grader image.
 """

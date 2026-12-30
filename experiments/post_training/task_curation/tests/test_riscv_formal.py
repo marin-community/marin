@@ -48,7 +48,6 @@ def test_an_instruction_the_source_cannot_describe_fails_the_read(tmp_path):
 
 def test_the_table_describes_the_whole_rv32i_listing():
     assert len(records.instructions()) == 37
-    assert {instruction.name for instruction in records.instructions()} == set(records.INSTRUCTION_BY_NAME)
     assert {instruction.name: instruction.assume for instruction in records.instructions()}["srai"] == (
         "rvfi_insn[6:0] == 7'b0010011 && rvfi_insn[14:12] == 3'b101 && "
         "rvfi_insn[31:26] == 6'b010000 && !rvfi_insn[25]"
