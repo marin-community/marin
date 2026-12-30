@@ -131,6 +131,7 @@ class TrialResult:
     trial: int
     grade: GradeResult | None
     cause: Cause | None = None
+    final_reply: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
