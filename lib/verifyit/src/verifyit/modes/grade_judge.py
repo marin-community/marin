@@ -133,6 +133,8 @@ SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
 
+_LENGTH_FINISH_REASON = "length"
+
 
 @dataclass(frozen=True)
 class JudgeConnection:
@@ -637,7 +639,7 @@ def _label_completion(
             choice = response.choices[0]
             return _LabelCompletion(
                 choice.message.content or "",
-                choice.finish_reason == "length",
+                choice.finish_reason == _LENGTH_FINISH_REASON,
                 response.model,
                 response.id,
                 choice.finish_reason,
@@ -649,7 +651,7 @@ def _label_completion(
             )
         try:
             choice = _completion_choice(response)
-            incomplete = choice.finish_reason == "length"
+            incomplete = choice.finish_reason == _LENGTH_FINISH_REASON
             text = (choice.message.content or "") if incomplete else _completed_text(choice)
         except RuntimeError as error:
             raise GradingInfraError(
@@ -940,7 +942,7 @@ def _ask(
                     response=response.model_dump(mode="json"),
                 )
             )
-            if choice.finish_reason == "length":
+            if choice.finish_reason == _LENGTH_FINISH_REASON:
                 if index + 1 < len(budgets):
                     continue
                 raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))

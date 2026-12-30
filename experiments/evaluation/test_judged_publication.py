@@ -149,7 +149,7 @@ def test_published_judge_keeps_malformed_labels_unscored(judged_corpus, judge_ht
         (simpleqa_verified_spec, ("A", "B", "C")),
     ],
 )
-def test_stored_classifier_length_stops_are_unscored(judged_corpus, judge_http, tmp_path, build_spec, labels):
+def test_stored_classifier_length_stops_are_unscored(judged_corpus, judge_http, build_spec, labels):
     _, (case,) = judged_corpus
     state, connection = judge_http
     connection = replace(connection, default_model="fixture-judge")
@@ -163,18 +163,16 @@ def test_stored_classifier_length_stops_are_unscored(judged_corpus, judge_http, 
     )
     task = case.task.model_copy(update={"grader": verifyit_package(spec).grader})
     attempt = judged_attempt(task, "Revenue was $7.")
-    with (tmp_path / "verdict-audit.jsonl").open("w", encoding="utf-8") as audit:
-        for label, reward in zip(labels, (1.0, 0.0, 0.0), strict=True):
-            for finish_reason in ("stop", "length"):
-                state["response"] = judge_response("classification", reply=label, finish_reason=finish_reason)
-                result = grade_remote_judge_answer(task, attempt, connection)
-                reason = result.detail["finish_reason"]
-                audit.write(json.dumps({"reward": result.reward, "detail": {"finish_reason": reason}}) + "\n")
-                assert reason == finish_reason
-                if finish_reason == "length":
-                    assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
-                else:
-                    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+    for label, reward in zip(labels, (1.0, 0.0, 0.0), strict=True):
+        for finish_reason in ("stop", "length"):
+            state["response"] = judge_response("classification", reply=label, finish_reason=finish_reason)
+            result = grade_remote_judge_answer(task, attempt, connection)
+            reason = result.detail["finish_reason"]
+            assert reason == finish_reason
+            if finish_reason == "length":
+                assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
+            else:
+                assert (result.status, result.reward) == (Outcome.GRADED, reward)
     assert [request["max_completion_tokens"] for request in state["requests"]] == [2048] * 6
 
 
@@ -197,6 +195,7 @@ def test_reasoning_judge_length_stops_cannot_score(judged_corpus, judge_http, be
             exact_gate=False,
             label_scan="json",
             label_field="verdict",
+            prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"CORRECT": 1.0, "INCORRECT": 0.0},
             max_completion_tokens=8192,
             incomplete_retry_tokens=16384,
