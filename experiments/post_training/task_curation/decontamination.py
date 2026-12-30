@@ -3,15 +3,15 @@
 
 """Remove training tasks that pose an evaluation question from a selection, however each importer words it.
 
-The stage runs the post-training path of Data Kit decontamination (:mod:`marin.datakit.decon`): each selection source
+The stage runs the post-training path of Datakit decontamination (:mod:`marin.datakit.decon`): each selection source
 is written as a normalized source whose record IDs are task digests and whose text is a task's user messages, scored
-by shingle containment (:mod:`marin.datakit.decon_shingles`) and marked by the Data Kit mark step. The evaluation side
-is the Data Kit eval item table (``experiments.datakit.decontam.items``), plus the recipe's heldout and exclusion
+by shingle containment (:mod:`marin.datakit.decon_shingles`) and marked by the Datakit mark step. The evaluation side
+is the Datakit eval item table (``experiments.datakit.decontam.items``), plus the recipe's heldout and exclusion
 panels and its decontamination ``targets``, such as the converted corpora of an eval policy.
 
 The step keeps each source's normalized records, scores and marks under ``sources/``. Selection drops the
 contaminated digests before sampling; each source's flagged records keep the evals and items they matched. Only the
-task-set lock command imports this module, so RL launch code that imports :mod:`selection` does not load the Data Kit
+task-set lock command imports this module, so RL launch code that imports :mod:`selection` does not load the Datakit
 eval code.
 """
 
@@ -124,7 +124,7 @@ def decontaminate(config: DecontaminationConfig) -> None:
 
 
 def eval_items_step() -> ArtifactStep[Artifact]:
-    """The Data Kit eval item table under the storage prefix the step runs with; every region holds a copy."""
+    """The Datakit eval item table under the storage prefix the step runs with; every region holds a copy."""
     return ArtifactStep.adopt(ITEMS_RELATIVE, ITEMS_BUILT, ITEMS_RELATIVE, read_only=True)
 
 

@@ -648,7 +648,7 @@ def worded_task(identifier: str, *paragraphs: str) -> TaskSpec:
 
 
 def eval_item_table(root: Path) -> ArtifactStep:
-    """A Data Kit item table with one math item and one item that quotes the generator instructions."""
+    """A Datakit item table with one math item and one item that quotes the generator instructions."""
     (root / "items").mkdir(parents=True)
     empty = {"suite": "fixture", "answer": "", "prompt": "", "passage": "", "choices_mode": "none", "reason": ""}
     pq.write_table(
