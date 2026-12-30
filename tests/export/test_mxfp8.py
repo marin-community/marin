@@ -8,8 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
-import sys
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
@@ -319,44 +318,23 @@ def test_mxfp8_quantize_checkpoint_max_shards_omits_final_metadata(tmp_path: Pat
     assert not (dst / "model.safetensors.index.json").exists()
 
 
-def test_mxfp8_worker_sigkill_raises_instead_of_hanging(tmp_path: Path) -> None:
+def test_mxfp8_worker_sigkill_raises_instead_of_hanging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = tmp_path / "src_ckpt"
     dst = tmp_path / "dst_ckpt"
     _write_synthetic_grug_checkpoint(src)
 
-    # Inject a sitecustomize hook that SIGKILLs spawned worker processes when they load a shard,
-    # reproducing an OOM/SIGKILL without touching production code or polling.
+    # Inject a sitecustomize hook that SIGKILLs spawned worker processes immediately,
+    # reproducing an OOM/SIGKILL without paying cold torch imports or polling.
     inject_dir = tmp_path / "inject"
     inject_dir.mkdir()
     (inject_dir / "sitecustomize.py").write_text(
         "import os, signal, sys\n"
         "if any('spawn_main' in arg for arg in sys.orig_argv):\n"
-        "    import safetensors.torch\n"
-        "    def _sigkill_worker(*args, **kwargs):\n"
-        "        os.kill(os.getpid(), signal.SIGKILL)\n"
-        "    safetensors.torch.load_file = _sigkill_worker\n"
+        "    os.kill(os.getpid(), signal.SIGKILL)\n"
     )
-    env = dict(os.environ)
-    existing_pythonpath = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = f"{inject_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(inject_dir)
+    existing_pythonpath = os.environ.get("PYTHONPATH")
+    new_pythonpath = f"{inject_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(inject_dir)
+    monkeypatch.setenv("PYTHONPATH", new_pythonpath)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "marin.export.mxfp8",
-            "--src",
-            str(src),
-            "--dst",
-            str(dst),
-            "--num-workers",
-            "2",
-        ],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "BrokenProcessPool" in result.stderr, result.stderr
+    with pytest.raises(BrokenProcessPool):
+        quantize_checkpoint(str(src), str(dst), num_workers=2)
