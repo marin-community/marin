@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import Protocol
 
 from rigging.timing import Timestamp
-from sqlalchemy import bindparam, select
+from sqlalchemy import bindparam, select, text
 
 from iris.cluster.controller import reads
 from iris.cluster.controller.attempt_counts import AttemptCounts
@@ -23,6 +23,7 @@ from iris.cluster.controller.reconcile.snapshot import (
     pick_earliest_task_error,
 )
 from iris.cluster.controller.schema import (
+    ACTIONABLE_JOB_STATES_SQL,
     job_config_table,
     jobs_table,
     local_tasks,
@@ -59,52 +60,49 @@ class TransitionReader(Protocol):
         ...
 
 
-def _build_multi_root_descendants_stmt():
-    """Build a single recursive CTE walking descendants from many roots.
+# Literal state predicate matches the partial covering index
+# idx_jobs_actionable_root (state NOT IN CANCEL_GUARD_STATES) so SQLite skips
+# finished child history without falling back to a full table scan on large
+# root batches.
+_ACTIONABLE_DESCENDANTS_STMT = select(jobs_table.c.job_id).where(
+    jobs_table.c.root_job_id.in_(bindparam("root_job_ids", expanding=True)),
+    text(f"jobs.{ACTIONABLE_JOB_STATES_SQL}"),
+)
 
-    Seeds with all roots (each row carries its own ``root_id``) and walks down
-    via ``parent_job_id``. Returns ``(root_id, descendant_id)`` pairs.
+
+def _load_actionable_descendants(cur: Tx, seed_job_ids: Iterable[JobName]) -> dict[JobName, JobDescendants]:
+    """Load actionable descendants for ``seed_job_ids`` and every pulled-in descendant.
+
+    Includes live grandchildren under a terminal intermediate parent
+    (``PRESERVE_CHILDREN``) and excludes descendants in ``CANCEL_GUARD_STATES``.
+    Returns a ``JobDescendants`` entry for every seed and every included descendant.
     """
-    j_seed = jobs_table.alias("j_seed")
-    base_q = select(
-        j_seed.c.job_id.label("root_id"),
-        j_seed.c.job_id.label("descendant_id"),
-    ).where(j_seed.c.job_id.in_(bindparam("root_ids", expanding=True)))
-    subtree = base_q.cte("subtree", recursive=True)
-
-    j_child = jobs_table.alias("j_child")
-    recursive_q = select(
-        subtree.c.root_id,
-        j_child.c.job_id.label("descendant_id"),
-    ).join(subtree, j_child.c.parent_job_id == subtree.c.descendant_id)
-    full = subtree.union_all(recursive_q)
-    # Drop the seed rows themselves (root_id == descendant_id) — callers only
-    # want strict descendants.
-    return select(full.c.root_id, full.c.descendant_id).where(full.c.root_id != full.c.descendant_id)
-
-
-_MULTI_ROOT_DESCENDANTS_STMT = _build_multi_root_descendants_stmt()
-
-
-def _load_descendants_multi(cur: Tx, root_ids: Iterable[JobName]) -> dict[JobName, JobDescendants]:
-    """Load descendants for all ``root_ids`` in one recursive-CTE query.
-
-    Returns a :class:`JobDescendants` per root from a single ``(root_id,
-    descendant_id)`` result set.
-    """
-    ids = list(root_ids)
-    if not ids:
+    seeds = set(seed_job_ids)
+    if not seeds:
         return {}
-    rows = cur.execute(_MULTI_ROOT_DESCENDANTS_STMT, {"root_ids": ids}).all()
-    full_by_root: dict[JobName, list[JobName]] = {root_id: [] for root_id in ids}
-    for row in rows:
-        full_by_root.setdefault(row.root_id, []).append(row.descendant_id)
+    root_wires = sorted({jid.root_job.to_wire() for jid in seeds})
+    candidates = list(cur.execute(_ACTIONABLE_DESCENDANTS_STMT, {"root_job_ids": root_wires}).scalars())
+
+    included: set[JobName] = set()
+    for candidate in candidates:
+        ancestor = candidate.parent
+        while ancestor is not None:
+            if ancestor in seeds:
+                included.add(candidate)
+                break
+            ancestor = ancestor.parent
+
+    descendants_by_job: dict[JobName, list[JobName]] = {jid: [] for jid in seeds | included}
+    for descendant in included:
+        ancestor = descendant.parent
+        while ancestor is not None:
+            if ancestor in descendants_by_job:
+                descendants_by_job[ancestor].append(descendant)
+            ancestor = ancestor.parent
+
     return {
-        root_id: JobDescendants(
-            job_id=root_id,
-            descendants=tuple(full_by_root.get(root_id, ())),
-        )
-        for root_id in ids
+        jid: JobDescendants(job_id=jid, descendants=tuple(descendants))
+        for jid, descendants in descendants_by_job.items()
     }
 
 
@@ -204,33 +202,32 @@ def _load_all_tasks_for_jobs(cur: Tx, job_ids: Iterable[JobName]) -> dict[JobNam
     return {jid: tuple(sorted(rows, key=lambda row: row.task_index)) for jid, rows in grouped.items()}
 
 
-def _load_job_num_tasks(cur: Tx, job_ids: Iterable[JobName]) -> dict[JobName, int]:
+def _build_job_configs(cur: Tx, job_ids: Iterable[JobName]) -> dict[JobName, JobConfigRow]:
+    """Load the per-job policy and task-count columns the reconcile kernel reads."""
     ids = list(job_ids)
     if not ids:
         return {}
     rows = cur.execute(
-        select(jobs_table.c.job_id, jobs_table.c.num_tasks).where(
-            jobs_table.c.job_id.in_(bindparam("job_ids", expanding=True))
-        ),
+        select(
+            jobs_table.c.job_id,
+            jobs_table.c.num_tasks,
+            job_config_table.c.has_coscheduling,
+            job_config_table.c.max_task_failures,
+            job_config_table.c.preemption_policy,
+        )
+        .select_from(job_config_table.join(jobs_table, jobs_table.c.job_id == job_config_table.c.job_id))
+        .where(job_config_table.c.job_id.in_(bindparam("job_ids", expanding=True))),
         {"job_ids": ids},
     ).all()
-    return {row.job_id: int(row.num_tasks) for row in rows}
-
-
-def _build_job_configs(cur: Tx, job_ids: Iterable[JobName]) -> dict[JobName, JobConfigRow]:
-    """Build :class:`JobConfigRow` per job, folding in ``num_tasks``."""
-    ids = list(job_ids)
-    num_tasks_by_job = _load_job_num_tasks(cur, ids)
-    raw_configs = reads.bulk_get_job_configs(cur, ids)
     return {
-        job_id: JobConfigRow(
-            job_id=job_id,
-            has_coscheduling=bool(config["has_coscheduling"]),
-            max_task_failures=int(config["max_task_failures"]),
-            preemption_policy=int(config["preemption_policy"]),
-            num_tasks=int(num_tasks_by_job.get(job_id, 0)),
+        row.job_id: JobConfigRow(
+            job_id=row.job_id,
+            has_coscheduling=bool(row.has_coscheduling),
+            max_task_failures=int(row.max_task_failures),
+            preemption_policy=int(row.preemption_policy),
+            num_tasks=int(row.num_tasks),
         )
-        for job_id, config in raw_configs.items()
+        for row in rows
     }
 
 
@@ -246,12 +243,11 @@ def load_closed_snapshot(
 ) -> TransitionSnapshot:
     """Build a closed :class:`TransitionSnapshot` from arbitrary seeds.
 
-    Callers seed by whichever entity their path starts from — tasks, jobs,
-    and/or workers — and the snapshot closes over everything the kernel may
-    touch. Seed semantics:
+    Callers can seed by tasks, jobs, or workers. Actionable descendants are
+    strict descendants with job states outside ``CANCEL_GUARD_STATES``.
 
-    * ``seed_job_ids`` expand to their full descendant subtree; every task of
-      every job in the subtree joins the slice.
+    * ``seed_job_ids`` pull in every task of the seeded jobs and their
+      actionable descendants.
     * ``seed_worker_ids`` pull in the active tasks currently on those workers
       (the worker-failure path finalizes whatever they were running) and are
       recorded as ``active_workers`` if they still exist.
@@ -259,19 +255,17 @@ def load_closed_snapshot(
       attempts, e.g. direct-provider stale-attempt validation) and the tasks /
       attempts resolved from ``observation_uids``.
 
-    Closure invariants (every kernel-touched relation is present for *every*
-    job in the slice, not just the roots):
+    Closure invariants:
 
     * ``tasks`` covers every seed task, every task resolved from an
       observation UID, every active task on a seeded worker, and every task
-      of every job in the seeded-job subtrees.
+      of each seeded job and its actionable descendants.
     * ``attempts`` covers each task's current attempt plus ``extra_attempt_keys``
       and the attempts resolved from ``observation_uids``.
     * ``job_descendants``, ``job_state_basis``, ``all_tasks_by_job``,
-      ``job_configs``, and ``active_tasks_by_job`` cover the *full* job set:
-      the jobs of every loaded task, the seeded jobs, and the transitive
-      descendant subtree of every job already in the set. Any of them may
-      therefore act as a coscheduled-peer or cascade source.
+      ``job_configs``, and ``active_tasks_by_job`` cover the seeded jobs, the
+      jobs of every loaded task, and their actionable descendants. Each of
+      these jobs can act as a coscheduled-peer or cascade source.
     * ``active_workers`` is the subset of seeded workers that still exist.
     """
     seed_task_set: set[JobName] = set(seed_task_ids)
@@ -292,12 +286,11 @@ def load_closed_snapshot(
             seed_task_set.add(row.task_id)
             requested_attempt_keys.add((row.task_id, int(row.current_attempt_id)))
 
-    # Expand seeded jobs to their full descendant subtree and pull in every
-    # task of every job in those subtrees.
+    # Expand seeded jobs to their actionable descendant subtree and pull in
+    # every task of every job in those subtrees.
     job_set: set[JobName] = set(seed_job_ids)
     if job_set:
-        for desc in _load_descendants_multi(cur, job_set).values():
-            job_set.update(desc.descendants)
+        job_set = set(_load_actionable_descendants(cur, job_set))
         for rows in _load_all_tasks_for_jobs(cur, job_set).values():
             seed_task_set.update(row.task_id for row in rows)
 
@@ -308,18 +301,11 @@ def load_closed_snapshot(
         requested_attempt_keys.add((task_id, int(task.current_attempt_id)))
     attempts = reads.bulk_get_attempts(cur, list(requested_attempt_keys))
 
-    # Full job set: jobs of every loaded task + seeded jobs + the transitive
-    # descendant subtree of every job already in the set. Loading descendants
-    # for jobs-of-tasks (not just seeded jobs) ensures cascade targets are
-    # present for task- and worker-seeded slices too.
+    # Full job set: jobs of every loaded task + seeded jobs + actionable
+    # descendants (every descendant not in CANCEL_GUARD_STATES).
     job_set.update(task.job_id for task in tasks.values())
-    job_descendants = _load_descendants_multi(cur, job_set)
-    for desc in job_descendants.values():
-        job_set.update(desc.descendants)
-
-    # Re-walk so descendants pulled in above also expose their own subtrees as
-    # cascade sources, then close the per-job relations over the full set.
-    job_descendants = _load_descendants_multi(cur, job_set)
+    job_descendants = _load_actionable_descendants(cur, job_set)
+    job_set = set(job_descendants)
     job_configs = _build_job_configs(cur, job_set)
     all_tasks_by_job = _load_all_tasks_for_jobs(cur, job_set)
     job_state_basis = _bulk_load_job_state_basis(cur, job_set, all_tasks_by_job)

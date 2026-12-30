@@ -58,20 +58,25 @@ def _grug_scale_with_muon_hero(
     coefficient_type="quintic",
     *,
     use_syrk: bool = True,
+    momentum_dtype: jnp.dtype | None = None,
 ):
-    """Muon gradient transformation for the stacked hero model (2D/3D/4D leaves)."""
+    """Muon gradient transformation for the stacked hero model (2D/3D/4D leaves).
+
+    The momentum is stored in ``momentum_dtype`` (default: the parameters') but accumulated and used
+    at no less than the gradient's precision.
+    """
     steps = int(steps)
 
     def init_fn(params):
-        return ScaleByMuonState(momentum_buffer=otu.tree_zeros_like(params))
+        return ScaleByMuonState(momentum_buffer=otu.tree_zeros_like(params, dtype=momentum_dtype))
+
+    def accumulate(m, g):
+        if g is None:
+            return None
+        return momentum * m.astype(jnp.promote_types(m.dtype, g.dtype)) + g
 
     def update_fn(updates, state, params=None):
-        buf = jax.tree.map(
-            lambda m, g: None if g is None else momentum * m + g,
-            state.momentum_buffer,
-            updates,
-            is_leaf=lambda x: x is None,
-        )
+        buf = jax.tree.map(accumulate, state.momentum_buffer, updates, is_leaf=lambda x: x is None)
         if nesterov:
             updates = jax.tree.map(
                 lambda m, g: None if g is None else momentum * m + g,
@@ -116,7 +121,7 @@ def _grug_scale_with_muon_hero(
             params,
             is_leaf=lambda x: x is None,
         )
-        return updates, ScaleByMuonState(momentum_buffer=buf)
+        return updates, ScaleByMuonState(momentum_buffer=otu.tree_cast(buf, momentum_dtype))
 
     return optax.GradientTransformation(init_fn, update_fn)
 

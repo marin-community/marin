@@ -64,7 +64,7 @@ def _benchmark(
 ) -> EvaluationBenchmark:
     return EvaluationBenchmark(
         name=dataset.benchmark,
-        variants=tuple(ProtocolVariant("harness", count, None) for count in shots),
+        variants=tuple(ProtocolVariant("harness", count, None, trials=None) for count in shots),
         build=partial(
             _compile,
             dataset,

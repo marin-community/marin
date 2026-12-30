@@ -44,6 +44,7 @@ def parser_variants_corpus():
         PARSER_VARIANTS_CONFIG,
         revision=PARSER_VARIANTS_REVISION,
         split="train",
+        token=False,
     )
 
 
@@ -72,6 +73,7 @@ def same_site_distinct_corpus():
         "same_site_distinct_bodies",
         revision=SAME_SITE_DISTINCT_REVISION,
         split="train",
+        token=False,
     )
 
 
@@ -94,6 +96,7 @@ def wikipedia_revisions_corpus():
         "wikipedia_revisions",
         revision=WIKIPEDIA_REVISIONS_REVISION,
         split="train",
+        token=False,
     )
 
 
@@ -122,6 +125,7 @@ def quote_inclusion_corpus():
         "quote_inclusion",
         revision=QUOTE_INCLUSION_REVISION,
         split="train",
+        token=False,
     )
 
 

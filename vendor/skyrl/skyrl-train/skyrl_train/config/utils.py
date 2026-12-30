@@ -4,6 +4,8 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 CONFIG_DIR = Path(__file__).parent  # skyrl-train/config
 DEFAULT_CONFIG_NAME = "ppo_base_config.yaml"
+DATASET_ROLLOUT_OVERRIDES = "environment.task_sessions.task_spec.by_dataset"
+FAMILY_ROLLOUT_OVERRIDES = "environment.task_sessions.task_spec.by_family"
 
 
 def generation_context_limit(config: DictConfig) -> int:

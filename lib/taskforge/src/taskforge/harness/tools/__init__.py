@@ -6,7 +6,7 @@
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from shellbox.machine import MachineFactory
+from shellbox.context import ShellboxContext
 
 from taskforge.harness.protocol import Tool
 from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
@@ -24,7 +24,7 @@ def standard_tools(
     task_path: str,
     controls_path: str,
     policy: Policy,
-    factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     settings: LoweringSettings,
     gate: Gate,
 ) -> Mapping[str, Tool[object]]:
@@ -32,7 +32,7 @@ def standard_tools(
         ShellTool(policy.setting("solver.command_timeout", float), policy.setting("solver.tool_timeout", float)),
         ReadFileTool(),
         WriteFileTool(),
-        GradeTool(task_path, factories, settings),
+        GradeTool(task_path, machines, settings),
         SubmitTool(gate, task_path, controls_path),
         FinishTool(),
         WebSearchTool(),
@@ -42,12 +42,12 @@ def standard_tools(
 
 
 def adversary_tools(
-    *, task_path: str, policy: Policy, factories: Mapping[str, MachineFactory], settings: LoweringSettings
+    *, task_path: str, policy: Policy, machines: ShellboxContext, settings: LoweringSettings
 ) -> Mapping[str, Tool[object]]:
     tools: tuple[Tool[object], ...] = (
         ShellTool(policy.setting("solver.command_timeout", float), policy.setting("solver.tool_timeout", float)),
         ReadFileTool(),
-        GradeTool(task_path, factories, settings),
+        GradeTool(task_path, machines, settings),
         FinishTool(),
     )
     return MappingProxyType({tool.schema.name: tool for tool in tools})

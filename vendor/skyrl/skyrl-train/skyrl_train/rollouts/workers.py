@@ -7,20 +7,24 @@ from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
+from uuid import uuid4
 
 import ray
+from finestore.rl.run_records import run_records_root
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+from rigging.filesystem.storage_path import StoragePath
 from transformers import PreTrainedTokenizerBase
 
+from skyrl_train.config.rollout_validation import RolloutWorkerPlacement
 from skyrl_train.rollout_observability import RolloutTimings, current_rollout_observation, measure_rollout
+from skyrl_train.rollouts.activity import ResponseActivity, Snapshot
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
 from skyrl_train.tokenizer import tokenizer_from_config
 from skyrl_train.trajectory_runners.base import TrajectoryRunner
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
-from skyrl_train.trajectory_runners.types import TrainingPhase, TrajectoryBatch, TrajectoryRequestBatch
+from skyrl_train.trajectory_runners.types import TrainingPhase, TrajectoryBatch, TaskRequestBatch
 from skyrl_train.utils.fd_monitor import start_fd_monitor
 from skyrl_train.utils.utils import configure_ray_worker_logging
 from skyrl_train.worker_setup import configure_worker_process
@@ -49,12 +53,16 @@ class WorkerShard:
     count: int
 
 
+class WorkerRunner(TrajectoryRunner, Protocol):
+    activity: ResponseActivity
+
+
 class RunnerSpec(Protocol):
     """Picklable inputs that build a trajectory runner inside a rollout worker process."""
 
     config: DictConfig
 
-    def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> TrajectoryRunner: ...
+    def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> WorkerRunner: ...
 
 
 @dataclass(frozen=True)
@@ -70,11 +78,13 @@ class RolloutWorkerResources:
     executor_threads: int
     progress_timeout_seconds: float
     start_interval_seconds: float
+    placement: RolloutWorkerPlacement = RolloutWorkerPlacement.DRIVER
 
     @classmethod
     def from_config(cls, config: DictConfig) -> RolloutWorkerResources:
         workers = config.trajectory_runner.rollout_workers
         return cls(
+            placement=RolloutWorkerPlacement(workers.placement),
             num_workers=int(workers.num_workers),
             cpus_per_worker=int(workers.cpus_per_worker),
             executor_threads=int(workers.executor_threads),
@@ -91,14 +101,12 @@ class RolloutWorkerStalledError(TimeoutError):
 class RolloutWorker:
     """One rollout process; its event loop runs many requests concurrently on one trajectory runner."""
 
-    def __init__(self, spec: RunnerSpec, shard: WorkerShard, sink: RetentionSink | None, executor_threads: int):
+    def __init__(self, spec: RunnerSpec, shard: WorkerShard, executor_threads: int):
         configure_worker_process()
         configure_ray_worker_logging()
         start_fd_monitor()
         self._executor_threads = executor_threads
         self._runner = spec.build(tokenizer_from_config(spec.config), shard)
-        if sink is not None:
-            self._runner.set_trajectory_sink(sink)
 
     async def startup(self) -> None:
         asyncio.get_running_loop().set_default_executor(
@@ -106,11 +114,26 @@ class RolloutWorker:
         )
         await self._runner.startup()
 
+    async def write_export_probe(self, path: StoragePath, token: str) -> str:
+        """Write a startup probe and return the node that wrote it."""
+        node = ray.get_runtime_context().get_node_id()
+        try:
+            await asyncio.to_thread(path.write_text, token)
+        except Exception as error:
+            raise RuntimeError(f"Rollout worker on Ray node {node} could not write export probe {path}") from error
+        return node
+
+    async def remove_export_probe(self, path: StoragePath) -> None:
+        await asyncio.to_thread(path.rm)
+
     async def shutdown(self) -> None:
         await self._runner.shutdown()
 
+    async def response_activity(self) -> Snapshot:
+        return self._runner.activity.snapshot()
+
     async def run(
-        self, input_batch: TrajectoryRequestBatch, observe: bool
+        self, input_batch: TaskRequestBatch, observe: bool
     ) -> tuple[TrajectoryBatch, RolloutTimings | None]:
         with measure_rollout(enabled=observe) as observation:
             output = await self._runner.run(input_batch)
@@ -140,17 +163,16 @@ class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
     Each training task or ``run`` request goes whole to the least-loaded worker; training tasks write their groups
-    straight to the rollout buffer. Evaluation drains training requests and uses the same entire pool;
-    new training submissions wait until evaluation finishes. A request fails with
+    straight to the rollout buffer. Evaluation uses the same pool and blocks new training submissions.
+    Active training requests drain first unless the runner permits overlap. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
-    Workers run on the driver's node beside the rollout buffer actor.
+    Workers default to the driver node. Spread placement distributes their memory use across Ray nodes.
     """
 
     def __init__(self, spec: RunnerSpec, resources: RolloutWorkerResources):
         self._spec = spec
         self._resources = resources
-        self._sink: RetentionSink | None = None
         self._actors: list[ActorHandle] = []
         # Ray async actors accept every request concurrently, and a runner may queue them behind its own limits, so
         # a worker is stalled only when none of its requests completes, not when one request is slow.
@@ -159,14 +181,8 @@ class RolloutWorkerPool:
         self._routing = asyncio.Condition()
         self._eval_session_active = False
 
-    def set_trajectory_sink(self, sink: RetentionSink) -> None:
-        """Retain trajectories inside each worker, where its runner produces them.
-
-        Workers receive the sink when they start, so a different sink cannot be attached afterwards.
-        """
-        if self._actors and sink is not self._sink:
-            raise RuntimeError("attach the trajectory sink before the rollout workers start")
-        self._sink = sink
+    def activity_readers(self) -> list[Callable[[], Awaitable[Snapshot]]]:
+        return [actor.response_activity.remote for actor in self._actors]
 
     async def startup(self) -> None:
         count = self._resources.num_workers
@@ -174,7 +190,7 @@ class RolloutWorkerPool:
         if interval == 0:
             actors = [self._launch_worker(index) for index in range(count)]
             self._actors = actors
-            await asyncio.gather(*(actor.startup.remote() for actor in actors))
+            await asyncio.gather(*(self._start_worker(actor) for actor in actors))
             logger.info("Rollout workers started: count={}", count)
             return
         for index in range(count):
@@ -182,15 +198,39 @@ class RolloutWorkerPool:
                 await asyncio.sleep(interval)
             actor = self._launch_worker(index)
             self._actors.append(actor)
-            await actor.startup.remote()
+            await self._start_worker(actor)
             logger.info("Rollout worker {}/{} started", index + 1, count)
 
+    async def _start_worker(self, actor: ActorHandle) -> None:
+        if self._resources.placement is RolloutWorkerPlacement.SPREAD:
+            export_path = str(self._spec.config.trainer.export_path)
+            token = uuid4().hex
+            probe = StoragePath(run_records_root(export_path)) / f".rollout-worker-probe-{token}"
+            node = await actor.write_export_probe.remote(probe, token)
+            try:
+                contents = await asyncio.to_thread(probe.read_text)
+                if contents != token:
+                    raise ValueError("Export probe contents differ from what the worker wrote")
+            except Exception as error:
+                raise RuntimeError(
+                    f"The driver could not verify the rollout export probe from Ray node {node} at {probe}. "
+                    "Spread placement requires trainer.export_path to be shared by the driver and all rollout workers."
+                ) from error
+            finally:
+                try:
+                    await actor.remove_export_probe.remote(probe)
+                except Exception as error:
+                    logger.warning("Could not remove rollout export probe {} from Ray node {}: {}", probe, node, error)
+        await actor.startup.remote()
+
     def _launch_worker(self, index: int) -> ActorHandle:
-        node = NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
-        worker = RolloutWorker.options(num_cpus=self._resources.cpus_per_worker, scheduling_strategy=node)
-        return worker.remote(
-            self._spec, WorkerShard(index, self._resources.num_workers), self._sink, self._resources.executor_threads
+        strategy = (
+            "SPREAD"
+            if self._resources.placement is RolloutWorkerPlacement.SPREAD
+            else NodeAffinitySchedulingStrategy(node_id=ray.get_runtime_context().get_node_id(), soft=False)
         )
+        worker = RolloutWorker.options(num_cpus=self._resources.cpus_per_worker, scheduling_strategy=strategy)
+        return worker.remote(self._spec, WorkerShard(index, self._resources.num_workers), self._resources.executor_threads)
 
     async def shutdown(self) -> None:
         actors, self._actors = self._actors, []
@@ -202,7 +242,7 @@ class RolloutWorkerPool:
         if errors:
             raise ExceptionGroup("rollout worker shutdown failed", errors)
 
-    async def run(self, input_batch: TrajectoryRequestBatch) -> TrajectoryBatch:
+    async def run(self, input_batch: TaskRequestBatch) -> TrajectoryBatch:
         return await self._observed(
             _training_phase(input_batch), lambda actor, observe: actor.run.remote(input_batch, observe)
         )
@@ -219,7 +259,7 @@ class RolloutWorkerPool:
         eval_step: int,
         val_set_name: str | None = None,
     ) -> None:
-        """Give evaluation priority, drain every worker, and begin one frozen session."""
+        """Give evaluation priority and begin one frozen session."""
         async with self._routing:
             if self._eval_session_active:
                 raise RuntimeError("an eval session is already active")
@@ -229,8 +269,9 @@ class RolloutWorkerPool:
                 "Evaluation session requested: run={} step={} workers={}", run_name, eval_step, len(self._actors)
             )
         try:
-            async with self._routing:
-                await self._routing.wait_for(lambda: not any(self._pending))
+            if not self._spec.config.trainer.overlap_eval_with_rollouts:
+                async with self._routing:
+                    await self._routing.wait_for(lambda: not any(self._pending))
 
             async def start(actor):
                 await actor.start_eval_session.remote(run_name=run_name, eval_step=eval_step, val_set_name=val_set_name)
@@ -331,6 +372,6 @@ class RolloutWorkerPool:
             result.cancel()
 
 
-def _training_phase(input_batch: TrajectoryRequestBatch) -> TrainingPhase:
+def _training_phase(input_batch: TaskRequestBatch) -> TrainingPhase:
     metadata = input_batch.batch_metadata
     return metadata.training_phase if metadata is not None else "train"

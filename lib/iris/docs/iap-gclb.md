@@ -124,12 +124,20 @@ The three common caller paths are:
 | --- | --- | --- |
 | Human after `iris login` | Marin desktop OAuth client | Signed-in user |
 | Service account or CI | Configured programmatic audience, otherwise the desktop client | Service-account email |
-| Direct VPC or loopback caller | None | Transport trusted by `auth.trusted_cidrs` |
+| Direct VPC caller | None | Transport trusted by `auth.trusted_cidrs` |
+| Direct loopback caller | None | Loopback trust |
 
 IAP forwards a verified `X-Goog-IAP-JWT-Assertion`. The controller verifies its
 audience against `auth.iap.signed_header_audience` and maps the asserted email
 to an Iris role. The load balancer source ranges must never be added to
 `trusted_cidrs`: all internet requests arrive from those ranges after the proxy.
+
+A tokenless, assertionless direct loopback caller is the anonymous admin, as is
+a direct peer in an explicitly trusted CIDR. Network-location trust requires a
+nonzero transport peer port and no `X-Forwarded-For` header. This prevents a
+forwarded request from claiming a trusted address; see
+[`server_auth.py`](../../rigging/src/rigging/server_auth.py) for the check. An
+invalid presented credential is rejected before this fallback.
 
 For unattended access outside GCE, use service-account impersonation rather
 than a downloaded key:

@@ -20,7 +20,7 @@ Each record has the form ``{id: str, text: str}``. Mandatory extraction is
 pinned by benchmark. Preparation of a mandatory suite fails if a source cannot
 load or if its extracted record count differs from the registered count. A
 complete suite manifest is written only after all of its artifacts pass
-validation. Bloom creation requires both mandatory manifests. Source downloads
+validation. The item table build requires both mandatory manifests. Source downloads
 and required lm-eval task loads are retried with backoff.
 
 Test split is preferred; tasks without a test split fall back to
@@ -42,8 +42,8 @@ lm-eval-harness package:
         -- python experiments/datakit/decontam/prepare_eval_corpus.py
 
 The job needs an ``HF_TOKEN`` with access to the gated ``Idavidrein/gpqa``
-dataset, which the required ``leaderboard_gpqa`` task reads. The Iris CLI
-copies the token from the shell or from ``.marin.yaml`` at the checkout root.
+dataset, which the required ``leaderboard_gpqa`` task reads. Iris forwards
+the named token file from the submitter's Rigging secrets directory.
 
 The Iris worker installs lm-eval through the Levanter ``lm_eval`` extra. The
 script monkey-patches ``datasets.load_dataset`` to force
@@ -69,8 +69,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from datasets import Image as DatasetsImage
 from datasets import load_dataset
-from marin.datakit.decon import required_task_failures
 from marin.datakit.download.http_session import build_retrying_session
+from marin.datakit.eval_manifests import required_task_failures
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
@@ -141,7 +141,7 @@ def _lmh_output_root() -> str:
 # `.extraction_version` sidecar next to each `lmh/<task>/eval.parquet`; the prepare
 # step rewrites (does not skip) any shard whose sidecar doesn't match. Without this,
 # a policy change like the cluster-B passage drop (marin#6852) never reaches an
-# already-staged corpus — the bloom keeps reading the old passage-bearing text.
+# already-staged corpus, which keeps the old passage-bearing text.
 _LMH_EXTRACTION_VERSION = "2-passage-drop"
 _LMH_VERSION_SIDECAR = ".extraction_version"
 
@@ -696,11 +696,13 @@ if UNCHEATABLE_RECORDS.keys() != UNCHEATABLE_SUBSETS.keys():
     raise ValueError("UNCHEATABLE_RECORDS must list exactly the evaluated UNCHEATABLE_SUBSETS")
 
 
-def _uncheatable_name(subset: str) -> str:
-    return f"Uncheatable Eval {subset}"
+def uncheatable_benchmark_name(subset: str) -> str:
+    return f"uncheatable-{subset}"
 
 
-UNCHEATABLE_BENCHMARK_NAMES: tuple[str, ...] = tuple(_uncheatable_name(subset) for subset in UNCHEATABLE_RECORDS)
+UNCHEATABLE_BENCHMARK_NAMES: tuple[str, ...] = tuple(
+    uncheatable_benchmark_name(subset) for subset in UNCHEATABLE_RECORDS
+)
 
 
 def _uncheatable_url(subset: str) -> str:
@@ -720,7 +722,7 @@ def _uncheatable_manifest(status: str) -> dict[str, Any]:
         "status": status,
         "benchmarks": [
             {
-                "name": _uncheatable_name(subset),
+                "name": uncheatable_benchmark_name(subset),
                 "artifact": f"{subset}/test.parquet",
                 "source": _uncheatable_url(subset),
                 "source_revision": UNCHEATABLE_COMMIT,
@@ -732,10 +734,11 @@ def _uncheatable_manifest(status: str) -> dict[str, Any]:
 
 
 def _uncheatable_records(subset: str) -> list[dict[str, str]]:
+    name = uncheatable_benchmark_name(subset)
     texts = json.loads(_download(_uncheatable_url(subset)))
     if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
-        raise ValueError(f"{_uncheatable_name(subset)}: expected a JSON list of strings")
-    return [{"id": f"uncheatable-{subset}-{i}", "text": text} for i, text in enumerate(texts)]
+        raise ValueError(f"{name}: expected a JSON list of strings")
+    return [{"id": f"{name}-{i}", "text": text} for i, text in enumerate(texts)]
 
 
 def _prepare_uncheatable() -> dict[str, Any]:
@@ -744,13 +747,13 @@ def _prepare_uncheatable() -> dict[str, Any]:
         UNCHEATABLE_MANIFEST_RELATIVE,
         _uncheatable_manifest,
         {
-            _uncheatable_name(subset): lambda subset=subset: _uncheatable_records(subset)
+            uncheatable_benchmark_name(subset): lambda subset=subset: _uncheatable_records(subset)
             for subset in UNCHEATABLE_RECORDS
         },
     )
 
 
-# Eval tasks excluded from the *decontamination* bloom (they remain valid
+# Eval tasks excluded from decontamination (they remain valid
 # benchmarks for actual evaluation — this only affects what we treat as
 # "eval content to scrub from training data"). Each of these has test
 # "documents" that are ordinary, ubiquitous corpus material rather than a
