@@ -66,6 +66,8 @@ LOGIT_CHUNK = 512
 LENS_TOKENS = 30
 MIN_QUERY_POSITION = 64
 SUBLAYERS = ("attn", "mlp")
+HALF = ("dla", "head_dla", "entropy", "top_p", "loss", "weights", "target_logit", "hidden_err", "mix_err")
+"""Per-token arrays saved in float16 (the rest, which can exceed its range, stay float32)."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,6 +108,10 @@ def variants(num_layers: int, num_heads: int, shared_width: int) -> list[Variant
         make("L31_and_L30_mlp", [*both(31), (30, 1)]),
         make("L31_attn_and_L30", [*both(30), (31, 0)]),
         make("L31_mlp_and_L30", [*both(30), (31, 1)]),
+        make("mlp_L27_L28", [(27, 1), (28, 1)]),
+        make("mlp_L27_to_L30", [(27, 1), (28, 1), (29, 1), (30, 1)]),
+        make("shared_L27_L28", shared=[27, 28]),
+        make("attn_L29_to_L31", [(29, 0), (30, 0), (31, 0)]),
     ]
     return out
 
@@ -196,6 +202,26 @@ def make_trace_step(cfg):
                 block_sums[source] = block_sums.get(source, 0.0) + v
         e = sources[0]
         dla.insert(0, jnp.sum(weights[0][..., None] * e * direction, axis=-1))
+        # The model accumulates the last block's partial in the compute dtype; with its large sublayer writes the
+        # rounding is a component of its own. Its share, and the outcome with the partial summed in float32.
+        last = sources.shape[0] - 1
+        rounding = sources[last] - block_sums[last]
+        w_last = weights[last][..., None]
+        dla.append(jnp.sum(w_last * rounding * direction, axis=-1))
+        _, exact_hidden = final_scale(model, mixed - w_last * rounding)
+        out["loss_exact_partial"] = head_terms(model, exact_hidden, labels)["loss"]
+        late = {}
+        for layer in range(num_layers - 8, num_layers):
+            w = weights[layer // per_block + 1][..., None]
+            for part in SUBLAYERS:
+                v = metrics[f"{_LAYER_KNOB_PREFIX}trace_{part}_out_L{layer}"].astype(jnp.float32)
+                late[(layer, part)] = w * reshard(v, P(BATCH_AXES, None, None))
+        out["late_mixed_norm"] = jnp.stack([jnp.linalg.norm(x, axis=-1) for x in late.values()])  # [16, B, S]
+        a, b = late[(27, "mlp")], late[(28, "mlp")]
+        out["cos_L27m_L28m"] = jnp.sum(a * b, -1) / (jnp.linalg.norm(a, axis=-1) * jnp.linalg.norm(b, axis=-1) + 1e-30)
+        out["norm_L27m_plus_L28m"] = jnp.linalg.norm(a + b, axis=-1)
+        out["norm_late_sum"] = jnp.linalg.norm(sum(late.values()), axis=-1)
+        out["norm_mixed"] = jnp.linalg.norm(mixed, axis=-1)
         writes.insert(0, jnp.sum(weights[0][..., None] * e * scale * vmask, axis=(0, 1)) / count)
         out["dla"] = jnp.stack(dla)  # [1 + 2L, B, S]
         out["writes"] = jnp.stack(writes)  # [1 + 2L, D]
@@ -426,7 +452,7 @@ def main() -> None:
             lens_spread=spread,
             writes=writes.astype(np.float32),
             **{f"loss/{name}": loss_arrays[name].astype(np.float16) for name in keep_per_token},
-            **{k: v.astype(np.float16) if v.dtype == np.float32 else v for k, v in arrays.items()},
+            **{k: v.astype(np.float16) if v.dtype == np.float32 and k in HALF else v for k, v in arrays.items()},
         )
         wandb.login(key=require_secret("WANDB_API_KEY"))
         run = wandb.init(project=os.environ.get("WANDB_PROJECT", "marin_moe"), job_type="analysis", name=args.artifact)
