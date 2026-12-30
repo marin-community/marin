@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 deepseek_judge: &deepseek_judge
-  deployment: openrouter
-  models:
+  deployment: &openrouter_deployment openrouter
+  models: &deepseek_models
     deepseek/deepseek-v4.1-flash-1017: provider-managed:deepseek/deepseek-v4.1-flash-1017
-  default_model: deepseek/deepseek-v4.1-flash-1017
-  extra_body:
+  default_model: &deepseek_model deepseek/deepseek-v4.1-flash-1017
+  extra_body: &deepseek_route
     provider:
       only: [deepinfra/fp8]
       allow_fallbacks: false
@@ -60,7 +60,10 @@ evaluations:
     run:
       max_tokens: *reply_cap
       judge:
-        <<: *deepseek_judge
+        deployment: *openrouter_deployment
+        models: *deepseek_models
+        default_model: *deepseek_model
+        extra_body: *deepseek_route
         limits:
           temperature: null
           max_completion_tokens: 131072
