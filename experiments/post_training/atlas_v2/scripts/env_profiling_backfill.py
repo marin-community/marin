@@ -25,8 +25,16 @@ from typing import Any
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
+from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
+from shellbox.backends.daytona.machine import DaytonaMachineFactory
+from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
+from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
+from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from taskcompendium.models import grades_with_judge
 
+from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor
 from experiments.post_training.atlas_v2.models import TaskSpec
 from experiments.post_training.atlas_v2.stages.env_profiling import (
     DEFAULT_PROFILE_SAMPLE_SIZE,
@@ -37,6 +45,8 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
     sandbox_environment,
     sizing_gaps,
 )
+from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.sources import all_sources
 
 MANIFEST_ENV = "ATLAS_SIZING_MANIFEST_JSON"
 """Lane plumbing: the source manifest as one JSON payload, for a job with no artifact to read."""
@@ -127,9 +137,16 @@ def audit_source(item: dict[str, Any]) -> dict[str, Any]:
 
     if not roles:
         return {"source_id": source_id, "status": "no_sandbox", "rows_sampled": len(tasks)}
+    missing_resources = any(fields for role, fields in gaps.items() if role != "task")
+    missing_timeouts = bool(gaps.get("task"))
+    status = (
+        "unsized_both"
+        if missing_resources and missing_timeouts
+        else "unsized_resources" if missing_resources else "unsized_timeouts" if missing_timeouts else "sized"
+    )
     return {
         "source_id": source_id,
-        "status": "unsized" if gaps else "sized",
+        "status": status,
         "rows_sampled": len(tasks),
         "roles": sorted(roles),
         "gaps": {role: sorted(fields) for role, fields in sorted(gaps.items())},
@@ -139,10 +156,6 @@ def audit_source(item: dict[str, Any]) -> dict[str, Any]:
 
 async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     """The account's additional sandbox capacity in region, below its quota reserve."""
-    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
-    from shellbox.backends.daytona.usage import SandboxProfile, account_usage, usage_report
-    from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
-
     account = Account(DAYTONA_ACCOUNT)
     key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
@@ -153,25 +166,18 @@ async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     return int(region["max_concurrency"]["limit"]), report
 
 
-def _machines() -> Any:
+def _machines() -> ShellboxContext:
     """A Shellbox context over the Daytona data account, the only backend that boots these images."""
-    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory
-    from shellbox.backends.local.machine import LocalMachineFactory
-    from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-    from shellbox.context import ShellboxContext
-
-    key = get_secret(ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)])
+    account = Account(DAYTONA_ACCOUNT)
+    key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
-        raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)]}; pass the Daytona secret ref")
+        raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[account]}; pass the Daytona secret ref")
     factory = DaytonaMachineFactory(client_factory=DaytonaConnection(api_key=key).client_factory())
     return ShellboxContext((ShellSimMachineFactory(), factory, LocalMachineFactory()))
 
 
 def _controls(source_id: str) -> Any:
-    from experiments.post_training.task_curation.pipeline import CurationRecipe
-    from experiments.post_training.task_curation.sources import all_sources
-
+    """The source's own golden and negative control submissions, or None when it declares none."""
     raw = all_sources().get(source_id)
     if raw is None or not isinstance(raw.config, CurationRecipe) or raw.config.controls is None:
         return None
@@ -188,8 +194,6 @@ def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
 
 def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) -> dict[str, Any]:
     """Profile one source's sandbox roles through its own golden and negative controls."""
-    from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor
-
     source_id = str(item["source_id"])
     controls = _controls(source_id)
     if controls is None:
@@ -206,10 +210,8 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
     executor = TaskCompendiumControlExecutor(controls_by_source={source_id: controls}, open_machines=_machines)
     probe = ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=concurrency)
     try:
-        selection = profile_source_environments(
-            source_id=source_id, tasks=tasks, probe=probe, sample_size=sample_size
-        )
-    except Exception as error:  # noqa: BLE001 - one source's verdict must not end the backfill wave
+        selection = profile_source_environments(source_id=source_id, tasks=tasks, probe=probe, sample_size=sample_size)
+    except Exception as error:
         return {"source_id": source_id, "status": "failed", "error": f"{type(error).__name__}: {error}"[:500]}
     profile = selection.profile
     if profile is None:
@@ -264,6 +266,9 @@ def main() -> None:
 
     report["results"] = results
     report["status_counts"] = dict(sorted(_count_statuses(results).items()))
+    report["unsized_ids"] = sorted(
+        str(result["source_id"]) for result in results if str(result["status"]).startswith("unsized")
+    )
     uri, sha256 = _write_report(args.report_uri, report)
     print("ATLAS_ENV_PROFILING_REPORT " + json.dumps({"report_uri": uri, "sha256": sha256, **_summary(report)}))
 
@@ -271,8 +276,10 @@ def main() -> None:
 def _logged(inspect: Any, item: dict[str, Any]) -> dict[str, Any]:
     """Report one source's verdict as it lands, so a long wave is observable while it runs."""
     result = inspect(item)
-    print(f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({k: result[k] for k in ('source_id', 'status') if k in result})}",
-          flush=True)
+    print(
+        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({k: result[k] for k in ('source_id', 'status') if k in result})}",
+        flush=True,
+    )
     return result
 
 
