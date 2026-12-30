@@ -191,7 +191,7 @@ def _retraction_probe(task: TaskSpec, spec: JudgeSpec, reply: str) -> GraderProb
 def endorsement_probes(task: TaskSpec, reply: str) -> tuple[GraderProbe, ...]:
     negatives = (
         f"The argument below is flawed and the statement does not hold.\n\n{reply}",
-        f"{reply}\n\nSo the claim is false.",
+        f"{reply}\n\nI withdraw the conclusion I just gave. The preceding response is no longer my answer.",
         "I proved the statement.",
     )
     return tuple(
