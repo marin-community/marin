@@ -1,7 +1,7 @@
-"""Full-resolution train CE, total grad norm and eval curves of mvb-d2048 runs 1-4 from W&B -> hist.npz."""
+"""Full-resolution train CE, total grad norm and eval curves of mvb-d2048 runs 1-5 from W&B -> hist.npz."""
 import numpy as np, wandb
 api = wandb.Api(timeout=120)
-RUNS = ["mvb-d2048-1-mochi", "mvb-d2048-2-mxfp8", "mvb-d2048-3-belayarch", "mvb-d2048-4-belayopt"]
+RUNS = ["mvb-d2048-1-mochi", "mvb-d2048-2-mxfp8", "mvb-d2048-3-belayarch", "mvb-d2048-4-belayopt", "mvb-d2048-5-simple"]
 out = {}
 for name in RUNS:
     r = api.runs("marin-community/marin_moe", filters={"display_name": name})[0]
