@@ -16,14 +16,13 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import (
-    BOXED_ANSWER_FORMAT,
     PROOF_DEMAND,
     math_answer_task,
     numeric_answer_task,
     source_defect,
     unsupported,
 )
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import Boxed, ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
@@ -278,7 +277,7 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
         prompt=row.data.get("problem"),
         answer=solution,
         evidence=_fields(row, SOLUTION_FIELDS),
-        answer_format=BOXED_ANSWER_FORMAT,
+        answer_format=Boxed(),
     )
 
 
@@ -490,8 +489,7 @@ SOURCES = (
         convert_hendrycks_math,
         IntendedUse.TRAIN,
         HENDRYCKS_MATH_RUBRIC,
-        # The tasks ask for a boxed answer and keep the whole reply for the comparator to extract.
-        version="3",
+        version="4",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="hendrycks_math",

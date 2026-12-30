@@ -512,6 +512,7 @@ REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
 """The recipe variant carried by every source whose converter declares its answer format."""
+BOXED_MATH_RECIPE_VERSION = "14"
 RECIPE_VERSIONS = {
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
@@ -523,8 +524,8 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
     "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_cot": BOXED_MATH_RECIPE_VERSION,
+    "ultra_sft_step3200_math_tir": BOXED_MATH_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
