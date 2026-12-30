@@ -68,7 +68,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
     problem = row.data["problem"]
     spec = JudgeSpec(
         sampling=JudgeSamplingParams(),
-        max_completion_tokens=32_768,
+        max_completion_tokens=65_536,
         request_timeout=300,
         transport_attempts=3,
         transport_budget=300,

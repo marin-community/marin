@@ -3,7 +3,6 @@
 
 """FACTS Grounding v2 public examples as single-turn tasks graded by a multi-step judge protocol."""
 
-
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
 from verifyit.modes.grade_judge import judge_call_window
@@ -50,7 +49,7 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
     """Send the official full prompt as one user message; the judge contract carries the request and document."""
     judge = JudgeSpec(
         sampling=JudgeSamplingParams(),
-        max_completion_tokens=32_768,
+        max_completion_tokens=65_536,
         request_timeout=600,
         transport_attempts=3,
         transport_budget=1200,
