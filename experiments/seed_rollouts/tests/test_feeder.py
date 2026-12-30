@@ -132,9 +132,9 @@ async def test_daytona_inventory_recovers_headroom_after_a_listing_failure(monke
             sandboxes=10,
             compute_sandboxes=10,
             disk_sandboxes=10,
-            cpu=ResourceCapacity(quota=100, used=40),
-            memory_gib=ResourceCapacity(quota=10_000, used=100),
-            disk_gib=ResourceCapacity(quota=10_000, used=100),
+            cpu=ResourceCapacity(quota=2000, used=1360),
+            memory_gib=ResourceCapacity(quota=3725, used=2720),
+            disk_gib=ResourceCapacity(quota=9313, used=3400),
         )
         return AccountUsage("test-org", limits, (region,), (("started", 10),), "2026-12-28T19:44:27Z")
 
@@ -144,9 +144,33 @@ async def test_daytona_inventory_recovers_headroom_after_a_listing_failure(monke
     monkeypatch.setattr(feeder.asyncio, "sleep", sleep)
     capacity = await feeder.daytona_capacity((Account.DATA,))
 
-    assert capacity[Account.DATA].headroom == 8
+    assert capacity[Account.DATA].headroom == 85
     assert capacity[Account.DATA].counts["compute_charged"] == 10
     assert sleep.await_count == 1 and sleep.await_args.args[0] > 0
+
+
+@pytest.mark.asyncio
+async def test_data_capacity_honors_gib_memory_ceiling_when_cpu_has_room(monkeypatch):
+    usage = RegionUsage(
+        region=feeder.DAYTONA_TARGET,
+        sandboxes=10,
+        compute_sandboxes=10,
+        disk_sandboxes=10,
+        cpu=ResourceCapacity(quota=2000, used=1360),
+        memory_gib=ResourceCapacity(quota=3725, used=3440),
+        disk_gib=ResourceCapacity(quota=9313, used=3400),
+    )
+    monkeypatch.setattr(feeder, "require_secret", lambda _name: "unused-by-test")
+    monkeypatch.setattr(
+        feeder,
+        "account_usage",
+        AsyncMock(return_value=AccountUsage("test-org", feeder.ACCOUNT_LIMITS[Account.DATA], (usage,), (), "")),
+    )
+    capacity = (await feeder.daytona_capacity((Account.DATA,)))[Account.DATA]
+
+    assert capacity.headroom == 5
+    assert capacity.resources["memory_gib"]["available"] == pytest.approx(41.6)
+    assert capacity.resources["disk_gib"]["available"] == 5304
 
 
 @pytest.mark.asyncio

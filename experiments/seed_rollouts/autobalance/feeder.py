@@ -105,7 +105,8 @@ HANDOFF_RL_FILE = "handoff-rl.json"
 R13_JOB_PREFIX = f"/{OWNER}/sft2-rl-mochi-r13"
 RL_PROJECT_CPU_LIMIT = 3000
 RL_R13_CPU_RESERVE = 1200
-DATA_RESERVE = 0.25
+DATA_USAGE_FRACTION = 0.85
+DATA_QUOTA = {"cpu": 2000, "memory_gib": 4096, "disk_gib": 10240}
 EVAL_RESERVE = 0.20
 HUBLOT_SAMPLE_FILE = "hublot.json"
 FLEET_FILE = "fleet.json"
@@ -569,6 +570,20 @@ def r13_drain_requested(client: IrisClient, shared: StoragePath, cluster: str, *
     )
 
 
+def data_capacity(capacity: DaytonaCapacity) -> DaytonaCapacity:
+    """Size DATA admissions below the approved ceilings and physical quota."""
+    resources = {
+        name: {
+            **resource,
+            "available": max(0.0, min(resource["quota"], DATA_QUOTA[name] * DATA_USAGE_FRACTION) - resource["used"]),
+        }
+        for name, resource in capacity.resources.items()
+    }
+    profile = asdict(PROFILE)
+    headroom = min(math.floor(resource["available"] / profile[name]) for name, resource in resources.items())
+    return replace(capacity, headroom=headroom, resources=resources)
+
+
 async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, DaytonaCapacity]:
     async def read(account: Account) -> tuple[Account, DaytonaCapacity]:
         connection = DaytonaConnection(api_key=require_secret(ACCOUNT_KEY_ENVS[account]))
@@ -596,7 +611,7 @@ async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, Dayto
                 logger.warning("Retrying Daytona inventory for %s (%s) in %.2f seconds", account, reason, delay)
                 await asyncio.sleep(delay)
             else:
-                reserve = {Account.DATA: DATA_RESERVE, Account.EVAL: EVAL_RESERVE, Account.RL: 0.0}[account]
+                reserve = EVAL_RESERVE if account is Account.EVAL else 0.0
                 report = usage_report(usage, PROFILE, headroom=reserve)["regions"][DAYTONA_TARGET]
                 region = next(region for region in usage.regions if region.region == DAYTONA_TARGET)
                 capacity = DaytonaCapacity(
@@ -604,6 +619,8 @@ async def daytona_capacity(accounts: tuple[Account, ...]) -> dict[Account, Dayto
                 )
                 if account is Account.RL:
                     capacity = replace(capacity, headroom=rl_headroom(capacity))
+                if account is Account.DATA:
+                    capacity = data_capacity(capacity)
                 return account, capacity
         raise AssertionError("Inventory attempts exhausted")
 
