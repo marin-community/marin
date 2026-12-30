@@ -443,16 +443,29 @@ def _probe_once(
     sizing: SandboxSizing,
     attempts: list[ProfileAttempt],
 ) -> ProbeOutcome:
-    """Probe one sizing against the stamped sampled tasks and record the attempt."""
-    outcome = probe.probe(
-        ProbeRequest(
-            role=role,
-            tasks=tuple(stamp_sandbox_sizing(task, {role: sizing}) for task in sample),
-            sizing=sizing,
-        )
-    )
+    """Probe one sizing against the stamped sampled tasks and record the attempt.
+
+    The role under test carries the candidate sizing. The other role, when the task has one,
+    carries the largest grid point so a control trial that also boots that machine (a grader
+    collecting from the agent's, or a grader running in it) can start.
+    """
+    stamped = tuple(stamp_sandbox_sizing(task, _probe_sizings(role, sizing)) for task in sample)
+    outcome = probe.probe(ProbeRequest(role=role, tasks=stamped, sizing=sizing))
     attempts.append(ProfileAttempt(role=role, sizing=sizing, outcome=outcome))
     return outcome
+
+
+def _probe_sizings(role: SandboxRole, sizing: SandboxSizing) -> dict[SandboxRole, SandboxSizing]:
+    """The candidate sizing for the probed role and a non-limiting one for the other role."""
+    baseline = SandboxSizing(
+        resources=RESOURCE_GRID[-1],
+        network=NetworkPolicy.DENY,
+        offline_after_setup=False,
+        startup_timeout=STARTUP_TIMEOUT_GRID[-1],
+        turn_timeout=TURN_TIMEOUT_GRID[-1],
+    )
+    other = SandboxRole.GRADER if role is SandboxRole.AGENT else SandboxRole.AGENT
+    return {role: sizing, other: baseline}
 
 
 def _probe_role_resources(
