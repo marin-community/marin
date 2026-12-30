@@ -63,7 +63,14 @@ from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME,
 from marin.execution.step_status import StatusFile
 
 TRAINING_MANIFEST_FILENAME = "training-manifest.json"
-DOWNLOAD_SUFFIXES = SUPPORTED_EXTENSIONS
+DOWNLOAD_SUFFIXES = tuple(suffix for suffix in SUPPORTED_EXTENSIONS if suffix != ".json")
+"""Suffixes of the row files a source's download holds.
+
+Every source selects Parquet or line-delimited JSON, compressed or not. A bare `.json`
+in a dataset repository is its metadata or tool-definition document — a pretty-printed
+object, not rows — and no conversion reads one, so a registration neither counts it as
+input nor pins it as a source file.
+"""
 _PARQUET_SHARDS = "*.parquet"
 _DECON_STAGES = (
     SftStage.EVAL_ITEMS,
@@ -821,19 +828,27 @@ class PreparationFiles:
     stage_datasets: dict[SftStage, SftFileManifest]
 
 
+def download_row_files(download: StoragePath) -> list[StoragePath]:
+    """The row files a download holds, in a stable order."""
+    return sorted(
+        (
+            file
+            for file in (download / "**/*").glob()
+            if any(file.name.endswith(suffix) for suffix in DOWNLOAD_SUFFIXES)
+            and not any(segment.startswith(".") for segment in file.relative_to(download).split("/"))
+        ),
+        key=str,
+    )
+
+
 def _measure_preparation_files(config: SftPreparationInput, root: StoragePath) -> PreparationFiles:
     download = StoragePath(config.stage_paths[SftStage.DOWNLOAD])
-    files = [
-        file
-        for file in (download / "**/*").glob()
-        if any(file.name.endswith(suffix) for suffix in DOWNLOAD_SUFFIXES)
-        and not any(segment.startswith(".") for segment in file.relative_to(download).split("/"))
-    ]
+    files = download_row_files(download)
     if not files:
         raise ValueError("The selected download has no supported dataset files")
-    references = tuple(pin_file(file) for file in sorted(files, key=str))
+    references = tuple(pin_file(file) for file in files)
     raw_count = count_download_rows(references)
-    input_manifest = write_file_manifest(root / "input-manifest.json", sorted(files, key=str), raw_count)
+    input_manifest = write_file_manifest(root / "input-manifest.json", files, raw_count)
     manifests = {}
     datasets_by_stage = {}
     for stage in (SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM):

@@ -30,6 +30,7 @@ from marin.datakit.sft_registration import (
     SftRegistrationPlan,
     _validate_evals,
     dataset_digest,
+    download_row_files,
     prepare_sft_training,
     qualify_sft_variant,
     training_schema,
@@ -698,6 +699,19 @@ def test_preparation_produces_training_selection_and_qualifies_it(registration, 
     assert (receipt.chat_rows, receipt.training_rows, receipt.dropped_rows, receipt.duplicate_dropped_rows) == (
         (3, 2, 0, 1) if status is DeconReceiptStatus.CLEAN else (3, 1, 1, 1)
     )
+
+
+def test_a_download_metadata_document_is_not_a_source_row_file(tmp_path):
+    """A repository's tool or dataset metadata JSON is a document, not rows: a source
+    selects Parquet or line-delimited JSON, so the registration neither counts it as
+    input nor pins it as a source file."""
+    parquet(tmp_path / "download/data.parquet", [{"index": 0}])
+    (tmp_path / "download/tools.json").write_text('{\n  "tools": []\n}\n')
+    (tmp_path / "download/.gitattributes").write_text("*.parquet filter=lfs\n")
+
+    files = download_row_files(StoragePath(str(tmp_path / "download")))
+
+    assert [file.name for file in files] == ["data.parquet"]
 
 
 def test_prepare_sft_training_preserves_wider_chat_schema_and_nullable_fields_across_batches(tmp_path):
