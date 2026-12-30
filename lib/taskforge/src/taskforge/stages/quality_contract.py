@@ -7,7 +7,7 @@ import ast
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -365,8 +365,8 @@ def science_scalar_findings(spec: MathSpec) -> tuple[QualityFinding, ...]:
     return () if len(constants) == 1 else issue
 
 
-def _numeric_parameters(value: object):
-    if type(value) in (int, float):
+def _numeric_parameters(value: object) -> Iterator[int | float]:
+    if isinstance(value, int | float) and not isinstance(value, bool):
         yield value
     elif isinstance(value, Mapping):
         for member in value.values():

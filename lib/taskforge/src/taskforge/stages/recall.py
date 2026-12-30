@@ -28,15 +28,24 @@ def recall_reference(task: TaskSpec) -> RecallReference | None:
     events = task.context.events
     if len(events) < 7 or len(events) % 2 != 1:
         return None
-    if any(not isinstance(event, TextMessage) for event in events):
-        return None
-    if events[-1].role != "user" or (final := FINAL.fullmatch(events[-1].content)) is None:
+    final_request = events[-1]
+    if (
+        not isinstance(final_request, TextMessage)
+        or final_request.role != "user"
+        or (final := FINAL.fullmatch(final_request.content)) is None
+    ):
         return None
     match_key = (final["format"], final["topic"])
     matches = []
     has_near_distractor = False
     for request, response in zip(events[:-1:2], events[1::2], strict=True):
-        if request.role != "user" or response.role != "assistant" or not response.content.strip():
+        if (
+            not isinstance(request, TextMessage)
+            or not isinstance(response, TextMessage)
+            or request.role != "user"
+            or response.role != "assistant"
+            or not response.content.strip()
+        ):
             return None
         opening = request.content.partition("\n")[0]
         if (match := REQUEST.fullmatch(opening)) is None:

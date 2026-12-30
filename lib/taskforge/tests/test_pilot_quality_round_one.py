@@ -398,7 +398,9 @@ def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -
         ("Which city hosts the annual workshop?", ("York",), ()),
     ],
 )
-def test_factual_contract_rejects_self_answers_and_unspecific_date_events(question, answers, rules) -> None:
+def test_factual_contract_rejects_self_answers_and_unspecific_date_events(
+    question: str, answers: tuple[str, ...], rules: tuple[str, ...]
+) -> None:
     assert (
         tuple(finding.rule for finding in short_answer_findings(canonical_short_answer_spec(question, answers))) == rules
     )
