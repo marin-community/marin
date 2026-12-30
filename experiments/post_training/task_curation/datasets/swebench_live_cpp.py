@@ -28,6 +28,7 @@ import json
 import re
 import shlex
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -66,7 +67,7 @@ REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
 SPLIT = "cpp"
 SPLIT_FILES = ("data/cpp-*.parquet",)
-VERSION = "2026.12.30.7"
+VERSION = "2026.12.30.8"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -133,12 +134,17 @@ def _command(value: Any, field: str) -> str:
 
 
 def _bounded_parallelism(command: str) -> str:
-    """Cap a rebuild command's explicit job count, leaving every other argument untouched."""
+    """Bound a rebuild command's job count, whether it names one or leaves it to the machine.
 
-    def cap(match: re.Match[str]) -> str:
-        return f"--parallel {min(int(match.group(2)), BUILD_JOBS)}"
-
-    return re.sub(r"--parallel(\s+)(\d+)", cap, command)
+    Every other argument is left untouched. An unnumbered ``--parallel`` builds at the machine's CPU
+    count, and four concurrent translation units of these projects do not fit the sandbox.
+    """
+    command = re.sub(
+        r"--parallel(\s+)(\d+)",
+        lambda match: f"--parallel {min(int(match.group(2)), BUILD_JOBS)}",
+        command,
+    )
+    return re.sub(r"--parallel(?!\s*\d)(\s|$)", lambda match: f"--parallel {BUILD_JOBS}{match.group(1)}", command)
 
 
 def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> EnvironmentRequirements:
@@ -187,7 +193,12 @@ def _setup_commands(rebuild: str) -> tuple[str, ...]:
 
 def _eval_script(rebuild: str, test: str, print_log: str) -> str:
     template = EVAL_SCRIPT.read_text(encoding="utf-8")
-    for marker, value in (("@@REBUILD@@", rebuild), ("@@TEST@@", test), ("@@PRINT@@", print_log)):
+    for marker, value in (
+        ("@@REBUILD@@", rebuild),
+        ("@@TEST@@", test),
+        ("@@PRINT@@", print_log),
+        ("@@BUILD_JOBS@@", str(BUILD_JOBS)),
+    ):
         template = template.replace(marker, value)
     return template
 
@@ -216,8 +227,7 @@ def _verifier_files(
 
 
 def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
-    """The row's gold patch, shipped as the task's oracle resource."""
-    return (inline_resource("solution/gold.patch", patch.encode()),)
+    return (inline_resource(GOLD_PATCH, patch.encode()),)
 
 
 def _pinned_image(reference: str) -> str:
@@ -227,38 +237,55 @@ def _pinned_image(reference: str) -> str:
     return f"{reference}@{resolve_image_digest(reference)}"
 
 
+@dataclass(frozen=True)
+class RowFields:
+    """The row fields one task is built from, after validation."""
+
+    image: str
+    base_commit: str
+    problem_statement: str
+    test_patch: str
+    gold_patch: str
+    log_parser: str
+    rebuild: str
+    test: str
+    print_log: str
+    fail_to_pass: tuple[str, ...]
+    pass_to_pass: tuple[str, ...]
+
+
 class _RowDefect(Exception):
     """A row that cannot become a task, with the defect the receipt records."""
 
 
-def _row_fields(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Every field the task needs, or a source-defect rejection for a row that does not carry it."""
+def _row_fields(data: Mapping[str, Any]) -> RowFields:
+    """The validated row fields; a row that cannot be graded raises :class:`_RowDefect`."""
     try:
         base_commit = str(data["base_commit"])
         if len(base_commit) != 40 or any(character not in "0123456789abcdef" for character in base_commit):
             raise ValueError(f"base_commit is not a 40-character commit: {base_commit!r}")
-        fields = {
-            "base_commit": base_commit,
-            "fail_to_pass": _string_list(data["FAIL_TO_PASS"], "FAIL_TO_PASS"),
-            "pass_to_pass": _string_list(data["PASS_TO_PASS"], "PASS_TO_PASS"),
-            "rebuild": _bounded_parallelism(_command(data.get("rebuild_cmds") or [], "rebuild_cmds")),
-            "test": _command(data["test_cmds"], "test_cmds"),
-            "print_log": _command(data["print_cmds"], "print_cmds"),
-            "parser": str(data["log_parser"]),
-            "problem_statement": str(data["problem_statement"]),
-            "test_patch": str(data["test_patch"]),
-            "gold_patch": str(data["patch"]),
-            "image": str(data["docker_image"]),
-        }
+        fields = RowFields(
+            image=str(data["docker_image"]),
+            base_commit=base_commit,
+            problem_statement=str(data["problem_statement"]),
+            test_patch=str(data["test_patch"]),
+            gold_patch=str(data["patch"]),
+            log_parser=str(data["log_parser"]),
+            rebuild=_bounded_parallelism(_command(data.get("rebuild_cmds") or [], "rebuild_cmds")),
+            test=_command(data["test_cmds"], "test_cmds"),
+            print_log=_command(data["print_cmds"], "print_cmds"),
+            fail_to_pass=_string_list(data["FAIL_TO_PASS"], "FAIL_TO_PASS"),
+            pass_to_pass=_string_list(data["PASS_TO_PASS"], "PASS_TO_PASS"),
+        )
     except (KeyError, ValueError) as error:
         raise _RowDefect(str(error)) from error
-    if not fields["test_patch"].strip():
+    if not fields.test_patch.strip():
         raise _RowDefect("the row carries an empty test patch")
-    if not fields["fail_to_pass"]:
+    if not fields.fail_to_pass:
         raise _RowDefect("the row declares no FAIL_TO_PASS id")
-    if "def parser(" not in fields["parser"]:
+    if "def parser(" not in fields.log_parser:
         raise _RowDefect("the row's log parser does not define parser(log)")
-    if not fields["image"]:
+    if not fields.image:
         raise _RowDefect("the row names no docker image")
     return fields
 
@@ -284,38 +311,38 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     except _RowDefect as defect:
         return source_defect("malformed_swebench_live_row", f"{instance_id}: {defect}")
 
-    image = _pinned_image(fields["image"])
-    environment = _pinned_environment(image, _setup_commands(fields["rebuild"]))
+    image = _pinned_image(fields.image)
+    environment = _pinned_environment(image, _setup_commands(fields.rebuild))
     return TaskSpec(
         # The row's own instance id keeps the task's identity stable across re-conversions; the
         # pipeline's row id is the position in the pinned file.
         id=instance_id,
         source=row.source,
-        context=ConversationInput(events=(TextMessage(role="user", content=fields["problem_statement"]),)),
+        context=ConversationInput(events=(TextMessage(role="user", content=fields.problem_statement),)),
         environment_requirements=environment,
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         output_paths=(SUBMISSION_PATH,),
         grader=_grader(environment),
         resources=ResourceGroups(
-            oracle=_oracle_files(fields["gold_patch"]),
+            oracle=_oracle_files(fields.gold_patch),
             verifier=_verifier_files(
                 data,
-                fail_to_pass=fields["fail_to_pass"],
-                pass_to_pass=fields["pass_to_pass"],
-                rebuild=fields["rebuild"],
-                test=fields["test"],
-                print_log=fields["print_log"],
+                fail_to_pass=fields.fail_to_pass,
+                pass_to_pass=fields.pass_to_pass,
+                rebuild=fields.rebuild,
+                test=fields.test,
+                print_log=fields.print_log,
             ),
         ),
         tags=("agentic", "multi-turn", "swe", "swe-repo", "language:cpp"),
         labels={
             "instance_id": instance_id,
             "repo": repo,
-            "base_commit": fields["base_commit"],
+            "base_commit": fields.base_commit,
             "docker_image": image,
-            "fail_to_pass": str(len(fields["fail_to_pass"])),
-            "pass_to_pass": str(len(fields["pass_to_pass"])),
+            "fail_to_pass": str(len(fields.fail_to_pass)),
+            "pass_to_pass": str(len(fields.pass_to_pass)),
         },
     )
 
@@ -346,14 +373,7 @@ def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
             environment=environment,
             collect=(
                 VerifierCommand(
-                    argv=(
-                        "sh",
-                        "-c",
-                        'mkdir -p "$(dirname "$1")" && git add -A && git diff --cached --binary "$2" > "$1"',
-                        "collect-patch",
-                        SUBMISSION_PATH,
-                        BASE_REF,
-                    ),
+                    argv=("bash", "-c", COLLECT_PATCH, "collect-patch", SUBMISSION_PATH, BASE_REF),
                     cwd=WORKDIR,
                 ),
             ),
@@ -419,10 +439,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "repair in its own SWE-bench image at base_commit. A row is graded by applying the hidden "
                     "test patch, applying the collected workspace patch, rebuilding, running the row's test "
                     "command and resolving its FAIL_TO_PASS/PASS_TO_PASS ids with the row's own log parser. "
-                    "Eight repositories are excluded for copyleft or source-available licenses "
-                    "(dragonflydb/dragonfly, CleverRaven/Cataclysm-DDA, OpenRCT2/OpenRCT2, "
-                    "TrenchBroom/TrenchBroom, canonical/multipass, musescore/MuseScore, esphome/esphome, "
-                    "root-project/root), and rows outside the contributor cohort are rejected unsupported."
+                    f"{len(BANNED_REPOS)} repositories are excluded for copyleft or source-available licenses "
+                    f"({', '.join(sorted(BANNED_REPOS))}), and rows outside the contributor cohort are "
+                    "rejected unsupported."
                 ),
             ),
             config=CurationRecipe(

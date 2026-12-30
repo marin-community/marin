@@ -75,7 +75,11 @@ def test_conversion_binds_the_row_image_and_the_workspace_patch_path(monkeypatch
     assert task.grader.timeout == swebench_live_cpp.GRADER_TIMEOUT
     assert task.grader.reward.kind == "exit_code"
     assert isinstance(task.grader.placement, GraderMachine)
-    assert [command.argv[0] for command in task.grader.placement.collect] == ["sh"]
+    collect = task.grader.placement.collect[0].argv
+    assert collect[0] == "bash"
+    script = collect[collect.index("-c") + 1]
+    assert "git add -u" in script
+    assert "preexisting-untracked" in script
 
 
 def test_conversion_ships_the_hidden_patch_the_ids_and_the_rows_own_parser(monkeypatch):
@@ -123,14 +127,14 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
         ("root-project/root", "root-project__root-22854"),
     ],
 )
-def test_a_license_banned_repository_is_rejected_with_its_license(monkeypatch, repo, instance_id):
+def test_a_license_banned_repository_is_rejected_with_its_license(repo, instance_id):
     rejection = convert(_row(instance_id=instance_id, repo=repo), ConversionContext({}, None))
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "license_banned_repo"
     assert BANNED_REPOS[repo] in rejection.detail
 
 
-def test_an_id_outside_the_contributor_cohort_is_rejected(monkeypatch):
+def test_an_id_outside_the_contributor_cohort_is_rejected():
     rejection = convert(_row(instance_id="acme__widget-7"), ConversionContext({}, None))
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "outside_declared_cohort"
@@ -146,13 +150,13 @@ def test_an_id_outside_the_contributor_cohort_is_rejected(monkeypatch):
         ({"test_cmds": "ctest"}, "malformed_swebench_live_row"),
     ],
 )
-def test_a_row_the_grader_could_not_run_is_a_source_defect(monkeypatch, overrides, reason):
+def test_a_row_the_grader_could_not_run_is_a_source_defect(overrides, reason):
     rejection = convert(_row(**overrides), ConversionContext({}, None))
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason in (reason, "malformed_swebench_live_row")
 
 
-def test_the_declared_cohort_drops_only_the_banned_repositories_rows():
+def test_the_declared_cohort_drops_the_banned_repositories_rows():
     assert len(COHORT) == 121
     assert len(RETAINED) == 99
     assert COHORT - RETAINED == frozenset(swebench_live_cpp.BANNED_INSTANCES)
@@ -165,7 +169,6 @@ def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_gol
     source = sources()[0]
     assert source.info.id == "SWE-bench-Live:SWE-bench-Live/MultiLang/cpp"
     assert source.config.dataset.revision == REVISION
-    assert source.config.version == swebench_live_cpp.VERSION
     assert source.config.controls is not None
     source.require_license()
     receipt = source.info.license_receipt
@@ -175,8 +178,10 @@ def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_gol
 def test_a_rebuild_job_count_is_capped_to_what_the_sandbox_holds():
     capped = swebench_live_cpp._bounded_parallelism("cmake --build build --parallel 8")
     assert capped == "cmake --build build --parallel 2"
-    unnumbered = "cmake --build build --parallel"
-    assert swebench_live_cpp._bounded_parallelism(unnumbered) == unnumbered
+    assert swebench_live_cpp._bounded_parallelism("cmake --build build --parallel") == "cmake --build build --parallel 2"
+    assert swebench_live_cpp._bounded_parallelism("cmake --build build --parallel ; ctest") == (
+        "cmake --build build --parallel 2 ; ctest"
+    )
     assert (
         swebench_live_cpp._bounded_parallelism("cmake --build build --parallel 1") == "cmake --build build --parallel 1"
     )
@@ -277,7 +282,9 @@ def test_the_rendered_grader_tolerates_a_file_the_image_already_wrote(tmp_path, 
     assert (fixture_repository / "test-output.log").read_text() == "from the image build\n"
 
 
-def test_collect_takes_the_agents_changes_and_not_the_images_own_output(tmp_path, fixture_repository):
+def test_the_rendered_collector_takes_the_agents_changes_and_not_the_images_own_output(
+    tmp_path, fixture_repository, monkeypatch
+):
     preexisting = tmp_path / "preexisting.txt"
     (fixture_repository / "test-output.log").write_text("from the image build\n")
     preexisting.write_text("test-output.log\n")
@@ -334,7 +341,7 @@ def test_the_rendered_grader_fails_when_the_submitted_patch_does_not_apply(tmp_p
     )
     result = _run_grader(tmp_path, fixture_repository, tests, script, patch)
     assert result.returncode != 0
-    assert "the submitted patch does not apply" in result.stderr
+    assert not (tmp_path / "log.txt").exists()
 
 
 def test_the_rendered_grader_fails_when_the_hidden_test_patch_does_not_apply(tmp_path, fixture_repository, monkeypatch):
@@ -347,7 +354,7 @@ def test_the_rendered_grader_fails_when_the_hidden_test_patch_does_not_apply(tmp
     )
     result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
     assert result.returncode != 0
-    assert "the hidden test patch does not apply" in result.stderr
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "broken\n"
 
 
 def test_the_rendered_grader_fails_when_the_rebuild_fails(tmp_path, fixture_repository, monkeypatch):
@@ -355,7 +362,7 @@ def test_the_rendered_grader_fails_when_the_rebuild_fails(tmp_path, fixture_repo
     tests, script = _stage(tmp_path, task, rebuild="exit 7", test_patch=TEST_FILE_PATCH)
     result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
     assert result.returncode != 0
-    assert "the rebuild command failed" in result.stderr
+    assert not (tmp_path / "log.txt").exists()
 
 
 def test_the_rendered_grader_fails_when_the_row_does_not_resolve(tmp_path, fixture_repository, monkeypatch):

@@ -16,13 +16,12 @@ import os
 import sys
 from pathlib import Path
 
-TESTS = os.environ.get("SWEBENCH_TESTS", "/tests")
 REPORT_LIST_LIMIT = 20
 
 
-def load_parser():
-    """The row's own parser module, staged beside this script."""
-    sys.path.insert(0, TESTS)
+def load_parser(tests: str):
+    """The row's own ``parser(log)`` callable from the module staged beside this script."""
+    sys.path.insert(0, tests)
     return importlib.import_module("log_parser").parser
 
 
@@ -81,7 +80,7 @@ def main() -> int:
     config_path, log_path = sys.argv[1], sys.argv[2]
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
     log = Path(log_path).read_text(encoding="utf-8", errors="replace")
-    report = evaluate(config, log, load_parser())
+    report = evaluate(config, log, load_parser(os.environ.get("SWEBENCH_TESTS", "/tests")))
     printable = dict(report)
     for field in ("fail_to_pass", "pass_to_pass"):
         printable[field] = {key: value[:REPORT_LIST_LIMIT] for key, value in report[field].items()}

@@ -26,8 +26,8 @@ MAX_SUBMITTED_SIZE=8388608
 # The largest sandbox holds 8 GiB. A row that leaves its job count unset builds at the machine's CPU
 # count, which is more concurrent compile jobs than that memory sustains, so bound the default here;
 # an explicit count (or an explicit variable assignment) in the row's own command still wins.
-export CMAKE_BUILD_PARALLEL_LEVEL="${SWEBENCH_BUILD_JOBS:-2}"
-export MAKEFLAGS="${MAKEFLAGS:-} -j${SWEBENCH_BUILD_JOBS:-2}"
+export CMAKE_BUILD_PARALLEL_LEVEL=@@BUILD_JOBS@@
+export MAKEFLAGS="${MAKEFLAGS:-} -j@@BUILD_JOBS@@"
 
 fail() {
   echo "FAILED: $1" >&2
@@ -49,7 +49,7 @@ apply_patch() {
   local patch_file="$1"
   local limit="$2"
   local path glob
-  local keep=()
+  local excludes=()
   local size
   size=$(wc -c <"$patch_file")
   if [ "$size" -gt "$limit" ]; then
@@ -63,13 +63,13 @@ apply_patch() {
     glob=$(printf '%s' "$path" | sed 's/[][*?\\]/\\&/g')
     if git apply --summary --include="$glob" "$patch_file" | grep -q "^ create mode" &&
       ! git ls-files --error-unmatch "$path" >/dev/null 2>&1; then
-      keep+=("--exclude=$glob")
+      excludes+=("--exclude=$glob")
     fi
   done < <(git apply --check "$patch_file" 2>&1 | sed -n 's/^error: \(.*\): already exists in working directory$/\1/p')
-  if [ "${#keep[@]}" -eq 0 ]; then
+  if [ "${#excludes[@]}" -eq 0 ]; then
     return 1
   fi
-  git apply --verbose --whitespace=nowarn "${keep[@]}" "$patch_file" 2>&1
+  git apply --verbose --whitespace=nowarn "${excludes[@]}" "$patch_file" 2>&1
 }
 
 mkdir -p "$(dirname "$LOG")"
