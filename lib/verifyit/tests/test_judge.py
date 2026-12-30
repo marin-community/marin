@@ -1787,3 +1787,19 @@ def test_positive_proof_verdict_requires_conclusion_and_endorsement(fake_judge, 
 
     assert reward.reward == score
     assert reward.detail["solver_endorses_claim"] is (endorsement is True)
+
+
+@pytest.mark.parametrize(("endorses", "reward"), [(False, 0.0), (True, 1.0)])
+def test_research_checklist_asks_for_explicit_endorsement_before_scoring(fake_judge, endorses, reward):
+    fake_judge.replies = [json.dumps({"verdict": "COMMITTED", "solver_endorses_claim": endorses})]
+    if endorses:
+        fake_judge.replies.append("SCORE: 1")
+    spec = JudgeSpec(
+        rubric="checklist",
+        criteria=("Explains evaporation.",),
+        require_committed_answer=True,
+        require_claim_endorsement=True,
+    )
+    result = grade_judge.grade_judge_candidate(spec, "Evaporation draws heat from the liquid.")
+    assert result.reward == reward
+    assert len(fake_judge.requests) == (2 if endorses else 1)
