@@ -65,6 +65,7 @@ from experiments.seed_rollouts.agentic.runner import (
     SANDBOX_CPUS,
     SANDBOX_DISK_MB,
     SANDBOX_MEMORY_MB,
+    TOGETHER_JUDGE_HOST,
     sandbox_claimant_id,
 )
 from experiments.seed_rollouts.autobalance.autoscaler import (
@@ -912,6 +913,7 @@ def start_stream(
         name,
         ResourceSpec(cpu=8, memory="32GB", disk="100GB"),
         priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        egress_allow=(f"{TOGETHER_JUDGE_HOST}:443",),
         description=f"#155 queue claimant for {route.endpoint} in {route.cluster}",
     )
     return str(child.job_id)

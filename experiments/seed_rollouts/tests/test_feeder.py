@@ -506,6 +506,7 @@ def test_claimant_uses_route_pi_bundle_when_configured():
     assert command[command.index("--shards-in-flight") + 1] == "4"
     assert command[command.index("--max-shards") + 1] == "4"
     assert "--report-sandbox-demand" in command
+    assert client.submit.call_args.kwargs["egress_allow"] == ("api.together.xyz:443",)
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():

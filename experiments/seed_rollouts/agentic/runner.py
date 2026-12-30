@@ -106,7 +106,8 @@ EPISODE_TIMEOUT = 7200.0
 """How long one agent episode may run; a task that needs longer is rare, and this bounds a stuck agent."""
 ATTEMPT_TIMEOUT = EPISODE_TIMEOUT + 600.0
 SANDBOX_ORG_KEYS = ACCOUNT_KEY_ENVS
-TOGETHER_JUDGE_BASE_URL = "https://api.together.xyz/v1"
+TOGETHER_JUDGE_HOST = "api.together.xyz"
+TOGETHER_JUDGE_BASE_URL = f"https://{TOGETHER_JUDGE_HOST}/v1"
 TOGETHER_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 
 
