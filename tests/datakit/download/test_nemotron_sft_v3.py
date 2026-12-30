@@ -68,6 +68,37 @@ def test_v3_chat_reconstruction_removes_absent_system_turn():
     assert restored["metadata"]["train_turns"] == [False, True]
 
 
+def test_v3_chat_reconstruction_matches_the_prompt_the_export_stripped(tmp_path, monkeypatch):
+    """The export hashes the prompt without its surrounding whitespace; the seed keeps it."""
+    prompt = "  Why does useHistory fail?\n"
+    source = tmp_path / "input" / "data" / "chat.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        json.dumps(
+            {
+                "uuid": "stripped-chat",
+                "metadata": {
+                    "seed_dataset": "allenai/WildChat-1M",
+                    "seed_prompt_sha256": hashlib.sha256(prompt.strip().encode()).hexdigest(),
+                },
+                "messages": [{"role": "user", "content": None}, {"role": "assistant", "content": "Answer"}],
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(
+        nemotron_chat_prompts,
+        "load_dataset",
+        lambda _dataset, **_kwargs: [{"conversation": [{"role": "user", "content": prompt}]}],
+    )
+
+    report = nemotron_chat_prompts.restore_chat_prompts(str(tmp_path / "input"), str(tmp_path / "output"))
+
+    restored = json.loads((tmp_path / "output" / "data" / "chat.jsonl").read_text())
+    assert restored["messages"][0]["content"] == prompt
+    assert report["prompts_unavailable"] == {}
+
+
 def test_v3_chat_reconstruction_leaves_a_prompt_the_seeds_no_longer_carry(tmp_path, monkeypatch):
     """A content-updated seed keeps its rows, withheld, for the chat conversion to filter."""
     source = tmp_path / "input" / "data" / "chat.jsonl"

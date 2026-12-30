@@ -49,6 +49,19 @@ def _protected_dataset(metadata: dict) -> str | None:
     return None
 
 
+def _prompt_digests(text: str) -> tuple[str, ...]:
+    """The digests one seed prompt answers to.
+
+    The export hashes the prompt without its surrounding whitespace, and the seeds carry
+    it verbatim, so a prompt matches on its exact text or on its stripped text.
+    """
+    digests = [hashlib.sha256(text.encode("utf-8")).hexdigest()]
+    stripped = text.strip()
+    if stripped != text:
+        digests.append(hashlib.sha256(stripped.encode("utf-8")).hexdigest())
+    return tuple(digests)
+
+
 def _needed_hashes(path: str) -> dict[str, set[str]]:
     needed = {dataset: set() for dataset in SEED_DATASET_REVISIONS}
     for row in load_jsonl(path):
@@ -93,10 +106,10 @@ def _replacement_prompts(
             system, first_user = _source_seed_prompts(row)
             if not isinstance(first_user, str):
                 continue
-            digest = hashlib.sha256(first_user.encode("utf-8")).hexdigest()
-            if digest in remaining:
-                replacements[(dataset, digest)] = system, first_user
-                remaining.remove(digest)
+            for digest in _prompt_digests(first_user):
+                if digest in remaining:
+                    replacements[(dataset, digest)] = system, first_user
+                    remaining.discard(digest)
             if not remaining:
                 break
         if remaining:
