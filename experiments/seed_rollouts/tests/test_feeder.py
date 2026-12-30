@@ -405,6 +405,16 @@ def test_extra_stream_fits_after_the_first_admission_and_other_routes(
     )
 
 
+def test_multiple_extra_streams_charge_each_slot_and_stop_at_queue_limit():
+    route = replace(MISTRAL, concurrency=8, max_starts_per_pass=4)
+    load = replace(WEST_LOAD, workers=10, running=62, waiting=1)
+    budget = {Account.DATA: 5, Account.EVAL: 16, Account.RL: 8}
+    order = (Account.DATA, Account.EVAL, Account.RL)
+
+    assert feeder.extra_stream_accounts(route, load, 16, 8, budget, order) == (Account.EVAL, Account.EVAL, Account.RL)
+    assert feeder.extra_stream_accounts(route, load, 16, 2, budget, order) == (Account.EVAL, Account.EVAL)
+
+
 def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
     route = replace(MISTRAL, running_per_worker=35, concurrency=8)
     load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)

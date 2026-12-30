@@ -338,7 +338,8 @@
         "endpoint": "/serve/teacher-mistral",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "max_starts_per_pass": 3
       },
       {
         "name": "mistral-rno-0205",
@@ -387,7 +388,8 @@
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-mistral-east02a-glmret-1045",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "max_starts_per_pass": 2
       },
       {
         "name": "mistral-west",
@@ -403,7 +405,8 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-mistral-west-0830",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "max_starts_per_pass": 2
       },
       {
         "name": "mistral-west-188",
@@ -430,7 +433,7 @@
         "running_per_worker": 16,
         "concurrency": 8,
         "fallback_min_concurrency": 2,
-        "max_starts_per_pass": 2
+        "max_starts_per_pass": 4
       },
       {
         "name": "deepseek-west",
@@ -471,7 +474,8 @@
         "endpoint": "/serve/teacher-deepseek-west-188",
         "running_per_worker": 16,
         "concurrency": 4,
-        "handoff": true
+        "handoff": true,
+        "max_starts_per_pass": 3
       },
       {
         "name": "ergo-rno",
@@ -480,7 +484,8 @@
         "endpoint": "/serve/teacher-ergo",
         "running_per_worker": 40,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "max_starts_per_pass": 3
       },
       {
         "name": "ergo-w1",
