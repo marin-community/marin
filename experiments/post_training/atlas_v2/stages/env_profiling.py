@@ -468,7 +468,9 @@ def _probe_once(
     carries the largest grid point so a control trial that also boots that machine (a grader
     collecting from the agent's, or a grader running in it) can start.
     """
-    stamped = tuple(stamp_sandbox_sizing(task, _probe_sizings(role, sizing)) for task in sample)
+    stamped = tuple(
+        stamp_sandbox_sizing(task, _probe_sizings(role, sizing, _other_role_environment(task, role))) for task in sample
+    )
     outcome = probe.probe(ProbeRequest(role=role, tasks=stamped, sizing=sizing))
     attempts.append(ProfileAttempt(role=role, sizing=sizing, outcome=outcome))
     return outcome
@@ -483,17 +485,37 @@ def _role_environment(task: TaskSpec, role: SandboxRole) -> EnvironmentRequireme
     return environment
 
 
-def _probe_sizings(role: SandboxRole, sizing: SandboxSizing) -> dict[SandboxRole, SandboxSizing]:
-    """The candidate sizing for the probed role and a non-limiting one for the other role."""
-    baseline = SandboxSizing(
-        resources=RESOURCE_GRID[-1],
-        network=NetworkPolicy.DENY,
-        offline_after_setup=False,
-        startup_timeout=STARTUP_TIMEOUT_GRID[-1],
-        turn_timeout=TURN_TIMEOUT_GRID[-1],
-    )
-    other = SandboxRole.GRADER if role is SandboxRole.AGENT else SandboxRole.AGENT
-    return {role: sizing, other: baseline}
+def _other_role(role: SandboxRole) -> SandboxRole:
+    """The role paired with this one on the same task."""
+    return SandboxRole.GRADER if role is SandboxRole.AGENT else SandboxRole.AGENT
+
+
+def _other_role_environment(task: TaskSpec, role: SandboxRole) -> EnvironmentRequirements | None:
+    """The environment the paired role runs in, or None when that role needs no machine."""
+    spec = embedded_taskcompendium_spec(task)
+    if spec is None:
+        return None
+    return sandbox_environment(spec, _other_role(role))
+
+
+def _probe_sizings(
+    role: SandboxRole, sizing: SandboxSizing, other_environment: EnvironmentRequirements | None
+) -> dict[SandboxRole, SandboxSizing]:
+    """The candidate sizing for the probed role and a non-limiting one for the paired role."""
+    sizings = {role: sizing}
+    if other_environment is not None:
+        sizings[_other_role(role)] = SandboxSizing(
+            resources=ResourcePoint(
+                cpus=RESOURCE_GRID[-1].cpus,
+                memory_mb=RESOURCE_GRID[-1].memory_mb,
+                storage_mb=RESOURCE_GRID[-1].storage_mb if image_backed(other_environment) else None,
+            ),
+            network=NetworkPolicy.DENY,
+            offline_after_setup=False,
+            startup_timeout=STARTUP_TIMEOUT_GRID[-1],
+            turn_timeout=TURN_TIMEOUT_GRID[-1],
+        )
+    return sizings
 
 
 def _probe_role_resources(
