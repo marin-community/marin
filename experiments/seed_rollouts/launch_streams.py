@@ -138,6 +138,7 @@ def queue_entrypoint(entry: dict) -> list[str]:
         *(["--discard-receipt-root", entry["discard_receipt_root"]] if entry.get("discard_receipt_root") else []),
         *(arg for source in entry.get("only_sources", ()) for arg in ("--only-source", source)),
         *(["--pi-bundle", entry["pi_bundle"]] if entry.get("pi_bundle") else []),
+        *(["--opencode-bundle", entry["opencode_bundle"]] if entry.get("opencode_bundle") else []),
         *(["--accept-observed-egress"] if entry.get("accept_observed_egress") else []),
         *(["--prioritize-sources"] if entry.get("prioritize_sources") else []),
         *(arg for pin in entry.get("source_pins", ()) for arg in ("--source-pin", *pin)),

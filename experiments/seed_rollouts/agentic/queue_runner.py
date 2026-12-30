@@ -16,6 +16,7 @@ path a static stream uses, so the two kinds of root are interchangeable mid-flig
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -38,6 +39,8 @@ from rigging import telemetry
 from rigging.filesystem.conditional_object import ConditionalObject, ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import default_worker_id
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.agents.bundle import register_bundle_loader
+from rolloutengine.agents.opencode.agent import OPENCODE_INSTALL
 from rolloutengine.agents.pi.install import register_pi_bundle
 from shellbox.backends.daytona.connection import Account
 
@@ -364,17 +367,44 @@ def run_worker(
     return finished
 
 
-def preload_pi_bundle(source: StoragePath, directory: Path) -> None:
-    """Stage a digest-pinned Pi bundle on the claimant before claiming work."""
+def pinned_bundle_digest(source: StoragePath, install_key: str, agent: str) -> str:
+    """Read the digest from a bundle path under its pinned install key."""
     digest = re.fullmatch(r"([0-9a-f]{64})\.tar\.gz", source.name)
     if digest is None:
-        raise ValueError("Pi bundle object must be named <sha256>.tar.gz")
-    if source.parent.name != PI_INSTALL.key:
-        raise ValueError("Pi bundle object must be stored under the runner's pinned install key")
+        raise ValueError(f"{agent} bundle object must be named <sha256>.tar.gz")
+    if source.parent.name != install_key:
+        raise ValueError(f"{agent} bundle object must be stored under the runner's pinned install key")
+    return digest[1]
+
+
+def download_bundle(source: StoragePath, directory: Path) -> Path:
+    """Stage a regional bundle on the claimant."""
     local_path = directory / source.name
     with source.open("rb") as incoming, local_path.open("wb") as local:
         shutil.copyfileobj(incoming, local)
-    register_pi_bundle(PI_INSTALL, local_path, digest[1])
+    return local_path
+
+
+def preload_pi_bundle(source: StoragePath, directory: Path) -> None:
+    """Stage a digest-pinned Pi bundle on the claimant before claiming work."""
+    digest = pinned_bundle_digest(source, PI_INSTALL.key, "Pi")
+    register_pi_bundle(PI_INSTALL, download_bundle(source, directory), digest)
+
+
+def download_opencode_bundle(source: StoragePath, directory: Path, digest: str) -> Path:
+    """Verify the staged bytes before the OpenCode harness can use them."""
+    path = download_bundle(source, directory)
+    with path.open("rb") as handle:
+        actual = hashlib.file_digest(handle, "sha256").hexdigest()
+    if actual != digest:
+        raise ValueError("OpenCode bundle SHA-256 does not match its object name")
+    return path
+
+
+def configure_opencode_bundle(source: StoragePath, directory: Path) -> None:
+    """Use the regional artifact when a claimant first handles an OpenCode shard."""
+    digest = pinned_bundle_digest(source, OPENCODE_INSTALL.key, "OpenCode")
+    register_bundle_loader(OPENCODE_INSTALL, partial(download_opencode_bundle, source, directory, digest))
 
 
 def main() -> None:
@@ -394,6 +424,9 @@ def main() -> None:
         "--accept-observed-egress", action="store_true", help="Audit Daytona egress and allow a measured OPEN guest."
     )
     parser.add_argument("--pi-bundle", help="Prebuilt Pi bundle URI ending in <install-key>/<sha256>.tar.gz.")
+    parser.add_argument(
+        "--opencode-bundle", help="Prebuilt OpenCode bundle URI ending in <install-key>/<sha256>.tar.gz."
+    )
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(
         "--shards-in-flight",
@@ -484,6 +517,9 @@ def main() -> None:
         if arguments.pi_bundle:
             directory = resources.enter_context(TemporaryDirectory(prefix="seed155-pi-"))
             preload_pi_bundle(StoragePath(arguments.pi_bundle), Path(directory))
+        if arguments.opencode_bundle:
+            directory = resources.enter_context(TemporaryDirectory(prefix="seed155-opencode-"))
+            configure_opencode_bundle(StoragePath(arguments.opencode_bundle), Path(directory))
         outcomes = [
             pool.submit(
                 run_worker,

@@ -158,6 +158,7 @@ class Route:
     handoff: bool = False
     queue_receipt: str | None = None
     pi_bundle: str | None = None
+    opencode_bundle: str | None = None
     fallback_min_concurrency: int | None = None
     max_starts_per_pass: int = 1
     shards_per_claimant: int = 1
@@ -915,6 +916,7 @@ def start_stream(
             "sandbox_org": account,
             "only_sources": sources,
             "pi_bundle": route.pi_bundle,
+            "opencode_bundle": route.opencode_bundle,
             "prioritize_sources": True,
             "route_stop_marker": handoff,
             "max_shards": shard_count,

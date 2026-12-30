@@ -23,6 +23,7 @@ import tarfile
 import tempfile
 import threading
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,7 @@ BUILD_TIMEOUT_SECONDS = 600
 _NODE_DIRNAME = "node"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _bundles: dict[str, Path] = {}
+_bundle_loaders: dict[str, Callable[[], Path]] = {}
 _bundle_lock = threading.Lock()
 
 
@@ -70,6 +72,12 @@ def bin_directory(directory: str) -> str:
     return f"{directory}/bin"
 
 
+def register_bundle_loader(bundle: NodeBundle, loader: Callable[[], Path]) -> None:
+    """Register a loader for a prebuilt bundle on a runner without public package access."""
+    with _bundle_lock:
+        _bundle_loaders[bundle.key] = loader
+
+
 def bundle_tarball(bundle: NodeBundle) -> Path:
     """The cached tarball of ``bundle``, built on this host on first use.
 
@@ -79,7 +87,8 @@ def bundle_tarball(bundle: NodeBundle) -> Path:
     with _bundle_lock:
         if (cached := _bundles.get(bundle.key)) is not None and cached.is_file():
             return cached
-        path = _build(bundle)
+        loader = _bundle_loaders.get(bundle.key)
+        path = loader() if loader is not None else _build(bundle)
         _bundles[bundle.key] = path
         return path
 

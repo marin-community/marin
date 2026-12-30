@@ -7,6 +7,7 @@ import hashlib
 
 import pytest
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.agents import bundle as node_bundle
 from rolloutengine.agents.pi import install as pi_install
 
 from experiments.seed_rollouts.agentic import queue_runner
@@ -46,6 +47,35 @@ def test_corrupted_pi_bundle_is_rejected_before_caching(tmp_path, monkeypatch):
         queue_runner.preload_pi_bundle(StoragePath(str(source)), destination)
 
     assert install.key not in register
+
+
+@pytest.mark.parametrize("corrupted", [False, True])
+def test_configured_opencode_bundle_works_without_external_package_access(tmp_path, monkeypatch, corrupted):
+    install = queue_runner.OPENCODE_INSTALL
+    monkeypatch.setattr(node_bundle, "_bundles", {})
+    monkeypatch.setattr(node_bundle, "_bundle_loaders", {})
+
+    def offline(*args, **kwargs):
+        pytest.fail("A configured OpenCode bundle must never fetch packages")
+
+    monkeypatch.setattr(node_bundle.urllib.request, "urlopen", offline)
+    payload = b"staged OpenCode release"
+    digest = hashlib.sha256(payload).hexdigest()
+    source = tmp_path / install.key / f"{digest}.tar.gz"
+    source.parent.mkdir()
+    source.write_bytes(b"corrupted OpenCode release" if corrupted else payload)
+    destination = tmp_path / "worker"
+    destination.mkdir()
+
+    queue_runner.configure_opencode_bundle(StoragePath(str(source)), destination)
+    assert not list(destination.iterdir())
+    if corrupted:
+        with pytest.raises(ValueError, match="SHA-256 does not match"):
+            node_bundle.bundle_tarball(install)
+    else:
+        assert node_bundle.bundle_tarball(install).read_bytes() == payload
+        source.unlink()
+        assert node_bundle.bundle_tarball(install).read_bytes() == payload
 
 
 def test_releases_a_shard_that_wrote_almost_nothing():
