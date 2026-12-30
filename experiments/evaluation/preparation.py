@@ -88,6 +88,11 @@ class EvaluationCorpusRecipe:
         return self.recipe.version
 
     @property
+    def versioned_recipe(self) -> CurationRecipe:
+        """Return the curation recipe at the version used to publish this corpus."""
+        return replace(self.recipe, version=self.version)
+
+    @property
     def dataset(self) -> RecipeSource:
         return self.recipe.source
 
@@ -151,8 +156,9 @@ def _build_run(
 
 
 def _publish(
-    dataset: EvaluationCorpusRecipe, recipe: CurationRecipe, options: PipelineOptions, identity: dict, run: EvaluationRun
+    dataset: EvaluationCorpusRecipe, options: PipelineOptions, identity: dict, run: EvaluationRun
 ) -> CampaignArtifact:
+    recipe = dataset.versioned_recipe
     validate_input_identity(recipe, options.inputs, identity)
     grader_environment = None
     if recipe.grader is not None:
@@ -200,7 +206,7 @@ def prepare_evaluation(
     """Publish the complete evaluation population without RL admission or model review."""
     dataset = source.config
     assert dataset is not None
-    curation = replace(dataset.recipe, version=dataset.version)
+    curation = dataset.versioned_recipe
     downloaded, auxiliary = source_downloads(curation, options)
     grader = None
     built = None
@@ -236,7 +242,7 @@ def prepare_evaluation(
         name=f"data/eval/{dataset.name}-{canonical_sha256(identity)[:16]}",
         version=EVALUATION_PIPELINE_VERSION,
         artifact_type=CampaignArtifact,
-        run=partial(_publish, dataset, curation, options, identity),
+        run=partial(_publish, dataset, options, identity),
         build_config=partial(_build_run, options, downloaded, auxiliary, grader),
         deps=(
             *((downloaded,) if downloaded is not None else ()),
