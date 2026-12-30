@@ -388,26 +388,6 @@ def test_plan_launch_separates_agent_and_non_agent_servers_with_distinct_concurr
     }
 
 
-def test_january_policy_runs_one_agent_benchmark_at_a_time_per_server(offline_hub, tmp_path):
-    model = prepare_model(MARIN_2027_01_11.baseline("marin-snowball-67b-a2b-v0.1"))
-    agents = {"tb2", "ot-tblite", "swebench-multilingual"}
-    chat = {"gpqa-diamond", "ifbench"}
-    plan = plan_launch(
-        MARIN_2027_01_11,
-        model,
-        baseline=True,
-        checkout=HEAD_CHECKOUT,
-        evaluations=agents | chat,
-        records_prefix=str(tmp_path / "records"),
-    )
-    concurrency = {
-        evaluation.identity.eval_ref.name: batch.max_concurrent
-        for batch in plan.batches
-        for evaluation in batch.evaluations
-    }
-    assert concurrency == {"tb2": 1, "ot-tblite": 1, "swebench-multilingual": 1, "gpqa-diamond": 4, "ifbench": 4}
-
-
 def test_run_id_round_trips_clean_and_dirty_checkouts():
     clean = PolicyRunId.make(
         version=POLICY.version,
@@ -648,20 +628,29 @@ def test_plan_launch_batch_produces_record_that_passes_check_record(qwen, tmp_pa
     assert check.verdict is Verdict.VALID, check.problems
 
 
-def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_concurrency(qwen, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("policy", "model_name", "eval_names", "limit"),
+    [
+        (replace(POLICY, evaluations_per_server=2), QWEN_NAME, {"aime24", "math500", "mrcr-32k"}, 2),
+        (MARIN_2027_01_11, "marin-snowball-67b-a2b-v0.1", {"tb2", "ot-tblite", "swebench-multilingual"}, 1),
+    ],
+    ids=["chat", "january-agents"],
+)
+def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_concurrency(
+    offline_hub, tmp_path, monkeypatch, policy, model_name, eval_names, limit
+):
     records = str(tmp_path / "records")
-    small_policy = replace(POLICY, evaluations_per_server=2)
-    eval_names = {"aime24", "math500", "mrcr-32k"}
+    model = prepare_model(policy.baseline(model_name))
     initial_plan = plan_launch(
-        small_policy,
-        qwen,
+        policy,
+        model,
         baseline=True,
         checkout=HEAD_CHECKOUT,
         evaluations=eval_names,
         records_prefix=records,
     )
     (batch,) = initial_plan.batches
-    assert len(batch.evaluations) == 3 > batch.max_concurrent == 2
+    assert len(batch.evaluations) == 3 > batch.max_concurrent == limit
 
     opening = threading.Event()
     allow_open = threading.Event()
@@ -710,8 +699,8 @@ def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             live = plan_launch(
-                small_policy,
-                qwen,
+                policy,
+                model,
                 baseline=True,
                 checkout=HEAD_CHECKOUT,
                 evaluations=eval_names,
@@ -730,7 +719,7 @@ def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_
 
     assert not errors
     assert sorted(ran) == sorted(eval_names)
-    assert peak_active <= 2
+    assert peak_active <= limit
 
 
 def test_policy_cli_launch_with_secret_refs_isolates_and_submits_without_insecure_opt_in(tmp_path, monkeypatch):
