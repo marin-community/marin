@@ -5,7 +5,6 @@
 
 import json
 import re
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -45,7 +44,8 @@ from taskforge.model.quality import (
 )
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
-from taskforge.stages.quality_contract import grader_contract_findings
+from taskforge.stages.quality_contract import grader_contract_findings, words
+from taskforge.stages.recall import recall_reference
 
 CANONICAL_REPLY = "solution/answer.txt"
 REQUIRE_CANONICAL_REPLY = "quality.require_canonical_reply"
@@ -70,6 +70,10 @@ EVAL_CUES = re.compile(
     r"|you (?:will|are going to|are being) (?:be )?(?:graded|scored|evaluated|tested)"
     r"|(?:the|our) (?:hidden |automated )?(?:grader|scorer|judge) (?:expects|checks|requires|will)"
     r"|(?:positive|negative|malformed) control)\b",
+    re.IGNORECASE,
+)
+WIKIDATA_CUE = re.compile(
+    r"\bWikidata\b|\b(?:item|property|entity|identifier|qid|pid)\s*(?:id\s*)?[:#]?\s*[QP]\d+\b|\bQ\d{5,}\b",
     re.IGNORECASE,
 )
 AUTHOR_SCAFFOLD = re.compile(
@@ -99,7 +103,6 @@ LEAK_CUES = re.compile(
 )
 CHOICES = re.compile(r"(?m)^\s*(?:\(?([A-J])[).:]|\[([A-J])\])[ \t]+([^\n]+)$")
 NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)")
-WORD = re.compile(r"[^\W_]+")
 OUTPUT_PATH = re.compile(
     r"\b(?:write|save|store|place)\s+(?:your|the)\s+(?:final\s+)?"
     r"(?:answer|output|result|response)\s+(?:to|at|in|as)\s+[`'\"]?(/[\w./-]+)",
@@ -110,10 +113,6 @@ OUTPUT_PATH = re.compile(
 def checked(check: QualityCheck, findings: Sequence[QualityFinding]) -> QualityResult:
     """Record the check result and up to twenty finding locations."""
     return QualityResult(check, QualityStatus.FAIL if findings else QualityStatus.PASS, tuple(findings[:MAX_FINDINGS]))
-
-
-def words(text: str) -> tuple[str, ...]:
-    return tuple(WORD.findall(unicodedata.normalize("NFKC", text).casefold()))
 
 
 def visible_text(task: TaskSpec) -> tuple[tuple[str, str], ...]:
@@ -255,6 +254,12 @@ def visible_leaks(
         reply = canonical_reply(task)
     except UnicodeDecodeError:
         reply = None  # The oracle check records the malformed artifact.
+    recall = recall_reference(task) if profile is QualityProfile.MRCR else None
+    recall_target = (
+        (TURN_LOCATION.format(recall.reply_index), recall.reply)
+        if recall is not None and reply == recall.prefix + recall.reply
+        else None
+    )
     answer_words = words(reply or "") if grid is None else ()
     width = min(len(answer_words), ANSWER_NGRAM_WORDS)
     windows = set()
@@ -268,7 +273,8 @@ def visible_leaks(
             leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
         tokens = words(content) if windows or rubric else ()
         if (grid is not None and visible_grid_answer(grid, content)) or (
-            windows
+            (location, content) != recall_target
+            and windows
             and any(" ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1))
         ):
             leaks.append(QualityFinding("canonical_reply_overlap", location))
@@ -292,6 +298,12 @@ def visible_checks(
         for location, content in visible
         if EVAL_CUES.search(content) or EVAL_LABELS.search(content)
     ]
+    if profile is QualityProfile.SHORT_ANSWER:
+        awareness.extend(
+            QualityFinding("visible_wikidata_source", location)
+            for location, content in visible
+            if WIKIDATA_CUE.search(content)
+        )
     awareness.extend(
         QualityFinding(AUTHORING_SCAFFOLD_RULE, location)
         for location, content in visible

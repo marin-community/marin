@@ -13,7 +13,14 @@ class QualityProfile(StrEnum):
     DEFAULT = "default"
     CLOSED_FORM = "closed_form"
     PROOF = "proof"
+    SHORT_ANSWER = "short_answer"
+    SCIENCE_SCALAR = "science_scalar"
+    IFBENCH = "ifbench"
+    RESEARCH_CHECKLIST = "research_checklist"
     PHYSICS = "physics"
+    MULTICHALLENGE = "multichallenge"
+    FACTS_GROUNDING = "facts_grounding"
+    MRCR = "mrcr"
 
 
 class QualityCheck(StrEnum):

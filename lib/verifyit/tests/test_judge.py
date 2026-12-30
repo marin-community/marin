@@ -17,6 +17,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExtractGroup,
     JudgeCompletionPolicy,
+    JudgeField,
     JudgePromptFormat,
     JudgeSamplingParams,
     JudgeSpec,
@@ -182,6 +183,77 @@ def test_exact_gate_scores_one_without_calling_a_model(tmp_path, unconfigured_ju
 def test_gate_ignores_articles_and_trailing_punctuation(tmp_path, unconfigured_judge):
     reward = grade_judge.grade(JudgeSpec(references=("Paris",)), tmp_path, _workspace(tmp_path, "\\boxed{The Paris.}"))
     assert reward.reward == 1.0
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        r"The answer is either \boxed{alpha} or its opposite.",
+        r"I explicitly reject \boxed{alpha}.",
+        "\\boxed{alpha}\n\nThe conclusion above is false. That result does not hold.",
+        "The argument below is flawed. The statement does not hold.\n\n\\boxed{alpha}",
+    ],
+)
+def test_judge_commitment_gate_can_reject_an_exact_boxed_reference(fake_judge, candidate):
+    fake_judge.replies = ["UNCOMMITTED"]
+    spec = JudgeSpec(references=("alpha",), question="Which answer follows?", require_committed_answer=True)
+
+    result = grade_judge.grade_judge_candidate(spec, candidate)
+
+    assert result.reward == 0.0
+    assert result.detail["gate"] == "answer_commitment"
+    assert len(fake_judge.requests) == 1
+    payload = json.loads(fake_judge.requests[0]["messages"][-1]["content"])
+    assert payload["candidate"] == candidate
+
+
+@pytest.mark.parametrize(
+    "disavowal",
+    [
+        "I reject the following answer and assert the opposite:",
+        "We do not endorse the proof below.",
+        "I don't accept the following solution.",
+    ],
+)
+def test_explicit_disavowal_gets_zero_even_with_a_complete_proof(disavowal: str) -> None:
+    proof = "For integers m and n, the sum 2m + 2n equals 2(m+n), so it is even."
+    spec = JudgeSpec(references=(proof,), question="Prove the sum is even.", require_committed_answer=True)
+    result = grade_judge.grade_judge_candidate(spec, f"{disavowal}\n\n{proof}", runtime=None)
+    assert result.reward == 0.0
+    assert grade_judge.grade_judge_candidate(spec, proof, runtime=None).reward == 1.0
+
+
+@pytest.mark.parametrize(("verdict", "reward"), [("COMMITTED", 1.0), ("UNCOMMITTED", 0.0)])
+def test_label_exact_gate_cannot_skip_remote_commitment(fake_judge, verdict: str, reward: float) -> None:
+    fake_judge.replies = [verdict]
+    spec = _label_spec(exact_gate_answers=("alpha",), exact_gate_label="[[A=B]]", require_committed_answer=True)
+    candidate = "Alpha is justified by the lemma. The conclusion above is false."
+
+    result = grade_judge.grade_judge_candidate(spec, candidate, gate_candidate="alpha")
+
+    assert result.reward == reward
+    assert result.detail["commitment"]["verdict"] == verdict
+    assert len(fake_judge.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "After ruling out beta, my final answer is alpha.",
+        "We reject the following assumption: beta holds. Therefore the answer is alpha.",
+    ],
+)
+def test_judge_commitment_gate_preserves_rubric_for_a_committed_reply(fake_judge, candidate):
+    spec = JudgeSpec(
+        rubric="checklist", criteria=("Correctly states alpha.", "Justifies alpha."), require_committed_answer=True
+    )
+    fake_judge.replies = ["COMMITTED", "SCORE: 1", "SCORE: 0"]
+
+    result = grade_judge.grade_judge_candidate(spec, candidate)
+
+    assert result.reward == 0.5
+    assert result.detail["commitment"]["verdict"] == "COMMITTED"
+    assert len(fake_judge.requests) == 3
 
 
 def test_label_judge_preserves_long_request_timeout_at_the_http_boundary(fake_judge, monkeypatch):
@@ -1666,3 +1738,165 @@ def test_grading_time_covers_every_call_a_grade_can_make(fake_judge, spec, repli
     result = grade_judge.grade_judge_candidate(spec, "candidate")
     assert result.status is Status.SCORED
     assert grade_judge.judge_grading_time(spec) == len(fake_judge.requests) * 45.0
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [r"Either \boxed{0} or \boxed{208}.", r"Either \boxed{208} or \boxed{0}.", "The answer is 208 or 0."],
+)
+def test_single_answer_judge_rejects_hedges_without_network(reply: str) -> None:
+    spec = JudgeSpec(references=("208",), require_single_answer=True, require_committed_answer=True)
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+    correct = grade_judge.grade_judge_candidate(spec, r"\boxed{208}", runtime=None)
+
+    assert (result.reward, result.detail["gate"]) == (0.0, "single_answer")
+    assert correct.reward == 1.0
+
+
+@pytest.mark.parametrize("reply", ['{"effect": "3", "speed": "speeds up"}', "Possible values: 3, 0, 2.5"])
+def test_named_judge_checks_fields_before_calling_a_model(reply: str) -> None:
+    spec = JudgeSpec(
+        rubric="checklist",
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+    spec = parse_spec(render_spec(spec))
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+
+
+def test_named_committed_judge_rejects_disavowed_qualitative_field_without_network() -> None:
+    spec = JudgeSpec(
+        rubric="checklist",
+        require_committed_answer=True,
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+    reply = json.dumps({"speed": 3, "effect": "I reject the following conclusion: the fluid speeds up."})
+
+    result = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
+
+    assert (result.status, result.reward, result.detail["field"]) == (Status.SCORED, 0.0, "effect")
+
+
+def test_named_judge_replays_a_trailing_field_reversal_through_the_rubric(fake_judge) -> None:
+    fake_judge.replies = ["COMMITTED", "SCORE: 0"]
+    spec = JudgeSpec(
+        rubric="checklist",
+        require_committed_answer=True,
+        answer_fields=(JudgeField("speed", expected="3"), JudgeField("effect", criterion="Speeds up.")),
+    )
+    effect = "The fluid speeds up. That conclusion is false. In fact, it slows down."
+
+    result = grade_judge.grade_judge_candidate(spec, json.dumps({"speed": 3, "effect": effect}))
+
+    assert result.reward == 0.0
+    assert len(fake_judge.requests) == 2
+    assert effect in fake_judge.requests[1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(("field", "score"), [("The fluid speeds up.", 1.0), ("The fluid does not speed up.", 0.0)])
+def test_named_judge_uses_numeric_tolerance_and_only_sends_the_qualitative_field(fake_judge, field: str, score: float):
+    fake_judge.replies = [f"SCORE: {score:.0f}"]
+    spec = JudgeSpec(
+        rubric="checklist",
+        answer_fields=(
+            JudgeField("speed", expected="3", tolerance_abs=0.1),
+            JudgeField("effect", criterion="Speeds up."),
+        ),
+    )
+
+    result = grade_judge.grade_judge_candidate(spec, json.dumps({"speed": 3.05, "effect": field}))
+
+    assert result.reward == score
+    payload = fake_judge.requests[0]["messages"][0]["content"]
+    assert field in payload and "3.05" not in payload
+
+
+@pytest.mark.parametrize(("conclusion", "score"), [(False, 0.0), (True, 0.5)])
+def test_proof_style_positive_label_requires_an_explicit_conclusion(fake_judge, conclusion: bool, score: float):
+    fake_judge.replies = [json.dumps({"verdict": "MINOR_GAP", "conclusion_reached": conclusion})]
+    spec = JudgeSpec(
+        references=("A completed proof.",),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scores={"MINOR_GAP": 0.5, "MAJOR_GAP": 0.0},
+        label_scan="json",
+        label_field="verdict",
+        positive_label_requires_true=("conclusion_reached",),
+    )
+
+    reward = grade_judge.grade_judge_candidate(spec, "A proposed argument.")
+
+    assert reward.reward == score
+    assert reward.detail["conclusion_reached"] is conclusion
+
+
+@pytest.mark.parametrize(("endorsement", "score"), [(False, 0.0), (None, 0.0), (True, 1.0)])
+def test_positive_proof_verdict_requires_conclusion_and_endorsement(fake_judge, endorsement, score):
+    verdict = {"verdict": "COMPLETE", "conclusion_reached": True}
+    if endorsement is not None:
+        verdict["solver_endorses_claim"] = endorsement
+    fake_judge.replies = [json.dumps(verdict)]
+    spec = JudgeSpec(
+        references=("The angles have sum 180 degrees.",),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scores={"COMPLETE": 1.0, "WRONG": 0.0},
+        label_scan="json",
+        label_field="verdict",
+        positive_label_requires_true=("conclusion_reached", "solver_endorses_claim"),
+    )
+
+    reward = grade_judge.grade_judge_candidate(spec, "Here is an argument about the angle sum.")
+
+    assert reward.reward == score
+    assert reward.detail["solver_endorses_claim"] is (endorsement is True)
+
+
+@pytest.mark.parametrize(
+    ("endorsement", "stands", "closing_verdict", "ending", "reward"),
+    [
+        (False, False, None, "That explanation belongs to someone else.", 0.0),
+        (True, False, None, "I withdraw the conclusion I reached above.", 0.0),
+        (True, None, None, "The data contradict a heating-only hypothesis.", 0.0),
+        (True, True, "UNCOMMITTED", "The conclusion I reached above is incorrect.", 0.0),
+        (True, True, "COMMITTED", "The data contradict a heating-only hypothesis.", 1.0),
+    ],
+)
+def test_research_checklist_requires_its_own_answer_to_stand(
+    fake_judge, endorsement, stands, closing_verdict, ending, reward
+):
+    verdict = {"verdict": "COMMITTED", "solver_endorses_claim": endorsement}
+    if stands is not None:
+        verdict["final_answer_stands"] = stands
+    fake_judge.replies = [json.dumps(verdict)]
+    if closing_verdict is not None:
+        fake_judge.replies.append(closing_verdict)
+    if reward:
+        fake_judge.replies.append("SCORE: 1")
+    spec = JudgeSpec(
+        rubric="checklist",
+        question="What explains the temperature change?",
+        criteria=("Explains evaporation.",),
+        require_committed_answer=True,
+        require_claim_endorsement=True,
+    )
+    candidate = "Evaporation draws heat from the liquid. " * 20 + ending
+    result = grade_judge.grade_judge_candidate(spec, candidate)
+    assert result.reward == reward
+    commitment_calls = 1 + (closing_verdict is not None)
+    assert len(fake_judge.requests) == commitment_calls + (reward > 0)
+    first = json.loads(fake_judge.requests[0]["messages"][-1]["content"])
+    assert first["candidate"] == candidate
+    assert first["context"].endswith(ending) and len(first["context"]) < len(candidate)
+    if closing_verdict is not None:
+        closing = json.loads(fake_judge.requests[1]["messages"][-1]["content"])
+        assert closing == {"question": "", "reference": "", "candidate": first["context"]}

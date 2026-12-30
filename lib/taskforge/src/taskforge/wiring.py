@@ -16,6 +16,7 @@ from iris.client.client import iris_ctx
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
+from rigging.secrets import require_secret
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
@@ -31,6 +32,7 @@ from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.tools import adversary_tools, standard_tools
+from taskforge.harness.tools.submit import SubmissionDraft
 from taskforge.harness.tools.validate import ValidateTool
 from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
@@ -46,6 +48,7 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.content_hash import digest
+from taskforge.model.quality import QualityProfile
 from taskforge.model.review import BandOutcome, BandRules, Budget
 from taskforge.model.workpiece import Submission
 from taskforge.policy import Policy, load_policy, resolution_lines
@@ -61,7 +64,17 @@ from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.stages.quality_contract import (
+    QUALITY_PROFILE,
+    prepare_binary_judge_draft,
+    prepare_numeric_fields_draft,
+    prepare_proof_draft,
+    prepare_research_draft,
+    prepare_short_answer_draft,
+)
 from taskforge.stages.rules import default_review
+
+HOSTED_JUDGE_URL = "judge.hosted_base_url"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +114,28 @@ class PooledEndpoint(EndpointSource):
 
     def current(self) -> GlmEndpoint:
         return replace(self.source.current(), pool=self.pool)
+
+
+def judge_endpoint(source: EndpointSource, policy: Policy) -> EndpointSource:
+    """Use a configured hosted endpoint or the judge pool on the supplied endpoint."""
+    pool = policy.setting("judge.pool", str)
+    url = policy.setting(HOSTED_JUDGE_URL, str)
+    secret_name = policy.setting("judge.hosted_secret_name", str)
+    if bool(url) != bool(secret_name):
+        raise ValueError("Set both judge.hosted_base_url and judge.hosted_secret_name")
+    if url:
+        parsed = httpx.URL(url)
+        if (
+            parsed.scheme != "https"
+            or not parsed.host
+            or not parsed.path.endswith("/v1")
+            or parsed.userinfo
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("judge.hosted_base_url must be a credential-free HTTPS URL ending in /v1")
+        return FixedEndpoint(GlmEndpoint(url, require_secret(secret_name), Pool(pool)))
+    return PooledEndpoint(source, Pool(pool))
 
 
 def install(ctx: Context, resources: Resources) -> None:
@@ -161,7 +196,8 @@ def build_resources(
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(machines, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
-    execution = digest((settings, command_timeout))
+    judge_url = policy.setting(HOSTED_JUDGE_URL, str)
+    execution = digest((settings, command_timeout, judge_url) if judge_url else (settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
     inference = {
@@ -169,7 +205,7 @@ def build_resources(
             client,
             digest(
                 (
-                    provider,
+                    {**provider, "hosted_judge": judge_url} if role == "judge" and judge_url else provider,
                     role,
                     policy.setting(f"{'solver' if role == 'judge' else role}.context_tokens", int),
                     policy.entries.get(f"{role}.pool", policy.setting("provider.pool", str)),
@@ -217,6 +253,14 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
     gate = partial(submit_gate, settings=settings, machines=machines)
+    prepare_task = {
+        QualityProfile.PROOF: prepare_proof_draft,
+        QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
+        QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
+        QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
+        QualityProfile.PHYSICS: prepare_numeric_fields_draft,
+        QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
+    }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),
         sampling,
@@ -234,20 +278,19 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
     }
     root = PurePosixPath(policy.setting("author.workdir", str))
     task_path, controls_path = str(root / "task.json"), str(root / "controls.json")
+    draft = SubmissionDraft(task_path, controls_path, gate, prepare_task)
     tools = {
         "author": standard_tools(
-            task_path=task_path,
-            controls_path=controls_path,
+            draft=draft,
             policy=policy,
             machines=machines,
             settings=settings,
-            gate=gate,
         )
     }
     if arm == "T":
         tools["author"] = {
             **tools["author"],
-            "validate": ValidateTool(gate, task_path, controls_path),
+            "validate": ValidateTool(draft),
         }
     tools.update(
         {
@@ -319,6 +362,7 @@ async def runtime(
         },
     )
     headers = {"x-api-key": parallel_api_key}
+    hosted_judge = bool(policy.setting(HOSTED_JUDGE_URL, str))
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         roles = (
@@ -331,9 +375,11 @@ async def runtime(
             provider = TypeAdapter(LLMProviderConfig).validate_python({**provider_fields, "model": model})
             role_source = replace(source, model=model) if isinstance(source, RelayEndpoint) else source
             if role == "judge":
-                role_source = PooledEndpoint(role_source, Pool(policy.setting("judge.pool", str)))
+                role_source = judge_endpoint(role_source, policy)
             logging.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
-            client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
+            client = await owned.enter_async_context(
+                GlmClient(role_source, provider, limit_output=role == "judge" and hosted_judge)
+            )
             clients[role] = WaitingBackend(
                 client,
                 policy.setting("provider.unavailable_wait", float),

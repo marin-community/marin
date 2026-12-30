@@ -107,6 +107,8 @@ def verifyit_mode_findings(task: TaskSpec, modes: tuple[str, ...]) -> tuple[Qual
             resource.path.endswith((".py", ".sh", ".bash", ".js", ".pl", ".rb")) for resource in task.resources.verifier
         ):
             return (QualityFinding("verifyit_judge_has_executable_resources", "resources.verifier"),)
+        if not spec.require_committed_answer:
+            return (QualityFinding("verifyit_judge_commitment_required", "grader.parameters.require_committed_answer"),)
     if isinstance(spec, StdioSpec) and spec.special_judge is not None:
         return (QualityFinding("verifyit_custom_scorer", "grader.parameters.special_judge"),)
     return ()

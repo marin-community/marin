@@ -9,7 +9,7 @@ from enum import StrEnum
 from functools import partial
 
 from pydantic import TypeAdapter, ValidationError
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, judge_spec
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import ContextExceeded, Hold, Restart, Transient
@@ -35,6 +35,8 @@ class CueRule(StrEnum):
     PAPER_DEPENDENCE = "paper_dependence"
     FORMULA_SUBSTITUTION = "formula_substitution"
     TEXTBOOK_RESULT = "textbook_result"
+    CRITERION_REQUESTED = "criterion_requested"
+    CRITERION_OUTSIDE_PROMPT = "criterion_outside_prompt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +47,7 @@ class CueFinding:
 
 CUE_FINDINGS = TypeAdapter(tuple[CueFinding, ...])
 QUALITY_JUDGE_SCOPE = "quality-judge"
+CHECKLIST_RULES = frozenset({CueRule.CRITERION_REQUESTED, CueRule.CRITERION_OUTSIDE_PROMPT})
 
 
 async def semantic_cues(
@@ -56,19 +59,41 @@ async def semantic_cues(
     document_only: bool,
     profile: QualityProfile = QualityProfile.DEFAULT,
 ) -> QualityResult:
+    check_checklist = profile is QualityProfile.RESEARCH_CHECKLIST
     if client is None:
-        return unmeasured_cues("no_review_model")
+        return unmeasured_cues("no_review_model", required=check_checklist)
     visible = visible_text(task)
+    judge = judge_spec(task.grader) if check_checklist else None
+    criteria = (
+        tuple((f"grader.parameters.criteria[{index}]", criterion) for index, criterion in enumerate(judge.criteria))
+        if judge is not None
+        else ()
+    )
+    if check_checklist and not criteria:
+        return unmeasured_cues("missing_checklist_criteria", required=True)
+    passages = (*visible, *criteria)
     instructions = prompt.render(document_only=str(document_only).lower(), profile=profile)
     request = InferenceRequest(
         (
             Message(Role.SYSTEM, instructions),
             Message(
-                Role.USER, json.dumps([{"index": index, "content": text} for index, (_, text) in enumerate(visible)])
+                Role.USER,
+                json.dumps(
+                    [
+                        (
+                            {"index": index, "content": text}
+                            if index < len(visible)
+                            else {"index": index, "private_criterion": text}
+                        )
+                        for index, (_, text) in enumerate(passages)
+                    ]
+                ),
             ),
         ),
         (),
-        LLMPolicy(max_tokens=2048, reasoning_effort=ReasoningEffort.LOW, temperature=0.0, max_continuations=0),
+        LLMPolicy(
+            max_tokens=2048, reasoning_effort=ReasoningEffort.LOW, temperature=0.0, top_p=1.0, max_continuations=0
+        ),
     )
     completion = None
     reason = "incomplete_review"
@@ -82,19 +107,20 @@ async def semantic_cues(
     except* (Hold, Restart, Transient):
         reason = "review_model_unavailable"
     if completion is None or completion.finish_reason is not FinishReason.STOP:
-        return unmeasured_cues(reason)
+        return unmeasured_cues(reason, required=check_checklist)
     try:
         findings = CUE_FINDINGS.validate_json(completion.content)
     except ValidationError:
-        return unmeasured_cues("invalid_review_json")
-    if any(not 0 <= finding.index < len(visible) for finding in findings):
-        return unmeasured_cues("invalid_review_location")
+        return unmeasured_cues("invalid_review_json", required=check_checklist)
+    if problem := cue_response_problem(findings, len(visible), len(passages)):
+        return unmeasured_cues(problem, required=check_checklist)
     return checked(
         QualityCheck.SEMANTIC_CUES,
         tuple(
-            QualityFinding(finding.rule.value, visible[finding.index][0])
+            QualityFinding(finding.rule.value, passages[finding.index][0])
             for finding in dict.fromkeys(findings)
-            if (not document_only or finding.rule is not CueRule.KNOWLEDGE_SCOPE)
+            if finding.rule is not CueRule.CRITERION_REQUESTED
+            and (not document_only or finding.rule is not CueRule.KNOWLEDGE_SCOPE)
             and (
                 profile is QualityProfile.PHYSICS
                 or finding.rule not in {CueRule.PAPER_DEPENDENCE, CueRule.FORMULA_SUBSTITUTION}
@@ -107,8 +133,21 @@ async def semantic_cues(
     )
 
 
-def unmeasured_cues(reason: str) -> QualityResult:
-    return QualityResult(QualityCheck.SEMANTIC_CUES, QualityStatus.UNMEASURED, (QualityFinding(reason, "cue review"),))
+def cue_response_problem(findings: tuple[CueFinding, ...], visible: int, total: int) -> str | None:
+    if any(
+        not 0 <= finding.index < total or (finding.rule in CHECKLIST_RULES) != (finding.index >= visible)
+        for finding in findings
+    ):
+        return "invalid_review_location"
+    reviewed = sorted(finding.index for finding in findings if finding.rule in CHECKLIST_RULES)
+    if reviewed != list(range(visible, total)):
+        return "incomplete_checklist_review"
+    return None
+
+
+def unmeasured_cues(reason: str, *, required: bool = False) -> QualityResult:
+    status = QualityStatus.FAIL if required else QualityStatus.UNMEASURED
+    return QualityResult(QualityCheck.SEMANTIC_CUES, status, (QualityFinding(reason, "cue review"),))
 
 
 def split_semantic_checks(result: QualityResult, profile: QualityProfile) -> tuple[QualityResult, ...]:

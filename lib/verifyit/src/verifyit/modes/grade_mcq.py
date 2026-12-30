@@ -22,6 +22,7 @@ from verifyit.modes.extract import (
     BOLD_MARKERS,
     BOXED,
     EMPHASIS,
+    boxed_spans,
     brace_end,
     collapse_whitespace,
     extract_boxed,
@@ -65,29 +66,16 @@ _LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
 _EMPHASIS_MARKS = re.compile("|".join(BOLD_MARKERS))
 
 
-def _boxed_spans(text: str) -> list[tuple[int, int]]:
-    """Start and end index of each outermost brace-balanced ``\\boxed{...}`` in ``text``, in order."""
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    while (start := text.find(BOXED, pos)) >= 0:
-        end = brace_end(text, start + len(BOXED))
-        if end < 0:
-            break
-        spans.append((start, end + 1))
-        pos = end + 1
-    return spans
-
-
 def _all_boxed(text: str) -> list[str]:
     """Brace-balanced contents of each outermost ``\\boxed{...}`` in ``text``, in order."""
-    return [text[start + len(BOXED) : end - 1].strip() for start, end in _boxed_spans(text)]
+    return [text[start + len(BOXED) : end - 1].strip() for start, end in boxed_spans(text)]
 
 
 def _strip_boxed(text: str) -> str:
     """``text`` with every ``\\boxed{...}`` removed."""
     pieces: list[str] = []
     pos = 0
-    for start, end in _boxed_spans(text):
+    for start, end in boxed_spans(text):
         pieces.append(text[pos:start])
         pos = end
     pieces.append(text[pos:])
