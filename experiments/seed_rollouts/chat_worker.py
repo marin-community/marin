@@ -18,6 +18,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 
+from experiments.seed_rollouts.hublot.source_intent import SFT_ONLY_SOURCES
 from experiments.seed_rollouts.source_holds import CHAT_ADMISSION_BLOCKED_SOURCES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -30,6 +31,7 @@ ENDPOINT_POLL_SECONDS = 20
 FAST_FAILURE_LIMIT = 3
 FAST_FAILURE_SECONDS = 120
 RETRY_EVERY_SHARDS = 10
+BLOCKED_CHAT_SOURCES = SFT_ONLY_SOURCES.union(CHAT_ADMISSION_BLOCKED_SOURCES)
 
 
 def read_json(path: str) -> dict:
@@ -245,7 +247,7 @@ def main() -> None:
     for index, entry in enumerate(slot_queue["shards"], start=1):
         if handed_off():
             return
-        if rows[entry["shard_id"]].source in CHAT_ADMISSION_BLOCKED_SOURCES:
+        if rows[entry["shard_id"]].source in BLOCKED_CHAT_SOURCES:
             logger.warning("slot %s skipped held shard %s", slot, entry["shard_id"])
             continue
         done = work(entry, 1)
