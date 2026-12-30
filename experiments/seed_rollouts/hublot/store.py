@@ -2157,39 +2157,36 @@ class SeedRolloutStore:
                 FROM ranked p
                 LEFT JOIN matched_overlays original ON original.raw_id = p.raw_id
                 WHERE p.rn = 1
-            ), protected_selection AS (
-                SELECT COALESCE(
-                    CASE WHEN chosen.mode = 'agentic' AND written.mtime >= protection.cutoff THEN (
-                        SELECT prior.rowid
-                        FROM rollout_rows prior
-                        JOIN indexed_files prior_file ON prior_file.path = prior.parquet_path
-                        LEFT JOIN shards prior_shard ON prior_shard.shard_id = prior.shard_id
-                        LEFT JOIN shards prior_file_shard ON prior_file_shard.shard_id = prior_file.shard_id
-                        LEFT JOIN matched_overlays correction ON correction.raw_id = prior.rowid
-                        LEFT JOIN audited_training_exclusions quarantine
-                            ON quarantine.shard_id = prior.shard_id AND quarantine.pool_task_key = prior.pool_task_key
-                           AND quarantine.source = prior.source
-                        WHERE prior.pool_task_key = chosen.pool_task_key AND prior.teacher = chosen.teacher
-                          AND prior.mode = chosen.mode AND prior.source = chosen.source
-                          AND prior.task_id = chosen.task_id AND prior.teacher_revision IS chosen.teacher_revision
-                          AND prior.parquet_path != chosen.parquet_path
-                          AND prior_file.mtime < protection.cutoff
-                          AND prior.training_exclusion_reason IS NULL AND quarantine.shard_id IS NULL
-                          AND typeof(CASE WHEN correction.release IS NULL THEN prior.grade
-                                          ELSE correction.canonical_grade END) IN ('integer', 'real')
-                        ORDER BY COALESCE(prior_shard.in_manifest, prior_file_shard.in_manifest, 0) DESC,
-                                 COALESCE(prior_shard.manifest_version, prior_file_shard.manifest_version, 0) DESC,
-                                 prior.shard_revision DESC, prior_file.mtime DESC, prior.parquet_path DESC,
-                                 prior.row_index DESC
-                        LIMIT 1
-                    ) END,
-                    selected.raw_id
-                ) AS raw_id
-                FROM selected
-                JOIN rollout_rows chosen ON chosen.rowid = selected.raw_id
-                LEFT JOIN indexed_files written ON written.path = chosen.parquet_path
-                LEFT JOIN shards chosen_shard ON chosen_shard.shard_id = chosen.shard_id
-                LEFT JOIN legacy_grade_cutoffs protection ON protection.root = chosen_shard.root
+            ), protected_repeats AS MATERIALIZED (
+                SELECT chosen.rowid AS copied_id, (
+                    SELECT prior.rowid
+                    FROM rollout_rows prior
+                    JOIN indexed_files prior_file ON prior_file.path = prior.parquet_path
+                    LEFT JOIN shards prior_shard ON prior_shard.shard_id = prior.shard_id
+                    LEFT JOIN shards prior_file_shard ON prior_file_shard.shard_id = prior_file.shard_id
+                    LEFT JOIN matched_overlays correction ON correction.raw_id = prior.rowid
+                    LEFT JOIN audited_training_exclusions quarantine
+                        ON quarantine.shard_id = prior.shard_id AND quarantine.pool_task_key = prior.pool_task_key
+                       AND quarantine.source = prior.source
+                    WHERE prior.pool_task_key = chosen.pool_task_key AND prior.teacher = chosen.teacher
+                      AND prior.mode = chosen.mode AND prior.source = chosen.source
+                      AND prior.task_id = chosen.task_id AND prior.teacher_revision IS chosen.teacher_revision
+                      AND prior.parquet_path != chosen.parquet_path
+                      AND prior_file.mtime < protection.cutoff
+                      AND prior.training_exclusion_reason IS NULL AND quarantine.shard_id IS NULL
+                      AND typeof(CASE WHEN correction.release IS NULL THEN prior.grade
+                                      ELSE correction.canonical_grade END) IN ('integer', 'real')
+                    ORDER BY COALESCE(prior_shard.in_manifest, prior_file_shard.in_manifest, 0) DESC,
+                             COALESCE(prior_shard.manifest_version, prior_file_shard.manifest_version, 0) DESC,
+                             prior.shard_revision DESC, prior_file.mtime DESC, prior.parquet_path DESC,
+                             prior.row_index DESC
+                    LIMIT 1
+                ) AS prior_id
+                FROM legacy_grade_cutoffs protection
+                CROSS JOIN shards chosen_shard ON protection.root = chosen_shard.root
+                CROSS JOIN rollout_rows chosen ON chosen.shard_id = chosen_shard.shard_id
+                JOIN indexed_files written ON written.path = chosen.parquet_path
+                WHERE chosen.mode = 'agentic' AND written.mtime >= protection.cutoff
             ), canonical_rows AS (
                 SELECT r.*,
                        CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END AS reward,
@@ -2198,8 +2195,9 @@ class SeedRolloutStore:
                            AS resolved_error_class,
                        o.superseded_grade, o.superseded_outcome, o.release,
                        r.stop_reason IN ({length_stop_parameters}) AS length_stop
-                FROM protected_selection
-                JOIN rollout_rows r ON r.rowid = protected_selection.raw_id
+                FROM selected
+                LEFT JOIN protected_repeats ON protected_repeats.copied_id = selected.raw_id
+                JOIN rollout_rows r ON r.rowid = COALESCE(protected_repeats.prior_id, selected.raw_id)
                 LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
             )
             INSERT INTO rollouts (
