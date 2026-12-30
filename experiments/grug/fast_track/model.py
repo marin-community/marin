@@ -407,7 +407,7 @@ class GrugModelConfig:
     """Block AttnRes closes a block every two layers at any depth: starts ``0, 2, 4, ...``, so an odd last layer is
     a block of its own. Replaces ``attn_res_num_blocks``; excludes ``attn_res_block_starts``."""
     attn_res_score_scale: bool = False
-    """Scale every AttnRes gate's source logits by ``1/sqrt(hidden_dim)`` (Inkling 2: ``q . rms_norm(source) / sqrt(D)``),
+    """Scale every AttnRes gate's source logits by ``1/sqrt(hidden_dim)`` (Inkling 2: ``q . rms_norm(src) / sqrt(D)``),
     applied to the queries in the forward pass. The logged ``attn_res_query_norm`` stats are of the scaled queries,
     so they compare directly with unscaled runs."""
     attn_res_normalize_values: bool = False
