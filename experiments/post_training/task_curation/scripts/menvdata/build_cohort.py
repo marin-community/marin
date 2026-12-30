@@ -101,7 +101,11 @@ def _record(line: str) -> str:
 def serialize(document: dict) -> list[str]:
     """The cohort document as one record per line, so a log round trip is lossless."""
     lines = [
-        "META " + json.dumps({key: document[key] for key in ("upstream", "revision", "contributor_handle", "contributor_archive")}, sort_keys=True)
+        "META "
+        + json.dumps(
+            {key: document[key] for key in ("upstream", "revision", "contributor_handle", "contributor_archive")},
+            sort_keys=True,
+        )
     ]
     for language, ids in sorted(document["candidate_instance_ids"].items()):
         for instance in ids:

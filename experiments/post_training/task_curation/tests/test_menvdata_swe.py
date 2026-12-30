@@ -88,7 +88,8 @@ def _resources(task) -> dict[str, bytes]:
 
 def test_conversion_binds_the_rows_image_digest_and_workspace_patch_path():
     task = _task()
-    assert task.id == _retained_id("C")
+    assert task.id == "row-1"
+    assert task.labels["instance_id"] == _retained_id("C")
     assert task.environment_requirements.docker_image == f"{_image()}@{LOCKED_DIGEST}"
     assert task.answer_type is AnswerType.WORKSPACE_STATE
     assert task.output_paths == (menvdata_swe.SUBMISSION_PATH,)

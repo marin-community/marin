@@ -279,7 +279,8 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
 
     environment = _environment(image, base_commit)
     return TaskSpec(
-        id=instance_id,
+        # The pipeline owns the task identity; the row's own instance id rides in the labels.
+        id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=problem_statement),)),
         environment_requirements=environment,
