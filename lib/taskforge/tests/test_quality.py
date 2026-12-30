@@ -17,13 +17,13 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import StructuredExactSpec
+from verifyit.spec import ExactSpec, StructuredExactSpec
 
 from taskforge.model.controls import Candidate, Control, ControlKind, RewardBand
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityStatus
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
-from taskforge.stages.quality import CANONICAL_REPLY, oracle_check, task_quality, visible_leaks
+from taskforge.stages.quality import CANONICAL_REPLY, oracle_check, task_quality, visible_leaks, visible_text
 
 
 def test_script_paths_checked_against_runtime_mounts() -> None:
@@ -124,3 +124,45 @@ def test_grid_answer_leak_requires_the_complete_visible_grid(visible: str, leaks
     )
     findings = visible_leaks(task, (("training illustration", visible),)).findings
     assert findings == ((QualityFinding("canonical_reply_overlap", "training illustration"),) if leaks else ())
+
+
+def test_recall_leak_check_allows_only_the_selected_historical_reply() -> None:
+    request = TextMessage(role="user", content="Write a short story about a railway station.")
+    target = "The last train carried the station clerk past a frozen orchard where its signal lamps faded in the mist."
+    reply = TextMessage(role="assistant", content=target)
+    final = TextMessage(
+        role="user",
+        content=(
+            "Prepend bdc29edca2be directly to response 1 among the short story requests about a railway station. "
+            "Reproduce that response verbatim and output nothing else."
+        ),
+    )
+    answer = "bdc29edca2be" + target
+    task = arithmetic_task(
+        grader=verifyit_package(ExactSpec((answer,), required_prefix="bdc29edca2be")).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, answer.encode()),)),
+    )
+    task = task.model_copy(
+        update={
+            "context": task.context.model_copy(
+                update={
+                    "events": (
+                        request,
+                        reply,
+                        TextMessage(role="user", content="Write a journal about a railway station."),
+                        TextMessage(role="assistant", content="The morning timetable listed six arrivals."),
+                        request,
+                        TextMessage(role="assistant", content="The repair crew heard the evening whistle."),
+                        final,
+                    )
+                }
+            )
+        }
+    )
+    visible = visible_text(task)
+    assert visible_leaks(task, visible, profile=QualityProfile.MRCR).status is QualityStatus.PASS
+    assert visible_leaks(task, visible).findings == (QualityFinding("canonical_reply_overlap", "context.events[1]"),)
+    with_leak = (*visible, ("extra.txt", answer))
+    assert visible_leaks(task, with_leak, profile=QualityProfile.MRCR).findings == (
+        QualityFinding("canonical_reply_overlap", "extra.txt"),
+    )

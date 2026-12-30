@@ -21,6 +21,7 @@ class RecallReference:
     prefix: str
     reply: str
     other_reply: str
+    reply_index: int
 
 
 def recall_reference(task: TaskSpec) -> RecallReference | None:
@@ -38,7 +39,7 @@ def recall_reference(task: TaskSpec) -> RecallReference | None:
     match_key = (final["format"], final["topic"])
     matches = []
     has_near_distractor = False
-    for request, response in zip(events[:-1:2], events[1::2], strict=True):
+    for index, (request, response) in enumerate(zip(events[:-1:2], events[1::2], strict=True)):
         if (
             not isinstance(request, TextMessage)
             or not isinstance(response, TextMessage)
@@ -52,11 +53,12 @@ def recall_reference(task: TaskSpec) -> RecallReference | None:
             return None
         key = (match["format"], match["topic"])
         if key == match_key:
-            matches.append(response.content)
+            matches.append((index * 2 + 1, response.content))
         elif (key[0] == match_key[0]) != (key[1] == match_key[1]):
             has_near_distractor = True
     ordinal = int(final["ordinal"])
-    distinct = {" ".join(reply.casefold().split()) for reply in matches}
+    distinct = {" ".join(reply.casefold().split()) for _, reply in matches}
     if len(matches) < 2 or len(distinct) != len(matches) or ordinal > len(matches) or not has_near_distractor:
         return None
-    return RecallReference(final["prefix"], matches[ordinal - 1], matches[ordinal % len(matches)])
+    index, reply = matches[ordinal - 1]
+    return RecallReference(final["prefix"], reply, matches[ordinal % len(matches)][1], index)
