@@ -146,6 +146,18 @@ SHARED_NEURON_ABLATION: tuple[np.ndarray, np.ndarray] | None = None
 shared-expert ReLU^2 activations where ``mask`` is 1 are replaced by ``value`` (needs a placement other than
 ``overlap``, which does not report the shared pre-activations)."""
 ACT_MLP_IN = f"{_LAYER_KNOB_PREFIX}act_mlp_in"
+SUBLAYER_SCALE: jax.Array | None = None
+"""Set (traced) by ``layer_mechanics_probe``: ``[num_layers, 2]`` multipliers on each layer's attention and MLP
+outputs (0 ablates the sublayer)."""
+HEAD_SCALE: jax.Array | None = None
+"""Set (traced) by ``layer_mechanics_probe``: ``[num_layers, num_heads]`` multipliers on each attention head's gated
+output, ahead of the output projection (MLA and KDA layers)."""
+HEAD_DLA_DIRECTION: jax.Array | None = None
+"""Set (traced) by ``layer_mechanics_probe``: ``[B, S, D]``; every attention layer then reports ``HEAD_DLA_STAT``,
+``[B, S, H]``, each head's output (through its ``w_o`` rows) dotted with this direction."""
+HEAD_DLA_STAT = f"{_LAYER_KNOB_PREFIX}head_dla"
+_LAYER_HEAD_SCALE: jax.Array | None = None
+"""The current layer's ``HEAD_SCALE`` row, set around its attention branch."""
 ATTN_PROBE_STAT = f"{PROBE_STAT}attn"
 ATTN_PROBE_KEYS = 2048
 
@@ -1850,6 +1862,8 @@ class CausalSelfAttention(eqx.Module):
             if self.w_o is None:
                 raise ValueError("head_probe does not support switchhead_experts or attn_latent_o")
             stats[HEAD_PROBE_STAT] = _head_output_stats(head_probe_attn, gate, attn_out, self.w_o)
+        if self.w_o is not None:
+            attn_out = _probe_heads(attn_out, self.w_o, stats)
         # Merge heads (and SwitchHead experts) into hidden dim while keeping model-axis sharding for w_o.
         attn_out = jnp.reshape(
             attn_out,
@@ -1859,6 +1873,21 @@ class CausalSelfAttention(eqx.Module):
         assert self.w_o is not None
         # Under an MXFP8 ``fp8_recipe`` the output projection is MXFP8 like q/k/v (as in moe_hero_ep).
         return _proj(self.cfg, attn_out, self.w_o, out_sharding=batch_spec), stats
+
+
+def _probe_heads(o: Float[Array, "B S N H"], w_o: jax.Array, stats: dict[str, jax.Array]) -> Float[Array, "B S N H"]:
+    """``o`` with the current layer's ``HEAD_SCALE`` row applied, recording ``HEAD_DLA_STAT`` under
+    ``HEAD_DLA_DIRECTION``."""
+    if _LAYER_HEAD_SCALE is not None:
+        o = o * _LAYER_HEAD_SCALE.astype(o.dtype)[None, None, :, None]
+    if HEAD_DLA_DIRECTION is not None:
+        n, h = o.shape[2], o.shape[3]
+        w = reshard(w_o, P(None, None)).astype(jnp.float32).reshape(n, h, -1)
+        direction = reshard(HEAD_DLA_DIRECTION.astype(jnp.float32), P(_BATCH_AXES, None, None))
+        read = jnp.einsum("bsD,nhD->bsnh", direction, w, out_sharding=P(_BATCH_AXES, None, None, None))
+        o32 = reshard(o.astype(jnp.float32), P(_BATCH_AXES, None, None, None))
+        stats[HEAD_DLA_STAT] = jnp.sum(o32 * read, axis=-1)
+    return o
 
 
 # FoX key bias channels: a bf16 hi/mid/lo split of -c_j (bf16 alone is off by ~|c| * 2^-9 logits; with three
@@ -2296,6 +2325,9 @@ class KimiDeltaAttention(eqx.Module):
             gate_heads = gate_heads * head_keep[..., None].astype(gate.dtype)
             gate = rearrange(gate_heads, "... n d -> ... (n d)")
         o = o * gate
+        if _LAYER_HEAD_SCALE is not None or HEAD_DLA_DIRECTION is not None:
+            o_heads = _probe_heads(rearrange(o, "... (n d) -> ... n d", d=head_dim), self.w_o, stats)
+            o = jnp.reshape(o_heads, (b, s, cfg.num_heads * head_dim), out_sharding=P(_BATCH_AXES, None, "model"))
         out = _proj(cfg, o, self.w_o, out_sharding=_batch_spec())
         return out, stats
 
@@ -4657,20 +4689,28 @@ def _attn_res_attn_sublayer(
         kv_gate = 2 * cfg.num_layers + (cfg.num_layers if cfg.attn_res_shared_query else 0) + layer_index
         h_kv, _, _ = mix(None, kv_gate, False, leading_sources_only=True)
         kv_input = layer._attn_input(h_kv)
-    attn_out, attn_stats = attn_branch(
-        layer,
-        h,
-        mask,
-        use_long,
-        use_long,
-        token_ids,
-        kv_share,
-        (None),
-        (),
-        kda_ablation,
-        physical in (),
-        kv_input,
-    )
+    global _LAYER_HEAD_SCALE
+    previous_head_scale = _LAYER_HEAD_SCALE
+    _LAYER_HEAD_SCALE = None if HEAD_SCALE is None else HEAD_SCALE[physical]
+    try:
+        attn_out, attn_stats = attn_branch(
+            layer,
+            h,
+            mask,
+            use_long,
+            use_long,
+            token_ids,
+            kv_share,
+            (None),
+            (),
+            kda_ablation,
+            physical in (),
+            kv_input,
+        )
+    finally:
+        _LAYER_HEAD_SCALE = previous_head_scale
+    if SUBLAYER_SCALE is not None:
+        attn_out = attn_out * SUBLAYER_SCALE[physical, 0].astype(attn_out.dtype)
     attn_out = _sublayer_dropout(cfg, attn_out, noise_key, _ATTN_DROPOUT_SALT)
     skip_keep = None if logit_bias is None else logit_bias.get(_SKIP_KEEP)
     if skip_keep is not None:
@@ -4712,6 +4752,8 @@ def _attn_res_mlp_sublayer(
     mlp_out, router_stats = layer.mlp_branch(h, mask, **shared_kwargs, **route)
     if SHARED_NEURON_ABLATION is not None:
         mlp_out = _ablate_shared_neurons(layer, mlp_out, router_stats[_SHARED_PRE], physical)
+    if SUBLAYER_SCALE is not None:
+        mlp_out = mlp_out * SUBLAYER_SCALE[physical, 1].astype(mlp_out.dtype)
     mem_out, mem_stats = _memory_branch(h, logit_bias)
     if mem_out is not None:
         mlp_out = mlp_out + mem_out
