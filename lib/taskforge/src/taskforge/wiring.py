@@ -156,7 +156,7 @@ class PooledEndpoint(EndpointSource):
 
 
 def judge_endpoint(source: EndpointSource, policy: Policy) -> EndpointSource:
-    """Select the judge transport without changing the teacher or solver endpoint."""
+    """Use a configured hosted endpoint or the judge pool on the supplied endpoint."""
     pool = policy.setting("judge.pool", str)
     url = policy.setting(HOSTED_JUDGE_URL, str)
     secret_name = policy.setting("judge.hosted_secret_name", str)
@@ -173,7 +173,7 @@ def judge_endpoint(source: EndpointSource, policy: Policy) -> EndpointSource:
             or parsed.fragment
         ):
             raise ValueError("judge.hosted_base_url must be a credential-free HTTPS URL ending in /v1")
-        return endpoint_source(url, None, require_secret(secret_name), policy.setting("judge.model", str), pool)
+        return FixedEndpoint(GlmEndpoint(url, require_secret(secret_name), Pool(pool)))
     return PooledEndpoint(source, Pool(pool))
 
 
