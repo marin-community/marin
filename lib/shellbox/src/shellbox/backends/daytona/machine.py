@@ -540,17 +540,10 @@ class DaytonaMachine(ProcessMachine):
         self._lost = self._lost or failure
         await self._close_owned()
 
-    async def _control(
-        self,
-        script: str,
-        *,
-        retries: float = TRANSIENT_RETRIES,
-        attempt_timeout: float | None = None,
-    ):
+    async def _control(self, script: str, *, attempt_timeout: float | None = None):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
         return await retry_transient(
             lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD),
-            retries=retries,
             attempt_timeout=attempt_timeout,
         )
 
@@ -636,11 +629,7 @@ class DaytonaMachine(ProcessMachine):
             f"err=$(measure_and_cap {shlex.quote(stderr_path)} {limit}) && "
             f'printf \'{COUNT_PREFIX}%s %s\\n\' "$out" "$err"'
         )
-        count = await self._control(
-            measure_script,
-            retries=math.inf,
-            attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT,
-        )
+        count = await self._control(measure_script, attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT)
         if count.exit_code:
             raise CommandOutputLost(f"Failed to measure command output: {count.result}")
         match = re.search(rf"(?m)^{COUNT_PREFIX}([0-9]+) ([0-9]+)$", count.result)
@@ -667,7 +656,6 @@ class DaytonaMachine(ProcessMachine):
         source = f"{path}{CLIPPED_OUTPUT_SUFFIX}" if truncated else path
         data = await retry_transient(
             lambda: self.sandbox.fs.download_file(source),
-            retries=math.inf,
             attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT,
         )
         assert isinstance(data, bytes)
