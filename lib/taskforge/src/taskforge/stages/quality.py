@@ -45,6 +45,7 @@ from taskforge.model.quality import (
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
 from taskforge.stages.quality_contract import grader_contract_findings, words
+from taskforge.stages.recall import recall_reference
 
 CANONICAL_REPLY = "solution/answer.txt"
 REQUIRE_CANONICAL_REPLY = "quality.require_canonical_reply"
@@ -253,6 +254,12 @@ def visible_leaks(
         reply = canonical_reply(task)
     except UnicodeDecodeError:
         reply = None  # The oracle check records the malformed artifact.
+    recall = recall_reference(task) if profile is QualityProfile.MRCR else None
+    recall_target = (
+        (TURN_LOCATION.format(recall.reply_index), recall.reply)
+        if recall is not None and reply == recall.prefix + recall.reply
+        else None
+    )
     answer_words = words(reply or "") if grid is None else ()
     width = min(len(answer_words), ANSWER_NGRAM_WORDS)
     windows = set()
@@ -266,7 +273,8 @@ def visible_leaks(
             leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
         tokens = words(content) if windows or rubric else ()
         if (grid is not None and visible_grid_answer(grid, content)) or (
-            windows
+            (location, content) != recall_target
+            and windows
             and any(" ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1))
         ):
             leaks.append(QualityFinding("canonical_reply_overlap", location))
