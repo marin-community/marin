@@ -68,6 +68,33 @@ def test_v3_chat_reconstruction_removes_absent_system_turn():
     assert restored["metadata"]["train_turns"] == [False, True]
 
 
+def test_v3_chat_reconstruction_leaves_a_prompt_the_seeds_no_longer_carry(tmp_path, monkeypatch):
+    """A content-updated seed keeps its rows, withheld, for the chat conversion to filter."""
+    source = tmp_path / "input" / "data" / "chat.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        json.dumps(
+            {
+                "uuid": "removed-chat",
+                "metadata": {"seed_dataset": "allenai/WildChat-1M", "seed_prompt_sha256": "gone"},
+                "messages": [
+                    {"role": "system", "content": None},
+                    {"role": "user", "content": None},
+                    {"role": "assistant", "content": "Answer"},
+                ],
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(nemotron_chat_prompts, "load_dataset", lambda _dataset, **_kwargs: [])
+
+    nemotron_chat_prompts.restore_chat_prompts(str(tmp_path / "input"), str(tmp_path / "output"))
+
+    restored = json.loads((tmp_path / "output" / "data" / "chat.jsonl").read_text())
+    assert [message["content"] for message in restored["messages"]] == [None, None, "Answer"]
+    assert row_to_chat_doc(restored, family="instruction_following_chat_v3", partition_name="chat") == []
+
+
 def test_v3_chat_enrichment_joins_seed_conversations(tmp_path, monkeypatch):
     prompt = "Why does useHistory fail?"
     digest = hashlib.sha256(prompt.encode()).hexdigest()

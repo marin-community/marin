@@ -608,11 +608,13 @@ def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str
 
 
 def _restored_chat_step(download: StepSpec) -> StepSpec:
+    # The pinned seeds are content-updated, so a prompt they no longer carry stays
+    # withheld instead of failing the partition; that change re-keys the step.
     return StepSpec(
         name=f"restored-chat/nemotron_sft_v3/{_RESTORED_CHAT_FAMILY}",
         deps=[download],
         fn=lambda output_path: restore_chat_prompts(download.output_path, output_path),
-        hash_attrs={"version": "2026.09.17", "seed_revisions": dict(SEED_DATASET_REVISIONS)},
+        hash_attrs={"version": "2026.12.30", "seed_revisions": dict(SEED_DATASET_REVISIONS)},
     )
 
 

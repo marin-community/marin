@@ -12,7 +12,10 @@ from datasets import load_dataset
 from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
+from zephyr import counters
 from zephyr.readers import load_jsonl
+
+PROMPT_UNAVAILABLE_COUNTER = "nemotron_sft_v3/restored_chat/prompt_unavailable"
 
 SEED_DATASET_REVISIONS: Mapping[str, str] = MappingProxyType(
     {
@@ -67,6 +70,13 @@ def _needed_hashes(path: str) -> dict[str, set[str]]:
 
 
 def _replacement_prompts(needed: Mapping[str, set[str]]) -> dict[tuple[str, str], tuple[str | None, str]]:
+    """The prompt each withheld row's digest names, as far as the pinned seeds still carry it.
+
+    The pinned seeds are content-updated: a conversation the authors removed for PII or
+    toxicity, and a prompt whose PII they anonymized, no longer hashes to the text the
+    export withheld. Those prompts are counted rather than failing the whole partition,
+    and the rows that keep a withheld prompt are filtered by the chat conversion.
+    """
     replacements: dict[tuple[str, str], tuple[str | None, str]] = {}
     for dataset, digests in needed.items():
         remaining = set(digests)
@@ -90,7 +100,7 @@ def _replacement_prompts(needed: Mapping[str, set[str]]) -> dict[tuple[str, str]
             if not remaining:
                 break
         if remaining:
-            raise ValueError(f"Could not restore {len(remaining)} prompts from {dataset}")
+            counters.pipeline.update_counter(f"{PROMPT_UNAVAILABLE_COUNTER}/{dataset}", len(remaining))
     return replacements
 
 
@@ -106,7 +116,9 @@ def restore_chat_row(row: dict, replacements: Mapping[tuple[str, str], tuple[str
         return row
     digest = metadata.get("seed_prompt_sha256")
     if not isinstance(digest, str) or (dataset, digest) not in replacements:
-        raise ValueError(f"No replacement prompt for Nemotron row {row.get('uuid')}")
+        # The seeds no longer carry this prompt, so the row keeps it withheld and the chat
+        # conversion filters it rather than publishing a chat whose prompt is missing.
+        return row
     if first_user is None:
         raise ValueError(f"No user turn in Nemotron row {row.get('uuid')}")
     system, user = replacements[(dataset, digest)]
@@ -124,7 +136,11 @@ def restore_chat_row(row: dict, replacements: Mapping[tuple[str, str], tuple[str
 
 
 def restore_chat_prompts(input_path: str, output_path: str) -> None:
-    """Write a prompt-complete chat JSONL from the pinned source datasets."""
+    """Write a chat JSONL whose prompts the pinned source datasets still carry.
+
+    A prompt no seed row hashes to stays withheld, and the chat conversion filters its
+    row, so a content-updated seed costs the rows it no longer matches and nothing else.
+    """
     source = prefix_join(input_path, "data/chat.jsonl")
     destination = prefix_join(output_path, "data/chat.jsonl")
     replacements = _replacement_prompts(_needed_hashes(source))
