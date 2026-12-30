@@ -75,9 +75,11 @@ async def test_provider_400_is_not_waited_or_retried() -> None:
 
 async def test_endpoint_request_body_has_no_client_output_allowance(monkeypatch: pytest.MonkeyPatch) -> None:
     bodies: list[dict[str, object]] = []
+    endpoints: list[tuple[str, str]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
+        endpoints.append((request.url.host, request.headers["Authorization"]))
         chunks = [
             {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": None}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
@@ -105,13 +107,21 @@ async def test_endpoint_request_body_has_no_client_output_allowance(monkeypatch:
     assert result.content == "ok"
     assert len(bodies) == 1
     assert "max_tokens" not in bodies[0] and "max_completion_tokens" not in bodies[0]
-    policy = load_policy(Path(__file__).parents[2] / "src/taskforge/policy/defaults")
+    monkeypatch.setattr(wiring, "require_secret", {"HOSTED_TEST_JUDGE": "fake-judge"}.__getitem__)
+    policy = load_policy(Path(__file__).parents[2] / "src/taskforge/policy/defaults").overlaid(
+        {
+            "judge.model": "hosted-judge",
+            "judge.hosted_base_url": "https://grader.example/v1",
+            "judge.hosted_secret_name": "HOSTED_TEST_JUDGE",
+        }
+    )
     async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
-        for role in ("author", "solver", "adversary"):
+        for role in ("author", "solver", "adversary", "judge"):
             await resources.inference_for(role).complete(request())
         assert resources.inference_for("author") is resources.inference
         assert resources.inference_for("author").fingerprint() != resources.inference_for("adversary").fingerprint()
-    assert [body["model"] for body in bodies[1:]] == ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3"]
+    assert [body["model"] for body in bodies[1:]] == ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3", "hosted-judge"]
+    assert endpoints == [("fake", "Bearer fake")] * 4 + [("grader.example", "Bearer fake-judge")]
     assert all("max_tokens" not in body for body in bodies)
 
 

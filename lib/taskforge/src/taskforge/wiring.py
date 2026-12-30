@@ -74,6 +74,8 @@ from taskforge.stages.quality_contract import (
 )
 from taskforge.stages.rules import default_review
 
+HOSTED_JUDGE_URL = "judge.hosted_base_url"
+
 
 @dataclass(frozen=True, slots=True)
 class RelayEndpoint(EndpointSource):
@@ -117,13 +119,21 @@ class PooledEndpoint(EndpointSource):
 def judge_endpoint(source: EndpointSource, policy: Policy) -> EndpointSource:
     """Select the judge transport without changing the teacher or solver endpoint."""
     pool = policy.setting("judge.pool", str)
-    url = policy.setting("judge.hosted_base_url", str)
+    url = policy.setting(HOSTED_JUDGE_URL, str)
     secret_name = policy.setting("judge.hosted_secret_name", str)
     if bool(url) != bool(secret_name):
         raise ValueError("Set both judge.hosted_base_url and judge.hosted_secret_name")
     if url:
-        if not url.startswith("https://") or not url.endswith("/v1"):
-            raise ValueError("judge.hosted_base_url must use HTTPS and end in /v1")
+        parsed = httpx.URL(url)
+        if (
+            parsed.scheme != "https"
+            or not parsed.host
+            or not parsed.path.endswith("/v1")
+            or parsed.userinfo
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("judge.hosted_base_url must be a credential-free HTTPS URL ending in /v1")
         return endpoint_source(url, None, require_secret(secret_name), policy.setting("judge.model", str), pool)
     return PooledEndpoint(source, Pool(pool))
 
@@ -186,10 +196,10 @@ def build_resources(
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(machines, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
-    execution = digest((settings, command_timeout))
+    judge_url = policy.setting(HOSTED_JUDGE_URL, str)
+    execution = digest((settings, command_timeout, judge_url) if judge_url else (settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
-    judge_url = policy.setting("judge.hosted_base_url", str)
     inference = {
         role: GlmInference(
             client,
