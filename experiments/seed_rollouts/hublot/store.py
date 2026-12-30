@@ -793,6 +793,32 @@ def parse_grader_evidence(
     rollout_grade = meta.get("grade")
     rollout_pass = _grade_pass_status(rollout_grade, meta.get("outcome"), meta.get("error_class"))
 
+    if (
+        meta.get("teacher") == "kimi-k3.1-pro-reap50-h100"
+        and meta.get("mode") == "chat"
+        and meta.get("stop_reason") in LENGTH_STOP_REASONS
+        and rollout_grade == 0
+        and (original_reward := meta.get("superseded_grade")) is not None
+        and original_reward > 0
+        and not meta.get("grade_overlay_release")
+    ):
+        return {
+            "recorded": True,
+            "kind": "regraded",
+            "identity": "Length stop reward policy",
+            "status": meta.get("outcome"),
+            "reward": rollout_grade,
+            "pass_status": rollout_pass,
+            "error": meta.get("error_class"),
+            "original_grade": {
+                "recorded": True,
+                "identity": "Raw grader result",
+                "status": meta.get("superseded_outcome"),
+                "reward": original_reward,
+                "pass_status": _grade_pass_status(original_reward, meta.get("superseded_outcome")),
+            },
+        }
+
     if release := meta.get("grade_overlay_release"):
         old_grade = meta["superseded_grade"]
         old_outcome = meta["superseded_outcome"]
@@ -2131,6 +2157,18 @@ class SeedRolloutStore:
                 FROM ranked p
                 LEFT JOIN matched_overlays original ON original.raw_id = p.raw_id
                 WHERE p.rn = 1
+            ), canonical_rows AS (
+                SELECT r.*,
+                       CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END AS reward,
+                       CASE WHEN o.release IS NULL THEN r.outcome ELSE o.canonical_outcome END AS resolved_outcome,
+                       CASE WHEN o.release IS NULL THEN r.error_class ELSE o.canonical_error_class END
+                           AS resolved_error_class,
+                       o.superseded_grade, o.superseded_outcome, o.release,
+                       r.teacher = 'kimi-k3.1-pro-reap50-h100' AND r.mode = 'chat'
+                           AND r.stop_reason IN ('length', 'context_length', 'max_tokens') AS length_stop
+                FROM selected
+                JOIN rollout_rows r ON r.rowid = selected.raw_id
+                LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
             )
             INSERT INTO rollouts (
                 pool_task_key, teacher, mode, task_id, source, harness,
@@ -2142,23 +2180,24 @@ class SeedRolloutStore:
             SELECT
                 r.pool_task_key, r.teacher, r.mode, r.task_id, r.source, r.harness,
                 r.shard_id, r.row_index, r.parquet_path, r.stop_reason,
-                CASE WHEN o.release IS NULL THEN r.outcome ELSE o.canonical_outcome END,
-                CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END,
-                CASE WHEN o.release IS NULL THEN r.error_class ELSE o.canonical_error_class END,
+                r.resolved_outcome,
+                CASE WHEN r.length_stop AND r.reward > 0 THEN 0.0 ELSE r.reward END,
+                r.resolved_error_class,
                 r.prompt_tokens, r.completion_tokens, r.turns, r.wall_seconds, r.teacher_repo,
                 r.teacher_revision, r.teacher_license, r.task_license, r.sandbox_org,
-                o.superseded_grade, o.superseded_outcome, o.release
-            FROM selected
-            JOIN rollout_rows r ON r.rowid = selected.raw_id
-            LEFT JOIN matched_overlays o ON o.raw_id = r.rowid
+                CASE WHEN r.length_stop AND r.reward > 0 AND r.release IS NULL
+                     THEN r.grade ELSE r.superseded_grade END,
+                CASE WHEN r.length_stop AND r.reward > 0 AND r.release IS NULL
+                     THEN r.outcome ELSE r.superseded_outcome END,
+                r.release
+            FROM canonical_rows r
             -- Filter after canonical selection so older grades cannot reappear.
             LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
             LEFT JOIN audited_training_exclusions quarantine
                 ON quarantine.shard_id = r.shard_id AND quarantine.pool_task_key = r.pool_task_key
                AND quarantine.source = r.source
             WHERE quarantine.shard_id IS NULL AND r.training_exclusion_reason IS NULL
-              AND (failures.parquet_path IS NULL
-                   OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL)
+              AND (failures.parquet_path IS NULL OR r.reward IS NOT NULL)
             """
         )
         conn.execute("DROP TABLE verified_chat_children")

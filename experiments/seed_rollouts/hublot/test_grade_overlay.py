@@ -126,3 +126,46 @@ def test_overlay_keeps_attempt_identity(tmp_path: Path, mode: str, split_retry: 
         assert (second["grade"], second["outcome"]) == (1.0, "graded")
     assert path.read_bytes() == original
     assert store.get_health()["grade_overlays"]["visible_regrades_by_source"] == {source: 1}
+
+
+def test_kimi_chat_length_stop_keeps_raw_grade_without_reward(tmp_path: Path) -> None:
+    chat = tmp_path / "chat"
+    agentic = tmp_path / "agentic"
+    teacher = "kimi-k3.1-pro-reap50-h100"
+    for root in (chat, agentic):
+        path = root / "rollouts" / "shard.parquet"
+        path.parent.mkdir(parents=True)
+        pq.write_table(
+            pa.table(
+                {
+                    "task_id": ["length", "stopped", "no-grade", "other-teacher"],
+                    "pool_task_key": ["length", "stopped", "no-grade", "other-teacher"],
+                    "source": ["fixture"] * 4,
+                    "teacher_repo": [teacher, teacher, teacher, "deepseek-v4.1-flash-1214"],
+                    "outcome": ["graded", "graded", "unavailable", "graded"],
+                    "grade": [1.0, 0.5, None, 1.0],
+                    "stop_reason": ["length", "stop", "context_length", "max_tokens"],
+                }
+            ),
+            path,
+        )
+    store = SeedRolloutStore(
+        db_path=tmp_path / "index.sqlite3",
+        nonagentic_root=str(chat),
+        agentic_root=str(agentic),
+        configure_s3=False,
+    )
+    store.refresh()
+    with store._connect() as conn:
+        rows = {(row["mode"], row["task_id"]): dict(row) for row in conn.execute("SELECT * FROM rollouts")}
+        raw_reward = conn.execute(
+            "SELECT grade FROM rollout_rows WHERE mode = 'chat' AND task_id = 'length'"
+        ).fetchone()[0]
+    length = rows["chat", "length"]
+    assert length["grade"] == 0.0
+    assert raw_reward == 1.0
+    assert parse_grader_evidence(None, length)["original_grade"]["reward"] == 1.0
+    assert rows["chat", "stopped"]["grade"] == 0.5
+    assert rows["chat", "no-grade"]["grade"] is None
+    assert rows["chat", "other-teacher"]["grade"] == 1.0
+    assert rows["agentic", "length"]["grade"] == 1.0
