@@ -25,6 +25,7 @@ from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.fingerprints import callable_identity
 from taskcompendium.pipeline.models import SourceStatus
 from taskcompendium.pipeline.sources import source_files_identity
+from verifyit.judge_presets import EVAL_REASONING_JUDGE_REVISION
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact, PipelineResult
 from experiments.post_training.task_curation.config import PipelineOptions
@@ -197,6 +198,10 @@ def prepare_evaluation(
     """Publish the complete evaluation population without RL admission or model review."""
     dataset = source.config
     assert dataset is not None
+    if dataset.protocol.requires_judge:
+        dataset = replace(
+            dataset, recipe=replace(dataset.recipe, version=f"{dataset.recipe.version}-{EVAL_REASONING_JUDGE_REVISION}")
+        )
     downloaded, auxiliary = source_downloads(dataset.recipe, options)
     grader = None
     built = None

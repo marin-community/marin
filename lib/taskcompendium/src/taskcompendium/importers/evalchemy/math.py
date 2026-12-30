@@ -4,8 +4,10 @@
 """Evalchemy math prompts and source conversion."""
 
 import json
+from dataclasses import replace
 
-from verifyit.spec import JudgeSpec
+from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.modes.grade_judge import judge_grading_time
 
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -89,20 +91,14 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:AMC23")})
 
 
-OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS = 32768
-OLYMPIAD_JUDGE_REQUEST_TIMEOUT = 300.0
-
-
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
     answers = reference_answers(row.data["answer"])
     judge = (
-        JudgeSpec(
+        replace(
+            EVAL_REASONING_JUDGE,
             references=(json.dumps(list(answers), ensure_ascii=False),),
             question=row.data["problem"],
             rubric="labels",
-            request_timeout=OLYMPIAD_JUDGE_REQUEST_TIMEOUT,
-            transport_attempts=1,
-            transport_budget=OLYMPIAD_JUDGE_REQUEST_TIMEOUT,
             parse_attempts=1,
             exact_gate=False,
             prompt_template=EQUIVALENCE_JUDGE_TEMPLATE.replace("{reference_answers}", "{reference}").replace(
@@ -120,7 +116,6 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             },
             label_scan="whole",
             label_case="upper",
-            max_completion_tokens=OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS,
         )
         if judged
         else None
@@ -134,7 +129,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             {"expected": answers, "judged": judged},
             environment=environment,
             judge=judge,
-            timeout=60 + judge.transport_budget if judge is not None else 60,
+            timeout=60 + judge_grading_time(judge) if judge is not None else 60,
         ),
         evidence=dict(row.data),
     )

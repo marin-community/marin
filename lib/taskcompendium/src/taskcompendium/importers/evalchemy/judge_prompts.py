@@ -12,8 +12,10 @@ the judge, including empty and exact candidates.
 """
 
 import json
+from dataclasses import replace
 
-from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
+from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -336,7 +338,8 @@ def classification_spec(
 ) -> JudgeSpec:
     """Map complete source labels to all classification observations."""
     correct, incorrect, not_attempted = labels
-    return JudgeSpec(
+    return replace(
+        EVAL_REASONING_JUDGE,
         question=question,
         references=(reference,),
         model=model,
@@ -357,11 +360,6 @@ def classification_spec(
         },
         label_scan="whole",
         label_case="upper",
-        max_completion_tokens=2048,
-        completion_policy=JudgeCompletionPolicy.CONTENT,
-        request_timeout=60,
-        transport_attempts=3,
-        transport_budget=180,
     )
 
 
@@ -415,7 +413,8 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         "NOT_ATTEMPTED": "not_attempted",
         "NOT ATTEMPTED": "not_attempted",
     }
-    return JudgeSpec(
+    return replace(
+        EVAL_REASONING_JUDGE,
         question=question,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -440,7 +439,4 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         label_case="upper",
         label_scan="pattern",
         verdict_patterns=(FACTS_PARAMETRIC_OUTPUT_LINE,),
-        request_timeout=300,
-        transport_attempts=3,
-        transport_budget=600,
     )

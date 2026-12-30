@@ -54,12 +54,13 @@ def judged_corpus(tmp_path, monkeypatch):
 @pytest.fixture
 def judge_http(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    state = {"response": {}, "requests": []}
+    state = {"response": {}, "requests": [], "replies": []}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             state["requests"].append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            payload = json.dumps(state["response"]).encode()
+            response = state["replies"].pop(0) if state["replies"] else state["response"]
+            payload = json.dumps(response).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -124,20 +125,27 @@ def test_source_judge_grades_empty_and_exact_candidates_and_retains_model_identi
     assert len(cases) == len(inputs["rows"])
 
 
-@pytest.mark.parametrize(
-    "reply,finish_reason,expected", [(None, "length", Outcome.GRADED), ("malformed", "stop", Outcome.INFRA_ERROR)]
-)
-def test_source_judge_accepts_content_on_length_and_keeps_malformed_labels_unscored(
-    judged_corpus, judge_http, reply, finish_reason, expected
-):
+@pytest.mark.parametrize("retry_finishes", [True, False])
+def test_source_judge_retries_length_and_scores_only_the_completed_verdict(judged_corpus, judge_http, retry_finishes):
     inputs, cases = judged_corpus
     state, connection = judge_http
-    state["response"] = judge_response(inputs["name"], reply=reply, finish_reason=finish_reason)
+    # Even a valid-looking partial label must not count as the grade.
+    state["replies"] = [
+        judge_response(inputs["name"], reply="A", finish_reason="length"),
+        judge_response(
+            inputs["name"], reply="<think>A</think>\nB", finish_reason="stop" if retry_finishes else "length"
+        ),
+    ]
+
     result = grade_remote_judge_answer(cases[0].task, judged_attempt(cases[0].task, "candidate"), connection)
-    assert result.status is expected
-    assert result.reward == (1 if expected is Outcome.GRADED else None)
-    assert len(state["requests"]) == (2 if expected is Outcome.INFRA_ERROR else 1)
-    assert result.detail["finish_reason"] == finish_reason
+
+    if retry_finishes:
+        assert (result.status, result.reward, result.detail["verdict"]) == (Outcome.GRADED, 0.0, "B")
+    else:
+        assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
+    initial, retry = state["requests"]
+    assert initial["max_completion_tokens"] > 2048
+    assert retry["max_completion_tokens"] > initial["max_completion_tokens"]
 
 
 def test_simpleqa_verified_publishes_bare_question_and_judges_only_the_final_answer(tmp_path, monkeypatch, judge_http):

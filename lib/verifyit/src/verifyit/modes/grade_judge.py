@@ -253,14 +253,7 @@ def judge_reply(
     client, model = _client(spec, connection)
     try:
         with client.api:
-            completion = _label_completion(
-                spec,
-                client,
-                model,
-                messages,
-                spec.max_completion_tokens,
-                spec.sampling.temperature,
-            )
+            completion, _ = _judge_completion(spec, client, model, messages, spec.sampling.temperature)
     except GradingInfraError as error:
         raise GradingInfraError(str(error), model=model, **error.detail) from error
     except RuntimeError as error:
@@ -276,7 +269,8 @@ def judge_reply(
     }
     if completion.incomplete:
         raise GradingInfraError("judge completion is incomplete", **detail)
-    return JudgeReply(completion.text, detail)
+    text = _judge_answer_text(spec, completion.text, detail) if spec.strip_reasoning_blocks else completion.text
+    return JudgeReply(text, detail)
 
 
 def grade_judge_candidate(
@@ -457,30 +451,48 @@ def _judged_answer(
 
     ``temperature=None`` leaves sampling to the judge's defaults.
     """
-    budgets = _completion_budgets(spec)
-    for index, budget in enumerate(budgets):
+    completion, budget = _judge_completion(spec, client, model, messages, temperature)
+    detail: dict[str, Any] = {
+        "model": model,
+        "requested_model": model,
+        "response_model": completion.response_model,
+        "response_id": completion.response_id,
+        "finish_reason": completion.finish_reason,
+        "transport_attempts": completion.transport_attempts,
+        "completion": completion.text,
+        "judge_request": completion.request,
+        "prompt_tokens": completion.prompt_tokens,
+        "usage": completion.usage,
+        **attempt_detail,
+    }
+    if completion.incomplete:
+        raise GradingInfraError("judge completion is incomplete", **detail)
+    return _judge_answer_text(spec, completion.text, detail), detail, budget
+
+
+def _judge_completion(
+    spec: JudgeSpec,
+    client: _JudgeClient,
+    model: str,
+    messages: list[ChatCompletionMessageParam],
+    temperature: float | None,
+) -> tuple[_LabelCompletion, int]:
+    budget = spec.max_completion_tokens
+    completion = _label_completion(spec, client, model, messages, budget, temperature)
+    if completion.incomplete and spec.incomplete_retry_tokens:
+        budget = spec.incomplete_retry_tokens
         completion = _label_completion(spec, client, model, messages, budget, temperature)
-        detail: dict[str, Any] = {
-            "model": model,
-            "requested_model": model,
-            "response_model": completion.response_model,
-            "response_id": completion.response_id,
-            "finish_reason": completion.finish_reason,
-            "transport_attempts": completion.transport_attempts,
-            "completion": completion.text,
-            "judge_request": completion.request,
-            "prompt_tokens": completion.prompt_tokens,
-            **attempt_detail,
-        }
-        if completion.incomplete:
-            if index + 1 < len(budgets):
-                continue
-            raise GradingInfraError("judge completion is incomplete", **detail)
-        answer = answer_text(
-            completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning"
-        )
-        return answer, detail, budget
-    raise RuntimeError("judge exhausted completion budgets")
+    return completion, budget
+
+
+def _judge_answer_text(spec: JudgeSpec, text: str, detail: dict[str, Any]) -> str:
+    try:
+        answer = answer_text(text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning")
+    except RuntimeError as error:
+        raise GradingInfraError(str(error), **detail) from error
+    if spec.strip_reasoning_blocks and not answer:
+        raise GradingInfraError("judge has no text after reasoning", **detail)
+    return answer
 
 
 def _reply_label(spec: JudgeSpec, answer: str, labels: dict[str, float]) -> str | None:
@@ -738,6 +750,11 @@ def judge_call_window(spec: JudgeSpec) -> float:
     return max(spec.transport_budget, spec.request_timeout)
 
 
+def judge_reply_time(spec: JudgeSpec) -> float:
+    """Seconds a script's judge reply may take, including its retry after truncation."""
+    return len(_completion_budgets(spec)) * judge_call_window(spec)
+
+
 def judge_grading_time(spec: JudgeSpec) -> float:
     """Seconds a judge grade may take when every call its rubric allows uses its full call window."""
     budgets = len(_completion_budgets(spec))
@@ -948,6 +965,8 @@ def _ask(
                 reply = _completed_text(choice)
             except RuntimeError as error:
                 raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
+            if spec.strip_reasoning_blocks:
+                reply = _judge_answer_text(spec, reply, _attempt_detail(attempts))
             score = _score(reply, allowed_scores)
             if score is not None:
                 return _ScoreResult(score, reply, tuple(attempts))
