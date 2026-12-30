@@ -14,12 +14,13 @@ from iris.cluster.controller.scheduling.policy import (
 from iris.cluster.types import JobName, UserBudgetDefaults
 from iris.rpc import controller_pb2, job_pb2
 from iris.testing.controller import (
+    ControllerTestHarness,
     make_controller_state,
     make_job_request,
     query_tasks_for_job,
     submit_job,
 )
-from iris.testing.controller_state import set_task_state_for_test, submit_job_in_tx
+from iris.testing.controller_state import ControllerTestState, set_task_state_for_test, submit_job_in_tx
 from rigging.timing import Timestamp
 
 
@@ -226,3 +227,25 @@ def test_spend_and_worker_scheduler_use_job_owner():
 
         assert context.budgets.spend == {"power": 6}
         assert order.task_band_map[pending_id.task(0)] == job_pb2.PRIORITY_BAND_BATCH
+
+
+def test_batch_jobs_share_budget_snapshot_until_next_scheduling_pass(make_controller):
+    batch = job_pb2.PRIORITY_BAND_BATCH
+    controller = make_controller(user_budget_defaults=UserBudgetDefaults(budget_limit=6, max_band=batch))
+    state = ControllerTestState(controller._db, health=controller.worker_health)
+    harness = ControllerTestHarness(state)
+    harness.add_worker(cpu=4)
+    (first,) = harness.submit("/alice/first", priority_band=batch)
+    (second,) = harness.submit("/alice/second", priority_band=batch)
+
+    controller._run_scheduling()
+    for task in (first, second):
+        assigned = harness.query_task(task.task_id)
+        assert assigned.state == job_pb2.TASK_STATE_ASSIGNED
+        assert assigned.priority_band == batch
+
+    (third,) = harness.submit("/alice/third", priority_band=batch)
+    controller._run_scheduling()
+    assigned = harness.query_task(third.task_id)
+    assert assigned.state == job_pb2.TASK_STATE_ASSIGNED
+    assert assigned.priority_band == job_pb2.PRIORITY_BAND_SCAVENGER

@@ -880,9 +880,9 @@ def compute_scheduling_order(
     downgraded while its user was over budget can recover after preemption.
     """
     user_spend = ctx.budgets.spend
-    user_budget_limits = ctx.budgets.limits
     requested_bands = ctx.requested_bands
     task_budget_users = {task.task_id: task.job_id.user for task in ctx.pending_task_rows}
+    user_budget_limits = ctx.budgets.limits_for(task_budget_users.values())
     task_band_map: dict[JobName, int] = {
         task.task_id: ctx.budgets.effective_band(
             requested_bands.get(task.job_id, task.priority_band), task_budget_users[task.task_id]

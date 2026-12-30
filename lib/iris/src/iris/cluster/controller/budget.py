@@ -41,9 +41,9 @@ class BudgetContext:
     def spend(self) -> dict[str, int]:
         return {user: row.budget_spent for user, row in self.users.items()}
 
-    @property
-    def limits(self) -> dict[str, int]:
-        return {user: row.budget_limit for user, row in self.users.items()}
+    def limits_for(self, user_ids: Iterable[str]) -> dict[str, int]:
+        """Include configured limits and resolve defaults for the supplied owners."""
+        return {user_id: self.user(user_id).budget_limit for user_id in dict.fromkeys((*self.users, *user_ids))}
 
     def user(self, user_id: str) -> controller_pb2.Controller.GetUserBudgetResponse:
         return self.users.get(user_id) or controller_pb2.Controller.GetUserBudgetResponse(
