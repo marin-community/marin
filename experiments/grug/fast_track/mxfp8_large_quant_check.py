@@ -1,5 +1,5 @@
-"""Bit-identity and timing of the Pallas MXFP8 quantizers against XLA's at the run 6 receive-buffer shape (over 2^31
-elements), on one GPU."""
+"""Bit-identity (every row, on dirty memory) and timing of the Pallas MXFP8 quantizers against XLA's at the run 6
+receive-buffer shape (over 2^31 elements), on one GPU."""
 
 import sys
 import time
@@ -14,7 +14,15 @@ from levanter.grug.mxfp8 import mx_dequantize_rows, mx_quantize_row_blocks, mx_q
 T, K, E = (int(v) for v in (sys.argv[1:4] if len(sys.argv) > 3 else (1808896, 2048, 7)))
 
 
+def dirty_memory():
+    """Leave NaN-filled freed buffers in the allocator so outputs land on leftover memory, as in training."""
+    junk = [jnp.full((T, K), jnp.nan, jnp.bfloat16) for _ in range(3)]
+    jax.block_until_ready(junk)
+    del junk
+
+
 def timed(name, fn, *args):
+    dirty_memory()
     out = jax.block_until_ready(fn(*args))
     t0 = time.perf_counter()
     for _ in range(5):
@@ -51,7 +59,7 @@ ok &= same("rows values", ref_rows[0], pal_rows[0], None) & same("rows exponents
 
 ref_blocks = timed("xla row_blocks", jax.jit(mx_quantize_row_blocks), x, starts, counts)
 pal_both = timed("pallas rows+row_blocks", jax.jit(mp.mx_quantize_rows_and_row_blocks_pallas), x, starts, counts)
-ok &= same("row_blocks values", ref_blocks[0], pal_both[1][0], used)
+ok &= same("row_blocks values (all rows)", ref_blocks[0], pal_both[1][0], None)
 ok &= same("row_blocks exponents", ref_blocks[1], pal_both[1][1], None)
 ok &= same("fused rows values", ref_rows[0], pal_both[0][0], used)
 ok &= same("fused rows exponents", ref_rows[1], pal_both[0][1], used)
@@ -67,7 +75,7 @@ requant_ref = timed(
 requant_pal = timed(
     "pallas requantize", jax.jit(mp.mx_requantize_row_blocks_pallas), ref_rows[0], ref_rows[1], starts, counts
 )
-ok &= same("requant values", requant_ref[0], requant_pal[0], used) & same(
+ok &= same("requant values (all rows)", requant_ref[0], requant_pal[0], None) & same(
     "requant exponents", requant_ref[1], requant_pal[1], None
 )
 print("ALL IDENTICAL" if ok else "SOME MISMATCH", flush=True)

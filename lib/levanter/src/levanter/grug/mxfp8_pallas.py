@@ -264,7 +264,7 @@ def _row_blocks_kernel(starts_ref, counts_ref, *refs, rows: int, dequantize: boo
         x_ref, x_exponents_ref, *refs = refs
     else:
         x_ref, *refs = refs
-    values_ref, exponents_ref, *row_refs = refs
+    _zeros_ref, values_ref, exponents_ref, *row_refs = refs  # the zeros are aliased to the values
     j = pl.program_id(0)
     c = pl.program_id(1)
     sub_blocks = COL_TILE // MX_BLOCK
@@ -322,7 +322,11 @@ def _row_blocks_call(x, x_exponents, block_starts, block_rows, *, with_rows: boo
     if t < MX_BLOCK or k % COL_TILE:
         raise ValueError(f"the row-block quantizer needs T >= {MX_BLOCK} and K % {COL_TILE} == 0, got {x.shape}")
     sources = (x,) if x_exponents is None else (_as_e4m3_operand(x), x_exponents)
-    out_shape = [_e4m3_out(t, k), jax.ShapeDtypeStruct((num_blocks, k), jnp.uint8)]
+    values_out = _e4m3_out(t, k)
+    # As XLA's ``mx_quantize_row_blocks``, rows in no block are zero: the MXFP8 weight-gradient GEMMs read the rows
+    # past the last group of both token-quantized operands, so leftover memory there would leak into the gradients.
+    zeros = jnp.zeros(values_out.shape, values_out.dtype)
+    out_shape = [values_out, jax.ShapeDtypeStruct((num_blocks, k), jnp.uint8)]
     out_specs = [pl.no_block_spec, pl.BlockSpec((1, COL_TILE), lambda j, c: (j, c))]
     if with_rows:
         out_shape += [_e4m3_out(t, k), jax.ShapeDtypeStruct((t, k // MX_BLOCK), jnp.uint8)]
@@ -330,13 +334,14 @@ def _row_blocks_call(x, x_exponents, block_starts, block_rows, *, with_rows: boo
     out = pl.pallas_call(
         functools.partial(_row_blocks_kernel, rows=t, dequantize=x_exponents is not None, with_rows=with_rows),
         grid=(num_blocks, k // COL_TILE),
-        in_specs=[pl.no_block_spec] * (2 + len(sources)),
+        in_specs=[pl.no_block_spec] * (3 + len(sources)),
         out_specs=out_specs,
         out_shape=out_shape,
+        input_output_aliases={2 + len(sources): 0},
         compiler_params=plt.CompilerParams(num_warps=2, num_stages=1),
         interpret=interpret,
         name="mx_quantize_row_blocks",
-    )(block_starts.astype(jnp.int32), block_rows.astype(jnp.int32), *sources)
+    )(block_starts.astype(jnp.int32), block_rows.astype(jnp.int32), *sources, zeros)
     return [_as_e4m3(o) if i % 2 == 0 else o for i, o in enumerate(out)]
 
 
@@ -344,7 +349,7 @@ def mx_quantize_row_blocks_pallas(
     x: jax.Array, block_starts: jax.Array, block_rows: jax.Array, *, interpret: bool = False
 ) -> tuple[jax.Array, jax.Array]:
     """``mx_quantize_row_blocks`` in one pass: each program quantizes one row block of one ``COL_TILE`` column
-    slice. ``x`` and the values are addressed whole, so rows in no block are never written."""
+    slice; rows in no block are zero."""
     values, exponents = _row_blocks_call(x, None, block_starts, block_rows, with_rows=False, interpret=interpret)
     return values, exponents
 
