@@ -16,7 +16,7 @@ from pathlib import Path
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.harbor.package import AnswerFile
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import EmptyOutputPolicy, ExtractGroup, StripOuterWhitespace
 
 SIMPLEQA_ANSWER = "/workspace/answer.txt"
@@ -168,7 +168,7 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
     """
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
     judge = replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         question=truth["question"],
         references=(truth["expected_answer"],),
         model=SIMPLEQA_JUDGE_MODEL,
@@ -197,7 +197,7 @@ def financeagent_answer(directory: Path) -> AnswerFile:
     """
     config = json.loads((directory / "tests" / "config.json").read_text())
     judge = replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         question=config["question"],
         references=(config["expected_answer"],),
         model=FINANCEAGENT_JUDGE_MODEL,
@@ -228,7 +228,7 @@ def bixbench_answer(directory: Path) -> AnswerFile:
     truth = json.loads((directory / "tests" / "ground_truth.json").read_text())
     schema = json.dumps(BIXBENCH_RESPONSE_SCHEMA).replace("{", "{{").replace("}", "}}")
     judge = replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         question=truth["question"],
         references=(truth["ideal_answer"],),
         model=BIXBENCH_JUDGE_MODEL,

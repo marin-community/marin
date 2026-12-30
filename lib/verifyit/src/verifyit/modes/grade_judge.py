@@ -258,17 +258,7 @@ def judge_reply(
         raise GradingInfraError(str(error), model=model, **error.detail) from error
     except RuntimeError as error:
         raise GradingInfraError(str(error), model=model) from error
-    detail: dict[str, Any] = {
-        "model": model,
-        "response_model": completion.response_model,
-        "response_id": completion.response_id,
-        "finish_reason": completion.finish_reason,
-        "transport_attempts": completion.transport_attempts,
-        "usage": completion.usage,
-        "response_message": completion.response_message,
-    }
-    if completion.incomplete:
-        raise GradingInfraError("judge completion is incomplete", **detail)
+    detail = _completion_detail(completion, model, {"response_message": completion.response_message})
     text = _judge_answer_text(spec, completion.text, detail) if spec.strip_reasoning_blocks else completion.text
     return JudgeReply(text, detail)
 
@@ -452,22 +442,33 @@ def _judged_answer(
     ``temperature=None`` leaves sampling to the judge's defaults.
     """
     completion, budget = _judge_completion(spec, client, model, messages, temperature)
-    detail: dict[str, Any] = {
+    detail = _completion_detail(
+        completion,
+        model,
+        {
+            "requested_model": model,
+            "completion": completion.text,
+            "judge_request": completion.request,
+            "prompt_tokens": completion.prompt_tokens,
+            **attempt_detail,
+        },
+    )
+    return _judge_answer_text(spec, completion.text, detail), detail, budget
+
+
+def _completion_detail(completion: _LabelCompletion, model: str, extra: dict[str, Any]) -> dict[str, Any]:
+    detail = {
         "model": model,
-        "requested_model": model,
         "response_model": completion.response_model,
         "response_id": completion.response_id,
         "finish_reason": completion.finish_reason,
         "transport_attempts": completion.transport_attempts,
-        "completion": completion.text,
-        "judge_request": completion.request,
-        "prompt_tokens": completion.prompt_tokens,
         "usage": completion.usage,
-        **attempt_detail,
+        **extra,
     }
     if completion.incomplete:
         raise GradingInfraError("judge completion is incomplete", **detail)
-    return _judge_answer_text(spec, completion.text, detail), detail, budget
+    return detail
 
 
 def _judge_completion(

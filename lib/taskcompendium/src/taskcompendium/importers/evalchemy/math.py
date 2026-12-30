@@ -6,7 +6,7 @@
 import json
 from dataclasses import replace
 
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.modes.grade_judge import judge_grading_time
 
 from taskcompendium.convert.answers import source_defect
@@ -95,7 +95,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
     answers = reference_answers(row.data["answer"])
     judge = (
         replace(
-            EVAL_REASONING_JUDGE,
+            eval_reasoning_judge(),
             references=(json.dumps(list(answers), ensure_ascii=False),),
             question=row.data["problem"],
             rubric="labels",

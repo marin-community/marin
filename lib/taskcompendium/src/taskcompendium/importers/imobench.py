@@ -13,7 +13,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
@@ -148,7 +148,7 @@ ANSWERBENCH_CATEGORIES = frozenset({"Algebra", "Combinatorics", "Geometry", "Num
 def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
     """Score the boxed verdict, ignoring the judge's thinking block."""
     return replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         question=problem,
         references=(answer,),
         # Use the judge deployment selected by the evaluation launcher.
@@ -166,7 +166,7 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
     # Guidelines are literal LaTeX inside a format template; braces must survive formatting.
     template = PROOF_GRADER_TEMPLATE.replace("{guidelines}", guidelines.replace("{", "{{").replace("}", "}}"))
     return replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         question=problem,
         references=(solution,),
         # Use the judge deployment selected by the evaluation launcher.

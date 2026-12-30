@@ -271,7 +271,7 @@ omit one. These fields record the operator's pin; they cannot verify the
 provider's deployment. Endpoint URLs and credentials stay outside the persisted
 run descriptor. Changing judge identity requires a new run.
 
-Benchmark graders build on `verifyit.judge_presets.EVAL_REASONING_JUDGE`. The
+Benchmark graders build on `verifyit.judge_presets.eval_reasoning_judge()`. The
 preset uses provider-default sampling, strips reasoning blocks and requires a
 completed verdict. Plain-label rubrics read the final line and reject competing
 label lines. The preset starts with 32,768 completion tokens and retries a

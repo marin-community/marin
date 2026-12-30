@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.modes.grade_judge import judge_reply_time
 from verifyit.spec import EmptyOutputPolicy
 
@@ -46,7 +46,7 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
     """Keep the published solver prompt intact and package the reference privately."""
     problem = row.data["problem"]
     spec = replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         rubric="labels",
         question=problem,
         references=(row.data["answer"],),
@@ -63,7 +63,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
     """Keep each released row and use its answer field as the private scoring rubric."""
     problem = row.data["problem"]
     spec = replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         question=problem,
         references=(row.data["answer"],),
         reasoning_effort="high",

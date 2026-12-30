@@ -21,7 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
 
 from taskcompendium.convert.answers import answer_task, source_defect, source_evidence
@@ -60,7 +60,7 @@ VERDICT_WEIGHTS = {"A>>B": 3.0, "A<<B": 3.0, "B>>A": 3.0, "B<<A": 3.0}
 def econevals_spec(question: str, baseline: str) -> JudgeSpec:
     """Compare a candidate with the baseline answer using the judge chosen by the launcher."""
     return replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         references=(baseline,),
         question=question,
         rubric=RUBRIC_PAIRWISE,

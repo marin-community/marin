@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -34,7 +34,7 @@ def is_text_only(row: dict[str, Any], _context: ConversionContext) -> bool:
 
 def physics_verified_judge(row: Mapping[str, Any]) -> JudgeSpec:
     return replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         rubric="answers",
         question=row["questions"],
         references=tuple(

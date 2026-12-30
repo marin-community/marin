@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.modes.grade_judge import judge_reply_time
 
 from taskcompendium.convert.answers import source_evidence
@@ -50,7 +50,7 @@ def read_facts_grounding(file: StoragePath, _context: ConversionContext):
 def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec:
     """Send the official full prompt as one user message; the judge contract carries the request and document."""
     judge = replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         # The scorer reads the user request and context document from the judge contract.
         question=row.data["user_request"],
         references=(row.data["context_document"],),

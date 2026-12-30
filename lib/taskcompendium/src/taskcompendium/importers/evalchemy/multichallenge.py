@@ -9,7 +9,7 @@ that reply and the row's target question, as in the reference evaluator.
 
 from dataclasses import replace
 
-from verifyit.judge_presets import EVAL_REASONING_JUDGE
+from verifyit.judge_presets import eval_reasoning_judge
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
@@ -50,7 +50,7 @@ def multichallenge_spec(target_question: str, pass_criteria: str) -> JudgeSpec:
     if pass_criteria not in labels:
         raise ValueError(f"MultiChallenge pass criteria must be YES or NO: {pass_criteria!r}")
     return replace(
-        EVAL_REASONING_JUDGE,
+        eval_reasoning_judge(),
         references=(target_question,),
         # Use the judge deployment selected by the evaluation launcher.
         model="",
