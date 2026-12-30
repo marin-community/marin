@@ -155,6 +155,11 @@ repeats the projection inside the write transaction. Worker health folds once
 from transport events and the accepted projection, and physical capacity removal
 follows the commit.
 
+When reconciliation finishes a job, the controller discards that tick's
+earlier scheduling decisions and timeouts for the job. This includes
+preemptions that would have freed capacity for it. A new job with the same
+name gets a fresh scheduling decision on the next tick.
+
 `BackendDescriptor.kind` is presentation metadata. Its capabilities declare one
 reconciliation mechanism: `WORKER_FLEET` or `DIRECT_DISPATCH`; `AUTOSCALER` is
 optional for worker fleets. Kubernetes reconcile receives the controller-owned

@@ -1,11 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Callable
+
 import pytest
 from iris.cluster.types import WorkerId
 from iris.rpc import job_pb2
 from iris.testing.journeys import intercept_reconcile_commit
-from iris.testing.journeys.worker import WorkerJourney
+from iris.testing.journeys.worker import WorkerJob, WorkerJourney
 
 
 @pytest.fixture
@@ -169,6 +171,75 @@ def test_worker_success_in_preemption_tick_keeps_task_succeeded(worker_journey, 
     ]
     journey.run_until_task_state(interactive, job_pb2.TASK_STATE_RUNNING)
     assert journey.task(interactive).worker_id == "worker-a"
+
+
+def _resubmit_during_autoscale(
+    journey: WorkerJourney, monkeypatch: pytest.MonkeyPatch, submit: Callable[[], WorkerJob]
+) -> WorkerJob:
+    autoscale = journey.backend.autoscale
+    replacements = []
+
+    def resubmit(request):
+        replacements.append(submit())
+        return autoscale(request)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(journey.backend, "autoscale", resubmit)
+        journey.step()
+    (replacement,) = replacements
+    return replacement
+
+
+def test_replacement_waits_for_a_worker_that_fits_its_own_request(worker_journey, monkeypatch):
+    journey = worker_journey
+    daemon = journey.add_worker("worker-a", "worker-a:8080")
+    job = journey.submit("train", tasks=2)
+    journey.run_until_task_state(job, job_pb2.TASK_STATE_RUNNING)
+
+    # The scheduler can place the pending replica just as the running replica fails.
+    journey.add_worker("worker-b", "worker-b:8080")
+    daemon.queue_observation(journey.task(job).attempts[0].attempt_uid, job_pb2.TASK_STATE_FAILED)
+    replacement = _resubmit_during_autoscale(
+        journey, monkeypatch, lambda: journey.submit("train", tasks=2, cpu_millicores=2000)
+    )
+    tasks = journey.controller.list_tasks(replacement.job_id).tasks
+    assert [task.state for task in tasks] == [job_pb2.TASK_STATE_PENDING] * 2
+    assert all(not task.attempts for task in tasks)
+
+    journey.add_worker("worker-c", "worker-c:8080", cpu_millicores=4000)
+    journey.run_until_task_state(replacement, job_pb2.TASK_STATE_RUNNING)
+    assert {task.worker_id for task in journey.controller.list_tasks(replacement.job_id).tasks} == {"worker-c"}
+
+
+def test_replacement_does_not_inherit_execution_timeout(worker_journey, monkeypatch):
+    journey = worker_journey
+    daemon = journey.add_worker("worker-a", "worker-a:8080", cpu_millicores=2000)
+    job = journey.submit("train", execution_timeout=1)
+    journey.run_until_task_state(job, job_pb2.TASK_STATE_RUNNING)
+
+    journey.advance(2)
+    daemon.queue_observation(journey.task(job).attempts[0].attempt_uid, job_pb2.TASK_STATE_SUCCEEDED)
+    other = journey.submit("other")
+    replacement = _resubmit_during_autoscale(journey, monkeypatch, lambda: journey.submit("train"))
+
+    assert journey.task(other).state == job_pb2.TASK_STATE_ASSIGNED
+    assert journey.task(replacement).state == job_pb2.TASK_STATE_PENDING
+    journey.run_until_task_state(replacement, job_pb2.TASK_STATE_RUNNING)
+
+
+def test_finished_preemptor_leaves_unrelated_task_running(worker_journey):
+    journey = worker_journey
+    daemon = journey.add_worker("worker-a", "worker-a:8080", cpu_millicores=2000)
+    parent = journey.submit("parent", priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE)
+    batch = journey.submit("batch")
+    journey.run_until_task_state(batch, job_pb2.TASK_STATE_RUNNING)
+
+    child = journey.submit("child", parent=parent, priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE)
+    daemon.queue_observation(journey.task(parent).attempts[0].attempt_uid, job_pb2.TASK_STATE_SUCCEEDED)
+    journey.step()
+
+    assert journey.task(child).state == job_pb2.TASK_STATE_KILLED
+    assert journey.task(batch).state == job_pb2.TASK_STATE_RUNNING
 
 
 def test_cancelled_failed_launch_counts_transport_failure_without_build_failure(worker_journey, monkeypatch):

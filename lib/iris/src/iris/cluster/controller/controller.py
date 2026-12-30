@@ -127,6 +127,7 @@ from iris.cluster.types import (
     WorkerId,
     WorkerStatus,
     WorkerUsability,
+    is_job_finished,
 )
 from iris.managed_thread import ManagedThread, ThreadContainer, get_thread_container
 from iris.rpc import controller_pb2, job_pb2
@@ -1126,13 +1127,27 @@ class Controller:
         if run_schedule and inputs.queued_federation:
             federation_promotions = self._federation.plan_federation(inputs.queued_federation)
 
+        expired_queued_federation = inputs.expired_queued_federation
         reaped_workers: list[WorkerId] = []
         timeout_decisions: list[TerminalDecision] = []
         if run_reconcile:
             timeout_decisions = self._timeout_decisions(inputs.timeout_rows, now.epoch_ms())
             assert inputs.reconcile_request is not None
             observation = self.backend.reconcile(inputs.reconcile_request)
-            reaped_workers = apply_observation(self._db, observation, self._worker_health).reaped_workers
+            application = apply_observation(self._db, observation, self._worker_health)
+            reaped_workers = application.reaped_workers
+
+            # A submitter can reuse a finished job's name as soon as the observation commits.
+            # Leave the replacement for the next tick's snapshot.
+            finished = {job_id for job_id, delta in application.effects.jobs.items() if is_job_finished(delta.state)}
+            if finished:
+                if sched_result is not None:
+                    sched_result = sched_result.without_finished_jobs(finished)
+                backend_pins = [pin for pin in backend_pins if pin[0] not in finished]
+                timeout_decisions = [d for d in timeout_decisions if d.task_id.parent not in finished]
+                pending_kicks = [kick for kick in pending_kicks if kick.task_id.parent not in finished]
+                federation_promotions = [p for p in federation_promotions if p.job_id not in finished]
+                expired_queued_federation = [job for job in expired_queued_federation if job not in finished]
 
         auto_result: AutoscaleResult | None = None
         if run_autoscale:
@@ -1148,7 +1163,7 @@ class Controller:
             pending_kicks=pending_kicks,
             auto_result=auto_result,
             federation_promotions=federation_promotions,
-            expired_queued_federation=inputs.expired_queued_federation,
+            expired_queued_federation=expired_queued_federation,
             now=now,
         )
 
@@ -1310,7 +1325,7 @@ class Controller:
         autoscaler_state = auto_result.autoscaler_state if auto_result is not None else None
 
         has_sched = sched_result is not None and bool(
-            sched_result.unschedulable or sched_result.assignments or sched_result.preemptions or backend_pins
+            sched_result.unschedulable or sched_result.assignments or sched_result.evictions or backend_pins
         )
         if not (
             has_sched
@@ -1370,9 +1385,9 @@ class Controller:
             finalize(cur, self._unschedulable_decisions(result.unschedulable), now=now)
         if result.assignments:
             ops.task.assign(cur, result.assignments, health=self._worker_health)
-        if result.preemptions:
-            finalize(cur, result.preemptions, now=now)
-            logger.info("Preemption pass: %d tasks preempted", len(result.preemptions))
+        if result.evictions:
+            finalize(cur, result.preemption_decisions(), now=now)
+            logger.info("Preemption pass: %d tasks preempted", len(result.evictions))
 
     def _run_scheduling(self) -> SchedulingOutcome:
         """Run one self-contained scheduling cycle (its own snapshot + commits).
@@ -1410,16 +1425,16 @@ class Controller:
             self._mark_tasks_unschedulable(result.unschedulable)
         if result.assignments:
             self._commit_assignments(result.assignments)
-        self._apply_preemptions(result.preemptions)
+        self._apply_preemptions(result.preemption_decisions())
 
         self._scheduling_diagnostics = result.diagnostics
 
-        if result.assignments or result.preemptions:
+        if result.assignments or result.evictions:
             log_event(
                 "scheduling_pass_completed",
                 "scheduler",
                 assignments=len(result.assignments),
-                preempted=len(result.preemptions),
+                preempted=len(result.evictions),
                 pending=len(context.pending_task_rows),
                 workers=len(result.scheduling_context.workers) if result.scheduling_context else 0,
             )
