@@ -20,7 +20,7 @@ from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.compat.hf_config import hf_config_from_kwargs
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import Attention, AttentionMask
-from levanter.layers.kv_cache import KvPageCache, ListCache
+from levanter.layers.kv_cache import KvPageCache, ListCache, PagedDecodeOutput
 from levanter.layers.rotary import Llama3RotaryEmbeddingsConfig, RotaryEmbeddingsConfig
 from levanter.models.llama import LlamaConfig, LlamaEmbedding
 from levanter.models.lm_model import LmConfig, LmHeadModel, resize_embeddings_and_lm_head
@@ -475,7 +475,7 @@ class ApertusLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[ApertusCo
         *,
         logit_positions: NamedArray | None = None,
         key=None,
-    ) -> tuple[NamedArray, ListCache[KvPageCache]]:
+    ) -> PagedDecodeOutput[ListCache[KvPageCache]]:
         """Update paged KV state and project all rows or the selected input positions."""
         x = self.embeddings.embed(input_ids)
         k_t = maybe_rng_split(key, 1)[0] if key is not None else None
@@ -486,4 +486,4 @@ class ApertusLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[ApertusCo
             lm_logits = self.lm_head(x, key=None)
         else:
             lm_logits = self.embeddings.unembed(x)
-        return lm_logits, kv_cache
+        return PagedDecodeOutput(lm_logits, kv_cache)

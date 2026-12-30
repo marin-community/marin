@@ -1424,27 +1424,34 @@ def test_snowball_paged_routes_match_full_forward():
         cache = model.initial_cache(
             PageTableSpec(num_pages=2, page_size=batch.page_size, max_seqs=1), dtype=jnp.float32
         )
-        decode = eqx.filter_jit(model.decode)
         positions = hax.arange(position, dtype=jnp.int32)
-        logits, (full_cache, routes) = decode(prompt, cache, batch, positions, return_routes=True)
+        plain = eqx.filter_jit(model.decode)(prompt, cache, batch, positions)
+        decode = eqx.filter_jit(replace(model, return_routed_experts=True).decode)
+        full = decode(prompt, cache, batch, positions)
         rows = hax.named(jnp.array([4, 1]), "sample")
-        selected, (selected_cache, selected_routes) = decode(
-            prompt, cache, batch, positions, logit_positions=rows, return_routes=True
-        )
+        selected = decode(prompt, cache, batch, positions, logit_positions=rows)
+        routes = full.routed_experts
+        selected_routes = selected.routed_experts
+        assert routes is not None and selected_routes is not None
         token_valid = hax.named(routes.token_valid, position)
         prepared = model.prepare_route_replay(routes.expert_ids, token_valid)
         features, stats = model.activations_with_stats(prompt, token_valid)
         expected_logits = hax.dot(features, model.get_lm_head(), axis=model.Embed)
 
+    assert plain.routed_experts is None
+    np.testing.assert_array_equal(plain.cache.kv_pages.array, full.cache.kv_pages.array)
+    np.testing.assert_allclose(plain.logits.array, full.logits.array, atol=2e-5, rtol=2e-5)
     valid = np.asarray(routes.token_valid)
     np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
     np.testing.assert_array_equal(np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid])
     np.testing.assert_allclose(
-        np.asarray(logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
+        np.asarray(full.logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
     )
     np.testing.assert_array_equal(selected_routes.token_valid, valid)
     np.testing.assert_array_equal(
         np.asarray(selected_routes.expert_ids)[:, valid], np.asarray(routes.expert_ids)[:, valid]
     )
-    np.testing.assert_array_equal(selected_cache.kv_pages.array, full_cache.kv_pages.array)
-    np.testing.assert_allclose(selected.array, np.asarray(expected_logits.array)[rows.array], atol=2e-5, rtol=2e-5)
+    np.testing.assert_array_equal(selected.cache.kv_pages.array, full.cache.kv_pages.array)
+    np.testing.assert_allclose(
+        selected.logits.array, np.asarray(expected_logits.array)[rows.array], atol=2e-5, rtol=2e-5
+    )

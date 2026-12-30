@@ -443,10 +443,8 @@ def _prefill_kernel(
     #     pos=pos_ids.array,
     #     lens=decode_state.seq_lens.array,
     # )
-    logits_at_samples, cache = model.decode(
-        tokens, gen_state.cache, batch_info, pos_ids, logit_positions=sample_indices
-    )
-    logits_at_samples = hax.shard(logits_at_samples, {})
+    decoded = model.decode(tokens, gen_state.cache, batch_info, pos_ids, logit_positions=sample_indices)
+    logits_at_samples = hax.shard(decoded.logits, {})
 
     num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
     # jax.debug.print(
@@ -482,7 +480,7 @@ def _prefill_kernel(
         with_logprobs=True,
     )
     outputs = outputs.append(new_tokens, new_slot_ids, log_probs, num_new_tokens, decode_state.finished)
-    gen_state = dataclasses.replace(gen_state, cache=cache, decode_state=decode_state)
+    gen_state = dataclasses.replace(gen_state, cache=decoded.cache, decode_state=decode_state)
 
     def sample_clones(state_and_outputs):
         state, prefill_outputs = state_and_outputs
@@ -716,10 +714,8 @@ def _run_generation_loop(
         sample_indices = _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices)
 
         # Decode logits and sample new tokens
-        logits_at_samples, cache = model.decode(
-            tokens, gen_state.cache, binfo, pos_ids, logit_positions=sample_indices
-        )
-        logits_at_samples = hax.shard(logits_at_samples, {})
+        decoded = model.decode(tokens, gen_state.cache, binfo, pos_ids, logit_positions=sample_indices)
+        logits_at_samples = hax.shard(decoded.logits, {})
 
         num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
         new_slot_ids = slot_ids["position", sample_indices]
@@ -737,7 +733,7 @@ def _run_generation_loop(
         decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
 
         # Update the gen_state with all the new components
-        new_gen_state = dataclasses.replace(gen_state, cache=cache, decode_state=decode_state)
+        new_gen_state = dataclasses.replace(gen_state, cache=decoded.cache, decode_state=decode_state)
         # Append non-stateful outputs for host-side extraction
         outputs = outputs.append(new_tokens, new_slot_ids, log_probs, num_new_tokens, decode_state.finished)
 
