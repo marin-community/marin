@@ -184,7 +184,7 @@ def make_trace_step(cfg):
         scale, hidden = final_scale(model, mixed)
         direction = target_direction(model, labels, scale)
         out["weights"] = weights
-        out["target_logit"] = jnp.sum(hidden * direction, axis=-1)
+        out["target_logit"] = jnp.sum(mixed * direction, axis=-1)  # = hidden . (W_U[:, y] - mean_v W_U[:, v])
         out["hidden_err"] = jnp.sqrt(jnp.mean(jnp.square(hidden - hidden_model.astype(jnp.float32)), axis=-1))
         out["mix_err"] = jnp.sqrt(jnp.mean(jnp.square(mixed - jnp.einsum("nbs,nbsd->bsd", weights, sources)), -1))
         out["direction"] = direction
