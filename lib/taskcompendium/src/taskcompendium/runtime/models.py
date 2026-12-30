@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict
+from shellbox.image import TaskResource
 
 from taskcompendium.models import (
     ConversationEvent,
     ConversationTrace,
     GradingAttempt,
     StateSubmission,
-    TaskResource,
     decode_json_value,
 )
 from taskcompendium.runtime.resources import resource_bytes

@@ -14,8 +14,8 @@ from daytona import AsyncDaytona, AsyncSandbox
 from daytona_api_client_async import SandboxDesiredState, SandboxState
 
 from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.backends.daytona.inventory import inventory_sandboxes
 
-REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_HEADROOM = 0.2
 GB_TO_GIB = 10**9 / 2**30
 # Provider quota rules: daytonaio/daytona@b5a5d9e, apps/api/src/organization/constants/.
@@ -179,18 +179,6 @@ class AccountUsage:
     observed_at: str
 
 
-async def _inventory_sandboxes(client: AsyncDaytona) -> list[AsyncSandbox]:
-    """Read every sandbox across all SDK result pages and account regions."""
-    sandboxes = []
-    seen = set()
-    async for sandbox in client.list(request_timeout=REQUEST_TIMEOUT_SECONDS):
-        if sandbox.id in seen:
-            raise ValueError("Repeated sandbox ID in paginated inventory; retry the reading")
-        seen.add(sandbox.id)
-        sandboxes.append(sandbox)
-    return sandboxes
-
-
 def _region_usage(
     region: str,
     sandboxes: list[AsyncSandbox],
@@ -239,7 +227,7 @@ async def account_usage_from_client(client: AsyncDaytona, limits: AccountLimits)
     The provider enforces each region's quota separately, so usage is grouped by
     the inventory's ``target`` and never summed across regions.
     """
-    sandboxes = await _inventory_sandboxes(client)
+    sandboxes = await inventory_sandboxes(client)
     organization_id = _checked_inventory(sandboxes, limits)
     compute = [
         sandbox

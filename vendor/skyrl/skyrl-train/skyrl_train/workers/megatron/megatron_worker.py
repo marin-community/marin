@@ -66,7 +66,6 @@ from skyrl_train.workers.megatron.megatron_model_wrapper import (
 )
 from skyrl_train.workers.megatron.bridge_provider_config import configure_bridge_provider
 from skyrl_train.workers.megatron.router_replay_install import install_megatron_router_replay
-from skyrl_train.workers.megatron.output_projection_layout import install_dpo_batch_major_output_projection
 from skyrl_train.workers.megatron.weight_extractor import BucketedMegatronWeightExtractor, mapping_hf_names
 from skyrl_train.workers.worker import (
     PolicyWorkerBase,
@@ -211,7 +210,6 @@ class MegatronWorker:
         finally:
             if self.remote_hf_state is not None:
                 self.remote_hf_state.store.close()
-        install_dpo_batch_major_output_projection(model, self.provider, self.cfg.trainer.algorithm.policy_loss_type)
         return model
 
     def _forward_loaded_logprobs(self, data: TrainingInputBatch) -> torch.Tensor:
@@ -801,7 +799,6 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         distillation=experience.distillation,
                         ftpo=experience.ftpo,
                         rollout_routed_experts=experience.rollout_routed_experts,
-                        pair_roles=experience.pair_roles,
                     )
                 )
 

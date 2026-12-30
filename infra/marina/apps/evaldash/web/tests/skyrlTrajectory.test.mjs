@@ -30,13 +30,20 @@ test('a null-messages eval-dump row still renders its prompt and outcome', () =>
   assert.equal(trajectory.steps[1].annotations['verification'], 'verified')
 })
 
-test('a schema_v7 turn record renders its conversation, raw response, and outcome', () => {
-  const trajectory = skyrlTurnsToTrajectory(SCHEMA_V7_STOP)
+test('a retained answer includes its raw thinking and outcome in one turn', () => {
+  const record = {
+    ...SCHEMA_V7_STOP,
+    response: {
+      ...SCHEMA_V7_STOP.response,
+      text: '<|start_think|>Recheck the two groups.<|end_think|>15',
+    },
+  }
+  const trajectory = skyrlTurnsToTrajectory(record)
   const sources = trajectory.steps.map((step) => step.source)
-  assert.deepEqual(sources, ['user', 'user', 'agent', 'agent'])
+  assert.deepEqual(sources, ['user', 'user', 'agent'])
   assert.equal(trajectory.steps[2].message, '15')
   const raw = trajectory.steps.at(-1)
-  assert.ok(raw.message.includes('<|start_think|>'))
+  assert.equal(raw.reasoning_content, 'Recheck the two groups.')
   assert.equal(raw.annotations['stop reason'], 'stop')
   assert.equal(raw.annotations['verifier score'], '1')
   assert.equal(trajectory.schema_version, 'skyrl-turn-v7')
@@ -49,7 +56,8 @@ test('a length-stopped schema_v7 record shows its stop_reason', () => {
   const raw = trajectory.steps.at(-1)
   assert.equal(raw.annotations['stop reason'], 'length')
   assert.equal(raw.annotations['verifier score'], '0')
-  assert.ok(raw.message.includes('<|start_think|>'))
+  assert.ok(raw.reasoning_content.includes('The user wants me to solve'))
+  assert.equal(raw.message, undefined)
 })
 
 test('a list spanning uids requires an unambiguous viewed sample', () => {
@@ -120,7 +128,8 @@ test('saved prompt messages already present with response metadata are not dupli
     trajectory.steps.filter((step) => step.source === 'user').map((step) => step.message),
     record.prompt.messages.map((message) => message.content),
   )
-  assert.equal(trajectory.steps.at(-1).message, record.response.text)
+  assert.equal(trajectory.steps.at(-1).message, '15')
+  assert.match(trajectory.steps.at(-1).reasoning_content, /We need to solve the problem/)
 })
 
 test('records repeating one retention identity are refused instead of concatenated', () => {
@@ -153,6 +162,25 @@ test('incomplete tool argument JSON stays visible as unparsed text', () => {
   assert.equal(call.function_name, 'bash')
   assert.equal(call.arguments.unparsed_arguments, argumentsText)
   assert.equal(trajectory.steps.at(-1).message, record.output_response)
+})
+
+test('assistant turns keep attached reasoning and reasoning-only turns', () => {
+  const record = {
+    ...SCHEMA_V7_STOP,
+    response: {
+      ...SCHEMA_V7_STOP.response,
+      text: '15',
+      messages: [
+        { role: 'assistant', content: null, reasoning: 'Set up the calculation.' },
+        { role: 'assistant', content: '15', reasoning: 'Check the arithmetic.' },
+      ],
+    },
+  }
+  const assistant = skyrlTurnsToTrajectory(record).steps.filter((step) => step.source === 'agent')
+  assert.deepEqual(assistant.map((step) => [step.message, step.reasoning_content]), [
+    [undefined, 'Set up the calculation.'],
+    ['15', 'Check the arithmetic.'],
+  ])
 })
 
 test('unrecognized artifacts return null rather than a SkyRL selection diagnostic', () => {

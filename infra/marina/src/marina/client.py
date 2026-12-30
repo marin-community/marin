@@ -3,21 +3,18 @@
 
 """Authenticated HTTP client helpers for Marina's command line."""
 
-import os
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
 import requests
 from rigging.auth import (
-    MARIN_DESKTOP_OAUTH_CLIENT,
-    IapCredentialsUnavailable,
-    IapLoginRequired,
-    IapServiceAccountTokenProvider,
+    CF_ACCESS_TOKEN_HEADER,
+    CfAccessLoginRequired,
+    CfAccessServiceTokenInjector,
+    CfAccessTokenProvider,
     TokenProvider,
 )
-from rigging.credential_store import credentials_dir
-from rigging.credentials import iap_edge_provider
 
 DEFAULT_MARINA_URL = "https://marina.oa.dev"
 DEFAULT_TIMEOUT = 60
@@ -31,34 +28,50 @@ class MarinaRequestError(RuntimeError):
         self.status_code = status_code
 
 
-def _cached_login_provider() -> TokenProvider | None:
-    provider = iap_edge_provider("marin")
-    if provider is not None:
-        return provider
-    for path in sorted(credentials_dir().glob("*.json")):
-        candidate = iap_edge_provider(path.stem)
-        if candidate is not None:
-            return candidate
-    return None
+def service_origin(service_url: str) -> str:
+    """Return ``scheme://netloc`` for a Marina URL."""
+    parsed = urlparse(service_url)
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return service_url.rstrip("/")
 
 
-def marina_token_provider() -> TokenProvider:
-    """Resolve an expiring-token provider for reuse across a sequence of requests."""
-    if credentials_file := os.environ.get("MARINA_GOOGLE_APPLICATION_CREDENTIALS"):
-        return IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id, credentials_file=credentials_file)
-    return _cached_login_provider() or IapServiceAccountTokenProvider(MARIN_DESKTOP_OAUTH_CLIENT.client_id)
+def marina_token_provider(service_url: str = DEFAULT_MARINA_URL) -> CfAccessTokenProvider:
+    """Resolve a Cloudflare Access user-token provider for reuse across requests."""
+    origin = service_origin(service_url)
+    return CfAccessTokenProvider(origin, login_hint=f"run `cloudflared access login {origin}`")
 
 
-def bearer_token(provider: TokenProvider | None = None) -> str:
-    """Return an IAP token from a cached Marin login or ambient service account."""
-    provider = provider if provider is not None else marina_token_provider()
+def bearer_token(provider: TokenProvider | None = None, *, service_url: str = DEFAULT_MARINA_URL) -> str:
+    """Return a Cloudflare Access token from the given provider or ``cloudflared``."""
+    provider = provider if provider is not None else marina_token_provider(service_url)
     try:
         token = provider.get_token()
-    except (IapCredentialsUnavailable, IapLoginRequired) as error:
-        raise RuntimeError(f"{error}; human callers should run `iris login`") from error
+    except CfAccessLoginRequired as error:
+        raise RuntimeError(str(error)) from error
     if not token:
-        raise RuntimeError("could not obtain an IAP token for Marina")
+        raise RuntimeError("could not obtain an authentication token for Marina")
     return token
+
+
+def auth_headers(
+    service_url: str = DEFAULT_MARINA_URL,
+    *,
+    token_provider: TokenProvider | None = None,
+) -> dict[str, str]:
+    """Return Cloudflare Access HTTP auth headers for Marina, or ``{}`` for loopback hosts.
+
+    Outside loopback, uses ``token_provider`` when supplied, otherwise Cloudflare Access
+    service-token headers (``CF_ACCESS_CLIENT_ID`` / ``CF_ACCESS_CLIENT_SECRET``) or a
+    ``cloudflared`` user token.
+    """
+    if urlparse(service_url).hostname in LOCAL_HOSTS:
+        return {}
+    if token_provider is not None:
+        return {CF_ACCESS_TOKEN_HEADER: bearer_token(token_provider, service_url=service_url)}
+    if service_headers := CfAccessServiceTokenInjector().headers():
+        return service_headers
+    return {CF_ACCESS_TOKEN_HEADER: bearer_token(marina_token_provider(service_url), service_url=service_url)}
 
 
 def marina_request(
@@ -77,9 +90,7 @@ def marina_request(
     headers: dict[str, str] = {}
     if payload is not None:
         headers["Content-Type"] = "application/gzip"
-    host = urlparse(service_url).hostname
-    if host not in LOCAL_HOSTS:
-        headers["Authorization"] = f"Bearer {bearer_token(token_provider)}"
+    headers.update(auth_headers(service_url, token_provider=token_provider))
     request = session.request if session is not None else requests.request
     response = request(
         method,

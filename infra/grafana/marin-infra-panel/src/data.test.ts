@@ -8,7 +8,6 @@ import {
   smUtilizationPoints,
   smUtilizationRasterData,
   taskUsage,
-  workerRegions,
   workloadAllocations,
 } from './data';
 
@@ -44,16 +43,6 @@ test('frameWithField rejects ambiguous multiple frames', () => {
 test('frameWithField returns undefined when no frame carries the field', () => {
   expect(frameWithField([frame([CELL])], 'short_oid')).toBeUndefined();
   expect(frameWithField([], 'lane_id')).toBeUndefined();
-});
-
-test('status data contract preserves worker resources', () => {
-  const [worker] = workerRegions(frame([{
-    region: 'us-east5', healthy: 12, cpu_millicores: 96000, memory_bytes: 1024, tpu_chips: 64,
-  }]));
-  expect(worker).toEqual({
-    region: 'us-east5', healthy: 12, cpuMillicores: 96000, memoryBytes: 1024, tpuChips: 64,
-  });
-
 });
 
 test('frameByRefId isolates one status source', () => {

@@ -56,7 +56,6 @@ Related issue #5065, the Infra Stability Epic, frames the broader goal as making
 
 ## Related Designs
 
-- `.agents/projects/ferry_framework.md` frames ferries as high-signal integration workflows and proposes launch/monitor helpers. Its run-record fields overlap with workflow-script output/reporting needs.
 - `.agents/projects/20260212_iris_testing_design.md` motivates fast local Iris E2E testing and includes pytest marker conventions and `uv run pytest ...` examples that can inform gate naming.
 - `.agents/projects/20260203_iris_job_name_design.md` is not workflow-specific, but is useful precedent for canonical naming and no-backward-compat migration framing.
 

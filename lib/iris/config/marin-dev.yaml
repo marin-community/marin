@@ -199,9 +199,6 @@ user_budgets:
   - user_ids: [power]
     budget_limit: 75000
     max_band: PRIORITY_BAND_PRODUCTION
-  - user_ids: [principal:human-080]
-    budget_limit: 0
-    max_band: PRIORITY_BAND_BATCH
-  - user_ids: [principal:human-079]
+  - user_ids: [principal:human-079, principal:human-080]
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER

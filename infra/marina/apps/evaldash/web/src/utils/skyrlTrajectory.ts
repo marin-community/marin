@@ -177,6 +177,19 @@ function normalize(value: unknown): NormalizedTurn | null {
   return null
 }
 
+function retainedThinking(text: string): { message: string; reasoning: string } {
+  const tags = /<\|start_think\|>(.*?)(?:<\|end_think\|>|$)/gs
+  const spans = [...text.matchAll(tags)]
+  return {
+    message: spans.length ? text.replace(tags, '').trim() : text,
+    reasoning: spans.map((span) => span[1].trim()).filter(Boolean).join('\n\n'),
+  }
+}
+
+function joinedReasoning(...values: (string | null | undefined)[]): string | undefined {
+  return [...new Set(values.filter(Boolean))].join('\n\n') || undefined
+}
+
 function turnSteps(turn: NormalizedTurn): TrajectoryStep[] {
   const steps: TrajectoryStep[] = []
   let stepId = 1
@@ -185,23 +198,42 @@ function turnSteps(turn: NormalizedTurn): TrajectoryStep[] {
   }
   for (const message of turn.messages ?? []) {
     if (!isRecord(message)) continue
+    const source = messageSource(message.role)
     const text = messageText(message.content)
     const calls = toolCallsOf(message.tool_calls)
-    if (!text && !calls) continue
+    const storedReasoning = source === 'agent' && typeof message.reasoning === 'string'
+      ? message.reasoning
+      : undefined
+    const content = turn.kind === RETENTION_KIND && source === 'agent'
+      ? retainedThinking(text)
+      : { message: text, reasoning: '' }
+    const reasoning = joinedReasoning(storedReasoning, content.reasoning)
+    if (!content.message && !calls && !reasoning) continue
     steps.push({
       step_id: stepId++,
-      source: messageSource(message.role),
-      message: text || undefined,
+      source,
+      message: content.message || undefined,
+      reasoning_content: reasoning,
       tool_calls: calls,
     })
   }
-  // Attach outcomes to an identical rendered answer; otherwise retain a separate raw response step.
+  // Retained rows can store the same answer twice, with thinking present only in the raw response.
   const annotations = recordAnnotations(turn.verification, turn.stopReason, turn.exception)
   const last = steps[steps.length - 1]
-  if (turn.responseText && last?.source === 'agent' && last.message === turn.responseText) {
+  const raw = turn.kind === RETENTION_KIND
+    ? retainedThinking(turn.responseText)
+    : { message: turn.responseText, reasoning: '' }
+  if (
+    turn.responseText && last?.source === 'agent'
+    && (last.message === raw.message || (!raw.message && raw.reasoning && last.message))
+  ) {
     last.annotations = annotations
-  } else if (turn.responseText || annotations) {
-    steps.push({ step_id: stepId++, source: 'agent', message: turn.responseText || undefined, annotations })
+    last.reasoning_content = joinedReasoning(last.reasoning_content, raw.reasoning)
+  } else if (raw.message || raw.reasoning || annotations) {
+    steps.push({
+      step_id: stepId, source: 'agent', message: raw.message || undefined,
+      reasoning_content: raw.reasoning || undefined, annotations,
+    })
   }
   return steps
 }
