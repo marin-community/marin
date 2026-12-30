@@ -8,7 +8,7 @@ from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
 from verifyit.modes.grade_judge import judge_call_window
-from verifyit.spec import EmptyOutputPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
@@ -29,9 +29,6 @@ from taskcompendium.pipeline.inputs import ConversionContext, required_grader_en
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-JUDGE_MAX_COMPLETION_TOKENS = 32768
-JUDGE_REQUEST_TIMEOUT = 300.0
-
 # Appendix B prompts transcribed by bytedance/axion1_0 at 96ce1830d87399f20577790f405fe2407da34156;
 # the Research prompt adds a POINTS line so the scorer sums per-item rubric awards in Python.
 _ASSETS = Path(__file__).with_name("assets")
@@ -47,16 +44,20 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
     """Keep the published solver prompt intact and package the reference privately."""
     problem = row.data["problem"]
     spec = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=32_768,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=300,
+        strip_reasoning_blocks=True,
+        label_scan="lines",
         rubric="labels",
         question=problem,
         references=(row.data["answer"],),
         reasoning_effort="high",
         prompt_template=_OLYMPIAD_PROMPT,
-        max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
-        request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
-        label_scan="lines",
     )
     task = answer_task(row, prompt=problem, spec=spec, evidence=row.data)
     return task.model_copy(update={"tags": ("eval", "benchmark:frontierscience-olympiad")})
@@ -66,12 +67,16 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
     """Keep each released row and use its answer field as the private scoring rubric."""
     problem = row.data["problem"]
     spec = JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=32_768,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=300,
+        strip_reasoning_blocks=True,
         question=problem,
         references=(row.data["answer"],),
         reasoning_effort="high",
         prompt_template=_RESEARCH_PROMPT,
-        max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
-        request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
     )
     environment = required_grader_environment(context)
@@ -80,7 +85,6 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         placement=GraderMachine(environment=environment),
         judge=spec,
         empty_output=EmptyOutputPolicy.GRADE,
-        # The scorer asks the judge once through judge_reply, so it needs one call window.
         timeout=60 + judge_call_window(spec),
         reward=FileReward(files=(RewardFile(path=f"/app/{VERDICT_JSON}", format=RewardFileFormat.VERDICT_JSON),)),
     )

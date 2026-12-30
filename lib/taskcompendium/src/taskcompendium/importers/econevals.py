@@ -20,7 +20,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
+from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
 
 from taskcompendium.convert.answers import answer_task, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
@@ -53,12 +53,17 @@ VERDICT_SCORES = {
     "B<A": 1.0,
 }
 VERDICT_WEIGHTS = {"A>>B": 3.0, "A<<B": 3.0, "B>>A": 3.0, "B<<A": 3.0}
-JUDGE_MAX_TOKENS = 16000
 
 
 def econevals_spec(question: str, baseline: str) -> JudgeSpec:
     """Compare a candidate with the baseline answer using the judge chosen by the launcher."""
     return JudgeSpec(
+        sampling=JudgeSamplingParams(),
+        max_completion_tokens=16_000,
+        request_timeout=300,
+        transport_attempts=3,
+        transport_budget=900,
+        strip_reasoning_blocks=True,
         references=(baseline,),
         question=question,
         rubric=RUBRIC_PAIRWISE,
@@ -72,13 +77,7 @@ def econevals_spec(question: str, baseline: str) -> JudgeSpec:
         label_weights=VERDICT_WEIGHTS,
         verdict_patterns=VERDICT_PATTERNS,
         label_case="upper",
-        # Reasoning judges may echo candidate verdict labels before their final one.
-        strip_reasoning_blocks=True,
         candidate_steps=(StripReasoningBlocks(),),
-        max_completion_tokens=JUDGE_MAX_TOKENS,
-        request_timeout=300,
-        transport_attempts=3,
-        transport_budget=900,
     )
 
 

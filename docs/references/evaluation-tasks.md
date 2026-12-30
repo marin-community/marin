@@ -271,6 +271,11 @@ omit one. These fields record the operator's pin; they cannot verify the
 provider's deployment. Endpoint URLs and credentials stay outside the persisted
 run descriptor. Changing judge identity requires a new run.
 
+Benchmark importers and Harbor rules declare their judge request settings.
+For a judge configured with provider-default sampling, the request omits
+temperature. Plain-label graders that scan the final line reject conflicting
+labels. A length-stopped reply cannot produce a score.
+
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark
 execution timer. A completion receipt distinguishes finished tests from an early
