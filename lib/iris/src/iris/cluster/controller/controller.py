@@ -93,8 +93,7 @@ from iris.cluster.controller.projections.endpoints import EndpointsProjection
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.projections.worker_attrs import WorkerAttrsProjection
 from iris.cluster.controller.pruner import prune_old_data
-from iris.cluster.controller.reconcile import ControllerEffects, dispatch
-from iris.cluster.controller.reconcile.commit import commit_effects
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.dispatch import (
     DISPATCH_PROMOTION_RATE,
 )
@@ -109,7 +108,6 @@ from iris.cluster.controller.scheduling.scheduler import (
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
-from iris.cluster.controller.transition_reader import DbTransitionReader
 from iris.cluster.controller.worker_health import WorkerHealthTracker, WorkerLiveness
 from iris.cluster.endpoints import TELEMETRY_ENDPOINT_PATH
 from iris.cluster.federation.availability import Promotion, QueuedCandidate
@@ -387,9 +385,10 @@ class ControllerConfig:
 class Controller:
     """Unified controller managing all components and lifecycle.
 
-    One driver thread runs the control tick — schedule -> reconcile -> autoscale
-    as phases over a single read snapshot, committed through one end-of-tick write
-    transaction — alongside the prune and checkpoint housekeeping threads.
+    One driver thread runs the control tick — schedule -> reconcile -> autoscale —
+    alongside the prune and checkpoint housekeeping threads. Reconcile commits
+    its task updates after backend I/O; remaining tick decisions commit at the
+    end of the tick.
 
     Example:
         ```python
@@ -771,7 +770,8 @@ class Controller:
         self._endpoint_service.register_system_endpoint("/system/log-server", self._log_service_address)
 
         # One driver runs schedule -> reconcile -> autoscale as phases of a single
-        # tick (one read snapshot + one end-of-tick commit). Spawned after endpoint
+        # tick (reconcile commits after backend I/O; remaining decisions commit at
+        # end-of-tick). Spawned after endpoint
         # registration because its first autoscale phase may provision buffer slices
         # whose workers query /system/log-server. In dry-run it runs the schedule
         # phase only.
@@ -1032,9 +1032,10 @@ class Controller:
     def _run_control_loop(self, stop_event: threading.Event) -> None:
         """Single driver: schedule -> reconcile -> autoscale as phases of one tick.
 
-        Each iteration builds one read snapshot, runs the phases that are due (or,
-        on a wake, a schedule-only mini-tick), applies backend-observed health, and
-        commits through a single end-of-tick write transaction. Wakes every
+        Each iteration builds a read snapshot for the phases that are due (or,
+        on a wake, a schedule-only mini-tick), commits reconcile observations
+        and worker health after backend I/O, and commits remaining tick writes
+        at the end of the tick. Wakes every
         ``poll_interval`` (the reconcile cadence) or sooner on a submit/wake, so
         the per-phase cadences match the legacy three-loop structure.
         """
@@ -1066,11 +1067,12 @@ class Controller:
         autoscale_limiter: RateLimiter,
         force_timeout_scan: bool = False,
     ) -> None:
-        """Run one control tick: one read snapshot and one write transaction.
+        """Run one control tick: schedule -> reconcile -> autoscale.
 
-        Phase order is schedule -> reconcile -> autoscale. A wake runs a
-        schedule-only mini-tick; autoscale always pairs with a fresh schedule so
-        it provisions against this tick's residual demand.
+        Reconcile observations commit via :func:`apply_observation` right after
+        backend I/O; remaining decisions commit in :meth:`_commit_tick`. A wake
+        runs a schedule-only mini-tick; autoscale always pairs with a fresh
+        schedule so it provisions against this tick's residual demand.
         """
         now = Timestamp.now()
 
@@ -1124,22 +1126,13 @@ class Controller:
         if run_schedule and inputs.queued_federation:
             federation_promotions = self._federation.plan_federation(inputs.queued_federation)
 
-        recon_effects: ControllerEffects | None = None
         reaped_workers: list[WorkerId] = []
         timeout_decisions: list[TerminalDecision] = []
         if run_reconcile:
             timeout_decisions = self._timeout_decisions(inputs.timeout_rows, now.epoch_ms())
             assert inputs.reconcile_request is not None
             observation = self.backend.reconcile(inputs.reconcile_request)
-            application = apply_observation(
-                DbTransitionReader(self._db),
-                observation.task_updates,
-                observation.worker_health_events,
-                worker_health=self._worker_health,
-                now=Timestamp.now(),
-            )
-            recon_effects = application.effects
-            reaped_workers = application.reaped_workers
+            reaped_workers = apply_observation(self._db, observation, self._worker_health).reaped_workers
 
         auto_result: AutoscaleResult | None = None
         if run_autoscale:
@@ -1151,7 +1144,6 @@ class Controller:
         confirmed_promotions = self._commit_tick(
             sched_result=sched_result,
             backend_pins=backend_pins,
-            recon_effects=recon_effects,
             timeout_decisions=timeout_decisions,
             pending_kicks=pending_kicks,
             auto_result=auto_result,
@@ -1298,7 +1290,6 @@ class Controller:
         *,
         sched_result: ScheduleResult | None,
         backend_pins: list[tuple[JobName, str]],
-        recon_effects: ControllerEffects | None,
         timeout_decisions: list[TerminalDecision],
         pending_kicks: list[PendingKick],
         auto_result: AutoscaleResult | None,
@@ -1306,12 +1297,11 @@ class Controller:
         expired_queued_federation: list[JobName],
         now: Timestamp,
     ) -> list[Promotion]:
-        """Apply this tick's decisions and authored effects in one write transaction.
+        """Apply this tick's scheduling, timeout, kick, and autoscaler writes in one transaction.
 
-        Order within the transaction: schedule decisions, queued-handoff timeout
-        failures, federation promotions, reconcile effects, execution-timeout
-        finalizations, administrative kicks, and autoscaler state.
-        A no-op tick opens no transaction.
+        Reconcile observations commit earlier via :func:`apply_observation`, so
+        preemptions and execution timeouts see already-finished attempts and
+        skip them. A no-op tick opens no transaction.
 
         Returns the federation promotions whose conditional CAS actually committed (a
         concurrent cancel/terminalize between the tick's read and this write drops the
@@ -1322,10 +1312,8 @@ class Controller:
         has_sched = sched_result is not None and bool(
             sched_result.unschedulable or sched_result.assignments or sched_result.preemptions or backend_pins
         )
-        has_recon = recon_effects is not None and not recon_effects.is_empty
         if not (
             has_sched
-            or has_recon
             or timeout_decisions
             or pending_kicks
             or autoscaler_state is not None
@@ -1350,8 +1338,6 @@ class Controller:
             for promotion in federation_promotions:
                 if writes.promote_queued_handoff(cur, promotion.job_id, promotion.peer_id):
                     confirmed.append(promotion)
-            if has_recon and recon_effects is not None:
-                commit_effects(cur, recon_effects)
             if timeout_decisions:
                 finalize(cur, timeout_decisions, now=now)
             if pending_kicks:
@@ -1551,8 +1537,8 @@ class Controller:
 
         The dispatch drain is the single DB write a Kubernetes backend needs
         before reconcile (the controller owns the write; the backend places tasks
-        itself). It runs in its own write transaction, so that tick commits twice
-        (drain + end-of-tick).
+        itself). It runs in its own write transaction before reconcile and
+        end-of-tick commits.
         """
         max_promotions = self._promotion_bucket.available
         with self._db.transaction() as cur:

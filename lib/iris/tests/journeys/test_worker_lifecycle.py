@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from iris.cluster.types import WorkerId
 from iris.rpc import job_pb2
+from iris.testing.journeys import intercept_reconcile_commit
 from iris.testing.journeys.worker import WorkerJourney
 
 
@@ -137,3 +139,55 @@ def test_parent_failure_keeps_preempted_child_capacity_until_worker_confirmation
     journey.run_until_task_state(replacement, job_pb2.TASK_STATE_RUNNING)
     assert journey.task(child).attempts[0].HasField("finished_at")
     assert journey.task(replacement).worker_id == "worker-a"
+
+
+@pytest.mark.parametrize("preemption_retries", [0, 1])
+def test_worker_success_in_preemption_tick_keeps_task_succeeded(worker_journey, preemption_retries):
+    journey = worker_journey
+    daemon = journey.add_worker("worker-a", "worker-a:8080", cpu_millicores=2000)
+    batch = journey.submit(
+        "batch",
+        cpu_millicores=2000,
+        priority_band=job_pb2.PRIORITY_BAND_BATCH,
+        preemption_retries=preemption_retries,
+    )
+    journey.run_until_task_state(batch, job_pb2.TASK_STATE_RUNNING)
+
+    attempt_uid = journey.task(batch).attempts[0].attempt_uid
+    daemon.queue_observation(attempt_uid, job_pb2.TASK_STATE_SUCCEEDED)
+    interactive = journey.submit(
+        "interactive",
+        cpu_millicores=2000,
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+    )
+    journey.step()
+
+    batch_task = journey.task(batch)
+    assert batch_task.state == job_pb2.TASK_STATE_SUCCEEDED
+    assert [(attempt.attempt_id, attempt.state) for attempt in batch_task.attempts] == [
+        (0, job_pb2.TASK_STATE_SUCCEEDED),
+    ]
+    journey.run_until_task_state(interactive, job_pb2.TASK_STATE_RUNNING)
+    assert journey.task(interactive).worker_id == "worker-a"
+
+
+def test_cancelled_failed_launch_counts_transport_failure_without_build_failure(worker_journey, monkeypatch):
+    journey = worker_journey
+    daemon = journey.add_worker("worker-a", "worker-a:8080", cpu_millicores=2000)
+    job = journey.submit("cancelled-launch", cpu_millicores=2000)
+    # Schedule assigns the task to worker-a; fail the subsequent launch reconcile RPC.
+    daemon.fail_next_reconciles(1)
+    journey.step()
+    assert journey.task(job).state == job_pb2.TASK_STATE_ASSIGNED
+
+    daemon.fail_next_reconciles(1)
+    with intercept_reconcile_commit(
+        journey, monkeypatch, lambda: journey.controller.terminate_job(job.job_id)
+    ) as triggered:
+        journey.step()
+
+    assert triggered
+    assert journey.task(job).state == job_pb2.TASK_STATE_KILLED
+    liveness = journey.controller.worker_health.liveness(WorkerId("worker-a"))
+    assert liveness.consecutive_failures >= 1
+    assert liveness.build_failures == 0
