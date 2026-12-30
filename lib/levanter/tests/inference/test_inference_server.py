@@ -26,7 +26,7 @@ try:
     from fastapi.testclient import TestClient
     from openai.types import Completion
 
-    from levanter.inference import inference_pb2, inference_pb2_grpc
+    from levanter.inference import inference_pb2 as pb, inference_pb2_grpc
     from levanter.inference.engine import (
         InferenceEngineConfig,
         score_token_sequence_logprobs,
@@ -723,47 +723,74 @@ def test_tokens_endpoint(test_client):
     print(f"Tokenization results: {result['results']}")
 
 
-def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
+@pytest.fixture
+def grpc_channel(test_client):
     _, server = test_client
-    prompt = [18, 7, 3, 18]
     with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
-        stub = inference_pb2_grpc.InferenceStub(channel)
-        result = stub.Generate(
-            inference_pb2.GenerateRequest(
-                prompt_token_ids=prompt, max_new_tokens=2, temperature=0, seed=17, num_choices=2
-            ),
-            timeout=30,
-        )
-        assert list(result.prompt_token_ids) == prompt
-        assert len(result.choices) == 2
-        for choice in result.choices:
-            assert len(choice.token_ids) == len(choice.behavior_logprobs) == 2
-            assert np.isfinite(choice.behavior_logprobs).all()
+        yield channel
 
-        stop = result.choices[0].token_ids[0]
-        other = (stop + 1) % server.inference_context.model.Vocab.size
-        stopped = stub.Generate(
-            inference_pb2.GenerateRequest(
-                prompt_token_ids=prompt,
-                max_new_tokens=2,
-                temperature=0,
-                seed=17,
-                num_choices=2,
-                stop_sequences=[
-                    inference_pb2.TokenSequence(token_ids=[other, other]),
-                    inference_pb2.TokenSequence(token_ids=[stop]),
-                ],
-            ),
-            timeout=30,
-        )
-        assert [list(choice.token_ids) for choice in stopped.choices] == [[stop], [stop]]
 
-        with pytest.raises(grpc.RpcError) as invalid:
-            stub.Generate(
-                inference_pb2.GenerateRequest(prompt_token_ids=prompt, max_new_tokens=TEST_MAX_SEQ_LEN),
-                timeout=30,
-            )
-        assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+def test_vllm_unary_generation_returns_exact_token_ids_and_scores(grpc_channel):
+    # Generated with the unmodified Rust inference.proto at ea031fb0a6d6. Pin the RPC path and
+    # field numbers independently of our bindings. The request omits temperature and requests IDs only.
+    request = bytes.fromhex("0a047465737422060a041207031232022811420208024a080801200028013001")
+    generate = grpc_channel.unary_unary(
+        "/vllm.Inference/Generate", response_deserializer=pb.GenerateResponse.FromString
+    )
+    result = generate(request, timeout=30)
+    assert list(result.prompt_info.token_ids) == [18, 7, 3, 18]
+    assert result.prompt_info.num_prompt_tokens == 4
+    assert result.outputs.text == ""
+    assert result.outputs.num_tokens == len(result.outputs.token_ids) == len(result.outputs.logprobs) == 2
+    assert np.isfinite(result.outputs.logprobs).all()
+    assert result.logprob_mode == pb.LOGPROB_MODE_BEHAVIOR
+
+
+def test_grpc_choices_keep_stop_sequences_and_indices(grpc_channel, test_client):
+    _, server = test_client
+    stub = inference_pb2_grpc.InferenceStub(grpc_channel)
+    request = pb.GenerateRequest(
+        token_ids=pb.TokenIds(ids=[18, 7, 3, 18]),
+        sampling=pb.RandomSampling(seed=17),
+        stopping=pb.StoppingCriteria(max_new_tokens=2),
+        response=pb.ResponseOptions(output_token_ids=True, output_logprobs=True),
+        expected_logprob_mode=pb.LOGPROB_MODE_BEHAVIOR,
+    )
+    first = stub.Generate(request, timeout=30)
+    stop = first.outputs.token_ids[0]
+    other = (stop + 1) % server.inference_context.model.Vocab.size
+    request.sampling.num_sequences = 2
+    request.stopping.stop_sequences.add(ids=[other, other])
+    request.stopping.stop_token_ids.append(stop)
+    with pytest.raises(grpc.RpcError) as invalid:
+        stub.Generate(request, timeout=30)
+    assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+
+    responses = list(stub.GenerateStream(request, timeout=30))
+    assert [r.HasField("prompt_info") for r in responses] == [True, False]
+    assert [r.outputs.index for r in responses] == [0, 1]
+    assert [list(r.outputs.token_ids) for r in responses] == [[stop], [stop]]
+    assert all(len(r.outputs.logprobs) == 1 for r in responses)
+
+
+def test_grpc_rejects_unavailable_rollout_guarantees(grpc_channel):
+    stub = inference_pb2_grpc.InferenceStub(grpc_channel)
+    request = pb.GenerateRequest(token_ids=pb.TokenIds(ids=[18, 7]), expected_logprob_mode=pb.LOGPROB_MODE_POLICY)
+    with pytest.raises(grpc.RpcError) as mismatch:
+        stub.Generate(request, timeout=30)
+    assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+
+    request.ClearField("expected_logprob_mode")
+    request.expected_policy_id = "policy-1"
+    with pytest.raises(grpc.RpcError) as unsupported:
+        stub.Generate(request, timeout=30)
+    assert unsupported.value.code() == grpc.StatusCode.UNIMPLEMENTED
+
+    request.ClearField("expected_policy_id")
+    request.stopping.max_new_tokens = TEST_MAX_SEQ_LEN
+    with pytest.raises(grpc.RpcError) as invalid:
+        stub.Generate(request, timeout=30)
+    assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
 
 def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
@@ -776,13 +803,13 @@ def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
     assert response.status_code == 400
 
 
-def test_invalid_http_prompt_does_not_fail_grpc_generation(test_client):
-    client, server = test_client
-    with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
-        stub = inference_pb2_grpc.InferenceStub(channel)
-        pending = stub.Generate.future(
-            inference_pb2.GenerateRequest(prompt_token_ids=[18, 7], max_new_tokens=1, temperature=0), timeout=30
-        )
-        response = client.post("/v1/completions", json={"model": TEST_MODEL_NAME, "prompt": "", "max_tokens": 1})
-        assert response.status_code == 400
-        assert len(pending.result().choices[0].token_ids) == 1
+def test_invalid_http_prompt_does_not_fail_grpc_generation(test_client, grpc_channel):
+    client, _ = test_client
+    stub = inference_pb2_grpc.InferenceStub(grpc_channel)
+    pending = stub.Generate.future(
+        pb.GenerateRequest(token_ids=pb.TokenIds(ids=[18, 7]), stopping=pb.StoppingCriteria(max_new_tokens=1)),
+        timeout=30,
+    )
+    response = client.post("/v1/completions", json={"model": TEST_MODEL_NAME, "prompt": "", "max_tokens": 1})
+    assert response.status_code == 400
+    assert pending.result().outputs.num_tokens == 1
