@@ -87,13 +87,13 @@ from transformers import (  # noqa: E402  # noqa: E402
     TokenizersBackend,
 )
 from transformers import PretrainedConfig as HfConfig  # noqa: E402
-from transformers.dynamic_module_utils import get_class_from_dynamic_module  # noqa: E402
 from transformers.tokenization_utils_base import (  # noqa: E402
     ADDED_TOKENS_FILE,
     FULL_TOKENIZER_FILE,
     SPECIAL_TOKENS_MAP_FILE,
     TOKENIZER_CONFIG_FILE,
 )
+from transformers.dynamic_module_utils import get_class_from_dynamic_module  # noqa: E402
 from transformers.models.auto.tokenization_auto import get_tokenizer_config  # noqa: E402
 
 DEFAULT_MAX_SHARD_SIZE = int(5e9)
