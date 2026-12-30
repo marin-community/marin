@@ -381,6 +381,30 @@ def test_expanded_route_uses_residual_sandboxes_only_with_low_serving_load(
     assert placement.start == (Account.EVAL if expected_width else None)
 
 
+@pytest.mark.parametrize(
+    ("running", "waiting", "queue_shards", "data", "evaluation", "rl", "eligible", "expected"),
+    [
+        (62, 1, 12, 5, 0, 21, (Account.DATA, Account.RL), (Account.RL,)),
+        (62, 0, 12, 5, 7, 7, (Account.DATA, Account.EVAL, Account.RL), ()),
+        (62, 0, 12, 5, 0, 21, (Account.DATA, Account.EVAL), ()),
+        (149, 0, 12, 20, 20, 20, (Account.DATA, Account.EVAL, Account.RL), ()),
+        (62, 9, 12, 20, 0, 0, (Account.DATA,), ()),
+        (62, 0, 0, 20, 20, 20, (Account.DATA, Account.EVAL, Account.RL), ()),
+    ],
+)
+def test_extra_stream_fits_after_the_first_admission_and_other_routes(
+    running, waiting, queue_shards, data, evaluation, rl, eligible, expected
+):
+    route = replace(MISTRAL, concurrency=8, max_starts_per_pass=2)
+    load = replace(WEST_LOAD, workers=10, running=running, waiting=waiting)
+    budget = {Account.DATA: data, Account.EVAL: evaluation, Account.RL: rl}
+    assert feeder.extra_stream_accounts(route, load, 16, queue_shards, budget, eligible) == expected
+    assert (
+        feeder.extra_stream_accounts(replace(route, max_starts_per_pass=1), load, 16, queue_shards, budget, eligible)
+        == ()
+    )
+
+
 def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
     route = replace(MISTRAL, running_per_worker=35, concurrency=8)
     load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)

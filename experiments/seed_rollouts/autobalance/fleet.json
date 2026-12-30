@@ -429,7 +429,8 @@
         "endpoint": "/serve/teacher-deepseek",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "max_starts_per_pass": 2
       },
       {
         "name": "deepseek-west",

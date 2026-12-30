@@ -156,8 +156,11 @@ class Route:
     queue_receipt: str | None = None
     pi_bundle: str | None = None
     fallback_min_concurrency: int | None = None
+    max_starts_per_pass: int = 1
 
     def __post_init__(self) -> None:
+        if self.max_starts_per_pass < 1:
+            raise ValueError(f"{self.name} must allow at least one start per pass")
         minimum = self.fallback_min_concurrency
         if minimum is not None and not 2 <= minimum < self.concurrency:
             raise ValueError(f"{self.name} fallback concurrency must be at least two and below its standard width")
@@ -320,6 +323,10 @@ def update_saturation(route: Route, load: AliasLoad | None, previous: Saturation
     return SaturationEstimate(min(route.running_per_worker, widened))
 
 
+def has_serving_pressure(load: AliasLoad) -> bool:
+    return load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0
+
+
 def decide_streams(
     route: Route,
     load: AliasLoad | None,
@@ -341,7 +348,7 @@ def decide_streams(
     if load is None:
         return StreamDecision("metrics_unavailable")
     unqueued_spare = spare_on_unqueued_workers(route, load)
-    has_pressure = load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0
+    has_pressure = has_serving_pressure(load)
     if has_pressure and unqueued_spare < route.concurrency:
         if starting or one_waiting_request_below_half_load(route, load):
             return StreamDecision("serving_pressure")
@@ -360,6 +367,34 @@ def decide_streams(
     if account is None:
         return StreamDecision("daytona_reserve")
     return StreamDecision("spare_serving_capacity", start=account)
+
+
+def extra_stream_accounts(
+    route: Route,
+    load: AliasLoad,
+    running_per_worker: float,
+    unclaimed_shards: int,
+    headroom: Mapping[Account, int],
+    account_priority: tuple[Account, ...],
+) -> tuple[Account, ...]:
+    """Fit extra full-width streams after charging the route's first admission against measured load."""
+    spare = (
+        spare_on_unqueued_workers(route, load)
+        if has_serving_pressure(load)
+        else load.workers * running_per_worker - load.running
+    )
+    extra = min(route.max_starts_per_pass - 1, unclaimed_shards)
+    available = dict(headroom)
+    accounts = []
+    for index in range(extra):
+        if not spare >= (index + 2) * route.concurrency:
+            break
+        account = next((org for org in account_priority if available.get(org, 0) >= route.concurrency), None)
+        if account is None:
+            break
+        available[account] -= route.concurrency
+        accounts.append(account)
+    return tuple(accounts)
 
 
 def decide_fallback_stream(
@@ -1522,12 +1557,15 @@ def run_pass(
     route_reports = []
     launched: list[str] = []
     fallback_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, StreamDecision, dict]] = []
+    extra_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, tuple[Account, ...], dict]] = []
+    queue_starts: Counter[tuple[str, str]] = Counter()
 
     def launch(route: Route, runway: QueueRunway, decision: StreamDecision) -> None:
         account = decision.start
         assert account is not None
         concurrency = decision.concurrency or route.concurrency
         available[account] -= concurrency
+        queue_starts[runway.root, runway.queue] += 1
         action = {
             "action": "launch",
             "route": route.name,
@@ -1664,6 +1702,15 @@ def run_pass(
         route_reports.append(report)
         if (
             shard_limit is None
+            and route.max_starts_per_pass > 1
+            and decision.start is not None
+            and not decision.fence
+            and queue_state is not None
+            and load is not None
+        ):
+            extra_candidates.append((route, queue_state, load, target, eligible_accounts, report))
+        if (
+            shard_limit is None
             and route.fallback_min_concurrency is not None
             and decision.reason == "daytona_reserve"
             and queue_state is not None
@@ -1691,6 +1738,18 @@ def run_pass(
             report["streams"] += 1
             report["decision"] = asdict(decision)
             break
+    for route, runway, load, target, account_priority, report in extra_candidates:
+        accounts = extra_stream_accounts(
+            route,
+            load,
+            target.running_per_worker,
+            runway.unclaimed - queue_starts[runway.root, runway.queue],
+            available,
+            account_priority,
+        )
+        for account in accounts:
+            launch(route, runway, StreamDecision("remaining_serving_capacity", start=account))
+            report["streams"] += 1
     if launched:
         save_reservation()
     record(
