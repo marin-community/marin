@@ -94,10 +94,15 @@ class Instruction:
     semantics: str
 
 
+IMM_I = "{{20{rvfi_insn[31]}}, rvfi_insn[31:20]}"
+IMM_S = "{{20{rvfi_insn[31]}}, rvfi_insn[31:25], rvfi_insn[11:7]}"
+IMM_B = "{{19{rvfi_insn[31]}}, rvfi_insn[31], rvfi_insn[7], rvfi_insn[30:25], rvfi_insn[11:8], 1'b0}"
+IMM_J = "{{11{rvfi_insn[31]}}, rvfi_insn[31], rvfi_insn[19:12], rvfi_insn[20], rvfi_insn[30:21], 1'b0}"
+
 R_TYPE = {
     "add": ("000", "0000000", "spec_rd_wdata = rvfi_rs1_rdata + rvfi_rs2_rdata"),
     "sub": ("000", "0100000", "spec_rd_wdata = rvfi_rs1_rdata - rvfi_rs2_rdata"),
-    "sll": ("001", "0000000", "spec_rd_wdata = rvfi_rs1_rdata << rvfi_insn[24:20]"),
+    "sll": ("001", "0000000", "spec_rd_wdata = rvfi_rs1_rdata << rvfi_rs2_rdata[4:0]"),
     "slt": (
         "010",
         "0000000",
@@ -105,21 +110,21 @@ R_TYPE = {
     ),
     "sltu": ("011", "0000000", "spec_rd_wdata = (rvfi_rs1_rdata < rvfi_rs2_rdata) ? 1 : 0"),
     "xor": ("100", "0000000", "spec_rd_wdata = rvfi_rs1_rdata ^ rvfi_rs2_rdata"),
-    "srl": ("101", "0000000", "spec_rd_wdata = rvfi_rs1_rdata >> rvfi_insn[24:20]"),
-    "sra": ("101", "0100000", "spec_rd_wdata = $signed(rvfi_rs1_rdata) >>> rvfi_insn[24:20]"),
+    "srl": ("101", "0000000", "spec_rd_wdata = rvfi_rs1_rdata >> rvfi_rs2_rdata[4:0]"),
+    "sra": ("101", "0100000", "spec_rd_wdata = $signed(rvfi_rs1_rdata) >>> rvfi_rs2_rdata[4:0]"),
     "or": ("110", "0000000", "spec_rd_wdata = rvfi_rs1_rdata | rvfi_rs2_rdata"),
     "and": ("111", "0000000", "spec_rd_wdata = rvfi_rs1_rdata & rvfi_rs2_rdata"),
 }
 I_TYPE = {
-    "addi": ("000", "spec_rd_wdata = rvfi_rs1_rdata + $signed(rvfi_insn[31:20])"),
+    "addi": ("000", f"spec_rd_wdata = rvfi_rs1_rdata + {IMM_I}"),
     "slti": (
         "010",
-        "spec_rd_wdata = ($signed(rvfi_rs1_rdata) < $signed(rvfi_insn[31:20])) ? 1 : 0",
+        f"spec_rd_wdata = ($signed(rvfi_rs1_rdata) < $signed({IMM_I})) ? 1 : 0",
     ),
-    "sltiu": ("011", "spec_rd_wdata = (rvfi_rs1_rdata < $signed(rvfi_insn[31:20])) ? 1 : 0"),
-    "xori": ("100", "spec_rd_wdata = rvfi_rs1_rdata ^ $signed(rvfi_insn[31:20])"),
-    "ori": ("110", "spec_rd_wdata = rvfi_rs1_rdata | $signed(rvfi_insn[31:20])"),
-    "andi": ("111", "spec_rd_wdata = rvfi_rs1_rdata & $signed(rvfi_insn[31:20])"),
+    "sltiu": ("011", f"spec_rd_wdata = (rvfi_rs1_rdata < {IMM_I}) ? 1 : 0"),
+    "xori": ("100", f"spec_rd_wdata = rvfi_rs1_rdata ^ {IMM_I}"),
+    "ori": ("110", f"spec_rd_wdata = rvfi_rs1_rdata | {IMM_I}"),
+    "andi": ("111", f"spec_rd_wdata = rvfi_rs1_rdata & {IMM_I}"),
 }
 SHIFT_TYPE = {
     "slli": ("001", "000000", "spec_rd_wdata = rvfi_rs1_rdata << rvfi_insn[24:20]"),
@@ -127,11 +132,11 @@ SHIFT_TYPE = {
     "srai": ("101", "010000", "spec_rd_wdata = $signed(rvfi_rs1_rdata) >>> rvfi_insn[24:20]"),
 }
 LOADS = {
-    "lb": ("000", "spec_rd_wdata = $signed(rvfi_mem_rdata[7:0]); spec_mem_rmask = 4'b0001"),
-    "lh": ("001", "spec_rd_wdata = $signed(rvfi_mem_rdata[15:0]); spec_mem_rmask = 4'b0011"),
+    "lb": ("000", "spec_rd_wdata = {{24{rvfi_mem_rdata[7]}}, rvfi_mem_rdata[7:0]}; spec_mem_rmask = 4'b0001"),
+    "lh": ("001", "spec_rd_wdata = {{16{rvfi_mem_rdata[15]}}, rvfi_mem_rdata[15:0]}; spec_mem_rmask = 4'b0011"),
     "lw": ("010", "spec_rd_wdata = rvfi_mem_rdata; spec_mem_rmask = 4'b1111"),
-    "lbu": ("100", "spec_rd_wdata = rvfi_mem_rdata[7:0]; spec_mem_rmask = 4'b0001"),
-    "lhu": ("101", "spec_rd_wdata = rvfi_mem_rdata[15:0]; spec_mem_rmask = 4'b0011"),
+    "lbu": ("100", "spec_rd_wdata = {24'b0, rvfi_mem_rdata[7:0]}; spec_mem_rmask = 4'b0001"),
+    "lhu": ("101", "spec_rd_wdata = {16'b0, rvfi_mem_rdata[15:0]}; spec_mem_rmask = 4'b0011"),
 }
 STORES = {
     "sb": ("000", "spec_mem_wmask = 4'b0001"),
@@ -203,7 +208,7 @@ def instructions() -> tuple[Instruction, ...]:
                 name,
                 LOAD_ENCODING.format(funct3=funct3),
                 f"rvfi_insn[6:0] == 7'b0000011 && rvfi_insn[14:12] == 3'b{funct3}",
-                "spec_mem_addr = rvfi_rs1_rdata + $signed(rvfi_insn[31:20]) (no alignment rounding); "
+                f"spec_mem_addr = rvfi_rs1_rdata + {IMM_I} (no alignment rounding); "
                 "rs2 is not read; rd address = insn[11:7]; spec_pc_wdata = rvfi_pc_rdata + 4; "
                 "spec_trap = 0; spec_mem_wmask = 0; spec_mem_wdata = 0\n"
                 f"  {semantics}; spec_rd_wdata is 0 when rd is register 0",
@@ -215,7 +220,7 @@ def instructions() -> tuple[Instruction, ...]:
                 name,
                 STORE_ENCODING.format(funct3=funct3),
                 f"rvfi_insn[6:0] == 7'b0100011 && rvfi_insn[14:12] == 3'b{funct3}",
-                "spec_mem_addr = rvfi_rs1_rdata + $signed({insn[31:25], insn[11:7]}) "
+                f"spec_mem_addr = rvfi_rs1_rdata + {IMM_S} "
                 "(no alignment rounding); rs1 and rs2 are both read; rd is not written; "
                 "spec_rd_addr = 0; spec_rd_wdata = 0; spec_mem_rmask = 0; "
                 "spec_mem_wdata = rvfi_rs2_rdata; spec_pc_wdata = rvfi_pc_rdata + 4; spec_trap = 0\n"
@@ -230,7 +235,7 @@ def instructions() -> tuple[Instruction, ...]:
                 f"rvfi_insn[6:0] == 7'b1100011 && rvfi_insn[14:12] == 3'b{funct3}",
                 "rs1 address = insn[19:15]; rs2 address = insn[24:20]; rd is not written "
                 "(spec_rd_addr = 0, spec_rd_wdata = 0); no memory access (spec_mem_* = 0); "
-                "imm = signed {insn[31], insn[7], insn[30:25], insn[11:8], 1'b0}\n"
+                f"imm = {IMM_B}\n"
                 f"  spec_pc_wdata = ({condition}) ? rvfi_pc_rdata + imm : rvfi_pc_rdata + 4\n"
                 "  spec_trap = spec_pc_wdata[1:0] != 0 (an instruction-address-misaligned exception)",
             )
@@ -242,7 +247,7 @@ def instructions() -> tuple[Instruction, ...]:
             "rvfi_insn[6:0] == 7'b1101111",
             "rd address = insn[11:7]; rs1 and rs2 are not read; no memory access (spec_mem_* = 0)\n"
             "  spec_rd_wdata = rd != 0 ? rvfi_pc_rdata + 4 : 0\n"
-            "  spec_pc_wdata = rvfi_pc_rdata + imm (signed {insn[31], insn[19:12], insn[20], insn[30:21], 1'b0})\n"
+            f"  spec_pc_wdata = rvfi_pc_rdata + imm, imm = {IMM_J}\n"
             "  spec_trap = spec_pc_wdata[1:0] != 0 (an instruction-address-misaligned exception)",
         )
     )
@@ -253,7 +258,7 @@ def instructions() -> tuple[Instruction, ...]:
             "rvfi_insn[6:0] == 7'b1100111 && rvfi_insn[14:12] == 3'b000",
             "rd address = insn[11:7]; rs1 is read; rs2 is not read; no memory access (spec_mem_* = 0)\n"
             "  spec_rd_wdata = rd != 0 ? rvfi_pc_rdata + 4 : 0\n"
-            "  spec_pc_wdata = (rvfi_rs1_rdata + imm) & ~32'h1, imm = signed insn[31:20]\n"
+            f"  spec_pc_wdata = (rvfi_rs1_rdata + imm) & ~32'h1, imm = {IMM_I}\n"
             "  spec_trap = spec_pc_wdata[1:0] != 0 (an instruction-address-misaligned exception)",
         )
     )

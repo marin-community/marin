@@ -53,6 +53,14 @@ def test_the_table_describes_the_whole_rv32i_listing():
         "rvfi_insn[6:0] == 7'b0010011 && rvfi_insn[14:12] == 3'b101 && "
         "rvfi_insn[31:26] == 6'b010000 && !rvfi_insn[25]"
     )
+    for name in ("sll", "srl", "sra"):
+        semantics = records.INSTRUCTION_BY_NAME[name].semantics
+        assert "rvfi_rs2_rdata[4:0]" in semantics
+        assert "rvfi_insn[24:20]" not in semantics
+    for name in ("addi", "slti", "sltiu", "xori", "ori", "andi"):
+        semantics = records.INSTRUCTION_BY_NAME[name].semantics
+        assert "{{20{rvfi_insn[31]}}, rvfi_insn[31:20]}" in semantics
+        assert "$signed(rvfi_insn[31:20])" not in semantics
 
 
 def test_the_reference_module_is_renamed_so_the_miter_holds_both():

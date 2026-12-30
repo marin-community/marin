@@ -55,8 +55,8 @@ def _varint(data: bytes, index: int) -> tuple[int, int]:
         shift += 7
 
 
-def _mixed_table(body: bytes, outputs: int, ands: int) -> tuple[list[int], list[tuple[int, int]]]:
-    """ASCII output literals followed by a varint-encoded AND table, as the suite distributes."""
+def _mixed_table(body: bytes, inputs: int, outputs: int, ands: int) -> tuple[list[int], list[tuple[int, int]]]:
+    """ASCII output literals followed by a varint-delta binary AND table, as the suite distributes."""
     index = 0
     keys = []
     for _ in range(outputs):
@@ -76,17 +76,24 @@ def _mixed_table(body: bytes, outputs: int, ands: int) -> tuple[list[int], list[
     elif body[index : index + 1] == b"\n":
         index += 1
     pairs = []
-    for _ in range(ands):
-        lhs, index = _varint(body, index)
-        rhs, index = _varint(body, index)
-        pairs.append((lhs, rhs))
+    for gate in range(ands):
+        lhs = 2 * (inputs + gate + 1)
+        delta0, index = _varint(body, index)
+        delta1, index = _varint(body, index)
+        if delta0 == 0 or delta0 > lhs:
+            raise ValueError("AIGER delta0 is out of range for gate literal")
+        rhs0 = lhs - delta0
+        if delta1 > rhs0:
+            raise ValueError("AIGER delta1 is out of range for rhs0")
+        rhs1 = rhs0 - delta1
+        pairs.append((rhs0, rhs1))
     trailing = body[index:].strip()
     if trailing and not all(32 <= byte < 127 or byte in (0, 9, 10, 13) for byte in trailing):
         raise ValueError("binary bytes follow the AIGER AND table")
     return keys, pairs
 
 
-def _ascii_table(body: bytes, outputs: int, ands: int) -> tuple[list[int], list[tuple[int, int]]]:
+def _ascii_table(body: bytes, _inputs: int, outputs: int, ands: int) -> tuple[list[int], list[tuple[int, int]]]:
     """A fully ASCII AIGER body: output literals then ``lhs rhs0 rhs1`` gate lines."""
     tokens = body.split()
     needed = outputs + 3 * ands
@@ -97,7 +104,7 @@ def _ascii_table(body: bytes, outputs: int, ands: int) -> tuple[list[int], list[
     return values[:outputs], gates
 
 
-def _binary_table(body: bytes, outputs: int, ands: int) -> tuple[list[int], list[tuple[int, int]]]:
+def _binary_table(body: bytes, _inputs: int, outputs: int, ands: int) -> tuple[list[int], list[tuple[int, int]]]:
     """A fixed-width binary AIGER body: 32-bit big-endian output literals then AND literal pairs."""
     if len(body) < 4 * (outputs + 2 * ands):
         raise ValueError("AIGER body is shorter than its header declares")
@@ -121,7 +128,7 @@ def _table(body: bytes, inputs: int, outputs: int, ands: int) -> tuple[list[int]
     errors = []
     for attempt in attempts:
         try:
-            keys, gates = attempt(body, outputs, ands)
+            keys, gates = attempt(body, inputs, outputs, ands)
         except ValueError as error:
             errors.append(f"{attempt.__name__}: {error}")
             continue

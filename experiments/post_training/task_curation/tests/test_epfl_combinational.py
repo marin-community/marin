@@ -23,7 +23,10 @@ CHAIN = _aiger("aig 5 3 0 1 2", (10,), ((2, 4), (8, 6)))
 
 
 ASCII_CHAIN = b"aig 5 3 0 1 2\n10\n4 2 4\n5 8 6\n"
-MIXED_CHAIN = b"aig 5 3 0 1 2\n10\n" + bytes((2, 4, 8, 6))
+# Standard binary AIGER delta encoding for the same 2-level chain:
+# gate 0 (lhs=8) has fan-ins (4, 2) -> delta0=4, delta1=2;
+# gate 1 (lhs=10) has fan-ins (8, 6) -> delta0=2, delta1=2.
+MIXED_CHAIN = b"aig 5 3 0 1 2\n10\n" + bytes((4, 2, 2, 2))
 
 
 def _tree(tmp_path: Path) -> Path:
