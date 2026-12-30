@@ -260,6 +260,7 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    DEEPAUTONOMY = "DeepAutonomy"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
