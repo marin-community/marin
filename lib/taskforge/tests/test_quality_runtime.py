@@ -67,6 +67,7 @@ async def test_semantic_judge_path_rejects_invalid_locations_and_respects_ground
     different = arithmetic_task(context={"events": (user.model_copy(update={"content": "A new prompt."}),)})
     missing = await semantic_cues(ctx, different, prompt, judge, document_only=True)
     await ctx.drain()
+    assert [review.sampling.top_p for review in judge.requests] == [1.0, 1.0]
     assert result.findings == (QualityFinding("evaluation_cue", "context.events[0]"),)
     assert missing.status is QualityStatus.UNMEASURED
 

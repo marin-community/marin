@@ -91,7 +91,9 @@ async def semantic_cues(
             ),
         ),
         (),
-        LLMPolicy(max_tokens=2048, reasoning_effort=ReasoningEffort.LOW, temperature=0.0, max_continuations=0),
+        LLMPolicy(
+            max_tokens=2048, reasoning_effort=ReasoningEffort.LOW, temperature=0.0, top_p=1.0, max_continuations=0
+        ),
     )
     completion = None
     reason = "incomplete_review"
