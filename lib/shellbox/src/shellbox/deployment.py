@@ -33,7 +33,7 @@ class _DaytonaOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_key_env: str | None = None
-    ttl_minutes: int | None = None
+    lifecycle: dict[str, int] | None = None
     image_build: str = "snapshot"
     client_factory: Callable[[], object] | None = None
     create_timeout: float | None = None
@@ -130,14 +130,19 @@ def _qemu(options: Mapping[str, object], _read: Callable[[str], str]) -> Machine
 def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> MachineFactory:
     from daytona import AsyncDaytona  # noqa: PLC0415
 
+    from shellbox.backends.daytona.lifecycle import DaytonaLifecycle  # noqa: PLC0415
     from shellbox.backends.daytona.machine import (  # noqa: PLC0415
-        DEFAULT_SANDBOX_TTL_MINUTES,
         DaytonaImageBuild,
         DaytonaMachineFactory,
         DaytonaNetworkPolicy,
     )
 
     settings = _DaytonaOptions.model_validate(options)
+    if settings.lifecycle is None:
+        raise ValueError(
+            "A Daytona deployment requires an explicit lifecycle (ttl_minutes, auto_stop_interval and "
+            "auto_delete_interval) derived from the caller's session clock"
+        )
     credential = settings.credential_name()
 
     @cache
@@ -148,7 +153,7 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
     return DaytonaMachineFactory(
         client_factory=cast(Callable[[], AsyncDaytona] | None, client_factory),
         image_build=DaytonaImageBuild(settings.image_build),
-        ttl_minutes=DEFAULT_SANDBOX_TTL_MINUTES if settings.ttl_minutes is None else settings.ttl_minutes,
+        lifecycle=DaytonaLifecycle(**settings.lifecycle),
         network_policy=(
             DaytonaNetworkPolicy.from_config(settings.network_policy) if settings.network_policy is not None else None
         ),

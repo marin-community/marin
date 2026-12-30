@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from shellbox.backends.daytona.lifecycle import DaytonaLifecycle, daytona_lifecycle
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
 
@@ -15,10 +16,51 @@ class RemoteJudgeSettings:
     api_key_env: str
 
 
+def _session_clock_seconds(settings: Mapping[str, Any]) -> float:
+    """Return the longest clock an RL task session can hold a sandbox."""
+    clocks = []
+    for tier in (settings.get("session"), (settings.get("task_spec") or {}).get("session")):
+        for key in ("attempt_timeout", "total_turn_timeout"):
+            value = (tier or {}).get(key)
+            if value is not None:
+                clocks.append(float(value))
+    if not clocks:
+        raise ValueError(
+            "Daytona task sessions require session.attempt_timeout or session.total_turn_timeout so the sandbox "
+            "lifecycle covers the trial, or an explicit daytona lifecycle"
+        )
+    return max(clocks)
+
+
+def _with_daytona_lifecycle(deployment: Mapping[str, Any], clock_seconds: float) -> dict[str, Any]:
+    """Give a Daytona deployment lifecycle windows that outlast its session clock."""
+    options = dict(deployment["options"])
+    daytona = options.get("daytona")
+    if daytona is None:
+        return {"order": tuple(deployment["order"]), "options": options}
+    daytona = dict(daytona)
+    declared = daytona.get("lifecycle")
+    if declared is None:
+        lifecycle = daytona_lifecycle(clock_seconds)
+    else:
+        lifecycle = DaytonaLifecycle(**declared)
+        if lifecycle.auto_stop_interval * 60 < clock_seconds or lifecycle.ttl_minutes * 60 < clock_seconds:
+            raise ValueError("Daytona lifecycle must outlast the task session clock")
+    daytona["lifecycle"] = lifecycle.as_kwargs()
+    options["daytona"] = daytona
+    return {"order": tuple(deployment["order"]), "options": options}
+
+
 def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:
     """Return training and evaluation deployments, applying overrides to evaluation."""
     training, evaluation = shellbox_options(settings)
-    return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
+    if not any("daytona" in deployment["options"] for deployment in (training, evaluation)):
+        return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
+    clock = _session_clock_seconds(settings)
+    return (
+        ShellboxConfig.model_validate(_with_daytona_lifecycle(training, clock)),
+        ShellboxConfig.model_validate(_with_daytona_lifecycle(evaluation, clock)),
+    )
 
 
 POLICY_MODEL_ID = "policy"

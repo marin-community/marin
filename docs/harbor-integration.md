@@ -81,9 +81,12 @@ Set `environment.type` in the Harbor policy:
 Removed provider names and custom environment import paths fail validation.
 Agent import paths load trusted harness code. Harbor cannot select Shellbox's Docker backend.
 
-Daytona accepts `network_policy` (`mode` and optional `value`), `ttl_minutes`,
-`create_timeout` and `image_build`. In snapshot mode, Shellbox derives the snapshot
-from the task image or Dockerfile and the task's resource request. Snapshot names,
+Daytona accepts `network_policy` (`mode` and optional `value`), `lifecycle`,
+`create_timeout` and `image_build`. `lifecycle` carries `ttl_minutes`,
+`auto_stop_interval` and `auto_delete_interval`; each trial derives one from its
+own agent and verifier clocks, so a sandbox outlives the work it holds. In
+snapshot mode, Shellbox derives the snapshot from the task image or Dockerfile
+and the task's resource request. Snapshot names,
 automatic snapshots, forced rebuilds and policy-level target overrides are not
 policy settings. Inventory, preflight and reclamation use `shellbox-daytona-snapshots`; see the
 [Daytona operations runbook](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#snapshot-preflight-and-reclamation).

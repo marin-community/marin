@@ -36,7 +36,11 @@ from harbor.agents.terminus_2.tmux_session import (
     TmuxSession,
 )
 from harbor.environments import model_relay
-from harbor.environments.daytona import DaytonaEnvironment, task_snapshot_source
+from harbor.environments.daytona import (
+    DaytonaEnvironment,
+    task_snapshot_source,
+    trial_lifecycle,
+)
 from harbor.environments.local import LocalEnvironment
 from harbor.environments.model_relay import ModelRelay
 from harbor.environments.qemu import QemuEnvironment
@@ -50,6 +54,21 @@ from shellbox.http_service import HttpRequest, serve_http
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Backend, Command, MachineSpec, NetworkPolicy, PackageSpec, Result, UnsupportedMachineSpec
 from tests.unit.environments.transport import ProcessMachine, available_port
+
+TEST_LIFECYCLE = {"ttl_minutes": 120, "auto_stop_interval": 120, "auto_delete_interval": 60}
+
+
+def test_trial_lifecycle_derives_windows_that_outlast_the_trial_clock():
+    lifecycle = trial_lifecycle(None, 10800)
+
+    assert lifecycle["ttl_minutes"] * 60 > 10800
+    assert lifecycle["auto_stop_interval"] * 60 > 10800
+    assert lifecycle["auto_delete_interval"] > 0
+
+
+def test_trial_lifecycle_refuses_a_declared_window_shorter_than_the_trial_clock():
+    with pytest.raises(ValueError, match="outlast"):
+        trial_lifecycle({"ttl_minutes": 60, "auto_stop_interval": 60, "auto_delete_interval": 60}, 10800)
 
 
 class ProcessFactory:
@@ -92,6 +111,7 @@ async def test_daytona_provisions_artifact_mounts_as_root_before_actor_access(tm
         trial_paths=TrialPaths(tmp_path / "trial"),
         task_env_config=EnvironmentConfig(docker_image="test/nonroot-image", workdir="/workspace"),
         mounts=[{"source": str(tmp_path / "artifacts"), "target": "/logs/verifier"}],
+        lifecycle=TEST_LIFECYCLE,
         client_factory=lambda: pytest.fail("Unexpected provider access"),
     )
     adapter.deployment = factory
@@ -166,6 +186,7 @@ def test_cancelled_start_reclaims_a_late_daytona_machine(tmp_path, cleanup_failu
         session_id="trial",
         trial_paths=TrialPaths(tmp_path / "trial"),
         task_env_config=EnvironmentConfig(docker_image="test/image"),
+        lifecycle=TEST_LIFECYCLE,
         client_factory=lambda: pytest.fail("Unexpected provider access"),
     )
 
@@ -282,6 +303,7 @@ def test_shellbox_daytona_runs_verifier_through_host_only_judge_relay(
                 ],
                 model_endpoint="https://api.together.xyz/v1",
                 model_name="together_ai/openai/gpt-oss-120b",
+                lifecycle=TEST_LIFECYCLE,
             )
             adapter.deployment = factory
             await adapter.start(False, service_tasks=service_tasks)
@@ -322,10 +344,14 @@ def test_daytona_rejects_legacy_dind_and_unknown_runtime_options(tmp_path):
         client_factory=lambda: pytest.fail("Unexpected provider allocation"),
     )
     with pytest.raises(ValueError):
-        DaytonaEnvironment(**arguments, dind_image="docker:dind")
+        DaytonaEnvironment(**arguments, dind_image="docker:dind",
+            lifecycle=TEST_LIFECYCLE,
+        )
     (environment_dir / "docker-compose.yaml").write_text("services: {}")
     with pytest.raises(ValueError):
-        DaytonaEnvironment(**arguments)
+        DaytonaEnvironment(**arguments,
+            lifecycle=TEST_LIFECYCLE,
+        )
 
 
 async def test_installed_candidate_relay_buffers_sdk_events_and_keeps_judge_separate(
@@ -425,7 +451,8 @@ async def test_installed_candidate_relay_buffers_sdk_events_and_keeps_judge_sepa
             task_env_config=EnvironmentConfig(
                 docker_image="test/image", workdir="/workspace"
             ),
-            client_factory=lambda: pytest.fail("Unexpected provider access"),
+            lifecycle=TEST_LIFECYCLE,
+        client_factory=lambda: pytest.fail("Unexpected provider access"),
             candidate_model_endpoint="https://candidate.example/proxy/t/host-capability/serve/v1",
             candidate_model_name="candidate-model",
             model_endpoint="https://judge.example/v1",
@@ -557,6 +584,7 @@ async def test_model_relay_serves_bounded_non_streaming_responses_for_simpleqa(
         script = f"""
 import json, urllib.request, urllib.error
 from openai import OpenAI
+
 client = OpenAI(base_url='http://127.0.0.1:{port}/v1', api_key='EMPTY', max_retries=0)
 response = client.responses.create(model='guest-model', input='Grade this answer.', max_output_tokens=1024, reasoning={{'effort':'low'}})
 assert response.output_text == 'CORRECT'
@@ -704,6 +732,7 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
                 session_id="trial",
                 trial_paths=TrialPaths(tmp_path / "trial"),
                 task_env_config=EnvironmentConfig(docker_image="test/image"),
+                lifecycle=TEST_LIFECYCLE,
             )
             with pytest.raises(RuntimeError, match="Stop before opening a provider session"):
                 await adapter.start(False, service_tasks=service_tasks)
@@ -768,6 +797,7 @@ def test_daytona_adapter_launches_from_the_override_snapshot_request(tmp_path):
         override_memory_mb=2049,
         override_storage_mb=1025,
         client_factory=lambda: client,
+        lifecycle=TEST_LIFECYCLE,
     )
 
     async def run():
@@ -806,6 +836,7 @@ def test_declarative_adapter_builds_the_sandbox_image_without_a_snapshot(tmp_pat
         override_storage_mb=1025,
         image_build="declarative",
         client_factory=lambda: client,
+        lifecycle=TEST_LIFECYCLE,
     )
 
     async def run():

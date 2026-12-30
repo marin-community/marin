@@ -3,7 +3,8 @@ factory_order: null # Defaults to ShellSim and Docker. List other backends here 
 local: {}
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
-# Set api_key_env, ttl_minutes, and image_build for Daytona tasks. Evaluation can override
+# Set api_key_env and image_build for Daytona tasks; the sandbox lifecycle comes from
+# session.attempt_timeout or session.total_turn_timeout. Evaluation can override
 # backend options under evaluation_backend_options to use separate credentials and provisioning.
 daytona: {}
 evaluation_backend_options: {}

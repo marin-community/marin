@@ -6,16 +6,53 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from omegaconf import OmegaConf
+from marinskyrl.runtime_options import shellbox_configs
 from shellbox.deployment import DAYTONA_EGRESS
 
 import cloud.iris.iris_backend as launcher
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
 
+def test_shellbox_configs_derive_the_daytona_lifecycle_from_the_session_clock():
+    sessions = {
+        "factory_order": ["daytona"],
+        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+        "session": {"attempt_timeout": 7200},
+    }
+
+    training, _ = shellbox_configs(sessions)
+
+    lifecycle = training.options["daytona"]["lifecycle"]
+    assert lifecycle["ttl_minutes"] * 60 > 7200
+    assert lifecycle["auto_stop_interval"] * 60 > 7200
+    assert lifecycle["auto_delete_interval"] > 0
+
+
+def test_shellbox_configs_refuse_a_lifecycle_shorter_than_the_session_clock():
+    sessions = {
+        "factory_order": ["daytona"],
+        "daytona": {
+            "api_key_env": "DAYTONA_RL_API_KEY",
+            "lifecycle": {"ttl_minutes": 30, "auto_stop_interval": 30, "auto_delete_interval": 30},
+        },
+        "session": {"attempt_timeout": 7200},
+    }
+
+    with pytest.raises(ValueError, match="lifecycle"):
+        shellbox_configs(sessions)
+
+
+def test_shellbox_configs_require_a_session_clock_for_daytona():
+    sessions = {"factory_order": ["daytona"], "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"}}
+
+    with pytest.raises(ValueError, match="attempt_timeout"):
+        shellbox_configs(sessions)
+
+
 def test_unlisted_daytona_needs_no_credentials(monkeypatch):
     monkeypatch.delenv("UNUSED_DAYTONA_KEY", raising=False)
     sessions = OmegaConf.create(
-        {"factory_order": ["shellsim"], "daytona": {"api_key_env": "UNUSED_DAYTONA_KEY", "ttl_minutes": 60}}
+        {"factory_order": ["shellsim"], "daytona": {"api_key_env": "UNUSED_DAYTONA_KEY"}}
     )
     config = OmegaConf.create(
         {
@@ -42,6 +79,7 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
                 "environment": {
                     "task_sessions": {
                         "factory_order": ["daytona"] if backend == "daytona" else ["shellsim"],
+                        "session": {"attempt_timeout": 1800},
                         backend: {
                             "api_key_env": "JUDGE_TEST_KEY",
                             **({"base_url": "https://judge.example.org/v1"} if backend == "remote_judge" else {}),
@@ -74,6 +112,7 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
                 "environment": {
                     "task_sessions": {
                         "factory_order": ["daytona"],
+                        "session": {"attempt_timeout": 1800},
                         "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
                         "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_ORG_KEY"}},
                     }

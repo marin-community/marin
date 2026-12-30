@@ -124,7 +124,11 @@ def test_agentic_plan_binds_native_tasks(selection, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("path", "value", "error"),
     [
-        ("environment.task_sessions.daytona.ttl_minutes", 60, "ttl_minutes"),
+        (
+            "environment.task_sessions.daytona.lifecycle",
+            {"ttl_minutes": 60, "auto_stop_interval": 60, "auto_delete_interval": 60},
+            "lifecycle",
+        ),
         ("trainer.algorithm.group_admission.stall_timeout", 9000, "stall_timeout"),
         ("trainer.placement.policy_num_nodes", 10, "recipe settings are derived by the runner"),
         ("trainer.hf_export_checkpoint", "best", "recipe settings are derived by the runner"),
