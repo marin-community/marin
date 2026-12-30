@@ -869,6 +869,10 @@ class GrugModelConfig:
     # softmax over the RMS-normalized residual-block history (embedding, block sums, running partial).
     attn_res: bool = False
     attn_res_num_blocks: int = 8
+    attn_res_score_scale: bool = False
+    """Scale every AttnRes gate's source logits by ``1/sqrt(hidden_dim)`` (Inkling 2: ``q . rms_norm(src) / sqrt(D)``),
+    applied to the queries in the forward pass. The logged ``attn_res_query_norm`` stats are of the scaled queries,
+    so they compare directly with unscaled runs."""
     attn_res_two_phase: bool = True
     """``scan_layers``: each layer mixes the history for its attention and MLP gates in one pass over the sources
     (Kimi's two-phase Block AttnRes: inter-block mix + log-sum-exp per gate, then an online-softmax merge with the
@@ -6485,6 +6489,8 @@ class Transformer(eqx.Module):
         if cfg.attn_res_kv_layers:
             kv_queries = [layer.attn_res_query_kv[None] for layer in layers]
         queries_flat = jnp.concatenate([*gate_queries, *v_queries, *kv_queries, self.attn_res_query_final[None]])
+        if cfg.attn_res_score_scale:
+            queries_flat = queries_flat * cfg.hidden_dim**-0.5
         queries = queries_flat
         logit_bias = _gate_extras(self, queries.shape[0])
         allowed = {"q", "k", "v", "mlp", "mlp_shared", "mlp_routed", "mlp_router"}
