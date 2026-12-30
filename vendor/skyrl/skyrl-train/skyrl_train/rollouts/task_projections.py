@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 from omegaconf import DictConfig
-from transformers import PreTrainedTokenizerBase
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
 from skyrl_gym.verification import (
     RewardResult,
@@ -40,7 +39,6 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
     get_rollout_metrics,
-    is_truncated_response,
     scalar_reward_token_credit,
 )
 from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
@@ -125,16 +123,14 @@ def judgeable_timeout_loss_mask(
     error_handling: ErrorHandlingConfig,
     *,
     logprobs_required: bool,
-    overlong_filtering: bool,
-    eos_token_id: int,
 ) -> list[int] | None:
     """Return the trainable mask a loop verdict may restore on a masked wall-clock timeout.
 
     Only a failed wall-clock timeout that the run masks and whose record still
     carries a trainable transcript with the behavior logprobs the run requests
     qualifies; every other record returns ``None`` and stays exactly as masked
-    as before. A response the run's overlong filter would zero out is not
-    trainable either, so it stays out of the judge's reach.
+    as before. The run's overlong filter masks only length stops, so it never
+    strips these tokens.
     """
     failure = rollout.failure
     if failure is None or failure.exception_type != AGENT_TIMEOUT_ERROR:
@@ -145,8 +141,6 @@ def judgeable_timeout_loss_mask(
         return None
     treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
     if treatment is not ErrorTreatment.MASK or not carries_evidence:
-        return None
-    if overlong_filtering and is_truncated_response(rollout.response_token_ids, eos_token_id):
         return None
     return list(rollout.loss_mask)
 
@@ -335,7 +329,6 @@ class WholeTaskProjection:
     """Emit one training sample from each RolloutEngine record."""
 
     runner_config: DictConfig
-    tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
@@ -349,8 +342,6 @@ class WholeTaskProjection:
                     rollout,
                     self.error_handling,
                     logprobs_required=required,
-                    overlong_filtering=self.runner_config.apply_overlong_filtering,
-                    eos_token_id=self.tokenizer.eos_token_id,
                 )
                 for rollout in rollouts
             ]
@@ -369,7 +360,6 @@ class WholeTaskProjection:
             decisions,
             required,
             self.runner_config,
-            self.tokenizer,
             classes,
             metrics,
             judge_timeout_loss_masks=judge_masks,
@@ -384,7 +374,6 @@ class StepTaskProjection:
     """Emit one training sample per model turn, with its exact served prompt."""
 
     runner_config: DictConfig
-    tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
@@ -421,7 +410,7 @@ class StepTaskProjection:
         metrics = [
             {key: value for key, value in sample.metrics.items() if key in TASK_TIMING_KEYS} for sample in samples
         ]
-        batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
+        batch = _training_batch(samples, decisions, required, self.runner_config, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
         _attach_structural_violations(batch, samples, ends_attempt=final_steps)
@@ -441,7 +430,6 @@ def _training_batch(
     decisions: Sequence[_TrainingDecision],
     logprobs_required: bool,
     runner_config: DictConfig,
-    tokenizer: PreTrainedTokenizerBase,
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
     judge_timeout_loss_masks: list[list[int] | None] | None = None,
@@ -459,8 +447,9 @@ def _training_batch(
         else [0] * len(response)
         for rollout, decision, response in zip(rollouts, decisions, responses, strict=True)
     ]
+    stop_reasons = [rollout.stop_reason for rollout in rollouts]
     if runner_config.apply_overlong_filtering:
-        masks = apply_overlong_filtering(masks, responses, tokenizer.eos_token_id)
+        masks = apply_overlong_filtering(masks, stop_reasons)
     logprobs = [
         _row_logprobs(rollout, decision, logprobs_required)
         for rollout, decision in zip(rollouts, decisions, strict=True)
@@ -473,7 +462,7 @@ def _training_batch(
         verification_results=verification,
         evidence_messages=[[dict(message) for message in rollout.messages] for rollout in rollouts],
         loss_masks=masks,
-        stop_reasons=[rollout.stop_reason for rollout in rollouts],
+        stop_reasons=stop_reasons,
         rollout_metrics={},
         rollout_logprobs=logprobs if logprobs_required else None,
         exclude_from_baseline=[not decision.disposition.baseline_eligible for decision in decisions],

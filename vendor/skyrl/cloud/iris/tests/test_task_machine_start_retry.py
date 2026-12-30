@@ -129,7 +129,7 @@ async def rollout_evidence(
     machines = ShellboxContext(factories)
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient(replies or [sampled_reply("Done")]),
         machines,
         retry_wait=wait,
@@ -372,7 +372,7 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     )
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([sampled_reply()]),
         ShellboxContext((factory,)),
         retry=RETRY_SETTINGS,
@@ -413,7 +413,7 @@ async def test_completion_refill_keeps_slot_across_machine_retries(worker_config
     )
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([sampled_reply("Done")]),
         ShellboxContext((factory,)),
         retry_wait=wait,
@@ -440,7 +440,7 @@ async def test_cancelled_response_leaves_no_unfinished_work(worker_config):
 
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([]),
         ShellboxContext((ResettingFactory(failures=1),)),
         retry_wait=backoff,
@@ -475,7 +475,7 @@ async def test_worker_reports_local_contention_during_sandbox_start_and_clears_o
 
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([]),
         ShellboxContext((BlockedFactory(0),)),
         concurrent_training_machine_tasks=machines,
@@ -521,7 +521,7 @@ async def test_archive_separates_permit_waits_across_retries(worker_config, tmp_
 
     worker = TaskRolloutWorker(
         worker_config,
-        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        WholeTaskProjection(worker_config),
         ScriptedClient([sampled_reply("Done")]),
         ShellboxContext((ResettingFactory(failures=1),)),
         retry=RETRY_SETTINGS,
