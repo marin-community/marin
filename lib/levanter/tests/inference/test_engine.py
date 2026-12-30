@@ -15,7 +15,7 @@ import levanter.inference.engine as engine_module
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
-from levanter.layers.kv_cache import KvPageCache
+from levanter.layers.kv_cache import KvPageCache, PagedDecodeOutput
 from levanter.models.apertus import ApertusConfig
 from levanter.models.llama import LlamaConfig
 from levanter.utils.mesh import create_mesh_from_axis_specs
@@ -52,7 +52,7 @@ class DummyModel(eqx.Module):
         # One-hot on vocab axis for eos token, broadcast over positions
         logits = hax.nn.one_hot(self.eos, Vocab, dtype=jnp.float32)
         logits = logits.broadcast_axis(Pos)
-        return logits, kv_cache
+        return PagedDecodeOutput(logits, kv_cache)
 
 
 def _build_service(vocab_size=10):
@@ -142,13 +142,13 @@ def test_paged_decode_projects_selected_rows_and_keeps_the_full_cache(config_typ
         model = config.model_type.init(Axis("vocab", 32), config, key=jax.random.key(0))
         cache = model.initial_cache(spec, dtype=jnp.float32)
         decode = eqx.filter_jit(model.decode)
-        full, full_cache = decode(input_ids, cache, batch, positions)
-        selected, selected_cache = decode(input_ids, cache, batch, positions, logit_positions=logit_positions)
+        full = decode(input_ids, cache, batch, positions)
+        selected = decode(input_ids, cache, batch, positions, logit_positions=logit_positions)
 
-    assert selected.axes == (*logit_positions.axes, model.Vocab)
-    expected = np.asarray(full.array)[np.asarray(logit_positions.array)]
-    np.testing.assert_allclose(selected.array, expected, atol=1e-5, rtol=1e-5)
-    for full_pages, selected_pages in zip(jax.tree.leaves(full_cache), jax.tree.leaves(selected_cache), strict=True):
+    assert selected.logits.axes == (*logit_positions.axes, model.Vocab)
+    expected = np.asarray(full.logits.array)[np.asarray(logit_positions.array)]
+    np.testing.assert_allclose(selected.logits.array, expected, atol=1e-5, rtol=1e-5)
+    for full_pages, selected_pages in zip(jax.tree.leaves(full.cache), jax.tree.leaves(selected.cache), strict=True):
         np.testing.assert_array_equal(full_pages, selected_pages)
 
 
@@ -250,19 +250,17 @@ class EarlyStopCloneModel(DummyModel):
             jnp.array([0.0, 0.0, -jnp.inf]),
             jnp.array([0.0, -jnp.inf, -jnp.inf]),
         )
-        return hax.named(logits, (*input_ids.axes, self.Vocab)), kv_cache
+        return PagedDecodeOutput(hax.named(logits, (*input_ids.axes, self.Vocab)), kv_cache)
 
 
 def test_generate_reuses_kv_reservation_when_one_choice_stops(monkeypatch):
     run_prefill = engine_module._run_prefill
     compiled_prefill = None
 
-    def run_same_prefill(state, model, sampler, work, max_seqs_in_prefill, capture_routes):
+    def run_same_prefill(state, model, sampler, work, max_seqs_in_prefill):
         nonlocal compiled_prefill
         if compiled_prefill is None:
-            compiled_prefill = run_prefill.lower(
-                state, model, sampler, work, max_seqs_in_prefill, capture_routes
-            ).compile()
+            compiled_prefill = run_prefill.lower(state, model, sampler, work, max_seqs_in_prefill).compile()
         return compiled_prefill(state, model, sampler, work)
 
     # The first prefill has two choices. The waiting request has one choice and

@@ -1424,50 +1424,53 @@ def test_snowball_paged_routes_match_full_forward():
         cache = model.initial_cache(
             PageTableSpec(num_pages=2, page_size=batch.page_size, max_seqs=1), dtype=jnp.float32
         )
-        decode = eqx.filter_jit(model.decode)
         positions = hax.arange(position, dtype=jnp.int32)
-        logits, (full_cache, routes) = decode(prompt, cache, batch, positions, return_routes=True)
+        plain = eqx.filter_jit(model.decode)(prompt, cache, batch, positions)
+        decode = eqx.filter_jit(replace(model, return_routed_experts=True).decode)
+        full = decode(prompt, cache, batch, positions)
         rows = hax.named(jnp.array([4, 1]), "sample")
-        selected, (selected_cache, selected_routes) = decode(
-            prompt, cache, batch, positions, logit_positions=rows, return_routes=True
-        )
+        selected = decode(prompt, cache, batch, positions, logit_positions=rows)
+        routes = full.routed_experts
+        selected_routes = selected.routed_experts
+        assert routes is not None and selected_routes is not None
         token_valid = hax.named(routes.token_valid, position)
         prepared = model.prepare_route_replay(routes.expert_ids, token_valid)
         features, stats = model.activations_with_stats(prompt, token_valid)
         expected_logits = hax.dot(features, model.get_lm_head(), axis=model.Embed)
 
+    assert plain.routed_experts is None
+    np.testing.assert_array_equal(plain.cache.kv_pages.array, full.cache.kv_pages.array)
+    np.testing.assert_allclose(plain.logits.array, full.logits.array, atol=2e-5, rtol=2e-5)
     valid = np.asarray(routes.token_valid)
     np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
     np.testing.assert_array_equal(np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid])
     np.testing.assert_allclose(
-        np.asarray(logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
+        np.asarray(full.logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
     )
     np.testing.assert_array_equal(selected_routes.token_valid, valid)
     np.testing.assert_array_equal(
         np.asarray(selected_routes.expert_ids)[:, valid], np.asarray(routes.expert_ids)[:, valid]
     )
-    np.testing.assert_array_equal(selected_cache.kv_pages.array, full_cache.kv_pages.array)
-    np.testing.assert_allclose(selected.array, np.asarray(expected_logits.array)[rows.array], atol=2e-5, rtol=2e-5)
+    np.testing.assert_array_equal(selected.cache.kv_pages.array, full.cache.kv_pages.array)
+    np.testing.assert_allclose(
+        selected.logits.array, np.asarray(expected_logits.array)[rows.array], atol=2e-5, rtol=2e-5
+    )
 
 
 def test_snowball_engine_capture_preserves_samples_and_predictor_routes():
     cfg = _tiny_config(num_layers=2)
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(21))
-        engine = InferenceEngine.from_model_with_config(
-            model,
-            tokenizer=None,
-            config=InferenceEngineConfig(
-                max_seq_len=16,
-                max_pages=6,
-                max_rounds=2,
-                page_size=2,
-                compute_dtype=jnp.float32,
-                max_seqs=4,
-                max_queued_tokens=8,
-                max_seqs_in_prefill=4,
-                max_prefill_size=12,
-            ),
+        config = InferenceEngineConfig(
+            max_seq_len=16,
+            max_pages=6,
+            max_rounds=2,
+            page_size=2,
+            compute_dtype=jnp.float32,
+            max_seqs=4,
+            max_queued_tokens=8,
+            max_seqs_in_prefill=4,
+            max_prefill_size=12,
         )
         prompt = [2, 7, 4, 9, 6]
         params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4))
@@ -1476,12 +1479,17 @@ def test_snowball_engine_capture_preserves_samples_and_predictor_routes():
             Request(prompt, request_id=10, decode_params=params, n_generations=2),
             Request(prompt, request_id=11, decode_params=params, n_generations=1),
         ]
-        plain = engine.generate(requests)
-        captured = engine.generate(requests, capture_routes=True)
-        assert captured.expert_routes is not None
+        capture_engine = InferenceEngine.from_model_with_config(
+            model, tokenizer=None, config=replace(config, enable_return_routed_experts=True)
+        )
+        plain_engine = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config)
+        captured = capture_engine.generate(requests)
+        plain = plain_engine.generate(requests)
+        assert plain.routed_experts is None
+        assert captured.routed_experts is not None
         assert captured.tokens == plain.tokens
         np.testing.assert_allclose(captured.logprobs, plain.logprobs, atol=1e-5, rtol=0)
-        for generated, routes in zip(captured.tokens, captured.expert_routes, strict=True):
+        for generated, routes in zip(captured.tokens, captured.routed_experts, strict=True):
             tokens = hax.named(jnp.asarray([prompt + generated]), ("batch", "position"))
             num_predictors = tokens.size - 1
             _, expected_routes = model.activations_with_routes(tokens)
