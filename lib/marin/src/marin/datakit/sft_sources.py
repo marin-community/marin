@@ -101,13 +101,23 @@ rather than a runtime default; the registry cannot re-resolve it per cluster.
 
 _FULL_REVISION = re.compile(r"[0-9a-f]{40}")
 
+EXCLUSION_DATASETS = frozenset({"Min-Li/marin-sft-data-audit", "ricdomolm/CalibForge-decontaminated"})
+"""Datasets a conversion reads to drop the rows its owner audited out.
+
+The Goedel and Open-SWE conversions read Min Li's audit of their pinned revision, and
+the CalibForge relay reads the pinned list of CalibForge tasks that restate a
+benchmark test. Each list is provenance the conversion applies to its source, so it
+never identifies the source's own dataset.
+"""
+
 
 @cache
 def registered_source_pin(registry_source: str) -> tuple[str, str]:
     """Return the Hugging Face repository and revision a registered source downloads.
 
     The source's own download step owns the pin, so a registration cannot state a
-    revision the source no longer ingests.
+    revision the source no longer ingests. A source also downloads the exclusion list
+    beside its data; that list is provenance, so exactly one other download remains.
     """
     pins: set[tuple[str, str]] = set()
     pending, seen = [all_sft_sources()[registry_source].chat_normalized], set()
@@ -116,8 +126,9 @@ def registered_source_pin(registry_source: str) -> tuple[str, str]:
         if id(step) in seen:
             continue
         seen.add(id(step))
-        if "hf_dataset_id" in step.hash_attrs:
-            pins.add((step.hash_attrs["hf_dataset_id"], step.hash_attrs["revision"]))
+        repository = step.hash_attrs.get("hf_dataset_id")
+        if repository is not None and repository not in EXCLUSION_DATASETS:
+            pins.add((repository, step.hash_attrs["revision"]))
         pending.extend(step.deps)
     if len(pins) != 1:
         raise ValueError(f"A registered SFT source downloads exactly one repository: {registry_source}")
@@ -141,8 +152,9 @@ def primary_source_pin(registry_source: str) -> tuple[str, str] | None:
         if id(step) in seen:
             continue
         seen.add(id(step))
-        if "hf_dataset_id" in step.hash_attrs:
-            return step.hash_attrs["hf_dataset_id"], step.hash_attrs["revision"]
+        repository = step.hash_attrs.get("hf_dataset_id")
+        if repository is not None and repository not in EXCLUSION_DATASETS:
+            return repository, step.hash_attrs["revision"]
         pending.extend(step.deps)
     return None
 
