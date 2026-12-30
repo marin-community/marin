@@ -420,9 +420,14 @@ def _route_dtype(model: SnowballLMHeadModel) -> jnp.dtype:
     return jnp.dtype(jnp.uint8 if model.config.num_experts <= 256 else jnp.int32)
 
 
-def _capture_buffer(model: LmHeadModel, capacity: int) -> _CapturedRoutes:
+def _route_capture_model(model: LmHeadModel) -> SnowballLMHeadModel:
     if not isinstance(model, SnowballLMHeadModel):
         raise ValueError("Expert route capture requires a Snowball model")
+    return model
+
+
+def _capture_buffer(model: LmHeadModel, capacity: int) -> _CapturedRoutes:
+    model = _route_capture_model(model)
     config = model.config
     return _CapturedRoutes.init(capacity, config.num_layers, config.num_experts_per_token, _route_dtype(model))
 
@@ -440,9 +445,7 @@ def _decode_for_sampling(
     if routes is None:
         logits, cache = model.decode(tokens, cache, batch_info, positions, logit_positions=sample_indices)
     else:
-        if not isinstance(model, SnowballLMHeadModel):
-            raise ValueError("Expert route capture requires a Snowball model")
-        logits, (cache, captured) = model.decode(
+        logits, (cache, captured) = _route_capture_model(model).decode(
             tokens, cache, batch_info, positions, logit_positions=sample_indices, return_routes=True
         )
         routes = routes.append(captured.expert_ids, slots, positions, batch_info.num_new_tokens)
@@ -1204,8 +1207,8 @@ class InferenceEngine:
             capture_routes: Retain the expert IDs used to score each Snowball choice. Routes align with
                 the prompt followed by its generated tokens. The unscheduled terminal row is invalid.
         """
-        if capture_routes and not isinstance(self.model, SnowballLMHeadModel):
-            raise ValueError("Expert route capture requires a Snowball model")
+        if capture_routes:
+            _route_capture_model(self.model)
         if not requests:
             return GenerationResult(
                 tokens=[], logprobs=[], total_generated=0, expert_routes=[] if capture_routes else None
@@ -1422,11 +1425,11 @@ class InferenceEngine:
         choice: int,
         generated: int,
     ) -> GeneratedExpertRoutes:
-        assert isinstance(self.model, SnowballLMHeadModel)
-        config = self.model.config
+        model = _route_capture_model(self.model)
+        config = model.config
         prompt_length = len(request.prompt_tokens)
         length = prompt_length + generated
-        dtype = _route_dtype(self.model)
+        dtype = _route_dtype(model)
         experts = np.zeros((length, config.num_layers, config.num_experts_per_token), dtype=dtype)
         valid = np.zeros(length, dtype=bool)
         for positions, ids in chunks.get((request.request_id, 0), ()):

@@ -257,10 +257,12 @@ def test_generate_reuses_kv_reservation_when_one_choice_stops(monkeypatch):
     run_prefill = engine_module._run_prefill
     compiled_prefill = None
 
-    def run_same_prefill(state, model, sampler, work, max_seqs_in_prefill):
+    def run_same_prefill(state, model, sampler, work, max_seqs_in_prefill, capture_routes):
         nonlocal compiled_prefill
         if compiled_prefill is None:
-            compiled_prefill = run_prefill.lower(state, model, sampler, work, max_seqs_in_prefill).compile()
+            compiled_prefill = run_prefill.lower(
+                state, model, sampler, work, max_seqs_in_prefill, capture_routes
+            ).compile()
         return compiled_prefill(state, model, sampler, work)
 
     # The first prefill has two choices. The waiting request has one choice and
