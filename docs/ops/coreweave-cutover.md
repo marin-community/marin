@@ -217,10 +217,7 @@ export OIDC_OPERATOR_GROUP="Open-Athena:operators"
 #   - Policy principal format: role/https://openbao.oa.dev/v1/identity/oidc:*
 #   - Action / resource: cwobject:CreateAccessKeyOIDC on *
 
-# Provision narrow snapshot backup credentials and smoke-test 6-hourly Raft snapshot CronJob
-kubectl --context marin-gpu_US-EAST-02A -n openbao create secret generic openbao-r2-backup-creds \
-  --from-literal=access_key_id="<r2-backup-key-id>" \
-  --from-literal=secret_access_key="<r2-backup-key-secret>"
+# Smoke-test 6-hourly Raft snapshot CronJob (uses cw-openbao-backup OIDC WIF; no static Secret)
 kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
   --from=cronjob/openbao-raft-snapshot openbao-raft-snapshot-smoke
 kubectl --context marin-gpu_US-EAST-02A -n openbao logs -f job/openbao-raft-snapshot-smoke --all-containers
