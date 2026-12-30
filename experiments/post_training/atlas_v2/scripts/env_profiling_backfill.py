@@ -254,26 +254,30 @@ def main() -> None:
     if args.sources:
         wanted = {source.strip() for source in args.sources.split(",") if source.strip()}
         manifest = [item for item in manifest if item["source_id"] in wanted]
-    if args.max_sources is not None:
-        manifest = manifest[: args.max_sources]
-
     report: dict[str, Any] = {"mode": args.mode, "sources_in_manifest": len(manifest)}
     if args.mode == "audit":
-        results = [_logged(audit_source, item) for item in manifest]
+        audited = manifest[: args.max_sources] if args.max_sources is not None else manifest
+        results = [_logged(audit_source, item) for item in audited]
     else:
         limit, usage = asyncio.run(_daytona_limits())
         concurrency = max(1, min(args.max_concurrent, limit))
         report["daytona_usage"] = usage
         report["sandbox_concurrency"] = concurrency
-        unsized = [item for item in manifest if audit_source(item).get("status") == "unsized"]
+        unsized = [item for item in manifest if audit_source(item).get("status", "").startswith("unsized")]
         report["unsized_sources"] = len(unsized)
+        if args.max_sources is not None:
+            unsized = unsized[: args.max_sources]
+        report["sources_profiled_target"] = len(unsized)
         results = [
-            _logged(
-                lambda source: profile_source(source, sample_size=args.sample_size, concurrency=concurrency),
+            _profile_and_record(
                 item,
+                sample_size=args.sample_size,
+                concurrency=concurrency,
+                profile_prefix=args.profile_prefix,
             )
             for item in unsized
         ]
+        report["resumed"] = sum(1 for result in results if result.get("resumed"))
 
     report["results"] = results
     report["status_counts"] = dict(sorted(_count_statuses(results).items()))
