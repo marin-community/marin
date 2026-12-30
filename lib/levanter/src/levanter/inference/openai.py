@@ -273,31 +273,8 @@ class InferenceContext:
                 continue
 
             batch = InferenceBatch()
-            max_tokens_per_seq = self.engine.config.max_seq_len
             max_tokens_per_batch = self.engine.config.page_size * self.engine.config.max_pages  # type: ignore
-            logger.info(f"Max tokens per seq: {max_tokens_per_seq}, per batch: {max_tokens_per_batch}")
-
             for r in requests:
-                if len(r.prompt_tokens) > max_tokens_per_seq:
-                    # slice down requests that are too long
-                    logger.warning(
-                        "Request %s prompt too long (%d tokens), truncating to last %d tokens",
-                        r.request_id,
-                        len(r.prompt_tokens),
-                        max_tokens_per_seq,
-                    )
-                    r.prompt_tokens = r.prompt_tokens[-max_tokens_per_seq:]
-
-                if r.n_generations > self.engine.config.max_seqs:
-                    # fail requests that are too large
-                    error_msg = (
-                        f"Request {r.request_id} has n={r.n_generations} which exceeds "
-                        f"the maximum allowed {self.engine.config.max_seqs}"
-                    )
-                    logger.error(error_msg)
-                    r.future.get_loop().call_soon_threadsafe(r.future.set_exception, ValueError(error_msg))
-                    continue
-
                 if (
                     batch.num_seqs() + r.n_generations <= self.engine.config.max_seqs
                     and batch.total_tokens() + (len(r.prompt_tokens) + r.max_tokens) <= max_tokens_per_batch
@@ -586,6 +563,8 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                         f"max_seq_len={ctx.config.service.max_seq_len}"
                     ),
                 )
+            if error := ctx.config.service.prompt_length_error(len(prompt_tokens)):
+                raise HTTPException(status_code=400, detail=error)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -751,6 +730,8 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
             request.chat_template_kwargs,
         )
 
+        if error := ctx.config.service.prompt_length_error(len(prompt_tokens)):
+            raise HTTPException(status_code=400, detail=error)
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
         num_choices = request.n or 1
         if error := _generation_options_error(ctx.config.service, num_choices, stop_tokens, ctx.model.Vocab.size):
@@ -849,13 +830,9 @@ class _GrpcInference:
         stops = [list(sequence.token_ids) for sequence in request.stop_sequences]
 
         config = ctx.engine.config
-        max_prefill_size = config.max_prefill_size or ctx.model.Pos.size
-        if (
-            not prompt
-            or not max_tokens
-            or len(prompt) + max_tokens > config.max_seq_len
-            or len(prompt) > max_prefill_size
-        ):
+        if error := config.prompt_length_error(len(prompt)):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, error)
+        if not max_tokens or len(prompt) + max_tokens > config.max_seq_len:
             await context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT, "Prompt and generation must fit the configured context"
             )
@@ -874,8 +851,9 @@ class _GrpcInference:
         try:
             # The inference thread completes the queue's future even when the caller disconnects.
             outputs = await asyncio.shield(future)
-        except ValueError as exc:
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except ValueError:
+            logger.exception("Generation failed after request validation")
+            await context.abort(grpc.StatusCode.INTERNAL, "Generation failed")
 
         return inference_pb2.GenerateResponse(
             prompt_token_ids=prompt,
