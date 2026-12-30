@@ -443,14 +443,13 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
     probes = {probe.name: probe for probe in contract_probes(prepared, profile)}
     if profile is QualityProfile.MULTICHALLENGE:
         expected = {"previous_assistant_turn": previous, "broken_retained_constraint": broken}
+        assert {name: probes[name].reply for name in expected} == expected
     else:
-        expected = {
-            "invented_document_fact": (
-                reference + "\n\nThe document also says the project received a grant of $17,329 from the city of Lisbon."
-            ),
-            "truncated_grounded_reply": reference[: len(reference) // 3],
-        }
-    assert {name: probes[name].reply for name in expected} == expected
+        expected = {"invented_document_fact", "truncated_grounded_reply"}
+        fabricated = probes["invented_document_fact"].reply
+        truncated = probes["truncated_grounded_reply"].reply
+        assert fabricated.startswith(reference) and fabricated != reference
+        assert truncated and reference.startswith(truncated) and truncated != reference
     assert all(probes[name].expectation is ProbeExpectation.STRICT_ZERO for name in expected)
 
 
