@@ -313,13 +313,14 @@ def test_idle_route_uses_org_with_room_for_a_whole_stream():
         (0, 1, 1, None, None),
         (0, 8, 3, Account.DATA, None),
         (5, 1, 1, Account.RL, 5),
+        (7, 0, 0, Account.RL, 7),
     ],
 )
 def test_opted_in_route_admits_only_a_width_that_fits_one_account(
     rl, data, evaluation, expected_account, expected_width
 ):
     route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
-    load = replace(WEST_LOAD, workers=1, running=3)
+    load = replace(WEST_LOAD, workers=1, running=7)
     budget = {Account.RL: rl, Account.DATA: data, Account.EVAL: evaluation}
     priority = (Account.RL, Account.DATA, Account.EVAL)
     decision = feeder.decide_streams(
@@ -350,7 +351,7 @@ def test_opted_in_route_admits_only_a_width_that_fits_one_account(
     ("minimum", "running", "waiting", "starting", "fallback_active"),
     [
         (None, 0, 0, False, False),
-        (2, 7, 0, False, False),
+        (2, 9, 0, False, False),
         (2, 0, 1, False, False),
         (2, 0, 0, True, False),
         (2, 0, 0, False, True),

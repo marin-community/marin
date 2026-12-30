@@ -415,9 +415,7 @@ def decide_fallback_stream(
     minimum = route.fallback_min_concurrency
     if minimum is None or decision.reason != "daytona_reserve" or fallback_active:
         return decision
-    low_load_limit = route.concurrency / 2
-    if load.workers > 1:
-        low_load_limit = load.workers * route.running_per_worker / 2
+    low_load_limit = load.workers * route.running_per_worker / 2
     if load.running > low_load_limit:
         return decision
     if load.waiting > 0:

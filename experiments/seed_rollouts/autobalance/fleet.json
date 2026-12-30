@@ -607,7 +607,8 @@
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-1",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
       },
       {
         "name": "kimi-east02a-glmret-1045-2",
@@ -624,6 +625,7 @@
         "endpoint": "/serve/teacher-kimi-east08a-glmret-1045",
         "running_per_worker": 16,
         "concurrency": 8,
+        "fallback_min_concurrency": 2,
         "pi_bundle": "s3://marin-us-east-08a/marin/users/benfeuer/seedtasks/pi-bundles/c1f9b52ee82ee9ac2341d75a/6e39183cb893d4ed1a1e8515a1b84232975bf248ebe238cff788ec1bce07c2e9.tar.gz"
       },
       {
