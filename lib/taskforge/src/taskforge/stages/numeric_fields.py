@@ -25,7 +25,7 @@ NUMBERS: Mapping[str, int] = MappingProxyType(
 
 
 def field_precision(task: TaskSpec, field: JudgeField) -> tuple[int, bool] | None:
-    """Read a field-specific line or a declared precision applying to all numeric fields."""
+    """Read a field-specific or shared precision as (digits, uses significant digits)."""
     field_name = re.escape(field.name)
     named = re.compile(rf"(?<!\w){field_name}(?!\w)", re.IGNORECASE)
     for event in reversed(task.context.events):
