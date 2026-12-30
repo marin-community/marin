@@ -81,6 +81,7 @@ class OverlongPenaltyConfig:
 class TrajectoryRewardShapingConfig:
     schema_version: int = SHAPING_SCHEMA_VERSION
     enabled: bool = False
+    cap_length_stopped_rewards: bool = False
     loop: LoopCreditConfig = LoopCreditConfig()
     passthrough: PassthroughPenaltyConfig = PassthroughPenaltyConfig()
     non_termination: NonTerminationPenaltyConfig = NonTerminationPenaltyConfig()
@@ -128,6 +129,7 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
     parsed = TrajectoryRewardShapingConfig(
         schema_version=int(config.get("schema_version", defaults.schema_version)),
         enabled=bool(config.get("enabled", defaults.enabled)),
+        cap_length_stopped_rewards=bool(config.get("cap_length_stopped_rewards", defaults.cap_length_stopped_rewards)),
         loop=LoopCreditConfig(
             max_period_tokens=int(loop.get("max_period_tokens", defaults.loop.max_period_tokens)),
             tail_tokens=int(loop.get("tail_tokens", defaults.loop.tail_tokens)),

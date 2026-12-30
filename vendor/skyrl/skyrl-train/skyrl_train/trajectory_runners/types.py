@@ -137,6 +137,7 @@ class TrajectoryBatch(TypedDict):
     # timeout; every other row is None.
     judge_timeout_loss_masks: NotRequired[List[List[int] | None]]
     stop_reasons: Optional[List[str]]
+    length_stopped_turns: NotRequired[list[bool]]
     error_identities: NotRequired[list[ErrorIdentity | None]]
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]

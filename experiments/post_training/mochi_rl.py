@@ -665,6 +665,25 @@ _SFT2_R14 = replace(
 )
 
 
+_SFT2_R15_NAME = "mochi-sft2-rl-r15"
+_SFT2_R15_RECIPE = replace(
+    _SFT2_R14_RECIPE,
+    config=_SFT2_R14_RECIPE.config.merge(
+        RecipePatch(
+            generator=sections.Generator(
+                trajectory_reward_shaping=sections.TrajectoryRewardShaping(cap_length_stopped_rewards=True)
+            )
+        )
+    ),
+)
+_SFT2_R15 = replace(
+    _SFT2_R14,
+    name=_SFT2_R15_NAME,
+    recipe=_SFT2_R15_RECIPE,
+    rack_recipes={_SFT2_R13_RACKS: _SFT2_R15_RECIPE},
+)
+
+
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
     _BIG_MOCHI_CORE,
@@ -684,6 +703,7 @@ MOCHI = ModelPresets(
         _BIG_MOCHI,
         _SFT2_R13,
         _SFT2_R14,
+        _SFT2_R15,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,

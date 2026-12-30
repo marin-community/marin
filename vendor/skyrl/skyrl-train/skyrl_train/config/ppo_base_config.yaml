@@ -200,6 +200,7 @@ trainer:
     group_admission:
       # Null uses a shared adaptive sync/async deadline: 30 minutes before timing exists,
       # then max(5 x recent median step time, 10 minutes).
+      # Use ``disabled`` to let the batch wait for trial results.
       stall_timeout: null
     
     clip_cov:
@@ -464,6 +465,7 @@ generator:
   trajectory_reward_shaping:
     schema_version: 3
     enabled: false
+    cap_length_stopped_rewards: false
     loop:
       max_period_tokens: 64
       tail_tokens: 256
@@ -540,6 +542,7 @@ trajectory_runner:
     num_workers: 4
     cpus_per_worker: 8
     executor_threads: 256 # Default thread pool for blocking task operations.
-    progress_timeout_seconds: 21600 # fail a worker's requests when none of them completes for this long
+    # Fail a worker's requests when none completes for this long. Null lets requests finish under their own deadlines.
+    progress_timeout_seconds: 21600
     # Zero starts workers together; a positive interval staggers their imports and tokenizer loads.
     start_interval_seconds: 0.0

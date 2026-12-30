@@ -757,6 +757,7 @@ class ClosureCompiler(Section):
 class TrajectoryRewardShaping(Section):
     schema_version: int = field(3)
     enabled: bool = field(False)
+    cap_length_stopped_rewards: bool = field(False)
     loop: Loop = Field(default_factory=Loop)
     passthrough: Passthrough = Field(default_factory=Passthrough)
     non_termination: NonTermination = Field(default_factory=NonTermination)

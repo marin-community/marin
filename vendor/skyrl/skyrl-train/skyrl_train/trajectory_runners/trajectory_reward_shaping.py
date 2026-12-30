@@ -1,9 +1,10 @@
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any
 
 import numpy as np
+from rolloutengine.models import LENGTH_STOP_REASON
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
@@ -488,8 +489,11 @@ def shape_trajectory_rewards(
     ``non_termination`` and ``loop.penalty`` components charge only failed
     trajectories, cap jointly at the larger magnitude, and raise if a passing
     row is ever charged. Neither path alters pass-rate or verifier-accuracy
-    metrics that consume the raw channel.
+    metrics that consume the raw channel. The optional length-stop acceptance rule
+    caps the training outcome and reward after shaping. The rollout archive retains
+    the original grader verdict.
     """
+    length_stopped_turns = output.pop("length_stopped_turns", None)
     config = parse_trajectory_reward_shaping_config(raw_config)
     if not config.enabled:
         return
@@ -632,6 +636,22 @@ def shape_trajectory_rewards(
             ]
             if charged:
                 raise ValueError(f"reward shaping charged a passing trajectory: {', '.join(charged)}")
+
+        if config.cap_length_stopped_rewards and any(
+            stop_reasons[index] == LENGTH_STOP_REASON
+            or (length_stopped_turns is not None and length_stopped_turns[index])
+            for index in group
+        ):
+            for index in group:
+                reward = NormalizedReward.from_output(shaped_rewards[index])
+                shaped_rewards[index] = replace(reward, values=tuple(min(value, 0.0) for value in reward.values)).to_output()
+                outcomes[index] = min(outcomes[index], 0.0)
+                if (credits := output.get("token_level_shaping")) is not None:
+                    credits[index] = [min(value, 0.0) for value in credits[index]]
+                if (results := output.get("verification_results")) is not None:
+                    result = results[index]
+                    if result is not None and result.score is not None:
+                        results[index] = replace(result, score=min(result.score, result.score_min), passed=False)
 
     output["rewards"] = shaped_rewards
     output["reward_shaping_components"] = components
