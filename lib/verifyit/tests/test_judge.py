@@ -17,6 +17,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExtractGroup,
     JudgeCompletionPolicy,
+    JudgeField,
     JudgePromptFormat,
     JudgeSamplingParams,
     JudgeSpec,
