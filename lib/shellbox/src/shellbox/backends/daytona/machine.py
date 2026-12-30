@@ -475,27 +475,6 @@ def _runner_fault(error: DaytonaError) -> bool:
     )
 
 
-async def _collect_with_retry[T](request: Callable[[], Awaitable[T]]) -> T:
-    """Retry an idempotent output-collection RPC across per-attempt timeouts and transient Daytona errors until the
-    caller's outer ``output_collection_timeout`` cancels it."""
-    backoff = ExponentialBackoff(initial=0.5, maximum=8, factor=2, jitter=0.5)
-    while True:
-        try:
-            async with asyncio.timeout(OUTPUT_COLLECTION_ATTEMPT_TIMEOUT):
-                return await request()
-        except TimeoutError:
-            delay = backoff.next_interval()
-            logger.warning("Retrying Daytona output collection after per-attempt timeout: delay=%.3f", delay)
-            await asyncio.sleep(delay)
-        except DaytonaError as error:
-            failure = daytona_error_identity(error, operation="request")
-            if failure.retry_disposition is not RetryDisposition.TRANSIENT:
-                raise
-            delay = backoff.next_interval()
-            logger.warning("Retrying Daytona output collection after %s: delay=%.3f", type(error).__name__, delay)
-            await asyncio.sleep(delay)
-
-
 class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
@@ -561,9 +540,19 @@ class DaytonaMachine(ProcessMachine):
         self._lost = self._lost or failure
         await self._close_owned()
 
-    async def _control(self, script: str):
+    async def _control(
+        self,
+        script: str,
+        *,
+        retries: float = TRANSIENT_RETRIES,
+        attempt_timeout: float | None = None,
+    ):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
-        return await retry_transient(lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD))
+        return await retry_transient(
+            lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD),
+            retries=retries,
+            attempt_timeout=attempt_timeout,
+        )
 
     async def _require_user_switch(self) -> None:
         if self._user_switch_checked:
@@ -647,8 +636,10 @@ class DaytonaMachine(ProcessMachine):
             f"err=$(measure_and_cap {shlex.quote(stderr_path)} {limit}) && "
             f'printf \'{COUNT_PREFIX}%s %s\\n\' "$out" "$err"'
         )
-        count = await _collect_with_retry(
-            lambda: self.sandbox.process.exec(_control_command(measure_script), cwd=CONTROL_CWD)
+        count = await self._control(
+            measure_script,
+            retries=math.inf,
+            attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT,
         )
         if count.exit_code:
             raise CommandOutputLost(f"Failed to measure command output: {count.result}")
@@ -674,7 +665,11 @@ class DaytonaMachine(ProcessMachine):
         if not size or not limit:
             return b"", truncated
         source = f"{path}{CLIPPED_OUTPUT_SUFFIX}" if truncated else path
-        data = await _collect_with_retry(lambda: self.sandbox.fs.download_file(source))
+        data = await retry_transient(
+            lambda: self.sandbox.fs.download_file(source),
+            retries=math.inf,
+            attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT,
+        )
         assert isinstance(data, bytes)
         return data, truncated
 
