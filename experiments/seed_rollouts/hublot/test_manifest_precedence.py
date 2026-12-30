@@ -208,6 +208,40 @@ def test_graded_queue_child_repairs_an_ungraded_canonical_parent(tmp_path: Path)
     assert [tuple(row) for row in rows] == [(parent, 0.0)] * len(KEYS)
 
 
+def test_versioned_queue_repair_wins_over_superseded_retry_on_ingest_and_upgrade(tmp_path: Path) -> None:
+    root = tmp_path / "agentic"
+    approved = "v96-approved-parent"
+    original = "v20-programgym__001"
+    repair = "hublot-v96-programgym-repair--s001"
+    _write_agentic_manifest(root / "manifest.v96.parquet", [approved])
+    _write_rollout_parquet(
+        root / "rollouts" / f"{original}.parquet", shard_id=original, grade=None, outcome="infra_error"
+    )
+    _write_rollout_parquet(root / "rollouts" / f"{repair}.parquet", shard_id=repair, grade=0.0, outcome="graded")
+    viewer_store = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(root),
+        configure_s3=False,
+    )
+    viewer_store.refresh()
+
+    with viewer_store._connect() as connection:
+        rows = connection.execute("SELECT shard_id, grade FROM rollouts").fetchall()
+        assert [tuple(row) for row in rows] == [(repair, 0.0)] * len(KEYS)
+
+        # Replay the v1 index with the existing parquet files untouched.
+        connection.execute("UPDATE rollout_rows SET shard_revision = 0 WHERE shard_id = ?", (repair,))
+        connection.execute("UPDATE rollouts SET shard_id = ?, grade = NULL, outcome = 'infra_error'", (original,))
+        connection.execute("PRAGMA user_version = 1")
+
+    viewer_store.refresh()
+    with viewer_store._connect() as connection:
+        rows = connection.execute("SELECT shard_id, grade FROM rollouts").fetchall()
+        assert [tuple(row) for row in rows] == [(repair, 0.0)] * len(KEYS)
+        assert connection.execute("SELECT COUNT(*) FROM rollout_rows").fetchone()[0] == 2 * len(KEYS)
+
+
 def test_infra_only_pack_stays_in_history_without_entering_production(tmp_path: Path) -> None:
     root = tmp_path / "agentic"
     sid = "v62-programgym_programgym_1648__inkling-2-small-h100__001"

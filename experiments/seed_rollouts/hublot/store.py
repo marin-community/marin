@@ -281,7 +281,7 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 )
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
-LENGTH_STOP_REWARD_SCHEMA_VERSION = 1
+CANONICAL_ROLLOUT_SCHEMA_VERSION = 2
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -1162,7 +1162,7 @@ def _init_attempt_db(db_path: Path) -> None:
         )
 
 
-_SHARD_VERSION_PREFIX_RE = re.compile(r"^v(\d+)(?:[-_]|$)")
+_SHARD_VERSION_PREFIX_RE = re.compile(r"^(?:hublot-)?v(\d+)(?:[-_]|$)")
 _SHARD_REVISION_R_RE = re.compile(r"(?:^|[-_])r(\d+)(?:[-_]|$)")
 
 
@@ -2488,17 +2488,28 @@ class SeedRolloutStore:
                         f"INSERT INTO grade_overlays ({', '.join(columns)}) VALUES ({placeholders})", overlay_rows
                     )
                 policy_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if policy_version < CANONICAL_ROLLOUT_SCHEMA_VERSION:
+                    conn.create_function("shard_revision", 1, _shard_revision, deterministic=True)
+                    conn.execute(
+                        """
+                        UPDATE rollout_rows AS r
+                        SET shard_revision = MAX(shard_revision(r.shard_id), shard_revision(f.shard_id))
+                        FROM indexed_files AS f
+                        WHERE f.path = r.parquet_path
+                          AND (r.shard_id GLOB 'hublot-v[0-9]*' OR f.shard_id GLOB 'hublot-v[0-9]*')
+                        """
+                    )
                 if (
                     grade_overlay is not None
-                    or policy_version < LENGTH_STOP_REWARD_SCHEMA_VERSION
+                    or policy_version < CANONICAL_ROLLOUT_SCHEMA_VERSION
                     or pending_materialization
                     or removed_paths
                     or manifest_changed
                     or (rollouts_empty and raw_nonempty)
                 ):
                     self._materialize_rollouts(conn, shards_by_id)
-                    if policy_version < LENGTH_STOP_REWARD_SCHEMA_VERSION:
-                        conn.execute(f"PRAGMA user_version = {LENGTH_STOP_REWARD_SCHEMA_VERSION}")
+                    if policy_version < CANONICAL_ROLLOUT_SCHEMA_VERSION:
+                        conn.execute(f"PRAGMA user_version = {CANONICAL_ROLLOUT_SCHEMA_VERSION}")
                     conn.execute("UPDATE indexed_files SET indexed_at = ? WHERE indexed_at = 0", (time.time(),))
                 self._reconcile_checklist(conn, shards_by_id)
                 conn.execute(
@@ -2512,7 +2523,7 @@ class SeedRolloutStore:
                 self._grade_overlay_digest = grade_overlay[0]
             if (
                 grade_overlay is not None
-                or policy_version < LENGTH_STOP_REWARD_SCHEMA_VERSION
+                or policy_version < CANONICAL_ROLLOUT_SCHEMA_VERSION
                 or indexed_count
                 or removed_paths
                 or manifest_changed
