@@ -102,6 +102,25 @@ class Provenance:
         )
 
     @classmethod
+    def from_git_ref(cls, repo_dir: Path | None = None, *, ref: str = "HEAD") -> "Provenance":
+        """Capture clean build provenance for a committed git ``ref`` (default: ``HEAD``).
+
+        Unlike :meth:`from_git`, this ignores working-tree modifications and untracked
+        files, so ``tree_hash`` and ``base_commit`` match the committed tree at ``ref``
+        and ``dirty`` is always ``False``.
+        """
+        full_commit = git_output(["rev-parse", "--verify", f"{ref}^{{commit}}"], repo_dir)
+        head_commit = git_output(["rev-parse", "--verify", "HEAD^{commit}"], repo_dir, check=False)
+        branch_ref = "HEAD" if full_commit == head_commit else ref
+        return cls(
+            tree_hash=git_output(["rev-parse", "--short", f"{full_commit}^{{tree}}"], repo_dir),
+            base_commit=git_output(["rev-parse", "--short", full_commit], repo_dir),
+            dirty=False,
+            branch=git_output(["symbolic-ref", "--short", "-q", branch_ref], repo_dir, check=False) or None,
+            built_by=_getuser(),
+        )
+
+    @classmethod
     def capture(cls, repo_dir: Path | None = None) -> "Provenance":
         """Best-effort provenance of the current launch: git context plus the origin
         remote, capture time, and argv.

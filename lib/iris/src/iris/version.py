@@ -33,8 +33,8 @@ REVISION_DATE_ENV = "IRIS_REVISION_DATE"
 _CACHED: str | None = None
 
 
-def iris_tree_date(iris_root: Path) -> str:
-    """ISO date (YYYY-MM-DD) of the last commit touching `iris_root`, or "" if unavailable.
+def iris_tree_date(iris_root: Path, ref: str = "HEAD") -> str:
+    """ISO date (YYYY-MM-DD) of the last commit touching `iris_root` at `ref`, or "" if unavailable.
 
     Empty when the path has no commits, is outside a checkout, or `git` is absent —
     all of which are ordinary for an installed package rather than a checkout.
@@ -42,7 +42,7 @@ def iris_tree_date(iris_root: Path) -> str:
     try:
         # %cs is the short committer date.
         out = subprocess.check_output(
-            ["git", "log", "-1", "--format=%cs", "--", iris_root.as_posix()],
+            ["git", "log", "-1", "--format=%cs", ref, "--", iris_root.as_posix()],
             cwd=iris_root,
             text=True,
             stderr=subprocess.DEVNULL,

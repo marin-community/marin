@@ -142,6 +142,21 @@ def test_git_provenance_untracked_file_is_dirty(tmp_path):
     assert captured.tree_hash == clean.tree_hash
 
 
+def test_from_git_ref_ignores_working_tree_changes(tmp_path):
+    repo = _init_repo(tmp_path)
+    clean = Provenance.from_git(repo)
+    head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    (repo / "f.txt").write_text("modified\n")
+    (repo / "untracked.txt").write_text("stray\n")
+
+    from_head = Provenance.from_git_ref(repo, ref="HEAD")
+    from_sha = Provenance.from_git_ref(repo, ref=head_sha)
+    assert from_head == clean
+    assert from_sha == clean
+    assert from_head.dirty is False
+    assert from_sha.branch == "main"
+
+
 def test_capture_is_best_effort_outside_a_repo(tmp_path):
     # from_git is strict (the tree hash is the point); capture degrades instead of raising,
     # still recording the launch context that has nothing to do with git.
