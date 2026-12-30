@@ -51,6 +51,8 @@ DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
 PER_SANDBOX = (4, 8, 10)
 """One sandbox's declared vCPU, GiB memory and GiB disk, for the headroom estimate."""
+QUOTA_READ_ATTEMPTS = 3
+QUOTA_RETRY_SECONDS = 20.0
 
 
 def _manifest(path: str | None) -> list[dict[str, Any]]:
@@ -155,10 +157,21 @@ async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
         raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[account]}; pass the Daytona secret ref")
-    usage = await account_usage(DaytonaConnection(api_key=key), ACCOUNT_LIMITS[account])
-    report = usage_report(usage, SandboxProfile(*PER_SANDBOX))
-    region = next(iter(report["regions"].values()))
-    return int(region["max_concurrency"]["limit"]), report
+    connection = DaytonaConnection(api_key=key)
+    # The inventory paginates over a live account that other lanes churn, so a repeated sandbox
+    # in one reading is a transient race, not a quota verdict.
+    for attempt in range(QUOTA_READ_ATTEMPTS):
+        try:
+            usage = await account_usage(connection, ACCOUNT_LIMITS[account])
+        except ValueError as error:
+            if attempt == QUOTA_READ_ATTEMPTS - 1:
+                return -1, {"error": f"quota read failed: {error}"}
+            await asyncio.sleep(QUOTA_RETRY_SECONDS)
+            continue
+        report = usage_report(usage, SandboxProfile(*PER_SANDBOX))
+        region = next(iter(report["regions"].values()))
+        return int(region["max_concurrency"]["limit"]), report
+    return -1, {"error": "quota read failed"}
 
 
 def _machines() -> Any:
@@ -260,7 +273,8 @@ def main() -> None:
         results = [_logged(audit_source, item) for item in audited]
     else:
         limit, usage = asyncio.run(_daytona_limits())
-        concurrency = max(1, min(args.max_concurrent, limit))
+        # A failed quota read leaves the concurrency at the caller's cap rather than stopping the wave.
+        concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
         report["daytona_usage"] = usage
         report["sandbox_concurrency"] = concurrency
         unsized = [item for item in manifest if audit_source(item).get("status", "").startswith("unsized")]
