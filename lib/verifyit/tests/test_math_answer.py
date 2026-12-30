@@ -987,3 +987,19 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
 def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
     spec = MathSpec(expected=expected, math_type=math_type)
     assert grade_math.grade_math_text_candidate(spec, text).reward == reward
+
+
+@pytest.mark.parametrize("profile", list(MathProfile))
+@pytest.mark.parametrize(
+    ("expected", "box", "reward"),
+    [
+        ("x^2+1", "x^2\n+ 1", 1.0),
+        ("1", "x^2\n+ 1", 0.0),
+        (r"\frac{5}{6}", "\\frac{1}{2}\r\n+ \\frac{1}{3}", 1.0),
+        (r"\frac{1}{3}", "\\frac{1}{2}\n+ \\frac{1}{3}", 0.0),
+        (r"\frac{1}{2}", "\\frac{1}\n{2}", 1.0),
+    ],
+)
+def test_a_boxed_expression_wrapped_across_lines_is_graded_whole(profile, expected, box, reward):
+    spec = MathSpec(expected=expected, profile=profile)
+    assert grade_math.grade_math_text_candidate(spec, f"So \\boxed{{{box}}}.").reward == reward
