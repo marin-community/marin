@@ -16,9 +16,7 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 from shellbox.machine import MachineSpec, PackageSpec
-from tests.unit.environments.transport import ProcessMachine
-
-TEST_LIFECYCLE = {"ttl_minutes": 120, "auto_stop_interval": 120, "auto_delete_interval": 60}
+from tests.unit.environments.transport import TEST_LIFECYCLE, ProcessMachine
 
 
 class ScriptedLLM(BaseLLM):

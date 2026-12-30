@@ -16,23 +16,18 @@ class RemoteJudgeSettings:
     api_key_env: str
 
 
-def _session_clock_seconds(settings: Mapping[str, Any]) -> float:
-    """Return the longest clock an RL task session can hold a sandbox."""
+def _session_clock_seconds(settings: Mapping[str, Any]) -> float | None:
+    """Return the longest clock an RL task session can hold a sandbox, when it declares one."""
     clocks = []
     for tier in (settings.get("session"), (settings.get("task_spec") or {}).get("session")):
         for key in ("attempt_timeout", "total_turn_timeout"):
             value = (tier or {}).get(key)
             if value is not None:
                 clocks.append(float(value))
-    if not clocks:
-        raise ValueError(
-            "Daytona task sessions require session.attempt_timeout or session.total_turn_timeout so the sandbox "
-            "lifecycle covers the trial, or an explicit daytona lifecycle"
-        )
-    return max(clocks)
+    return max(clocks) if clocks else None
 
 
-def _with_daytona_lifecycle(deployment: Mapping[str, Any], clock_seconds: float) -> dict[str, Any]:
+def _with_daytona_lifecycle(deployment: Mapping[str, Any], clock_seconds: float | None) -> dict[str, Any]:
     """Give a Daytona deployment lifecycle windows that outlast its session clock."""
     options = dict(deployment["options"])
     daytona = options.get("daytona")

@@ -55,7 +55,12 @@ from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
-from shellbox.backends.daytona.lifecycle import LIFECYCLE_GRACE_MINUTES, DaytonaLifecycle, daytona_lifecycle
+from shellbox.backends.daytona.lifecycle import (
+    LIFECYCLE_GRACE_MINUTES,
+    DaytonaLifecycle,
+    daytona_lifecycle,
+    lifecycle_for_clock,
+)
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
@@ -535,6 +540,17 @@ def test_daytona_lifecycle_outlasts_the_session_clock():
     assert lifecycle.auto_delete_interval == LIFECYCLE_GRACE_MINUTES
     with pytest.raises(ValueError, match="positive"):
         daytona_lifecycle(0)
+
+
+@pytest.mark.parametrize("session_seconds", [10800, None])
+def test_lifecycle_for_clock_keeps_a_declared_window_that_outlasts_the_session(session_seconds):
+    declared = DaytonaLifecycle(ttl_minutes=240, auto_stop_interval=240, auto_delete_interval=60)
+
+    assert lifecycle_for_clock(declared, session_seconds) is declared
+    with pytest.raises(ValueError, match="outlast"):
+        lifecycle_for_clock(declared, 20000)
+    with pytest.raises(ValueError, match="session clock or a declared lifecycle"):
+        lifecycle_for_clock(None, None)
 
 
 @pytest.mark.parametrize("auto_delete_interval", [0, -1])

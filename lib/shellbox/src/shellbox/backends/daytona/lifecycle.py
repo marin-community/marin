@@ -28,6 +28,11 @@ class DaytonaLifecycle:
         if self.ttl_minutes < self.auto_stop_interval:
             raise ValueError("Daytona ttl_minutes must cover the auto-stop interval")
 
+    @classmethod
+    def of(cls, value: "DaytonaLifecycle | Mapping[str, int]") -> "DaytonaLifecycle":
+        """Return ``value`` as a lifecycle; configuration arrives as a mapping."""
+        return value if isinstance(value, DaytonaLifecycle) else cls(**value)
+
     def as_kwargs(self) -> dict[str, int]:
         """Return the lifecycle settings a deployment or provider request carries."""
         return {
@@ -54,16 +59,19 @@ def daytona_lifecycle(session_seconds: float) -> DaytonaLifecycle:
 
 
 def lifecycle_for_clock(
-    declared: DaytonaLifecycle | Mapping[str, int] | None, session_seconds: float
+    declared: DaytonaLifecycle | Mapping[str, int] | None, session_seconds: float | None
 ) -> DaytonaLifecycle:
     """Return the lifecycle a deployment must configure for a session of ``session_seconds``.
 
-    A caller may declare the windows itself; they then have to outlast the session,
-    because a shorter idle window or TTL stops and deletes the sandbox mid-session.
+    Without a declared lifecycle the session clock is required, and the derived windows
+    outlast it. A declared lifecycle must outlast a known clock, because a shorter idle
+    window or TTL stops and deletes the sandbox mid-session.
     """
     if declared is None:
+        if session_seconds is None:
+            raise ValueError("a Daytona deployment needs a session clock or a declared lifecycle")
         return daytona_lifecycle(session_seconds)
-    lifecycle = DaytonaLifecycle(**declared) if isinstance(declared, Mapping) else declared
-    if min(lifecycle.auto_stop_interval, lifecycle.ttl_minutes) * 60 < session_seconds:
+    lifecycle = DaytonaLifecycle.of(declared)
+    if session_seconds is not None and min(lifecycle.auto_stop_interval, lifecycle.ttl_minutes) * 60 < session_seconds:
         raise ValueError("Daytona lifecycle must outlast the session clock")
     return lifecycle

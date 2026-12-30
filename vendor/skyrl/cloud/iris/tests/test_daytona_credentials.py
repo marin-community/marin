@@ -45,7 +45,7 @@ def test_shellbox_configs_refuse_a_lifecycle_shorter_than_the_session_clock():
 def test_shellbox_configs_require_a_session_clock_for_daytona():
     sessions = {"factory_order": ["daytona"], "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"}}
 
-    with pytest.raises(ValueError, match="attempt_timeout"):
+    with pytest.raises(ValueError, match="session clock or a declared lifecycle"):
         shellbox_configs(sessions)
 
 

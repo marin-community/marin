@@ -46,26 +46,10 @@ from harbor.models.task.task import Task
 from harbor.models.trial.paths import TrialPaths
 from harbor.verifier.verifier import Verifier
 from shellbox.context import ShellboxContext
-from shellbox.backends.daytona.lifecycle import lifecycle_for_clock
 from shellbox.http_service import HttpRequest, serve_http
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Backend, Command, MachineSpec, NetworkPolicy, PackageSpec, Result, UnsupportedMachineSpec
-from tests.unit.environments.transport import ProcessMachine, available_port
-
-TEST_LIFECYCLE = {"ttl_minutes": 120, "auto_stop_interval": 120, "auto_delete_interval": 60}
-
-
-def test_lifecycle_for_clock_derives_windows_that_outlast_the_trial_clock():
-    lifecycle = lifecycle_for_clock(None, 10800)
-
-    assert lifecycle.ttl_minutes * 60 > 10800
-    assert lifecycle.auto_stop_interval * 60 > 10800
-    assert lifecycle.auto_delete_interval > 0
-
-
-def test_lifecycle_for_clock_refuses_a_declared_window_shorter_than_the_trial_clock():
-    with pytest.raises(ValueError, match="outlast"):
-        lifecycle_for_clock({"ttl_minutes": 60, "auto_stop_interval": 60, "auto_delete_interval": 60}, 10800)
+from tests.unit.environments.transport import ProcessMachine, available_port, TEST_LIFECYCLE
 
 
 class ProcessFactory:

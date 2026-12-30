@@ -127,7 +127,7 @@ class DaytonaEnvironment(BaseEnvironment):
                 connection.client_factory() if connection is not None else None
             )
         self.image_build = DaytonaImageBuild(image_build)
-        self.lifecycle = lifecycle if isinstance(lifecycle, DaytonaLifecycle) else DaytonaLifecycle(**lifecycle)
+        self.lifecycle = DaytonaLifecycle.of(lifecycle)
         self.deployment = ShellboxConfig(
             order=(Backend.DAYTONA,),
             options={
