@@ -176,6 +176,41 @@ def test_the_suffixes_of_one_language_do_not_accept_another(monkeypatch):
         assert isinstance(rejection, ImportRejection), language.split
 
 
+def test_a_busy_registry_is_retried_instead_of_dropping_a_sound_row(monkeypatch):
+    attempts: list[str] = []
+
+    def busy_then_ready(reference: str) -> str:
+        attempts.append(reference)
+        if len(attempts) < 3:
+            raise RuntimeError("toomanyrequests: rate limit exceeded")
+        return "sha256:" + "2" * 64
+
+    monkeypatch.setattr(swebench_live_multilang, "resolve_image_digest", busy_then_ready)
+    monkeypatch.setattr(swebench_live_multilang, "DIGEST_BACKOFF", 0.0)
+    swebench_live_multilang._image_digest.cache_clear()
+    assert swebench_live_multilang._pinned_image("starryzhang/sweb.eval:1") == (
+        "starryzhang/sweb.eval:1@sha256:" + "2" * 64
+    )
+    assert len(attempts) == 3
+    swebench_live_multilang._image_digest.cache_clear()
+
+
+def test_an_image_the_registry_does_not_serve_is_not_retried(monkeypatch):
+    attempts: list[str] = []
+
+    def deny(reference: str) -> str:
+        attempts.append(reference)
+        raise RuntimeError("requested access to the resource is denied")
+
+    monkeypatch.setattr(swebench_live_multilang, "resolve_image_digest", deny)
+    monkeypatch.setattr(swebench_live_multilang, "DIGEST_BACKOFF", 0.0)
+    swebench_live_multilang._image_digest.cache_clear()
+    with pytest.raises(RuntimeError, match="denied"):
+        swebench_live_multilang._pinned_image("starryzhang/swebench.eval:2")
+    assert len(attempts) == 1
+    swebench_live_multilang._image_digest.cache_clear()
+
+
 def test_a_row_whose_image_the_registry_does_not_serve_is_a_source_defect(monkeypatch):
     def refuse(reference: str) -> str:
         raise RuntimeError("no such manifest")

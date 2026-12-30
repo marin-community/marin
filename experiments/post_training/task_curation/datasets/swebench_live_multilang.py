@@ -32,6 +32,7 @@ import functools
 import json
 import re
 import shlex
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.2"
+VERSION = "2026.12.30.3"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -279,10 +280,50 @@ def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
     return (inline_resource(GOLD_PATCH, patch.encode()),)
 
 
+TRANSIENT_REGISTRY_ERRORS = (
+    "toomanyrequests",
+    "too many requests",
+    "429",
+    "500",
+    "502",
+    "503",
+    "504",
+    "timeout",
+    "timed out",
+    "connection reset",
+    "connection refused",
+    "no such host",
+    "tls handshake",
+    "i/o timeout",
+    "temporary failure",
+)
+"""Registry answers that say nothing about the image: a busy or interrupted registry."""
+
+DIGEST_ATTEMPTS = 5
+DIGEST_BACKOFF = 15.0
+
+
+def _transient(message: str) -> bool:
+    lowered = message.lower()
+    return any(marker in lowered for marker in TRANSIENT_REGISTRY_ERRORS)
+
+
 @functools.cache
 def _image_digest(reference: str) -> str:
-    """The digest a tag names now, read once per process for every row that shares the image."""
-    return resolve_image_digest(reference)
+    """The digest a tag names now, read once per process for every row that shares the image.
+
+    A registry that is rate limiting or briefly unreachable is retried with backoff, because treating
+    it as a dead image would drop hundreds of sound rows; only an answer about the image itself, such
+    as a denied or missing manifest, reaches the converter as a verdict.
+    """
+    for attempt in range(1, DIGEST_ATTEMPTS + 1):
+        try:
+            return resolve_image_digest(reference)
+        except RuntimeError as error:
+            if attempt == DIGEST_ATTEMPTS or not _transient(str(error)):
+                raise
+            time.sleep(DIGEST_BACKOFF * attempt)
+    raise AssertionError("unreachable")
 
 
 def _pinned_image(reference: str) -> str:
