@@ -3,7 +3,7 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router'
 import ModelName from '@/components/shared/ModelName.vue'
 import StatusChip from '@/components/shared/StatusChip.vue'
 import { RUN_STATUS, type RunRow } from '@/types/api'
-import { formatTimestamp, irisJobUrl } from '@/utils/formatting'
+import { formatScore, formatTimestamp, irisJobUrl } from '@/utils/formatting'
 
 defineProps<{
   rows: RunRow[]
@@ -31,6 +31,8 @@ defineProps<{
               {{ row.eval_name || row.run_id }}
             </RouterLink>
             <ModelName v-if="row.model_name" :model="row.model_name" />
+            <span v-if="row.rl_step != null" class="text-text-muted">Step {{ row.rl_step }}</span>
+            <span v-if="row.headline" class="tabular-nums">{{ formatScore(row.headline) }}</span>
           </div>
         </th>
         <td role="cell">

@@ -24,9 +24,9 @@ evidence and stopping rules an agent needs.
    the reference implementation, or a published score for a model Marin can
    serve. Prefer a per-item comparison.
 4. Pick the pattern from the guide's table and read its example module end to end.
-5. Confirm the hardware you may launch on. GPU smoke runs use CoreWeave and need
-   `CW_KEY_ID` and `CW_KEY_SECRET` in your environment; the launcher refuses
-   them otherwise. Without the keys, the model's default GCP TPU needs none.
+5. Confirm the hardware you may launch on. The Marin hub issues temporary storage
+   credentials to CoreWeave GPU jobs. For gated models or external judges,
+   follow the [application credential setup](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
    When delegating, state which platforms the delegate may use so a missing
    credential does not stop the work. Never search for or copy credentials
    that the requester did not provide.

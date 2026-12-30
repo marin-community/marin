@@ -193,6 +193,11 @@ impl TableManager {
         }
     }
 
+    /// The acknowledgement boundary current and future tables follow.
+    pub fn ack_durability(&self) -> AckDurability {
+        *self.ack_durability.lock().unwrap()
+    }
+
     /// Apply one acknowledgement boundary to current and future tables.
     pub fn set_ack_durability(&self, durability: AckDurability) {
         *self.ack_durability.lock().unwrap() = durability;

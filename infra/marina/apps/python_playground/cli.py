@@ -12,7 +12,7 @@ from urllib.parse import urljoin, urlparse
 
 import click
 import requests
-from marina.client import DEFAULT_MARINA_URL, DEFAULT_TIMEOUT, LOCAL_HOSTS, bearer_token, marina_request
+from marina.client import DEFAULT_MARINA_URL, DEFAULT_TIMEOUT, auth_headers, marina_request
 from pydantic import BaseModel
 
 from .server.app import MAX_FILES, MAX_INPUT_BYTES
@@ -74,9 +74,7 @@ def upload(directory: Path, title: str | None, entrypoint: str, packages: tuple[
         raise click.ClickException("--url must be a Marina origin without an application path")
     location = AppletLocation.model_validate(marina_request(origin, "GET", f"/api/marina/applets/{APPLET_ID}"))
     app_url = urljoin(origin + "/", location.authenticated_url).rstrip("/") + "/"
-    headers = {"Content-Type": "application/zip"}
-    if urlparse(app_url).hostname not in LOCAL_HOSTS:
-        headers["Authorization"] = f"Bearer {bearer_token()}"
+    headers = {"Content-Type": "application/zip", **auth_headers(app_url)}
     params = [("title", title or directory.resolve().name), ("entrypoint", entrypoint)]
     params.extend(("packages", package) for package in packages)
     response = requests.post(

@@ -20,11 +20,12 @@ from evalrecords.records import (
     EvaluationSelection,
     RunStatus,
     TaskEvidence,
-    TaskMachineBackend,
     TaskMachineSettings,
 )
+from fray.types import JobTags
 from iris.client.client import IrisClient
 from iris.cluster.client import remote_client
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation.hardware import Platform
 from marin.evaluation.runner import (
@@ -34,9 +35,11 @@ from marin.evaluation.runner import (
     SubmittedEvaluationBatch,
     _record,
 )
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, EPISODE_HARNESS_REVISIONS
+from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
 from marin.inference.iris import RemoteInferenceStartupError
+from shellbox.deployment import DAYTONA_EGRESS
+from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import PiAgent
 
 import experiments.evaluation.launch as launch_module
@@ -45,7 +48,7 @@ from experiments.evaluation.benchmark import fixed_benchmarks
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.cli import cli
 from experiments.evaluation.curated import load_evaluations
-from experiments.evaluation.evals import DAYTONA_SECRET_ENV, HarborDefinition, resolve_evaluations
+from experiments.evaluation.evals import DAYTONA_EVAL_SECRET, HarborDefinition, resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, build_evaluation_steps, prepare_evaluation_batch
 from experiments.evaluation.models import models
 from experiments.post_training.task_curation.harbor_hub import REGISTRY_HOST
@@ -199,18 +202,16 @@ def test_judge_deadline_change_preserves_launch_identity_and_saved_results(tmp_p
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_coreweave_launch_without_storage_credentials_fails_before_submission(
-    tmp_path, submitted_batches, monkeypatch, dry_run
-):
+def test_coreweave_launch_without_static_storage_credentials_succeeds(tmp_path, submitted_batches, monkeypatch, dry_run):
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "no-secrets"))
-    monkeypatch.delenv("CW_KEY_ID")
+    monkeypatch.delenv("CW_KEY_ID", raising=False)
+    monkeypatch.delenv("CW_KEY_SECRET", raising=False)
     command = [*_command(tmp_path), "--federated_cluster", "cw-rno2a", *(["--dry-run"] if dry_run else [])]
 
     result = CliRunner().invoke(cli, command)
 
-    assert result.exit_code != 0
-    assert "CW_KEY_ID" in result.output
-    assert submitted_batches == []
+    assert result.exit_code == 0, result.output
+    assert len(submitted_batches) == (0 if dry_run else 1)
 
 
 @pytest.mark.parametrize(
@@ -303,13 +304,17 @@ def test_launch_selects_across_documents_and_adds_harbor_configs(
 
 def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_path, monkeypatch, harbor_task_workspace):
     monkeypatch.setenv("DAYTONA_API_KEY", "rl-org-key")
-    monkeypatch.setenv("DAYTONA_EVAL_API_KEY", "eval-org-key")
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+    monkeypatch.delenv("DAYTONA_EVAL_API_KEY", raising=False)
+    (secrets_dir / "DAYTONA_EVAL_API_KEY").write_text("eval-org-key")
     monkeypatch.setattr(launch_module, "_capability_origin", lambda _cluster: "https://iris.example")
-    submitted_env = []
+    submitted_secrets = []
 
     class Client:
         def submit(self, *, environment, **_kwargs):
-            submitted_env.append(environment.env_vars)
+            submitted_secrets.append(environment.secrets)
             return SimpleNamespace(job_id="/test/eval")
 
     @contextmanager
@@ -333,7 +338,7 @@ def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_pa
     result = CliRunner().invoke(cli, command)
 
     assert result.exit_code == 0, result.output
-    assert submitted_env[0]["DAYTONA_API_KEY"] == "eval-org-key"
+    assert submitted_secrets[0]["DAYTONA_API_KEY"] == "eval-org-key"
 
 
 @pytest.mark.parametrize("explicit_run_id", [True, False])
@@ -602,16 +607,93 @@ def test_curated_group_submission_declares_resources_and_source_egress(
             spec,
             evals=(agent_selection,),
             model=_agent_model(),
-            task_machine_backend=TaskMachineBackend.DOCKER,
+            task_machine_backend=Backend.DOCKER,
         )
     batch = prepare_evaluation_batch(spec)
     with IrisClient.remote("http://controller.invalid") as client:
         launch_module.launch_group(batch, client)
 
     (request,) = requests
-    assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.container_profile == job_pb2.CONTAINER_PROFILE_UNSPECIFIED
     assert request.constraints[0].value.string_value == "cw-rno2a"
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
+
+
+_ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
+
+
+@pytest.mark.parametrize(
+    ("description", "launch_tags", "tags"),
+    [
+        (None, None, job_pb2.JobTags(category="evaluation")),
+        ("Made-up sweep note.", None, job_pb2.JobTags(category="evaluation")),
+        (
+            "Made-up sweep note.",
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+            job_pb2.JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+        ),
+        ("x" * MAX_JOB_DESCRIPTION_CHARS + " past the limit", None, job_pb2.JobTags(category="evaluation")),
+    ],
+    ids=["untagged", "description-only", "tracking-flags", "long-note"],
+)
+def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluation_unless_a_flag_says_otherwise(
+    tmp_path, monkeypatch, description, launch_tags, tags
+):
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=description, tags=launch_tags))
+    assert batch.description == description
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert request.tags == tags
+    # Iris holds a limited description; the batch, and so the evaluation records, keep the whole note.
+    assert request.description == (description or "")[:MAX_JOB_DESCRIPTION_CHARS]
+
+
+@pytest.mark.parametrize(
+    ("flags", "tags"),
+    [
+        (["--description", "Made-up sweep note."], JobTags()),
+        (
+            [
+                "--description",
+                "Made-up sweep note.",
+                "--tracking-category",
+                "ci-testing",
+                "--tracking-gh-issue",
+                "Marin-Community/marin#7",
+            ],
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
+        ),
+    ],
+    ids=["description-only", "tracking-flags"],
+)
+def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
+    result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
+
+
+def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):
+    note = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    result = CliRunner().invoke(cli, [*_command(tmp_path), "--description", note])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert batch.description == note
 
 
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])
@@ -634,7 +716,7 @@ def test_changed_runtime_creates_new_steps_and_preserves_partial_archive(tmp_pat
     partial.write_text('{"response":"already generated"}')
     executed.clear()
 
-    monkeypatch.setattr(launch_module, "EVALUATION_EXECUTION_REVISION", "changed-execution")
+    monkeypatch.setattr(launch_module, "CURATED_EVAL_RUNTIME", "taskspec:changed-execution")
     after = prepare_evaluation_batch(spec)
     if cache_key is None:
         # A previous launcher can stamp the new runtime onto a record under its old run ID.
@@ -823,7 +905,7 @@ def test_a_backend_override_drops_the_daytona_image_build(agent_command, agent_s
     (batch,) = submitted_batches
     (evaluation,) = batch.evaluations
     settings = evaluation.identity.eval_ref.curated.settings.task_machine
-    assert settings == TaskMachineSettings(backend=TaskMachineBackend(backend), cpus=2)
+    assert settings == TaskMachineSettings(backend=Backend(backend), cpus=2)
 
 
 @pytest.mark.parametrize("backend", [None, "docker", "local"])
@@ -836,7 +918,7 @@ def test_agent_launch_binds_daytona_credentials_only_to_daytona_task_machines(ag
     (batch,) = submitted_batches
     (evaluation,) = batch.evaluations
     curated = evaluation.identity.eval_ref.curated
-    assert curated.settings.task_machine == TaskMachineSettings(backend=TaskMachineBackend(backend or "daytona"))
+    assert curated.settings.task_machine == TaskMachineSettings(backend=Backend(backend or "daytona"))
     # The protocol caps the agent context below the served window and each reply below the model budget.
     assert curated.agent == CuratedAgentRef(
         harness="terminus-2",
@@ -845,8 +927,8 @@ def test_agent_launch_binds_daytona_credentials_only_to_daytona_task_machines(ag
         max_output_tokens=4096,
     )
     daytona = backend is None
-    assert (batch.secret_env.get(DAYTONA_API_KEY) == DAYTONA_SECRET_ENV[DAYTONA_API_KEY]) is daytona
-    assert (DAYTONA_API_KEY in evaluation.secret_env_keys) is daytona
+    assert (batch.secret_env.get("DAYTONA_EVAL_API_KEY") == DAYTONA_EVAL_SECRET) is daytona
+    assert ("DAYTONA_EVAL_API_KEY" in evaluation.secret_env_keys) is daytona
     assert set(DAYTONA_EGRESS).issubset(batch.egress_allow) is daytona
 
 
@@ -864,6 +946,137 @@ def test_agent_launch_budgets_the_window_the_server_runs(agent_command, submitte
     (evaluation,) = batch.evaluations
     # The agent context limit is the served window; for the YAML window of 32768, the protocol caps it at 24576.
     assert evaluation.identity.eval_ref.curated.agent.max_input_tokens == 16384
+
+
+def test_full_context_agent_launch_budgets_served_window_above_capped_protocol(tmp_path, submitted_batches, monkeypatch):
+    model = replace(
+        _agent_model(),
+        serve=replace(_agent_model().serve, max_model_len=131072),
+        generation=replace(_agent_model().generation, max_gen_toks=65536),
+    )
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"agent-model": model})
+    selection = tmp_path / "full_context.yaml"
+    selection.write_text(
+        "evaluations:\n" "  tb2:\n" "    benchmark: terminal-bench-2.1\n" "    protocol: full-context\n"
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "agent-model",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "tb2",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    (evaluation,) = batch.evaluations
+    agent = evaluation.identity.eval_ref.curated.agent
+    assert agent.max_input_tokens == 131072
+    assert agent.max_output_tokens == 32768
+
+
+@pytest.mark.parametrize(
+    "benchmark,harness,trials",
+    [
+        ("ds-1000", "terminus-2", 1),
+        ("ot-tblite", "terminus-2", 3),
+        ("swebench-multilingual", "terminus-2", 1),
+        ("swebench-multilingual-100", "terminus-2", 1),
+        ("swebench-pro", "mini-swe-agent", 1),
+        ("swebench-pro-200", "mini-swe-agent", 1),
+        ("swebench-pro-hard", "mini-swe-agent", 1),
+        ("swebench-pro-smoke", "mini-swe-agent", 1),
+        ("swebench-science", "pi", 1),
+        ("terminal-bench-2.1", "terminus-2", 3),
+    ],
+)
+def test_full_context_catalog_entries_declare_uncapped_window_and_32k_reply(benchmark, harness, trials):
+    (source,) = evaluation_benchmarks()[benchmark].resolve("full-context")
+    cfg = source.config
+    assert cfg is not None
+    assert cfg.agent is not None
+    assert cfg.agent.harness.kind == harness
+    assert cfg.agent.max_input_tokens is None
+    assert cfg.agent.limits.total_turn_timeout is None
+    assert cfg.protocol.sampling is not None
+    assert cfg.protocol.sampling.max_tokens == 32768
+    assert cfg.protocol.trials.count == trials
+
+
+def test_pi_full_context_rejects_small_window_without_tool_history_headroom(tmp_path, submitted_batches, monkeypatch):
+    pi_model = replace(
+        _agent_model(),
+        serve=replace(_agent_model().serve, max_model_len=32768),
+        generation=replace(_agent_model().generation, max_gen_toks=32768),
+        agent=replace(_agent_model().agent, agent_kwargs={"thinking_format": "qwen-chat-template"}),
+    )
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"pi-32k": pi_model})
+    selection = tmp_path / "pi_full_context.yaml"
+    selection.write_text(
+        "evaluations:\n" "  swebench-science:\n" "    benchmark: swebench-science\n" "    protocol: full-context\n"
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "pi-32k",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "swebench-science",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "32767" in result.output and "32768" in result.output
+    assert not submitted_batches
+
+    # A 65,536-token window leaves 32,768 tokens of prompt/tool-history headroom for Pi full-context.
+    pi_64k = replace(pi_model, serve=replace(pi_model.serve, max_model_len=65536))
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"pi-64k": pi_64k})
+    ok = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "pi-64k",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "swebench-science",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+    assert ok.exit_code == 0, ok.output
+    (batch,) = submitted_batches
+    (evaluation,) = batch.evaluations
+    assert evaluation.identity.eval_ref.curated.agent.max_input_tokens == 65536
+    assert evaluation.identity.eval_ref.curated.agent.max_output_tokens == 32768
 
 
 def test_agent_launch_requires_the_served_context_window(agent_command, submitted_batches, monkeypatch):
@@ -900,9 +1113,9 @@ def test_pi_benchmarks_require_the_models_pi_thinking_format(agent_command, agen
         assert f"agent=pi@{EPISODE_HARNESS_REVISIONS['pi']}" in result.output
 
 
-def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
-    spec = LaunchSpec(
-        evals=load_evaluations(agent_selection),
+def _agent_launch(tmp_path: Path, selection: Path) -> LaunchSpec:
+    return LaunchSpec(
+        evals=load_evaluations(selection),
         model=_agent_model(),
         platform=Platform.GPU,
         accelerator="H100x1",
@@ -914,11 +1127,52 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
         run_id="agent-identity",
     )
 
-    def run_id(launch: LaunchSpec) -> str:
-        return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
 
-    original = run_id(spec)
-    assert run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
-    assert run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
+def _first_run_id(launch: LaunchSpec) -> str:
+    return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
+
+
+def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
+    spec = _agent_launch(tmp_path, agent_selection)
+    original = _first_run_id(spec)
+    assert _first_run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
+    assert _first_run_id(replace(spec, task_machine_backend=Backend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
-    assert run_id(spec) != original
+    assert _first_run_id(spec) != original
+
+
+def test_a_runs_item_subset_changes_its_identity_only_when_set(tmp_path, agent_selection):
+    def run_id(run: str) -> str:
+        path = tmp_path / "selection.yaml"
+        path.write_text(f"evaluations:\n  terminal-agent:\n    benchmark: terminal-agent\n{run}")
+        return _first_run_id(_agent_launch(tmp_path, path))
+
+    original = run_id("")
+    assert run_id("    run:\n      source_rows: []\n") == original
+    assert run_id("    run:\n      source_rows: [task-a]\n") != original
+
+
+def test_launch_group_with_secret_refs_isolates_and_submits_without_insecure_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_should_not_forward")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai_should_not_forward")
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    batch = prepare_evaluation_batch(
+        replace(_pipeline_spec(tmp_path), secret_refs=("secret/tasks/users/me/hf", "secret/tasks/users/me/together"))
+    )
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert dict(request.environment.secrets) == {}
+    assert list(request.environment.secret_refs) == ["secret/tasks/users/me/hf", "secret/tasks/users/me/together"]

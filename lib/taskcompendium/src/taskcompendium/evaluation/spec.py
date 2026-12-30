@@ -3,6 +3,8 @@
 
 """Evaluation protocols and per-task execution inputs, independent of TaskSpec's schema."""
 
+import math
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -64,24 +66,100 @@ class LikelihoodRequest(EvaluationModel):
     continuation: str
 
 
+class LikelihoodContext(StrEnum):
+    TEXT = "text"
+    """Score each request context verbatim."""
+    USER_TURN = "user_turn"
+    """Render each request context as one user message with the served model's chat template and generation prompt."""
+
+
+type ChoiceTerms = tuple[tuple[tuple[int, ...], ...], ...]
+
+
+class UnscorableChoice(ValueError):
+    """A pooled group has no continuation that the run's tokenizer encodes as one token."""
+
+
 class ChoiceLikelihood(EvaluationModel):
-    """Score continuations; normalization uses the original choices, before adding the delimiter."""
+    """Score continuations; normalization uses the original choices, before adding the delimiter.
+
+    Without ``terms``, request ``i`` scores choice ``i``. With ``terms``, choice ``i`` scores the sum over
+    ``terms[i]`` of the log-sum-exp of each group's request likelihoods. Groups pool alternative spellings of
+    one answer; summing groups combines prompt variants, such as option orders that cancel a position prior.
+    A group with several requests pools only the alternatives whose continuation the run's tokenizer encodes,
+    by itself, as one token, so it compares next-token probabilities on any tokenizer.
+    """
 
     kind: Literal[OperationKind.CHOICE_LIKELIHOOD] = OperationKind.CHOICE_LIKELIHOOD
     choices: tuple[str, ...]
     requests: tuple[LikelihoodRequest, ...]
     gold: tuple[int, ...]
+    context_format: LikelihoodContext = Field(
+        default=LikelihoodContext.TEXT, exclude_if=lambda value: value is LikelihoodContext.TEXT
+    )
+    terms: ChoiceTerms = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def check_choices(self) -> "ChoiceLikelihood":
-        if (
-            not self.choices
-            or len(self.requests) != len(self.choices)
-            or not self.gold
-            or any(index < 0 or index >= len(self.choices) for index in self.gold)
-        ):
+        if not self.choices or not self.gold or any(index < 0 or index >= len(self.choices) for index in self.gold):
             raise ValueError("Likelihood scoring requires choices and valid gold indices")
+        if not self.terms:
+            if len(self.requests) != len(self.choices):
+                raise ValueError("Likelihood scoring without terms requires one request per choice")
+            return self
+        groups = [group for choice in self.terms for group in choice]
+        used = {index for group in groups for index in group}
+        if (
+            len(self.terms) != len(self.choices)
+            or any(not choice for choice in self.terms)
+            or any(not group for group in groups)
+            or used != set(range(len(self.requests)))
+        ):
+            raise ValueError("Choice terms must cover every choice with nonempty groups that use every request")
         return self
+
+    def pooled_requests(self) -> frozenset[int]:
+        """Requests in groups that pool several alternatives."""
+        return frozenset(index for choice in self.terms for group in choice if len(group) > 1 for index in group)
+
+    def scored_terms(self, single_token: Sequence[bool] | None) -> ChoiceTerms:
+        """The terms without pooled alternatives whose continuation is not one token under the run's tokenizer."""
+        if not self.pooled_requests():
+            return self.terms
+        if single_token is None or len(single_token) != len(self.requests):
+            raise ValueError("Pooled choice terms require a single-token flag for every request")
+        flags: Sequence[bool] = single_token
+
+        def kept(group: tuple[int, ...]) -> tuple[int, ...]:
+            if len(group) == 1:
+                return group
+            members = tuple(index for index in group if flags[index])
+            if not members:
+                spellings = [self.requests[index].continuation for index in group]
+                raise UnscorableChoice(f"No pooled continuation in {spellings!r} encodes as one token")
+            return members
+
+        return tuple(tuple(kept(group) for group in choice) for choice in self.terms)
+
+    def choice_scores(
+        self, likelihoods: Sequence[float], single_token: Sequence[bool] | None = None
+    ) -> tuple[float, ...]:
+        """Fold per-request log-likelihoods into one score per choice."""
+        if len(likelihoods) != len(self.requests):
+            raise ValueError("Choice scoring requires one likelihood per request")
+        if not self.terms:
+            return tuple(likelihoods)
+        return tuple(
+            math.fsum(_log_sum_exp([likelihoods[index] for index in group]) for group in choice)
+            for choice in self.scored_terms(single_token)
+        )
+
+
+def _log_sum_exp(values: Sequence[float]) -> float:
+    if len(values) == 1:
+        return values[0]
+    peak = max(values)
+    return peak + math.log(math.fsum(math.exp(value - peak) for value in values))
 
 
 class ContinuationLikelihood(EvaluationModel):
@@ -118,7 +196,7 @@ class EpisodeInputs(EvaluationModel):
     memory_mb: int | None = Field(default=None, gt=0)
     storage_mb: int | None = Field(default=None, gt=0)
     gpus: int = Field(default=0, ge=0)
-    network: NetworkPolicy
+    network: NetworkPolicy | None = None
 
 
 class ShellAgent(EvaluationModel):
@@ -300,10 +378,21 @@ class MetricKind(StrEnum):
     CONTINUOUS = "continuous"
 
 
+class TrialAggregation(StrEnum):
+    """How one item's trials combine into its score."""
+
+    MEAN = "mean"
+    MAX = "max"
+    """The item scores its best trial; over a binary metric and k trials this is pass@k."""
+
+
 class Metric(EvaluationModel):
     name: str
     kind: MetricKind
     higher_is_better: bool
+    trial_aggregation: TrialAggregation = Field(
+        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
+    )
 
 
 class Metrics:
@@ -377,6 +466,9 @@ class EvaluationProtocol(EvaluationModel):
                 raise ValueError("Each likelihood metric must declare its normalization")
         elif self.likelihood_metrics:
             raise ValueError("Generation protocols cannot declare likelihood metrics")
+        for metric in self.metrics:
+            if metric.trial_aggregation is TrialAggregation.MAX and metric.kind is not MetricKind.BINARY:
+                raise ValueError(f"{metric.name} takes the best of an item's trials and must be binary")
         return self
 
     @property

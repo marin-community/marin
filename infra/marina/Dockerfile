@@ -51,8 +51,12 @@ RUN python -m marina.model_cache
 FROM python:3.12-slim AS runtime
 ENV PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
-    FASTEMBED_CACHE_PATH=/app/models
+    FASTEMBED_CACHE_PATH=/app/models \
+    HOME=/home/marina
+RUN groupadd --gid 10001 --system marina \
+    && useradd --uid 10001 --gid 10001 --system --create-home --home-dir /home/marina --shell /usr/sbin/nologin marina
 WORKDIR /app
 COPY --from=build /bin/uv /bin/uv
-COPY --from=build /app /app
+COPY --from=build --chown=10001:10001 /app /app
+USER 10001:10001
 CMD ["marina", "serve"]

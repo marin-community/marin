@@ -230,9 +230,8 @@ layer, and Iris schedules that request as a second job, a child of the coordinat
 dependency set (the `cpu` extra in `lib/marin/pyproject.toml`) on the coordinator; the child
 installs the `tpu` or `gpu` extra for its device. Do not set `MARIN_PREFIX`: the cluster
 provides one, and the `dev` version places the checkpoint under `users/<you>/checkpoints/`
-so it cannot collide with another person's run. Your `WANDB_API_KEY` is copied from your shell; see
-[Local runs versus submitted jobs](installation.md#local-runs-versus-submitted-jobs) for
-what else reaches a job.
+so it cannot collide with another person's run. Iris mounts your `WANDB_API_KEY` file in both jobs. See
+[Credentials for Iris jobs](installation.md#credentials-for-iris-jobs) for setup.
 
 The H100 and GB200 devices live on CoreWeave clusters. Replace the GCP `--region` selector
 with a CoreWeave target and use the matching device:

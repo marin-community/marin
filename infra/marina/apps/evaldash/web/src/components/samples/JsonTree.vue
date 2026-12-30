@@ -1,8 +1,4 @@
 <script setup lang="ts">
-/**
- * A JSON value as nested key/value rows: scalars inline, long or multi-line strings as expandable
- * text under their key, and objects and arrays as collapsible groups that start expanded when small.
- */
 import { computed } from 'vue'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
 import { startsExpanded } from '@/utils/jsonTree'

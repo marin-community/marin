@@ -20,8 +20,22 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
 from experiments.post_training.task_curation.datasets.tasktrove.source_defects import SOURCE_DEFECTS
 from experiments.post_training.task_curation.environment_fidelity import UnlowerableRecipe, environment_unused
 from experiments.post_training.task_curation.pipeline import HfSource
+from experiments.post_training.task_curation.source import SourceReference
 
 TASKTROVE_REVISION = "02923004846e4e73862c20962f823a6d05100e7a"
+TASKTROVE_INPUT = SourceReference(
+    TASKTROVE_REPO,
+    TASKTROVE_REVISION,
+    f"https://huggingface.co/datasets/{TASKTROVE_REPO}/tree/{TASKTROVE_REVISION}",
+)
+"""The pinned archive payload every TaskTrove config is unpacked from."""
+TASKTROVE_RELEASE = SourceReference(
+    "open-athena/task-trove",
+    "ec049a4fb541ffbe5bbccb803e826563f5718dbf",
+    ("https://huggingface.co/datasets/open-athena/task-trove/tree/" "ec049a4fb541ffbe5bbccb803e826563f5718dbf"),
+)
+"""The open-athena release that publishes converted TaskTrove cohorts."""
+
 ANSWER_FILE_DELIVERY = (
     ("write your final answer to `/app/answer.txt`", "return your final answer in the assistant response"),
     ("Write ONLY your final answer to **`/app/answer.txt`**", "Return ONLY your final answer in the assistant response"),

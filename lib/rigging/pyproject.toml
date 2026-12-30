@@ -37,6 +37,7 @@ dependencies = [
 
 [project.scripts]
 fsutil = "rigging.fsutil.cli:main"
+marin-cw-creds = "rigging.cw_oidc:main"
 
 [project.optional-dependencies]
 # Interactive desktop-OAuth login for IAP (run_iap_desktop_login). Only the

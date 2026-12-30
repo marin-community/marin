@@ -28,11 +28,11 @@ process exit after a verdict has been written.
 | `math` | expression equality through math-verify |
 | `numeric` | numeric equality with explicit tolerances |
 | `exact` | normalized string equality |
-| `structure_closure` | continuation of a pinned prefix matching the first completed outer reference region |
+| `structure_closure` | continuation of a pinned prefix that matches the reference's outer region and adds nothing after it |
 | `json-schema` | JSON, YAML, or TOML checked against JSON Schema |
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
-| `ifeval` | deterministic instruction-following constraints |
+| `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
@@ -40,9 +40,20 @@ process exit after a verdict has been written.
 | `gotest` | `go test -json` events |
 | `judge` | reference, checklist, labels or pairwise rubric through a configured model endpoint |
 | `script` | legacy `test.sh` fallback with normalized reward files and fail-closed errors |
+| `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
+| `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
-`structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
+`structure_closure` scores zero when output follows the first completed region; `trailing_content` and
+`success` in the details still report the region on its own.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
+
+`verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
+violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
+checks raw JSON submissions only when given an explicit schema. It reports EOF violations only
+when the finish reason is `stop`. SkyRL's
+`trajectory_reward_shaping.closure_compiler` charges failed trajectories through
+`loop_advantages`, with per-layer weights and one cap per trajectory. A response that passes
+after the production parser repairs it receives zero compiler penalty.
 
 The `pytest` mode scores startup and collection errors attributed to editable candidate code as failed attempts.
 `PytestSpec.candidate_modules` names modules the task asks the candidate to implement.
@@ -78,6 +89,9 @@ An answer label inside the explanation makes the earlier claim ambiguous and yie
 it begins a separate claim at a supported boundary.
 An unparseable unboxed expression scores zero. Each member of a LIST answer parses separately.
 
+To compare two equations, the grader subtracts the right side from the left side of each equation.
+It accepts matching differences up to sign and a nonzero rational factor for symbolic equations.
+
 For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
 the correct letter or an equivalent value. A reply that gives both must match both.
 A single uppercase letter from A through E is read as a label.
@@ -105,6 +119,15 @@ because rounding may already have changed their meaning. `grade_numeric_candidat
 compares already parsed floats directly with an explicit absolute tolerance; MMMU uses
 `0.0` and JEEBench uses `0.01` to retain their source scoring rules.
 Literal components and expanded decimal powers are limited to 4096 digits before parsing.
+
+`sech_scale` replaces that binary verdict with continuous credit: a candidate earns
+`1/cosh(sech_scale * |candidate - expected| / |expected|)`, rounded to four decimal places, so a
+near miss scores below `1.0` instead of `0.0`. When `expected` is zero the ratio is undefined and
+the reward is `1/cosh(sech_scale * |candidate - expected|)` instead. The scaled error is computed
+from exact rational values, so a very large candidate or a very small reference neither overflows
+nor changes branch, and any scaled error past `40` scores exactly `0.0`. The option requires a
+finite positive scale; the numeric negative control then perturbs the reference by a relative error
+wide enough to round to zero.
 
 [`spec.py`](src/verifyit/spec.py) owns the frozen mode dataclasses plus `parse_spec` and
 `render_spec`. Spec paths are relative to the directory containing `verifier.toml`. `grade.py`
@@ -199,7 +222,10 @@ The rubric decides how the prepared answer is scored:
 - `labels`: an answer equal to one of `exact_gate_answers` scores as `exact_gate_label` without a
   model call. Otherwise `system_prompt` and `prompt_template` are filled with `{question}`,
   `{reference}` (the single entry of `references`) and `{candidate}`, and the score is the
-  `label_scores` entry for the label the judge replies with.
+  `label_scores` entry for the label the judge replies with. With `prompt_format = "json"` and no
+  `prompt_template`, the user message is instead one JSON object with `question`, `reference` and
+  `candidate` keys, plus `context` when the task has a context file, so candidate text cannot close a
+  delimiter or impersonate another field; `system_prompt` is still a template.
 - `answers` requests one JSON verdict per reference in a single reply. It scores 1 when every
   reference is matched and reports the fraction matched as `detail.partial_credit`.
 - `pairwise`: ports Arena-Hard's comparison with the single baseline answer in `references`. The
@@ -233,7 +259,7 @@ The request options are:
 - `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
   An empty table uses the endpoint defaults, as the `answers` rubric always does.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
-- `reasoning_effort`, when set, is sent with each request.
+- `reasoning_effort`, when set, is sent with each request. A connection's `extra_body.reasoning_effort` applies to every judge request on that connection and takes precedence over `JudgeSpec.reasoning_effort`.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
 A positive `incomplete_retry_tokens` must exceed it and permits one larger
@@ -251,6 +277,8 @@ counted within an attempt. If every label parse attempt fails, VerifyIT makes on
 request with the budget that produced the last complete reply and records `strict_format_retry`
 in the verdict detail.
 A malformed corrective reply is an infrastructure error.
+`verifyit.modes.grade_judge.judge_grading_time(spec)` gives the longest a judge grade can take: every call its
+rubric allows, each using its full window of `max(transport_budget, request_timeout)` seconds.
 
 ## Install and use
 

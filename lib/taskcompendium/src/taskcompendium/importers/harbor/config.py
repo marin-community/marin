@@ -245,9 +245,7 @@ def _require_environment(environment: EnvironmentConfig, section: str) -> None:
         raise UnsupportedHarborFeature(f"[{section}] installs agent skills from skills_dir")
 
 
-def require_supported(
-    config: HarborTaskConfig, *, agent_user: str | None = None, setup_timeout: float | None = None
-) -> None:
+def require_supported(config: HarborTaskConfig, *, setup_timeout: float | None = None) -> None:
     """Reject task-level features the importer cannot lower; environment files are checked while lowering."""
     if config.schema_version not in SUPPORTED_SCHEMAS:
         raise UnsupportedHarborFeature(f"task.toml schema {config.schema_version} is not supported")
@@ -265,10 +263,6 @@ def require_supported(
     if config.verifier.mode == VerifierMode.SHARED and config.verifier_internet != config.agent_internet:
         raise UnsupportedHarborFeature("tests in the agent's container that need a different network than the agent")
     _require_environment(config.environment, "environment")
-    if agent_user is None and config.agent.user not in ROOT_USERS:
-        raise UnsupportedHarborFeature(f"agent runs as user {config.agent.user!r}; only root is supported")
-    if agent_user is not None and str(config.agent.user) != agent_user:
-        raise UnsupportedHarborFeature(f"agent runs as user {config.agent.user!r}; deployment expects {agent_user}")
     setup = config.environment.setup
     if (setup.timeout_sec if setup is not None else None) != setup_timeout:
         raise UnsupportedHarborFeature("environment setup timeout does not match the deployment")
@@ -289,10 +283,8 @@ def parse_task_config(directory: Path) -> HarborTaskConfig:
     return HarborTaskConfig.model_validate(tomllib.loads((directory / TASK_CONFIG).read_text()))
 
 
-def read_task_config(
-    directory: Path, *, agent_user: str | None = None, setup_timeout: float | None = None
-) -> HarborTaskConfig:
+def read_task_config(directory: Path, *, setup_timeout: float | None = None) -> HarborTaskConfig:
     """Parse a package's ``task.toml`` and reject task-level features the importer cannot lower."""
     config = parse_task_config(directory)
-    require_supported(config, agent_user=agent_user, setup_timeout=setup_timeout)
+    require_supported(config, setup_timeout=setup_timeout)
     return config

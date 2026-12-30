@@ -32,7 +32,7 @@ def test_rolling_cleanup_keeps_best_periodic_and_recent_checkpoints(tmp_path, mo
         {"trainer": {"ckpt_path": str(tmp_path), "max_ckpts_to_keep": 2, "checkpoint_keep_every": 2}}
     )
     trainer._node_ids = ["worker"]
-    monkeypatch.setattr("skyrl_train.trainer.run_on_each_node", lambda *_args: None)
+    monkeypatch.setattr("skyrl_train.trainer.run_on_each_node", lambda *_args, **_kwargs: None)
 
     trainer._cleanup_old_checkpoints(6)
 
@@ -236,6 +236,9 @@ async def test_periodic_checkpoint_can_be_selected_on_write_once_storage(tmp_pat
 async def test_checkpoint_publication_waits_for_policy_write(tmp_path, monkeypatch, failure):
     marker = tmp_path / LATEST_CHECKPOINT_FILE
     marker.write_text("1")
+    (tmp_path / "global_step_1").mkdir()
+    unfinished = tmp_path / "global_step_3"
+    unfinished.mkdir()
     loop = asyncio.get_running_loop()
     polled_pending_write = asyncio.Event()
     write_done = Event()
@@ -281,8 +284,10 @@ async def test_checkpoint_publication_waits_for_policy_write(tmp_path, monkeypat
 
     monkeypatch.setattr("skyrl_train.trainer.ray.get", lambda refs: refs)
     monkeypatch.setattr("skyrl_train.trainer.ray.wait", lambda refs, **_: (refs, []))
+    monkeypatch.setattr("skyrl_train.trainer.run_on_each_node", lambda *_args, **_kwargs: None)
     trainer = RayPPOTrainer.__new__(RayPPOTrainer)
-    trainer.cfg = OmegaConf.create({"trainer": {"ckpt_path": str(tmp_path), "max_ckpts_to_keep": -1}})
+    trainer._node_ids = ["worker"]
+    trainer.cfg = OmegaConf.create({"trainer": {"ckpt_path": str(tmp_path), "max_ckpts_to_keep": 1}})
     trainer.global_step = 2
     trainer.policy_model = PolicyStorage()
     trainer.context = SimpleNamespace(state_dict=rollout_state)
@@ -332,3 +337,5 @@ async def test_checkpoint_publication_waits_for_policy_write(tmp_path, monkeypat
         assert saved_steps == [(2, "2")]
         assert (checkpoint / TRAINER_STATE_FILENAME).is_file()
         assert (checkpoint / ROLLOUT_STATE_FILENAME).is_file()
+        assert not (tmp_path / "global_step_1").exists()
+        assert unfinished.is_dir()

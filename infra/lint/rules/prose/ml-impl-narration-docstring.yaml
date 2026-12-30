@@ -10,7 +10,11 @@ prompt: |-
   atomic `UPDATE ... RETURNING`, so no TOCTOU window"), self-congratulation ("single
   source of truth for the proto fields"), caller-enumeration ("Used by cancel_job and
   prune"), or a cross-reference to a sibling function ("same fallback order as the
-  ListEndpoints branch") — git grep finds callers, and the cross-ref goes stale. If an
+  ListEndpoints branch") — git grep finds callers, and the cross-ref goes stale.
+  Another common tell is a **negative docstring or comment** that describes what
+  the function does *not* do ("does not mutate the input", "without altering
+  caller state") instead of stating what it actually does, or verbose prose
+  that obscures a straightforward contract. If an
   implementation detail is genuinely load-bearing — a non-obvious correctness invariant,
   or a performance choice a later edit would naively undo — put it in an inline comment
   *next to the code it explains*, not in the docstring. A property/getter that only

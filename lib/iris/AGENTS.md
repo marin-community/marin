@@ -105,7 +105,7 @@ Use Iris's built-in mechanisms instead:
 - **CLI**: `iris job run -e KEY VALUE -- python script.py`
 - **SDK**: `EnvironmentSpec(env_vars={"KEY": "value"})` passed to `client.submit(environment=...)`
 - **Cluster-wide literals**: `defaults.task_env` in the cluster config — injected into every task container.
-- **Secrets**: `EnvironmentSpec(secrets={"NAME": value})` delivers application credentials as files. The client forwards its mounted bundle and available HF/W&B/CoreWeave defaults through rigging unless `SecretBehavior.ISOLATE` is set; explicit entries win. CoreWeave tasks require the submitter's storage keys; operator keys stay on infrastructure Pods. Iris has no cluster default application credentials. Read secrets with `rigging.secrets.require_secret`; see `docs/secrets.md`.
+- **Secrets**: `EnvironmentSpec(secrets={"NAME": value})` delivers application credentials as files. The client forwards its mounted bundle and available HF/W&B defaults through rigging unless `SecretBehavior.ISOLATE` is set; explicit entries win. The Marin hub mints temporary CoreWeave storage credentials for non-sandbox jobs. Iris has no cluster default application credentials. Read secrets with `rigging.secrets.require_secret`; see `docs/secrets.md`.
 
 Key behaviors:
 - `EnvironmentSpec.to_proto()` supplies dataset/tokenizer defaults and provenance; it does not capture ambient credentials.

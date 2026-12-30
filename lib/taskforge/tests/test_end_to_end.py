@@ -18,9 +18,11 @@ from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solve
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
+from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements
 
 from taskforge import checkpoint, driver
 from taskforge.config import TaskforgeConfig
@@ -118,7 +120,7 @@ def resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
         GradingResource(CandidateEngine(), "grader"),
         Clock(lambda: 1),
         Ids(lambda: "workpiece"),
-        {},
+        ShellboxContext(),
         FakeWeb({}, {}),
     )
 
@@ -126,7 +128,7 @@ def resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
 def config(arm: str) -> TaskforgeConfig:
     root = Path(__file__).parents[1] / "src/taskforge/policy/defaults"
     policy = load_policy(root).overlaid({"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1})
-    return build_config(policy, arm, {})
+    return build_config(policy, arm, ShellboxContext())
 
 
 @pytest.mark.parametrize("arm", ("S", "T"))
@@ -178,7 +180,7 @@ def needs_revision(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
 async def test_modify_budget_ends_abandoned(proposal: TaskProposal) -> None:
     class RoundPool(RoundVerifier):
         def __init__(self) -> None:
-            super().__init__(RolloutEngine({}, {}), 5)
+            super().__init__(RolloutEngine(ShellboxContext(), {}), 5)
             self.closes = 0
 
         @override
@@ -360,7 +362,7 @@ async def test_driver_persists_programming_failure_then_reraises(
     async def broken_runtime(
         policy: Policy, arm: str, _source: EndpointSource, _key: str
     ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
-        yield build_config(policy, arm, {}), resources(Envs(), ())
+        yield build_config(policy, arm, ShellboxContext()), resources(Envs(), ())
 
     monkeypatch.setattr(driver, "runtime", broken_runtime)
     args = driver_args
@@ -623,6 +625,10 @@ class HelperlessMachine(Machine):
     @override
     async def download(self, source: str, target: Path) -> None:
         raise GuestHelperFailed("Iris command failed (127): wc: not found")
+
+    @override
+    async def download_file(self, source: str, target: Path) -> None:
+        await self.download(source, target)
 
     @override
     async def close(self) -> None:
