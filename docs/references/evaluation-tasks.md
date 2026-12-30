@@ -102,9 +102,9 @@ and a corpus with a rejection does not publish. A dataset's grading rule runs ea
 package's `tests/test.sh` by default.
 Packages whose tests call an LLM judge with host credentials instead use a rule from
 `experiments.evaluation.benchmarks.harbor_judges`, which captures the answer file and
-grades it on the host with a judge that sends the script's request; such a dataset
-sets `requires_judge`, and its runs name the rule's judge model in their judge
-identity. FinanceAgent's tools also read `SEC_EDGAR_API_KEY`, `SERPAPI_API_KEY`,
+grades it on the host with the package's rubric and the shared evaluation judge
+preset. The dataset sets `requires_judge` and records the rule's model in the
+run's judge identity. FinanceAgent's tools also read `SEC_EDGAR_API_KEY`, `SERPAPI_API_KEY`,
 `MODEL_FOR_TOOLS` and `OPENAI_API_KEY` on the task machine, which its runs supply
 through `task_secrets`. A dataset's `edits` change its packages before lowering;
 FinanceAgent's replace LiteLLM in its image and `retrieve_information` tool with the
@@ -270,6 +270,13 @@ immutable revision. `default_model` supplies the alias for source graders that
 omit one. These fields record the operator's pin; they cannot verify the
 provider's deployment. Endpoint URLs and credentials stay outside the persisted
 run descriptor. Changing judge identity requires a new run.
+
+Benchmark graders build on `verifyit.judge_presets.EVAL_REASONING_JUDGE`. The
+preset uses provider-default sampling, strips reasoning blocks and requires a
+completed verdict. It starts with 32,768 completion tokens and retries a
+length-stopped response once at 65,536. ProofBench uses a higher cap for proofs
+that require longer judge reasoning. Judged corpora include the preset revision
+in their identity, so a preset change publishes new corpora and run inputs.
 
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark

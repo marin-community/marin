@@ -6,7 +6,7 @@
 import csv
 import json
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pyarrow as pa
@@ -51,15 +51,22 @@ def judged_corpus(tmp_path, monkeypatch):
     return reference, cases
 
 
+@dataclass
+class JudgeHttpState:
+    response: dict = field(default_factory=dict)
+    requests: list[dict] = field(default_factory=list)
+    replies: list[dict] = field(default_factory=list)
+
+
 @pytest.fixture
 def judge_http(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    state = {"response": {}, "requests": [], "replies": []}
+    state = JudgeHttpState()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            state["requests"].append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            response = state["replies"].pop(0) if state["replies"] else state["response"]
+            state.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            response = state.replies.pop(0) if state.replies else state.response
             payload = json.dumps(response).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -114,14 +121,14 @@ def judge_response(name, *, reply=None, finish_reason="stop"):
 def test_source_judge_grades_empty_and_exact_candidates_and_retains_model_identity(judged_corpus, judge_http):
     inputs, cases = judged_corpus
     state, connection = judge_http
-    state["response"] = judge_response(inputs["name"])
+    state.response = judge_response(inputs["name"])
     for candidate in ("", str(inputs["rows"][0]["answer"])):
         result = grade_remote_judge_answer(cases[0].task, judged_attempt(cases[0].task, candidate), connection)
         assert result.status is Outcome.GRADED
         assert result.reward == 1
-        assert result.detail["requested_model"] == state["requests"][-1]["model"]
+        assert result.detail["requested_model"] == state.requests[-1]["model"]
         assert result.detail["response_model"] == "fixture-revision"
-    assert len(state["requests"]) == 2
+    assert len(state.requests) == 2
     assert len(cases) == len(inputs["rows"])
 
 
@@ -130,7 +137,7 @@ def test_source_judge_retries_length_and_scores_only_the_completed_verdict(judge
     inputs, cases = judged_corpus
     state, connection = judge_http
     # Even a valid-looking partial label must not count as the grade.
-    state["replies"] = [
+    state.replies = [
         judge_response(inputs["name"], reply="A", finish_reason="length"),
         judge_response(
             inputs["name"], reply="<think>A</think>\nB", finish_reason="stop" if retry_finishes else "length"
@@ -143,7 +150,7 @@ def test_source_judge_retries_length_and_scores_only_the_completed_verdict(judge
         assert (result.status, result.reward, result.detail["verdict"]) == (Outcome.GRADED, 0.0, "B")
     else:
         assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
-    initial, retry = state["requests"]
+    initial, retry = state.requests
     assert initial["max_completion_tokens"] > 2048
     assert retry["max_completion_tokens"] > initial["max_completion_tokens"]
 
@@ -164,14 +171,14 @@ def test_simpleqa_verified_publishes_bare_question_and_judges_only_the_final_ans
     assert case.item.operation.response_selection == "final_only"
     assert case.item.groups == {"source_index": "0"}
     state, connection = judge_http
-    state["response"] = judge_response("SimpleQAVerified")
+    state.response = judge_response("SimpleQAVerified")
     # The launcher supplies the judge deployment's default model.
     connection = replace(connection, default_model="fixture-judge")
     result = grade_remote_judge_answer(case.task, judged_attempt(case.task, "It was Ada."), connection)
     assert result.status is Outcome.GRADED
     assert result.reward == 1
-    assert state["requests"][-1]["model"] == "fixture-judge"
-    assert state["requests"][-1]["messages"][-1]["content"] == SIMPLEQA_VERIFIED_GRADER_TEMPLATE.format(
+    assert state.requests[-1]["model"] == "fixture-judge"
+    assert state.requests[-1]["messages"][-1]["content"] == SIMPLEQA_VERIFIED_GRADER_TEMPLATE.format(
         question="Who wrote it?", target="Ada", predicted_answer="It was Ada."
     )
 
@@ -202,12 +209,12 @@ def test_multichallenge_replays_history_and_passes_on_the_expected_verdict(
     assert case.item.operation.response_selection == "final_only"
     assert case.item.groups == {"axis": "INFERENCE_MEMORY"}
     state, connection = judge_http
-    state["response"] = judge_response("MultiChallenge", reply=f"The dinner has no animal products.\n{verdict}")
+    state.response = judge_response("MultiChallenge", reply=f"The dinner has no animal products.\n{verdict}")
     connection = replace(connection, default_model="fixture-judge")
     result = grade_remote_judge_answer(case.task, judged_attempt(case.task, "Lentil curry."), connection)
     assert result.status is Outcome.GRADED
     assert result.reward == reward
-    assert state["requests"][-1]["messages"] == [
+    assert state.requests[-1]["messages"] == [
         {
             "role": "user",
             "content": MULTICHALLENGE_JUDGE_TEMPLATE.format(candidate="Lentil curry.", reference="Is the dinner vegan?"),
@@ -237,11 +244,11 @@ def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_
     assert user == {"role": "user", "content": "(a) Find f. (b) Find n."}
     state, connection = judge_http
     verdicts = {"answers": [{"correct": "yes"}, {"correct": "no"}], "confidence": 70}
-    state["response"] = judge_response("PHYSICS-Verified", reply=json.dumps(verdicts))
+    state.response = judge_response("PHYSICS-Verified", reply=json.dumps(verdicts))
     connection = replace(connection, default_model="fixture-judge")
     result = grade_remote_judge_answer(case.task, judged_attempt(case.task, "Answers:\n(a) 10 cm\n(b) 1.4"), connection)
     assert result.status is Outcome.GRADED
     assert result.reward == 0
     assert result.detail["partial_credit"] == 0.5
-    prompt = state["requests"][-1]["messages"][-1]["content"]
+    prompt = state.requests[-1]["messages"][-1]["content"]
     assert "[reference_answers]:\n0. label (a): f = 10 \\text{ cm}\n1. label (b): n = 1.5\n" in prompt

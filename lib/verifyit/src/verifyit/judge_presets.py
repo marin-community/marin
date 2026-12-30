@@ -7,9 +7,9 @@ import hashlib
 
 from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec, render_spec
 
-# OpenRouter DeepSeek used 13,523 completion tokens on a recovered FACTS Grounding
-# item (#13430). Together GLM exhausted 32K on some PHYSICS-Verified items (#11820).
-# Start at 32K and give a length-stopped reply one opportunity at 64K.
+# December DeepSeek completion maxima were 31,974 on FACTS Grounding and 30,513
+# on FrontierScience Research. Together GLM exhausted 32K on PHYSICS-Verified
+# (#11820), so give a length-stopped reply one retry at 64K.
 EVAL_REASONING_JUDGE = JudgeSpec(
     max_completion_tokens=32_768,
     incomplete_retry_tokens=65_536,

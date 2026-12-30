@@ -477,12 +477,13 @@ def _judge_completion(
     messages: list[ChatCompletionMessageParam],
     temperature: float | None,
 ) -> tuple[_LabelCompletion, int]:
-    budget = spec.max_completion_tokens
-    completion = _label_completion(spec, client, model, messages, budget, temperature)
-    if completion.incomplete and spec.incomplete_retry_tokens:
-        budget = spec.incomplete_retry_tokens
+    """Return the reply and token cap of the final completion attempt."""
+    budgets = _completion_budgets(spec)
+    for budget in budgets:
         completion = _label_completion(spec, client, model, messages, budget, temperature)
-    return completion, budget
+        if not completion.incomplete or budget == budgets[-1]:
+            return completion, budget
+    raise AssertionError("A judge must have at least one completion budget")
 
 
 def _judge_answer_text(spec: JudgeSpec, text: str, detail: dict[str, Any]) -> str:
