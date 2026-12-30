@@ -71,6 +71,7 @@ class JudgeEngine:
                 {
                     "max_tokens": payload["max_output_tokens" if responses else "max_completion_tokens"],
                     "temperature": payload.get("temperature", 0.0),
+                    "top_p": payload.get("top_p", 1.0),
                     "reasoning_effort": (
                         payload.get("reasoning_effort") or payload.get("reasoning", {}).get("effort", "high")
                     ),

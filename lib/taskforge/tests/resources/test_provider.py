@@ -150,7 +150,8 @@ async def test_endpoint_request_body_has_no_client_output_allowance(monkeypatch:
         assert resources.inference_for("author").fingerprint() != resources.inference_for("adversary").fingerprint()
     assert [body["model"] for body in bodies[1:]] == ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3", "hosted-judge"]
     assert endpoints == [("fake", "Bearer fake")] * 4 + [("grader.example", "Bearer fake-judge")]
-    assert all("max_tokens" not in body for body in bodies)
+    assert all("max_tokens" not in body for body in bodies[:-1])
+    assert bodies[-1]["max_tokens"] == 100
 
 
 def test_trial_timeouts_outlast_declared_provider_window() -> None:

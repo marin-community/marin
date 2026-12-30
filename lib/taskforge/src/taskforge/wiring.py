@@ -484,6 +484,7 @@ async def runtime(
         },
     )
     headers = {"x-api-key": parallel_api_key}
+    hosted_judge = bool(policy.setting(HOSTED_JUDGE_URL, str))
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         tokenize: PromptTokenizer | None = None
@@ -504,7 +505,9 @@ async def runtime(
                 role_source = judge_endpoint(role_source, policy)
             logging.info("MODEL role=%s model=%s endpoint=%s", role, model, role_source.current().base_url)
             effort = EffortPlacement(policy.setting(f"{role}.reasoning_effort_placement", str))
-            client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False, effort=effort))
+            client = await owned.enter_async_context(
+                GlmClient(role_source, provider, limit_output=role == "judge" and hosted_judge, effort=effort)
+            )
             if role == "solver":
                 tokenize = client.tokenize
             clients[role] = WaitingBackend(
