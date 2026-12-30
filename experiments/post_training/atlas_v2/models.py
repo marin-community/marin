@@ -419,6 +419,7 @@ class TaskSpec:
     reference_solution: str | None = None
     dockerfile: str | None = None
     declared_startup_timeout: float | None = None
+    declared_turn_timeout: float | None = None
     intended_use: str = "rl"
     metadata: dict[str, Any] = field(default_factory=dict)
     has_golden_control: bool = False
@@ -442,6 +443,7 @@ class TaskSpec:
             "dockerfile": self.dockerfile,
             "env_digest": self.env_digest,
             "declared_startup_timeout": self.declared_startup_timeout,
+            "declared_turn_timeout": self.declared_turn_timeout,
             "intended_use": self.intended_use,
             "metadata_json": json.dumps(self.metadata, sort_keys=True),
             "has_golden_control": self.has_golden_control,
@@ -461,6 +463,9 @@ class TaskSpec:
             dockerfile=row.get("dockerfile"),
             declared_startup_timeout=(
                 float(row["declared_startup_timeout"]) if row.get("declared_startup_timeout") is not None else None
+            ),
+            declared_turn_timeout=(
+                float(row["declared_turn_timeout"]) if row.get("declared_turn_timeout") is not None else None
             ),
             intended_use=str(row.get("intended_use") or "rl"),
             metadata=json.loads(row.get("metadata_json") or "{}"),

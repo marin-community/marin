@@ -162,6 +162,8 @@ def qc_drop_task_digest(task: TaskSpec) -> str:
     row = task.to_row()
     del row["task_json"]
     del row["has_golden_control"]
+    # Measures stamped after the recorded drops were taken are not task content.
+    del row["declared_turn_timeout"]
     if TASKCOMPENDIUM_SPEC_KEY in task.grader_config:
         grader_config = dict(task.grader_config)
         grader_config[TASKCOMPENDIUM_SPEC_KEY] = _to_taskcompendium_spec(task).model_dump(

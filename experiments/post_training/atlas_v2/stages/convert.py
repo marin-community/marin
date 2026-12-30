@@ -27,6 +27,11 @@ from experiments.post_training.atlas_v2.models import (
     TaskSpec,
     slug,
 )
+from experiments.post_training.atlas_v2.stages.env_profiling import (
+    DEFAULT_PROFILE_SAMPLE_SIZE,
+    SandboxProbe,
+    profile_source_environments,
+)
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 CONVERT_LEASE_TTL = 600
@@ -152,6 +157,8 @@ def run_convert(
     iris_job_id: str | None,
     stage_commit_sha: str,
     row_converter: RowConverter | None = None,
+    sandbox_probe: SandboxProbe | None = None,
+    profile_sample_size: int = DEFAULT_PROFILE_SAMPLE_SIZE,
     storage_root: str,
 ) -> StageReceipt:
     """Execute Stage 3 (convert) atomically for a single source."""
@@ -172,6 +179,7 @@ def run_convert(
         input_pin = {
             "archive_receipt_id": str(arch.receipt_id),
             "converter_digest": source.converter.digest(),
+            "profile_sample_size": profile_sample_size,
         }
         manifest = store.read_json_verified(
             arch.output_ref["manifest_uri"],
@@ -285,6 +293,17 @@ def run_convert(
                 exclusion_reason=ExclusionReason.GRADER_MISSING,
             )
 
+        # The environment-profiling substage measures both sandboxes of a seeded sample and stamps
+        # the selected sizing on every task; an unsized machine-bearing sandbox fails the stage.
+        profile = profile_source_environments(
+            source_id=source.source_id,
+            tasks=tasks,
+            probe=sandbox_probe,
+            sample_size=profile_sample_size,
+        )
+        tasks = profile.tasks
+        environment_evidence = profile.profile.to_dict() if profile.profile is not None else None
+
         out_prefix = str(
             StoragePath.parse(storage_root)
             / "converted"
@@ -309,6 +328,7 @@ def run_convert(
                     "converted_sha256": converted_sha256,
                     "source_format": source.converter.source_format.value,
                     **counts,
+                    **({"environment_profile": environment_evidence} if environment_evidence is not None else {}),
                 },
             )
             tx.revoke_downstream_if_output_changed(

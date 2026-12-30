@@ -52,6 +52,7 @@ from experiments.post_training.atlas_v2.models import (
     sha256_json,
     slug,
 )
+from experiments.post_training.atlas_v2.stages.env_profiling import MACHINE_REQUIREMENT_FIELDS
 from experiments.post_training.atlas_v2.storage import ObjectStore
 from experiments.post_training.task_curation.environment import (
     dockerfile_instructions,
@@ -300,21 +301,7 @@ def _extract_raw_taskcompendium_spec(task: TaskSpec) -> Mapping[str, Any] | None
 
 
 def _needs_machine(env_dict: Mapping[str, Any]) -> bool:
-    return any(
-        env_dict.get(key) not in (None, (), [], {})
-        for key in (
-            "docker_image",
-            "docker_build",
-            "packages_lock",
-            "package_spec",
-            "command_semantics",
-            "required_backend",
-            "capabilities",
-            "network",
-            "services",
-            "readiness",
-        )
-    )
+    return any(env_dict.get(key) not in (None, (), [], {}) for key in MACHINE_REQUIREMENT_FIELDS)
 
 
 def _decode_build_context_dockerfile(source: DockerBuildContext) -> str | None:
