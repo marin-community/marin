@@ -244,9 +244,10 @@ def judge_reply(
 ) -> JudgeReply:
     """Return the judge's reply to ``messages``, retrying transient transport failures.
 
-    Only the chat completions API with the completed-text policy is supported. An incomplete, empty or
-    refused reply raises ``GradingInfraError``. A supplied ``connection`` names the endpoint and
-    credentials explicitly; without one the ``VERIFYIT_JUDGE_*`` environment supplies them.
+    Uses Chat Completions with the completed-text policy. A length stop retries when the spec sets
+    a retry budget. A final incomplete, empty, or refused reply raises ``GradingInfraError``.
+    A supplied ``connection`` names the endpoint and credentials explicitly. Otherwise the
+    ``VERIFYIT_JUDGE_*`` environment supplies them.
     """
     validated_judge_spec(spec)
     if spec.api != "chat_completions" or spec.completion_policy is not JudgeCompletionPolicy.COMPLETED_TEXT:
@@ -328,6 +329,13 @@ def grade_judge_candidate(
         return _judge_checklist(spec, validated.criteria, context, candidate, client, model)
 
 
+@dataclass(frozen=True)
+class _JudgedAnswer:
+    text: str
+    detail: dict[str, Any]
+    completion_budget: int
+
+
 def _judge_labels(
     spec: JudgeSpec, reference: str, context: str, candidate: str, client: _JudgeClient, model: str
 ) -> Reward:
@@ -337,7 +345,7 @@ def _judge_labels(
     label_metrics = _case_normalized(spec, spec.label_metrics)
     parse_history: list[dict[str, int | str]] = []
     for parse_attempt in range(1, spec.parse_attempts + 1):
-        answer, detail, completion_budget = _judged_answer(
+        reply = _judged_answer(
             spec,
             client,
             model,
@@ -345,18 +353,19 @@ def _judge_labels(
             attempt_detail={"parse_attempt": parse_attempt, "previous_parse_attempts": list(parse_history)},
             temperature=spec.sampling.temperature,
         )
-        final = _reply_label(spec, answer, labels)
+        final = _reply_label(spec, reply.text, labels)
         if final is not None:
             break
-        parse_history.append({"attempt": parse_attempt, "completion": detail["completion"]})
+        parse_history.append({"attempt": parse_attempt, "completion": reply.detail["completion"]})
     else:
-        answer, detail, _ = _strict_label_answer(
-            spec, client, model, messages, parse_history, completion_budget=completion_budget
+        reply = _strict_label_answer(
+            spec, client, model, messages, parse_history, completion_budget=reply.completion_budget
         )
-        final = _reply_label(spec, answer, labels)
+        final = _reply_label(spec, reply.text, labels)
         if final is None:
-            raise GradingInfraError("judge returned malformed or contradictory verdict labels", **detail)
-    detail.update(verdict=final, reasoning=_reasoning(answer))
+            raise GradingInfraError("judge returned malformed or contradictory verdict labels", **reply.detail)
+    detail = reply.detail
+    detail.update(verdict=final, reasoning=_reasoning(reply.text))
     if label_metrics:
         detail["metrics"] = label_metrics[final]
     return scored(float(labels[final]), **detail)
@@ -370,7 +379,7 @@ def _strict_label_answer(
     parse_history: list[dict[str, int | str]],
     *,
     completion_budget: int,
-) -> tuple[str, dict[str, Any], int]:
+) -> _JudgedAnswer:
     # Responses without a system prompt sends the content of the sole user message.
     correction = _label_format_correction(spec)
     user_message: ChatCompletionMessageParam = {
@@ -437,7 +446,7 @@ def _judged_answer(
     *,
     attempt_detail: dict[str, Any],
     temperature: float | None,
-) -> tuple[str, dict[str, Any], int]:
+) -> _JudgedAnswer:
     """Return the final answer, its detail, and the budget that completed it.
 
     ``temperature=None`` leaves sampling to the judge's defaults.
@@ -454,7 +463,7 @@ def _judged_answer(
             **attempt_detail,
         },
     )
-    return _judge_answer_text(spec, completion.text, detail), detail, budget
+    return _JudgedAnswer(_judge_answer_text(spec, completion.text, detail), detail, budget)
 
 
 def _completion_detail(completion: _LabelCompletion, model: str, extra: dict[str, Any]) -> dict[str, Any]:
@@ -543,12 +552,10 @@ def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: _Jud
     weight = 0.0
     for candidate_position, answer_a, answer_b in (("B", baseline, candidate), ("A", candidate, baseline)):
         messages = _judge_messages(spec, {"question": spec.question, "answer_a": answer_a, "answer_b": answer_b})
-        answer, detail, _ = _judged_answer(
-            spec, client, model, messages, attempt_detail={}, temperature=spec.sampling.temperature
-        )
-        verdict = _last_verdict(_label_cased(spec, answer), spec.verdict_patterns)
+        reply = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=spec.sampling.temperature)
+        verdict = _last_verdict(_label_cased(spec, reply.text), spec.verdict_patterns)
         if verdict is None or verdict not in labels:
-            raise GradingInfraError("judge returned no recognized pairwise verdict", verdict=verdict, **detail)
+            raise GradingInfraError("judge returned no recognized pairwise verdict", verdict=verdict, **reply.detail)
         score_a = float(labels[verdict])
         candidate_score = score_a if candidate_position == "A" else 1.0 - score_a
         game_weight = float(weights.get(verdict, 1.0))
@@ -560,7 +567,7 @@ def _judge_pairwise(spec: JudgeSpec, baseline: str, candidate: str, client: _Jud
                 "candidate_position": candidate_position,
                 "candidate_score": candidate_score,
                 "weight": game_weight,
-                **detail,
+                **reply.detail,
             }
         )
     reward = won / weight
@@ -578,8 +585,9 @@ def _judge_answers(
 ) -> Reward:
     listed = "\n".join(f"{index}. {reference}" for index, reference in enumerate(references))
     messages = _judge_messages(spec, {"question": spec.question, "references": listed, "candidate": candidate})
-    reply, detail, _ = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=None)
-    verdicts = _answer_verdicts(reply, len(references))
+    reply = _judged_answer(spec, client, model, messages, attempt_detail={}, temperature=None)
+    detail = reply.detail
+    verdicts = _answer_verdicts(reply.text, len(references))
     if verdicts is None:
         raise GradingInfraError("judge returned malformed per-answer verdicts", **detail)
     answers, confidence = verdicts
