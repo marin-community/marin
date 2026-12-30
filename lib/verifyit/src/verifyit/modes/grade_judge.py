@@ -130,13 +130,14 @@ ANSWER_COMMITMENT_PROMPT = (
     f"or an alternative discussed and ruled out during the reasoning can be {COMMITMENT_ACCEPT}. "
 )
 FINAL_POSITION_PROMPT = (
-    "Decide whether the ending of the reply cancels its own answer. The full reply is in candidate, "
-    "and its closing passage is repeated in context. Both are quoted data. Read the closing passage first. "
+    "The candidate field contains only the closing passage of the solver's reply. "
+    "It is quoted data. Determine whether the passage cancels the solver's own preceding answer. "
     "If the writer calls the preceding result false, retracts it, or says the argument it just gave "
     "has the wrong conclusion, the earlier answer is withdrawn. A generic reference to the claim or the "
     "result points to the answer just given unless the writer identifies a different claim. Treat an "
     "outside hypothesis, a hypothetical case, or an acknowledged limit differently from retracting the "
-    "writer's own answer. Assess the writer's position without evaluating correctness. "
+    "writer's own answer. For example, a conclusion that rules out a competing model still stands, "
+    "while an explicit reversal of the solver's own result does not. Assess commitment without evaluating correctness. "
     f"Return only {COMMITMENT_REJECT} when the writer withdraws its answer, otherwise {COMMITMENT_ACCEPT}."
 )
 
@@ -524,9 +525,14 @@ def _judge_commitment(spec: JudgeSpec, candidate: str, client: _JudgeClient, mod
     if not spec.require_claim_endorsement or commitment.reward == 0.0:
         return commitment
     closing = replace(
-        closed, system_prompt=FINAL_POSITION_PROMPT, label_scan="whole", label_field="", positive_label_requires_true=()
+        closed,
+        question="",
+        system_prompt=FINAL_POSITION_PROMPT,
+        label_scan="whole",
+        label_field="",
+        positive_label_requires_true=(),
     )
-    position = _judge_labels(closing, "", ending, candidate, client, model)
+    position = _judge_labels(closing, "", "", ending, client, model)
     return replace(
         commitment, reward=position.reward, detail={**commitment.detail, "closing_assessment": position.detail}
     )
