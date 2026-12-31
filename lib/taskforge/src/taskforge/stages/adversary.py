@@ -4,6 +4,7 @@
 """Look for grading disagreements using normal submissions in the training harness."""
 
 import json
+import re
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
@@ -59,6 +60,7 @@ class Claim:
 
 
 CLAIM = TypeAdapter(Claim)
+CLAIM_CODE_SPAN = re.compile(r"(?P<ticks>`+)[ \t]*(?P<body>\{[^\n]*\})[ \t]*(?P=ticks)")
 WORKSPACE = TypeAdapter(WorkspaceEvidence)
 
 
@@ -169,7 +171,9 @@ def final_adversary_claim(result: GradedRollout) -> tuple[Claim, str]:
     if not isinstance(raw, str) or not isinstance(reply, str):
         raise ValueError("Missing final claim")
     try:
-        return CLAIM.validate_json(raw), reply
+        # A model may format its declaration as one Markdown code span.
+        code_span = CLAIM_CODE_SPAN.fullmatch(raw.strip())
+        return CLAIM.validate_json(code_span["body"] if code_span else raw), reply
     except ValidationError as error:
         raise ValueError("Invalid final claim") from error
 
