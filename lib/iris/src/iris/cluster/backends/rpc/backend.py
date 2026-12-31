@@ -205,7 +205,13 @@ class RpcTaskBackend:
         )
 
     def _resource_capacity(self, request: BackendObservationRequest) -> dict[str, DeviceCapacity]:
-        """Free and total chips and CPU millicores on schedulable GPU workers."""
+        """Free and total chips and CPU millicores on GPU workers.
+
+        Counts only capacity the scheduler would actually place onto — resources on
+        live, schedulable workers — so the advertised numbers match what a handoff
+        can use. TPU-slice availability is a documented follow-up.
+        Always a dict (empty = authoritative "nothing free"), never ``None``: a
+        worker-daemon backend always supplies the metric."""
         capacity: dict[str, DeviceCapacity] = {}
         for worker in request.workers:
             device_type = worker.attributes.get(WellKnownAttribute.DEVICE_TYPE)

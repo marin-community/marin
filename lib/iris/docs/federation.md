@@ -40,10 +40,15 @@ job is still queued, not cancelled, and non-terminal — so a cancel or terminal
 tick can never be overtaken by a promotion. A confirmed promotion then delivers over the same
 handoff machinery as before.
 
-For a concrete GPU variant, the **availability gate** checks the whole job's GPU count
-and, when the peer reports it, CPU millicores on GPU nodes. An 8-H100 job requesting
-96 CPUs needs 8 `h100` and 96,000 `cpu_millicores` per replica. These totals can span
-nodes, so a single replica may still have to wait for a node with enough of both.
+Placement translates a job's device request into an **availability gate**: N replicas of an
+8×`h100` job becomes `ge(available:h100, N*8)`, and a peer backend hosts the job only when its
+advertised free capacity meets the gate. This mirrors the `availability:<variant>` *EXISTS*
+constraints the scheduler already uses for reservations, but the `available:<token>` metric is
+*numeric* (a count), not a boolean.
+
+When a peer reports CPU millicores on GPU nodes,
+the gate also checks the job's total CPU request. These totals can span nodes, so
+a single replica may still have to wait for a node with enough of both.
 
 A peer reports the resources available per band: alongside `amounts` it reports `held_by_band`,
 what its *admitted* work holds at each priority band. A candidate's effective capacity on a

@@ -4,6 +4,8 @@
 """Unit tests for federated availability: the job→gate translation, the
 generation-keyed reservation ledger, and the pure queued-assignment pass."""
 
+from dataclasses import replace
+
 import pytest
 from iris.cluster.constraints import (
     Constraint,
@@ -64,18 +66,14 @@ def _peer(peer_id: str, backends: list, *, reachable: bool = True) -> PeerAvaila
     return PeerAvailability(peer_id=peer_id, reachable=reachable, backends=backends)
 
 
-def _candidate(
-    name: str, variant: str = "h100", count: int = 8, *, pin: str = "", band: int = 2, ts: int = 0, cpu: int = 1000
-):
+def _candidate(name: str, variant: str = "h100", count: int = 8, *, pin: str = "", band: int = 2, ts: int = 0):
     return QueuedCandidate(
         job_id=JobName.from_string(f"/u/{name}"),
         pinned_peer_id=pin,
         priority_band=band,
         submitted_at_ms=ts,
         shape_constraints=_gpu_shape(variant),
-        availability_gate=peer_availability_gate(
-            job_pb2.ResourceSpecProto(device=_gpu(variant, count), cpu_millicores=cpu), replicas=1
-        ),
+        availability_gate=peer_availability_gate(_gpu(variant, count), replicas=1),
     )
 
 
@@ -95,7 +93,7 @@ def _cpu_reserve(name: str, variant: str = "h100", *, ts: int = 0):
 
 
 def test_gpu_request_translates_to_a_ge_available_gate():
-    gate = peer_availability_gate(job_pb2.ResourceSpecProto(device=_gpu("H100", 8)), replicas=3)
+    gate = peer_availability_gate(_gpu("H100", 8), replicas=3)
     assert len(gate) == 1
     (constraint,) = gate
     assert constraint.key == available_key("h100")  # lowercased
@@ -255,7 +253,8 @@ def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity():
     busy = _backend("b", free=0, held={_BATCH: 8})
     busy.amounts["cpu_millicores"] = 0
     busy.held_by_band[_BATCH]["cpu_millicores"] = 128_000
-    job = _candidate("train", band=_INTERACTIVE, cpu=96_000)
+    gate = peer_availability_gate(_gpu("h100", 8), replicas=1, cpu_millicores=96_000)
+    job = replace(_candidate("train", band=_INTERACTIVE), availability_gate=gate)
     peers = [_peer("a", [idle]), _peer("b", [busy])]
     [promotion] = assign_queued([job], peers, ReservationLedger(), max_per_peer_per_cycle=8)
     assert promotion.peer_id == "b"

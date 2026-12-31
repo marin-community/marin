@@ -2451,11 +2451,28 @@ class ClusterState:
             self._node_pools = list(node_pools)
 
     def capacity_on_gpu_nodes(self, resource: str, priority_class_names: dict[int, str]) -> DeviceCapacity:
-        """Free and reclaimable chips or CPU millicores on GPU nodes.
+        """Approximate free vs. total chips or CPU on GPU nodes, split by holder priority.
 
-        Kueue reserves capacity when it releases the pod's scheduling gate.
-        Pods without a known PriorityClass count as held but cannot be reclaimed.
-        """
+        Best-effort federation availability hint inferred from the last periodic
+        kubectl sync (no extra kubectl call): total capacity allocatable
+        across GPU nodes, with the free count subtracting what *admitted* pods request.
+        Counts GPUs on all nodes (GPU nodes are commonly tainted, and a taint a GPU
+        pod tolerates does not make the GPU unavailable).
+
+        Admitted means Kueue released the pod's scheduling gate — it has reserved the
+        quota, whether or not the pod is bound to a node yet. A still-gated pod is
+        waiting in the peer's queue and holds nothing, so it neither reduces the free
+        count nor appears in the band split; counting it made a cluster with a long
+        queue advertise nothing free and kept federated work out of it.
+
+        ``held_by_band`` attributes each admitted pod's request to the ``PriorityBand``
+        whose configured PriorityClass it carries, so a parent can see which of the
+        held resources a higher-priority job would reclaim. A pod carrying no known class
+        is dropped from the split (still counted as held) — it cannot be preempted on
+        a band the parent can reason about.
+
+        Deliberately imperfect — it lags the sync and ignores per-node packing,
+        which federation routing tolerates (the peer's own Kueue is the backstop)."""
         band_by_class = {name: band for band, name in priority_class_names.items()}
         with self._lock:
             nodes = self._nodes[:]
@@ -2915,7 +2932,15 @@ class K8sTaskProvider:
         return requested_image or self.pods.default_image
 
     def _resource_capacity(self) -> dict[str, DeviceCapacity] | None:
-        """Attribute GPU-node capacity only when the backend advertises a single variant."""
+        """Free and total GPU and CPU capacity inferred from the periodic kubectl cluster sync.
+
+        Kueue owns placement, so there is no per-worker Iris capacity view here; instead
+        we infer best-effort GPU counts from the cached node/pod state
+        (:meth:`ClusterState.capacity_on_gpu_nodes`) and attribute them to this backend's
+        advertised GPU ``device-variant`` so a parent's ``available:<variant>`` gate
+        lines up. Only when the backend advertises exactly one GPU variant can the
+        GPUs be attributed unambiguously; otherwise it returns ``None`` (unset —
+        shape-only federation)."""
         variants = self.descriptor.advertised_attributes.get(WellKnownAttribute.DEVICE_VARIANT)
         if not variants or len(variants) != 1:
             return None
