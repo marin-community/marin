@@ -33,6 +33,8 @@ def run_spec_sync(
     events: list[RevocationEvent] = []
 
     for source_id, source in desired.items():
+        # Declared source_type validation is an unbypassable Stage 0 substage.
+        source.resolve_source_type()
         old = stored.get(source_id)
         new = source.component_digests()
         if old is None:

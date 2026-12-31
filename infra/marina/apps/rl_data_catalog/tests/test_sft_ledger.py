@@ -44,6 +44,8 @@ from marin.datakit.sft_sources import (
 from marina.db import UrlDatabase, engine_for
 from rl_data_catalog.migrate import apply_migrations
 from rl_data_catalog.server.atlas_v2_bridge import (
+    _canonical_source_type,
+    _reconcile_filtration_count,
     active_v2_load,
     apply_atlas_v2_schema,
     overlay_v2_sources_payload,
@@ -237,6 +239,9 @@ def test_a_frozen_sft_declaration_projects_into_the_served_row_shape() -> None:
     assert admitted["type"] == "SFT"
     assert admitted["intended_use"] == "train"
     assert admitted["method_tags"] == ["SFT-viable"]
+    assert admitted["result"] == "GOOD"
+    assert admitted["contamination_status"] == "REMEDIATED"
+    assert admitted["lexical_contamination"]["contaminated_tasks"] == 100
     assert admitted["filtration"]["example_count"] == admitted["sft_registration"]["training_rows"]
     assert admitted["independent_qc"]["admitted"] == admitted["sft_registration"]["training_rows"]
     assert admitted["difficulty"]["models"]
@@ -246,6 +251,74 @@ def test_a_frozen_sft_declaration_projects_into_the_served_row_shape() -> None:
     assert excluded["status"] == "Excluded"
     assert excluded["filtration"]["example_count"] is None
     assert excluded["exclusion_claims"][0]["reason"] in {reason.value for reason in ExclusionReason}
+
+
+def test_available_sft_projects_qc_result_issue_rate_and_contamination() -> None:
+    load = {"created_at": datetime(2026, 12, 31, tzinfo=UTC)}
+    name = next(iter(all_sft_registrations()))
+    qc = sft_content_qc(population=900, issues=12, verdict=Verdict.SOME_ISSUES)
+    receipts = {source: sft_receipt(source, chat_rows=1_000, training_rows=1_000) for source in all_sft_registrations()}
+    receipts[name] = sft_receipt(name, chat_rows=1_000, training_rows=900, qc=qc)
+    by_name = {row.declaration.name: row for row in datakit_sft_inventory(receipts)}
+
+    remediated_decl = by_name[name].declaration.model_dump(mode="json")
+    remediated = sft_source_row(remediated_decl, load)
+    assert remediated["result"] == "SOME_ISSUES"
+    assert remediated["issue_rate"] == pytest.approx(0.12)
+    assert remediated["quality"] == "SAMPLE"
+    assert remediated["contamination_status"] == "REMEDIATED"
+    assert remediated["lexical_contamination"]["measured_tasks"] == 1_000
+    assert remediated["lexical_contamination"]["contaminated_tasks"] == 100
+
+    detail = sft_source_response(remediated_decl, load, reason=by_name[name].reason)
+    assert detail["result"] == "SOME_ISSUES"
+    assert detail["issue_rate"] == pytest.approx(0.12)
+    assert detail["contamination_status"] == "REMEDIATED"
+
+    clean_name = next(source for source in all_sft_registrations() if source != name)
+    clean_decl = by_name[clean_name].declaration.model_dump(mode="json")
+    clean = sft_source_row(clean_decl, load)
+    assert clean["contamination_status"] == "NO ISSUES"
+    assert clean["lexical_contamination"]["contaminated_tasks"] == 0
+
+
+def test_available_sft_refuses_missing_qc_or_decontamination() -> None:
+    load = {"created_at": datetime(2026, 12, 31, tzinfo=UTC)}
+    rows = declarations()
+    admitted_id = next(source_id for source_id, (status, _) in rows.items() if status == "Available")
+    base = rows[admitted_id][1]
+
+    no_qc = {**base, "independent_qc": None, "sft_registration": {**base["sft_registration"], "qc": None}}
+    with pytest.raises(ValueError, match="no QC verdict"):
+        sft_source_row(no_qc, load)
+
+    no_decon = {**base, "sft_registration": {**base["sft_registration"], "decontaminated_against": None}}
+    with pytest.raises(ValueError, match="no decontamination evidence"):
+        sft_source_row(no_decon, load)
+
+
+def test_canonical_source_type_and_filtration_reconciliation() -> None:
+    assert _canonical_source_type(raw_type="RLVR", intended_use="train") == "RLVR"
+    assert _canonical_source_type(raw_type="Agentic", intended_use="train") == "RLVR"
+    assert _canonical_source_type(raw_type="", intended_use="train") == "RLVR"
+    assert _canonical_source_type(raw_type="Alignment", intended_use="train") == "RLHF"
+    assert _canonical_source_type(raw_type="RLHF", intended_use="train") == "RLHF"
+    assert _canonical_source_type(raw_type="eval", intended_use="eval") == "EVAL"
+    assert _canonical_source_type(raw_type="RLVR", intended_use="eval") == "EVAL"
+    assert _canonical_source_type(raw_type="SFT", intended_use="train") == "SFT"
+    with pytest.raises(ValueError, match="Unrecognized source type"):
+        _canonical_source_type(raw_type="mystery", intended_use="train")
+
+    stale = {
+        "state": "static_retained",
+        "example_count": 795_290,
+        "admitted_count": 795_290,
+        "population_count": 795_290,
+    }
+    reconciled = _reconcile_filtration_count(stale, 730_254)
+    assert reconciled["example_count"] == 730_254
+    assert reconciled["admitted_count"] == 730_254
+    assert reconciled["population_count"] == 795_290
 
 
 @pytest.fixture(scope="module")

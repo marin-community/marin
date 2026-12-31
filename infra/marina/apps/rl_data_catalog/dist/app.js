@@ -8,8 +8,8 @@ let statusLabels = {};
 // the first render; the frontend defines no Use or Status label of its own.
 const oracleValidationLabels = {executed: 'Oracle executed', verifier_executed: 'Verifier executed', skipped: 'Skipped'};
 const columns = [
-  ['display_name', 'Source'], ['tasks', 'Tasks'], ['examples', 'Retained examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['type', 'Type'], ['method', 'Method'], ['quality', 'Quality'], ['independent', 'Independent QC'], ['result', 'Result'],
-  ['issue_rate', 'Issue rate'], ['contamination', 'Contamination'], ['overlap', 'Overlap'], ['backends', 'Backends'], ['grading', 'Grading'], ['grader_type', 'Grader'], ['area', 'Top curriculum area'], ['updated', 'Last updated'], ['evidence', 'Evidence'], ['difficulty', 'Difficulty'],
+  ['display_name', 'Source'], ['tasks', 'Tasks'], ['examples', 'Retained examples'], ['filtration', 'Filtration'], ['use', 'Use'], ['type', 'Type'], ['method', 'Method'], ['quality', 'Quality'], ['result', 'Result'],
+  ['contamination', 'Contamination'], ['backends', 'Backends'], ['grading', 'Grading'], ['grader_type', 'Grader'], ['area', 'Top curriculum area'], ['updated', 'Last updated'], ['evidence', 'Evidence'], ['difficulty', 'Difficulty'],
 ];
 // The identity and evidence columns stay visible whatever the rows say; the
 // rest hide when every displayed row carries the same value. The curriculum
@@ -33,14 +33,13 @@ function value(row, key) {
   if (key === 'filtration') return row.filtration.state;
   if (key === 'use') return AtlasDashboardMetrics.useOf(row);
   if (key === 'type') return row.type;
-  if (key === 'independent') return row.independent_qc?.verdict;
   if (key === 'method') return (row.method_tags || ['RL']).join(' / ');
   if (key === 'quality') return qualityOrder[row.quality];
   if (key === 'result') return resultKey(row);
   if (key === 'contamination') return row.contamination_status;
-  if (key === 'overlap') return row.contamination_status === 'NOT MEASURED' ? null : row.lexical_contamination?.contaminated_tasks;
   if (key === 'backends') return backendLabels(row).map(item => item.label).join('; ');
-  if (key === 'grading') return Object.keys(row.grading_environment?.required_counts || {}).join('; ');
+  if (key === 'grading') return row.type === 'SFT' ? 'N/A' : Object.keys(row.grading_environment?.required_counts || {}).join('; ');
+  if (key === 'grader_type') return row.type === 'SFT' ? 'N/A' : row.grader_type;
   if (key === 'area') return row.coverage?.top_area?.name;
   if (key === 'updated') return row.updated_at;
   if (key === 'difficulty') return AtlasDifficulty.selected(row.difficulty, $('difficulty-model').value)?.solve_rate;
@@ -71,12 +70,15 @@ function eligible(row) {
 }
 function matchesFilters(row) {
   const search = $('search').value.trim().toLowerCase();
+  const corpus = $('corpus').value;
+  if (corpus === 'sft' && row.type !== 'SFT') return false;
+  if (corpus === 'rl' && row.type === 'SFT') return false;
   if (state.origin !== 'all' && originOf(row) !== state.origin) return false;
   if ($('use').value !== 'all' && value(row, 'use') !== $('use').value) return false;
   if ($('type').value !== 'all' && (row.type || '') !== $('type').value) return false;
   if ($('method').value !== 'all' && !(row.method_tags || ['rl']).includes($('method').value)) return false;
   if ($('status').value !== 'all' && statusOf(row) !== $('status').value) return false;
-  if ($('grader').value !== 'all' && (row.grader_type || 'pending') !== $('grader').value) return false;
+  if ($('grader').value !== 'all' && (row.type === 'SFT' ? 'na' : (row.grader_type || 'pending')) !== $('grader').value) return false;
   if ($('quality').value !== 'all' && row.quality !== $('quality').value) return false;
   if ($('result').value !== 'all' && resultKey(row) !== $('result').value) return false;
   const text = [row.display_name, row.dataset_id, row.family, ...(row.tags || [])].join(' ').toLowerCase();
@@ -183,14 +185,22 @@ const cellBuilders = {
     if (row.quality_review_status) cell.firstElementChild.title = [cell.firstElementChild.title, row.quality_review_status].filter(Boolean).join('. ');
     return cell;
   },
-  result(row) { const cell = node('td', undefined, 'result-cell'); cell.append(resultChip(row)); return cell; },
-  issue_rate(row) { return node('td', row.issue_rate == null || !row.result ? '—' : `${(100 * row.issue_rate).toFixed(2)}%`, 'num issue-rate-cell'); },
-  contamination(row) { return contaminationCell(row); },
-  overlap(row) {
-    const cell = node('td', value(row, 'overlap') == null ? '—' : number.format(value(row, 'overlap')), 'num overlap-cell');
-    cell.title = row.contamination_status === 'NOT MEASURED' ? 'No applicable current-pin lexical measurement. Historical evidence stays on the source page.' : row.lexical_contamination ? `${number.format(row.lexical_contamination.measured_tasks)} measured input tasks; exclusions and matched evaluations are in Evidence.` : 'No lexical measurement is recorded.';
+  result(row) {
+    const cell = node('td', undefined, 'result-cell');
+    const trigger = node('button', undefined, 'result-trigger');
+    trigger.type = 'button';
+    trigger.append(resultChip(row));
+    const parts = [resultLabels[resultKey(row)]];
+    if (row.issue_rate != null && row.result) parts.push(`Issue rate ${(100 * row.issue_rate).toFixed(2)}%`);
+    if (row.independent_qc?.reviewed != null) parts.push(`Independent QC: ${number.format(row.independent_qc.reviewed)} reviewed`);
+    parts.push('Click for QC details');
+    trigger.title = parts.join(' · ');
+    trigger.setAttribute('aria-label', `${row.display_name}: ${parts.join(', ')}`);
+    trigger.addEventListener('click', () => details(row));
+    cell.append(trigger);
     return cell;
   },
+  contamination(row) { return contaminationCell(row); },
   backends(row) { const cell = node('td', undefined, 'backends-cell'); cell.append(backendLink(row, state.daytonaLimit)); return cell; },
   grading(row) { const cell = node('td'); cell.append(gradingChips(row)); return cell; },
   grader_type(row) { const cell = node('td', undefined, 'grader-cell'); cell.append(graderChip(row)); return cell; },
@@ -211,18 +221,10 @@ const cellBuilders = {
     return cell;
   },
   type(row) {
-    return node('td', row.type || '—');
-  },
-  independent(row) {
-    const cell = node('td');
-    const qc = row.independent_qc;
-    if (!qc) return node('td', '—', 'muted');
-    const chip = node('span', resultLabels[qc.verdict] ?? qc.verdict, `chip quality-${resultClasses[qc.verdict] ?? 'unassessed'}`);
-    chip.title = qc.method || '';
-    const subtitle = qc.admitted === null || qc.admitted === undefined
-      ? `${number.format(qc.reviewed)} reviewed`
-      : `${number.format(qc.admitted)} of ${number.format(qc.reviewed)} reviewed`;
-    cell.append(chip, node('span', subtitle, 'source-subtitle'));
+    const cell = node('td', undefined, 'type-cell');
+    const label = String(row.type || '').trim();
+    const slug = label.toLowerCase();
+    cell.append(node('span', label, `chip type-chip type-${slug}`));
     return cell;
   },
   updated(row) {
@@ -326,7 +328,7 @@ function render() {
 
   $('headers').replaceChildren(...visible.map(([key, title]) => {
     const th = node('th'); th.scope = 'col'; th.setAttribute('aria-label', title);
-    if (['examples', 'issue_rate', 'overlap'].includes(key)) th.className = 'num';
+    if (key === 'examples') th.className = 'num';
     if (['evidence', 'examples'].includes(key) || (key === 'difficulty' && $('difficulty-model').value === 'all')) {
       th.append(node('span', title, 'header-label')); return th;
     }
@@ -353,14 +355,66 @@ function render() {
   AtlasColumns.attach(document.querySelector('.source-table'), visible);
   const scopeAvailable = rows.filter(row => AtlasDashboardMetrics.isAvailable(row) && AtlasDashboardMetrics.isTopLevel(row));
   const accounting = AtlasDashboardMetrics.tableAccounting(state.sources, scopeAvailable);
-  const footer = [
-    `${number.format(accounting.presented)} rows + ${number.format(accounting.foldedDuplicates)} duplicate members = ` +
-      `${number.format(accounting.inScope)} of ${number.format(accounting.totalCanonical)} top-level Available sources`,
-    accounting.hidden ? `${number.format(accounting.hidden)} hidden by the current filters` : '',
-    `${number.format(accounting.foldedChildren)} child/subset members folded into their parents` +
-      (accounting.renderedChildren ? `, ${number.format(accounting.renderedChildren)} presented as their own rows` : ''),
-  ].filter(Boolean);
-  $('visible-count').textContent = footer.join(' · ');
+  renderFiltrationBar(rows, entries, accounting);
+}
+function renderFiltrationBar(rows, entries, accounting) {
+  const host = $('filtration-bar');
+  if (!host) return;
+  const total = accounting.totalCanonical;
+  const nonAvailableView = $('status').value === 'Excluded' || $('status').value === 'Pending';
+  const segments = nonAvailableView
+    ? [
+        {key: 'shown', label: 'Shown', count: entries.length, cls: 'filtration-seg--shown'},
+        {key: 'hidden', label: 'Other statuses', count: Math.max(0, state.sources.length - rows.length), cls: 'filtration-seg--hidden'},
+      ]
+    : [
+        {key: 'shown', label: 'Shown', count: accounting.presented, cls: 'filtration-seg--shown'},
+        {key: 'dupes', label: 'Duplicates folded', count: accounting.foldedDuplicates, cls: 'filtration-seg--dupes'},
+        {key: 'hidden', label: 'Filtered out', count: accounting.hidden, cls: 'filtration-seg--hidden'},
+      ];
+  const denom = Math.max(1, nonAvailableView ? state.sources.length : total);
+  const track = node('div', undefined, 'filtration-track');
+  track.setAttribute('role', 'img');
+  track.setAttribute('aria-label', segments.map(seg => `${seg.label}: ${number.format(seg.count)}`).join(', '));
+  for (const seg of segments) {
+    if (!seg.count) continue;
+    const bar = node('span', undefined, `filtration-seg ${seg.cls}`);
+    bar.style.width = `${(100 * seg.count) / denom}%`;
+    bar.title = `${seg.label}: ${number.format(seg.count)} (${Math.round((100 * seg.count) / denom)}%)`;
+    track.append(bar);
+  }
+  const legend = node('div', undefined, 'filtration-legend');
+  for (const seg of segments) {
+    const item = node('span', undefined, 'filtration-stat');
+    item.append(node('span', undefined, `filtration-dot ${seg.cls}`), node('span', `${seg.label} ${number.format(seg.count)}`));
+    legend.append(item);
+  }
+  if (!nonAvailableView && accounting.foldedChildren > 0) {
+    const childItem = node('span', undefined, 'filtration-stat filtration-stat--muted');
+    childItem.append(node('span', `Child subsets ${number.format(accounting.foldedChildren)}`));
+    legend.append(childItem);
+  }
+  host.replaceChildren(track, legend);
+}
+function independentQcDetail(row) {
+  const qc = row.independent_qc;
+  if (!qc) return null;
+  const wrap = node('div', undefined, 'independent-qc-detail');
+  const verdictKey = String(qc.verdict || '').toUpperCase();
+  const label = resultLabels[verdictKey] ?? resultLabels[qc.verdict] ?? qc.verdict;
+  const cls = resultClasses[verdictKey] ?? resultClasses[qc.verdict] ?? 'unassessed';
+  wrap.append(node('span', label, `chip quality-${cls}`));
+  const reviewedText = qc.admitted === null || qc.admitted === undefined
+    ? `${number.format(qc.reviewed)} reviewed`
+    : `${number.format(qc.admitted)} admitted of ${number.format(qc.reviewed)} reviewed`;
+  wrap.append(' ', node('span', reviewedText));
+  if (qc.method) wrap.append(node('div', qc.method, 'muted'));
+  if (qc.evidence_url) {
+    const link = receiptLink(qc.evidence_url, 'QC receipt ↗');
+    wrap.append(node('div', undefined, 'independent-qc-link'));
+    wrap.lastElementChild.append(link);
+  }
+  return wrap;
 }
 function statusSlug(status) { return String(status || '').toLowerCase().replaceAll(' ', '-'); }
 // Mobile carries two lines on the card face: the name with its status, then the
@@ -420,7 +474,10 @@ function details(row) {
   $('detail-difficulty-bars').replaceChildren(AtlasDifficulty.comparison(row.difficulty));
   const controls = row.curation?.verification;
   const fields = [
-    ['Origin', originOf(row)], ['Build path', row.build_path], ['Status', statusChip(row)], ['Quality', row.quality], ['Result', resultLabels[resultKey(row)] + (row.result && row.result_provisional ? ' · provisional' : '')],
+    ['Origin', originOf(row)], ['Build path', row.build_path], ['Status', statusChip(row)], ['Quality', row.quality],
+    ['Result', resultLabels[resultKey(row)] + (row.result && row.result_provisional ? ' · provisional' : '')],
+    ['Issue rate', row.issue_rate == null || !row.result ? null : `${(100 * row.issue_rate).toFixed(2)}%`],
+    ['Independent QC', independentQcDetail(row)],
     ['First available', AtlasDashboard.firstAvailable().get(row.id)],
     ['Content review', row.quality_review_status],
     ['Consumer advisory', row.consumer_findings?.join(', ')],
@@ -493,7 +550,6 @@ async function load() {
   state.syncedAt = data.synced_at;
   state.daytonaLimit = data.daytona_snapshot_limit;
   $('message').hidden = true;
-  $('snapshot-info').textContent = `Last updated ${day(data.synced_at)}`;
   readLocation();
   renderOrigins();
   history.replaceState(null, '', viewUrl());
@@ -501,7 +557,7 @@ async function load() {
 }
 function viewUrl() {
   const params = new URLSearchParams();
-  for (const id of ['search', 'status', 'use', 'type', 'method', 'quality', 'result', 'grader', 'difficulty-model']) {
+  for (const id of ['search', 'corpus', 'status', 'use', 'type', 'method', 'quality', 'result', 'grader', 'difficulty-model']) {
     const item = $(id).value.trim();
     if (item && item !== 'all') params.set(id, item);
   }
@@ -518,7 +574,7 @@ function viewUrl() {
 function readLocation() {
   const params = new URLSearchParams(location.hash.slice(1));
   $('filters').reset(); $('search').value = params.get('search') || '';
-  for (const id of ['status', 'use', 'type', 'method', 'quality', 'result', 'grader']) if (params.has(id)) $(id).value = params.get(id);
+  for (const id of ['corpus', 'status', 'use', 'type', 'method', 'quality', 'result', 'grader']) if (params.has(id)) $(id).value = params.get(id);
   if (AtlasDifficulty.solvers.includes(params.get('difficulty-model'))) $('difficulty-model').value = params.get('difficulty-model');
   $('show-all').checked = params.get('all') === '1';
   expandedGroups.clear();
@@ -537,7 +593,7 @@ function update(replace = false) {
   history[replace ? 'replaceState' : 'pushState'](null, '', viewUrl());
   render();
 }
-for (const id of ['status', 'use', 'type', 'method', 'quality', 'result', 'grader']) $(id).addEventListener('change', () => update());
+for (const id of ['corpus', 'status', 'use', 'type', 'method', 'quality', 'result', 'grader']) $(id).addEventListener('change', () => update());
 $('origin').addEventListener('change', () => { state.origin = $('origin').value; update(); });
 $('difficulty-model').addEventListener('change', () => {
   state.sort = $('difficulty-model').value === 'all' ? 'display_name' : 'difficulty';

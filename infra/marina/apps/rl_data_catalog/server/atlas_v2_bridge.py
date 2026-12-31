@@ -1134,6 +1134,11 @@ def _synthesize_usable_v2_source(
             "matched_evals": matched_evals,
         }
     source_status = str(v2.get("status") or "Available")
+    source_type = _canonical_source_type(
+        raw_type=str(lc.get("type") or ""),
+        intended_use=intended_use,
+        family=str(convert_ref.get("family") or "agentic"),
+    )
     return {
         "id": source_id,
         "display_name": display_name,
@@ -1143,7 +1148,7 @@ def _synthesize_usable_v2_source(
         "dataset_id": str(archive_ref.get("repo") or upstream),
         "dataset_revision": str(archive_ref.get("resolved_revision") or ""),
         "kind": "Dataset",
-        "type": "RLVR",
+        "type": source_type,
         "turns": "Multi-turn",
         "family": str(convert_ref.get("family") or "agentic"),
         "status": source_status,
@@ -1428,6 +1433,45 @@ def overlay_v2_source_statuses(
     return updated
 
 
+_CANONICAL_SOURCE_TYPES: frozenset[str] = frozenset({"RLVR", "SFT", "EVAL", "RLHF"})
+
+
+def _canonical_source_type(
+    *,
+    raw_type: str | None,
+    intended_use: str | None,
+    family: str | None = None,
+) -> str:
+    """Resolve every served source to one of RLVR, SFT, EVAL, or RLHF; never blank."""
+    cleaned = str(raw_type or "").strip()
+    lowered = cleaned.lower()
+    use = str(intended_use or "").strip().lower()
+    if lowered == "sft" or str(family or "").strip().lower() == "sft":
+        return "SFT"
+    if lowered == "eval" or use == "eval":
+        return "EVAL"
+    if lowered in {"alignment", "rlhf"}:
+        return "RLHF"
+    if lowered in {"rlvr", "agentic", ""}:
+        return "RLVR"
+    if cleaned in _CANONICAL_SOURCE_TYPES:
+        return cleaned
+    raise ValueError(f"Unrecognized source type {raw_type!r} (intended_use={intended_use!r})")
+
+
+def _reconcile_filtration_count(filtration: Any, final_task_count: int) -> Any:
+    """Align legacy v1 filtration counts to the current v2 committed final_task_count."""
+    if not isinstance(filtration, dict):
+        return filtration
+    updated = {**filtration, "example_count": final_task_count}
+    if updated.get("admitted_count") is not None:
+        updated["admitted_count"] = final_task_count
+    pop = updated.get("population_count")
+    if isinstance(pop, int) and pop < final_task_count:
+        updated["population_count"] = final_task_count
+    return updated
+
+
 def overlay_v2_sources_payload(
     connection: Connection,
     v2_load: dict[str, Any],
@@ -1457,7 +1501,9 @@ def overlay_v2_sources_payload(
             "final_tasks_sha256": v2["final_tasks_sha256"],
         }
         if v2["final_task_count"] is not None and int(v2["final_task_count"]) > 0:
-            patched["task_count"] = int(v2["final_task_count"])
+            final_count = int(v2["final_task_count"])
+            patched["task_count"] = final_count
+            patched["filtration"] = _reconcile_filtration_count(patched.get("filtration"), final_count)
         v2_pin = v2_pins.get(sid)
         if v2_pin is not None:
             repo, revision = v2_pin
@@ -1518,6 +1564,11 @@ def overlay_v2_sources_payload(
         qref = _parse_json_obj(sr.get("qc_review"))
         if qref:
             overlay_qc_fields(row, qref, source_id=sid)
+        row["type"] = _canonical_source_type(
+            raw_type=row.get("type"),
+            intended_use=row.get("intended_use"),
+            family=row.get("family"),
+        )
 
     patched_sources.sort(key=lambda row: str(row.get("id") or ""))
     parents = _v2_source_parents(connection)
