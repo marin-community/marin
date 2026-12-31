@@ -212,7 +212,9 @@ def test_local_admission_profile_drops_the_disk_size_and_egress_cut_it_cannot_ho
     assert target.backend == Backend.LOCAL.value
     assert target.machine_spec.storage_mb is None
     assert target.machine_spec.required_command_user is None
-    assert MachineCapability.NETWORK_CUTOFF not in target.machine_spec.capabilities
+    # LOCAL cuts a machine's egress once setup passes, so the declared cutoff is honored, not dropped.
+    assert MachineCapability.NETWORK_CUTOFF in target.machine_spec.capabilities
+    assert target.machine_spec.network == NetworkPolicy.ALLOW
     assert target.machine_spec.cpus == 8
     assert target.machine_spec.memory_mb == 16384
 
@@ -656,10 +658,14 @@ def test_daytona_prober_runs_setup_in_admitted_environment(tmp_path: Path, setup
 def test_local_prober_starts_a_local_machine_and_runs_its_setup(tmp_path: Path) -> None:
     class SetupMachine(Machine):
         closed = False
+        blocked = False
 
         async def run(self, command: Command) -> Result:
             completed = subprocess.run(command.argv, cwd=command.cwd, env=command.env, capture_output=True)
             return Result(completed.returncode, completed.stdout, completed.stderr, False, False, ExitReason.EXITED)
+
+        async def block_network(self) -> None:
+            self.blocked = True
 
         async def close(self) -> None:
             self.closed = True
@@ -698,6 +704,7 @@ def test_local_prober_starts_a_local_machine_and_runs_its_setup(tmp_path: Path) 
     assert report.status == "ready"
     assert report.backend == Backend.LOCAL.value
     assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "setup ran"
+    assert machine.blocked, "the probe must cut egress once setup passes"
     assert machine.closed
 
 

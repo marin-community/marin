@@ -69,7 +69,6 @@ from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GRO
 from shellbox.image import DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
     CUTOFF_EGRESS_TARGETS,
-    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutputLost,

@@ -175,16 +175,14 @@ LOCAL_ADMISSION_PROFILES: tuple[ShellboxAdmissionProfile, ...] = (
         default_verifier_image_runtime=DEFAULT_LOCAL_IMAGE_RUNTIME,
         runtime_by_backend={Backend.LOCAL: DEFAULT_LOCAL_HOST_RUNTIME},
         disk=DiskAdmission.IGNORE,
-        egress_cutoff=EgressCutoff.TOLERATE,
         user=UserAdmission.IGNORE,
     ),
 )
 """The profiles a wave that runs its machines on the LOCAL backend admits against.
 
-LOCAL enforces no disk quota, cannot cut a running machine's egress, and runs an OCI image as root
-only, so a declared disk size, ``offline_after_setup`` or execution user is dropped here rather than
-failing admission. The wave that uses these profiles runs its trials inside one pod whose own egress
-rule bounds what a machine reaches.
+LOCAL enforces no disk quota and runs an OCI image as root only, so a declared disk size or execution
+user is dropped here rather than failing admission. It does cut a machine's egress once setup passes,
+so ``offline_after_setup`` is honored and every trial grades offline.
 """
 
 
@@ -379,6 +377,8 @@ def _local_matches_on_platform(spec: MachineSpec, platform: TargetPlatform) -> b
         origin = spec.source.source if isinstance(spec.source, PreparedImage) else spec.source
         reference = origin.reference if isinstance(origin, RegistryImage) else None
         capabilities = LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION
+        # LOCAL moves a machine into a fresh loopback-only namespace once its setup passes.
+        capabilities |= MachineCapability.NETWORK_CUTOFF
         if spec.network is NetworkPolicy.DENY:
             capabilities |= MachineCapability.ISOLATED_LOOPBACK
         if spec.required_command_user in ROOT_IMAGE_USERS:

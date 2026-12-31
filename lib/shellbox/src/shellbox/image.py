@@ -96,7 +96,7 @@ class TaskResource(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: str
-    source: InlineFile | ObjectFile = Field(discriminator="kind")
+    source: InlineFile | ObjectFile
     mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
     mtime_ns: int | None = Field(default=None, strict=True)
 
