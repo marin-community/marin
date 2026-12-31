@@ -854,7 +854,8 @@ def _assert_binary_policy_fence(client, server):
     }
 
 
-def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer):
+@pytest.mark.parametrize("split_cache", [False, True])
+def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer, split_cache):
     cfg = SnowballConfig(
         vocab_size=48,
         hidden_dim=16,
@@ -888,6 +889,8 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
         mesh = compact_grug_mesh()
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
+            if split_cache:
+                model = model.with_split_decode_cache()
             server = InferenceServer.create(server_config, model, local_gpt2_tokenizer, mesh=mesh)
             try:
                 with TestClient(server.app) as client:
