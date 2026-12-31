@@ -12,6 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from harbor.environments.base import ExecResult
+from harbor.metrics.mean import Mean
+from harbor.models.job.result import JobStats
+from rigging.task_errors import RetrySettings
+from harbor.trial.queue import TrialQueue
 from harbor.models.trial.config import TaskConfig as TrialTaskConfig
 from harbor.models.trial.config import (
     AgentConfig,
@@ -526,7 +530,7 @@ class TestMultiStepMixedVerifierLifecycle:
 
 
 @pytest.mark.asyncio
-async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_environment_stop_timeout):
+async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_environment_stop_timeout, monkeypatch):
     task = _multi_step_task_all_separate(tmp_path)
     recipe = task / "task.toml"
     recipe.write_text(recipe.read_text().replace('name = "build"', 'name = "build"\nmin_reward = 1.0'))
@@ -539,7 +543,7 @@ async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_envi
 
     first.stop.side_effect = stop
     short_environment_stop_timeout()
-    factory, calls = _make_factory_recorder(agent, [first, second])
+    factory, _ = _make_factory_recorder(agent, [first, second])
     trial = await _run_trial(task, trials, factory)
     try:
         result = TrialResult.model_validate_json(trial.paths.result_path.read_text())
@@ -550,6 +554,28 @@ async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_envi
         assert cleanup_error.cause_type == "TimeoutError"
         assert result.completion is None
         second.start.assert_not_awaited()
+        assert result.verifier_result is None
+        assert result.exception_info.exception_type == "EnvironmentStopError"
+
+        attempts = []
+
+        async def admitted_attempt(_config, attempt):
+            attempts.append(attempt)
+            return result
+
+        queue = TrialQueue(
+            n_concurrent=1,
+            retry_config=RetrySettings(max_retries=1, min_wait_sec=0, max_wait_sec=0),
+        )
+        monkeypatch.setattr(queue, "_run_admitted_attempt", admitted_attempt)
+        exhausted = await queue.submit(trial.config)
+        assert attempts == [0, 1]
+        stats = JobStats.from_trial_results([exhausted], n_total_trials=1, n_retries=1)
+        assert stats.n_errored_trials == 1
+        assert stats.n_retries == 1
+        rewards = exhausted.verifier_result.rewards if exhausted.verifier_result is not None else None
+        assert Mean().compute([rewards]) == {"mean": 0.0}
+
     finally:
         release.set()
         await asyncio.gather(*trial.pending_cleanup_tasks())
