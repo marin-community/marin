@@ -2450,7 +2450,7 @@ class ClusterState:
             self._workloads = new_workloads
             self._node_pools = list(node_pools)
 
-    def gpu_capacity(self, priority_class_names: dict[int, str], resource: str = NVIDIA_GPU_RESOURCE) -> DeviceCapacity:
+    def capacity_on_gpu_nodes(self, resource: str, priority_class_names: dict[int, str]) -> DeviceCapacity:
         """Free and reclaimable chips or CPU millicores on GPU nodes.
 
         Kueue reserves capacity when it releases the pod's scheduling gate.
@@ -2922,8 +2922,8 @@ class K8sTaskProvider:
         variant = next(iter(variants)).strip().lower()
         classes = self.pods.priority_class_names
         return {
-            variant: self._cluster_state.gpu_capacity(classes),
-            CPU_MILLICORES: self._cluster_state.gpu_capacity(classes, "cpu"),
+            variant: self._cluster_state.capacity_on_gpu_nodes(NVIDIA_GPU_RESOURCE, classes),
+            CPU_MILLICORES: self._cluster_state.capacity_on_gpu_nodes("cpu", classes),
         }
 
     def schedule(self, request: ScheduleRequest) -> ScheduleResult:
