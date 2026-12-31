@@ -572,7 +572,7 @@ def compile_package_environment(
     if context_dir is None:
         commands.append(f'tar -xzf {setup_root}/{archive_name} -C "$stage"')
     else:
-        commands.append(f'if [ -d {SETUP_ROOT}/{context_dir} ]; then cp -a {SETUP_ROOT}/{context_dir}/. "$stage"/; fi')
+        commands.append(f'if [ -d {setup_root}/{context_dir} ]; then cp -a {setup_root}/{context_dir}/. "$stage"/; fi')
     fixture_files: dict[str, FixtureFile] = {}
 
     for instruction in instructions:
