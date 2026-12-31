@@ -198,4 +198,4 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, monkeypatch
             assert len(launched_settings["tb2"].source_rows) == len(launched_settings["ot-tblite"].source_rows) == 5
         for item in settings:
             assert 0 < len(item.source_rows) <= 12 and item.max_tokens <= 32_768
-            assert (item.agent_timeout, item.max_attempts) == (900 if step is checkpoint_agent else None, 1)
+            assert (item.agent_timeout, item.max_attempts) == (900 if step is checkpoint_agent else None, 2)

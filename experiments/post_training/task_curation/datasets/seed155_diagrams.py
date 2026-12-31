@@ -6,10 +6,13 @@
 Prebuilt sources import the full upstream training population published in private open-athena
 releases under the #155 repair commit. The crawlshark source is a CurationRecipe directly over the
 pinned upstream train parquet files because its upstream split is much larger than a TaskSpec export.
+Its grader checks the constraints the prompt states - one rasterizable SVG on the declared canvas, no
+text when the prompt forbids it, and a drawing that is not blank - because those prompts describe a
+drawing rather than supply one to match. When those hold, the rendered drawing goes to the pinned
+vision-language judge, which says whether the picture depicts the subject and details the prompt names.
 License receipts quote the license line recorded from the upstream source's license declaration.
 """
 
-import gzip
 import json
 import re
 from functools import partial
@@ -19,9 +22,9 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.models import (
-    AgentMachine,
     AnswerType,
     ConversationInput,
+    GraderMachine,
     PlainText,
     ResourceGroups,
     ScriptGrader,
@@ -30,9 +33,9 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
-from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.datasets import seed155_svg_figure as svg_figure
+from experiments.post_training.task_curation.datasets import seed155_svg_vl_judge as svg_vl_judge
 from experiments.post_training.task_curation.datasets.seed155_pin_release import (
     UPSTREAM_RECIPE_BUILD_PATH,
     ReductionReason,
@@ -43,7 +46,7 @@ from experiments.post_training.task_curation.datasets.seed155_pin_release import
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-RELEASE_VERSION = "2026.12.26.1"
+RELEASE_VERSION = "2026.12.29.1"
 RESOLVED_AT = "2026-12-26T16:00:00+00:00"
 BUILD_PATH = "Pinned repaired seed-rollout TaskSpec release"
 
@@ -70,7 +73,7 @@ CRAWLSHARK_PROMPT = (
     "Use your final message to confirm the file is ready."
 )
 CRAWLSHARK_ANSWER_PATH = "/workspace/drawing.svg"
-CRAWLSHARK_REFERENCE_RESOURCE = "reference.svg.gz"
+TEXT_PROHIBITION = re.compile(r"(?i)\bno\b[^.]{0,80}\btext\b|\bwithout\s+(?:any\s+)?text\b")
 CRAWLSHARK_GRADER_SOURCE = Path(__file__).with_name("seed155_svg_figure.py").read_text()
 CRAWLSHARK_QC_BAD_IDS = frozenset(
     {
@@ -97,7 +100,7 @@ LEAK_MARKERS = ("## Official Solution", "<|assistant|>", "<current_work>", "<sum
 
 
 def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """One drawn SVG task: the upstream prompt plus its reference drawing's grader."""
+    """One drawn SVG task: the upstream prompt plus a grader for the constraints it states."""
     identifier = str(row.data.get("id") or "")
     if identifier in CRAWLSHARK_QC_BAD_IDS:
         return source_defect("atlas_qc_bad", "the row is a previously rejected Atlas QC-bad task")
@@ -116,16 +119,21 @@ def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | I
     config = {
         "answer_path": CRAWLSHARK_ANSWER_PATH,
         "canvas": [width, height],
-        "forbid_text": True,
-        "reference_path": f"/tests/{CRAWLSHARK_REFERENCE_RESOURCE}",
+        "forbid_text": TEXT_PROHIBITION.search(task) is not None,
+        "min_ink": svg_figure.DEFAULT_MIN_INK,
+        "require_judge": True,
     }
     grader = ScriptGrader(
         argv=("python3", "-c", CRAWLSHARK_GRADER_SOURCE),
         cwd="/workspace",
         env={"VERIFY_TASK_CONFIG": json.dumps(config, sort_keys=True)},
-        placement=AgentMachine(),
+        # The judge credential must never reach the task machine: an agent can leave a
+        # same-user process behind, and that process can read the grader's environment.
+        # A grader machine receives only the captured ``output_paths``.
+        placement=GraderMachine(environment=docker_environment(CRAWLSHARK_DOCKERFILE)),
         answer_path=None,
         timeout=1800.0,
+        judge=svg_vl_judge.judge_spec(task),
     )
     return TaskSpec(
         id=row.id,
@@ -139,9 +147,7 @@ def convert_crawlshark(row: RawRow, _context: ConversionContext) -> TaskSpec | I
             )
         ),
         environment_requirements=docker_environment(CRAWLSHARK_DOCKERFILE),
-        resources=ResourceGroups(
-            verifier=(inline_resource(CRAWLSHARK_REFERENCE_RESOURCE, gzip.compress(reference.encode(), mtime=0)),)
-        ),
+        resources=ResourceGroups(verifier=()),
         output_paths=(CRAWLSHARK_ANSWER_PATH,),
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
@@ -268,7 +274,10 @@ def sources() -> list[RlDataSource]:
                     " upstream train parquet files (all 20 configurations including the expanded icons"
                     " collection; 1,603,138 train rows; 10 Atlas QC BAD rows withheld, 1,603,128 published tasks) is"
                     " screened and converted with the #155 SVG workspace repair and"
-                    " its reference drawing grader; validation/test splits are eval holdouts. #155 manifest"
+                    " a grader for the constraints each prompt states (declared canvas, no text where the"
+                    " prompt forbids it, a drawing that is not blank) and, once those hold, a pinned"
+                    " vision-language judge of the rendered drawing; validation/test splits are eval holdouts."
+                    " #155 manifest"
                     " subset provenance: provenance only, not a cap."
                 ),
             ),
