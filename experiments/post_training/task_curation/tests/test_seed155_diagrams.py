@@ -5,11 +5,14 @@ import json
 import re
 from collections import Counter
 
+import pytest
 from finestore.rl.licenses import LicenseCheckRule, check_license
 from taskcompendium.convert.answers import ImportRejection
 from taskcompendium.models import Source
 
 from experiments.post_training.task_curation.datasets import seed155_diagrams
+from experiments.post_training.task_curation.datasets import seed155_svg_figure as svg_figure
+from experiments.post_training.task_curation.datasets import seed155_svg_vl_judge as svg_vl_judge
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.sources import all_sources
@@ -43,7 +46,8 @@ def test_diagram_sources_bind_pinned_full_releases_and_license_receipts():
     assert rules == Counter({LicenseCheckRule.PERMISSIVE: 8})
 
 
-def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task():
+@pytest.mark.parametrize(("prompt", "forbid_text"), (("Draw a camel.", False), ("Draw a camel without text.", True)))
+def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task(prompt, forbid_text):
     source_provenance = Source(
         dataset="crawlshark/text-to-svg",
         revision=seed155_diagrams.CRAWLSHARK_PIN,
@@ -53,21 +57,25 @@ def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task():
     raw = type("Row", (), {"id": "crawlshark-text-to-svg-test", "source": source_provenance})()
     raw.data = {
         "id": "animals-0000000",
-        "prompt": "Draw a camel.",
+        "prompt": prompt,
         "svg": '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480"><rect/></svg>',
     }
     task = seed155_diagrams.convert_crawlshark(raw, None)
     assert not isinstance(task, ImportRejection)
     assert task.id == raw.id
     assert "480 by 480 unit SVG canvas" in task.context.events[0].content
-    assert task.resources.verifier[0].path == "reference.svg.gz"
+    assert task.resources.verifier == ()
     config = json.loads(task.grader.env["VERIFY_TASK_CONFIG"])
     assert config == {
         "answer_path": "/workspace/drawing.svg",
         "canvas": [480.0, 480.0],
-        "forbid_text": True,
-        "reference_path": "/tests/reference.svg.gz",
+        "forbid_text": forbid_text,
+        "min_ink": svg_figure.DEFAULT_MIN_INK,
+        "require_judge": True,
     }
+    assert task.grader.judge is not None
+    assert task.grader.judge.model == svg_vl_judge.JUDGE_MODEL
+    assert task.grader.judge.question == prompt
 
 
 def test_crawlshark_recipe_rejects_qc_bad_and_content_screened_rows():
