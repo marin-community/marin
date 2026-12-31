@@ -104,6 +104,8 @@ constraint-dependencies = [
     "werkzeug>=3.1.9",
     # CVE-2026-111497: reject vulnerable transitive Brotli releases.
     "brotli>=1.2.1",
+    # PyArrow wheels bundle their own Brotli decoder.
+    "pyarrow>=26.0.1",
     # Reject affected transitive releases while retaining upstream requirements.
     "dnspython>=2.9.0",
     "msgpack>=1.2.3",
