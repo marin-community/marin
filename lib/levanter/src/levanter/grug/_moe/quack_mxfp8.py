@@ -269,40 +269,52 @@ def mxfp8_relu2_grouped_gemm(a, a_scales, b, b_scales, cu_seqlens, *, b_major, m
     return call(a, b, a_scales, b_scales, cu_seqlens.astype(jnp.int32))
 
 
-def _drelu2_quant_epilogue():
+def _drelu2_quant_epilogue(store_post):
     dact = dact_fn_map["relu_sq"]
+    dpre = TileStore("dpre_q", quant=BlockScaleFactorStore("dpre_sf", output="dpre_q"))
 
     @gemm_epilogue(
-        outputs=(
-            "mAuxOut",
-            TileStore("dpre_q", quant=BlockScaleFactorStore("dpre_sf", output="dpre_q")),
-        ),
+        outputs=("mAuxOut", dpre) if store_post else (dpre,),
         reduces={"mColVecReduce": ColVecReduce("mColVecReduce", scaled=True)},
         extra_ops=(Scalar("sfd_norm_const"),),
     )
     def drelu2_quant_epi(acc, c):
         dx, out = dact(c, acc)
-        return {"D": dx, "mAuxOut": out, "dpre_q": dx, "mColVecReduce": (out, acc)}
+        result = {"D": dx, "dpre_q": dx, "mColVecReduce": (out, acc)}
+        if store_post:
+            result["mAuxOut"] = out
+        return result
 
     return drelu2_quant_epi
 
 
 @cute_launcher_factory
 def _build_drelu2_launcher(
-    *, max_active_clusters, max_swizzle, tile_mn=MXFP8_TILE_MN, cluster_mnk=MXFP8_CLUSTER, use_clc_persistence=False
+    *,
+    max_active_clusters,
+    max_swizzle,
+    store_post,
+    tile_mn=MXFP8_TILE_MN,
+    cluster_mnk=MXFP8_CLUSTER,
+    use_clc_persistence=False,
 ):
-    gemm_type = _mint_epilogue_gemm(_drelu2_quant_epilogue(), kind_sig=(("c", "c"),), paired_acc=False)
+    gemm_type = _mint_epilogue_gemm(_drelu2_quant_epilogue(store_post), kind_sig=(("c", "c"),), paired_acc=False)
 
     @cute.jit
-    def launcher(stream, mA, mB, mSFA, mSFB, mCuSeqlens, mC, mPostAct, mDPreQ, mDPreSF, mDotPartials):
+    def launcher(stream, mA, mB, mSFA, mSFB, mCuSeqlens, mC, mDPreQ, mDPreSF, mDotPartials, mPostAct=None):
         gemm = _gemm(gemm_type, cutlass.Float8E4M3FN, tile_mn, cluster_mnk, use_clc_persistence)
-        epi_args = gemm_type.EpilogueArguments(
-            mAuxOut=mPostAct,
-            dpre_q=mDPreQ,
-            dpre_sf=mDPreSF,
-            sfd_norm_const=Float32(1.0),
-            mColVecReduce=mDotPartials,
-        )
+        if cutlass.const_expr(store_post):
+            epi_args = gemm_type.EpilogueArguments(
+                mAuxOut=mPostAct,
+                dpre_q=mDPreQ,
+                dpre_sf=mDPreSF,
+                sfd_norm_const=Float32(1.0),
+                mColVecReduce=mDotPartials,
+            )
+        else:
+            epi_args = gemm_type.EpilogueArguments(
+                dpre_q=mDPreQ, dpre_sf=mDPreSF, sfd_norm_const=Float32(1.0), mColVecReduce=mDotPartials
+            )
         scheduler_args = make_scheduler_args(max_active_clusters, max_swizzle, None)
         varlen_args = make_varlen_args(mCuSeqlens, None, None)
         # No D: ``d pre`` is stored only quantized (``dpre_q``), which is all the input-gradient GEMM reads and
@@ -312,36 +324,41 @@ def _build_drelu2_launcher(
     return launcher
 
 
-def mxfp8_drelu2_grouped_gemm(dy, dy_scales, b, b_scales, pre, cu_seqlens, *, max_swizzle=8, schedule=None):
+def mxfp8_drelu2_grouped_gemm(
+    dy, dy_scales, b, b_scales, pre, cu_seqlens, *, max_swizzle=8, schedule=None, store_post=True
+):
     """ReLU^2 backward fused into ``d post = dy @ b^T`` (block-scaled).
 
     Returns ``(post bf16, d_pre e4m3, d_pre scales (varlen-m layout), row_dot fp32 [M])`` with
-    ``row_dot = <post, d post>``."""
+    ``row_dot = <post, d post>``. Set ``store_post=False`` when the forward activation is already saved.
+    The first result is then ``None`` and the epilogue skips the BF16 store."""
     rows, cols = dy.shape[0], b.shape[1]
     if pre.shape != (rows, cols):
         raise ValueError(f"pre must be {(rows, cols)}, got {pre.shape}")
     schedule = schedule or gemm_schedule(GemmKind.DRELU2, rows, _weight_features(b, "k"))
     launcher = _build_drelu2_launcher(
+        store_post=store_post,
         max_active_clusters=_schedule_max_active_clusters(schedule),
         max_swizzle=max_swizzle,
         **_launch_config(schedule),
     )
     # One <post, d post> partial per output tile column.
     n_tiles = -(-cols // schedule.tile_mn[1])
+    post_shape = (jax.ShapeDtypeStruct((rows, cols), jnp.bfloat16),) if store_post else ()
     call = cutlass_call(
         launcher,
         output_shape_dtype=(
-            jax.ShapeDtypeStruct((rows, cols), jnp.bfloat16),
             jax.ShapeDtypeStruct((rows, cols), jnp.float8_e4m3fn),
             jax.ShapeDtypeStruct(varlen_output_scale_shape(rows, cols, cu_seqlens.shape[0] - 1), jnp.float8_e8m0fnu),
             jax.ShapeDtypeStruct((rows, n_tiles), jnp.float32),
+            *post_shape,
         ),
         input_spec=(_ROWS_SPEC, _WEIGHT_SPECS["k"], _SCALE_SPEC, _SCALE_SPEC, _INDEX_SPEC, _OUT_SPEC),
-        output_spec=(_OUT_SPEC, _ROWS_SPEC, _SCALE_SPEC, _TS(static=False)),
+        output_spec=(_ROWS_SPEC, _SCALE_SPEC, _TS(static=False)) + ((_OUT_SPEC,) if store_post else ()),
         use_static_tensors=False,
     )
-    post, d_pre_q, d_pre_scales, dot_partials = call(dy, b, dy_scales, b_scales, cu_seqlens.astype(jnp.int32), pre)
-    return post, d_pre_q, d_pre_scales, jnp.sum(dot_partials, axis=-1)
+    d_pre_q, d_pre_scales, dot_partials, *post = call(dy, b, dy_scales, b_scales, cu_seqlens.astype(jnp.int32), pre)
+    return post[0] if store_post else None, d_pre_q, d_pre_scales, jnp.sum(dot_partials, axis=-1)
 
 
 def relu2_expert_mlp_mxfp8_fwd(x, w_up, w_down, cu):
@@ -727,23 +744,16 @@ def _dense_gemm(a, a_scales, b, b_scales, *, a_spec, b_spec, rows, cols, schedul
     return call(a, b, a_scales, b_scales)
 
 
-def _quantize_cols(x: jax.Array) -> tuple[jax.Array, jax.Array]:
-    """MXFP8 ``x[T, K]`` along ``T`` (32-row blocks): e4m3 ``[T, K]`` in place and blocked scales over ``(K, T / 32)``."""
-    values, exponents = quantize_cols(x)
-    return values, blocked_scales(exponents.T[None])
-
-
-def _quantize_rows(x: jax.Array) -> tuple[jax.Array, jax.Array]:
-    values, exponents = quantize_rows(x)
-    return values, blocked_scales(exponents[None])
-
-
 def mxfp8_matmul(x: jax.Array, w_values: jax.Array, w_exponents: jax.Array, *, schedule=None) -> jax.Array:
     """Local ``x[T, K] @ w[K, N]`` with both operands MXFP8 along ``K``; ``w`` comes quantized along ``K`` in its
     stored layout (``mx_quantize_cols``: e4m3 ``[K, N]``, exponents ``[K / 32, N]``)."""
-    qx, sx = _quantize_rows(x)
+    return _matmul_from_rows(quantize_rows(x), w_values, w_exponents, schedule=schedule)
+
+
+def _matmul_from_rows(x_rows, w_values, w_exponents, *, schedule=None):
+    qx, sx = x_rows[0], blocked_scales(x_rows[1][None])
     sw = blocked_scales(w_exponents.T[None])
-    schedule = schedule or gemm_schedule(GemmKind.DENSE_FWD, x.shape[0], w_values.shape)
+    schedule = schedule or gemm_schedule(GemmKind.DENSE_FWD, qx.shape[0], w_values.shape)
     return _dense_gemm(
         qx,
         sx,
@@ -751,7 +761,7 @@ def mxfp8_matmul(x: jax.Array, w_values: jax.Array, w_exponents: jax.Array, *, s
         sw,
         a_spec=_K_MAJOR,
         b_spec=_MN_MAJOR,
-        rows=x.shape[0],
+        rows=qx.shape[0],
         cols=w_values.shape[1],
         schedule=schedule,
     )
@@ -780,11 +790,15 @@ def mxfp8_matmul_dgrad(
 
 def mxfp8_matmul_wgrad(x: jax.Array, g_cols: tuple[jax.Array, jax.Array], *, schedule=None) -> jax.Array:
     """Local ``x[T, K]^T @ g[T, N]`` with both operands MXFP8 along ``T``; ``g_cols`` is ``quantize_cols(g)``."""
-    qx, sx = _quantize_cols(x)
+    return _wgrad_from_cols(quantize_cols(x), g_cols, schedule=schedule)
+
+
+def _wgrad_from_cols(x_cols, g_cols, *, schedule=None):
+    qx, sx = x_cols[0], blocked_scales(x_cols[1].T[None])
     qg, sg = g_cols[0], blocked_scales(g_cols[1].T[None])
-    schedule = schedule or gemm_schedule(GemmKind.DENSE_WGRAD, x.shape[0], (x.shape[1], qg.shape[1]))
+    schedule = schedule or gemm_schedule(GemmKind.DENSE_WGRAD, qx.shape[0], (qx.shape[1], qg.shape[1]))
     return _dense_gemm(
-        qx, sx, qg, sg, a_spec=_MN_MAJOR, b_spec=_MN_MAJOR, rows=x.shape[1], cols=qg.shape[1], schedule=schedule
+        qx, sx, qg, sg, a_spec=_MN_MAJOR, b_spec=_MN_MAJOR, rows=qx.shape[1], cols=qg.shape[1], schedule=schedule
     )
 
 
