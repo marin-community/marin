@@ -28,6 +28,7 @@ from taskcompendium.convert.answers import source_defect
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from verifyit.modes.livecodebench import STDIN_TEST_TYPE
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.skyrl.code import (
@@ -77,6 +78,7 @@ PROBLEM_COLUMNS = (
 PYTHON_ANSWER_LANGUAGES = ("py3", "python3", "python", "pypy3")
 """The release's labels for a Python 3 submission it verified; ``py2`` answers do not run under python3."""
 FLOAT_MARKERS = ("eps", "1e-", "setprecision", "stod(", "stold(", "atof(", "relative", "absolute")
+"""Checker text that names a numeric tolerance, which exact stdout comparison cannot honour."""
 MULTI_ANSWER_MARKERS = ("any", "quitp")
 """Checker text that means the release's own judge accepts more than one output.
 
@@ -130,7 +132,7 @@ def case_list(cases: Iterable[Mapping[str, object]] | None) -> list[dict[str, st
     release = list(cases or ())
     step = max(1, -(-len(release) // MAX_CASES))
     return [
-        {"input": str(case["input"]), "output": str(case["output"]), "testtype": "stdin"}
+        {"input": str(case["input"]), "output": str(case["output"]), "testtype": STDIN_TEST_TYPE}
         for case in release[::step][:MAX_CASES]
     ]
 
