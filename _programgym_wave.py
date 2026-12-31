@@ -15,6 +15,7 @@ The rows keep their declared offline-at-grade shape in the catalog; only the tri
 size and the egress cut, and the pod's own egress rule bounds what a machine reaches.
 """
 
+import base64
 import functools
 import io
 import json
@@ -39,6 +40,7 @@ from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, Dayt
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.image import InlineFile
 from shellbox.machine import Backend, NetworkPolicy
 from taskcompendium.models import GraderMachine, TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline import controls as task_controls
@@ -259,6 +261,49 @@ def declared_profile(
     return ProfileSelection(tasks=sized)
 
 
+USER_SETUP_TOKENS = ("useradd", "adduser", "chown", "usermod")
+"""Setup commands that need a uid the pod's user namespace does not map; the trial runs as root."""
+
+
+def _drop_user_setup(data: bytes) -> bytes:
+    """Replace a user-creation or chown command with a no-op so a root trial can finish its setup.
+
+    A LOCAL machine runs an OCI image as root, and the bubblewrap user namespace maps no uid for the
+    package's own ``agent`` user, so ``chown``/``useradd`` exit 1. The step only exists to run commands
+    as that user, which the trial does not do.
+    """
+    lines = data.decode("utf-8", errors="replace").splitlines(keepends=True)
+    rewritten = [
+        ":" + ("\n" if line.endswith("\n") else "")
+        if any(token in line for token in USER_SETUP_TOKENS) and not line.rstrip("\n").endswith("\\")
+        else line
+        for line in lines
+    ]
+    return "".join(rewritten).encode()
+
+
+def _without_user_scripts(task: TaskSpec) -> TaskSpec:
+    """Rewrite the inline setup scripts a LOCAL trial runs as root."""
+    resources = task.resources
+    groups = {
+        name: tuple(
+            replace(
+                resource,
+                source=InlineFile(
+                    content_base64=base64.b64encode(
+                        _drop_user_setup(base64.b64decode(resource.source.content_base64))
+                    ).decode()
+                )
+                if isinstance(resource.source, InlineFile) and resource.path.endswith(".sh")
+                else resource,
+            )
+            for resource in getattr(resources, name)
+        )
+        for name in ("all", "worker", "oracle", "verifier")
+    }
+    return replace(task, resources=resources.model_copy(update=groups))
+
+
 def _relax_for_local(environment: Any) -> Any:
     """The environment as the LOCAL backend can honor: no disk quota and root only."""
     return environment.model_copy(update={"storage_mb": None, "execution_user": None})
@@ -284,7 +329,7 @@ def local_trial_task(task: TaskSpec) -> TaskSpec:
         )
     grader_config = dict(task.grader_config)
     grader_config[TASKCOMPENDIUM_SPEC_KEY] = spec.model_copy(update=updates).model_dump(mode="json")
-    return replace(task, grader_config=grader_config)
+    return _without_user_scripts(replace(task, grader_config=grader_config))
 
 
 class CappedControlExecutor:
