@@ -6,9 +6,9 @@
 The glues here are small per-tick wrappers around the transition kernel: load
 a closed snapshot covering the affected tasks, call the matching
 ``ReconcileState`` verb, return the effects. ``finalize`` wraps the kernel's
-``finalize_tasks`` against the caller's write transaction and commits; the
-controller-facing ``apply_reconcile_updates`` validates exact backend
-observations against a fresh read snapshot, wraps ``apply_updates``, and returns
+``finalize_tasks`` against the caller's write transaction and commits;
+``apply_reconcile_updates`` validates exact backend observations against
+the caller's snapshot, wraps ``apply_updates``, and returns
 effects uncommitted. ``assign`` is the only scheduler-driven
 write that doesn't go through the kernel — PENDING → ASSIGNED is a direct-write
 transition with no cascade semantics.
@@ -31,7 +31,7 @@ from iris.cluster.controller.reconcile import (
     TerminalDecision,
 )
 from iris.cluster.controller.reconcile.commit import commit_effects
-from iris.cluster.controller.reconcile.loader import TransitionReader, load_closed_snapshot
+from iris.cluster.controller.reconcile.loader import load_closed_snapshot
 from iris.cluster.controller.reconcile.snapshot import TransitionSnapshot
 from iris.cluster.controller.task_state import ACTIVE_TASK_STATES, task_row_can_be_scheduled
 from iris.cluster.controller.worker_health import WorkerHealthTracker
@@ -122,18 +122,20 @@ def assign(
 
 
 def apply_reconcile_updates(
-    source: TransitionReader,
+    cur: Tx,
     observations: list[TaskUpdate],
     *,
     now: Timestamp,
 ) -> ControllerEffects:
-    """Author effects for exact backend observations from a fresh snapshot.
+    """Author effects for exact backend observations from the caller's snapshot.
 
     Observations from every backend use this path. Exact Attempt UIDs prevent a
     late report from targeting a replacement incarnation; optional ``worker_id``
     identifies observations that also participate in Iris worker liveness.
     """
-    snapshot = _reconcile_snapshot(source, observations, now=now)
+    if not observations:
+        return ControllerEffects()
+    snapshot = _reconcile_snapshot(cur, observations, now=now)
     updates = [
         _resolve_missing_observation(snapshot, update) for update in _exact_current_observations(snapshot, observations)
     ]
@@ -141,7 +143,7 @@ def apply_reconcile_updates(
 
 
 def _reconcile_snapshot(
-    source: TransitionReader,
+    cur: Tx,
     observations: list[TaskUpdate],
     *,
     now: Timestamp,
@@ -152,7 +154,8 @@ def _reconcile_snapshot(
         if observation.new_state not in (job_pb2.TASK_STATE_UNSPECIFIED, job_pb2.TASK_STATE_PENDING)
     ]
     attempt_keys = [(observation.task_id, observation.attempt_id) for observation in observations]
-    return source.transition_snapshot(
+    return load_closed_snapshot(
+        cur,
         now=now,
         seed_task_ids=relevant_task_ids,
         extra_attempt_keys=attempt_keys,

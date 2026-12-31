@@ -516,13 +516,15 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
 
 
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
-@pytest.mark.parametrize("n_generations", [1, 2])
-def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations):
+@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
+def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations, unroll):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
         mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            if unroll:
+                model = model.with_unrolled_decode()
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
@@ -1426,7 +1428,8 @@ def test_snowball_paged_routes_match_full_forward():
         )
         positions = hax.arange(position, dtype=jnp.int32)
         plain = eqx.filter_jit(model.decode)(prompt, cache, batch, positions)
-        decode = eqx.filter_jit(replace(model, return_routed_experts=True).decode)
+        capturing = replace(model, return_routed_experts=True)
+        decode = eqx.filter_jit(capturing.decode)
         full = decode(prompt, cache, batch, positions)
         rows = hax.named(jnp.array([4, 1]), "sample")
         selected = decode(prompt, cache, batch, positions, logit_positions=rows)
@@ -1438,6 +1441,20 @@ def test_snowball_paged_routes_match_full_forward():
         features, stats = model.activations_with_stats(prompt, token_valid)
         expected_logits = hax.dot(features, model.get_lm_head(), axis=model.Embed)
 
+        # Extend the five-token prefill into the previously padded position.
+        step = replace(
+            batch,
+            is_decode=True,
+            seq_lens=hax.named(jnp.asarray([6]), "seq"),
+            cu_q_lens=hax.named(jnp.asarray([0, 1]), "seq"),
+            new_token_dests=hax.named(jnp.asarray([5]), "position"),
+        )
+        unrolled = eqx.filter_jit(capturing.with_unrolled_decode().decode)
+        last = unrolled(prompt["position", 5:], full.cache, step, positions["position", 5:])
+        _, expected_routes = model.activations_with_routes(prompt)
+
+    assert last.routed_experts is not None
+    np.testing.assert_array_equal(last.routed_experts.expert_ids, expected_routes[:, 0, 5:])
     assert plain.routed_experts is None
     np.testing.assert_array_equal(plain.cache.kv_pages.array, full.cache.kv_pages.array)
     np.testing.assert_allclose(plain.logits.array, full.logits.array, atol=2e-5, rtol=2e-5)
