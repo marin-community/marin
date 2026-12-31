@@ -288,20 +288,8 @@
       },
       "kimi": {
         "queue": "kimi-k3.1-pro-reap50-h100",
-        "backlog": [
-          {
-            "source": "TIGER-Lab/WebInstruct-verified"
-          },
-          {
-            "source": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2"
-          },
-          {
-            "source": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2"
-          },
-          {
-            "source": "alea-institute/alea-web-svg"
-          }
-        ]
+        "backlog": [],
+        "source_pins": {}
       },
       "muse": {
         "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
@@ -351,6 +339,38 @@
         "concurrency": 8,
         "fallback_min_concurrency": 2,
         "trial_scheduling": "continuous"
+      },
+      {
+        "name": "mistral-east",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral",
+        "running_per_worker": 16,
+        "concurrency": 6
+      },
+      {
+        "name": "mistral-east-3",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east-4",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-4",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east-5",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-5",
+        "running_per_worker": 16,
+        "concurrency": 8
       },
       {
         "name": "mistral-east02a-glmret-1045",
@@ -490,44 +510,6 @@
         "concurrency": 12
       },
       {
-        "name": "kimi-rno",
-        "teacher": "kimi",
-        "cluster": "cw-rno2a",
-        "endpoint": "/serve/teacher-kimi",
-        "running_per_worker": 16,
-        "concurrency": 8,
-        "fallback_min_concurrency": 2,
-        "max_starts_per_pass": 2
-      },
-      {
-        "name": "kimi-east02a-glmret-1045-1",
-        "teacher": "kimi",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-1",
-        "running_per_worker": 16,
-        "concurrency": 8,
-        "fallback_min_concurrency": 2
-      },
-      {
-        "name": "kimi-east02a-glmret-1045-2",
-        "teacher": "kimi",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-2",
-        "running_per_worker": 16,
-        "concurrency": 8,
-        "fallback_min_concurrency": 2
-      },
-      {
-        "name": "kimi-east08a-glmret-1045",
-        "teacher": "kimi",
-        "cluster": "cw-us-east-08a",
-        "endpoint": "/serve/teacher-kimi-east08a-glmret-1045",
-        "running_per_worker": 16,
-        "concurrency": 8,
-        "fallback_min_concurrency": 2,
-        "pi_bundle": "s3://marin-us-east-08a/marin/users/benfeuer/seedtasks/pi-bundles/c1f9b52ee82ee9ac2341d75a/6e39183cb893d4ed1a1e8515a1b84232975bf248ebe238cff788ec1bce07c2e9.tar.gz"
-      },
-      {
         "name": "muse-east",
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
@@ -564,6 +546,33 @@
         "teacher": "muse",
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-muse-west-0830",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
+      },
+      {
+        "name": "muse-08a",
+        "teacher": "muse",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-muse-08a-lead-v2-1610",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
+      },
+      {
+        "name": "ergo-08a",
+        "teacher": "ergo",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-ergo-08a-lead-v2-1610",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
+      },
+      {
+        "name": "deepseek-08a",
+        "teacher": "deepseek",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-deepseek-08a-lead-v2-1610",
         "running_per_worker": 16,
         "concurrency": 8,
         "fallback_min_concurrency": 2

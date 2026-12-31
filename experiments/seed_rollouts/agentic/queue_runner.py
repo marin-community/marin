@@ -55,7 +55,7 @@ from experiments.seed_rollouts.agentic.runner import (
     run_shard_row_async,
     sandbox_claimant_id,
 )
-from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
+from experiments.seed_rollouts.agentic.teachers import Teacher, is_retired_teacher, teachers
 from experiments.seed_rollouts.source_holds import (
     AGGREGATE_ONLY_SOURCES,
     ATLAS_EXCLUDED_SOURCES,
@@ -115,6 +115,8 @@ def should_skip(
     row, *, allow_blocked: bool = False, region: str | None = None, held_sources: frozenset[str] = frozenset()
 ) -> bool:
     """True when this deployment cannot run the row or its regional pool is unavailable."""
+    if is_retired_teacher(str(row.get("teacher") or "")):
+        return True
     source = str(row.get("source") or "")
     revision = row.get("pool_revision")
     if source in AGGREGATE_ONLY_SOURCES or source in ATLAS_EXCLUDED_SOURCES:
