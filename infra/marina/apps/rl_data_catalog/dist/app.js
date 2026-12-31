@@ -221,7 +221,11 @@ const cellBuilders = {
     return cell;
   },
   type(row) {
-    return node('td', row.type || '—');
+    const cell = node('td', undefined, 'type-cell');
+    const label = String(row.type || '').trim();
+    const slug = label.toLowerCase();
+    cell.append(node('span', label, `chip type-chip type-${slug}`));
+    return cell;
   },
   updated(row) {
     const cell = node('td', day(row.updated_at), 'date-cell');

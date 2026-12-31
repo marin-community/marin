@@ -78,6 +78,11 @@ th.num button { justify-content: flex-end; }
 .area-link { font-size: max(var(--type-min), 12px); line-height: 1.5; display: inline-block; }
 .muted { color: var(--muted); }
 .chip { display: inline-block; border-radius: 4px; padding: 4px 7px; font-size: max(var(--type-min), 12px); line-height: 1.5; white-space: nowrap; }
+.type-chip { font-weight: 600; letter-spacing: 0.3px; }
+.type-rlvr { color: var(--good-text); background: var(--good-fill); }
+.type-sft { color: var(--ink); background: var(--soft); border: 1px solid var(--line); }
+.type-eval { color: var(--warning-text); background: var(--warning-fill); }
+.type-rlhf { color: var(--ink); background: var(--soft); border: 1px solid var(--muted); }
 .quality-good { color: var(--good-text); background: var(--good-fill); }
 .quality-some_issues { color: var(--warning-text); background: var(--warning-fill); }
 .quality-bad { color: var(--bad-text); background: var(--bad-fill); }

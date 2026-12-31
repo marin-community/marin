@@ -28,11 +28,22 @@ function check(name, fn) {
   }
 }
 
-check('index.html includes the Both / RL only / SFT only corpus filter', () => {
+check('index.html includes the Both / RL only / SFT only corpus filter and canonical Type options', () => {
   assert.match(html, /id="corpus"/);
   assert.match(html, /<option value="all">Both<\/option>/);
   assert.match(html, /<option value="rl">RL only<\/option>/);
   assert.match(html, /<option value="sft">SFT only<\/option>/);
+  assert.match(html, /<option value="RLVR">RLVR<\/option>/);
+  assert.match(html, /<option value="SFT">SFT<\/option>/);
+  assert.match(html, /<option value="EVAL">EVAL<\/option>/);
+  assert.match(html, /<option value="RLHF">RLHF<\/option>/);
+  assert.doesNotMatch(html, /<option value="Alignment">/);
+  assert.doesNotMatch(html, /<option value="Agentic">/);
+});
+
+check('app.js renders Type as a chip and never a dash', () => {
+  assert.match(appJs, /chip type-chip type-/);
+  assert.doesNotMatch(appJs, /return node\('td', row\.type \|\| '—'\)/);
 });
 
 check('index.html replaces footer text spam with the visual filtration bar and drops snapshot-info', () => {

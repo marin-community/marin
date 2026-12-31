@@ -44,6 +44,8 @@ from marin.datakit.sft_sources import (
 from marina.db import UrlDatabase, engine_for
 from rl_data_catalog.migrate import apply_migrations
 from rl_data_catalog.server.atlas_v2_bridge import (
+    _canonical_source_type,
+    _reconcile_filtration_count,
     active_v2_load,
     apply_atlas_v2_schema,
     overlay_v2_sources_payload,
@@ -293,6 +295,30 @@ def test_available_sft_refuses_missing_qc_or_decontamination() -> None:
     no_decon = {**base, "sft_registration": {**base["sft_registration"], "decontaminated_against": None}}
     with pytest.raises(ValueError, match="no decontamination evidence"):
         sft_source_row(no_decon, load)
+
+
+def test_canonical_source_type_and_filtration_reconciliation() -> None:
+    assert _canonical_source_type(raw_type="RLVR", intended_use="train") == "RLVR"
+    assert _canonical_source_type(raw_type="Agentic", intended_use="train") == "RLVR"
+    assert _canonical_source_type(raw_type="", intended_use="train") == "RLVR"
+    assert _canonical_source_type(raw_type="Alignment", intended_use="train") == "RLHF"
+    assert _canonical_source_type(raw_type="RLHF", intended_use="train") == "RLHF"
+    assert _canonical_source_type(raw_type="eval", intended_use="eval") == "EVAL"
+    assert _canonical_source_type(raw_type="RLVR", intended_use="eval") == "EVAL"
+    assert _canonical_source_type(raw_type="SFT", intended_use="train") == "SFT"
+    with pytest.raises(ValueError, match="Unrecognized source type"):
+        _canonical_source_type(raw_type="mystery", intended_use="train")
+
+    stale = {
+        "state": "static_retained",
+        "example_count": 795_290,
+        "admitted_count": 795_290,
+        "population_count": 795_290,
+    }
+    reconciled = _reconcile_filtration_count(stale, 730_254)
+    assert reconciled["example_count"] == 730_254
+    assert reconciled["admitted_count"] == 730_254
+    assert reconciled["population_count"] == 795_290
 
 
 @pytest.fixture(scope="module")
