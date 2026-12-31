@@ -99,7 +99,8 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if result.lowering_error is not None:
         decision = Modify if result.lowering_cause is Cause.INVALID_TASK else Incomplete
         return decision((f"Lowering failed: {result.lowering_error}",))
-    if not result.solver:
+    invalid_control = any(control.cause is Cause.INVALID_TASK for control in result.controls)
+    if not result.solver and not invalid_control:
         return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))
     limits = SOLVER_LIMITS if band.use is not DifficultyUse.ADMISSION else (Cause.GENERATION_LIMIT,)
@@ -148,6 +149,8 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if trial.status is AdversaryStatus.UNSTARTED
         for reason in trial.reasons
     )
+    if not result.solver:
+        return Modify(findings)
     if band.use is not DifficultyUse.ADMISSION:
         if findings:
             return Modify(findings)

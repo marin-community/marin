@@ -18,6 +18,9 @@ from taskcompendium.models import (
     VerifyitGrader,
     verifyit_spec,
 )
+from taskcompendium.runtime.resources import resource_bytes
+from verifyit.grade import InvalidTask
+from verifyit.modes.grade_workspace_state import read_assertions
 from verifyit.spec import Mode, WorkspaceStateSpec
 
 from taskforge.model.quality import QualityFinding
@@ -69,6 +72,19 @@ def workspace_contract_findings(task: TaskSpec) -> tuple[QualityFinding, ...]:
         findings.append(QualityFinding("workspace_artifact_must_cover_worker_root", "grader.placement.artifacts"))
     if not any(resource.path == WORKSPACE_ORACLE for resource in task.resources.oracle):
         findings.append(QualityFinding("workspace_reference_solution_missing", WORKSPACE_ORACLE))
+
+    private_files = {resource.path: resource for resource in task.resources.verifier}
+
+    def read_private(path: PurePosixPath) -> bytes:
+        resource = private_files.get(str(path))
+        if resource is None:
+            raise FileNotFoundError(f"missing private verifier resource {path}")
+        return resource_bytes(resource)
+
+    try:
+        read_assertions(spec.manifest, read_private)
+    except InvalidTask as error:
+        findings.append(QualityFinding("workspace_invalid_manifest", str(error)))
 
     try:
         declared = json.loads(task.labels.get(WORKSPACE_INPUTS, "null"))

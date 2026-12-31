@@ -17,12 +17,22 @@ from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
+from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
-from shellbox.machine import ExitReason, Result
+from shellbox.machine import ExitReason, NetworkPolicy, Result
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import AnswerType, EnvironmentRequirements, TaskSpec
+from taskcompendium.models import (
+    AnswerType,
+    ArtifactKind,
+    EnvironmentRequirements,
+    GraderMachine,
+    TaskSpec,
+    VerifierArtifact,
+)
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import WorkspaceStateSpec
 
 from taskforge.arms import decided, validated
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
@@ -82,7 +92,7 @@ from taskforge.stages.quality import CANONICAL_REPLY, task_quality
 from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
-from taskforge.wiring import build_config, install, submit_gate
+from taskforge.wiring import build_config, check_workspace_draft, install, submit_gate
 
 
 async def test_adversary_corroboration_preserves_provider_compatible_sampling() -> None:
@@ -670,6 +680,75 @@ async def test_validate_observer_holds_for_grader_outage_but_preserves_authored_
         if cause is Cause.GRADER_TIMEOUT:
             assert isinstance(decision, Modify) and any("grader_timeout" in finding for finding in decision.findings)
     await ctx.drain()
+
+
+def workspace_state_submission(workpiece: Workpiece, manifest: bytes) -> Submission:
+    assert workpiece.submission is not None
+    original = workpiece.submission.task
+    environment = requirements(image=GRADER_BASE_IMAGE, workdir="/workspace").model_copy(
+        update={"network": NetworkPolicy.DENY}
+    )
+    grader = verifyit_package(
+        WorkspaceStateSpec(workspace="/workspace/collected"),
+        placement=GraderMachine(
+            environment=environment,
+            artifacts=(
+                VerifierArtifact(source="/workspace", target="/workspace/collected", kind=ArtifactKind.DIRECTORY),
+            ),
+        ),
+    ).grader
+    task = original.model_copy(
+        update={
+            "answer_type": AnswerType.WORKSPACE_STATE,
+            "environment_requirements": environment,
+            "grader": grader,
+            "labels": {"workspace_inputs": "[]"},
+            "resources": original.resources.model_copy(
+                update={
+                    "oracle": (inline_resource("solution/oracle.sh", b"touch result"),),
+                    "verifier": (inline_resource("workspace-state.json", manifest),),
+                }
+            ),
+        }
+    )
+    return replace(workpiece.submission, task=task)
+
+
+def test_workspace_author_preflight_checks_manifest_against_private_resources(workpiece: Workpiece) -> None:
+    absolute = workspace_state_submission(workpiece, b'[{"kind":"file","path":"/workspace/result"}]')
+    with pytest.raises(ValueError, match="workspace assertion paths must be relative"):
+        check_workspace_draft(absolute.task)
+    missing = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result","reference":"expected/result"}]')
+    with pytest.raises(ValueError, match="missing private verifier resource expected/result"):
+        check_workspace_draft(missing.task)
+    good = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    assert check_workspace_draft(good.task) == good.task
+
+
+async def test_workspace_invalid_control_revises_without_starting_a_grader_search(workpiece: Workpiece) -> None:
+    submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    wp = workpiece.with_(submission=submission)
+    setup = config()
+    setup = replace(
+        setup, policy=setup.policy.overlaid({"quality.profile": "workspace_state", "adversary.roster": ["finder"]})
+    )
+    ctx = Context(log=EventLog())
+    bundle = replace(resources(ctx), machines=ShellboxContext((IrisMachineFactory(),)))
+
+    async def bad_manifest(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.INVALID_TASK, None, "invalid workspace manifest: missing private reference")
+
+    ctx.handle(GradeCandidate, bad_manifest)
+    result = (await validate(ctx, wp, setup, bundle)).result
+    await ctx.drain()
+
+    assert result.lowering_error is None, result.lowering_error
+    assert len(result.controls) == len(submission.controls)
+    assert all(control.cause is Cause.INVALID_TASK for control in result.controls)
+    assert not result.solver and not result.adversary
+    decision = default_review(wp.with_(evidence=(result,)), setup.band, setup.budget)
+    assert isinstance(decision, Modify)
+    assert any("missing private reference" in finding for finding in decision.findings)
 
 
 # Pilot 20261106d S/d34.strategy.segmentation/21: base64 resources exhausted the prompt.
