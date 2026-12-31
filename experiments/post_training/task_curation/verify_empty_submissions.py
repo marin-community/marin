@@ -46,6 +46,7 @@ from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, MachineSpec, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
+from shellbox.users import without_user
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment, grades_in_agent_machine
 from taskcompendium.runtime.grading import grade_empty_in_agent_machine, grade_empty_in_sandbox
@@ -173,7 +174,8 @@ async def _grade_empty_in_agent_machine(
         cleanup_timeout=PREPARATION_TIMEOUT,
         required_capabilities=agent_verifier_capabilities(task),
     ) as machine:
-        return await grade_empty_in_agent_machine(task, machine, timeout=None)
+        # The execution user is the agent's; a rollout grades as the machine's default user.
+        return await grade_empty_in_agent_machine(task, without_user(machine), timeout=None)
 
 
 async def run_one(

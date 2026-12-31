@@ -350,7 +350,9 @@ because the rebuilt setup installs the task's declared dependencies verbatim.
 For an `AgentMachine` grader, it runs task setup and grades on the same machine.
 For a fresh-machine grader, it runs the grader's setup and grades on a separate
 machine. The task machine receives the task's `all` and `worker` resources, as
-in a rollout; verifier resources are staged under `/tests` at grading time.
+in a rollout; verifier resources are staged under `/tests` at grading time. The
+grader runs as the machine's default user, not the task's `execution_user`,
+because a rollout gives that user to the agent alone.
 The default network policy is `deny`. Pass `--network setup-only` to
 allow online task setup for in-place graders whose requirements permit it. This
 mode requires a backend that can cut network access before grading.

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import contextlib
 from dataclasses import replace
 
 from shellbox.backends.shellsim.machine import ShellSimMachine, ShellSimMachineFactory
@@ -16,6 +17,7 @@ from shellbox.machine import (
     NetworkPolicy,
     PackageSpec,
 )
+from shellbox.users import with_user
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
@@ -34,6 +36,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation import verify_empty_submissions
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec, MachineShape
 from experiments.post_training.task_curation.verify_empty_submissions import (
     LivenessOutcome,
@@ -160,3 +163,35 @@ def test_a_verifier_resource_does_not_overwrite_the_task_file_at_the_same_path()
     result = asyncio.run(run_one(lowered, "ubuntu:24.04", machines))
 
     assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT, result.detail
+
+
+def test_an_agent_machine_grader_does_not_run_as_the_execution_user(monkeypatch):
+    """The check grades as a rollout does: the execution user belongs to the agent, not the grader.
+
+    A task with ``execution_user`` set hands the grader a machine whose default user is that
+    execution user. ShellSim rejects any user but root, so a check that graded without stripping
+    it would report an infrastructure error instead of the grader's own verdict.
+    """
+    prepare_machine = verify_empty_submissions.prepare_machine
+
+    @contextlib.asynccontextmanager
+    async def prepare_with_execution_user(requirements, *args, **kwargs):
+        # ShellSim cannot start a session as the execution user, so the prepared machine is
+        # wrapped instead of probing one; the grader under test sees the same wrapper.
+        async with prepare_machine(requirements.model_copy(update={"execution_user": None}), *args, **kwargs) as machine:
+            yield with_user(machine, "learner")
+
+    monkeypatch.setattr(verify_empty_submissions, "prepare_machine", prepare_with_execution_user)
+    machines = ShellboxContext((_ShellSimDockerFactory(),))
+    task = _agent_machine_lowered_spec(setup_command="mkdir -p /etc && cp /setup_files/flag.txt /etc/task-ready")
+    requirements = task.task.environment_requirements.model_copy(update={"execution_user": "learner"})
+    lowered = LoweredSpec(
+        task=task.task.model_copy(update={"environment_requirements": requirements}),
+        task_machine=task.task_machine,
+        verifier_machine=task.verifier_machine,
+    )
+
+    result = asyncio.run(run_one(lowered, "ubuntu:24.04", machines))
+
+    assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT, result.detail
+    assert result.passed and result.tests_executed == 2
