@@ -282,26 +282,28 @@ def _drop_user_setup(data: bytes) -> bytes:
     return "".join(rewritten).encode()
 
 
-def _without_user_scripts(task: TaskSpec) -> TaskSpec:
+def _without_user_scripts(spec: TaskCompendiumSpec) -> TaskCompendiumSpec:
     """Rewrite the inline setup scripts a LOCAL trial runs as root."""
-    resources = task.resources
+    resources = spec.resources
     groups = {
         name: tuple(
-            replace(
-                resource,
-                source=InlineFile(
-                    content_base64=base64.b64encode(
-                        _drop_user_setup(base64.b64decode(resource.source.content_base64))
-                    ).decode()
-                )
-                if isinstance(resource.source, InlineFile) and resource.path.endswith(".sh")
-                else resource,
+            resource.model_copy(
+                update={
+                    "source":
+                    InlineFile(
+                        content_base64=base64.b64encode(
+                            _drop_user_setup(base64.b64decode(resource.source.content_base64))
+                        ).decode()
+                    )
+                    if isinstance(resource.source, InlineFile) and resource.path.endswith(".sh")
+                    else resource.source
+                }
             )
             for resource in getattr(resources, name)
         )
         for name in ("all", "worker", "oracle", "verifier")
     }
-    return replace(task, resources=resources.model_copy(update=groups))
+    return spec.model_copy(update={"resources": resources.model_copy(update=groups)})
 
 
 def _relax_for_local(environment: Any) -> Any:
@@ -328,8 +330,9 @@ def local_trial_task(task: TaskSpec) -> TaskSpec:
             update={"placement": placement.model_copy(update={"environment": _relax_for_local(placement.environment)})}
         )
     grader_config = dict(task.grader_config)
-    grader_config[TASKCOMPENDIUM_SPEC_KEY] = spec.model_copy(update=updates).model_dump(mode="json")
-    return _without_user_scripts(replace(task, grader_config=grader_config))
+    stamped = _without_user_scripts(spec.model_copy(update=updates))
+    grader_config[TASKCOMPENDIUM_SPEC_KEY] = stamped.model_dump(mode="json")
+    return replace(task, grader_config=grader_config)
 
 
 class CappedControlExecutor:
