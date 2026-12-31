@@ -13,11 +13,9 @@ import argparse
 import json
 from collections import Counter
 
-from marin.datakit.download.penfever_rollouts import (
-    PENFEVER_ROLLOUTS,
-    _opencode_conversation,
-    opencode_protocol_messages,
-)
+from marin.datakit.download.opencode import opencode_protocol_messages
+from marin.datakit.download.penfever_rollouts import PENFEVER_ROLLOUTS, _opencode_conversation
+from marin.datakit.sft_registration import download_row_files
 from rigging.filesystem.storage_path import StoragePath
 from zephyr.readers import load_file
 
