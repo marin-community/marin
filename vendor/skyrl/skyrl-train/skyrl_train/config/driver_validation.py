@@ -205,6 +205,7 @@ def validate_levanter_cfg(cfg: DictConfig) -> None:
     validate_levanter_algorithm(cfg.trainer.algorithm)
     restrictions = [
         ("trainer.batch_builder=driver", cfg.trainer.batch_builder != BatchBuilder.DRIVER),
+        ("trainer.reset_global_step_on_resume=false", cfg.trainer.reset_global_step_on_resume),
         (
             "equal forward and training microbatch sizes",
             cfg.trainer.micro_forward_batch_size_per_gpu != cfg.trainer.micro_train_batch_size_per_gpu,

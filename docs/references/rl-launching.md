@@ -462,3 +462,5 @@ learner emits frozen weights to host memory, and the Torch sender stages those
 slices for NCCL. Choose `generator.weight_sync_transport: expert_block` with
 `generator.weight_sync_backend: nccl`. The initial strategy uses the clipped
 policy objective with the KL penalty disabled and saves native JAX checkpoints.
+Keep `trainer.reset_global_step_on_resume` disabled so the first weight
+publication uses the restored policy version.

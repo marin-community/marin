@@ -87,3 +87,13 @@ def test_existing_megatron_recipe_still_validates_without_native_runtime_environ
     config.trainer.micro_forward_batch_size_per_gpu = 3
     with pytest.raises(ValueError, match="Megatron recomputes"):
         validate_cfg(config, check_runtime_resources=False)
+
+
+def test_native_resume_requires_the_checkpoint_step_for_initial_publication():
+    config = levanter_config()
+    config.trainer.resume_mode = "from_path"
+    config.trainer.resume_path = "/checkpoints/global_step_7"
+    validate_cfg(config, check_runtime_resources=False)
+    config.trainer.reset_global_step_on_resume = True
+    with pytest.raises(ValueError, match="reset_global_step_on_resume"):
+        validate_cfg(config, check_runtime_resources=False)
