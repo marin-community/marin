@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
+from shellbox.image import DOCKERFILE, DockerBuildContext, InlineFile, ObjectFile, TaskResource
 
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.dockerfile import (
@@ -19,6 +19,7 @@ from taskcompendium.importers.harbor.dockerfile import (
     dockerfile_workdir,
     pin_dockerfile,
 )
+from taskcompendium.pipeline.inputs import BlobPublisher
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -52,11 +53,18 @@ class LoweredSource:
     """The ``WORKDIR`` the Dockerfile declares; ``None`` leaves the image's own."""
 
 
-def directory_resources(directory: Path, prefix: str = "") -> tuple[TaskResource, ...]:
+INLINE_RESOURCE_LIMIT = 64 * 1024
+"""Files at most this size stay inline in the row; a larger fixture is published once by content hash."""
+
+
+def directory_resources(
+    directory: Path, prefix: str = "", *, blobs: BlobPublisher | None = None
+) -> tuple[TaskResource, ...]:
     """Every regular file below ``directory``, executable or not; symlinks are rejected.
 
     Package stores keep only the executable bit, so modes are normalized to 0755 or 0644 and modification
     times are omitted; the checkout's umask and download time would otherwise change task identity.
+    A ``blobs`` publisher stores a large fixture once and the row references it by content hash.
     """
     if not directory.is_dir():
         return ()
@@ -66,10 +74,16 @@ def directory_resources(directory: Path, prefix: str = "") -> tuple[TaskResource
             raise UnsupportedHarborFeature(f"package symlink {path.relative_to(directory.parent)}")
         if not path.is_file():
             continue
+        data = path.read_bytes()
+        source: InlineFile | ObjectFile
+        if blobs is not None and len(data) > INLINE_RESOURCE_LIMIT:
+            source = blobs.publish(data)
+        else:
+            source = InlineFile(content_base64=base64.b64encode(data).decode("ascii"))
         resources.append(
             TaskResource(
                 path=f"{prefix}{path.relative_to(directory).as_posix()}",
-                source=InlineFile(content_base64=base64.b64encode(path.read_bytes()).decode("ascii")),
+                source=source,
                 mode="0755" if path.stat().st_mode & stat.S_IXUSR else "0644",
             )
         )
