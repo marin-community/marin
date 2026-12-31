@@ -38,6 +38,8 @@ from cloud.iris import task_runtime
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
 
+TRAIN_KEY = "train-test"
+EVAL_KEY = "eval-test"
 TRAIN_CREDENTIAL = "TRAIN_TEST_KEY"
 EVAL_CREDENTIAL = "EVAL_TEST_KEY"
 LONG_PROMPT = "long prompt"
@@ -145,8 +147,8 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     }
     config_path = tmp_path / "launch.yaml"
     config_path.write_text(yaml.safe_dump(raw))
-    monkeypatch.setenv(TRAIN_CREDENTIAL, "train-test")
-    monkeypatch.setenv(EVAL_CREDENTIAL, "eval-test")
+    monkeypatch.setenv(TRAIN_CREDENTIAL, TRAIN_KEY)
+    monkeypatch.setenv(EVAL_CREDENTIAL, EVAL_KEY)
     monkeypatch.setenv("JUDGE_TEST_KEY", "judge-test")
     submitted = {}
 
@@ -252,8 +254,8 @@ def _preflight_config(path):
 def preflight_launch(tmp_path, monkeypatch):
     events = []
     fake_daytona = object()
-    monkeypatch.setenv(TRAIN_CREDENTIAL, "train-test")
-    monkeypatch.setenv(EVAL_CREDENTIAL, "eval-test")
+    monkeypatch.setenv(TRAIN_CREDENTIAL, TRAIN_KEY)
+    monkeypatch.setenv(EVAL_CREDENTIAL, EVAL_KEY)
 
     @asynccontextmanager
     async def connect():
@@ -286,7 +288,7 @@ def preflight_launch(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "submission_client", submission_client)
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
 
-    def launch(raw, *, credential="train-test", purge_fails=False, real_tokenizer=False):
+    def launch(raw, *, credential=TRAIN_KEY, purge_fails=False, real_tokenizer=False):
         nonlocal expected_key, fail_purge
         expected_key, fail_purge = credential, purge_fails
         if not real_tokenizer:
@@ -295,7 +297,7 @@ def preflight_launch(tmp_path, monkeypatch):
         config_path.write_text(yaml.safe_dump(raw))
         assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
 
-    expected_key, fail_purge = "train-test", False
+    expected_key, fail_purge = TRAIN_KEY, False
     return launch, events
 
 
@@ -309,7 +311,7 @@ def preflight_launch(tmp_path, monkeypatch):
 def test_snapshot_preflight_precedes_iris_submission(tmp_path, preflight_launch, route):
     path, spec = _write_preflight_task(tmp_path, route)
     raw = _preflight_config(path)
-    expected_key = "train-test"
+    expected_key = TRAIN_KEY
     if route == "declarative":
         raw["skyrl"]["environment"]["task_sessions"]["daytona"]["image_build"] = "declarative"
     if route in {"evaluation_override", "evaluation_profile"}:
@@ -319,7 +321,7 @@ def test_snapshot_preflight_precedes_iris_submission(tmp_path, preflight_launch,
         raw["skyrl"]["environment"]["task_sessions"]["evaluation_backend_options"] = {
             "daytona": {"api_key_env": EVAL_CREDENTIAL}
         }
-        expected_key = "eval-test"
+        expected_key = EVAL_KEY
         if route == "evaluation_profile":
             raw["run"]["export_hf"] = False
             primary_path = tmp_path / "shellsim.parquet"
@@ -358,21 +360,27 @@ def test_preflight_uses_direct_recipe_files(tmp_path, preflight_launch, split):
     assert events == ["connect", "purge", "submit"]
 
 
-@pytest.mark.parametrize("selection", ["eval_subsample", "prompt_filter"])
-def test_preflight_skips_daytona_when_selected_rows_use_shellsim(tmp_path, preflight_launch, selection):
+def _write_mixed_preflight_tasks(tmp_path, *, long_daytona=False, daytona_first=False):
     path, daytona = _write_preflight_task(tmp_path, "daytona_actor")
     _, shellsim = _write_preflight_task(tmp_path, "shellsim")
     shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
-    raw = _preflight_config(path)
-    if selection == "prompt_filter":
+    if long_daytona:
         context = ConversationInput(events=(TextMessage(role="user", content=LONG_PROMPT),))
         daytona = daytona.model_copy(update={"task": daytona.task.model_copy(update={"context": context})})
-    else:
+    rows = (daytona, shellsim) if daytona_first else (shellsim, daytona)
+    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [row.model_dump_json() for row in rows]}), path)
+    return path
+
+
+@pytest.mark.parametrize("selection", ["eval_subsample", "prompt_filter"])
+def test_preflight_skips_daytona_when_selected_rows_use_shellsim(tmp_path, preflight_launch, selection):
+    path = _write_mixed_preflight_tasks(tmp_path, long_daytona=selection == "prompt_filter")
+    raw = _preflight_config(path)
+    if selection == "eval_subsample":
         raw["run"]["seed"] = 0  # The seeded one-row subset selects the first row.
         raw["skyrl"]["trainer"].update(eval_interval=1, eval_num_prompts=1)
         raw["inputs"]["validation_data"] = raw["inputs"]["train_data"]
         raw["inputs"]["train_data"] = []
-    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [shellsim.model_dump_json(), daytona.model_dump_json()]}), path)
 
     launch, events = preflight_launch
     launch(raw)
@@ -419,12 +427,7 @@ def test_preflight_refuses_tokenizers_that_require_custom_code(tmp_path, monkeyp
 
 
 def test_embedded_tokenizer_uses_pinned_worker_revision(tmp_path, monkeypatch, preflight_launch):
-    path, daytona = _write_preflight_task(tmp_path, "daytona_actor")
-    _, shellsim = _write_preflight_task(tmp_path, "shellsim")
-    shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
-    context = ConversationInput(events=(TextMessage(role="user", content=LONG_PROMPT),))
-    daytona = daytona.model_copy(update={"task": daytona.task.model_copy(update={"context": context})})
-    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [shellsim.model_dump_json(), daytona.model_dump_json()]}), path)
+    path = _write_mixed_preflight_tasks(tmp_path, long_daytona=True)
     raw = _preflight_config(path)
     revision = "a" * 40
     raw["inputs"]["model"].update(
@@ -461,12 +464,7 @@ def test_embedded_tokenizer_uses_pinned_worker_revision(tmp_path, monkeypatch, p
 def test_preflight_matches_mismatch_probe_row_selection(
     tmp_path, preflight_launch, daytona_first, evaluate, reuse, expected
 ):
-    path, daytona = _write_preflight_task(tmp_path, "daytona_actor")
-    _, shellsim = _write_preflight_task(tmp_path, "shellsim")
-    shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
-    rows = (daytona, shellsim) if daytona_first else (shellsim, daytona)
-    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [row.model_dump_json() for row in rows]}), path)
-
+    path = _write_mixed_preflight_tasks(tmp_path, daytona_first=daytona_first)
     raw = _preflight_config(path)
     raw["run"].update(export_hf=False, seed=1)  # A seeded one-row subset selects the second row.
     raw["inputs"]["validation_data"] = raw["inputs"]["train_data"]
@@ -494,7 +492,7 @@ def test_preflight_matches_mismatch_probe_row_selection(
     assert events == expected
 
 
-def test_preflight_reports_purge_counts_on_stderr(tmp_path, preflight_launch, capsys):
+def test_preflight_emits_snapshot_counts_at_info_level(tmp_path, preflight_launch, capsys):
     path, _ = _write_preflight_task(tmp_path, "daytona_actor")
     launch, _ = preflight_launch
     handler = logger.add(sys.stderr, level="INFO")

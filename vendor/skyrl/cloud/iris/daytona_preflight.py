@@ -3,7 +3,6 @@
 import asyncio
 from argparse import Namespace
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from itertools import chain
 from typing import Any, Never
 
 from loguru import logger
@@ -127,7 +126,9 @@ def _runs_evaluation(config: DictConfig, *, probe_only: bool) -> bool:
     for callback in trainer.callbacks:
         if callback.get("type") != "evaluation":
             continue
-        if any(
+        # A final-only profile needs a positive training step. With a
+        # zero-update probe, preflight cannot assume a resumed step exists.
+        if not probe_only and any(
             (profile or {}).get("schedule") == "final"
             for profile in (callback.get("additional_evaluations") or {}).values()
         ):
@@ -137,6 +138,21 @@ def _runs_evaluation(config: DictConfig, *, probe_only: bool) -> bool:
         ):
             return True
     return False
+
+
+def _selected_rows(
+    dataset: SourceTaskDataset, trainer: DictConfig, *, eval_subset: bool, probe_count: int
+) -> Iterator[tuple[list[dict[str, Any]], str | None, Mapping[str, Any], str]]:
+    if len(dataset) < probe_count:
+        raise ValueError(
+            f"mismatch probe requested {probe_count} validation prompts but only {len(dataset)} exist"
+        )
+    yield from (dataset[index] for index in range(probe_count))
+    if eval_subset:
+        selected = select_evaluation_dataset(dataset, trainer.eval_num_prompts, trainer.seed)
+        yield from (selected[index] for index in range(len(selected)))
+    elif not probe_count:
+        yield from (dataset[index] for index in range(len(dataset)))
 
 
 def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
@@ -192,18 +208,8 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
         if credential in routed:
             continue
         dataset = SourceTaskDataset.from_config(skyrl, files, tokenizer, num_workers=1)
-        if prefix and len(dataset) < prefix:
-            raise ValueError(
-                f"mismatch probe requested {prefix} validation prompts but only {len(dataset)} exist"
-            )
-        selected = (
-            select_evaluation_dataset(dataset, skyrl.trainer.eval_num_prompts, skyrl.trainer.seed)
-            if is_eval
-            else dataset
-        )
-        rows = (selected[index] for index in range(len(selected) if is_eval or not prefix else 0))
-        probe_rows = (dataset[index] for index in range(prefix))
-        if _has_primary_daytona_route(chain(probe_rows, rows), deployment, harnesses):
+        rows = _selected_rows(dataset, skyrl.trainer, eval_subset=is_eval, probe_count=prefix)
+        if _has_primary_daytona_route(rows, deployment, harnesses):
             routed.add(credential)
             yield credential
 
