@@ -93,8 +93,7 @@ from iris.cluster.controller.projections.endpoints import EndpointsProjection
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.projections.worker_attrs import WorkerAttrsProjection
 from iris.cluster.controller.pruner import prune_old_data
-from iris.cluster.controller.reconcile import ControllerEffects, dispatch
-from iris.cluster.controller.reconcile.commit import commit_effects
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.dispatch import (
     DISPATCH_PROMOTION_RATE,
 )
@@ -109,7 +108,6 @@ from iris.cluster.controller.scheduling.scheduler import (
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.task_state_stats import TaskStateCollector
 from iris.cluster.controller.tasks import PendingKick
-from iris.cluster.controller.transition_reader import DbTransitionReader
 from iris.cluster.controller.worker_health import WorkerHealthTracker, WorkerLiveness
 from iris.cluster.endpoints import TELEMETRY_ENDPOINT_PATH
 from iris.cluster.federation.availability import Promotion, QueuedCandidate
@@ -129,6 +127,7 @@ from iris.cluster.types import (
     WorkerId,
     WorkerStatus,
     WorkerUsability,
+    is_job_finished,
 )
 from iris.managed_thread import ManagedThread, ThreadContainer, get_thread_container
 from iris.rpc import controller_pb2, job_pb2
@@ -256,6 +255,35 @@ class SchedulePhaseResult:
 
     result: ScheduleResult
     pins: list[tuple[JobName, str]]
+
+
+@dataclass(frozen=True)
+class _TickDecisions:
+    """Decisions from the tick's snapshot that still need to commit after reconciliation."""
+
+    schedule: SchedulePhaseResult | None
+    timeouts: list[TerminalDecision]
+    kicks: list[PendingKick]
+    promotions: list[Promotion]
+    expired_queued_federation: list[JobName]
+
+    def without_finished_jobs(self, finished: set[JobName]) -> "_TickDecisions":
+        """Leave jobs that reuse a finished job's name for the next snapshot."""
+        if not finished:
+            return self
+        schedule = self.schedule
+        if schedule is not None:
+            schedule = SchedulePhaseResult(
+                result=schedule.result.without_finished_jobs(finished),
+                pins=[pin for pin in schedule.pins if pin[0] not in finished],
+            )
+        return _TickDecisions(
+            schedule=schedule,
+            timeouts=[d for d in self.timeouts if d.task_id.parent not in finished],
+            kicks=[kick for kick in self.kicks if kick.task_id.parent not in finished],
+            promotions=[p for p in self.promotions if p.job_id not in finished],
+            expired_queued_federation=[job for job in self.expired_queued_federation if job not in finished],
+        )
 
 
 @dataclass
@@ -387,9 +415,10 @@ class ControllerConfig:
 class Controller:
     """Unified controller managing all components and lifecycle.
 
-    One driver thread runs the control tick — schedule -> reconcile -> autoscale
-    as phases over a single read snapshot, committed through one end-of-tick write
-    transaction — alongside the prune and checkpoint housekeeping threads.
+    One driver thread runs the control tick — schedule -> reconcile -> autoscale —
+    alongside the prune and checkpoint housekeeping threads. Reconcile commits
+    its task updates after backend I/O; remaining tick decisions commit at the
+    end of the tick.
 
     Example:
         ```python
@@ -771,7 +800,8 @@ class Controller:
         self._endpoint_service.register_system_endpoint("/system/log-server", self._log_service_address)
 
         # One driver runs schedule -> reconcile -> autoscale as phases of a single
-        # tick (one read snapshot + one end-of-tick commit). Spawned after endpoint
+        # tick (reconcile commits after backend I/O; remaining decisions commit at
+        # end-of-tick). Spawned after endpoint
         # registration because its first autoscale phase may provision buffer slices
         # whose workers query /system/log-server. In dry-run it runs the schedule
         # phase only.
@@ -1032,9 +1062,10 @@ class Controller:
     def _run_control_loop(self, stop_event: threading.Event) -> None:
         """Single driver: schedule -> reconcile -> autoscale as phases of one tick.
 
-        Each iteration builds one read snapshot, runs the phases that are due (or,
-        on a wake, a schedule-only mini-tick), applies backend-observed health, and
-        commits through a single end-of-tick write transaction. Wakes every
+        Each iteration builds a read snapshot for the phases that are due (or,
+        on a wake, a schedule-only mini-tick), commits reconcile observations
+        and worker health after backend I/O, and commits remaining tick writes
+        at the end of the tick. Wakes every
         ``poll_interval`` (the reconcile cadence) or sooner on a submit/wake, so
         the per-phase cadences match the legacy three-loop structure.
         """
@@ -1066,11 +1097,10 @@ class Controller:
         autoscale_limiter: RateLimiter,
         force_timeout_scan: bool = False,
     ) -> None:
-        """Run one control tick: one read snapshot and one write transaction.
+        """Run the control phases that are due.
 
-        Phase order is schedule -> reconcile -> autoscale. A wake runs a
-        schedule-only mini-tick; autoscale always pairs with a fresh schedule so
-        it provisions against this tick's residual demand.
+        A wake or an autoscale request also triggers scheduling. Reconciliation
+        commits first so autoscaling uses demand from jobs that remain active.
         """
         now = Timestamp.now()
 
@@ -1109,11 +1139,7 @@ class Controller:
             if scan_timeouts:
                 inputs.timeout_rows = reads.scan_execution_timeout_rows(snap)
 
-        sched_result: ScheduleResult | None = None
-        backend_pins: list[tuple[JobName, str]] = []
-        if run_schedule:
-            sched = self._schedule_phase(inputs)
-            sched_result, backend_pins = sched.result, sched.pins
+        schedule = self._schedule_phase(inputs) if run_schedule else None
 
         # Federation pass: assign queued federated jobs to peers that have room. A pure
         # decision over the tick's snapshot + the manager's reservation ledger; the
@@ -1124,23 +1150,23 @@ class Controller:
         if run_schedule and inputs.queued_federation:
             federation_promotions = self._federation.plan_federation(inputs.queued_federation)
 
-        recon_effects: ControllerEffects | None = None
+        decisions = _TickDecisions(
+            schedule=schedule,
+            timeouts=self._timeout_decisions(inputs.timeout_rows, now.epoch_ms()),
+            kicks=pending_kicks,
+            promotions=federation_promotions,
+            expired_queued_federation=inputs.expired_queued_federation,
+        )
         reaped_workers: list[WorkerId] = []
-        timeout_decisions: list[TerminalDecision] = []
         if run_reconcile:
-            timeout_decisions = self._timeout_decisions(inputs.timeout_rows, now.epoch_ms())
             assert inputs.reconcile_request is not None
             observation = self.backend.reconcile(inputs.reconcile_request)
-            application = apply_observation(
-                DbTransitionReader(self._db),
-                observation.task_updates,
-                observation.worker_health_events,
-                worker_health=self._worker_health,
-                now=Timestamp.now(),
-            )
-            recon_effects = application.effects
+            application = apply_observation(self._db, observation, self._worker_health)
             reaped_workers = application.reaped_workers
+            finished = {job_id for job_id, delta in application.effects.jobs.items() if is_job_finished(delta.state)}
+            decisions = decisions.without_finished_jobs(finished)
 
+        sched_result = decisions.schedule.result if decisions.schedule is not None else None
         auto_result: AutoscaleResult | None = None
         if run_autoscale:
             residual_demand = sched_result.residual_demand if sched_result is not None else []
@@ -1148,17 +1174,7 @@ class Controller:
                 AutoscaleRequest(residual_demand=residual_demand, worker_status=inputs.worker_status)
             )
 
-        confirmed_promotions = self._commit_tick(
-            sched_result=sched_result,
-            backend_pins=backend_pins,
-            recon_effects=recon_effects,
-            timeout_decisions=timeout_decisions,
-            pending_kicks=pending_kicks,
-            auto_result=auto_result,
-            federation_promotions=federation_promotions,
-            expired_queued_federation=inputs.expired_queued_federation,
-            now=now,
-        )
+        confirmed_promotions = self._commit_tick(decisions, auto_result, now)
 
         # Charge the reservation ledger only for promotions whose CAS committed, so a
         # promotion raced by a cancel does not hold phantom peer capacity. The sync
@@ -1173,7 +1189,7 @@ class Controller:
 
         # Force the next reconcile so workers are told to stop the kicked attempts
         # promptly instead of waiting a full reconcile interval.
-        if pending_kicks:
+        if decisions.kicks:
             self._force_reconcile = True
             self._tick_wake.set()
 
@@ -1295,23 +1311,15 @@ class Controller:
 
     def _commit_tick(
         self,
-        *,
-        sched_result: ScheduleResult | None,
-        backend_pins: list[tuple[JobName, str]],
-        recon_effects: ControllerEffects | None,
-        timeout_decisions: list[TerminalDecision],
-        pending_kicks: list[PendingKick],
+        decisions: _TickDecisions,
         auto_result: AutoscaleResult | None,
-        federation_promotions: list[Promotion],
-        expired_queued_federation: list[JobName],
         now: Timestamp,
     ) -> list[Promotion]:
-        """Apply this tick's decisions and authored effects in one write transaction.
+        """Apply this tick's scheduling, timeout, kick, and autoscaler writes in one transaction.
 
-        Order within the transaction: schedule decisions, queued-handoff timeout
-        failures, federation promotions, reconcile effects, execution-timeout
-        finalizations, administrative kicks, and autoscaler state.
-        A no-op tick opens no transaction.
+        Reconcile observations commit earlier via :func:`apply_observation`, so
+        preemptions and execution timeouts see already-finished attempts and
+        skip them. A no-op tick opens no transaction.
 
         Returns the federation promotions whose conditional CAS actually committed (a
         concurrent cancel/terminalize between the tick's read and this write drops the
@@ -1319,45 +1327,42 @@ class Controller:
         """
         autoscaler_state = auto_result.autoscaler_state if auto_result is not None else None
 
-        has_sched = sched_result is not None and bool(
-            sched_result.unschedulable or sched_result.assignments or sched_result.preemptions or backend_pins
+        schedule = decisions.schedule
+        has_sched = schedule is not None and bool(
+            schedule.result.unschedulable or schedule.result.assignments or schedule.result.evictions or schedule.pins
         )
-        has_recon = recon_effects is not None and not recon_effects.is_empty
         if not (
             has_sched
-            or has_recon
-            or timeout_decisions
-            or pending_kicks
+            or decisions.timeouts
+            or decisions.kicks
             or autoscaler_state is not None
-            or federation_promotions
-            or expired_queued_federation
+            or decisions.promotions
+            or decisions.expired_queued_federation
         ):
             return []
 
         confirmed: list[Promotion] = []
         with self._db.transaction() as cur:
-            if sched_result is not None:
-                self._commit_schedule_decisions(cur, sched_result, now, backend_pins)
+            if schedule is not None:
+                self._commit_schedule_decisions(cur, schedule.result, now, schedule.pins)
             # Fail queued handoffs past their scheduling deadline before promoting, so a
             # just-expired job's promotion CAS (guarded on job-nonterminal) rejects it.
-            for job_id in expired_queued_federation:
+            for job_id in decisions.expired_queued_federation:
                 writes.mark_federated_job_unschedulable(
                     cur,
                     job_id,
                     now_ms=now.epoch_ms(),
                     error="Scheduling timeout exceeded while queued for a federation peer",
                 )
-            for promotion in federation_promotions:
+            for promotion in decisions.promotions:
                 if writes.promote_queued_handoff(cur, promotion.job_id, promotion.peer_id):
                     confirmed.append(promotion)
-            if has_recon and recon_effects is not None:
-                commit_effects(cur, recon_effects)
-            if timeout_decisions:
-                finalize(cur, timeout_decisions, now=now)
-            if pending_kicks:
+            if decisions.timeouts:
+                finalize(cur, decisions.timeouts, now=now)
+            if decisions.kicks:
                 # Resolve after the schedule/reconcile writes so the attempt
                 # re-check sees this tick's reassignments.
-                kick_decisions = self._resolve_pending_kicks(cur, pending_kicks)
+                kick_decisions = self._resolve_pending_kicks(cur, decisions.kicks)
                 if kick_decisions:
                     finalize(cur, kick_decisions, now=now)
                     logger.info("Admin kick: finalized %d task attempt(s)", len(kick_decisions))
@@ -1384,9 +1389,9 @@ class Controller:
             finalize(cur, self._unschedulable_decisions(result.unschedulable), now=now)
         if result.assignments:
             ops.task.assign(cur, result.assignments, health=self._worker_health)
-        if result.preemptions:
-            finalize(cur, result.preemptions, now=now)
-            logger.info("Preemption pass: %d tasks preempted", len(result.preemptions))
+        if result.evictions:
+            finalize(cur, result.preemption_decisions(), now=now)
+            logger.info("Preemption pass: %d tasks preempted", len(result.evictions))
 
     def _run_scheduling(self) -> SchedulingOutcome:
         """Run one self-contained scheduling cycle (its own snapshot + commits).
@@ -1424,16 +1429,16 @@ class Controller:
             self._mark_tasks_unschedulable(result.unschedulable)
         if result.assignments:
             self._commit_assignments(result.assignments)
-        self._apply_preemptions(result.preemptions)
+        self._apply_preemptions(result.preemption_decisions())
 
         self._scheduling_diagnostics = result.diagnostics
 
-        if result.assignments or result.preemptions:
+        if result.assignments or result.evictions:
             log_event(
                 "scheduling_pass_completed",
                 "scheduler",
                 assignments=len(result.assignments),
-                preempted=len(result.preemptions),
+                preempted=len(result.evictions),
                 pending=len(context.pending_task_rows),
                 workers=len(result.scheduling_context.workers) if result.scheduling_context else 0,
             )
@@ -1551,8 +1556,8 @@ class Controller:
 
         The dispatch drain is the single DB write a Kubernetes backend needs
         before reconcile (the controller owns the write; the backend places tasks
-        itself). It runs in its own write transaction, so that tick commits twice
-        (drain + end-of-tick).
+        itself). It runs in its own write transaction before reconcile and
+        end-of-tick commits.
         """
         max_promotions = self._promotion_bucket.available
         with self._db.transaction() as cur:
