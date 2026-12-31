@@ -337,6 +337,7 @@ def decide_streams(
     unclaimed_tasks: int,
     headroom: dict[Account, int],
     handed_off: bool,
+    draining: bool = False,
     measured_running_per_worker: float | None = None,
     closed_account_roots: tuple[str, ...] = (),
     account_priority: tuple[Account, ...] = (Account.DATA, Account.EVAL),
@@ -351,6 +352,8 @@ def decide_streams(
     unqueued_spare = spare_on_unqueued_workers(route, load)
     has_pressure = has_serving_pressure(load)
     if has_pressure and unqueued_spare < route.concurrency:
+        if draining and load.kv_cache_usage < HIGH_KV:
+            return StreamDecision("serving_pressure_draining")
         if starting or one_waiting_request_below_half_load(route, load):
             return StreamDecision("serving_pressure")
         return StreamDecision("serving_pressure", fence=roots[-1:])
@@ -1699,6 +1702,7 @@ def run_pass(
             load,
             tuple(str(job.job_id) for job, _ in unfenced),
             starting=starting,
+            draining=len(active) > len(unfenced),
             unclaimed_tasks=unclaimed_tasks,
             headroom=available,
             handed_off=route in handed_off,

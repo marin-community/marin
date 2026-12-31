@@ -1021,6 +1021,26 @@ def test_rno_admits_when_unqueued_workers_can_hold_a_full_stream(
     assert decision.fence == (("existing-stream",) if reason == "serving_pressure" else ())
 
 
+def test_queue_pressure_waits_for_a_boundary_drain_before_fencing_again():
+    route = replace(MISTRAL, concurrency=8, running_per_worker=16)
+    pressured = replace(WEST_LOAD, workers=6, running=101, waiting=2, kv_cache_usage=0.15)
+    options = dict(starting=False, unclaimed_tasks=256, headroom={Account.DATA: 16}, handed_off=False)
+    roots = ("earlier-stream", "newest-stream")
+
+    first = decide_streams(route, pressured, roots, **options)
+    assert first.fence == ("newest-stream",)
+
+    during_drain = decide_streams(route, pressured, roots[:-1], draining=True, **options)
+    assert during_drain.fence == ()
+    assert during_drain.start is None
+
+    critical = decide_streams(route, replace(pressured, kv_cache_usage=0.95), roots[:-1], draining=True, **options)
+    assert critical.fence == ("earlier-stream",)
+
+    recovered = decide_streams(route, replace(pressured, running=72, waiting=0), roots[:-1], draining=True, **options)
+    assert recovered.start == Account.DATA
+
+
 def test_account_handoff_drains_only_the_closed_account():
     rl = MISTRAL.prefix + "rl-123456789abc"
     data = MISTRAL.prefix + "data-56789abcdef0"
