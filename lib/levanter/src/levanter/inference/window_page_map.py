@@ -34,14 +34,18 @@ class WindowPageMap(eqx.Module):
     window_to_logical: jax.Array
     next_slot: jax.Array
     window: int = eqx.field(static=True)
+    ranks: int = eqx.field(static=True)
 
     @staticmethod
-    def init(logical_pages: int, window_pages: int, window: int) -> "WindowPageMap":
+    def init(logical_pages: int, window_pages: int, window: int, *, ranks: int = 1) -> "WindowPageMap":
+        if ranks < 1 or logical_pages % ranks or window_pages % ranks:
+            raise ValueError("Window page capacities must divide evenly across KV ranks")
         return WindowPageMap(
             jnp.full(logical_pages, INVALID, jnp.int32),
             jnp.full(window_pages, INVALID, jnp.int32),
-            jnp.asarray(0, jnp.int32),
+            jnp.zeros(ranks, jnp.int32),
             window,
+            ranks,
         )
 
     @property
@@ -54,7 +58,7 @@ class WindowPageMap(eqx.Module):
         return jnp.sum(available, dtype=jnp.int32)
 
     def reset(self) -> "WindowPageMap":
-        return self.init(self.logical_to_window.size, self.num_window_pages, self.window)
+        return self.init(self.logical_to_window.size, self.num_window_pages, self.window, ranks=self.ranks)
 
     def remap(self, sequences: SequenceTable, batch: PageBatchInfo) -> tuple["WindowPageMap", PageBatchInfo]:
         """Allocate slots for this batch's writes and map its page references.
@@ -84,22 +88,32 @@ class WindowPageMap(eqx.Module):
 
     def _allocate(self, sequences: SequenceTable, batch: PageBatchInfo, missing_pages: jax.Array) -> "WindowPageMap":
         global_pages = self.logical_to_window.size
-        compact_pages = self.num_window_pages
+        slots_per_rank = self.num_window_pages // self.ranks
         missing = jnp.zeros(global_pages, jnp.bool_).at[missing_pages].set(True, mode="drop")
-        rank = jnp.arange(compact_pages, dtype=jnp.int32)
-        ordered_slots = (rank + self.next_slot) % compact_pages
+        # Each row is a rank's eviction queue. Keep global page IDs for both lookup tables.
+        offsets = jnp.arange(slots_per_rank, dtype=jnp.int32)
+        ranks = jnp.arange(self.ranks, dtype=jnp.int32)
+        ordered_slots = ranks[:, None] * slots_per_rank + (offsets + self.next_slot[:, None]) % slots_per_rank
         owners = self.window_to_logical[ordered_slots]
         available = self._available_window_slots(sequences, batch, owners)
-        count = jnp.sum(missing, dtype=jnp.int32)
-        count = eqx.error_if(count, count > jnp.sum(available), "Out of sliding-window KV pages")
-        new_owners = purge_raw(jnp.arange(global_pages, dtype=jnp.int32), ~missing, max_nnz=compact_pages)
-        selected = jnp.where(rank < count, purge_raw(ordered_slots, ~available, max_nnz=compact_pages), INVALID)
+        missing = missing.reshape(self.ranks, -1)
+        count = jnp.sum(missing, axis=1, dtype=jnp.int32)
+        count = eqx.error_if(count, count > jnp.sum(available, axis=1), "Out of sliding-window KV pages")
+
+        def candidates(ids, mask):
+            return purge_raw(ids, ~mask, max_nnz=slots_per_rank)
+
+        logical_ids = jnp.arange(global_pages, dtype=jnp.int32).reshape(missing.shape)
+        new_owners = jax.vmap(candidates)(logical_ids, missing)
+        slots = jax.vmap(candidates)(ordered_slots, available)
+        selected = jnp.where(offsets < count[:, None], slots, INVALID)
 
         evicted = self.window_to_logical.at[selected].get(mode="fill", fill_value=INVALID)
         placements = self.logical_to_window.at[evicted].set(INVALID, mode="drop")
         placements = placements.at[new_owners].set(selected, mode="drop")
         reverse = self.window_to_logical.at[selected].set(new_owners, mode="drop")
-        next_slot = (selected[count - 1] + 1) % compact_pages
+        last = selected[ranks, jnp.maximum(count - 1, 0)]
+        next_slot = jnp.where(count > 0, (last + 1) % slots_per_rank, self.next_slot)
         return dataclasses.replace(self, logical_to_window=placements, window_to_logical=reverse, next_slot=next_slot)
 
     def _available_window_slots(self, sequences: SequenceTable, batch: PageBatchInfo, owners: jax.Array) -> jax.Array:
