@@ -215,6 +215,39 @@ services:
 
 MAIN_OVERRIDE_COMPOSE = "environment/docker-compose.yaml"
 
+COMPOSE_MAIN_BUILD_ARGS = {
+    "task.toml": (
+        """\
+version = "1.3"
+
+[verifier]
+timeout_sec = 600.0
+
+[agent]
+timeout_sec = 3600.0
+network_mode = "no-network"
+
+[environment]
+cpus = 1
+memory_mb = 2048
+storage_mb = 10240
+network_mode = "no-network"
+"""
+    ),
+    "instruction.md": "Write the answer to /app/answer.txt.\n",
+    "environment/Dockerfile": "FROM ubuntu:24.04\nWORKDIR /app\n",
+    "environment/docker-compose.yaml": (
+        """\
+services:
+  main:
+    build:
+      args:
+        REGISTRY: ${REGISTRY:-https://registry.example}
+"""
+    ),
+    "tests/test.sh": "#!/bin/bash\necho 1 > /logs/verifier/reward.txt\n",
+}
+
 COMPOSE_MAIN_OVERRIDE = {
     "task.toml": (
         """\
@@ -490,6 +523,42 @@ def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_pat
     lowered = lower(write_package(tmp_path, "package", files))
 
     assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
+
+
+def test_compose_main_build_mapping_without_a_context_builds_the_environment_directory(tmp_path):
+    lowered = lower(write_package(tmp_path, "compose-build-args", COMPOSE_MAIN_BUILD_ARGS))
+
+    agent = lowered.task.environment_requirements
+    assert agent.docker_image is None
+    assert build_file(agent, "Dockerfile") == f"FROM {pinned('ubuntu:24.04')}\nWORKDIR /app\n"
+
+
+@pytest.mark.parametrize(
+    "fixture,path,replacement,reason",
+    [
+        (
+            COMPOSE_MAIN_BUILD_ARGS,
+            "environment/docker-compose.yaml",
+            ("${REGISTRY:-https://registry.example}", "https://registry.example"),
+            "Compose build arguments REGISTRY set a literal value",
+        ),
+        (
+            COMPOSE_SIDECAR,
+            "environment/docker-compose.yaml",
+            (
+                "    build:\n      context: tools\n",
+                "    build:\n      context: tools\n      args:\n        MODE: fast\n",
+            ),
+            "Compose build arguments MODE set a literal value",
+        ),
+    ],
+    ids=["main", "sidecar"],
+)
+def test_compose_build_argument_with_a_literal_value_is_rejected(tmp_path, fixture, path, replacement, reason):
+    directory = write_package(tmp_path, "package", replaced(fixture, path, *replacement))
+
+    with pytest.raises(UnsupportedHarborFeature, match=re.escape(reason)):
+        lower(directory)
 
 
 @pytest.mark.parametrize(

@@ -5,7 +5,8 @@
 
 CLI-Gym and Nemotron-RL-Finance-Tool-Calling are prebuilt canonical TaskSpec releases at their full
 upstream training splits. ProgramGym-1648 is a CurationRecipe that lowers all 1,648 pinned upstream
-Harbor task packages with the importer's own environment, verifier and reward semantics.
+Harbor task packages with the importer's own environment, verifier and reward semantics, rewritten to
+run offline (``programgym``).
 """
 
 from functools import partial
@@ -14,7 +15,8 @@ from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.models import IntendedUse
 
-from experiments.post_training.task_curation.datasets.harbor_cohorts import REGISTRY_HOSTS, convert_package
+from experiments.post_training.task_curation.datasets.harbor_cohorts import REGISTRY_HOSTS
+from experiments.post_training.task_curation.datasets.programgym import convert as convert_programgym
 from experiments.post_training.task_curation.datasets.seed155_pin_release import (
     PRODUCER_REF,
     REPAIR_COMMIT,
@@ -27,7 +29,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 RELEASE_VERSION = "2026.12.24.2"
 REPIN_RELEASE_VERSION = "2026.12.25.2"
-PROGRAMGYM_VERSION = "2026.12.25.3"
+PROGRAMGYM_VERSION = "2026.12.31.1"
 RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 BUILD_PATH = "Pinned repaired #155 rollout TaskSpec release"
 
@@ -60,7 +62,7 @@ def _programgym() -> RlDataSource[CurationRecipe]:
         config=CurationRecipe(
             name="programgym-programgym-1648",
             source=HarborRepoSource(PROGRAMGYM_REPO, PROGRAMGYM_REVISION, read=package_rows),
-            convert=convert_package,
+            convert=convert_programgym,
             version=PROGRAMGYM_VERSION,
             intended_use=IntendedUse.TRAIN,
             web_hosts=REGISTRY_HOSTS,
@@ -87,7 +89,12 @@ def _programgym() -> RlDataSource[CurationRecipe]:
             notes=(
                 "Full upstream release of ProgramGym/programgym-1648: all 1,648 pinned Harbor task packages"
                 " are lowered with the Harbor importer's own instruction, environment, tests and timeouts."
-                " The four-case #155 manifest selection is recorded as provenance only, not the population"
+                " The packages' agent allowlist names only the model endpoints ProgramGym's own in-sandbox"
+                " agent loop calls, and their Compose build arguments restate the Dockerfiles' own mirror"
+                " defaults, so conversion rewrites the agent and environment network declarations to"
+                " no-network: the agent works offline from the shipped binary and the separate verifier"
+                " grades offline from its own tests image. The four-case #155 manifest selection is"
+                " recorded as provenance only, not the population"
                 f" cap. Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}."
             ),
         ),
