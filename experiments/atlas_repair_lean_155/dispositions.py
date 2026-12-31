@@ -120,6 +120,10 @@ def join(pool_document: dict, cohort_document: dict) -> list[KeyDisposition]:
 def manifest(joined: list[KeyDisposition], pool_document: dict, cohort_document: dict) -> dict:
     """The handoff document: the counts, one key list per disposition, and every row's evidence."""
     counts = Counter(entry.disposition for entry in joined)
+    keys = {
+        disposition.value: [entry.key for entry in joined if entry.disposition == disposition]
+        for disposition in Disposition
+    }
     by_source: dict[str, Counter] = {}
     for entry in joined:
         by_source.setdefault(entry.source, Counter())[entry.disposition] += 1
@@ -133,9 +137,9 @@ def manifest(joined: list[KeyDisposition], pool_document: dict, cohort_document:
         },
         "counts": dict(counts),
         "by_source": {source: dict(counts) for source, counts in by_source.items()},
-        "keys": {
-            disposition.value: [entry.key for entry in joined if entry.disposition == disposition]
-            for disposition in Disposition
+        "keys": keys,
+        "distinct_keys": {
+            disposition.value: len(set(disposition_keys)) for disposition, disposition_keys in keys.items()
         },
         "rows": [entry.document() for entry in joined],
     }
@@ -156,6 +160,7 @@ def main() -> None:
         json.dumps(
             {
                 "counts": document["counts"],
+                "distinct_keys": document["distinct_keys"],
                 "by_source": document["by_source"],
                 "source_defect_keys": document["keys"]["source_defect"],
             },
