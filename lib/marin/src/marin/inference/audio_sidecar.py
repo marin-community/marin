@@ -52,7 +52,7 @@ _BACKEND_REQUIREMENTS: dict[AudioTtsBackend, tuple[str, ...]] = {
     AudioTtsBackend.KOKORO: ("kokoro>=0.9.4", "pip", "torch"),
 }
 
-_CUDA_TORCH_BACKEND = "cu130"
+_CUDA_PYTORCH_INDEX = "https://download.pytorch.org/whl/cu130"
 
 _STT_REQUIREMENTS: tuple[str, ...] = ("transformers>=4.48", "accelerate", "torch")
 _HEALTH_POLL_SECONDS = 1.0
@@ -136,8 +136,9 @@ def build_audio_sidecar_command(
     """Construct the isolated ``uv run`` command for the audio sidecar."""
     cmd = ["uv", "run", "--no-project", "--python", WORKER_PYTHON_VERSION]
     if sys.platform == "linux" and effective_device.startswith("cuda"):
-        # Pin CUDA 13 wheels on Linux GPU hosts (including aarch64 GB200) so uv does not pull CPU-only torch.
-        cmd.extend(["--torch-backend", _CUDA_TORCH_BACKEND])
+        # Add the CUDA 13 PyTorch index on Linux GPU hosts (including aarch64 GB200)
+        # so uv resolves CUDA-enabled torch wheels instead of CPU-only aarch64 wheels.
+        cmd.extend(["--index", _CUDA_PYTORCH_INDEX, "--index-strategy", "unsafe-best-match"])
     for req in _sidecar_requirements(config):
         cmd.extend(["--with", req])
     cmd.extend(["--", "python", str(_audio_server_script()), "--host", host, "--port", str(port)])
