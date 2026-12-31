@@ -17,7 +17,7 @@ import pytest
 from rigging import telemetry
 from rigging.telemetry.probes import nccl, nccl_client, nccl_ras, nvidia
 from rigging.telemetry.probes.runner import MAX_OUTPUT_BYTES, BoundedCommandRunner, CommandStatus
-from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload
+from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload, use_telemetry_transport
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def reset_telemetry() -> Iterator[None]:
 
 def _configure(monkeypatch: pytest.MonkeyPatch) -> RecordingTelemetryTransport:
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(
         endpoint="http://finelog.test/v1/telemetry",
         service="probe-test",
@@ -566,11 +566,14 @@ def test_shutdown_cancels_and_reaps_active_probe_processes(
 ) -> None:
     nvidia_pid = tmp_path / "nvidia.pid"
     nccl_pid = tmp_path / "nccl.pid"
+    # The child renames its pid file into place, so the file appears only with the complete pid.
     blocking_source = """
 import os
 import pathlib
 import threading
-pathlib.Path(os.environ['PROBE_PID_PATH']).write_text(str(os.getpid()))
+pid_path = pathlib.Path(os.environ['PROBE_PID_PATH'])
+pid_path.with_suffix('.tmp').write_text(str(os.getpid()))
+pid_path.with_suffix('.tmp').replace(pid_path)
 threading.Event().wait(60)
 """
     _executable(tmp_path / "nvidia-smi", blocking_source)

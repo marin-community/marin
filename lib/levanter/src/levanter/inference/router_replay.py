@@ -26,11 +26,21 @@ def read_router_replay(
     response: inference_pb2.GenerateResponse, choice_index: int, input_ids: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return expert IDs and the validity mask for exact learner input tokens."""
-    choice = response.choices[choice_index]
+    """Read one complete output. Attach the first response's prompt info to later choices."""
+    choice = response.outputs
+    if not response.HasField("outputs") or choice.index != choice_index:
+        raise ValueError("Missing choice in generation response")
+    prompt = response.prompt_info
+    if (
+        not prompt.token_ids
+        or prompt.num_prompt_tokens != len(prompt.token_ids)
+        or choice.num_tokens != len(choice.token_ids)
+    ):
+        raise ValueError("Rollout requires complete prompt and output token IDs")
     if not choice.HasField("router_replay"):
         raise ValueError("Response has no captured routes for this choice")
 
-    tokens = [*response.prompt_token_ids, *choice.token_ids]
+    tokens = [*prompt.token_ids, *choice.token_ids]
     if input_ids.ndim != 1 or not np.array_equal(tokens, input_ids):
         raise ValueError("Captured token IDs differ from the learner input")
 

@@ -57,12 +57,13 @@ def test_snowball_publication_reconstructs_experts_dense_and_router_precision():
     mesh = compact_grug_mesh(expert_axis_size=1)
     model = _compute_model(mesh)
     publication = SnowballPublication(model, mesh)
-    metadata = publication.inventory(3)
+    metadata = publication.inventory()
     # A long-lived Trainer leaves this global mesh active across child IPC
     # commands. Extracting a local expert must not inherit the global devices.
     with jax.set_mesh(mesh):
         payloads = _read(publication, model, 3)
     assert set(metadata["devices"]) == set(range(jax.device_count()))
+    assert metadata["payload_order"] == tuple((payload["root"], payload["key"]) for payload in payloads)
     assert len({payload["key"] for payload in payloads}) == len(payloads)
     assert all(payload["version"] == 3 and len(payload["data"]) <= MAX_PUBLICATION_BYTES for payload in payloads)
 

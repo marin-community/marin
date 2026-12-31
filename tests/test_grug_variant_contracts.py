@@ -38,7 +38,7 @@ from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh, compact_grug_mesh_shape
 from levanter.schedule import BatchSchedule
-from levanter.testing.devices import use_test_devices
+from levanter.testing.devices import use_cpu_devices, use_test_devices
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.trainer import TrainerConfig
 
@@ -276,6 +276,37 @@ def _small_model_config(model_config_cls, *, vocab_size: int, seq_len: int):
     return model_config_cls(**kwargs)
 
 
+@pytest.mark.parametrize("variant", ["base", "moe", "fast_track", "moe_hero_fsdp", "moe_hero_ep"])
+def test_grug_tagged_eval_loss_is_invariant_to_uniform_weight_scaling(variant):
+    train_module = importlib.import_module(_variant_module_name(variant, "train"))
+    model_module = importlib.import_module(_variant_module_name(variant, "model"))
+    config = _small_model_config(model_module.GrugModelConfig, vocab_size=64, seq_len=8)
+    precision = {"mp": jmp.get_policy("f32")} if variant in {"fast_track", "moe_hero_ep"} else {}
+
+    with use_cpu_devices(1):
+        mesh = compact_grug_mesh()
+        with jax.set_mesh(mesh):
+            example = GrugLmExample.causal(jnp.arange(1, config.max_seq_len + 1, dtype=jnp.int32))
+            half_weight = dataclasses.replace(example, loss_weight=example.loss_weight * 0.5)
+            data = LmDataConfig(
+                components={
+                    tag: DirectDatasetComponent({"validation": ListAsyncDataset([tagged_example])})
+                    for tag, tagged_example in (("unit", example), ("half", half_weight))
+                }
+            )
+            transformer = model_module.Transformer.init(config, key=jax.random.key(1))
+            evaluator = train_module.build_tagged_evaluator(
+                data_config=data,
+                max_seq_len=config.max_seq_len,
+                mesh=mesh,
+                eval_cfg=train_module.GrugEvalConfig(eval_batch_size=1, compute_bpb=False),
+                **precision,
+            )
+            assert evaluator is not None
+            losses = evaluator.evaluate(transformer).tag_micro_losses
+    np.testing.assert_allclose(losses["half"], losses["unit"], rtol=1e-6)
+
+
 @pytest.mark.parametrize(
     "variant",
     _discover_grug_variants_with_model_and_train(),
@@ -419,7 +450,7 @@ async def test_grug_moe_tagged_evaluator_shuffles_by_default():
     assert evaluator is not None
 
     loaded = await evaluator.loader.data_store.get_batch(list(range(len(examples))))
-    loaded_ids = [int(example.tokens.array[0].item()) for example, _ in loaded]
+    loaded_ids = [int(example.tokens[0].item()) for example, _ in loaded]
 
     assert loaded_ids != list(range(len(examples)))
     assert sorted(loaded_ids) == list(range(len(examples)))

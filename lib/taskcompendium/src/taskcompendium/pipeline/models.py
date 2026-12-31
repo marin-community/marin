@@ -121,14 +121,17 @@ class Controls:
     known-invalid submission, which must score zero unless ``negative_reward(task)`` supplies the
     expected partial reward. When neither callable supplies a submission,
     the task is graded on an empty submission, which must score zero; a sandbox grader grades it in
-    a fresh grading machine. ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use
+    a fresh grading machine. Judge-graded tasks use
     the campaign's explicit remote judge connection rather than a network-denied grading machine.
     """
 
     golden: Callable[[TaskSpec], ControlSubmission | None] | None = None
     negative: Callable[[TaskSpec], ControlSubmission | None] | None = None
     memory_mb: int = 512
+    """Memory requested for image and simulated controls. Native package controls use the worker's limits."""
     negative_reward: Callable[[TaskSpec], float] | None = None
+    storage_mb: int | None = None
+    """Default disk size in MiB for image-backed task and grader machines. None uses the backend default."""
 
 
 @dataclass(frozen=True)
@@ -221,10 +224,14 @@ class VerificationReport:
 
 @dataclass(frozen=True)
 class CheckSuite:
+    """Control execution and its report metadata. Runtime parameters are used for trial identity."""
+
     id: str
     revision: str
     parameters: Mapping[str, Any]
     run: Callable[[TaskSpec], VerificationReport]
+    runtime_parameters: Mapping[str, Any] = field(default_factory=dict)
+    reuse_trials: bool = True
 
 
 class Quality(StrEnum):

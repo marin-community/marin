@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from finelog.rpc import logging_pb2
+from pyarrow import Table
 from rigging.timing import Deadline, Duration
 
 from iris.cluster.types import EndpointAccess, Entrypoint, JobName, TaskAttempt
@@ -19,6 +20,8 @@ class ClusterClient(Protocol):
     RemoteClusterClient satisfies this protocol, enabling callers to depend
     on the interface rather than concrete types.
     """
+
+    def query_finelog(self, sql: str, *, max_rows: int) -> Table: ...
 
     def submit_job(
         self,
@@ -44,6 +47,8 @@ class ClusterClient(Protocol):
         egress_policy: job_pb2.EgressPolicy = job_pb2.EGRESS_POLICY_UNSPECIFIED,
         egress_allow: Sequence[job_pb2.EgressRule] = (),
         submit_argv: list[str] | None = None,
+        tags: job_pb2.JobTags | None = None,
+        description: str | None = None,
     ) -> JobName: ...
 
     def get_job_status(self, job_id: JobName) -> job_pb2.JobStatus: ...

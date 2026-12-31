@@ -52,9 +52,7 @@ def prepare_rollout_policy_batch(
 
     for row, rollout in enumerate(rollouts):
         result = rollout.response
-        if not 0 <= rollout.choice < len(result.choices):
-            raise ValueError("Missing choice in generation response")
-        choice = result.choices[rollout.choice]
+        choice = result.outputs
         if choice.policy_id != policy_id:
             raise ValueError("Rollout does not belong to the expected policy")
         if result.logprob_mode != inference_pb2.LOGPROB_MODE_POLICY:
@@ -68,7 +66,7 @@ def prepare_rollout_policy_batch(
         if ids.shape != (model.config.num_layers, positions.size, model.config.num_experts_per_token):
             raise ValueError("Captured expert routes do not match the Snowball model dimensions")
         generated = len(choice.token_ids)
-        scores = np.asarray(choice.policy_logprobs, dtype=np.float32)
+        scores = np.asarray(choice.logprobs, dtype=np.float32)
         if (
             scores.size != generated
             or not 0 < generated < positions.size

@@ -25,11 +25,14 @@ name or place the work, such as the job name, user, `task_image` and
 the constraint keys.
 `task_image` is an image reference (`registry/path:tag`), which is needed to
 know what ran; a container runtime rejects credentials in a reference, and
-registry auth comes from the node's credential helper. There are two
-exceptions, both below: the free-text `error` and `status_message` columns,
-redacted, and the launch's git identity, read from the environment into the
-`provenance_*` columns. Rows are kept forever, so any other column that fails
-the rule is left out, not redacted and kept.
+registry auth comes from the node's credential helper. There are three
+exceptions: the free-text `error` and `status_message` columns, redacted; the
+launch's git identity, read from the environment into the `provenance_*`
+columns (both described below); and a job's tags and description. Job tags (`job_config.tags_json`, copied to
+`iris.controller_db__job_config.tags`) and the description (`job_config.description`) are user-written but exist for reporting, so
+they are copied as written, without redaction; never put credentials or
+sensitive content in either. Rows are kept forever, so any other
+column that fails the rule is left out, not redacted and kept.
 
 Not copied, all from `job_config`:
 
@@ -52,6 +55,7 @@ Copied columns that differ from the controller DB:
 | `iris.controller_db__jobs.placement` | The DB's `jobs.cluster` ("local" or the peer the job was handed to), renamed because `cluster` here is the writing controller |
 | `iris.controller_db__job_config.accelerator_*` | Added: the device request flattened (below) |
 | `iris.controller_db__job_config.provenance_*` | Added: four fields of `environment_json`'s `MARIN_PROVENANCE` (below) |
+| `iris.controller_db__job_config.tags` | `job_config.tags_json`, renamed; copied as written |
 | `iris.controller_db__tasks.placement` | The DB's `tasks.cluster`, as for jobs |
 | `iris.controller_db__tasks.task_submitted_at` | The DB's `tasks.submitted_at_ms`, renamed because `submitted_at_ms` here is the job key |
 
@@ -130,12 +134,16 @@ or `v5p-64`) and `accelerators_per_task`, counted as the scheduler counts it. A
 CPU-only job has NULL, NULL and 0; test `accelerator_kind IS NULL` for
 CPU-only, because a TPU request without a count also has 0. The count is per
 task; multiply by `iris.controller_db__jobs.num_tasks` for the whole job. GPU-hours per root
-job over the last 7 days, from each attempt's final row. The config side has a
-longer window, because a config row is written at submit and a long job may
-have started weeks before its attempts finished:
+job over the last 7 days, from each attempt's final row, by two categories: the
+root job's (what the job tree is for) and the job's own (what that job does). They
+differ where a library tags the jobs it starts, such as an `evaluation` root
+whose model servers are `inference`, so to total compute by purpose, group by
+the root's. The config side has a longer window, because a config row is written
+at submit and a long job may have started weeks before its attempts finished:
 
 ```sql
-SELECT a.root_job_id, c.accelerator_type,
+SELECT a.root_job_id, json_get(r.tags, 'category') AS root_category,
+       json_get(c.tags, 'category') AS job_category, c.accelerator_type,
        sum(c.accelerators_per_task * (to_unixtime(a.finished_at) - to_unixtime(a.started_at))) / 3600.0 AS accelerator_hours
 FROM (
   SELECT *, row_number() OVER (PARTITION BY attempt_uid ORDER BY ts DESC, seq DESC) AS rn
@@ -146,12 +154,25 @@ JOIN "iris.controller_db__job_config" c
   ON c.cluster = a.cluster AND c.root_job_id = a.root_job_id
  AND c.root_submitted_at_ms = a.root_submitted_at_ms
  AND c.job_id = a.job_id AND c.submitted_at_ms = a.submitted_at_ms
+LEFT JOIN "iris.controller_db__job_config" r
+  ON r.cluster = a.cluster AND r.root_job_id = a.root_job_id
+ AND r.root_submitted_at_ms = a.root_submitted_at_ms
+ AND r.job_id = a.root_job_id AND r.submitted_at_ms = a.root_submitted_at_ms
+ AND r.ts >= now() - INTERVAL '37 days'
 WHERE a.rn = 1 AND a.started_at IS NOT NULL AND a.finished_at IS NOT NULL
   AND c.accelerator_kind = 'gpu'
   AND c.ts >= now() - INTERVAL '37 days'
-GROUP BY a.root_job_id, c.accelerator_type
+GROUP BY a.root_job_id, json_get(r.tags, 'category'), json_get(c.tags, 'category'), c.accelerator_type
 ORDER BY accelerator_hours DESC;
 ```
+
+`iris.controller_db__job_config.tags` holds the job's tags as a JSON object
+(keys `category` and `gh_issue`; `json_get(tags, 'category')`),
+copied as written with the category as its `JobCategory` value (`pre-training`) and
+`gh_issue` as the issue URL (`https://github.com/<owner>/<repo>/issues/<n>`), or NULL for an untagged job; jobs submitted before tags existed are
+untagged. `description` is the job's own free-form description, copied as
+written, or NULL; a child job does not carry its parent's, so join to the root
+job's config row for a job tree's purpose.
 
 `error` is not truncated, but token-like strings in it are redacted (see
 **Free text** above).

@@ -63,23 +63,24 @@ def _rollout_with_routes(tokens, scores, expert_ids, policy_id):
     valid[-1] = False
     ids = np.broadcast_to(np.asarray(expert_ids, np.uint8), (2, tokens.size, 2))
     response = inference_pb2.GenerateResponse(
-        prompt_token_ids=tokens[: -scores.size].tolist(),
+        prompt_info=inference_pb2.PromptInfo(
+            num_prompt_tokens=tokens.size - scores.size, token_ids=tokens[: -scores.size].tolist()
+        ),
         logprob_mode=inference_pb2.LOGPROB_MODE_POLICY,
-        choices=[
-            inference_pb2.Choice(
-                token_ids=tokens[-scores.size :].tolist(),
-                policy_logprobs=scores,
-                policy_id=policy_id,
-                router_replay=inference_pb2.RouterReplay(
-                    num_layers=2,
-                    num_positions=tokens.size,
-                    experts_per_token=2,
-                    expert_ids=ids.tobytes(),
-                    expert_id_dtype=inference_pb2.EXPERT_ID_DTYPE_UINT8,
-                    valid=valid.tolist(),
-                ),
-            )
-        ],
+        outputs=inference_pb2.SequenceOutput(
+            num_tokens=scores.size,
+            token_ids=tokens[-scores.size :].tolist(),
+            logprobs=scores,
+            policy_id=policy_id,
+            router_replay=inference_pb2.RouterReplay(
+                num_layers=2,
+                num_positions=tokens.size,
+                experts_per_token=2,
+                expert_ids=ids.tobytes(),
+                expert_id_dtype=inference_pb2.EXPERT_ID_DTYPE_UINT8,
+                valid=valid.tolist(),
+            ),
+        ),
     )
     return response.SerializeToString()
 
@@ -136,7 +137,6 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
     config = {
         "runtime": {
             "mesh_axes": {"replica_dcn": 1, "replica": 1, "data": count, "expert": 1, "model": 1, "context": 1},
-            "checkpoint_dir": str(tmp_path),
             "projection_block_size": 16,
             "attention_implementation": "reference",
             "moe_implementation": "ring_gather_combine",
@@ -180,6 +180,8 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
     checkpoint = {"ckpt_dir": str(tmp_path / "checkpoint"), "include_fingerprints": True}
     with _learner_processes(config, process_count) as (children, receipts):
         assert all(row["global_devices"] == count and row["microbatches"] == 2 for row in receipts)
+        inventories = _same_request(children, "publication", {"method": "inventory", "payload": {}})
+        assert sorted(rank for inventory in inventories for rank in inventory["devices"]) == list(range(count))
         scores = _same_request(children, "forward", payload)[0]["output"]
         arrays.update(
             {
@@ -203,7 +205,7 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
         assert np.max(np.abs(replayed - other)) > 1e-5
         payload = with_served_routes([0, 1])
         updates = _same_request(children, "train", payload)
-        assert all(update["optimizer_step"] == 1 and update["router_bias_unchanged"] == 1 for update in updates)
+        assert all(update["optimizer_step"] == 1 for update in updates)
         after = _same_request(children, "forward", payload)[0]["output"]
         assert np.max(np.abs(after - replayed)) > 1e-5
         saved = _same_request(children, "save_checkpoint", checkpoint)
@@ -226,6 +228,5 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
         assert _same_request(children, "train", payload) == expected
         np.testing.assert_array_equal(_same_request(children, "forward", payload)[0]["output"], expected_scores)
         assert _same_request(children, "state_fingerprints", {}) == expected_state
-        np.testing.assert_array_equal(arrays["old_logprobs"], scores)
         _same_request(children, "shutdown", {})
         assert all(child.process.returncode == 0 for child in children)

@@ -1,7 +1,7 @@
 {
   "uid": "marin-storage",
   "title": "Storage",
-  "description": "Hourly CoreWeave object-storage usage and live zone quotas.",
+  "description": "CoreWeave object-storage usage and live zone quotas from the CoreWeave Prometheus API.",
   "tags": [
     "marin",
     "storage"
@@ -44,10 +44,10 @@
       "id": 1,
       "type": "timeseries",
       "title": "CoreWeave object storage by bucket",
-      "description": "Current bytes in each CoreWeave bucket, recorded once each hour.",
+      "description": "Current bytes in each CoreWeave bucket of the STANDARD storage class.",
       "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "finelog-marin"
+        "type": "prometheus",
+        "uid": "coreweave-observe"
       },
       "gridPos": {
         "h": 12,
@@ -55,6 +55,7 @@
         "x": 0,
         "y": 0
       },
+      "interval": "1h",
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
@@ -86,45 +87,15 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
-          "url": "/query",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "sql",
-                "value": "SELECT observed_at AS t, zone || ' / ' || bucket AS series, value_bytes AS value FROM (SELECT observed_at, provider, metric, zone, bucket, storage_class, value_bytes, ROW_NUMBER() OVER (PARTITION BY observed_at, provider, metric, zone, bucket, storage_class ORDER BY seq DESC) AS rn FROM \"storage.usage\" WHERE provider = 'coreweave' AND metric = 'used_bytes' AND observed_at >= {{from}} AND observed_at < {{to}}) WHERE rn = 1 ORDER BY 1, 2"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              }
-            ]
+          "datasource": {
+            "type": "prometheus",
+            "uid": "coreweave-observe"
           },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "editorMode": "code",
+          "expr": "sum by (zone, bucket_name) (billing:object_storage_used_bytes:total{storage_class=\"STANDARD\"})",
+          "legendFormat": "{{zone}} / {{bucket_name}}",
+          "range": true,
+          "instant": false
         }
       ]
     },
@@ -134,8 +105,8 @@
       "title": "CoreWeave zone quota usage",
       "description": "Total bucket bytes divided by the live CoreWeave quota for each zone.",
       "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "finelog-marin"
+        "type": "prometheus",
+        "uid": "coreweave-observe"
       },
       "gridPos": {
         "h": 12,
@@ -143,6 +114,7 @@
         "x": 0,
         "y": 12
       },
+      "interval": "1h",
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
@@ -191,45 +163,15 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
-          "url": "/query",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "sql",
-                "value": "WITH snapshots AS (SELECT collected_at, metric, zone, bucket, storage_class, value_bytes, ROW_NUMBER() OVER (PARTITION BY collected_at, provider, metric, zone, bucket, storage_class ORDER BY seq DESC) AS rn FROM \"storage.usage\" WHERE provider = 'coreweave' AND metric IN ('used_bytes', 'quota_bytes') AND collected_at >= {{from}} AND collected_at < {{to}}), totals AS (SELECT collected_at, zone, storage_class, SUM(value_bytes) FILTER (WHERE metric = 'used_bytes') AS usage_bytes, MAX(value_bytes) FILTER (WHERE metric = 'quota_bytes') AS quota_bytes FROM snapshots WHERE rn = 1 GROUP BY collected_at, zone, storage_class) SELECT collected_at AS t, zone AS series, usage_bytes / NULLIF(quota_bytes, 0) AS value FROM totals ORDER BY 1, 2"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              }
-            ]
+          "datasource": {
+            "type": "prometheus",
+            "uid": "coreweave-observe"
           },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "editorMode": "code",
+          "expr": "sum by (zone, storage_class) (billing:object_storage_used_bytes:total{storage_class=\"STANDARD\"}) / max by (zone, storage_class) (label_replace(cwobject_quota_info{active=\"true\", measurement_type=\"MEASUREMENT_TYPE_USAGE_BYTES\", storage_class=\"STANDARD\"}, \"zone\", \"$1\", \"quota_zone\", \"(.+)\"))",
+          "legendFormat": "{{zone}}",
+          "range": true,
+          "instant": false
         }
       ]
     }
