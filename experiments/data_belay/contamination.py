@@ -5,29 +5,27 @@
 (:mod:`marin.datakit.decon`) over the decoded documents of its train cache, reported by verdict group."""
 
 import dataclasses
+import json
 from collections.abc import Iterable, Iterator, Mapping
 from functools import cache
+from os.path import basename
 from string import ascii_uppercase
 
 import numpy as np
-import pyarrow as pa
 from levanter.store.cache import TreeCache
-from levanter.tokenizers import load_tokenizer
-from marin.datakit.decon import DeconAttributes, DeconKeys
-from marin.datakit.decon_tables import parquet_files, read_table, write_table
+from levanter.tokenizers import MarinTokenizer, load_tokenizer
+from marin.datakit.decon import DeconAttributes, DeconKeys, ScoreWorkers
+from marin.datakit.decon_tables import parquet_files, read_table
 from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import read_artifact
 from marin.execution.step_runner import StepRunner, step_is_built
 from marin.execution.step_spec import StepSpec
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
+from zephyr.writers import write_parquet_file
 
 from experiments.data_belay.judge import VERDICT_TASKS
-from experiments.datakit.decontam.config import (
-    CUTOFF,
-    GPU_SCORE_WORKERS,
-    require_decon_models,
-)
-from experiments.datakit.decontam.items import prepared_items_step
+from experiments.datakit.decontam.config import CUTOFF, require_decon_models
+from experiments.datakit.decontam.items import ItemTable, prepared_items_step
 from experiments.datakit.decontam.pair_text import text_normalize
 from experiments.datakit.reference_pipeline import (
     DEFAULT_SCALE,
@@ -60,6 +58,8 @@ ITEM_EVALS: dict[str, tuple[str, ...]] = {
 }
 SAMPLED_SETS = ("math500", "mmlu_pro")
 DOCUMENTS_PER_SHARD = 20_000
+# One cache row can hold up to 16M int32 tokens. Keep the read batch independent of the output shard.
+CACHE_READ_ROWS = 32
 DECON_DIR = "decon"
 
 
@@ -201,56 +201,106 @@ def report_marks(
     return ContaminationReport(documents, marked, CUTOFF, marks_dir, tuple(groups))
 
 
-def _documents(train_cache: str, tokenizer: str) -> Iterator[list[str]]:
-    """The train cache's documents, decoded, ``DOCUMENTS_PER_SHARD`` at a time."""
-    decoder = load_tokenizer(tokenizer)
-    cache = TreeCache.load(train_cache, {"input_ids": np.zeros((0,), dtype=np.int32)})
-    for first in range(0, len(cache), DOCUMENTS_PER_SHARD):
-        rows = cache.get_batch_sync(slice(first, min(first + DOCUMENTS_PER_SHARD, len(cache))))
-        yield [decoder.decode(row["input_ids"].tolist(), skip_special_tokens=True) for row in rows]
+def _documents(cache: TreeCache, decoder: MarinTokenizer, start: int, stop: int) -> Iterator[dict[str, str]]:
+    for first in range(start, stop, CACHE_READ_ROWS):
+        rows = cache.get_batch_sync(slice(first, min(first + CACHE_READ_ROWS, stop)))
+        for index, row in enumerate(rows, first):
+            yield {"id": str(index), "text": decoder.decode(row["input_ids"].tolist(), skip_special_tokens=True)}
+
+
+def _partition_name(index: int) -> str:
+    return f"part-{index:05d}.parquet"
 
 
 def write_documents(train_cache: str, tokenizer: str, output_path: str) -> NormalizedData:
-    """Decode the train cache into Parquet shards of ``id`` (the cache index) and ``text``."""
+    """Stream the decoded cache into the same partitions on every attempt."""
     main = prefix_join(output_path, "outputs/main")
+    decoder = load_tokenizer(tokenizer)
+    cache = TreeCache.load(train_cache, {"input_ids": np.zeros((0,), dtype=np.int32)})
     documents = 0
-    for shard, texts in enumerate(_documents(train_cache, tokenizer)):
-        ids = [str(documents + offset) for offset in range(len(texts))]
-        write_table(pa.table({"id": ids, "text": texts}), prefix_join(main, f"part-{shard:05d}.parquet"))
-        documents += len(texts)
+    for shard, start in enumerate(range(0, len(cache), DOCUMENTS_PER_SHARD)):
+        records = _documents(cache, decoder, start, min(start + DOCUMENTS_PER_SHARD, len(cache)))
+        written = write_parquet_file(records, prefix_join(main, _partition_name(shard)))
+        documents += written["count"]
     return NormalizedData(
         main_output_dir=main, dup_output_dir=prefix_join(output_path, "outputs/dup"), counters={"documents": documents}
     )
 
 
-def marked_items(attributes: DeconAttributes, documents: int) -> list[list[str]]:
-    """Each document's matched items, read from complete marks: one file per partition and one row per document."""
+def marked_items(attributes: DeconAttributes, documents: int, marks_root: str) -> Iterator[list[str]]:
+    """Read one partition at a time and check the cached output before reporting a rate."""
     paths = parquet_files(attributes.main_output_dir)
+    recovery = f"Remove the marks step directory {marks_root} and repeat the prepare command."
     if len(paths) != attributes.num_partitions:
-        raise ValueError(
-            f"{attributes.main_output_dir} holds {len(paths)} mark files for {attributes.num_partitions} partitions; "
-            "delete the marks directory to rebuild it"
-        )
-    matched = [
-        hits for path in paths for hits in read_table(path, ["matched_items"]).column("matched_items").to_pylist()
-    ]
-    if len(matched) != documents:
-        raise ValueError(f"{attributes.main_output_dir} marks {len(matched)} rows for {documents} documents")
-    return matched
+        raise ValueError(f"Found {len(paths)} mark files for {attributes.num_partitions} partitions. {recovery}")
+    expected = {_partition_name(index) for index in range(attributes.num_partitions)}
+    missing = expected - {basename(path) for path in paths}
+    if missing:
+        raise ValueError(f"Missing mark partition {min(missing)}. {recovery}")
+    rows = 0
+    for path in paths:
+        table = read_table(path, ["matched_items"])
+        rows += len(table)
+        yield from table.column("matched_items").to_pylist()
+    if rows != documents:
+        raise ValueError(f"Found {rows} mark rows for {documents} documents. {recovery}")
 
 
-def scan_cache(cache_path: str, train_cache: str, tokenizer: str, documents: int) -> ContaminationReport:
-    """Mark the documents of ``train_cache`` against the catalog's eval keys and report them by verdict group.
+def catalog_items(table: ItemTable, keys: DeconKeys) -> Iterator[Item]:
+    """Read each verdict file from the scorer's item table and verify its sealed count."""
+    if keys.items_dir != table.items_dir:
+        raise ValueError(f"Catalog keys use {keys.items_dir}, but the item report covers {table.items_dir}")
+    report = json.loads(StoragePath(table.report_path).read_text())
+    if len(report) != table.counters["evals"]:
+        raise ValueError(f"Incomplete item report at {table.report_path}")
+    for name, entry in report.items():
+        if _item_family(name) is None:
+            continue
+        path = prefix_join(keys.items_dir, f"{name}.parquet")
+        records = read_table(path, ["id", "eval", "question"])
+        expected = entry["expected_records"]
+        if len(records) != expected:
+            raise ValueError(f"{path} has {len(records)} rows, expected {expected}")
+        for row in records.to_pylist():
+            if row["eval"] != name:
+                raise ValueError(f"{path} contains a record for {row['eval']}")
+            yield Item(row["id"], name, row["question"])
 
-    The steps write under ``<cache_path>/decon`` and resume from what they already wrote.
-    """
-    worker, max_workers = DEFAULT_SCALE.pool.worker, DEFAULT_SCALE.pool.n_workers
+
+@dataclasses.dataclass(frozen=True)
+class ScanInputs:
+    keys: StepSpec
+    scored: Mapping[str, str]
+    score_workers: ScoreWorkers
+
+
+def prepare_scan(score_workers: ScoreWorkers) -> ScanInputs:
+    """Check the catalog and resolve scored IDs before tokenization or worker allocation."""
     items = prepared_items_step()
-    keys = catalog_keys_step(items, select_sources(None), worker_resources=worker, max_workers=max_workers)
     require_prebuilt_inputs([items])
+    pool = DEFAULT_SCALE.pool
+    keys = catalog_keys_step(items, select_sources(None), worker_resources=pool.worker, max_workers=pool.n_workers)
+    rebuild = "uv run python -m experiments.datakit.reference_pipeline --mode full --target decon-keys --sources all"
     if not step_is_built(keys):
-        raise RuntimeError(f"the catalog's eval keys are not built at {keys.output_path}")
+        raise RuntimeError(f"Missing catalog keys at {keys.output_path}. Run {rebuild}")
+    catalog = read_artifact(keys.output_path, DeconKeys)
+    for path in (catalog.keys_path, catalog.locators_path):
+        if not StoragePath(path).exists():
+            raise RuntimeError(f"Missing {path}. Restore the catalog step at {keys.output_path} before retrying.")
     require_decon_models()
+    table = read_artifact(items.output_path, ItemTable)
+    scored_rows = {}
+    for name in SAMPLED_SETS:
+        task = TASKS_BY_NAME[name]
+        scored_rows[name] = sampled_rows(task.repo, task.config, task.split, task.revision)
+    return ScanInputs(keys, scored_items(catalog_items(table, catalog), scored_rows), score_workers)
+
+
+def scan_cache(
+    cache_path: str, train_cache: str, tokenizer: str, documents: int, inputs: ScanInputs
+) -> ContaminationReport:
+    """Mark the training cache with the validated catalog and report matches by verdict group."""
+    pool = DEFAULT_SCALE.pool
     decon_root = prefix_join(cache_path, DECON_DIR)
     docs = StepSpec(
         name="data_belay/decon-documents",
@@ -259,11 +309,11 @@ def scan_cache(cache_path: str, train_cache: str, tokenizer: str, documents: int
     )
     steps = catalog_mark_steps(
         docs,
-        keys,
+        inputs.keys,
         MarkStepNames(scan="scan", score="score", marks="marks"),
-        worker_resources=worker,
-        max_workers=max_workers,
-        score_workers=GPU_SCORE_WORKERS,
+        worker_resources=pool.worker,
+        max_workers=pool.n_workers,
+        score_workers=inputs.score_workers,
         output_prefix=decon_root,
     )
     StepRunner().run([steps.marks], max_concurrent=1)
@@ -272,16 +322,5 @@ def scan_cache(cache_path: str, train_cache: str, tokenizer: str, documents: int
     if decoded != documents:
         raise ValueError(f"decoded {decoded} documents from {train_cache}; its stats record {documents}")
     attributes = read_artifact(steps.marks.output_path, DeconAttributes)
-    items_dir = read_artifact(keys.output_path, DeconKeys).items_dir
-    items = (
-        Item(row["id"], row["eval"], row["question"])
-        for path in parquet_files(items_dir)
-        for row in read_table(path, ["id", "eval", "question"]).to_pylist()
-    )
-    scored_rows = {}
-    for name in SAMPLED_SETS:
-        task = TASKS_BY_NAME[name]
-        scored_rows[name] = sampled_rows(task.repo, task.config, task.split, task.revision)
-    return report_marks(
-        marked_items(attributes, documents), scored_items(items, scored_rows), documents, attributes.main_output_dir
-    )
+    matches = marked_items(attributes, documents, steps.marks.output_path)
+    return report_marks(matches, inputs.scored, documents, attributes.main_output_dir)

@@ -159,7 +159,11 @@ vanilla Track's (1.1% at either without the 1% floor on a gain).
 
 ## Eval contamination
 
-Both `prepare` commands mark the train cache's documents with the Datakit catalog's decontamination steps
+Both prepare commands check the catalog keys, model directories and item counts before tokenization.
+By default, H100 workers on Iris score candidate pairs. For a local run without CUDA, add
+`--score-workers cpu` to `prepare` or `prepare-datakit`. CPU scoring can take longer.
+
+Both commands mark the train cache's documents with the Datakit catalog's decontamination steps
 ([`experiments/datakit/decontam/`](../datakit/decontam/)) at its cutoff (0.6). The steps write under `decon/` in the
 cache directory and resume from it. The command prints, and the cache manifest records, the fraction of documents that
 match a scored item of each verdict group. The item table does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or

@@ -34,8 +34,8 @@ from marin.execution.step_spec import StepSpec
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.decontam.config import (
-    CPU_SCORE_WORKERS,
     GPU_SCORE_WORKERS,
+    SCORE_WORKERS,
     require_decon_models,
 )
 from experiments.datakit.decontam.items import prepared_items_step
@@ -49,8 +49,6 @@ from experiments.datakit.reference_pipeline import (
     require_prebuilt_inputs,
     select_sources,
 )
-
-_SCORE_WORKERS = {"gpu": GPU_SCORE_WORKERS, "cpu": CPU_SCORE_WORKERS}
 
 
 class SftRegistrationRequest(SftRecord):
@@ -232,14 +230,14 @@ def main() -> None:
     parser.add_argument("--request", required=True, help="Source identity and pinned tokenizer/template JSON")
     parser.add_argument("--output-prefix")
     parser.add_argument("--keys-path", help="Pre-built DeconKeys directory (defaults to the PT reference keys step)")
-    parser.add_argument("--score-workers", choices=tuple(_SCORE_WORKERS), default="gpu")
+    parser.add_argument("--score-workers", choices=tuple(SCORE_WORKERS), default="gpu")
     parser.add_argument("--run", action="store_true")
     args = parser.parse_args()
     request = SftRegistrationRequest.model_validate_json(StoragePath(args.request).read_bytes())
     step = registration_step(
         request,
         output_prefix=args.output_prefix,
-        score_workers=_SCORE_WORKERS[args.score_workers],
+        score_workers=SCORE_WORKERS[args.score_workers],
         keys_path=args.keys_path,
     )
     print(step.output_path)

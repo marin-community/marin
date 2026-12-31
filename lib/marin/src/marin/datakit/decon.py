@@ -696,8 +696,16 @@ def mark_source(
         ),
         map_task_resources=worker_resources,
     )
+    main = prefix_join(output_path, "outputs/main")
+    expected = {os.path.basename(path) for path in files}
+    written = {os.path.basename(path) for path in parquet_files(main)}
+    if written != expected:
+        raise RuntimeError(
+            f"Incomplete marks at {output_path}. Missing {sorted(expected - written)[:5]}, "
+            f"unexpected {sorted(written - expected)[:5]}"
+        )
     return DeconAttributes(
-        main_output_dir=prefix_join(output_path, "outputs/main"),
+        main_output_dir=main,
         flagged_output_dir=prefix_join(output_path, "outputs/flagged_sample"),
         num_partitions=len(files),
         counters=dict(marked.counters),

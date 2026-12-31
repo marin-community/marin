@@ -43,6 +43,8 @@ CPU_SCORE_WORKERS = ScoreWorkers(
     resources=ResourceConfig(cpu=8, ram="16g", disk="20g"), max_workers=16, pairs_per_worker=10_000, extras=()
 )
 
+SCORE_WORKERS = {"gpu": GPU_SCORE_WORKERS, "cpu": CPU_SCORE_WORKERS}
+
 
 def decon_models() -> EncoderModels:
     """The decontamination models under the current storage prefix."""
