@@ -72,6 +72,10 @@ MAX_POLICY_ID_LENGTH = 256
 RESERVED_CHAT_TEMPLATE_KWARGS = frozenset({"add_generation_prompt", "chat_template", "return_dict", "tokenize"})
 
 
+def _valid_policy_id(policy_id: str) -> bool:
+    return 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH
+
+
 @dataclass
 class InferenceServerConfig:
     """Configuration for OpenAI-compatible inference server."""
@@ -97,6 +101,10 @@ class InferenceServerConfig:
     port: int = 0  # auto-assign port
     grpc_port: int | None = None
     """Optional exact-token gRPC listener on the same host. Use 0 for an ephemeral port."""
+
+    def __post_init__(self) -> None:
+        if self.initial_policy_id is not None and not _valid_policy_id(self.initial_policy_id):
+            raise ValueError(f"Initial policy ID must contain 1 to {MAX_POLICY_ID_LENGTH} characters")
 
 
 @dataclass
@@ -229,9 +237,7 @@ class InferenceContext:
         with self.model_lock:
             if expected_version is not None and expected_version != self._model_version:
                 raise ValueError(f"Expected model version {expected_version}, serving {self._model_version}")
-            if policy_id is not None and (
-                not 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH or policy_id in self._published_policy_ids
-            ):
+            if policy_id is not None and (not _valid_policy_id(policy_id) or policy_id in self._published_policy_ids):
                 raise ValueError("A weight update requires a new, nonempty policy ID")
 
             with (
@@ -898,7 +904,7 @@ class _GrpcInference:
         stops = [list(sequence.token_ids) for sequence in request.stop_sequences]
 
         policy_id = request.expected_policy_id if request.HasField("expected_policy_id") else None
-        if policy_id is not None and not 0 < len(policy_id) <= MAX_POLICY_ID_LENGTH:
+        if policy_id is not None and not _valid_policy_id(policy_id):
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid expected policy ID")
 
         capture_routes = request.capture_router_replay

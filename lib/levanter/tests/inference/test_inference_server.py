@@ -675,7 +675,10 @@ def test_grpc_generation_returns_exact_token_ids_and_scores(test_client):
 
 def test_grpc_generation_fences_rollouts_by_installed_policy(inference_server_config, generated_model_and_tokenizer):
     model, tokenizer = generated_model_and_tokenizer
-    server = InferenceServer.create(inference_server_config, model, tokenizer)
+    with pytest.raises(ValueError):
+        dataclasses.replace(inference_server_config, initial_policy_id="p" * 257)
+    config = dataclasses.replace(inference_server_config, initial_policy_id="policy-initial")
+    server = InferenceServer.create(config, model, tokenizer)
     try:
         with (
             TestClient(server.app),
@@ -693,6 +696,8 @@ def _assert_grpc_policy_fence(stub, server):
         )
         return stub.Generate(request, timeout=30).choices[0]
 
+    initial = generate("policy-initial")
+    assert (initial.policy_id, initial.model_version) == ("policy-initial", 0)
     assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
     first = generate("policy-a")
     assert (first.policy_id, first.model_version) == ("policy-a", 1)
