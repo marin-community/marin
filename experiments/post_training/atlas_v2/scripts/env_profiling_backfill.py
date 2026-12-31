@@ -28,7 +28,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
 from taskcompendium.models import grades_with_judge
 
-from experiments.post_training.atlas_v2.models import TaskSpec
+from experiments.post_training.atlas_v2.models import TaskSpec, slug
 from experiments.post_training.atlas_v2.stages.env_profiling import (
     DEFAULT_PROFILE_SAMPLE_SIZE,
     ControlsSandboxProbe,
@@ -51,6 +51,8 @@ DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
 PER_SANDBOX = (4, 8, 10)
 """One sandbox's declared vCPU, GiB memory and GiB disk, for the headroom estimate."""
+QUOTA_READ_ATTEMPTS = 3
+QUOTA_RETRY_SECONDS = 20.0
 
 
 def _manifest(path: str | None) -> list[dict[str, Any]]:
@@ -155,10 +157,21 @@ async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
         raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[account]}; pass the Daytona secret ref")
-    usage = await account_usage(DaytonaConnection(api_key=key), ACCOUNT_LIMITS[account])
-    report = usage_report(usage, SandboxProfile(*PER_SANDBOX))
-    region = next(iter(report["regions"].values()))
-    return int(region["max_concurrency"]["limit"]), report
+    connection = DaytonaConnection(api_key=key)
+    # The inventory paginates over a live account that other lanes churn, so a repeated sandbox
+    # in one reading is a transient race, not a quota verdict.
+    for attempt in range(QUOTA_READ_ATTEMPTS):
+        try:
+            usage = await account_usage(connection, ACCOUNT_LIMITS[account])
+        except ValueError as error:
+            if attempt == QUOTA_READ_ATTEMPTS - 1:
+                return -1, {"error": f"quota read failed: {error}"}
+            await asyncio.sleep(QUOTA_RETRY_SECONDS)
+            continue
+        report = usage_report(usage, SandboxProfile(*PER_SANDBOX))
+        region = next(iter(report["regions"].values()))
+        return int(region["max_concurrency"]["limit"]), report
+    return -1, {"error": "quota read failed"}
 
 
 def _machines() -> Any:
@@ -243,32 +256,42 @@ def main() -> None:
     parser.add_argument("--max-sources", type=int, default=None)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_PROFILE_SAMPLE_SIZE)
     parser.add_argument("--max-concurrent", type=int, default=8, help="Sandboxes one probe may open at once.")
+    parser.add_argument(
+        "--profile-prefix",
+        default=None,
+        help="Write each source's verdict here as its own immutable JSON, and resume past the ones already written.",
+    )
     args = parser.parse_args()
 
     manifest = _manifest(args.manifest_uri)
     if args.sources:
         wanted = {source.strip() for source in args.sources.split(",") if source.strip()}
         manifest = [item for item in manifest if item["source_id"] in wanted]
-    if args.max_sources is not None:
-        manifest = manifest[: args.max_sources]
-
     report: dict[str, Any] = {"mode": args.mode, "sources_in_manifest": len(manifest)}
     if args.mode == "audit":
-        results = [_logged(audit_source, item) for item in manifest]
+        audited = manifest[: args.max_sources] if args.max_sources is not None else manifest
+        results = [_logged(audit_source, item) for item in audited]
     else:
         limit, usage = asyncio.run(_daytona_limits())
-        concurrency = max(1, min(args.max_concurrent, limit))
+        # A failed quota read leaves the concurrency at the caller's cap rather than stopping the wave.
+        concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
         report["daytona_usage"] = usage
         report["sandbox_concurrency"] = concurrency
-        unsized = [item for item in manifest if audit_source(item).get("status") == "unsized"]
+        unsized = [item for item in manifest if audit_source(item).get("status", "").startswith("unsized")]
         report["unsized_sources"] = len(unsized)
+        if args.max_sources is not None:
+            unsized = unsized[: args.max_sources]
+        report["sources_profiled_target"] = len(unsized)
         results = [
-            _logged(
-                lambda source: profile_source(source, sample_size=args.sample_size, concurrency=concurrency),
+            _profile_and_record(
                 item,
+                sample_size=args.sample_size,
+                concurrency=concurrency,
+                profile_prefix=args.profile_prefix,
             )
             for item in unsized
         ]
+        report["resumed"] = sum(1 for result in results if result.get("resumed"))
 
     report["results"] = results
     report["status_counts"] = dict(sorted(_count_statuses(results).items()))
@@ -299,11 +322,39 @@ def _audit_summary(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _profile_and_record(
+    item: dict[str, Any], *, sample_size: int, concurrency: int, profile_prefix: str | None
+) -> dict[str, Any]:
+    """Profile one source and keep its verdict, skipping a source a previous wave already profiled."""
+    per_source_uri = f"{profile_prefix.rstrip('/')}/{slug(str(item['source_id']))}.json" if profile_prefix else None
+    if per_source_uri is not None and StoragePath(per_source_uri).exists():
+        stored = json.loads(StoragePath(per_source_uri).read_bytes().decode("utf-8"))
+        print(
+            f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
+            flush=True,
+        )
+        return {**stored, "resumed": True}
+    result = _logged(lambda source: profile_source(source, sample_size=sample_size, concurrency=concurrency), item)
+    if per_source_uri is not None:
+        _write_immutable_json(per_source_uri, result)
+    return result
+
+
+def _write_immutable_json(uri: str, payload: Any) -> str:
+    """Write one JSON document and refuse to overwrite an existing object."""
+    target = StoragePath(uri)
+    if target.exists():
+        raise FileExistsError(f"Refusing to overwrite {target}")
+    target.write_bytes(json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
+    return str(target)
+
+
 def _logged(inspect: Any, item: dict[str, Any]) -> dict[str, Any]:
     """Report one source's verdict as it lands, so a long wave is observable while it runs."""
     result = inspect(item)
+    fields = ("source_id", "status", "error")
     print(
-        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({k: result[k] for k in ('source_id', 'status') if k in result})}",
+        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({key: result[key] for key in fields if key in result})}",
         flush=True,
     )
     return result
