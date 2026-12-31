@@ -44,6 +44,14 @@ schedules scoring on H100 workers in the same cluster.
 
 The worker requires a registered conversion recipe and an explicit storage
 root. Converted Parquet stores the TaskCompendium task in `task_json`.
+Conversion ends with the environment-profiling substage: it grid-searches the
+smallest sandbox size (cpus, memory, disk, startup and per-turn timeouts, and
+the network policy, denied first) at which a seeded sample of the source's
+golden controls still pass and its negative controls still fail, stamps that
+size on every task's agent and grader environment, and records the grid, sample
+and per-point outcomes in the convert receipt. A machine-bearing environment
+that is still unsized fails conversion rather than falling back to a default;
+actorless tasks that need no machine stay exempt.
 Sandbox grader controls use a fresh Shellbox context for each trial. Judge
 controls use the configured LLM endpoint.
 

@@ -73,6 +73,7 @@ from experiments.post_training.atlas_v2.stages.build_env import (
 )
 from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import Decontaminator, LocalSmokeDecontaminator
+from experiments.post_training.atlas_v2.stages.env_profiling import ControlsSandboxProbe
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcJudgeClient, QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -86,6 +87,8 @@ from experiments.post_training.task_curation.sources import all_sources
 
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 DRY_RUN_JUDGE_MODEL = "atlas-v2-noop"
+CONTROL_CONCURRENCY = 8
+"""One profiling probe samples at most 8 tasks, so it never exceeds a small sandbox fleet."""
 
 
 @dataclass(frozen=True)
@@ -377,16 +380,24 @@ def main(
         for sid, src in selected_raw.items()
         if isinstance(src.config, CurationRecipe) and src.config.controls is not None
     }
+    control_executor = TaskCompendiumControlExecutor(
+        controls_by_source=controls_by_source,
+        open_machines=open_control_machines,
+        judge_connection=grader_judge,
+    )
     deps = PerSourceDeps(
         store=store,
         license_fetcher=StaticLicenseFetcher(licenses_by_repo) if dry_run else DeclarationLicenseFetcher(selected_raw),
         upstream_fetcher=upstream_fetcher,
         env_builder=env_builder,
         start_prober=start_prober,
-        runtime_runner=TaskCompendiumControlExecutor(
-            controls_by_source=controls_by_source,
-            open_machines=open_control_machines,
-            judge_connection=grader_judge,
+        runtime_runner=control_executor,
+        sandbox_probe=(
+            None
+            if dry_run
+            else ControlsSandboxProbe(
+                control_executor.run_controls, backend="daytona", max_concurrency=CONTROL_CONCURRENCY
+            )
         ),
         triage_judge=triage_judge,
         qc_judge=qc_judge,
