@@ -73,9 +73,7 @@ def machine_tool_requirement(
 ) -> ProviderRequirement:
     """A ``machine-tool:v1`` requirement that serves ``tools`` from the image-local ``argv``."""
     declared = MachineToolState(argv=argv, tools=tools, file_output_tools=file_output_tools, state=state)
-    return ProviderRequirement(
-        action_interface=MACHINE_TOOL_INTERFACE, initial_state=declared.model_dump(mode="json")
-    )
+    return ProviderRequirement(action_interface=MACHINE_TOOL_INTERFACE, initial_state=declared.model_dump(mode="json"))
 
 
 def call_matches(definition: FunctionDefinition, arguments: dict[str, JsonValue]) -> bool:
