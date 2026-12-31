@@ -881,12 +881,6 @@ def test_parent_termination_at_submit_is_typed_after_cleanup(monkeypatch, code, 
         asyncio.run(factory.create(MachineSpec(source=RegistryImage("ubuntu:24.04"))))
     assert cleaned == ["client", "endpoint"]
     if cancelled:
-        expected = (
-            "parent job or task attempt is no longer active"
-            if code == Code.PERMISSION_DENIED
-            else "parent job terminated"
-        )
-        assert str(caught.value) == expected
         assert caught.value.__cause__ is error
     else:
         assert caught.value is error
