@@ -45,6 +45,7 @@
       </div>
     </div>
     <form id="filters" class="filters" role="search" data-expanded="false">
+      <label>Corpus<select id="corpus" aria-label="Corpus"><option value="all">Both</option><option value="rl">RL only</option><option value="sft">SFT only</option></select></label>
       <label>Status<select id="status" aria-label="Status"><option value="all">All</option></select></label>
       <label>Origin<select id="origin" aria-label="Origin"><option value="all">All</option></select></label>
       <label>Use<select id="use" aria-label="Use"><option value="all">All</option><option value="train">Training</option><option value="eval">Evaluation</option></select></label>
@@ -58,17 +59,17 @@
       <button id="toggle-filters" class="text-button mobile-only" type="button" aria-expanded="false">More filters</button>
     </form>
     <div class="table-scroller" tabindex="0" aria-label="Sources">
-      <table id="source-table" class="source-table"><caption class="sr-only">Sources with examples, use, quality, result, issue rate, contamination, overlapping tasks, backend fit and Daytona safety evidence, grading environment, curriculum area, last update, evidence and model difficulty</caption><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table>
+      <table id="source-table" class="source-table"><caption class="sr-only">Sources with tasks, retained examples, filtration, use, type, method, quality, result, contamination, backend fit and Daytona safety evidence, grading environment, grader, curriculum area, last update, evidence and model difficulty</caption><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table>
       <div id="empty" class="empty" hidden><h2>No matching sources</h2><p>Try another search, reset the filters, or show the hidden sources.</p></div>
     </div>
     <div id="cards" class="source-cards" aria-label="Sources"></div>
     <p id="cards-empty" class="cards-empty" hidden>No matching sources. Try another search, reset the filters, or show the hidden sources.</p>
-    <footer class="table-footer"><span id="visible-count"></span><span>Select a column title to sort · Open Evidence for everything behind a label</span></footer>
+    <footer class="table-footer"><div id="filtration-bar" class="filtration-bar" role="status" aria-live="polite"></div></footer>
   </section>
   <details class="contamination-legend" id="contamination-legend">
     <summary>Result, filtration and contamination legend</summary>
     <p><span class="chip quality-unassessed">EXCLUDED</span> A complete current-pin filtration receipt retained no tasks; Examples is 0. <span class="chip quality-unassessed">IN PROGRESS</span> Current admission proof is pending; Examples stays Pending. Open Evidence for the current admission state, pre-filtration population, typed exclusions and receipt hashes.</p>
-    <p><span class="chip quality-some_issues result-provisional">Some issues · provisional</span> Provisional means the required review is incomplete, including unreviewed or uncertain tasks. A completed SAMPLE review is final for its sample. Issue rate has its own numeric column. Review progress is on the source Evidence page.</p>
+    <p><span class="chip quality-some_issues result-provisional">Some issues · provisional</span> Provisional means the required review is incomplete, including unreviewed or uncertain tasks. A completed SAMPLE review is final for its sample. Click any Result chip for issue rate and independent QC details; full review progress is on the source Evidence page.</p>
     <p>Lexical overlap with the evaluation corpus. Counts describe the measured input; retained releases can have fewer tasks.</p>
     <dl>
       <dt><span class="chip contamination-chip quality-good">NO ISSUES</span></dt><dd>Zero overlap measured for the current input or certified retained release.</dd>
@@ -79,7 +80,7 @@
     </dl>
     <a href="guide.html#contamination">Read the contamination definitions</a>
   </details>
-  <footer class="page-footer"><span>OPEN ATHENA / RL DATA ATLAS</span><span id="snapshot-info"></span></footer>
+  <footer class="page-footer"><span>OPEN ATHENA / RL DATA ATLAS</span></footer>
 </main>
 <dialog id="details" aria-labelledby="detail-name">
   <div class="drawer-header"><span>Source details</span><button id="close-details" class="close" aria-label="Close source details">×</button></div>

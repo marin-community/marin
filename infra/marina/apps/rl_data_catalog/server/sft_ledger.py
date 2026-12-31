@@ -17,11 +17,12 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from .contamination import Contamination
 from .content_access import content_is_withheld
 from .daytona import daytona
 from .difficulty import difficulty_summary, table_difficulty
 from .lifecycle import lifecycle_projection, served_lifecycle_row
-from .quality import quality_display, review_coverage, served_use
+from .quality import Quality, QualityDisplay, quality_display, review_coverage, served_use
 from .quality_evidence import quality_explanation
 from .source_identity import canonical_source_id
 from .typed_status import require_typed_served_declaration
@@ -116,10 +117,82 @@ def _declared_tags(declaration: dict[str, Any]) -> list[str]:
     return [str(tag) for tag in tags] if isinstance(tags, list) else []
 
 
+def _sft_qc_projection(
+    declaration: dict[str, Any],
+) -> tuple[QualityDisplay, str | None, float | None, bool | None]:
+    """Derive served QC quality, result, issue rate, and provisional flag for one SFT declaration."""
+    receipt = declaration.get("sft_registration")
+    qc = receipt.get("qc") if isinstance(receipt, dict) else None
+    if isinstance(qc, dict) and qc.get("verdict"):
+        verdict = str(qc["verdict"]).upper()
+        reviewed = int(qc.get("reviewed") or 0)
+        inconclusive = int(qc.get("inconclusive_count") or 0)
+        issue_count = int(qc["issue_count"] if qc.get("issue_count") is not None else len(qc.get("findings") or ()))
+        conclusive = max(0, reviewed - inconclusive)
+        issue_rate = round(issue_count / conclusive, 4) if conclusive > 0 else None
+        provisional = (inconclusive / reviewed > 0.05) if reviewed > 0 else False
+        population = int(qc.get("population_size") or 0)
+        level = Quality.FULL if population > 0 and reviewed >= population and inconclusive == 0 else Quality.SAMPLE
+        reviewer = str(qc.get("judge_model") or "reviewer")
+        review_status = f"{reviewed:,} reviewed · {issue_count:,} issues ({reviewer})"
+        return QualityDisplay(quality=level, review_status=review_status), verdict, issue_rate, provisional
+
+    independent = declaration.get("independent_qc")
+    if isinstance(independent, dict) and independent.get("verdict"):
+        verdict = str(independent["verdict"]).upper()
+        method = str(independent.get("method") or "") or None
+        return QualityDisplay(quality=Quality.SAMPLE, review_status=method), verdict, None, False
+
+    if declaration.get("status") == "Available":
+        raise ValueError(f"Available SFT source {declaration.get('id')} has no QC verdict; 'Not assessed' is invalid")
+    return quality_display(declaration, None, None), None, None, None
+
+
+def _sft_contamination(declaration: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """Derive served decontamination status and lexical summary for one SFT declaration."""
+    receipt = declaration.get("sft_registration")
+    if isinstance(receipt, dict):
+        decon = receipt.get("decontaminated_against")
+        if not isinstance(decon, dict):
+            if declaration.get("status") == "Available":
+                raise ValueError(
+                    f"Available SFT source {declaration.get('id')} has no decontamination evidence; "
+                    "'NOT MEASURED' is invalid"
+                )
+            return Contamination.NOT_MEASURED.value, None
+        reg_status = str(receipt.get("status") or "").lower()
+        dropped = int(receipt.get("dropped_rows") or 0)
+        measured = int(receipt.get("chat_rows") or 0)
+        status = (
+            Contamination.REMEDIATED.value
+            if reg_status == "remediated" or dropped > 0
+            else Contamination.NO_ISSUES.value
+        )
+        lexical: dict[str, Any] = {
+            "measured_tasks": measured,
+            "contaminated_tasks": dropped,
+            "ngram_length": int(decon.get("key_width") or 20),
+            "matched_evals": decon.get("matched_evals") or {},
+        }
+        stages = receipt.get("stages")
+        if isinstance(stages, dict):
+            decon_stage = stages.get("decon_scan") or stages.get("decon_mark")
+            if isinstance(decon_stage, dict) and decon_stage.get("uri"):
+                lexical["evidence_url"] = str(decon_stage["uri"])
+        return status, lexical
+
+    if declaration.get("status") == "Available":
+        raise ValueError(
+            f"Available SFT source {declaration.get('id')} has no registration receipt; " "'NOT MEASURED' is invalid"
+        )
+    return Contamination.NOT_MEASURED.value, None
+
+
 def sft_source_row(declaration: dict[str, Any], load: dict[str, Any]) -> dict[str, Any]:
     """Project one frozen SFT decision into the served ``/sources`` row shape."""
     status = str(declaration["status"])
-    display = quality_display(declaration, None, None)
+    display, result, issue_rate, result_provisional = _sft_qc_projection(declaration)
+    contamination_status, lexical_contamination = _sft_contamination(declaration)
     summary = difficulty_summary(declaration, ())
     row = {
         **declaration,
@@ -136,10 +209,11 @@ def sft_source_row(declaration: dict[str, Any], load: dict[str, Any]) -> dict[st
         "review_coverage": review_coverage(declaration, None),
         "filtration": _filtration(declaration),
         "review_completeness": None,
-        "result_provisional": None,
-        "contamination_status": "NOT MEASURED",
-        "result": None,
-        "issue_rate": None,
+        "result_provisional": result_provisional,
+        "contamination_status": contamination_status,
+        "lexical_contamination": lexical_contamination,
+        "result": result,
+        "issue_rate": issue_rate,
         "updated_at": _timestamp(load.get("created_at")),
         "daytona": daytona(declaration, 10),
         "coverage": None,
@@ -190,7 +264,8 @@ def _status_records(declarations: dict[str, dict[str, Any]]) -> list[dict[str, A
 def sft_source_response(declaration: dict[str, Any], load: dict[str, Any], *, reason: str) -> dict[str, Any]:
     """Project one frozen SFT decision into the ``/api/source`` detail shape."""
     status = str(declaration["status"])
-    display = quality_display(declaration, None, None)
+    display, result, issue_rate, result_provisional = _sft_qc_projection(declaration)
+    contamination_status, lexical_contamination = _sft_contamination(declaration)
     decision = served_lifecycle_row(
         {
             "id": declaration["id"],
@@ -210,6 +285,8 @@ def sft_source_response(declaration: dict[str, Any], load: dict[str, Any], *, re
         }
     )
     projected = require_typed_served_declaration(lifecycle_projection(declaration, decision))
+    if lexical_contamination is not None:
+        projected = {**projected, "lexical_contamination": lexical_contamination}
     return {
         "declaration": projected,
         "coverage": None,
@@ -217,7 +294,7 @@ def sft_source_response(declaration: dict[str, Any], load: dict[str, Any], *, re
         "intended_use": served_use(projected.get("intended_use")),
         "method_tags": [SFT_METHOD_TAG],
         "method_variants": [],
-        "contamination_status": "NOT MEASURED",
+        "contamination_status": contamination_status,
         "filtration": _filtration(declaration),
         "curation": None,
         "diagnostics": [],
@@ -234,9 +311,9 @@ def sft_source_response(declaration: dict[str, Any], load: dict[str, Any], *, re
         "review_scope": display.quality.value,
         "review_coverage": review_coverage(projected, None),
         "review_completeness": None,
-        "result_provisional": None,
-        "result": None,
-        "issue_rate": None,
+        "result_provisional": result_provisional,
+        "result": result,
+        "issue_rate": issue_rate,
         "daytona": daytona(projected, 10),
         "daytona_snapshot_limit": 10,
         "updated_at": _timestamp(load.get("created_at")),
