@@ -755,8 +755,7 @@ def catalog_keys_step(
     max_workers: int,
     output_prefix: str | None = None,
 ) -> StepSpec:
-    """The eval keys of *items* over reference shards of *sources*; with every registry source, the keys that mark
-    the catalog. Their identity depends only on the item table, the sources and the reference sampling."""
+    """Build eval keys from the item table and reference shards of the selected sources."""
     return decon_keys_step(
         name=CATALOG_KEYS_STEP_NAME,
         items=items,

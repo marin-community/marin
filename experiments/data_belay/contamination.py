@@ -21,7 +21,7 @@ from marin.execution.step_runner import StepRunner, step_is_built
 from marin.execution.step_spec import StepSpec
 from rigging.filesystem.storage_path import prefix_join
 
-from experiments.data_belay.judge import EXCLUDED_TASKS
+from experiments.data_belay.judge import VERDICT_TASKS
 from experiments.datakit.decontam.config import (
     CUTOFF,
     GPU_SCORE_WORKERS,
@@ -37,7 +37,7 @@ from experiments.datakit.reference_pipeline import (
     require_prebuilt_inputs,
     select_sources,
 )
-from experiments.datasets.eval_policy_answer_bpb import TASKS, TASKS_BY_NAME, TaskGroup, sampled_rows
+from experiments.datasets.eval_policy_answer_bpb import TASKS_BY_NAME, sampled_rows
 from experiments.datasets.paloma import _PALOMA_SUBSETS
 from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 
@@ -45,18 +45,16 @@ from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 VERDICT_SETS: dict[str, tuple[str, ...]] = {
     "paloma": tuple(_PALOMA_SUBSETS),
     "uncheatable": tuple(UNCHEATABLE_SUBSETS),
-    **{
-        str(group): tuple(task.name for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS)
-        for group in TaskGroup
-    },
+    **{group: tuple(task.name for task in tasks) for group, tasks in VERDICT_TASKS.items()},
 }
+LEADERBOARD_MATH_HARD = "leaderboard_math_hard"
 # Each verdict set maps to the lm-eval families that contain its records.
 ITEM_EVALS: dict[str, tuple[str, ...]] = {
     "mmlu_pro": ("mmlu_pro", "leaderboard_mmlu_pro"),
     "piqa": ("piqa",),
     "gsm8k": ("gsm8k",),
     # MATH-500 is drawn from the MATH test set.
-    "math500": ("hendrycks_math", "minerva_math", "leaderboard_math_hard"),
+    "math500": ("hendrycks_math", "minerva_math", LEADERBOARD_MATH_HARD),
     "humaneval_plus": ("humaneval",),
     **{subset: (f"uncheatable-{subset}",) for subset in UNCHEATABLE_SUBSETS},
 }
@@ -98,7 +96,7 @@ class Item:
 def _item_family(item_eval: str) -> str | None:
     # lm-eval puts the subject between "math" and "hard" in leaderboard_math_hard leaf names.
     if item_eval.startswith("leaderboard_math_") and item_eval.endswith("_hard"):
-        return "leaderboard_math_hard"
+        return LEADERBOARD_MATH_HARD
     for families in ITEM_EVALS.values():
         for family in families:
             if item_eval == family or item_eval.startswith(f"{family}_"):
@@ -110,7 +108,7 @@ def _rendered_rows(family: str, rows: list[dict]) -> Iterator[tuple[str, str]]:
     """Yield the scored row ID and full lm-eval prompt for one item family."""
     for row in rows:
         if family in ITEM_EVALS["math500"]:
-            if family == "leaderboard_math_hard" and row["level"] != 5:
+            if family == LEADERBOARD_MATH_HARD and row["level"] != 5:
                 continue
             suffix = "Answer:" if family == "hendrycks_math" else "Solution:"
             yield row["unique_id"], f"Problem: {row['problem']} {suffix}"
@@ -125,9 +123,9 @@ def _rendered_rows(family: str, rows: list[dict]) -> Iterator[tuple[str, str]]:
         yield str(row["question_id"]), prompt
 
 
-def _sampled_item_ids(family: str, items: list[Item], rows: list[dict]) -> set[str]:
+def _sampled_item_ids(family: str, items: list[Item], prompts: Iterable[tuple[str, str]]) -> set[str]:
     expected: dict[str, str] = {}
-    for row_id, prompt in _rendered_rows(family, rows):
+    for row_id, prompt in prompts:
         key = text_normalize(prompt)
         if key in expected:
             raise ValueError(f"{family} rows {expected[key]} and {row_id} have the same prompt")
@@ -163,7 +161,8 @@ def scored_items(items: Iterable[Item], scored_rows: Mapping[str, list[dict]]) -
                 raise ValueError(f"the item table lacks {family}")
             records = by_family[family]
             if name in SAMPLED_SETS:
-                scored.update(dict.fromkeys(_sampled_item_ids(family, records, scored_rows[name]), name))
+                prompts = _rendered_rows(family, scored_rows[name])
+                scored.update(dict.fromkeys(_sampled_item_ids(family, records, prompts), name))
             else:
                 scored.update(dict.fromkeys((item.id for item in records), name))
     return scored
