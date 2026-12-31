@@ -127,13 +127,15 @@ def _worker_error(message: str, stderr: BinaryIO) -> RuntimeError:
     return RuntimeError(f"{message}: {stderr.read().decode(errors='replace').strip()}")
 
 
-async def _session(context: HarnessContext, relay: ModelRelay, options: PiOptions, directory: Path) -> None:
+async def _session(
+    context: HarnessContext, relay: ModelRelay, options: PiOptions, directory: Path, instruction: str
+) -> None:
     machine = context.machine
     if machine is None:
         raise ValueError("Pi requires a task machine")
     async with asyncio.timeout(options.setup_timeout) as deadline:
         package = _pi_package()
-        config = await _setup(machine, options, task_instruction(context.task, agent="Pi"), directory)
+        config = await _setup(machine, options, instruction, directory)
         with TemporaryFile() as stderr:
             process = await _start_worker(package, directory, stderr)
             try:
@@ -166,7 +168,9 @@ def worker_pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> AgentHar
         raise ValueError(f"Worker Pi requires version {WORKER_PI_VERSION}")
 
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
+        instruction = task_instruction(context.task, agent="Pi")
+        relay = ModelRelay(complete, tokenize, system_instruction=instruction.system)
         with TemporaryDirectory(prefix="pi-worker-") as directory:
-            await _session(context, ModelRelay(complete, tokenize), options, Path(directory))
+            await _session(context, relay, options, Path(directory), instruction.user)
 
     return AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT)

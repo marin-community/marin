@@ -166,6 +166,7 @@ class ModelRelay:
 
     complete: AgentCompletion
     tokenize: PromptTokenizer
+    system_instruction: str = ""
     upstream_failure: Exception | None = field(default=None, init=False)
 
     async def handle(self, request: HttpRequest) -> HttpResponse:
@@ -179,6 +180,17 @@ class ModelRelay:
             return HttpResponse(400, b'{"error":"invalid JSON"}')
         if not isinstance(payload, dict):
             return HttpResponse(400, b'{"error":"JSON object required"}')
+        messages = payload.get("messages")
+        if self.system_instruction and isinstance(messages, list):
+            if (
+                messages
+                and isinstance(messages[0], dict)
+                and messages[0].get("role") == "system"
+                and isinstance(messages[0].get("content"), str)
+            ):
+                messages[0]["content"] += "\n\n" + self.system_instruction
+            else:
+                messages.insert(0, {"role": "system", "content": self.system_instruction})
         if request.path == TOKENIZE_PATH:
             return await self._tokenize(payload)
         if payload.get("n", 1) != 1:

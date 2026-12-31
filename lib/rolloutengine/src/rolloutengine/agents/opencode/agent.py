@@ -303,7 +303,7 @@ async def run_opencode(options: OpencodeOptions, context: HarnessContext, comple
     work. A transport failure before a completed turn raises ``ConnectionError``.
 
     Raises:
-        UnsupportedTask: The task is not one user instruction.
+        UnsupportedTask: The context cannot be represented by one installed-agent instruction.
     """
     instruction = task_instruction(context.task, agent="OpenCode")
     if context.machine is None:
@@ -321,7 +321,7 @@ async def run_opencode(options: OpencodeOptions, context: HarnessContext, comple
         completed_turn = True
         return turn
 
-    relay = ModelRelay(relayed_complete, _no_tokenization)
+    relay = ModelRelay(relayed_complete, _no_tokenization, system_instruction=instruction.system)
     async with serve_model_relay(
         context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
     ):
@@ -329,7 +329,7 @@ async def run_opencode(options: OpencodeOptions, context: HarnessContext, comple
         if options.setup_timeout is not None:
             context.begin_turn_budget()
         try:
-            await agent.run(instruction)
+            await agent.run(instruction.user)
         except (AgentKilledBySignalError, ModelAuthenticationError):
             raise
         except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:

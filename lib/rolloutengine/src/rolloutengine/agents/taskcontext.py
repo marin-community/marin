@@ -4,6 +4,7 @@
 """The task context an installed agent receives, and the MCP servers its tools come from."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
@@ -15,12 +16,21 @@ MCP_INTERFACE = "mcp:v1"
 MCP_TRANSPORTS = frozenset({"sse", "streamable-http"})
 
 
-def task_instruction(task: TaskSpec, *, agent: str) -> str:
-    """The single user instruction an installed agent runs from a task's context."""
-    events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise UnsupportedTask(f"{agent} requires one user instruction as the task context")
-    return events[0].content
+@dataclass(frozen=True)
+class AgentInstruction:
+    user: str
+    system: str = ""
+
+
+def task_instruction(task: TaskSpec, *, agent: str) -> AgentInstruction:
+    """Read one user instruction and optional leading system text for an installed agent."""
+    match task.context.events:
+        case (TextMessage(role="user", content=user),):
+            return AgentInstruction(user=user)
+        case (TextMessage(role="system", content=system), TextMessage(role="user", content=user)):
+            return AgentInstruction(user=user, system=system)
+        case _:
+            raise UnsupportedTask(f"{agent} requires one user instruction, optionally preceded by system text")
 
 
 def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:

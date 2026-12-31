@@ -60,7 +60,7 @@ from rolloutengine.agents.pi.agent import (
 )
 from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
-from rolloutengine.agents.taskcontext import MCP_INTERFACE
+from rolloutengine.agents.taskcontext import MCP_INTERFACE, task_instruction
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -423,6 +423,39 @@ async def test_relay_rejects_unsupported_requests_and_reports_context_rejections
     assert response.status == status
     if isinstance(outcome, ContextWindowExceeded):
         assert json.loads(response.body)["error"]["code"] == "context_length_exceeded"
+
+
+async def test_installed_agent_relay_keeps_task_system_text_in_generation_and_tokenization():
+    installed = arithmetic_task(
+        context=ConversationInput(
+            events=(
+                TextMessage(role="system", content="Return valid Verilog."),
+                TextMessage(role="user", content="Implement a buffer."),
+            )
+        )
+    )
+    instruction = task_instruction(installed, agent="Pi")
+    observed = []
+
+    async def complete(prompt: Prompt) -> ModelTurn:
+        observed.append(prompt.messages)
+        return turn({"role": "assistant", "content": "Done."}, "stop")
+
+    async def tokenize(payload):
+        observed.append(tuple(payload["messages"]))
+        return {"tokens": [1, 2, 3]}
+
+    relay = ModelRelay(complete, tokenize, system_instruction=instruction.system)
+    body = json.dumps(
+        {"messages": [{"role": "system", "content": "Agent defaults."}, {"role": "user", "content": instruction.user}]}
+    ).encode()
+    for path in ("/tokenize", "/v1/chat/completions"):
+        assert (await relay.handle(HttpRequest("POST", path, body))).status == 200
+    expected = (
+        {"role": "system", "content": "Agent defaults.\n\nReturn valid Verilog."},
+        {"role": "user", "content": "Implement a buffer."},
+    )
+    assert observed == [expected, expected]
 
 
 async def test_relay_streams_a_turn_with_its_tool_calls_reasoning_and_usage():

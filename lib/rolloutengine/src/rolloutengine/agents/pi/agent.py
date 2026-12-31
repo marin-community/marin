@@ -554,7 +554,7 @@ async def run_pi(
     and propagates the command error otherwise.
 
     Raises:
-        UnsupportedTask: The task is not one user instruction.
+        UnsupportedTask: The context cannot be represented by one installed-agent instruction.
     """
     instruction = task_instruction(context.task, agent="Pi")
     if context.machine is None:
@@ -572,7 +572,7 @@ async def run_pi(
         completed_turn = True
         return turn
 
-    relay = ModelRelay(relayed_complete, tokenize)
+    relay = ModelRelay(relayed_complete, tokenize, system_instruction=instruction.system)
     async with serve_model_relay(
         context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
     ):
@@ -580,7 +580,7 @@ async def run_pi(
         if options.setup_timeout is not None:
             context.begin_turn_budget()
         try:
-            await agent.run(instruction)
+            await agent.run(instruction.user)
         except (AgentKilledBySignalError, ModelAuthenticationError):
             raise
         except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:
