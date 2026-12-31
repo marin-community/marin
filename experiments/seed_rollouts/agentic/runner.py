@@ -618,7 +618,7 @@ def run_shard_row(
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
-    if includes_legacy_silicongym_tasks(shard.task_ids, shard.task_keys):
+    if includes_legacy_silicongym_tasks(shard.task_ids, shard.task_keys, pool_revision=shard.pool_revision):
         raise ValueError(f"Shard {shard.shard_id} contains invalid legacy SiliconGym tasks")
     owner = claimant or current_root()
     if shard.sandbox_org not in SANDBOX_ORG_KEYS:

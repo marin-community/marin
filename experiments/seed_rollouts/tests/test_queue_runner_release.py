@@ -12,6 +12,7 @@ from rolloutengine.agents.pi import install as pi_install
 
 from experiments.seed_rollouts.agentic import queue_runner
 from experiments.seed_rollouts.agentic.queue_runner import shard_concurrency_for, should_release, should_skip
+from experiments.seed_rollouts.source_holds import SILICONGYM_ATLAS_POOL_REVISION, SILICONGYM_SOURCE
 
 
 def test_pinned_pi_bundle_is_reused_without_running_the_host_installer(tmp_path, monkeypatch):
@@ -102,13 +103,22 @@ def test_a_blocked_source_is_skipped_before_it_runs():
 
 
 @pytest.mark.parametrize("field", ["task_ids", "task_keys"])
-def test_only_legacy_silicongym_keys_are_blocked(field):
-    source = "silicon-evol/SiliconGym-Data"
-    legacy = {"source": source, field: ["silicon_evol_silicongym_data:2"]}
-    rebuilt = {"source": source, field: ["chipseek-vfc_4874--subdesigns--mux"]}
+def test_only_pinned_nonpositional_silicongym_rows_can_run_in_their_region(field):
+    legacy = {"source": SILICONGYM_SOURCE, field: ["silicon_evol_silicongym_data:2"]}
+    rebuilt = {
+        "source": SILICONGYM_SOURCE,
+        "pool_revision": SILICONGYM_ATLAS_POOL_REVISION,
+        "region": "cw-us-east-02a",
+        field: ["silicon_evol_silicongym_data:chipseek-vfc_4874--subdesigns--mux"],
+    }
+    held = frozenset({SILICONGYM_SOURCE, "Other held source"})
 
     assert should_skip(legacy, allow_blocked=True)
-    assert not should_skip(rebuilt, allow_blocked=True)
+    assert should_skip({**legacy, "pool_revision": SILICONGYM_ATLAS_POOL_REVISION}, allow_blocked=True)
+    assert should_skip({**rebuilt, "pool_revision": "unapproved"}, allow_blocked=True)
+    assert should_skip(rebuilt, region="cw-rno2a", held_sources=held)
+    assert not should_skip(rebuilt, region="cw-us-east-02a", held_sources=held)
+    assert should_skip({"source": "Other held source"}, allow_blocked=True, held_sources=held)
 
 
 def test_a_blocked_source_runs_when_the_run_allows_it():

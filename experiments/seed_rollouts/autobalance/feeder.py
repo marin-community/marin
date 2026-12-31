@@ -1361,16 +1361,16 @@ def reconcile_queues(
             source_pins=pins,
             prefix=release_prefix,
             allowed_shards=canonical_shards,
+            region=route.cluster,
         ) -> bool:
             source = str(row.row.get("source") or "")
             pin = source_pins.get(source)
             return (
                 row.shard_id not in fully_covered
-                and source not in held_sources
                 and source in valid_sources
                 and (prefix is None or row.shard_id in allowed_shards or (row.plan_release or "").startswith(prefix))
                 and (pin is None or pin.matches(row))
-                and not should_skip(row.row)
+                and not should_skip(row.row, region=region, held_sources=held_sources)
             )
 
         queue_report = queue.report(

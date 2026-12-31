@@ -53,7 +53,12 @@ from experiments.seed_rollouts.agentic.runner import (
     sandbox_claimant_id,
 )
 from experiments.seed_rollouts.agentic.teachers import teachers
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES, includes_legacy_silicongym_tasks
+from experiments.seed_rollouts.source_holds import (
+    AGGREGATE_ONLY_SOURCES,
+    SILICONGYM_ATLAS_POOL_REVISION,
+    SILICONGYM_SOURCE,
+    includes_legacy_silicongym_tasks,
+)
 
 logger = logging.getLogger("seed-agentic-queue")
 FEEDER_TELEMETRY_SERVICE = "seed155-feeder"
@@ -98,17 +103,25 @@ class SourcePin:
         return entry.row.get("pool_revision") == self.pool_revision and entry.shard_id.startswith(self.shard_prefix)
 
 
-def should_skip(row, *, allow_blocked: bool = False) -> bool:
-    """True when a claimed row cannot run on this deployment yet."""
+def should_skip(
+    row, *, allow_blocked: bool = False, region: str | None = None, held_sources: frozenset[str] = frozenset()
+) -> bool:
+    """True when this deployment cannot run the row or its regional pool is unavailable."""
     source = str(row.get("source") or "")
+    revision = row.get("pool_revision")
     if source in AGGREGATE_ONLY_SOURCES or includes_legacy_silicongym_tasks(
-        row.get("task_ids") or (), row.get("task_keys") or ()
+        row.get("task_ids") or (), row.get("task_keys") or (), pool_revision=revision
     ):
+        return True
+    # The matrix hold on SiliconGym covers the broken legacy pool. Its pinned replacement is regional.
+    if source == SILICONGYM_SOURCE:
+        return revision != SILICONGYM_ATLAS_POOL_REVISION or (region is not None and row.get("region") != region)
+    if source in held_sources:
         return True
     if allow_blocked:
         return False
     if source == TIKZ_SOURCE:
-        return str(row.get("pool_revision") or "") not in TIKZ_REPAIRED_POOL_REVISIONS
+        return str(revision or "") not in TIKZ_REPAIRED_POOL_REVISIONS
     return source in BLOCKED_SOURCES
 
 
@@ -272,7 +285,6 @@ def run_worker(
         pin = source_pins.get(source)
         return (
             entry.shard_id not in covered_shards
-            and source not in held_sources
             and (not sources or source in sources)
             and (
                 not arguments.release_prefix
@@ -280,7 +292,12 @@ def run_worker(
                 or (entry.plan_release or "").startswith(arguments.release_prefix)
             )
             and (pin is None or pin.matches(entry))
-            and not should_skip(entry.row, allow_blocked=arguments.allow_blocked_source)
+            and not should_skip(
+                entry.row,
+                allow_blocked=arguments.allow_blocked_source,
+                region=arguments.region,
+                held_sources=held_sources,
+            )
         )
 
     def priority(entry: QueueEntry) -> int:
@@ -311,7 +328,9 @@ def run_worker(
         if claim is None:
             break
         logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
-        if should_skip(claim.row, allow_blocked=arguments.allow_blocked_source):
+        if should_skip(
+            claim.row, allow_blocked=arguments.allow_blocked_source, region=arguments.region, held_sources=held_sources
+        ):
             logger.warning("%s: worker %d skipped %s from a blocked source", arguments.teacher, worker, claim.shard_id)
             claim.release()
             if claim.shard_id in skipped_shards:
