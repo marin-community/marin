@@ -24,8 +24,8 @@ from verifyit.modes.grade_workspace_state import read_assertions
 from verifyit.spec import Mode, WorkspaceStateSpec
 
 from taskforge.model.quality import QualityFinding
+from taskforge.resources.grading import WORKSPACE_ORACLE_PATH
 
-WORKSPACE_ORACLE = "solution/oracle.sh"
 WORKSPACE_INPUTS = "workspace_inputs"
 WORKSPACE_PATH = re.compile(r"(?<![/\w])/(?:app|workspace)(?:/[\w.-]+)*")
 PROMPT_INPUT = re.compile(
@@ -70,8 +70,8 @@ def workspace_contract_findings(task: TaskSpec) -> tuple[QualityFinding, ...]:
         or placement.artifacts[0].missing != MissingArtifactPolicy.ERROR
     ):
         findings.append(QualityFinding("workspace_artifact_must_cover_worker_root", "grader.placement.artifacts"))
-    if not any(resource.path == WORKSPACE_ORACLE for resource in task.resources.oracle):
-        findings.append(QualityFinding("workspace_reference_solution_missing", WORKSPACE_ORACLE))
+    if not any(resource.path == WORKSPACE_ORACLE_PATH for resource in task.resources.oracle):
+        findings.append(QualityFinding("workspace_reference_solution_missing", WORKSPACE_ORACLE_PATH))
 
     private_files = {resource.path: resource for resource in task.resources.verifier}
 
