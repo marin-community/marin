@@ -354,7 +354,8 @@ def test_snowball_decode_can_force_grouped_ring():
             ("replica_dcn", "data", "expert", "context", "model"),
             axis_types=(AxisType.Explicit,) * 5,
         )
-        with jax.set_mesh(mesh):
+        # Compare vector and grouped products at the same FP32 precision on GPUs.
+        with jax.set_mesh(mesh), jax.default_matmul_precision("highest"):
             cfg = _tiny_config(moe_implementation="ring", moe_capacity_factor=1.0)
             inputs = jnp.arange(2 * cfg.hidden_dim, dtype=jnp.float32).reshape(2, 1, cfg.hidden_dim)
             valid = jnp.ones(2, dtype=jnp.bool_)
