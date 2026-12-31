@@ -12,6 +12,38 @@ from pydantic import BaseModel
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
 
+# JSON Schema ``format`` values this deployment's guided-decoding backend can compile. It rejects the
+# whole schema on any other value, so a single ``base64`` or ``date-time`` field turned every request in
+# a task into an HTTP 400. Pydantic still validates the real type client-side, so dropping the hint costs
+# guidance, not correctness.
+GRAMMAR_SAFE_FORMATS: frozenset[str] = frozenset()
+_UNSUPPORTED_KEYS = ("format",)
+
+
+def sanitize_json_schema(schema: Any) -> Any:
+    """Return ``schema`` with the ``format`` values the grammar backend cannot compile removed."""
+    if isinstance(schema, dict):
+        return {
+            key: sanitize_json_schema(value)
+            for key, value in schema.items()
+            if not (key in _UNSUPPORTED_KEYS and value not in GRAMMAR_SAFE_FORMATS)
+        }
+    if isinstance(schema, list):
+        return [sanitize_json_schema(item) for item in schema]
+    return schema
+
+
+def sanitize_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return tool definitions with every function's parameter schema made compilable."""
+    sanitized = []
+    for tool in tools:
+        function = tool.get("function")
+        if not isinstance(function, dict) or "parameters" not in function:
+            sanitized.append(tool)
+            continue
+        sanitized.append({**tool, "function": {**function, "parameters": sanitize_json_schema(function["parameters"])}})
+    return sanitized
+
 
 def sole_tool_arguments(response_body: dict[str, Any], tool_name: str) -> str:
     """Return the JSON arguments from the sole matching function call."""
@@ -32,7 +64,7 @@ class StructuredTool(Generic[OutputT]):
     output_type: type[OutputT]
 
     def definition(self) -> dict[str, object]:
-        parameters = self.output_type.model_json_schema()
+        parameters = sanitize_json_schema(self.output_type.model_json_schema())
         parameters.pop("title", None)
         return {
             "type": "function",

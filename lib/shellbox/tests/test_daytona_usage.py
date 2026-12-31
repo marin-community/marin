@@ -43,6 +43,7 @@ def sandbox(
     memory=4,
     disk=10,
     desired_state=SandboxDesiredState.STARTED,
+    labels=None,
 ):
     return SimpleNamespace(
         id=identifier,
@@ -53,6 +54,7 @@ def sandbox(
         memory=memory,
         disk=disk,
         desired_state=desired_state,
+        labels=labels,
     )
 
 
@@ -151,6 +153,23 @@ def test_compute_charged_states_charge_cpu_and_memory():
     assert region["resources"]["cpu"]["used"] == 2
     assert region["resources"]["memory_gib"]["used"] == 4
     assert region["resources"]["disk_gib"]["used"] == 10
+
+
+def test_labelled_allocations_credit_compute_charged_sandboxes_only():
+    rows = [
+        sandbox("started", labels={"claimant": "alpha"}),
+        sandbox("pulling", SandboxState.PULLING_SNAPSHOT, labels={"claimant": "alpha"}),
+        sandbox("paused", SandboxState.PAUSED, labels={"claimant": "alpha"}),
+        sandbox("unlabelled"),
+        sandbox("other", labels={"claimant": "beta"}),
+    ]
+    usage = asyncio.run(account_usage_from_client(InventoryClient(rows), LIMITS, allocation_label="claimant"))
+    assert usage.regions[0].labelled_compute == {
+        "alpha": SandboxProfile(4, 8, 20),
+        "beta": SandboxProfile(2, 4, 10),
+    }
+    assert usage.regions[0].compute_sandboxes == 4
+    assert usage.regions[0].disk_sandboxes == 5
 
 
 def test_conditional_states_charge_compute_only_while_desired_started():

@@ -204,7 +204,7 @@ def validate_item(item: EvaluationItem, protocol: EvaluationProtocol) -> None:
 def text_prompt(task: TaskSpec) -> str:
     """Return the canonical raw prompt, requiring exactly one user text message."""
     events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
+    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user" or events[0].image_inputs:
         raise ValueError(f"Raw evaluation requires one canonical user text message: {task.id}")
     return events[0].content
 

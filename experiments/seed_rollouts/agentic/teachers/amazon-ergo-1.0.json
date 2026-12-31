@@ -1,0 +1,26 @@
+{
+  "agent_extra_body": {},
+  "chat_template_kwargs": {
+    "enable_thinking": true
+  },
+  "context_window": 1048576,
+  "endpoints": {
+    "cw-rno2a": [
+      "/serve/teacher-ergo"
+    ],
+    "cw-us-west-01a": [
+      "/serve/teacher-ergo-w1",
+      "/serve/teacher-ergo-w2",
+      "/serve/teacher-ergo-w3"
+    ]
+  },
+  "extra_gen_kwargs": {},
+  "interleaved_thinking": true,
+  "label": "amazon-ergo-1.0",
+  "license": "amazon-ergo-open-weight-license",
+  "repo": "Amazon-FMR/Ergo",
+  "revision": "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
+  "served_model": "teacher-amazon-ergo-1.0",
+  "thinking_format": "chat-template",
+  "thinking_off_template_kwargs": {}
+}

@@ -33,6 +33,7 @@ from taskcompendium.models import (
     BaseAnswerFormat,
     Boxed,
     ConversationEvent,
+    ConversationTranscript,
     FinalAction,
     FunctionDefinition,
     GradingAttempt,
@@ -216,6 +217,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
             return instruction or "Give your answer as plain text."
         case StatedFormat():
             return ""
+        case ToolCallArgument() | ConversationTranscript():
+            return ""
         case Boxed():
             return "Put your final answer within \\boxed{}."
         case JsonAnswer():
@@ -224,8 +227,6 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
             return "Give your final answer as one JSON value, without Markdown fences."
         case AnswerCall():
             return f'Call {ANSWER_CALL_NAME} with your final answer as the "{ANSWER_FIELD}" string.'
-        case ToolCallArgument():
-            return ""
         case FinalAction():
             return ""
         case _:
@@ -234,6 +235,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
 
 def render_instruction(task: TaskSpec) -> str:
     """Return readable instruction text for the task's answer format."""
+    if any(isinstance(event, TextMessage) and event.image_inputs for event in task.context.events):
+        raise ValueError("A text-only harness cannot render image inputs")
     require_submission_compatibility(task)
     if isinstance(visible_format(task.answer_format), FinalAction):
         return format_conversation(task.context.events)
@@ -249,7 +252,12 @@ def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[st
     messages: list[dict[str, Any]] = []
     for event in events:
         if isinstance(event, TextMessage):
-            messages.append({"role": event.role, "content": event.content})
+            content: str | list[dict[str, Any]] = event.content
+            if event.image_inputs:
+                content = [{"type": "text", "text": event.content}] if event.content else []
+                for image in event.image_inputs:
+                    content.append({"type": "image_url", "image_url": {"url": image.data_url()}})
+            messages.append({"role": event.role, "content": content})
         elif isinstance(event, AssistantToolCalls):
             messages.append(
                 {

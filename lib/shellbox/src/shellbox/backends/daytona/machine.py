@@ -15,6 +15,7 @@ import shlex
 import stat
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 from asyncio import sleep
@@ -43,7 +44,9 @@ from daytona import (
     Image,
     SandboxState,
 )
+from rigging import telemetry
 from rigging.task_errors import RetryDisposition
+from rigging.telemetry.serialization import EventBody
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.errors import (
@@ -65,6 +68,7 @@ from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transie
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
@@ -94,10 +98,18 @@ DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
+
+# A started sandbox answers its first command quickly, or a replacement sandbox should be tried.
+STARTUP_RETRY_BUDGET_SECONDS = 120.0
 ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
 UNSUPPORTED_USER_GROUP = "Daytona does not support execution users with an explicit group"
 COUNT_PREFIX = "SHELLBOX_COUNT="
 EXIT_PREFIX = "SHELLBOX_EXIT="
+# A launch request now starts the command in the background and returns, so no single request is held open for
+# the episode; the exit code is read from the completion file with short control calls instead. The provider
+# closes any request at 3600 s of age with a 504, which a long FACET episode always reaches.
+LAUNCHED_MARKER = "SHELLBOX_LAUNCHED"
+COMMAND_POLL_SECONDS = 25.0
 GONE_MARKER = "SHELLBOX_GONE"
 CLAIMED_MARKER = "SHELLBOX_CLAIMED"
 CLIPPED_OUTPUT_SUFFIX = ".limited"
@@ -105,6 +117,11 @@ PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
 # Go context errors in a sandbox's error reason: the provider stopped the build, not the task's Dockerfile.
 PROVIDER_BUILD_INTERRUPTIONS = ("context canceled", "context deadline exceeded")
+# Daytona's create rate belongs to the organization, and every root draws on the same account, so an
+# unbounded fan-out from dozens of roots is what produces the throttle responses themselves. A root keeps
+# at most this many creations in flight and queues the rest behind them.
+MAX_CONCURRENT_CREATES = 2
+_CREATE_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_CREATES)
 MISSING_CONTAINER_IP_MESSAGE = "no IP address found"
 # Daytona's runner answers 400 with these when its Docker daemon cannot inspect a started sandbox's container.
 CONTAINER_INSPECT_FAILURE_MESSAGE = "failed to inspect sandbox container"
@@ -130,8 +147,14 @@ OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_
 CUTOFF_TIMEOUT = 60.0
 CUTOFF_POLL = 5.0
 OPEN_EGRESS_RETRIES = 2
+# A provider-side start failure is worth a fresh sandbox: it is what the caller would get from a retried
+# attempt, and a start that never finished is the queue's largest single cause of a missing grade.
+MAX_START_RETRIES = 3
+# The provider names a create it cannot fit with this error, so it is a capacity refusal, not a bad spec.
+DAYTONA_VALIDATION_ERROR = "DaytonaValidationError"
 EGRESS_RETRY_LABEL = "shellbox.egress_retry"
 PROBE_OPEN = "OPEN"
+OFFLINE_DISCARD_EVENT = "daytona_offline_discard"
 PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
 # Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
@@ -155,6 +178,25 @@ def egress_probe(targets: tuple[tuple[str, int], ...]) -> str:
         for address, port in targets
     )
     return f"{tools}; {control}; {attempts}; echo {PROBE_CLOSED}"
+
+
+def retryable_start_failure(error: MachineOperationFailed) -> bool:
+    """Whether a start failure is the provider's, so another sandbox is worth trying.
+
+    A refusal Shellbox raises itself, such as an inconclusive egress probe or a network rule the sandbox
+    cannot satisfy, carries no provider identity and would meet the same refusal again.
+
+    The provider rejects a create with a validation error when the account cannot fit the sandbox, which is
+    a capacity refusal rather than a malformed request: the same spec succeeds minutes later. It is the
+    largest class of lost starts, so it is retried here even though the identity is marked permanent. A
+    genuinely invalid spec still fails, at the cost of the bounded retries.
+    """
+    failure = error.failure
+    if failure is None:
+        return False
+    if failure.retry_disposition is RetryDisposition.TRANSIENT:
+        return True
+    return failure.cause_type == DAYTONA_VALIDATION_ERROR and failure.provider_status_code == HTTPStatus.BAD_REQUEST
 
 
 def _control_command(script: str) -> str:
@@ -187,6 +229,19 @@ async def _create_sandbox(
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
     transient_retries = 0
 
+    async def create() -> AsyncSandbox:
+        """Create the sandbox while holding one of this root's create slots."""
+        acquired = False
+        try:
+            # A cancellation that lands while a worker thread is waiting for the slot must not release a
+            # slot this call never held, or the limiter would admit more creates than it should.
+            await asyncio.get_running_loop().run_in_executor(None, _CREATE_SLOTS.acquire)
+            acquired = True
+            return await client.create(params, timeout=timeout)
+        finally:
+            if acquired:
+                _CREATE_SLOTS.release()
+
     async def retry_or_raise(error: DaytonaError, lost: str) -> None:
         nonlocal transient_retries
         if transient_retries == TRANSIENT_RETRIES:
@@ -199,7 +254,7 @@ async def _create_sandbox(
     while True:
         try:
             try:
-                return await client.create(params, timeout=timeout)
+                return await create()
             except DaytonaConflictError:
                 sandbox = await client.get(params.name)
                 await sandbox.wait_for_sandbox_start(timeout=timeout)
@@ -300,12 +355,14 @@ def _declarative_image(source: RegistryImage | DockerfileSource, retry_token: st
 async def _log_open_egress(client: AsyncDaytona, sandbox: AsyncSandbox, name: str, *, deadline: float) -> None:
     """Log the runner that left an offline sandbox open, refreshing the sandbox record when possible."""
     runner_id = sandbox.runner_id
+    allow_list_matches = None
     refresh_timeout = min(INTERRUPT_TIMEOUT, deadline - asyncio.get_running_loop().time())
     if refresh_timeout > 0:
         try:
             async with asyncio.timeout(refresh_timeout):
                 refreshed = await client.get(name)
             runner_id = refreshed.runner_id
+            allow_list_matches = refreshed.network_allow_list == CUTOFF_ALLOW_LIST
         except (DaytonaError, TimeoutError) as lookup_error:
             logger.warning(
                 "Could not refresh runner_id for open Daytona sandbox=%s (%s): %s",
@@ -318,6 +375,16 @@ async def _log_open_egress(client: AsyncDaytona, sandbox: AsyncSandbox, name: st
         sandbox.id,
         runner_id,
         PROBE_OPEN,
+    )
+    telemetry.event(
+        OFFLINE_DISCARD_EVENT,
+        EventBody(
+            {
+                "sandbox_id": sandbox.id,
+                "runner_id": runner_id or "unknown",
+                "offline_allow_list_matches": allow_list_matches,
+            }
+        ),
     )
 
 
@@ -659,18 +726,30 @@ class DaytonaMachine(ProcessMachine):
         """Repeat a command request that failed in transit and return the command's exit code and diagnostic."""
         response = await retry_transient(request)
         diagnostic = response.result or ""
-        if CLAIMED_MARKER not in diagnostic.splitlines():
-            # No earlier request started the command, so this response is the command's own.
+        lines = diagnostic.splitlines()
+        if CLAIMED_MARKER not in lines and LAUNCHED_MARKER not in lines:
+            # No earlier request started the command and this one did not detach it, so this response is the
+            # command's own.
             return response.exit_code, diagnostic
-        backoff = ExponentialBackoff(initial=0.5, maximum=5, factor=2, jitter=0)
+        return await self._poll_command(pidfile, completed)
+
+    async def _poll_command(self, pidfile: str, completed: str) -> tuple[int, str]:
+        """Read a detached command's exit code with short control calls instead of one long request."""
+        backoff = ExponentialBackoff(
+            initial=COMMAND_POLL_SECONDS, maximum=COMMAND_POLL_SECONDS * 1.2, factor=1, jitter=0
+        )
         pidfile, completed = shlex.quote(pidfile), shlex.quote(completed)
         # The exit trap writes the exit code before it removes the pidfile. A pidfile that names a dead
         # process next to an empty exit code means the command shell was killed, so no exit code will come.
+        # If neither completed nor pidfile exists after several probes, the wrapper never wrote a pidfile
+        # or the sandbox lost its /tmp state, so fail instead of polling until the episode deadline.
         probe = (
             f"if [ -s {completed} ]; then printf '{EXIT_PREFIX}%s\\n' \"$(cat {completed})\"; "
-            f'elif {{ read -r pid < {pidfile}; }} 2>/dev/null && ! kill -0 "$pid" 2>/dev/null '
-            f"&& [ ! -s {completed} ]; then echo {GONE_MARKER}; fi"
+            f"elif {{ read -r pid < {pidfile}; }} 2>/dev/null; then "
+            f'if ! kill -0 "$pid" 2>/dev/null && [ ! -s {completed} ]; then echo {GONE_MARKER}; fi; '
+            f"else echo MISSING_PIDFILE; fi"
         )
+        missing_pid_probes = 0
         while True:
             status = (await self._control(probe)).result or ""
             match = re.search(rf"(?m)^{EXIT_PREFIX}([0-9]+)$", status)
@@ -678,6 +757,12 @@ class DaytonaMachine(ProcessMachine):
                 return int(match.group(1)), ""
             if re.search(rf"(?m)^{GONE_MARKER}$", status):
                 raise RuntimeError("Daytona command ended without an exit code after its request was lost")
+            if re.search(r"(?m)^MISSING_PIDFILE$", status):
+                missing_pid_probes += 1
+                if missing_pid_probes >= 10:
+                    raise RuntimeError("Daytona command lost its pidfile and exit status after its request was lost")
+            else:
+                missing_pid_probes = 0
             await sleep(backoff.next_interval())
 
     async def _stop_command(self, pidfile: str, completed_path: str) -> None:
@@ -792,10 +877,14 @@ class DaytonaMachine(ProcessMachine):
                         *argv,
                     )
                     # Only the first request to claim the directory runs the command.
+                    # The command runs detached: this request returns as soon as the shell has started it, so
+                    # no single request is held for the episode and none can be closed by the provider's
+                    # one-hour request limit. The exit code comes from the completion file.
                     script = (
                         f"mkdir {shlex.quote(claim_path)} 2>/dev/null || {{ echo {CLAIMED_MARKER}; exit 0; }}; "
-                        f"{shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
-                        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
+                        f"{{ {shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
+                        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)} & }}; "
+                        f"echo {LAUNCHED_MARKER}"
                     )
                     # The name is random, so `-p` only makes a repeated request succeed.
                     prepared = await self._control(f"umask 077; mkdir -p {shlex.quote(prefix)}")
@@ -819,16 +908,27 @@ class DaytonaMachine(ProcessMachine):
                             timeout=math.ceil(command.timeout + 10) if command.timeout is not None else None,
                         )
 
+                    started = time.monotonic()
                     try:
                         response = await request()
-                        exit_code, diagnostic = response.exit_code, response.result or ""
+                        launched = response.result or ""
+                        if LAUNCHED_MARKER in launched.splitlines() or CLAIMED_MARKER in launched.splitlines():
+                            exit_code, diagnostic = await self._poll_command(pidfile, completed_path)
+                        else:
+                            exit_code, diagnostic = response.exit_code, launched
                     except DaytonaError as error:
                         if (
                             daytona_error_identity(error, operation="run").retry_disposition
                             is not RetryDisposition.TRANSIENT
                         ):
                             raise
-                        logger.warning("Reattaching to a Daytona command after %s", type(error).__name__)
+                        logger.warning(
+                            "Reattaching to a Daytona command after %s (status=%s provider_error=%s age=%.1fs)",
+                            type(error).__name__,
+                            getattr(error, "status_code", None),
+                            getattr(error, "error_code", None),
+                            time.monotonic() - started,
+                        )
                         exit_code, diagnostic = await self._exit_after_lost_request(request, pidfile, completed_path)
                 async with asyncio.timeout(self.output_collection_timeout):
                     try:
@@ -1019,33 +1119,50 @@ class DaytonaMachine(ProcessMachine):
 
 
 async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
-    """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
-    deadline: a sandbox's first commands can take longer than one request to answer.
+    """Run a root command in a started sandbox, retrying a request that failed in transit for a bounded time.
+
+    A sandbox's first commands can take longer than one request to answer, so the retry budget is far longer than
+    a normal request. It is bounded all the same: an unreachable sandbox used to retry until the caller's episode
+    deadline, which stranded the attempt for hours without recording anything. Failing here instead hands the
+    attempt back to the retry that builds a fresh sandbox.
 
     Raises:
-        ConnectionError: Daytona's runner cannot reach the new sandbox's container, which a new sandbox can repair.
+        ConnectionError: The new sandbox never answered, which a new sandbox can repair.
     """
     try:
-        return await retry_transient(
-            lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT),
-            retries=math.inf,
-        )
+        async with asyncio.timeout(STARTUP_RETRY_BUDGET_SECONDS):
+            return await retry_transient(
+                lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT),
+                retries=math.inf,
+            )
+    except TimeoutError as error:
+        raise ConnectionError(
+            f"Daytona sandbox {sandbox.id} did not answer its startup command within "
+            f"{STARTUP_RETRY_BUDGET_SECONDS:.0f} s"
+        ) from error
     except DaytonaError as error:
         if not _runner_fault(error):
             raise
         raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
 
 
-async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = None) -> None:
+async def _require_no_egress(
+    sandbox: AsyncSandbox,
+    *,
+    deadline: float | None = None,
+    reapply: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Prove from inside the sandbox, as root, that public addresses refuse TCP connections.
 
     The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
     up to ``CUTOFF_TIMEOUT`` seconds. If ``deadline`` arrives after a completed ``OPEN`` answer, that ``OPEN``
-    result is raised instead of a startup timeout. Only a completed probe that answers CLOSED passes.
+    result is raised instead of a startup timeout. A new sandbox can reapply its policy once within
+    the polling window. Only a completed probe that answers CLOSED passes.
     """
     loop = asyncio.get_running_loop()
     poll_deadline = loop.time() + CUTOFF_TIMEOUT
     last_open_result: str | None = None
+    policy_reapplied = False
     try:
         async with asyncio.timeout_at(deadline):
             while True:
@@ -1054,6 +1171,14 @@ async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = 
                 answer = (probe.result.strip().splitlines() or [""])[-1]
                 if probe.exit_code == 0 and answer == PROBE_OPEN:
                     last_open_result = probe.result.strip()
+                    if reapply is not None and loop.time() < poll_deadline:
+                        try:
+                            async with asyncio.timeout_at(min(poll_deadline, loop.time() + CUTOFF_POLL)):
+                                await reapply()
+                            policy_reapplied = True
+                        except (DaytonaError, TimeoutError) as error:
+                            logger.warning("Could not reapply Daytona offline policy (%s)", type(error).__name__)
+                        reapply = None
                 if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= poll_deadline:
                     break
                 await asyncio.sleep(CUTOFF_POLL)
@@ -1069,6 +1194,11 @@ async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = 
         if probe.exit_code == 0 and answer == PROBE_OPEN:
             raise _OpenEgress(message)
         raise MachineOperationFailed(message)
+    if policy_reapplied:
+        telemetry.event(
+            "daytona_offline_policy_reapplied",
+            EventBody({"sandbox_id": sandbox.id, "runner_id": sandbox.runner_id or "unknown"}),
+        )
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
@@ -1128,6 +1258,10 @@ class DaytonaMachineFactory(MachineFactory):
         source = spec.source
         if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
+        if spec.storage_mb is not None and spec.storage_mb > DAYTONA_MAX_SANDBOX_DISK_MB:
+            raise UnsupportedMachineSpec(
+                f"Daytona caps a sandbox disk at {DAYTONA_MAX_SANDBOX_DISK_MB} MB, not {spec.storage_mb} MB"
+            )
         user = spec.required_command_user
         if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
             raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
@@ -1171,6 +1305,7 @@ class DaytonaMachineFactory(MachineFactory):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         attempt = 0
+        start_backoff = ExponentialBackoff(initial=1, maximum=15, factor=2, jitter=0.5)
         while True:
             try:
                 return await self._create_once(spec, timeout, deadline, attempt=attempt)
@@ -1180,6 +1315,14 @@ class DaytonaMachineFactory(MachineFactory):
                 if attempt == OPEN_EGRESS_RETRIES or timeout <= 0:
                     raise MachineOperationFailed(str(error)) from None
                 attempt += 1
+            except MachineOperationFailed as error:
+                timeout = deadline - loop.time()
+                if not retryable_start_failure(error) or attempt >= MAX_START_RETRIES or timeout <= 0:
+                    raise
+                attempt += 1
+                delay = min(start_backoff.next_interval(), timeout)
+                logger.warning("Retrying Daytona start after %s: delay=%.3f", type(error).__name__, delay)
+                await sleep(delay)
 
     async def _create_once(
         self,
@@ -1250,7 +1393,11 @@ class DaytonaMachineFactory(MachineFactory):
                         effective_spec = await _prepared_spec(sandbox, spec)
                     if self._offline(spec):
                         try:
-                            await _require_no_egress(sandbox, deadline=deadline)
+                            await _require_no_egress(
+                                sandbox,
+                                deadline=deadline,
+                                reapply=lambda: sandbox.update_network_settings(**OFFLINE_NETWORK),
+                            )
                         except _OpenEgress:
                             wait_for_destruction = attempt < OPEN_EGRESS_RETRIES
                             await _log_open_egress(client, sandbox, name, deadline=deadline)

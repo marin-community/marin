@@ -4,10 +4,13 @@
 """Real child pipes behind Daytona's text-only session API boundary."""
 
 import asyncio
+import base64
 import json
 import os
 import signal
 import sys
+import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +26,7 @@ from shellbox.backends.daytona.process import RECONNECT_RETRIES
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import RegistryImage
 from shellbox.machine import Command, MachineSpec, MachineTerminated
-from shellbox.process_framing import EXIT, PAD, STDERR, STDOUT, encode_frame
+from shellbox.process_framing import EXIT, PAD, STDERR, STDIN, STDOUT, encode_frame
 
 
 class SessionAPI:
@@ -380,6 +383,31 @@ def test_daytona_process_reports_a_provider_timeout_on_input_as_a_lost_connectio
     asyncio.run(scenario())
 
 
+@pytest.mark.requires_linux_process_api
+def test_daytona_bridge_writes_heartbeats_while_its_child_is_silent():
+    # The child writes nothing until it reads a line. The bridge runs as its own process, with a shorter interval.
+    child = (sys.executable, "-c", "import sys; sys.stdin.readline()")
+    config = base64.b64encode(json.dumps({"argv": child, "cwd": "/", "environment": {}}).encode()).decode()
+    run_bridge = "import shellbox.backends.daytona.bridge as bridge; bridge.HEARTBEAT_INTERVAL = 0.05; bridge.main()"
+    pad = encode_frame(PAD, b"")
+
+    async def scenario():
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", run_bridge, config, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+        )
+        heartbeats = [await asyncio.wait_for(process.stdout.readline(), 5) for _ in range(4)]
+        assert heartbeats == [pad] * 4
+        process.stdin.write(encode_frame(STDIN, b"\n"))
+        await process.stdin.drain()
+        rest = (await asyncio.wait_for(process.stdout.read(), 5)).splitlines(keepends=True)
+        # Heartbeats stop before the exit frame, which ends the stream with its trailer.
+        assert set(rest[:-2]) <= {pad}
+        assert rest[-2:] == [encode_frame(EXIT, b"0"), pad]
+        assert await process.wait() == 0
+
+    asyncio.run(scenario())
+
+
 @pytest.fixture
 def fast_reconnect_sleep(monkeypatch):
     real_sleep = asyncio.sleep
@@ -388,6 +416,19 @@ def fast_reconnect_sleep(monkeypatch):
         await real_sleep(0)
 
     monkeypatch.setattr("shellbox.backends.daytona.process.asyncio.sleep", no_sleep)
+
+
+@pytest.fixture
+def advance_loop_clock(monkeypatch) -> Callable[[float], None]:
+    """Stop the event loop's clock, so a deadline passes only when the test advances it, however slow the runner."""
+    now = time.monotonic()
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda _loop: now)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    return advance
 
 
 class _ReplayProcessAPI:
@@ -602,6 +643,124 @@ def test_daytona_process_stops_reconnecting_on_persistent_disconnect(fast_reconn
         with pytest.raises(ConnectionError):
             await asyncio.wait_for(session.read(), 5)
         assert api.log_calls == RECONNECT_RETRIES + 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_reconnected_stream_that_falls_silent_is_a_lost_connection(
+    fast_reconnect_sleep, advance_loop_clock, monkeypatch
+):
+    monkeypatch.setattr("shellbox.backends.daytona.process.STREAM_SILENCE_TIMEOUT", 0.2)
+    request = encode_frame(STDOUT, b"request-1\n").decode("ascii")
+    pad = encode_frame(PAD, b"").decode("ascii")
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+
+    class SilentReconnectAPI(_ReplayProcessAPI):
+        """After the first drop, each websocket replays the log and then stays open without carrying data."""
+
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            await super().get_session_command_logs_async(name, command, stdout, stderr)
+            advance_loop_clock(0.2)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                # The SDK flushes the bytes it withheld, here the last frame's trailer, when it is cancelled.
+                await stdout(pad)
+
+    api = SilentReconnectAPI([(request + pad, "", ws_1006), (request, "", None)])
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        assert await asyncio.wait_for(session.read(), 5) == b"request-1\n"
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(session.read(), 5)
+        assert api.log_calls == RECONNECT_RETRIES + 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_stream_carrying_only_heartbeats_is_not_cut(
+    fast_reconnect_sleep, advance_loop_clock, monkeypatch
+):
+    monkeypatch.setattr("shellbox.backends.daytona.process.STREAM_SILENCE_TIMEOUT", 0.5)
+    pad = encode_frame(PAD, b"").decode("ascii")
+    reply = encode_frame(STDOUT, b"reply\n").decode("ascii") + pad
+    exit_frame = encode_frame(EXIT, b"0").decode("ascii") + pad
+
+    class HeartbeatAPI(_ReplayProcessAPI):
+        """A silent child: the bridge's heartbeats arrive for three silence bounds before the child answers."""
+
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            self.log_calls += 1
+            for _ in range(30):
+                await stdout(pad * 2)
+                advance_loop_clock(0.05)
+                # Yield to the loop, which would end the stream here if the heartbeat had not moved its deadline.
+                await asyncio.sleep(0)
+            await stdout(reply + exit_frame)
+
+    api = HeartbeatAPI([])
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        assert await asyncio.wait_for(output(session), 5) == b"reply\n"
+        assert await asyncio.wait_for(session.wait(), 5) == 0
+        assert api.log_calls == 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_reader_that_falls_behind_does_not_cut_the_stream(
+    fast_reconnect_sleep, advance_loop_clock, monkeypatch
+):
+    monkeypatch.setattr("shellbox.backends.daytona.process.STREAM_SILENCE_TIMEOUT", 0.2)
+    pad = encode_frame(PAD, b"").decode("ascii")
+    # Four full frames, twice the session's output buffer, so delivery waits for the reader.
+    data = bytes(range(256)) * 1024
+    frames = [
+        encode_frame(STDOUT, data[offset : offset + 65536]).decode("ascii") for offset in range(0, len(data), 65536)
+    ]
+    delivering = asyncio.Event()
+
+    class BackpressureAPI(_ReplayProcessAPI):
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            async def deliver(text: str) -> None:
+                delivering.set()
+                await stdout(text)
+
+            await super().get_session_command_logs_async(name, command, deliver, stderr)
+
+    api = BackpressureAPI(
+        [("".join(frame + pad for frame in frames) + encode_frame(EXIT, b"0").decode("ascii"), "", None)]
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        await asyncio.wait_for(delivering.wait(), 5)
+        # The provider now waits on the reader inside its callback; the reader stays away for five silence bounds.
+        advance_loop_clock(1)
+        await asyncio.sleep(0)
+        assert await asyncio.wait_for(output(session), 5) == data
+        assert await asyncio.wait_for(session.wait(), 5) == 0
+        assert api.log_calls == 1
         await machine.close()
 
     asyncio.run(scenario())

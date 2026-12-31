@@ -521,11 +521,11 @@ class CascadeSpec:
 class LitmusSpec:
     """A Nemotron litmus-bench answer contract graded by its source scorer.
 
-    ``contract`` is the row's extraction and reward fields as JSON below ``tests/``; the scorer
-    module is ``verifyit.modes.litmus_score``.
+    ``contract`` names the staged JSON, and ``inline_contract`` carries the same fields in memory.
     """
 
     contract: str = CONTRACT_FILENAME
+    inline_contract: dict[str, Any] | None = None
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
@@ -628,7 +628,11 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.JUDGE: ModeDescriptor(JudgeSpec, "grade_judge"),
     Mode.SCRIPT: ModeDescriptor(ScriptSpec, "grade_script"),
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
-    Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
+    Mode.LITMUS: ModeDescriptor(
+        LitmusSpec,
+        "grade_litmus",
+        CandidateEntrypoints("validate_litmus", "grade_litmus_candidate"),
+    ),
     Mode.SMILES: ModeDescriptor(
         SmilesSpec, "grade_smiles", CandidateEntrypoints("validate_smiles", "grade_smiles_candidate")
     ),

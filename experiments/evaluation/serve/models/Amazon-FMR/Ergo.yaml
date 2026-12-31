@@ -1,0 +1,51 @@
+# Amazon Ergo 1.0: 1.1T-A55B sparse MoE (64 layers, 256 ReLU^2 routed experts top-8 + 1 shared
+# expert, 1M native context), amazon-ergo-open-weight-license. Uses the official native MXFP4
+# checkpoint (583.1 GiB: MXFP4 routed experts, BF16 attention/shared, FP32 embed/lm_head) rather than
+# the 1.17 TB MXFP8 or 2.22 TB BF16 checkpoints. At 583.1 GiB, weights plus KV cache exceed a single
+# 8x H100 node (640 GiB HBM), and ErgoForCausalLM does not implement SupportsPP, so this spans two
+# 8x H100 nodes at DP2 x TP8 with expert parallelism (EP16 across 16 GPUs, ~36 GiB experts/GPU).
+# ErgoForCausalLM is not in vLLM 0.35.0 yet, so this pins an upstream nightly wheel that includes it;
+# replace the pin with vLLM 0.36.0 once it ships.
+# Reasoning effort (source: Amazon-FMR/Ergo@6c3135eb42c8ef2ae46eb693e1a503f57432ff26 README.md L123
+# and chat_template.jinja L114-119): fixed always-on reasoning effort with no effort-level knob;
+# template only accepts boolean enable_thinking (default true). Configured to enable_thinking=true
+# explicitly via --default-chat-template-kwargs and generation.chat_template_kwargs.
+name: amazon-ergo-1.0
+location: Amazon-FMR/Ergo
+revision: 6c3135eb42c8ef2ae46eb693e1a503f57432ff26
+apply_chat_template: true
+generation:
+  chat_template_kwargs:
+    enable_thinking: true
+resource_hint:
+  gpu:
+    H100: 8
+  memory: 1024g
+  disk: 900g
+# Long reasoning at 262,144 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 8
+  data_parallel_size: 2
+  max_model_len: 262144
+  object_store_load_mode: stage_local
+  reasoning_parser: ergo
+  tool_call_parser: ergo
+  vllm_source: upstream
+  vllm_version: 0.36.0rc1.dev373+g4bbd03628
+  vllm_nightly:
+    commit: 4bbd036282fb1cb127e85f9fcb28bc37030e14c2
+    torch_backend: cu132
+    cuda_toolchain_version: 13.2.78
+  vllm_extra_args:
+  - --enable-prefix-caching
+  - --enable-expert-parallel
+  - --tool-strict-level
+  - function
+  - --default-chat-template-kwargs
+  - '{"enable_thinking":true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true

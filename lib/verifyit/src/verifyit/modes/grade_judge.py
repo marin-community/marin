@@ -253,14 +253,10 @@ def judge_reply(
     client, model = _client(spec, connection)
     try:
         with client.api:
-            completion = _label_completion(
-                spec,
-                client,
-                model,
-                messages,
-                spec.max_completion_tokens,
-                spec.sampling.temperature,
-            )
+            for budget in _completion_budgets(spec):
+                completion = _label_completion(spec, client, model, messages, budget, spec.sampling.temperature)
+                if not completion.incomplete:
+                    break
     except GradingInfraError as error:
         raise GradingInfraError(str(error), model=model, **error.detail) from error
     except RuntimeError as error:
@@ -969,10 +965,24 @@ def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionA
     }
 
 
+# A judge reply that ran out of completion tokens is retried with more room, but never past this ceiling:
+# beyond it a served model refuses the request, which would turn a truncated verdict into a worse failure.
+MAX_JUDGE_COMPLETION_TOKENS = 32_768
+
+
 def _completion_budgets(spec: JudgeSpec) -> tuple[int, ...]:
+    """The budgets to try in order: a truncated reply is retried once with more room.
+
+    A judge that runs out of completion tokens before its verdict leaves nothing to parse, and the attempt
+    it graded is then recorded as infrastructure failure. The retry costs one extra call only when the
+    first reply actually truncated. A label reply is a single label by construction, so a truncated one is
+    not a budget problem and keeps the configured attempts instead.
+    """
     if spec.incomplete_retry_tokens:
         return spec.max_completion_tokens, spec.incomplete_retry_tokens
-    return (spec.max_completion_tokens,)
+    if spec.rubric == RUBRIC_LABELS:
+        return (spec.max_completion_tokens,)
+    return (spec.max_completion_tokens, min(2 * spec.max_completion_tokens, MAX_JUDGE_COMPLETION_TOKENS))
 
 
 def _complete(spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, budget: int) -> ChatCompletion:

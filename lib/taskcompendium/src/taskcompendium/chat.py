@@ -4,6 +4,7 @@
 """Convert OpenAI chat messages to typed conversation evidence."""
 
 import json
+from hashlib import sha256
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
@@ -15,6 +16,7 @@ from taskcompendium.models import (
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
+    ImageEvidence,
     TextMessage,
     ToolResult,
 )
@@ -89,14 +91,28 @@ def assistant_message(message: dict[str, Any]) -> TextMessage | AssistantToolCal
     return TextMessage(role="assistant", content=validated.content or "")
 
 
-def conversation_event(message: dict[str, Any]) -> ConversationEvent:
+def conversation_event(message: dict[str, Any], *, permit_image_evidence: bool = False) -> ConversationEvent:
     """Convert one chat message to typed conversation evidence."""
     role = message.get("role")
     if role == "assistant":
         return assistant_message(message)
+    content = message.get("content")
+    images = []
+    if permit_image_evidence and role in {"user", "tool"} and isinstance(content, list):
+        text = []
+        for index, block in enumerate(content):
+            if block.get("type") == "image_url":
+                url = block["image_url"]["url"]
+                if not isinstance(url, str) or not url:
+                    raise ValueError("Image evidence requires an image URL")
+                images.append(ImageEvidence(block_index=index, url_sha256=sha256(url.encode()).hexdigest()))
+            else:
+                text.append(block)
+        if images:
+            message = {**message, "content": message_text(text), "images": tuple(images)}
     message = _normalize_text_blocks(message)
     if role == "tool":
-        return ToolResult(call_id=message["tool_call_id"], content=message["content"])
+        return ToolResult(call_id=message["tool_call_id"], content=message["content"], images=tuple(images))
     return TextMessage.model_validate(message)
 
 

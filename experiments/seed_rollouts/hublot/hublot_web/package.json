@@ -1,0 +1,23 @@
+{
+  "name": "hublot-155",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "ansi-to-html": "^0.7.2",
+    "highlight.js": "^11.13.0",
+    "katex": "^0.19.1",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
+  },
+  "devDependencies": {
+    "vite": "7.3.7"
+  }
+}

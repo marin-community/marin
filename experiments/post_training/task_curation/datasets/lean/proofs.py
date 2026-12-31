@@ -37,13 +37,16 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
@@ -67,6 +70,60 @@ LEAN_GRADER_MEMORY_MB = 8192
 """``lean-verify`` loads Mathlib next to the replayed proof; it peaked near 6 GB on a small proof."""
 LEAN_GRADER_STORAGE_MB = 20480
 """The grader image unpacks to about 15 GB, more than a Daytona sandbox's default disk."""
+LEAN_KERNEL_IMAGE = (
+    "ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb"
+)
+"""Pinned Lean v4.34.1 + Mathlib + lean-verify OCI image for Shellbox local bwrap on Iris CPU."""
+LEAN_DOCKER_BASE_IMAGE = (
+    "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
+)
+LEAN_SHIM_DOCKERFILE = (
+    "RUN mkdir -p /work /opt/lean/shims \\\n"
+    '    && printf \'#!/bin/sh\\nexport LEAN_PATH="${LEAN_PATH:-$(cat /opt/lean/lean-path)}"\\n'
+    'exec "$(cat /opt/lean/lean-bin)" "$@"\\n\' > /opt/lean/shims/lean \\\n'
+    "    && chmod 755 /opt/lean/shims/lean \\\n"
+    "    && chmod 777 /work\n"
+    "ENV PATH=/opt/lean/shims:/opt/elan/bin:$PATH\n"
+)
+
+
+def lean_kernel_docker_build() -> DockerBuildContext:
+    """Self-contained Dockerfile for Daytona declarative builds of Lean v4.34.1 + Mathlib + lean-verify."""
+    dockerfile = f"FROM {LEAN_DOCKER_BASE_IMAGE}\n{(HERE / 'lean.Dockerfile').read_text()}\n{LEAN_SHIM_DOCKERFILE}"
+    return DockerBuildContext(files=(inline_resource("Dockerfile", dockerfile.encode()),))
+
+
+def lean_kernel_environment(*, working_directory: str | None = None) -> EnvironmentRequirements:
+    """Declarative Lean v4.34.1 + Mathlib + kernel-replay environment sized for Daytona."""
+    return EnvironmentRequirements(
+        docker_build=lean_kernel_docker_build(),
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        cpus=4,
+        memory_mb=LEAN_GRADER_MEMORY_MB,
+        storage_mb=LEAN_GRADER_STORAGE_MB,
+        working_directory=working_directory,
+    )
+
+
+def lean_local_environment(
+    *,
+    working_directory: str | None = None,
+    setup_commands: tuple[str, ...] = (),
+    environment_variables: Mapping[str, str] | None = None,
+) -> EnvironmentRequirements:
+    """Pinned OCI Lean v4.34.1 + Mathlib + kernel-replay environment for Shellbox local bwrap on Iris CPU."""
+    return EnvironmentRequirements(
+        docker_image=LEAN_KERNEL_IMAGE,
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        cpus=4,
+        memory_mb=LEAN_GRADER_MEMORY_MB,
+        storage_mb=None,
+        network=NetworkPolicy.DENY,
+        working_directory=working_directory,
+        setup_commands=setup_commands,
+        environment_variables=dict(environment_variables or {}),
+    )
+
 
 LEADING_OPTIONS = r"(?:(?:set_option\s+\S+\s+\S+|open(?:[ \t]+(?!in\b)\S+)+)\s+in\s+)*(?:@\[[^\]]*\]\s*)*"
 """``set_option ... in`` and ``open ... in`` before a declaration, and its attributes; an ``open`` clause is
@@ -174,8 +231,11 @@ def header_defect(prefix: str, header: FileHeader) -> ImportRejection | None:
         return source_defect("no_imports", "The reference check needs Lean, which only the prefix's imports bring")
     if not header.alone or LATE_IMPORT.search(without_comments(prefix[header.end :], keep_strings=False)):
         return source_defect("malformed_header", "Lean takes one module per import, all of them before any command")
-    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in header.imports):
-        return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
+    # The Goedel-Lean transcripts import Aesop beside Mathlib, and the pinned grader image provides it
+    # (probed: ``import Mathlib`` + ``import Aesop`` compiles in the image). Any other module is refused.
+    allowed = {"Mathlib", "Aesop"}
+    if any(module not in allowed and not module.startswith("Mathlib.") for module in header.imports):
+        return source_defect("non_mathlib_import", "The grader image provides Mathlib and Aesop only")
     return None
 
 
@@ -216,7 +276,7 @@ def proof_task(
     package = script_package(
         LEAN_GRADE,
         asdict(contract),
-        environment=required_grader_environment(context),
+        environment=context.grader_environment or lean_kernel_environment(),
         timeout=LEAN_SCORER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )

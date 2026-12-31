@@ -1193,3 +1193,7 @@ def open_instruct_capital_words(text: str, params: dict) -> tuple[bool, str]:
         return False, "bad capital word arguments"
     actual = len(re.findall(r"\b[A-Z]+\b", text))
     return _open_instruct_relation(actual, relation, expected)
+
+
+# Register the additional VerifIF deterministic instruction checks.
+from verifyit.modes import verifif_checks as _verifif_checks  # noqa: E402,F401

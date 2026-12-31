@@ -8,7 +8,7 @@ import dataclasses
 import json
 import logging
 import threading
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import MappingProxyType
@@ -106,6 +106,7 @@ from taskcompendium.evaluation.spec import (
     LikelihoodRequest,
     MetricKind,
     MiniSweAgent,
+    OpencodeAgent,
     OperationKind,
     PiAgent,
     TextGeneration,
@@ -115,6 +116,7 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    NoGrader,
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
@@ -125,6 +127,8 @@ from taskcompendium.models import (
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection, judge_grading_time
+
+from marin.inference.structured_output import sanitize_tools
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +300,8 @@ class ModelIdentity(RunModel):
     revision: str
     tokenizer: str
     tokenizer_revision: str
+    trust_remote_code: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether the tokenizer's repository ships custom code, which loading it must run (Kimi's does)."""
     context_window: int = Field(gt=0)
     serving: dict[str, str]
     chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -353,7 +359,7 @@ def generation_options(protocol: EvaluationProtocol, config: EvaluationRunConfig
     sampling = protocol.sampling
     assert sampling is not None
     extra: dict[str, Any] = {}
-    if protocol.operation in CHAT_OPERATIONS:
+    if protocol.operation in CHAT_OPERATIONS and sampling.chat_template_kwargs:
         extra["chat_template_kwargs"] = sampling.chat_template_kwargs
     if sampling.top_k is not None:
         extra["top_k"] = sampling.top_k
@@ -416,16 +422,20 @@ def _sample(
             raise ValueError(f"Multi-metric grader must return its named metrics: {protocol.benchmark}")
         # Submission extraction can fail before source component metrics exist.
         # Keep its terminal grade and evidence without inventing those scores.
+    prompt_messages = None
+    if not isinstance(case.item.operation, TextGeneration):
+        prompt_messages = []
+        for message in conversation_messages(task.context.events):
+            content = message["content"]
+            if isinstance(content, list):
+                content = "".join(block.get("text", "[Image attached]") for block in content)
+            prompt_messages.append(Message(**{**message, "content": content}))
     return EvalSample(
         task=protocol.benchmark,
         doc_id=task.id,
         kind=SampleKind.GENERATION,
         prompt_text=text_prompt(task) if isinstance(case.item.operation, TextGeneration) else None,
-        prompt_messages=(
-            None
-            if isinstance(case.item.operation, TextGeneration)
-            else [Message(**message) for message in conversation_messages(task.context.events)]
-        ),
+        prompt_messages=prompt_messages,
         output=output,
         extracted=(
             extracted if isinstance(extracted, str) or extracted is None else json.dumps(extracted, allow_nan=False)
@@ -629,7 +639,29 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     merged = {**request.options, **options, "extra_body": extra_body}
     if (requested := request.options.get("max_tokens")) is not None:
         merged["max_tokens"] = min(requested, options["max_tokens"])
+    if isinstance(merged.get("tools"), list):
+        # A task's own tool schema may carry a ``format`` the grammar backend cannot compile, which fails
+        # the whole request with HTTP 400 before any attempt runs.
+        merged["tools"] = sanitize_tools(merged["tools"])
     return await model(dataclasses.replace(request, options=merged))
+
+
+async def agent_extra_body_turn(request: ModelRequest, *, model: Model, extra_body: Mapping[str, Any]) -> ModelTurn:
+    """Merge default sampling and ``extra_body`` keys into an agent request without overriding explicit settings."""
+    options = dict(request.options)
+    remaining_extra: dict[str, Any] = {}
+    for key, value in extra_body.items():
+        if key in ("temperature", "top_p"):
+            if options.get(key) is None or (key == "temperature" and options.get(key) == 0):
+                options[key] = value
+        else:
+            remaining_extra[key] = value
+    if remaining_extra:
+        merged_extra = {**remaining_extra, **options.get("extra_body", {})}
+        merged_extra = {key: value for key, value in merged_extra.items() if key not in options}
+        if merged_extra:
+            options["extra_body"] = merged_extra
+    return await model(dataclasses.replace(request, options=options))
 
 
 def episode_runtime(
@@ -995,14 +1027,20 @@ async def _score_rollout(
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config, operation, case.item.episode)
-        # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
-        # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
+        # Pi, OpenCode and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as
+        # they do under Harbor. OpenCode has no thinking-effort switch of its own, so model-required agent_extra_body
+        # defaults (such as reasoning_effort) still apply. Other agents also send the protocol's sampling and body.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
-        policy_model = (
-            model
-            if isinstance(operation.harness, PiAgent | MiniSweAgent)
-            else partial(episode_turn, model=model, options=agent_options)
-        )
+        if isinstance(operation.harness, OpencodeAgent | PiAgent):
+            policy_model = (
+                partial(agent_extra_body_turn, model=model, extra_body=config.agent_extra_body)
+                if config.agent_extra_body
+                else model
+            )
+        elif isinstance(operation.harness, MiniSweAgent):
+            policy_model = model
+        else:
+            policy_model = partial(episode_turn, model=model, options=agent_options)
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
         harness = EXACT_CHAT_HARNESS
@@ -1051,6 +1089,9 @@ async def _score_rollout(
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
+        if isinstance(task.grader, NoGrader):
+            # A task that declares no grader has nothing to score: its rollout is complete when the harness ends.
+            grade = dataclasses.replace(grade, status=Outcome.GRADED, reward=None, error=None)
     except UnsupportedTask as error:
         # The harness rejected the task before any machine started.
         rollout = Rollout("", (), "error")
@@ -1210,6 +1251,7 @@ async def run_evaluation(
     reuse_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
@@ -1222,6 +1264,7 @@ async def run_evaluation(
     ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
+    ``report_pending_trials`` receives the number of queued and running trials once selection is closed.
     """
     if not 0.0 <= max_infra_failure_fraction <= 1.0:
         raise ValueError(f"max_infra_failure_fraction must be in [0, 1], got {max_infra_failure_fraction}")
@@ -1302,6 +1345,14 @@ async def run_evaluation(
             asyncio.Queue(maxsize=config.concurrency * 2)
         )
         tally = _PassTally()
+        pending_trials = 0
+        selection_closed = False
+
+        async def trial_finished() -> None:
+            nonlocal pending_trials
+            pending_trials -= 1
+            if selection_closed and report_pending_trials is not None:
+                await report_pending_trials(pending_trials)
 
         async def dispatch(
             protocol: EvaluationProtocol,
@@ -1309,6 +1360,7 @@ async def run_evaluation(
             records: list[dict],
             cases: list[tuple[EvaluationCase, Selection]],
         ) -> None:
+            nonlocal pending_trials
             # Cohort decisions are durable before expanding trials, including on resumed runs.
             # One commit covers up to `concurrency` cases, so dispatch keeps pace with the consumers.
             await writer.append_rows(SELECTIONS_TABLE, records[:])
@@ -1322,6 +1374,7 @@ async def run_evaluation(
                         and old.outcome in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK)
                     ):
                         continue
+                    pending_trials += 1
                     await queue.put(
                         (
                             case,
@@ -1339,6 +1392,7 @@ async def run_evaluation(
             cases.clear()
 
         async def produce() -> None:
+            nonlocal selection_closed
             opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
             listed = frozenset(config.source_rows)
             # Every corpus is checked before the first is dispatched, so a listed row no corpus holds sends nothing.
@@ -1393,6 +1447,9 @@ async def run_evaluation(
                 # A fixed subset may leave a partition with none of its rows.
                 if not selected and (held_rows or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
+            selection_closed = True
+            if report_pending_trials is not None:
+                await report_pending_trials(pending_trials)
             for _ in range(config.concurrency):
                 await queue.put(None)
 
@@ -1443,6 +1500,7 @@ async def run_evaluation(
                         ),
                         track_repeated=track_repeated,
                     )
+                    await trial_finished()
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
                 assert transport is not None and selection.max_tokens is not None
@@ -1462,6 +1520,7 @@ async def run_evaluation(
                     stored=stored,
                 )
                 tally.add(scored, track_repeated=track_repeated)
+                await trial_finished()
                 if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
                     tally.check_repeated()
 

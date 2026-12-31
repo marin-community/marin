@@ -4,6 +4,7 @@
 """Typed submissions and in-process grading without an execution provider."""
 
 import json
+from hashlib import sha256
 
 import pytest
 from shellbox.machine import CommandSemantics
@@ -22,6 +23,7 @@ from verifyit.spec import (
     StructuredExactSpec,
 )
 
+from taskcompendium.chat import conversation_event
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer, gradeable_empty_text
 from taskcompendium.grading_result import Outcome
@@ -81,6 +83,35 @@ def _conversation(task: TaskSpec, content: str) -> ConversationTrace:
 
 def _attempt(task, content, state=None):
     return GradingAttempt(conversation=_conversation(task, content), state=state)
+
+
+def test_grade_a_text_answer_after_a_tool_returns_an_image():
+    task = _task(_grader(ExactSpec(expected=("yes",))))
+    url = "data:image/png;base64,aW1hZ2U="
+    tool_message = {
+        "role": "tool",
+        "tool_call_id": "read-chart",
+        "content": [{"type": "text", "text": "Chart read"}, {"type": "image_url", "image_url": {"url": url}}],
+    }
+    event = conversation_event(tool_message, permit_image_evidence=True)
+    trace = ConversationTrace(
+        events=(
+            *task.context.events,
+            AssistantToolCalls(calls=(ConversationToolCall(call_id="read-chart", name="read", arguments={}),)),
+            event,
+            TextMessage(role="assistant", content="yes"),
+        )
+    )
+    result = grade_answer(task, GradingAttempt(conversation=trace))
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
+    assert event.model_dump() == {
+        "type": "tool_result",
+        "call_id": "read-chart",
+        "content": "Chart read",
+        "images": ({"block_index": 1, "url_sha256": sha256(url.encode()).hexdigest()},),
+    }
+    with pytest.raises(ValueError, match="Unsupported nontext message content"):
+        conversation_event(tool_message)
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,1107 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+from collections import Counter
+from contextlib import closing
+from dataclasses import asdict, replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from connectrpc.code import Code
+from connectrpc.errors import ConnectError
+from daytona import DaytonaError, DaytonaTimeoutError
+from iris.cluster.types import JobName
+from iris.resources.state import JobState
+from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
+from rigging.filesystem import distributed_lock
+from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.daytona.connection import Account
+from shellbox.backends.daytona.inventory import InventoryChangedError
+from shellbox.backends.daytona.usage import AccountUsage, RegionUsage, ResourceCapacity, SandboxProfile
+
+from experiments.seed_rollouts.agentic.daytona_discards import OfflineDiscard, record_discards
+from experiments.seed_rollouts.agentic.queue_runner import SandboxDemand, sandbox_demand_path
+from experiments.seed_rollouts.agentic.runner import sandbox_claimant_id
+from experiments.seed_rollouts.autobalance import feeder
+from experiments.seed_rollouts.autobalance.autoscaler import VLLM_TABLE, AliasLoad, TelemetrySnapshot
+from experiments.seed_rollouts.autobalance.feeder import (
+    ApprovedManifest,
+    RateSample,
+    Route,
+    claimant_reservations,
+    decide_streams,
+    measured_saturation,
+    next_refill,
+    owned_jobs,
+    queue_candidates,
+    rate_between,
+    reconcile_queues,
+    reservation_credit,
+    teacher_sources,
+    update_saturation,
+)
+from experiments.seed_rollouts.autobalance.queue_build import (
+    PLAN_COLUMNS,
+    hublot_remainder_rows,
+    read_reserved_task_keys,
+)
+
+MISTRAL = Route("mistral-west", "mistral", "cw-us-west-01a", "/serve/teacher-mistral-west", 16, 6)
+WEST_LOAD = AliasLoad(
+    workers=2, running=6, waiting=0, kv_cache_usage=0.056, broker_queue=0, queue_time_share=0, generated_tokens=0
+)
+
+
+def test_hublot_refill_preserves_partial_order_and_excludes_owned_or_indexed_keys(tmp_path):
+    rows = [
+        {"shard_id": "later", "source": "office", "task_ids": ["4", "5"], "task_keys": ["k4", "k5"]},
+        {"shard_id": "partial", "source": "office", "task_ids": ["1", "2", "3"], "task_keys": ["k1", "k2", "k3"]},
+        {"shard_id": "held", "source": "postgres", "task_ids": ["6"], "task_keys": ["k6"]},
+    ]
+    canonical = [rows[1], rows[0], rows[2]]
+    remaining = hublot_remainder_rows(
+        rows,
+        canonical,
+        assigned_keys={"k1", "k2", "k3", "k4", "k6"},
+        unavailable_keys={"k1", "k2"},
+        held_sources={"postgres"},
+    )
+    queue = TeacherQueue(str(tmp_path), "mistral")
+    queue.publish(remaining, release="hublot-v96", source="manifest.v96.parquet")
+    assert [(entry.row["task_ids"], entry.row["task_keys"]) for entry in queue.entries()] == [
+        (["3"], ["k3"]),
+        (["4"], ["k4"]),
+    ]
+
+
+def test_terminal_receipt_releases_a_foreign_manifest_slice_but_a_live_owner_keeps_it():
+    owner = "/benfeuer/seed-agentic-teacher-muse-s0"
+    manifest = "s3://test/manifest.parquet"
+    teacher = "muse-spark-open-816b-a42b-nvfp4-h100"
+    region = "cw-us-east-02a"
+    receipt = {
+        "owner": owner,
+        "manifest": manifest,
+        "teacher": teacher,
+        "region": region,
+        "stream": 0,
+        "task_terminal": True,
+        "pack_receipt": "s3://test/packed.json",
+    }
+    client = Mock()
+    client.job_state.side_effect = ConnectError(Code.NOT_FOUND, "outside the local controller")
+    assert feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, region, receipt)
+    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 1, region, receipt)
+    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, feeder.RNO_CLUSTER, receipt)
+
+    client.job_state.side_effect = None
+    client.job_state.return_value = JobState.RUNNING
+    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, region, receipt)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        DaytonaTimeoutError("Sandbox listing timed out"),
+        DaytonaError("Gateway unavailable", status_code=503),
+        DaytonaError("Rate limited", status_code=429),
+        InventoryChangedError("Sandbox inventory changed while paging"),
+    ],
+)
+async def test_daytona_inventory_recovers_headroom_after_a_listing_failure(monkeypatch, failure):
+    attempted = False
+
+    async def account_usage(_connection, limits, **_kwargs):
+        nonlocal attempted
+        if not attempted:
+            attempted = True
+            raise failure
+        region = RegionUsage(
+            region=feeder.DAYTONA_TARGET,
+            sandboxes=10,
+            compute_sandboxes=10,
+            disk_sandboxes=10,
+            cpu=ResourceCapacity(quota=100, used=40),
+            memory_gib=ResourceCapacity(quota=10_000, used=100),
+            disk_gib=ResourceCapacity(quota=10_000, used=100),
+        )
+        return AccountUsage("test-org", limits, (region,), (("started", 10),), "2026-12-28T19:44:27Z")
+
+    monkeypatch.setattr(feeder, "require_secret", lambda _name: "unused-by-test")
+    monkeypatch.setattr(feeder, "account_usage", account_usage)
+    sleep = AsyncMock()
+    monkeypatch.setattr(feeder.asyncio, "sleep", sleep)
+    capacity = await feeder.daytona_capacity((Account.DATA,))
+
+    assert capacity[Account.DATA].headroom == 10
+    assert capacity[Account.DATA].counts["compute_charged"] == 10
+    assert sleep.await_count == 1 and sleep.await_args.args[0] > 0
+
+
+@pytest.mark.asyncio
+async def test_permanent_daytona_inventory_rejection_propagates_without_retry(monkeypatch):
+    account_usage = AsyncMock(side_effect=DaytonaError("Provider response", status_code=403))
+    monkeypatch.setattr(feeder, "require_secret", lambda _name: "unused-by-test")
+    monkeypatch.setattr(feeder, "account_usage", account_usage)
+
+    with pytest.raises(RuntimeError, match=r"inventory rejected for data .*HTTP 403"):
+        await feeder.daytona_capacity((Account.DATA,))
+
+    assert account_usage.await_count == 1
+
+
+def test_offline_discards_count_receipts_native_events_and_unmirrored_logs(tmp_path):
+    job_id = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
+    other_job_id = "/benfeuer/feeder-west/feeder-mistral-west-eval-001122334455"
+    log = Mock()
+    log.list_namespaces.return_value = [Mock(namespace="telemetry_v1.seed155_feeder")]
+    log.query.side_effect = [
+        pa.Table.from_pylist(
+            [{"job_id": job_id, "body_json": json.dumps({"sandbox_id": "mirrored", "runner_id": "one"})}]
+        ),
+        pa.Table.from_pylist(
+            [
+                {"key": f"{job_id}/0:0", "data": "Discarding offline Daytona sandbox=mirrored runner_id=one"},
+                {"key": f"{other_job_id}/0:0", "data": "Discarding offline Daytona sandbox=logs-only runner_id=two"},
+            ]
+        ),
+    ]
+
+    root = StoragePath(str(tmp_path))
+    OfflineDiscard(1_798_489_599_000, job_id, "mirrored", "one").write(root)
+    OfflineDiscard(1_798_489_599_000, other_job_id, "receipt-only", "two").write(root)
+    OfflineDiscard(1_798_487_000_000, job_id, "expired", "one").write(root)
+    discards = feeder.offline_discards(log, now=1_798_489_600, receipt_root=root)
+
+    assert discards.per_runner == {"one": 2.0, "two": 4.0}
+    assert discards.per_account == {Account.DATA: 1, Account.EVAL: 2}
+
+
+def test_regional_receipts_back_off_only_the_affected_route_and_account(tmp_path):
+    now = int(time.time()) + 1
+    root = StoragePath(str(tmp_path))
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    job_id = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
+    logger = logging.getLogger("shellbox.backends.daytona.machine")
+    with record_discards(root, job_id):
+        for number in range(feeder.DISCARD_SPIKE):
+            logger.warning(
+                "Discarding offline Daytona sandbox=%s runner_id=%s probe=OPEN", f"sandbox-{number}", "runner"
+            )
+    discards = feeder.offline_discards(log, now, root)
+
+    assert discards.backoff(SimpleNamespace(name="mistral-west")) == {Account.DATA}
+    assert not discards.backoff(SimpleNamespace(name="muse-west"))
+
+
+def test_account_selection_moves_off_a_route_with_a_recent_discard(tmp_path):
+    root = StoragePath(str(tmp_path))
+    job = "/benfeuer/feeder-west/feeder-mistral-west-data-aabbccddeeff"
+    OfflineDiscard(1_798_489_599_000, job, "sandbox-one", "runner").write(root)
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    discards = feeder.offline_discards(log, now=1_798_489_600, receipt_root=root)
+    accounts = (Account.DATA, Account.EVAL)
+
+    assert discards.eligible_accounts(SimpleNamespace(name="mistral-west"), accounts) == tuple(reversed(accounts))
+    assert discards.eligible_accounts(SimpleNamespace(name="muse-west"), accounts) == accounts
+
+
+def test_reservation_credit_matches_claimant_and_all_quota_dimensions():
+    reserved = {"same": 5, "overlap": 1, "awaiting_sandbox": 4}
+    charged = {
+        "same": SandboxProfile(12, 32, 20),
+        "overlap": SandboxProfile(16, 32, 40),
+        "outside_reservation": SandboxProfile(16, 32, 40),
+    }
+    assert reservation_credit(reserved, charged) == 3
+
+
+@pytest.mark.asyncio
+async def test_single_shard_releases_unused_allowance_without_reopening_prefetch(tmp_path):
+    previous = "/benfeuer/feeder-west-old/feeder-mistral-west-data-001122334455"
+    current = "/benfeuer/feeder-west-next/feeder-mistral-west-data-aabbccddeeff"
+    current_id = sandbox_claimant_id(current)
+    previous_id = sandbox_claimant_id(previous)
+    active = [{MISTRAL: [(Mock(job_id=JobName.from_string(root)), Account.DATA) for root in (previous, current)]}]
+    widths = claimant_reservations(active, {Account.DATA: {previous_id: 8, current_id: 8}})
+    path = sandbox_demand_path(str(tmp_path), current)
+    demand = SandboxDemand.start(path, 8)
+    assert demand is not None
+    await asyncio.gather(demand.report(2), demand.report(5), demand.report(4))
+    takes = feeder.claimant_demand(active, widths, str(tmp_path))[Account.DATA]
+    charged = {
+        current_id: SandboxProfile(8, 16, 20),
+        previous_id: SandboxProfile(24, 48, 60),
+    }
+
+    assert sum(takes.values()) - reservation_credit(takes, charged) == 2
+    assert takes == {previous_id: 8, current_id: 2}
+    assert SandboxDemand.start(path, 8) is None
+
+
+def test_concurrency_reduction_preserves_retiring_claimants_allowance():
+    route = replace(MISTRAL, concurrency=4)
+    retiring = "/benfeuer/feeder-retiring/feeder-mistral-west-data-aabbccddeeff"
+    finished = "/benfeuer/feeder-retiring/feeder-mistral-west-data-001122334455"
+    previous = {Account.DATA: {sandbox_claimant_id(retiring): 8, sandbox_claimant_id(finished): 8}}
+    job = Mock(job_id=JobName.from_string(retiring))
+    reservations = claimant_reservations([{route: [(job, Account.DATA)]}], previous)
+    capacity = 10
+
+    decision = decide_streams(
+        route,
+        WEST_LOAD,
+        (),
+        starting=False,
+        unclaimed_tasks=400,
+        headroom={Account.DATA: capacity - sum(reservations[Account.DATA].values())},
+        handed_off=False,
+    )
+
+    assert reservations == {Account.DATA: {sandbox_claimant_id(retiring): 8}}
+    assert decision.reason == "daytona_reserve"
+
+
+def test_idle_route_uses_org_with_room_for_a_whole_stream():
+    decision = decide_streams(
+        MISTRAL,
+        WEST_LOAD,
+        (),
+        starting=False,
+        unclaimed_tasks=400,
+        headroom={Account.RL: 5, Account.DATA: 6},
+        handed_off=False,
+    )
+    assert decision.start is Account.DATA
+
+
+@pytest.mark.parametrize(
+    ("data", "evaluation", "expected_account", "expected_width"),
+    [(3, 7, Account.DATA, 3), (1, 7, Account.EVAL, 7), (1, 1, None, None), (8, 3, Account.DATA, None)],
+)
+def test_opted_in_route_admits_only_a_width_that_fits_one_account(data, evaluation, expected_account, expected_width):
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=2)
+    load = replace(WEST_LOAD, workers=1, running=3)
+    budget = {Account.RL: 50, Account.DATA: data, Account.EVAL: evaluation}
+    decision = feeder.decide_streams(
+        route, load, (), starting=False, unclaimed_tasks=32, headroom=budget, handed_off=False
+    )
+
+    placement = feeder.decide_fallback_stream(
+        route,
+        load,
+        decision,
+        budget,
+        (Account.RL, Account.DATA, Account.EVAL),
+        measured_running_per_worker=16,
+        fallback_active=False,
+    )
+
+    assert (placement.start, placement.concurrency) == (expected_account, expected_width)
+
+
+@pytest.mark.parametrize(
+    ("minimum", "running", "waiting", "starting", "fallback_active"),
+    [
+        (None, 0, 0, False, False),
+        (2, 7, 0, False, False),
+        (2, 0, 1, False, False),
+        (2, 0, 0, True, False),
+        (2, 0, 0, False, True),
+    ],
+)
+def test_bounded_stream_preserves_the_opt_in_and_route_guards(minimum, running, waiting, starting, fallback_active):
+    route = replace(MISTRAL, concurrency=8, fallback_min_concurrency=minimum)
+    load = replace(WEST_LOAD, workers=1, running=running, waiting=waiting)
+    budget = {Account.DATA: 4, Account.EVAL: 7}
+    decision = feeder.decide_streams(
+        route, load, (), starting=starting, unclaimed_tasks=32, headroom=budget, handed_off=False
+    )
+
+    placement = feeder.decide_fallback_stream(
+        route,
+        load,
+        decision,
+        budget,
+        (Account.DATA, Account.EVAL),
+        measured_running_per_worker=16,
+        fallback_active=fallback_active,
+    )
+
+    assert placement.start is None
+
+
+def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
+    route = replace(MISTRAL, running_per_worker=35, concurrency=8)
+    load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)
+    pressured = replace(load, waiting=1)
+    target = update_saturation(route, pressured, None)
+    options = dict(starting=False, unclaimed_tasks=256, headroom={Account.DATA: 3, Account.EVAL: 8}, handed_off=False)
+
+    for _ in range(2):
+        target = update_saturation(route, load, target)
+        before = decide_streams(route, load, (), measured_running_per_worker=target.running_per_worker, **options)
+        assert before.reason == "near_saturation"
+
+    target = update_saturation(route, load, target)
+    after = decide_streams(route, load, (), measured_running_per_worker=target.running_per_worker, **options)
+    pressure_returns = decide_streams(
+        route,
+        pressured,
+        ("/benfeuer/feeder-existing",),
+        measured_running_per_worker=target.running_per_worker,
+        **options,
+    )
+    assert after.start is Account.EVAL
+    assert pressure_returns.fence == ("/benfeuer/feeder-existing",)
+
+
+def test_fleet_account_order_uses_eval_when_data_is_short_and_never_admits_rl():
+    headroom = {Account.RL: 200, Account.DATA: 5, Account.EVAL: 6}
+    options = {
+        "starting": False,
+        "unclaimed_tasks": 400,
+        "headroom": headroom,
+        "handed_off": False,
+        "account_priority": (Account.DATA, Account.EVAL),
+    }
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is Account.EVAL
+    headroom[Account.DATA] += 1
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).start is Account.DATA
+    headroom[Account.DATA] -= 1
+    headroom[Account.EVAL] -= 1
+    assert decide_streams(MISTRAL, WEST_LOAD, (), **options).reason == "daytona_reserve"
+
+
+def test_published_backlog_prefers_local_queues_in_approval_order():
+    def pool(release: str, cluster: str) -> dict[str, str]:
+        return {"release": release, "cluster": cluster, "source": "spreadsheet", "receipt": f"/{release}/receipt.json"}
+
+    backlog = [
+        pool("west-earlier", "cw-us-west-01a"),
+        pool("east", "cw-us-east-02a"),
+        pool("west-later", "cw-us-west-01a"),
+    ]
+    config = {"feeder": {"queues": {"mistral": {"backlog": backlog}}}}
+    candidates = queue_candidates(config, MISTRAL, frozenset())
+    assert [candidate.queue_receipt for candidate in candidates] == [
+        "/west-earlier/receipt.json",
+        "/west-later/receipt.json",
+        None,
+    ]
+    assert all(candidate.endpoint == MISTRAL.endpoint for candidate in candidates)
+
+
+def test_claimant_uses_route_pi_bundle_when_configured():
+    bundle = f"s3://marin-us-east-08a/pi-bundles/{'a' * 64}.tar.gz"
+    route = replace(MISTRAL, pi_bundle=bundle)
+    client = Mock()
+    common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
+
+    feeder.start_stream(client, "feeder-mistral-data-aabbccddeeff", route, Account.DATA, common, (), None)
+
+    command = client.submit.call_args.args[0].command
+    assert command[command.index("--pi-bundle") + 1] == bundle
+
+
+def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
+    root = MISTRAL.prefix + "rl-123456789abc"
+    parameters = {"starting": True, "unclaimed_tasks": 400, "headroom": {Account.RL: 100, Account.DATA: 0}}
+    assert decide_streams(MISTRAL, WEST_LOAD, (root,), **parameters, handed_off=False).start is None
+    decision = decide_streams(MISTRAL, None, (root,), **parameters, handed_off=True)
+    assert decision.fence == (root,)
+    assert decision.start is None
+
+
+@pytest.mark.parametrize(
+    ("draining", "provider_slots", "decision", "remaining"),
+    [(True, 8, "spare_serving_capacity", 0), (True, 7, "daytona_reserve", 5), (False, 12, "claimant_starting", 6)],
+)
+def test_pass_refills_around_draining_claimants(
+    tmp_path, monkeypatch, capsys, draining, provider_slots, decision, remaining
+):
+    parent = JobName.from_string("/benfeuer/feeder-west-test")
+    child = parent.child(f"{MISTRAL.prefix}eval-123456789abc")
+    state = JobState.RUNNING if draining else JobState.PENDING
+    job = Mock(job_id=child, state=state, started_at=None)
+    client = Mock()
+    client.list_jobs.side_effect = lambda *, prefix, state: [job] if state == job.state else []
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    provider = feeder.DaytonaCapacity(provider_slots, {"total": 0, "compute_charged": 0, "disk_charged": 0}, {})
+    monkeypatch.setattr(feeder, "daytona_capacity", AsyncMock(return_value={Account.EVAL: provider}))
+    monkeypatch.setattr(feeder, "read_route_load", lambda *_args: WEST_LOAD)
+
+    queue_root = str(tmp_path / "queue")
+    out_root = str(tmp_path / "rollouts")
+    queue = TeacherQueue(queue_root, MISTRAL.teacher)
+    queue.publish(
+        [{"shard_id": f"shard-{i}", "source": "approved", "task_keys": [f"key-{i}"]} for i in range(2)],
+        release="base",
+        source="approved.parquet",
+    )
+    if draining:
+        assert queue.claim_next(owner=str(child)) is not None
+        marker = feeder.stop_marker(out_root, str(child))
+        marker.parent.mkdirs()
+        marker.write_text("daytona_discard_spike\n")
+        demand = sandbox_demand_path(out_root, str(child))
+        demand.parent.mkdirs()
+        demand.write_text("2")
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({MISTRAL.teacher: {"digest": queue.plan.digest, "covered_shards": []}}))
+    config = {
+        "queue_root": queue_root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "out_root": out_root,
+            "queues": {MISTRAL.teacher: {"queue": MISTRAL.teacher, "backlog": [{"source": "approved"}]}},
+            "routes": [asdict(MISTRAL)],
+            "sandbox_accounts": [Account.EVAL],
+        },
+    }
+    directory = StoragePath(str(tmp_path))
+
+    feeder.run_pass(
+        client,
+        log,
+        config,
+        (MISTRAL,),
+        directory,
+        [],
+        {},
+        dry_run=True,
+        cluster=MISTRAL.cluster,
+        parent=parent,
+        retiring=(),
+        shared=directory,
+        source_selection={MISTRAL.teacher: frozenset()},
+        legacy_reserved=Counter(),
+        lease=None,
+    )
+
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["routes"][0]["decision"]["reason"] == decision
+    assert report["daytona_remaining_budget"][Account.EVAL] == remaining
+    assert report["teachers"][MISTRAL.teacher]["leased"] == int(draining)
+
+
+def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
+    empty_muse = replace(MISTRAL, name="muse-w2", teacher="muse", concurrency=8)
+    serving_deepseek = replace(MISTRAL, name="deepseek-west", teacher="deepseek", concurrency=2)
+    idle = replace(WEST_LOAD, workers=1, running=0)
+    busy = replace(WEST_LOAD, workers=1, running=12)
+    work = feeder.QueueRunway("teacher", "/queue", "/receipt", (), (), 10, 0, 0, 320, None, None)
+    eligible = [(serving_deepseek, busy), (empty_muse, idle)]
+    headroom = {Account.EVAL: 9}
+    starts = []
+    for route, load in sorted(eligible, key=lambda item: feeder.admission_priority(item[1], work, 0, 0)):
+        decision = decide_streams(
+            route,
+            load,
+            (),
+            starting=False,
+            unclaimed_tasks=work.unclaimed_tasks,
+            headroom=headroom,
+            handed_off=False,
+            account_priority=(Account.EVAL,),
+        )
+        if decision.start is not None:
+            starts.append(route.name)
+            headroom[decision.start] -= route.concurrency
+
+    assert starts == ["muse-w2"]
+    assert feeder.admission_priority(busy, replace(work, unclaimed_archive_resumes=1), 0, 0) < (
+        feeder.admission_priority(idle, work, 0, 0)
+    )
+    assert feeder.admission_priority(idle, work, 0, 1) < feeder.admission_priority(idle, work, 0, 2)
+
+
+def test_waiting_requests_fence_one_owned_stream():
+    old = MISTRAL.prefix + "rl-123456789abc"
+    new = MISTRAL.prefix + "data-56789abcdef0"
+    decision = decide_streams(
+        MISTRAL,
+        replace(WEST_LOAD, running=26, waiting=1),
+        (old, new),
+        starting=False,
+        unclaimed_tasks=400,
+        headroom={Account.RL: 100, Account.DATA: 10},
+        handed_off=False,
+    )
+    assert decision.fence == (new,)
+    assert decision.start is None
+
+
+def test_single_waiting_request_at_low_load_does_not_prevent_refill_after_drain():
+    route = replace(MISTRAL, concurrency=8)
+    spike = replace(WEST_LOAD, workers=3, running=2, waiting=1)
+    idle = replace(spike, running=0, waiting=0)
+    decision = decide_streams(
+        route,
+        idle,
+        (),
+        starting=False,
+        unclaimed_tasks=64,
+        headroom={Account.RL: 0, Account.DATA: 54},
+        handed_off=False,
+        measured_running_per_worker=measured_saturation(route, spike),
+    )
+    assert decision.start is Account.DATA
+    assert measured_saturation(route, replace(spike, running=24)) == 8
+
+
+def test_account_handoff_drains_only_the_closed_account():
+    rl = MISTRAL.prefix + "rl-123456789abc"
+    data = MISTRAL.prefix + "data-56789abcdef0"
+    decision = decide_streams(
+        MISTRAL,
+        None,
+        (rl, data),
+        starting=True,
+        unclaimed_tasks=400,
+        headroom={Account.RL: 0, Account.DATA: 10},
+        handed_off=False,
+        closed_account_roots=(rl,),
+    )
+    assert decision.fence == (rl,)
+    assert decision.start is None
+
+
+def test_source_runway_excludes_old_shard_family_and_pool_revision(tmp_path):
+    queue_root = str(tmp_path / "queues")
+    queue = TeacherQueue(queue_root, "mistral")
+    queue.publish(
+        [
+            {"shard_id": "old-1", "source": "repair", "pool_revision": "accepted", "task_keys": ["old-a"]},
+            {"shard_id": "new-1", "source": "repair", "pool_revision": "superseded", "task_keys": ["old-b"]},
+            {"shard_id": "new-2", "source": "repair", "pool_revision": "accepted", "task_keys": ["usable"]},
+        ],
+        release="base",
+        source="base.parquet",
+    )
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": []}}))
+    config = {
+        "queue_root": queue_root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "queues": {
+                "mistral": {
+                    "queue": "mistral",
+                    "source_pins": {"repair": {"pool_revision": "accepted", "shard_prefix": "new-"}},
+                    "backlog": [{"source": "repair"}],
+                }
+            },
+        },
+    }
+
+    reports = reconcile_queues(
+        config,
+        (MISTRAL,),
+        set(),
+        {},
+        StoragePath(str(tmp_path)),
+        dry_run=True,
+        source_selection={"mistral": frozenset({"repair"})},
+        lease=None,
+    )
+
+    assert reports["mistral"].unclaimed_tasks == 1
+
+
+def test_dedicated_queue_uses_its_published_plan_and_existing_claims(tmp_path):
+    shared = TeacherQueue(str(tmp_path / "shared"), "mistral")
+    shared.publish([{"shard_id": "base", "source": "base", "task_keys": ["a"]}], release="base", source="base.parquet")
+    base_receipt = tmp_path / "coverage.json"
+    base_receipt.write_text(json.dumps({"mistral": {"digest": shared.plan.digest, "covered_shards": []}}))
+    dedicated = TeacherQueue(str(tmp_path / "dedicated"), "mistral")
+    dedicated.publish(
+        [{"shard_id": "followup", "source": "approved", "task_keys": ["b", "c"]}],
+        release="approved",
+        source="approved.parquet",
+    )
+    receipt_path = tmp_path / "published.json"
+    receipt = {
+        "queue": dedicated.root,
+        "teacher": dedicated.teacher,
+        "region": MISTRAL.cluster,
+        "queue_digest": dedicated.plan.digest,
+        "staged_manifest": "approved.parquet",
+        "source": "approved",
+    }
+    receipt_path.write_text(json.dumps(receipt))
+    assigned = replace(MISTRAL, name="mistral-followup", queue_receipt=str(receipt_path))
+    config = {
+        "queue_root": shared.root,
+        "feeder": {
+            "coverage_receipt": str(base_receipt),
+            "queues": {"mistral": {"queue": "mistral", "backlog": [{"source": "base"}]}},
+        },
+    }
+    held = dedicated.claim_next(owner="/manual/claimant")
+    assert held is not None
+    options = {"dry_run": True, "source_selection": {"mistral": frozenset()}, "lease": None}
+    reports = reconcile_queues(config, (MISTRAL, assigned), set(), {}, StoragePath(str(tmp_path)), **options)
+    assert reports["mistral"].unclaimed_tasks == 1
+    assert reports[assigned.name].leased == 1
+    assert reports[assigned.name].unclaimed_tasks == 0
+
+    receipt_path.write_text(json.dumps({**receipt, "queue_digest": shared.plan.digest}))
+    with pytest.raises(ValueError, match="Publication receipt does not match"):
+        reconcile_queues(config, (MISTRAL, assigned), set(), {}, StoragePath(str(tmp_path)), **options)
+
+
+def test_refill_uses_index_refresh_interval_and_approval_order():
+    start = RateSample("2026-12-27T13:30:00+00:00", {"mistral": 2000})
+    end = RateSample("2026-12-27T14:00:00+00:00", {"mistral": 2240})
+    manifest = ApprovedManifest("approved-finance", "finance.parquet", "finance")
+    later = ApprovedManifest("approved-toolscale", "toolscale.parquet", "toolscale")
+    rate = rate_between(start, end)["mistral"]
+    assert rate == 480
+    assert rate_between(end, end) == {}
+    assert next_refill((manifest, later), set(), 1440, rate) is None
+    assert next_refill((manifest, later), set(), 1439, rate) == manifest
+    assert next_refill((manifest, later), {manifest.release}, 0, None) == later
+
+
+def test_refill_publishes_first_pending_manifest_into_the_shared_queue(tmp_path, monkeypatch):
+    queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
+    queue.publish(
+        [{"shard_id": "base", "source": "base", "task_keys": ["key-a"]}], release="base", source="base.parquet"
+    )
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": ["base"]}}))
+    manifest = tmp_path / "approved.parquet"
+    row = dict.fromkeys(PLAN_COLUMNS) | {
+        "shard_id": "spreadsheet-1",
+        "teacher": "mistral",
+        "source": "spreadsheet",
+        "task_keys": ["key-b"],
+        "pass": 1,
+        "queue_position": 0,
+    }
+    pq.write_table(pa.Table.from_pylist([row]), manifest)
+    config = {
+        "queue_root": queue.root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "queues": {
+                "mistral": {
+                    "queue": "mistral",
+                    "backlog": [
+                        {"source": "base"},
+                        {"release": "approved-1", "source": "spreadsheet", "manifest": str(manifest)},
+                    ],
+                }
+            },
+        },
+    }
+    records = Mock()
+    monkeypatch.setattr(feeder, "record", records)
+    options = {"source_selection": {"mistral": frozenset()}, "lease": None}
+    arguments = (config, (MISTRAL,), set(), {}, StoragePath(str(tmp_path)))
+    report = reconcile_queues(*arguments, **options, dry_run=False)["mistral"]
+    assert report.unclaimed_tasks == 1
+    assert report.sources == ("base", "spreadsheet")
+    claim = queue.claim_next(owner="feeder", eligible=lambda entry: entry.row["source"] == "spreadsheet")
+    assert claim is not None and claim.shard_id == "spreadsheet-1"
+    reconcile_queues(*arguments, **options, dry_run=False)
+    records.assert_called_once()
+    assert records.call_args.args[2]["receipt"]["release"] == "approved-1"
+
+
+def test_canonical_refill_publishes_new_work_and_reuses_existing_shard(tmp_path, monkeypatch):
+    def manifest_row(shard, source, keys):
+        return dict.fromkeys(PLAN_COLUMNS) | {
+            "shard_id": shard,
+            "source": source,
+            "teacher": "mistral",
+            "pool_revision": "sample-pin",
+            "task_ids": keys,
+            "task_keys": keys,
+        }
+
+    base = manifest_row("existing", "spreadsheet", ["existing-key"])
+    discarded = manifest_row("obsolete", "spreadsheet", ["obsolete-key"])
+    partial = manifest_row("partial-parent", "spreadsheet", ["indexed-key", "legacy-key", "remaining-key"])
+    postgres = manifest_row("held-parent", feeder.POSTGRES_HOLD_SOURCE, ["held-key"])
+    queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
+    queue.publish([base, discarded], release="base", source="original.parquet")
+    coverage = tmp_path / "coverage.json"
+    coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": []}}))
+    manifest = tmp_path / "manifest.v96.parquet"
+    pq.write_table(pa.Table.from_pylist([base, partial, postgres]), manifest)
+    assignments = tmp_path / "assignments.parquet"
+    keys = [*base["task_keys"], *partial["task_keys"], *postgres["task_keys"]]
+    pq.write_table(pa.table({"teacher": ["mistral"] * len(keys), "pool_task_key": keys}), assignments)
+    owners = tmp_path / "owners.json"
+    legacy_manifest = tmp_path / "legacy.parquet"
+    pq.write_table(pa.Table.from_pylist([manifest_row("legacy", "spreadsheet", ["legacy-key"])]), legacy_manifest)
+    owners.write_text(json.dumps([[str(legacy_manifest), "mistral", 0, "/benfeuer/legacy"]]))
+    config = {
+        "queue_root": queue.root,
+        "log_root": str(tmp_path),
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "routes": [],
+            "queues": {"mistral": {"queue": "mistral", "backlog": []}},
+            "canonical_refill": {
+                "teachers": ["mistral"],
+                "manifest": str(manifest),
+                "manifest_version": 96,
+                "assignments": str(assignments),
+                "active_slots": str(owners),
+                "held_sources": [],
+                "teacher_holds": {},
+            },
+        },
+    }
+
+    def canonical_lookup(request):
+        refresh = "2026-12-28T22:00:00Z"
+        if request.method == "POST":
+            assert json.loads(request.content)["keys"] == ["existing-key", "indexed-key", "remaining-key"]
+            return httpx.Response(200, json={"refreshed_at": refresh, "indexed_keys": ["indexed-key"]})
+        return httpx.Response(
+            200,
+            json={
+                "refreshed_at": refresh,
+                "shards": [
+                    {"shard_id": "partial-parent", "source": "spreadsheet", "state": "partial"},
+                    {"shard_id": "existing", "source": "spreadsheet", "state": "not_started"},
+                    {"shard_id": "held-parent", "source": feeder.POSTGRES_HOLD_SOURCE, "state": "not_started"},
+                ],
+            },
+        )
+
+    endpoint = SimpleNamespace(url="http://hublot.local", metadata={"job_id": feeder.HUBLOT_CANONICAL_PREFIX + "test"})
+    resolver = SimpleNamespace(resolve=lambda _: SimpleNamespace(endpoints=[endpoint]))
+    iris_client = SimpleNamespace(job_state=lambda _: JobState.RUNNING)
+    monkeypatch.setattr(feeder, "iris_ctx", lambda: SimpleNamespace(resolver=resolver, client=iris_client))
+    client = httpx.Client(transport=httpx.MockTransport(canonical_lookup))
+    monkeypatch.setattr(feeder.httpx, "Client", lambda **_: client)
+    route = replace(MISTRAL, cluster=feeder.RNO_CLUSTER)
+    report = reconcile_queues(
+        config,
+        (route,),
+        set(),
+        {},
+        StoragePath(str(tmp_path / "receipts")),
+        dry_run=False,
+        source_selection={"mistral": frozenset()},
+        lease=None,
+    )["mistral"]
+    assert report.unclaimed_tasks == 2
+    snapshot = json.loads(StoragePath(report.canonical_shards).read_text())
+    assert snapshot["shards"] == ["existing"]
+    assert snapshot["partial_shards"] == []
+    appended = [entry for entry in queue.entries() if entry.plan_release]
+    assert len(appended) == 1
+    assert appended[0].row["task_keys"] == ["remaining-key"]
+    assert appended[0].row["hublot_parent_shard"] == "partial-parent"
+
+
+@pytest.mark.parametrize("task_terminal", [False, True])
+def test_legacy_handoff_keeps_interrupted_parent_reserved(tmp_path, task_terminal):
+    queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
+    manifest = tmp_path / "legacy.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"shard_id": "interrupted", "teacher": "mistral", "task_keys": ["pending"]},
+                {"shard_id": "untouched", "teacher": "mistral", "task_keys": ["ready"]},
+            ]
+        ),
+        manifest,
+    )
+    owner = "/benfeuer/legacy"
+    slots = tmp_path / "active.json"
+    slots.write_text(json.dumps([[str(manifest), "mistral", 0, owner]]))
+    receipt = tmp_path / "retirement.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "owner": owner,
+                "manifest": str(manifest),
+                "task_terminal": task_terminal,
+                "protected_shards": ["interrupted"],
+                "packed_task_keys": ["archived"],
+            }
+        )
+    )
+    config = {
+        "feeder": {
+            "canonical_refill": {"active_slots": str(slots), "retirement_receipts": {owner: str(receipt)}},
+            "queues": {"mistral": {"backlog": []}},
+            "routes": [],
+        }
+    }
+    client = Mock()
+    client.job_state.return_value = JobState.KILLED
+    expected = {"pending", "archived"} if task_terminal else {"pending", "ready"}
+    assert feeder.hublot_reserved_keys(config, MISTRAL, queue, client) == expected
+
+
+def test_verified_legacy_slot_reserves_exact_region_and_stream_zero(tmp_path):
+    manifest = tmp_path / "legacy.parquet"
+    pq.write_table(
+        pa.Table.from_pydict(
+            {
+                "teacher": ["mistral"] * 3,
+                "region": ["cw-rno2a", "cw-rno2a", "cw-us-west-01a"],
+                "runner_stream": [0, 1, 0],
+                "task_keys": [["rno-zero"], ["rno-one"], ["west-zero"]],
+            }
+        ),
+        manifest,
+    )
+    assert read_reserved_task_keys(str(manifest), "mistral", 0, region="cw-rno2a") == {"rno-zero"}
+    assert read_reserved_task_keys(str(manifest), "mistral", 0) == {"rno-zero", "rno-one", "west-zero"}
+    assert read_reserved_task_keys(str(manifest), "mistral", 0, region="cw-rno2a", shard_ids=[]) == set()
+
+
+def test_source_priority_falls_back_when_the_earlier_pool_is_leased(tmp_path):
+    queue = TeacherQueue(str(tmp_path), "muse")
+    queue.publish(
+        [
+            {"shard_id": "spreadsheet", "source": "spreadsheet", "task_keys": ["key-a"]},
+            {"shard_id": "math", "source": "math_tir", "task_keys": ["key-b"]},
+        ],
+        release="approved",
+        source="approved.parquet",
+    )
+
+    def priority(entry):
+        return int(entry.row["source"] != "math_tir")
+
+    earlier = queue.claim_next(owner="feeder-first", priority=priority)
+    assert earlier is not None and earlier.shard_id == "math"
+    fallback = queue.claim_next(owner="feeder-second", priority=priority)
+    assert fallback is not None and fallback.shard_id == "spreadsheet"
+
+
+def test_controller_handoff_keeps_existing_claims_and_bypasses_the_legacy_lease(tmp_path, monkeypatch):
+    directory = StoragePath(str(tmp_path))
+    old = JobName.from_string("/benfeuer/feeder-outgoing")
+    new = JobName.from_string("/benfeuer/feeder-incoming")
+    client = Mock()
+    client.job_state.return_value = JobState.RUNNING
+    record = Mock()
+    monkeypatch.setattr(feeder, "record", record)
+    admission = distributed_lock.create_lock(str(directory / "admission.json"))
+    assert admission.try_acquire()
+    first = feeder.claim_controller(client, directory, old, None, admission, directory)
+    assert first == feeder.ControllerOwnership(str(old))
+    legacy = distributed_lock.create_lock(str(directory / "controller.json"))
+    assert legacy.try_acquire()
+
+    queue = TeacherQueue(str(tmp_path / "shared"), "mistral")
+    queue.publish(
+        [{"shard_id": "leased", "task_keys": ["a"]}, {"shard_id": "unleased", "task_keys": ["b"]}],
+        release="approved",
+        source="approved.parquet",
+    )
+    old_claim = queue.claim_next(owner=str(old))
+    assert old_claim is not None and old_claim.shard_id == "leased"
+    assert feeder.claim_controller(client, directory, new, None, admission, directory) == first
+    with pytest.raises(ValueError, match="expected /benfeuer/feeder-unrelated"):
+        feeder.claim_controller(client, directory, new, "/benfeuer/feeder-unrelated", admission, directory)
+
+    transferred = feeder.claim_controller(client, directory, new, str(old), admission, directory)
+    assert transferred == feeder.ControllerOwnership(str(new), (str(old),))
+    assert feeder.claim_controller(client, directory, old, None, admission, directory) == transferred
+    new_claim = queue.claim_next(owner=str(new))
+    assert new_claim is not None and new_claim.shard_id == "unleased"
+    assert queue.report().claimed == 2
+    record.assert_called_once()
+    legacy.release()
+    admission.release()
+
+
+def test_admission_check_rejects_a_lost_lease(tmp_path):
+    path = str(tmp_path / "admission.json")
+    lease = distributed_lock.create_lock(path, worker_id="outgoing")
+    replacement = distributed_lock.create_lock(path, worker_id="incoming")
+    assert lease.try_acquire()
+    feeder.check_admission(lease)
+    lease.release()
+    assert replacement.try_acquire()
+    with pytest.raises(distributed_lock.LeaseLostError):
+        feeder.check_admission(lease)
+    assert replacement.active_holder_id() == "incoming"
+    replacement.release()
+
+
+def test_controller_reads_the_new_backlog_and_keeps_its_deployed_routes(tmp_path, monkeypatch):
+    path = tmp_path / "fleet.json"
+    shared = StoragePath(str(tmp_path))
+    deployed = {
+        "queue_root": "/queues",
+        "feeder": {
+            "out_root": "/rollouts",
+            "coverage_receipt": "/coverage.json",
+            "routes": ["existing-route"],
+            "queues": {"mistral": {"queue": "mistral", "backlog": [{"source": "base"}]}},
+        },
+    }
+    assert feeder.read_approved_fleet(deployed, shared) == deployed
+    updated = json.loads(json.dumps(deployed))
+    updated["feeder"]["routes"] = ["new-route"]
+    updated["feeder"]["queues"]["mistral"]["backlog"].append(
+        {"source": "spreadsheet", "release": "approved-1", "manifest": "/approved.parquet"}
+    )
+    receipts = Mock()
+    monkeypatch.setattr(feeder, "record", receipts)
+    feeder.publish_approved_fleet(updated, shared, "cw-rno2a")
+    feeder.publish_approved_fleet(updated, shared, "cw-rno2a")
+    receipts.assert_called_once()
+    active = feeder.read_approved_fleet(deployed, shared)["feeder"]
+    assert active["queues"] == updated["feeder"]["queues"]
+    assert active["routes"] == ["existing-route"]
+
+    updated["queue_root"] = "/different-queues"
+    path.write_text(json.dumps(updated))
+    with pytest.raises(ValueError, match="deployed queues and coverage receipt"):
+        feeder.read_approved_fleet(deployed, shared)
+
+
+def test_hublot_sample_follows_the_canonical_production_registration(monkeypatch):
+    context = Mock()
+    overlay = Mock(url="http://overlay", metadata={"job_id": "/benfeuer/hublot-155-main-overlay"})
+    production = Mock(url="http://production", metadata={"job_id": "/benfeuer/hublot-155-canonical-production-0205-v2"})
+    context.resolver.resolve.return_value.endpoints = [overlay, production]
+    monkeypatch.setattr(feeder, "iris_ctx", lambda: context)
+
+    def overview(url, **_):
+        indexed = 2240 if url.startswith(production.url) else 1000
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={
+                "refresh": {"last_refresh_at": "2026-12-28T07:35:14Z"},
+                "teachers": [{"teacher": "mistral", "indexed_rows": indexed, "graded_rows": 970}],
+            },
+        )
+
+    monkeypatch.setattr(feeder.httpx, "get", overview)
+
+    assert feeder.hublot_sample() == RateSample("2026-12-28T07:35:14Z", {"mistral": 2240}, {"mistral": 970})
+
+
+def test_held_shard_does_not_block_an_appended_successor(tmp_path, monkeypatch):
+    queue = TeacherQueue(str(tmp_path), "mistral", worker_id="first")
+    worker = TeacherQueue(str(tmp_path), "mistral", worker_id="second")
+    queue.publish([{"shard_id": "held", "task_keys": ["h"]}], release="base", source="base.parquet")
+
+    held = queue.claim_next(owner="/manual/claimant")
+    assert held is not None
+    assert worker.claim_next(owner="/feeder/claimant") is None
+    rows = [{"shard_id": "new", "task_keys": ["a", "b"]}]
+    appended = queue.append(rows, release="next", source="approved.parquet")
+    assert worker.append(rows, release="next", source="approved.parquet") == appended
+    with pytest.raises(QueueConflict):
+        queue.append(rows, release="another", source="other.parquet")
+
+    report = worker.report()
+    assert (report.claimed, report.unclaimed, report.unclaimed_tasks) == (1, 1, 2)
+    successor = worker.claim_next(owner="/feeder/claimant")
+    assert successor is not None and successor.shard_id == "new"
+    worker.complete(successor, rollout_parquet="new.parquet", rows_written=2, region="test")
+
+    now = distributed_lock.time.time()
+    monkeypatch.setattr(distributed_lock.time, "time", lambda: now + distributed_lock.HEARTBEAT_TIMEOUT + 1)
+    replacement = worker.claim_next(owner="/feeder/replacement")
+    assert replacement is not None and replacement.shard_id == "held"
+    assert replacement.root == "/feeder/replacement"
+
+
+def test_route_load_excludes_gauges_duplicated_by_broker():
+    root = "/benfeuer/teacher-mistral-west"
+    finelog = Mock()
+    finelog.query.return_value = pa.Table.from_pylist(
+        [
+            {"job_id": job, "name": name, "value": value}
+            for job, running, kv in ((root, 6, 0.1), (root + "/worker-0", 6, 0.1), (root + "/worker-1", 17, 0.2))
+            for name, value in (
+                ("num_requests_running", float(running)),
+                ("num_requests_waiting", 0.0),
+                ("kv_cache_usage_perc", kv),
+            )
+        ]
+    )
+    snapshot = TelemetrySnapshot(finelog, "cw-us-west-01a", (), 100_000)
+    load = snapshot.load_for_roots({root}, regional=True)
+    assert load is not None
+    assert (load.workers, load.running, load.kv_cache_usage) == (2, 23, 0.2)
+
+
+def test_telemetry_export_queue_cannot_block_an_idle_teacher():
+    root = "/benfeuer/teacher-muse-w2-mm"
+    region = "cw-us-west-01a"
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.create_function("json_get", 2, lambda payload, key: json.loads(payload).get(key))
+        connection.create_function("starts_with", 2, str.startswith)
+        connection.execute(
+            f'CREATE TABLE "{VLLM_TABLE}" (job_id TEXT, name TEXT, value REAL, '
+            "timestamp_ms INTEGER, seq INTEGER, cluster TEXT, attributes_json TEXT)"
+        )
+        connection.executemany(
+            f'INSERT INTO "{VLLM_TABLE}" VALUES (?, ?, ?, 99999, 0, ?, ?)',
+            [
+                (root, name, value, region, json.dumps(attributes))
+                for name, value, attributes in (
+                    ("num_requests_running", 0, {}),
+                    ("num_requests_waiting", 0, {}),
+                    ("kv_cache_usage_perc", 0.01, {}),
+                    ("queue_depth", 137, {"queue_kind": "telemetry_export"}),
+                )
+            ],
+        )
+        finelog = Mock()
+        finelog.query.side_effect = lambda sql: pa.Table.from_pylist([dict(row) for row in connection.execute(sql)])
+        snapshot = TelemetrySnapshot(finelog, region, (), 100_000)
+        load = snapshot.load_for_roots({root}, regional=True)
+        params = dict(starting=False, unclaimed_tasks=320, headroom={Account.DATA: 12}, handed_off=False)
+        assert decide_streams(MISTRAL, load, (), **params).start == Account.DATA
+
+        connection.execute(f'UPDATE "{VLLM_TABLE}" SET value=1 WHERE name="num_requests_waiting"')
+        load = snapshot.load_for_roots({root}, regional=True)
+        assert decide_streams(MISTRAL, load, (), **params).reason == "serving_pressure"
+
+
+def test_controller_owns_only_its_direct_route_claimants():
+    parent = JobName.from_string("/benfeuer/feeder-mistral-west-pilot")
+    claimant = f"{MISTRAL.prefix}data-123456789abc"
+    own = Mock(job_id=parent.child(claimant), submitted_at=None)
+    other_parent = JobName.from_string("/benfeuer/feeder-other-west")
+    legacy = Mock(job_id=other_parent.child(claimant), submitted_at=None)
+    nested = Mock(job_id=parent.child("stray").child(claimant), submitted_at=None)
+    assert owned_jobs([legacy, nested, own], MISTRAL, parent) == [(own, Account.DATA)]
+
+
+def test_teacher_sources_allow_distinct_slices_on_one_controller():
+    sources = teacher_sources(
+        ["mistral=math_tir", "deepseek=TaskTrove:laion__toolscale-v4"],
+        {"mistral", "deepseek"},
+    )
+    assert sources == {
+        "mistral": {"math_tir"},
+        "deepseek": {"TaskTrove:laion__toolscale-v4"},
+    }

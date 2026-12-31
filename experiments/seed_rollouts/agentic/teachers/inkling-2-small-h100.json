@@ -1,0 +1,26 @@
+{
+  "agent_extra_body": {},
+  "chat_template_kwargs": {
+    "reasoning_effort": "xhigh"
+  },
+  "context_window": 131072,
+  "endpoints": {
+    "cw-us-east-02a": [
+      "/serve/teacher-inkling"
+    ],
+    "cw-us-west-01a": [
+      "/serve/teacher-inkling-west"
+    ]
+  },
+  "extra_gen_kwargs": {},
+  "interleaved_thinking": true,
+  "label": "inkling-2-small-h100",
+  "license": "apache-2.0",
+  "repo": "thinkingmachines/Inkling-2-Small",
+  "revision": "885d78bfca61a7e9a498e33cfa7ad35850533b8c",
+  "served_model": "teacher-inkling-2-small-h100",
+  "thinking_format": "chat-template",
+  "thinking_off_template_kwargs": {
+    "reasoning_effort": "none"
+  }
+}

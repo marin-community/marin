@@ -1,0 +1,675 @@
+{
+  "log_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance",
+  "queue_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-autobalance",
+  "teachers": [
+    {
+      "teacher": "muse",
+      "model_name": "teacher-muse-spark-open-816b-a42b-nvfp4-h100",
+      "endpoint": "/serve/teacher-muse",
+      "model_config": "unsloth/Muse-Spark-Open-816B-A42B-NVFP4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "inkling",
+      "model_name": "teacher-inkling-2-small-h100",
+      "endpoint": "/serve/teacher-inkling",
+      "model_config": "thinkingmachines/Inkling-2-Small-H100.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": "inkling-2-small-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "glm-02a",
+      "model_name": "teacher-glm-5.3-awq-int4",
+      "endpoint": "/serve/teacher-glm-02a",
+      "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": null,
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    }
+  ],
+  "feeder": {
+    "receipt_roots": {
+      "cw-rno2a": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance/feeder",
+      "cw-us-east-02a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder",
+      "cw-us-east-08a": "s3://marin-us-east-08a/marin/users/benfeuer/seedtasks/autobalance/feeder",
+      "cw-us-west-01a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder"
+    },
+    "out_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2",
+    "coverage_receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/checkpoint-0905-deepseek-web-coverage.json",
+    "queues": {
+      "mistral": {
+        "queue": "mistral-5-flash-preview",
+        "backlog": [
+          {
+            "source": "TaskTrove:laion__toolscale-v4"
+          },
+          {
+            "source": "math_tir"
+          },
+          {
+            "source": "birdsql/six-gym-sqlite"
+          },
+          {
+            "source": "Spreadsheet-RL/Spreadsheet-RL"
+          }
+        ]
+      },
+      "deepseek": {
+        "queue": "deepseek-v4.1-flash-1214",
+        "source_pins": {
+          "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k": {
+            "pool_revision": "c3a68429ce250eb409ae18fe7c236172a561c4bd67ff5a8a4b9fc03c9e896d38",
+            "shard_prefix": "v95-facet-atlas-v2-"
+          }
+        },
+        "backlog": [
+          {
+            "release": "deepseek-spreadsheet-0032-west-0240",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032-west-0240/receipt.json"
+          },
+          {
+            "release": "deepseek-spreadsheet-0032-followup-0100",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032-followup-0100/receipt.json"
+          },
+          {
+            "release": "deepseek-spreadsheet-0032",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032/receipt.json"
+          },
+          {
+            "release": "deepseek-spreadsheet-0032-west-0528",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032-west-0528/receipt.json"
+          },
+          {
+            "release": "deepseek-mathtir-west-0956",
+            "source": "math_tir",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-mathtir-west-0956/receipt.json"
+          },
+          {
+            "release": "deepseek-spreadsheet-0032-rno-0138",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-rno2a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-spreadsheet-0032-rno-0138/receipt.json"
+          },
+          {
+            "release": "deepseek-sqlite-west-followup-2214",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-sqlite-west-followup-2214/receipt.json"
+          },
+          {
+            "release": "deepseek-sqlite-2025-refill",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-sqlite-2025-refill/receipt.json"
+          },
+          {
+            "release": "deepseek-sqlite-rno-remainder-0010",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-rno2a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-sqlite-rno-remainder-0010/receipt.json"
+          },
+          {
+            "release": "deepseek-rno-sqlite-2101",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-rno2a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-rno-sqlite-2101/receipt.json"
+          },
+          {
+            "release": "deepseek-rno-sqlite-2101-west-1342",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-rno-sqlite-2101/receipt-west-1342.json"
+          },
+          {
+            "release": "deepseek-sqlite-rno-remainder-0010-west-1342",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/deepseek-sqlite-rno-remainder-0010/receipt-west-1342.json"
+          },
+          {
+            "source": "TIGER-Lab/WebInstruct-verified"
+          },
+          {
+            "source": "TaskTrove:laion__toolscale-v4"
+          },
+          {
+            "source": "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"
+          }
+        ]
+      },
+      "ergo": {
+        "queue": "amazon-ergo-1.0",
+        "backlog": [
+          {
+            "release": "ergo-officerl-west-remainder-0408",
+            "source": "baidu-frontier-research/OfficeRL-500",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-officerl-west-remainder-0408/receipt.json"
+          },
+          {
+            "release": "ergo-officerl-west-0310",
+            "source": "baidu-frontier-research/OfficeRL-500",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-officerl-west-0310/receipt.json"
+          },
+          {
+            "release": "ergo-officerl-0125",
+            "source": "baidu-frontier-research/OfficeRL-500",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-officerl-0125/receipt.json"
+          },
+          {
+            "release": "ergo-spreadsheet-west-0450",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-west-0450/receipt.json"
+          },
+          {
+            "release": "ergo-sqlite-2057-rno-remainder-2355",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-rno2a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-sqlite-2057-rno-remainder-2355/receipt.json"
+          },
+          {
+            "release": "ergo-spreadsheet-rno-0542",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-rno2a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-rno-0542/receipt.json"
+          },
+          {
+            "release": "ergo-sqlite-2057-followup-2330",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-sqlite-2057-followup-2330/receipt.json"
+          },
+          {
+            "release": "ergo-sqlite-2057",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-sqlite-2057/receipt.json"
+          },
+          {
+            "release": "ergo-sqlite-2057-refill",
+            "source": "birdsql/six-gym-sqlite",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-sqlite-2057-refill/receipt.json"
+          },
+          {
+            "release": "ergo-spreadsheet-0021",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-0021/receipt.json"
+          },
+          {
+            "release": "ergo-spreadsheet-west-0925",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-west-0925/receipt.json"
+          },
+          {
+            "release": "ergo-spreadsheet-west-1310",
+            "source": "Spreadsheet-RL/Spreadsheet-RL",
+            "cluster": "cw-us-west-01a",
+            "receipt": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/held_sources/coord-2220/ergo-spreadsheet-west-1310/receipt.json"
+          },
+          {
+            "source": "TIGER-Lab/WebInstruct-verified"
+          },
+          {
+            "source": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2"
+          },
+          {
+            "source": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2"
+          }
+        ]
+      },
+      "glm": {
+        "queue": "glm-5.3-awq-int4",
+        "backlog": []
+      },
+      "inkling": {
+        "queue": "inkling-2-small-h100",
+        "backlog": [
+          {
+            "source": "baidu-frontier-research/OfficeRL-500"
+          },
+          {
+            "source": "math_tir"
+          },
+          {
+            "source": "ccore/ThreeJS-3D-Scenes-v2"
+          },
+          {
+            "source": "Spreadsheet-RL/Spreadsheet-RL"
+          }
+        ],
+        "source_pins": {
+          "baidu-frontier-research/OfficeRL-500": {
+            "pool_revision": "17b137c98951508f3b4f82d68b4f3a8e84f8b50f201d17724850d24582758bb3",
+            "shard_prefix": "v4-baidu_frontier_research_officerl_500__inkling-2-small-h100__pi__"
+          },
+          "math_tir": {
+            "pool_revision": "17b137c98951508f3b4f82d68b4f3a8e84f8b50f201d17724850d24582758bb3",
+            "shard_prefix": "p"
+          },
+          "ccore/ThreeJS-3D-Scenes-v2": {
+            "pool_revision": "862c6369be3a809435cfdb2d349d0ad9ed8718bbb2bbd5fab519321468d73318",
+            "shard_prefix": "v18-ccore_threejs_3d_scenes_v2__inkling-2-small-h100__"
+          },
+          "Spreadsheet-RL/Spreadsheet-RL": {
+            "pool_revision": "17b137c98951508f3b4f82d68b4f3a8e84f8b50f201d17724850d24582758bb3",
+            "shard_prefix": "v4-spreadsheet_rl_spreadsheet_rl__inkling-2-small-h100__pi__"
+          }
+        }
+      },
+      "kimi": {
+        "queue": "kimi-k3.1-pro-reap50-h100",
+        "backlog": [
+          {
+            "source": "TIGER-Lab/WebInstruct-verified"
+          },
+          {
+            "source": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2"
+          },
+          {
+            "source": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2"
+          },
+          {
+            "source": "alea-institute/alea-web-svg"
+          }
+        ]
+      },
+      "muse": {
+        "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
+        "backlog": [
+          {
+            "source": "kyhe/spec-first-geometry-tikz"
+          },
+          {
+            "source": "alea-institute/alea-web-svg"
+          },
+          {
+            "source": "crawlshark/text-to-svg"
+          },
+          {
+            "source": "ccore/ThreeJS-3D-Scenes-v2"
+          },
+          {
+            "source": "baidu-frontier-research/OfficeRL-500"
+          },
+          {
+            "source": "math_tir"
+          },
+          {
+            "source": "Spreadsheet-RL/Spreadsheet-RL"
+          }
+        ]
+      }
+    },
+    "routes": [
+      {
+        "name": "mistral-rno",
+        "teacher": "mistral",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-mistral",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-rno-0205",
+        "teacher": "mistral",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-mistral-rno-0205",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
+      },
+      {
+        "name": "mistral-east",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral",
+        "running_per_worker": 16,
+        "concurrency": 6
+      },
+      {
+        "name": "mistral-east-3",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east-4",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-4",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east-5",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-02a-v96-5",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-east02a-glmret-1045",
+        "teacher": "mistral",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-mistral-east02a-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-west",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west",
+        "running_per_worker": 16,
+        "concurrency": 10
+      },
+      {
+        "name": "mistral-west-0830",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west-0830",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "mistral-west-188",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west-188",
+        "running_per_worker": 16,
+        "concurrency": 6,
+        "handoff": true
+      },
+      {
+        "name": "mistral-west-glmret-1045",
+        "teacher": "mistral",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-mistral-west-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-rno",
+        "teacher": "deepseek",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-deepseek",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west-0830-1",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-0830-1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "deepseek-west-0830-2",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-0830-2",
+        "running_per_worker": 16,
+        "concurrency": 2
+      },
+      {
+        "name": "deepseek-west-188",
+        "teacher": "deepseek",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-deepseek-west-188",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "handoff": true
+      },
+      {
+        "name": "ergo-rno",
+        "teacher": "ergo",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-ergo",
+        "running_per_worker": 40,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-w1",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-w1",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-w2",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-w2",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-w3",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-w3",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "ergo-west-glmret-1045",
+        "teacher": "ergo",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-ergo-west-glmret-1045",
+        "running_per_worker": 35,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-rno",
+        "teacher": "glm",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-glm-rno2a",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-east",
+        "teacher": "glm",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-glm-02a",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "glm-east-08a",
+        "teacher": "glm",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-glm-08a",
+        "running_per_worker": 16,
+        "concurrency": 4
+      },
+      {
+        "name": "glm-west",
+        "teacher": "glm",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-glm",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "inkling-rno",
+        "teacher": "inkling",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-inkling-rno-0205",
+        "running_per_worker": 16,
+        "concurrency": 12,
+        "fallback_min_concurrency": 2
+      },
+      {
+        "name": "inkling-east",
+        "teacher": "inkling",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-inkling",
+        "running_per_worker": 16,
+        "concurrency": 12
+      },
+      {
+        "name": "inkling-west",
+        "teacher": "inkling",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-inkling-west",
+        "running_per_worker": 16,
+        "concurrency": 12
+      },
+      {
+        "name": "inkling-west-glmret-1045",
+        "teacher": "inkling",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-inkling-west-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 12
+      },
+      {
+        "name": "kimi-rno",
+        "teacher": "kimi",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/teacher-kimi",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "kimi-east02a-glmret-1045-1",
+        "teacher": "kimi",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "kimi-east02a-glmret-1045-2",
+        "teacher": "kimi",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-kimi-east02a-glmret-1045-2",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "kimi-east08a-glmret-1045",
+        "teacher": "kimi",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-kimi-east08a-glmret-1045",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "pi_bundle": "s3://marin-us-east-08a/marin/users/benfeuer/seedtasks/pi-bundles/c1f9b52ee82ee9ac2341d75a/6e39183cb893d4ed1a1e8515a1b84232975bf248ebe238cff788ec1bce07c2e9.tar.gz"
+      },
+      {
+        "name": "muse-east",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east-1",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse-02a-v96-1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east-2",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse-02a-v96-2",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-east-3",
+        "teacher": "muse",
+        "cluster": "cw-us-east-02a",
+        "endpoint": "/serve/teacher-muse-02a-v96-3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-w1",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-w1",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-w2",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-w2",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
+      },
+      {
+        "name": "muse-w3",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-w3",
+        "running_per_worker": 16,
+        "concurrency": 8
+      },
+      {
+        "name": "muse-west-0830",
+        "teacher": "muse",
+        "cluster": "cw-us-west-01a",
+        "endpoint": "/serve/teacher-muse-west-0830",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2
+      }
+    ],
+    "sandbox_accounts": [
+      "data",
+      "eval"
+    ]
+  }
+}

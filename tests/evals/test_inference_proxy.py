@@ -1308,7 +1308,10 @@ async def test_auxiliary_requests_bypass_full_generation_queue(method, path) -> 
                     )
                     assert response.status_code == 200
                     assert not generation.done()
-                    assert len(upstream_stub.requests_for(path)) == 1
+                    if path != "/metrics":
+                        # The worker samples its own /metrics for its KV-cache admission gate, so that path
+                        # carries more than the auxiliary read; every other auxiliary path reads once.
+                        assert len(upstream_stub.requests_for(path)) == 1
                     assert broker.status().submitted_requests == 2
                     if path == "/metrics":
                         assert response.text == "stub_metric_total 17\n"

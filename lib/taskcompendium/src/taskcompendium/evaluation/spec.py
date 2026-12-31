@@ -205,6 +205,12 @@ class ShellAgent(EvaluationModel):
     kind: Literal["shell"] = "shell"
 
 
+class ConversationalToolUseAgent(EvaluationModel):
+    """NeMo-Gym's simulated user, tool and judge loop for conversational tool use."""
+
+    kind: Literal["conversational-tool-use"] = "conversational-tool-use"
+
+
 class TerminusAgent(EvaluationModel):
     """Harbor's Terminus 2, driving a tmux session with its JSON response format."""
 
@@ -223,8 +229,22 @@ class PiAgent(EvaluationModel):
 
     kind: Literal["pi"] = "pi"
     version: str | None = Field(default=None, min_length=1)
-    thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh"] | None = None
+    thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     compaction_reserve_tokens: int | None = Field(default=None, gt=0)
+    setup_timeout: float | None = Field(default=None, gt=0)
+
+
+class OpencodeAgent(EvaluationModel):
+    """Harbor's OpenCode coding agent, run from the task image or from a pinned bundle.
+
+    Like Pi, it sends its own requests, so the protocol's sampling does not apply to them; the protocol's
+    ``max_tokens`` is the per-reply limit OpenCode is configured with. ``version``, when set, must equal the
+    version of the image's or the installed OpenCode. ``setup_timeout`` bounds OpenCode's setup in the task
+    machine.
+    """
+
+    kind: Literal["opencode"] = "opencode"
+    version: str | None = Field(default=None, min_length=1)
     setup_timeout: float | None = Field(default=None, gt=0)
 
 
@@ -238,7 +258,10 @@ class MiniSweAgent(EvaluationModel):
     kind: Literal["mini-swe-agent"] = "mini-swe-agent"
 
 
-EpisodeAgent = Annotated[ShellAgent | TerminusAgent | PiAgent | MiniSweAgent, Field(discriminator="kind")]
+EpisodeAgent = Annotated[
+    ShellAgent | ConversationalToolUseAgent | TerminusAgent | PiAgent | OpencodeAgent | MiniSweAgent,
+    Field(discriminator="kind"),
+]
 
 
 class AgentEpisode(EvaluationModel):
