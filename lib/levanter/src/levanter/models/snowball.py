@@ -229,7 +229,9 @@ class SnowballConfig(HFCompatConfig):
     attention_implementation: Optional[GrugAttentionImplementation] = None
     moe_implementation: Optional[MoeImplementation] = None
     """Training dispatch backend. The June H100 golden used ``"sonic"``."""
-    decode_moe_implementation: Literal["auto", "ring"] = "auto"
+    decode_moe_implementation: Literal["auto", "ring"] = dataclasses.field(
+        default="auto", metadata={"fingerprint_omit_value": "auto"}
+    )
     """Dropless expert-parallel dispatch for paged prefill and generation. ``"auto"`` reads selected
     experts for eligible one-row-per-shard batches and otherwise uses grouped ring. ``"ring"`` always
     uses grouped ring. Local experts use ``moe_implementation``."""
