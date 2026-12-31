@@ -203,7 +203,7 @@ def run_audio_sidecar(
     port: int | None = None,
 ) -> Iterator[RunningAudioSidecar]:
     """Start the co-located audio sidecar, wait until healthy, and clean up on exit."""
-    listen_port = port if port is not None else _pick_free_port(host)
+    listen_port = port if port else _pick_free_port(host)
     env, effective_device = _subprocess_env_for_device(config.device, cpu_threads=config.cpu_threads)
     cmd = build_audio_sidecar_command(config, host=host, port=listen_port, effective_device=effective_device)
     base_url = f"http://{host}:{listen_port}"

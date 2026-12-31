@@ -504,7 +504,7 @@ def _dedicated_audio_endpoint_name() -> str:
     if job_info is None:
         raise RuntimeError("Dedicated audio task requires an Iris job")
     endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
-    return f"{endpoint_namespace}-audio"
+    return f"/serve/{endpoint_namespace}-audio"
 
 
 def _wait_for_dedicated_audio_endpoint(
