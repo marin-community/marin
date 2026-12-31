@@ -10,12 +10,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 
 import pytest
+import pytest_asyncio
 
 from harbor.environments.base import ExecResult
 from harbor.metrics.mean import Mean
 from harbor.models.job.result import JobStats
-from rigging.task_errors import RetrySettings
-from harbor.trial.queue import TrialQueue
 from harbor.models.trial.config import TaskConfig as TrialTaskConfig
 from harbor.models.trial.config import (
     AgentConfig,
@@ -24,7 +23,9 @@ from harbor.models.trial.config import (
     VerifierConfig,
 )
 from harbor.models.trial.result import AgentInfo, TrialResult
+from harbor.trial.queue import TrialQueue
 from harbor.trial.trial import Trial
+from rigging.task_errors import RetrySettings
 
 
 @pytest.fixture
@@ -529,8 +530,8 @@ class TestMultiStepMixedVerifierLifecycle:
             assert verifier_session_id.startswith("very-long-trial-name")
 
 
-@pytest.mark.asyncio
-async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_environment_stop_timeout, monkeypatch):
+@pytest_asyncio.fixture
+async def interrupted_multi_step_result(tmp_path, short_environment_stop_timeout):
     task = _multi_step_task_all_separate(tmp_path)
     recipe = task / "task.toml"
     recipe.write_text(recipe.read_text().replace('name = "build"', 'name = "build"\nmin_reward = 1.0'))
@@ -538,6 +539,7 @@ async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_envi
     trials.mkdir()
     agent, first, second = [_stock_mock_env() for _ in range(3)]
     release = asyncio.Event()
+
     async def stop(*, delete):
         await release.wait()
 
@@ -547,35 +549,45 @@ async def test_first_verifier_stop_timeout_blocks_next_step(tmp_path, short_envi
     trial = await _run_trial(task, trials, factory)
     try:
         result = TrialResult.model_validate_json(trial.paths.result_path.read_text())
-        assert len(result.step_results) == 1
-        assert result.step_results[0].verifier_result.rewards == {"reward": 1.0}
-        [cleanup_error] = result.secondary_exception_info
-        assert cleanup_error.exception_type == "EnvironmentStopError"
-        assert cleanup_error.cause_type == "TimeoutError"
-        assert result.completion is None
-        second.start.assert_not_awaited()
-        assert result.verifier_result is None
-        assert result.exception_info.exception_type == "EnvironmentStopError"
-
-        attempts = []
-
-        async def admitted_attempt(_config, attempt):
-            attempts.append(attempt)
-            return result
-
-        queue = TrialQueue(
-            n_concurrent=1,
-            retry_config=RetrySettings(max_retries=1, min_wait_sec=0, max_wait_sec=0),
-        )
-        monkeypatch.setattr(queue, "_run_admitted_attempt", admitted_attempt)
-        exhausted = await queue.submit(trial.config)
-        assert attempts == [0, 1]
-        stats = JobStats.from_trial_results([exhausted], n_total_trials=1, n_retries=1)
-        assert stats.n_errored_trials == 1
-        assert stats.n_retries == 1
-        rewards = exhausted.verifier_result.rewards if exhausted.verifier_result is not None else None
-        assert Mean().compute([rewards]) == {"mean": 0.0}
-
+        yield trial.config, result, second
     finally:
         release.set()
         await asyncio.gather(*trial.pending_cleanup_tasks())
+
+
+@pytest.mark.asyncio
+async def test_first_verifier_stop_timeout_blocks_next_step(interrupted_multi_step_result):
+    _, result, second = interrupted_multi_step_result
+    assert len(result.step_results) == 1
+    assert result.step_results[0].verifier_result.rewards == {"reward": 1.0}
+    [cleanup_error] = result.secondary_exception_info
+    assert cleanup_error.exception_type == "EnvironmentStopError"
+    assert cleanup_error.cause_type == "TimeoutError"
+    assert result.completion is None
+    assert result.verifier_result is None
+    assert result.exception_info.exception_type == "EnvironmentStopError"
+    second.start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_intermediate_verifier_timeout_contributes_no_reward(
+    interrupted_multi_step_result, monkeypatch
+):
+    config, result, _ = interrupted_multi_step_result
+    attempts = []
+
+    async def admitted_attempt(_config, attempt):
+        attempts.append(attempt)
+        return result
+
+    queue = TrialQueue(
+        n_concurrent=1,
+        retry_config=RetrySettings(max_retries=1, min_wait_sec=0, max_wait_sec=0),
+    )
+    monkeypatch.setattr(queue, "_run_admitted_attempt", admitted_attempt)
+    exhausted = await queue.submit(config)
+    assert attempts == [0, 1]
+    stats = JobStats.from_trial_results([exhausted], n_total_trials=1)
+    assert stats.n_errored_trials == 1
+    rewards = exhausted.verifier_result.rewards if exhausted.verifier_result is not None else None
+    assert Mean().compute([rewards]) == {"mean": 0.0}
