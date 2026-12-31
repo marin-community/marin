@@ -1576,6 +1576,42 @@ def test_route_uses_measured_unqueued_workers_with_local_pressure():
     assert decide_streams(route, replace(load, broker_queue=1), (), **options).reason == "serving_pressure"
 
 
+@pytest.mark.parametrize(
+    ("queued_cache", "idle_cache", "admit"), [(0.55, 0.25, True), (0.55, 0.55, False), (0.91, 0.25, False)]
+)
+def test_admission_uses_local_cache_headroom_on_unqueued_replicas(queued_cache, idle_cache, admit):
+    root = "/unit/kimi-rno"
+    log = Mock()
+    log.query.return_value = pa.Table.from_pylist(
+        [
+            {"job_id": worker, "name": name, "value": value}
+            for worker, running, waiting, cache in (
+                (root + "/worker-0", 10.0, 1.0, queued_cache),
+                (root + "/worker-1", 6.0, 0.0, idle_cache),
+                (root + "/worker-2", 7.0, 0.0, 0.60),
+            )
+            for name, value in (
+                ("num_requests_running", running),
+                ("num_requests_waiting", waiting),
+                ("kv_cache_usage_perc", cache),
+            )
+        ]
+    )
+    load = TelemetrySnapshot(log, "cw-rno2a", (), 100_000).load_for_roots({root}, regional=True)
+    assert load is not None
+    route = Route("kimi-rno", "kimi", "cw-rno2a", "/serve/teacher-kimi", 16, 8)
+    decision = decide_streams(
+        route,
+        load,
+        (),
+        starting=False,
+        unclaimed_tasks=32,
+        headroom={Account.DATA: 8},
+        handed_off=False,
+    )
+    assert decision.start == (Account.DATA if admit else None)
+
+
 def test_route_load_excludes_gauges_duplicated_by_broker():
     root = "/benfeuer/teacher-mistral-west"
     finelog = Mock()

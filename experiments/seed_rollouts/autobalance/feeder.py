@@ -71,6 +71,7 @@ from experiments.seed_rollouts.agentic.runner import (
 )
 from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
+    RECOVERY_KV_LIMIT,
     AliasLoad,
     TelemetrySnapshot,
     UnqueuedLoad,
@@ -121,7 +122,6 @@ HUBLOT_RELEASE_PREFIX = "hublot-v"
 POSTGRES_HOLD_SOURCE = "birdsql/six-gym-pg-1.5"
 HUBLOT_STOCK_DIR = "canonical-shards"
 HIGH_KV = 0.90
-RECOVERY_KV_LIMIT = 0.50
 SATURATION_RECOVERY_PASSES = 3
 DISCARD_WINDOW = 30 * 60
 CLAIMANT_WARMUP = 5 * 60
@@ -275,10 +275,12 @@ def one_waiting_request_below_half_load(route: Route, load: AliasLoad) -> bool:
 
 def spare_on_unqueued_workers(route: Route, load: AliasLoad) -> float:
     """Bound the headroom available to the request router during local queueing."""
-    if load.waiting <= 0 or load.broker_queue > 0 or load.kv_cache_usage >= RECOVERY_KV_LIMIT:
+    if load.waiting <= 0 or load.broker_queue > 0 or load.kv_cache_usage >= HIGH_KV:
         return 0.0
     if load.unqueued is not None:
         return max(0.0, load.unqueued.workers * route.running_per_worker - load.unqueued.running)
+    if load.kv_cache_usage >= RECOVERY_KV_LIMIT:
+        return 0.0
     # Charge each queued request to a different worker and every running request to the workers left.
     unqueued_workers = load.workers - math.ceil(load.waiting)
     return max(0.0, unqueued_workers * route.running_per_worker - load.running)

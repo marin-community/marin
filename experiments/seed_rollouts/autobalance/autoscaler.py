@@ -68,6 +68,7 @@ ACTION_PREFIX = "actions"
 RUNNING = "num_requests_running"
 WAITING = "num_requests_waiting"
 KV_USAGE = "kv_cache_usage_perc"
+RECOVERY_KV_LIMIT = 0.50
 BROKER_QUEUE = "queue_depth"
 SERVING_GAUGE_FILTER = (
     f"(name <> '{BROKER_QUEUE}' OR coalesce(json_get(attributes_json, 'queue_kind'), '') <> 'telemetry_export')"
@@ -128,7 +129,7 @@ class ActionRecord:
 
 @dataclass(frozen=True)
 class UnqueuedLoad:
-    """Worker count and running requests on replicas with an empty queue."""
+    """Worker count and running requests on unqueued replicas below the cache recovery limit."""
 
     workers: int
     running: float
@@ -312,7 +313,9 @@ class TelemetrySnapshot:
         }
         if not vllm:
             return None
-        available = [values for values in vllm.values() if values[WAITING] == 0.0]
+        available = [
+            values for values in vllm.values() if values[WAITING] == 0.0 and values[KV_USAGE] < RECOVERY_KV_LIMIT
+        ]
         return AliasLoad(
             workers=len(vllm),
             running=sum(values[RUNNING] for values in vllm.values()),
@@ -354,7 +357,7 @@ def probe_vllm(addresses: list[str]) -> AliasLoad | None:
             loads.append((running, waiting, kv))
     if not loads:
         return None
-    available = [running for running, waiting, _ in loads if waiting == 0.0]
+    available = [running for running, waiting, kv in loads if waiting == 0.0 and kv < RECOVERY_KV_LIMIT]
     return AliasLoad(
         workers=len(loads),
         running=sum(item[0] for item in loads),
