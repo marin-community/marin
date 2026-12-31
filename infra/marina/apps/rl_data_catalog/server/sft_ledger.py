@@ -141,9 +141,12 @@ def _sft_qc_projection(declaration: dict[str, Any]) -> _SftQcProjection:
         reviewed = int(qc.get("reviewed") or 0)
         inconclusive = int(qc.get("inconclusive_count") or 0)
         issue_count = int(qc["issue_count"] if qc.get("issue_count") is not None else len(qc.get("findings") or ()))
-        conclusive = max(0, reviewed - inconclusive)
-        issue_rate = round(issue_count / conclusive, 4) if conclusive > 0 else None
-        provisional = (inconclusive / reviewed > 0.05) if reviewed > 0 else False
+        # ``reviewed`` already counts conclusive verdicts, so ``reviewed + inconclusive_count`` is the
+        # sample size: the rate divides by the conclusive count and the completeness check compares
+        # inconclusives with the whole sample.
+        sample_size = reviewed + inconclusive
+        issue_rate = round(issue_count / reviewed, 4) if reviewed > 0 else None
+        provisional = (inconclusive / sample_size > 0.05) if sample_size > 0 else False
         population = int(qc.get("population_size") or 0)
         level = Quality.FULL if population > 0 and reviewed >= population and inconclusive == 0 else Quality.SAMPLE
         reviewer = str(qc.get("judge_model") or "reviewer")
