@@ -140,6 +140,14 @@ def test_held_sources_accept_only_rebuilt_pool(source, digest):
     assert should_skip({**repaired, "pool": "s3://fixture/legacy.parquet"}, held_sources=held)
 
 
+@pytest.mark.parametrize(
+    "source",
+    ["ricdomolm/caselawqa-8k", "harness-hub/automation-adapter-envs", "cyberagent/AdTEC (fuzzed)"],
+)
+def test_atlas_exclusion_does_not_depend_on_the_priority_receipt(source):
+    assert should_skip({"source": source}, allow_blocked=True, held_sources=frozenset())
+
+
 def test_a_blocked_source_runs_when_the_run_allows_it():
     source = {"source": "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"}
     assert should_skip(source)

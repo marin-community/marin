@@ -18,9 +18,22 @@ AGGREGATE_ONLY_SOURCES = (
     "wanglab/bioreason-pro-rl-reasoning-data",
 )
 
-# Preserve prior SFT rollouts while skipping new work that has no runnable verifier.
+# Atlas exclusions apply to admission while preserving existing rollout artifacts.
+ATLAS_EXCLUDED_SOURCES = (
+    "Alibaba-NLP/Open-DeepResearch",
+    "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL",
+    "OpenStellarTeam/Chinese-SimpleQA (fuzzed)",
+    "WebUniverse-NSL/WebUniverse-Env (fuzzed)",
+    "artillerywu/DeepResearch-9K",
+    "cyberagent/AdTEC (fuzzed)",
+    "facebook/AdvancedIF (fuzzed)",
+    "harness-hub/automation-adapter-envs",
+    "ricdomolm/caselawqa-8k",
+)
+
 CHAT_ADMISSION_BLOCKED_SOURCES = (
     *AGGREGATE_ONLY_SOURCES,
+    *ATLAS_EXCLUDED_SOURCES,
     "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B",
 )
 

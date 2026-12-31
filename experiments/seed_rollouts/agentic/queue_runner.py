@@ -58,6 +58,7 @@ from experiments.seed_rollouts.agentic.runner import (
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.source_holds import (
     AGGREGATE_ONLY_SOURCES,
+    ATLAS_EXCLUDED_SOURCES,
     SILICONGYM_ATLAS_POOL_REVISION,
     SILICONGYM_SOURCE,
     includes_legacy_silicongym_tasks,
@@ -116,9 +117,9 @@ def should_skip(
     """True when this deployment cannot run the row or its regional pool is unavailable."""
     source = str(row.get("source") or "")
     revision = row.get("pool_revision")
-    if source in AGGREGATE_ONLY_SOURCES or includes_legacy_silicongym_tasks(
-        row.get("task_ids") or (), row.get("task_keys") or (), pool_revision=revision
-    ):
+    if source in AGGREGATE_ONLY_SOURCES or source in ATLAS_EXCLUDED_SOURCES:
+        return True
+    if includes_legacy_silicongym_tasks(row.get("task_ids") or (), row.get("task_keys") or (), pool_revision=revision):
         return True
     # The matrix hold on SiliconGym covers the broken legacy pool. Its pinned replacement is regional.
     if source == SILICONGYM_SOURCE:

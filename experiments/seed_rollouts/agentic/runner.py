@@ -74,7 +74,11 @@ from experiments.seed_rollouts.agentic.placement import verified_vision_slots
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
 from experiments.seed_rollouts.agentic.toolscale import ToolScaleProvider
-from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES, includes_legacy_silicongym_tasks
+from experiments.seed_rollouts.source_holds import (
+    AGGREGATE_ONLY_SOURCES,
+    ATLAS_EXCLUDED_SOURCES,
+    includes_legacy_silicongym_tasks,
+)
 from experiments.seed_rollouts.training_quarantine import pack_training_exclusion
 
 logging.basicConfig(level=logging.INFO)
@@ -127,7 +131,7 @@ def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[Qu
         rows = pq.read_table(handle).to_pylist()
     queue = []
     for row in rows:
-        if row["source"] in AGGREGATE_ONLY_SOURCES:
+        if row["source"] in AGGREGATE_ONLY_SOURCES or row["source"] in ATLAS_EXCLUDED_SOURCES:
             continue
         if row["teacher"] != teacher or row["region"] != region or int(row["runner_stream"]) != stream:
             continue
@@ -629,6 +633,8 @@ async def run_shard_row_async(
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
+    if shard.source in ATLAS_EXCLUDED_SOURCES:
+        raise ValueError(f"Shard {shard.shard_id} contains an Atlas-excluded source")
     if includes_legacy_silicongym_tasks(shard.task_ids, shard.task_keys, pool_revision=shard.pool_revision):
         raise ValueError(f"Shard {shard.shard_id} contains invalid legacy SiliconGym tasks")
     owner = claimant or current_root()
