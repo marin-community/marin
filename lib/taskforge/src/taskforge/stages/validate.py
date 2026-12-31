@@ -43,7 +43,7 @@ from taskforge.model.review import (
     ValidationResult,
 )
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Submission, Workpiece
-from taskforge.policy import Policy
+from taskforge.policy import Policy, sampling
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
@@ -154,7 +154,7 @@ async def adversary_result(
                 result = await run_adversary(ctx, workpiece, config, resources, spec, name)
             else:
                 async with ctx.scope(f"adversary:{name}:{trial}"):
-                    result = await run_claim(ctx, resources, spec, name, trial)
+                    result = await run_claim(ctx, resources, spec, name, trial, sampling(config.policy))
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:
