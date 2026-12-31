@@ -38,7 +38,6 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repa
     CONTROLLER,
     SHARED_CONTROLLER,
     SOURCE_INPUT,
-    GraderRepair,
     repair_embedded_grader,
     reseal_row,
     unseal_row,
@@ -77,7 +76,7 @@ def repaired_row(row: dict) -> dict:
     with TemporaryDirectory(prefix="swe-rebench-rebuild-") as directory:
         package = Path(directory)
         write_resources([TaskResource.model_validate(entry) for entry in entries], package)
-        if repair_embedded_grader(package) is not GraderRepair.REPAIRED:
+        if not repair_embedded_grader(package):
             raise ValueError(f"Package carries no published controller to replace: {row['path']}")
         changed = {name: (package / name).read_bytes() for name in REWRITTEN if (package / name).is_file()}
     for entry in entries:
