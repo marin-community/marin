@@ -8,7 +8,7 @@ SConv) with KDA local layers, MLA global layers (512-dim KV latent, Q/K norms, n
 relative-position bias, Block AttnRes over 8 blocks, and ungated ReLU^2 routed and shared experts of width 0.75 d.
 Every rung trains 207 tokens per active parameter (5.456T tokens over the S7 hero's 26.333B active params).
 
-Three ladders share the model:
+The S7 ladders share the same backbone:
 
 - ``s7l``: the document-shuffled v16384 cache (pinned) and the default (linear) LR schedule (``s7l-*`` runs,
   marin_belay_v1_fp8quality @ 6a3a5fe57a).
@@ -17,6 +17,8 @@ Three ladders share the model:
 - ``s7n-muonc``: ``s7n`` with Belay X0281's optimizer (``belay-X0281d*`` runs): MuonC matrices with the LR-annealed
   decay at the per-rung ``lambda`` rule and a 5% decay floor, the control-matched AIR matrix LR path, and AdamC on the
   head, router and token embedding.
+- ``s7n-muonc-m``: X0281 with AttnRes scores divided by sqrt(hidden_dim) and RMS-normalized values.
+  Both changes apply at every read. The optimizer and residual accumulation stay the same.
 
 Rungs: ``d512``, ``d768``, ``d1024`` (one 8xH100 node each) and ``d1280`` (16 layers, batch 1024, four 8xH100
 nodes with experts sharded within each node and data parallel across nodes).
@@ -40,6 +42,7 @@ class Ladder(StrEnum):
     S7L = "s7l"
     S7N = "s7n"
     S7N_MUONC = "s7n-muonc"
+    S7N_MUONC_M = "s7n-muonc-m"
 
 
 MODEL_SETTINGS = (
@@ -142,6 +145,9 @@ def recipe_args(ladder: Ladder, rung: str) -> list[str]:
     )
     for setting in settings:
         args += ["--model-set", setting]
+    if ladder == Ladder.S7N_MUONC_M:
+        args += ["--model-set", "attn_res_scaled_readout=true"]
+        ladder = Ladder.S7N_MUONC
     args += LADDER_OPTIMIZER_ARGS[ladder]
     return args
 
