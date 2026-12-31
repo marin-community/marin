@@ -27,6 +27,7 @@ from iris.cluster.controller.backend import (
     ScheduleResult,
     TaskTarget,
 )
+from iris.cluster.controller.ops.reconcile import apply_observation
 from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.schema import task_attempts_table, tasks_table
@@ -42,7 +43,7 @@ from iris.testing.controller import (
     submit_direct_job,
 )
 from iris.testing.controller_state import ControllerTestState, submit_job_in_tx
-from iris.testing.transitions import commit_dispatch_updates, commit_observed_dispatch_updates
+from iris.testing.transitions import commit_dispatch_updates, commit_task_observations
 from rigging.timing import RateLimiter, Timestamp
 from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
@@ -823,7 +824,7 @@ def test_apply_ignores_stale_attempt(state):
 
     # Apply with wrong attempt_id.
     with state._db.transaction() as cur:
-        commit_observed_dispatch_updates(
+        commit_task_observations(
             cur,
             [
                 TaskUpdate(
@@ -839,6 +840,61 @@ def test_apply_ignores_stale_attempt(state):
     task = query_task(state, task_id)
     # Should still be ASSIGNED (the update was skipped).
     assert task.state == job_pb2.TASK_STATE_ASSIGNED
+
+
+def _running_observation(state: ControllerTestState) -> ReconcileObservation:
+    [task_id] = submit_direct_job(state, "running-observation")
+    with state._db.transaction() as cur:
+        (attempt,) = dispatch.drain_for_dispatch(cur).tasks_to_run
+    return ReconcileObservation(
+        task_updates=[
+            TaskUpdate(
+                task_id=task_id,
+                attempt_id=attempt.attempt_id,
+                attempt_uid=AttemptUid(attempt.attempt_uid),
+                new_state=job_pb2.TASK_STATE_RUNNING,
+            )
+        ]
+    )
+
+
+def test_apply_observation_reprojects_after_concurrent_cancellation(state, monkeypatch):
+    observation = _running_observation(state)
+    (update,) = observation.task_updates
+    task_id = update.task_id
+    real_transaction = state._db.transaction
+    cancelled = False
+
+    def cancel_before_commit():
+        nonlocal cancelled
+        if not cancelled:
+            cancelled = True
+            with real_transaction() as cancel_cur:
+                ops.job.cancel(cancel_cur, job_id=task_id.require_task()[0], reason="Terminated by user")
+        return real_transaction()
+
+    monkeypatch.setattr(state._db, "transaction", cancel_before_commit)
+    result = apply_observation(state._db, observation, state._health)
+
+    assert result.effects.is_empty
+    assert query_task(state, task_id).state == job_pb2.TASK_STATE_KILLED
+    assert query_attempt(state, task_id, update.attempt_id).state == job_pb2.TASK_STATE_KILLED
+
+
+def test_apply_observation_is_idempotent_without_write_transaction(state):
+    observation = _running_observation(state)
+    (update,) = observation.task_updates
+
+    first = apply_observation(state._db, observation, state._health)
+    assert not first.effects.is_empty
+    assert query_task(state, update.task_id).state == job_pb2.TASK_STATE_RUNNING
+
+    before = state._db.commit_seq
+    second = apply_observation(state._db, observation, state._health)
+
+    assert second.effects.is_empty
+    assert state._db.commit_seq == before
+    assert query_task(state, update.task_id).state == job_pb2.TASK_STATE_RUNNING
 
 
 def test_apply_ignores_observation_from_recreated_job(state):
@@ -857,7 +913,7 @@ def test_apply_ignores_observation_from_recreated_job(state):
     assert replacement.attempt_uid != original.attempt_uid
 
     with state._db.transaction() as cur:
-        commit_observed_dispatch_updates(
+        commit_task_observations(
             cur,
             [
                 TaskUpdate(

@@ -9,9 +9,8 @@ import optax
 from jax import numpy as jnp
 from jax.tree_util import GetAttrKey, register_pytree_with_keys_class
 
-from haliax.jax_utils import is_jax_array_like
-
 import levanter.tracker
+from levanter.gradients import is_arrayish
 from levanter.utils.tree_utils import tree_flatten_one_level_with_keys
 
 
@@ -181,7 +180,7 @@ class SkipStepConfig:
 
             inner_updates, new_inner_opt_state = inner_optimizer.update(updates, inner_opt_state, params, **extra_args)
             actual_updates = jax.tree.map(
-                lambda x: step_factor * x if is_jax_array_like(x) else x,
+                lambda x: step_factor * x if is_arrayish(x) else x,
                 inner_updates,  # type: ignore
             )
 
