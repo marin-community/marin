@@ -5,8 +5,9 @@ This directory contains thin trigger YAML around behavior implemented in `script
 ## Pull request reviews
 
 The GitHub App webhook starts Loom sessions for holistic review and agentic
-lint. Deployment and manifest reconciliation steps live in the
-[Loom CoreWeave guide](../../infra/loom-cw/README.md).
+lint. These sessions need a shared Loom with a GitHub App. The
+[CoreWeave stack](../../infra/loom-cw/README.md) runs only personal Looms and does
+not start them.
 
 Agentic lint runs when a PR from this repository opens, reopens, or becomes
 ready for review without the `agentic-lint` label. Draft PRs are eligible.

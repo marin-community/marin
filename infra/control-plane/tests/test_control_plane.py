@@ -5,6 +5,7 @@
 
 import json
 import re
+from ipaddress import ip_address, ip_network
 from typing import Any
 
 import pulumi
@@ -79,7 +80,7 @@ from substrate import (  # pyrefly: ignore[missing-import]
     K8S_NAMESPACE_NAME_LABEL,
     KUEUE_NODE_LABEL_KEY,
     LOOM_NAMESPACE,
-    LOOM_PORT,
+    LOOM_PROXY_PORT,
     MARINA_HOURLY_APP,
     MARINA_NAMESPACE,
     MARINA_PORT,
@@ -91,6 +92,7 @@ from substrate import (  # pyrefly: ignore[missing-import]
     POSTGRES_NAMESPACE,
     POSTGRES_PORT,
     SYSTEM_CRITICAL_LABEL_KEY,
+    TRAEFIK_NAMESPACE,
     ControlPlaneNodePoolSpec,
     build_control_plane_namespace_manifest,
     build_control_plane_network_policies,
@@ -235,7 +237,6 @@ def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke()
         "iris",
         "iris-hub",
         "finelog-hub",
-        "loom",
         "grafana",
         "cert-manager",
         "postgres",
@@ -258,7 +259,7 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
 
     iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
     assert iris_hub_sources == {
-        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "marina"},
+        IRIS_HUB_PORT: {"traefik", "iris-hub", "marina"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]
@@ -323,7 +324,7 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
 
     marina_ingress = _allowed_ingress_sources_by_port(marina_policies)
     assert marina_ingress == {
-        MARINA_PORT: {"traefik", LOOM_NAMESPACE, IRIS_HUB_NAMESPACE},
+        MARINA_PORT: {"traefik", IRIS_HUB_NAMESPACE},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in marina_ingress[MARINA_PORT]
@@ -381,39 +382,30 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
     ]
 
 
-def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
-    loom_policies = build_control_plane_network_policies()[LOOM_NAMESPACE]
-
-    deny_policy = next(p for p in loom_policies if p["metadata"]["name"] == "loom-default-deny")
-    assert set(deny_policy["spec"]["policyTypes"]) == {"Ingress", "Egress"}
-    assert deny_policy["spec"]["egress"] == []
-
-    ingress_sources = _allowed_ingress_sources_by_port(loom_policies)
-    assert ingress_sources == {
-        LOOM_PORT: {"traefik"},
-        ACME_HTTP01_SOLVER_PORT: {"traefik"},
-    }
-
+def test_acme_solver_policies_select_only_solver_pods() -> None:
     for ns, ns_policies in build_control_plane_network_policies().items():
-        if ns == POSTGRES_NAMESPACE:
+        if ns in (POSTGRES_NAMESPACE, LOOM_NAMESPACE):
             continue
         acme_policy = next(p for p in ns_policies if p["metadata"]["name"] == f"{ns}-allow-acme-http01-solver")
         assert acme_policy["spec"]["podSelector"] == {"matchLabels": {"acme.cert-manager.io/http01-solver": "true"}}
 
-    allow_policy = next(p for p in loom_policies if p["metadata"]["name"] == "loom-allow-ingress-egress")
-    egress_rules = allow_policy["spec"]["egress"]
 
-    ip_blocks = [peer["ipBlock"] for rule in egress_rules for peer in rule.get("to", []) if "ipBlock" in peer]
-    assert len(ip_blocks) == 1
-    assert ip_blocks[0]["cidr"] == "0.0.0.0/0"
-    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
-        assert rfc1918 in ip_blocks[0]["except"]
+def test_loom_accepts_only_traefik_and_reaches_only_dns_and_public_https() -> None:
+    loom_policies = build_control_plane_network_policies()[LOOM_NAMESPACE]
 
-    ns_egress_ports = _allowed_egress_ports_by_namespace(egress_rules)
-    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
-    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
-    assert POSTGRES_NAMESPACE not in ns_egress_ports
-    assert "iris" not in ns_egress_ports
+    denied = {policy_type for p in loom_policies for policy_type in p["spec"]["policyTypes"]}
+    assert denied == {"Ingress", "Egress"}
+    assert _allowed_ingress_sources_by_port(loom_policies) == {LOOM_PROXY_PORT: {TRAEFIK_NAMESPACE}}
+
+    egress_rules = [rule for p in loom_policies for rule in p["spec"].get("egress", [])]
+    assert _allowed_egress_ports_by_namespace(egress_rules) == {"kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)}}
+
+    public_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule["to"])]
+    assert [rule["ports"] for rule in public_rules] == [[{"protocol": "TCP", "port": HTTPS_PORT}]]
+    blocked = [ip_network(cidr) for cidr in public_rules[0]["to"][0]["ipBlock"]["except"]]
+    # Pod, service, metadata, and in-cluster Kubernetes API endpoint addresses on cw-us-east-02a.
+    for address in ("10.0.18.70", "10.16.0.77", "169.254.169.254", "100.124.0.13"):
+        assert any(ip_address(address) in network for network in blocked), address
 
 
 def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
@@ -731,7 +723,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
         by_host = {r.inputs["name"]: r.inputs for r in dns_resources}
         expected_hosts: set[str] = set()
         if enable_dns_cutover:
-            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev", "loom.oa.dev"})
+            expected_hosts.update({"openbao.oa.dev", "iris.oa.dev", "finelog.oa.dev"})
         if enable_grafana_cutover:
             expected_hosts.add("grafana.oa.dev")
         expected_marina_dns_hosts = {
@@ -754,7 +746,6 @@ def test_cloudflare_access_gating_and_policy_isolation(
             assert by_host["openbao.oa.dev"]["proxied"] is False
             assert by_host["iris.oa.dev"]["proxied"] is True
             assert by_host["finelog.oa.dev"]["proxied"] is False
-            assert by_host["loom.oa.dev"]["proxied"] is False
         if enable_grafana_cutover:
             assert by_host["grafana.oa.dev"]["proxied"] is True
         if enable_marina_cutover:

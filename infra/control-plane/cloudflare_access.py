@@ -44,7 +44,6 @@ MARINA_PUBLIC_ONLY_HOSTS: tuple[str, ...] = (
 )
 OPENBAO_PUBLIC_HOST = "openbao.oa.dev"
 FINELOG_PUBLIC_HOST = "finelog.oa.dev"
-LOOM_PUBLIC_HOST = "loom.oa.dev"
 
 IRIS_SESSION_DURATION = "24h"
 GRAFANA_SESSION_DURATION = "8h"
@@ -75,7 +74,6 @@ CONTROL_PLANE_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (
     DnsCutoverRecordSpec("openbao", OPENBAO_PUBLIC_HOST, proxied=False),
     DnsCutoverRecordSpec("iris", IRIS_PUBLIC_HOST, proxied=True),
     DnsCutoverRecordSpec("finelog", FINELOG_PUBLIC_HOST, proxied=False),
-    DnsCutoverRecordSpec("loom", LOOM_PUBLIC_HOST, proxied=False),
 )
 GRAFANA_DNS_RECORD = DnsCutoverRecordSpec("grafana", GRAFANA_PUBLIC_HOST, proxied=True)
 MARINA_DNS_RECORDS: tuple[DnsCutoverRecordSpec, ...] = (

@@ -14,25 +14,23 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`, `postgres`, `marina`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`,
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `grafana`, `cert-manager`,
        `postgres`, `marina`, `traefik`, `openbao`, and pods with `app: iris-controller` in `iris`.
        Iris tasks use HTTPS through Traefik. Only pods in `openbao` can use TCP 8201.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `marina` pods labeled
+     - `iris-hub`: TCP 10000 only from `traefik`, `iris-hub`, and `marina` pods labeled
        `app: marina`. Grafana reaches the hub through Cloudflare and `traefik`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`, and
        `marina` pods labeled `app: marina` or `app: marina-hourly`.
      - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
        `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
        is the only egress allow policy.
-     - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
-       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
-       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
+     - `loom`: ingress only from `traefik` to the access proxy; egress allows only CoreDNS (53 to `kube-system`) and public HTTPS (443
+       excluding RFC1918, link-local, and CGNAT `100.64.0.0/10`, which holds the K8s API endpoint).
      - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
        TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
        webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
        (443 excluding RFC1918 and link-local) for Barman S3 backups.
-     - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;
+     - `marina`: TCP 8080 ingress from `traefik` and `iris-hub` plus ACME HTTP-01 solver;
        baseline egress allows CoreDNS, `postgres:5432`, `openbao:8200`, and public HTTPS (443
        excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress is
        restricted to `app: marina` (with `finelog-hub:10001` also permitted for
@@ -88,8 +86,8 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - `openbao.oa.dev` is DNS-only (`proxied=False`) and is not fronted by Cloudflare Access;
      Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
      `kubectl port-forward`.
-   - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
-     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`). `grafana.oa.dev`
+   - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`,
+     `finelog.oa.dev`) are **disabled by default** (`enableDnsCutover: false`). `grafana.oa.dev`
      has its own gate, `enableGrafanaCutover`, which is `true` on `cw-us-east-02a`: the proxied
      CNAME was set in the Cloudflare dashboard and imported into the stack state. Marina's 7
      proxied hosts (`marina.oa.dev`, `echo.oa.dev`, `evaldash.oa.dev`, `applets.marina.oa.dev`,
@@ -240,14 +238,14 @@ kubectl --context marin-gpu_US-EAST-02A -n openbao logs -f job/openbao-raft-snap
 
 ## Explicit DNS Cutover
 
-Once `openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, and `loom.oa.dev` pass end-to-end
+Once `openbao.oa.dev`, `iris.oa.dev`, and `finelog.oa.dev` pass end-to-end
 validation against the `cw-us-east-02a` Traefik LoadBalancer:
 
 1. Confirm `marin-control-plane:traefikTarget` matches the `cw-us-east-02a` Traefik LB hostname.
 2. Set `marin-control-plane:enableDnsCutover: "true"` in `Pulumi.cw-us-east-02a.yaml`.
 3. Run `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` and inspect the
-   4 protected `cloudflare:DnsRecord` creates (`iris.oa.dev` proxied for Cloudflare Access;
-   `openbao.oa.dev`, `finelog.oa.dev`, and `loom.oa.dev` DNS-only).
+   3 protected `cloudflare:DnsRecord` creates (`iris.oa.dev` proxied for Cloudflare Access;
+   `openbao.oa.dev` and `finelog.oa.dev` DNS-only).
 4. Apply with `pulumi -C infra/control-plane up --stack cw-us-east-02a`.
 
 Grafana (`enableGrafanaCutover`) and Marina (`enableMarinaCutover`) follow the same independent

@@ -132,7 +132,6 @@ VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "openbao",
     "iris-hub",
     "finelog-hub",
-    "loom",
     "grafana",
     CERT_MANAGER_NAMESPACE,
     "postgres",

@@ -52,9 +52,11 @@ OPENBAO_API_PORT = 8200
 OPENBAO_RAFT_PORT = 8201
 IRIS_HUB_PORT = 10000
 FINELOG_HUB_PORT = 10001
-LOOM_PORT = 7878
 GRAFANA_PORT = 8080
 MARINA_PORT = 8080
+# Proxy that checks Cloudflare Access tokens in front of each Loom: `PROXY_PORT` in
+# infra/loom-cw/access_proxy.py.
+LOOM_PROXY_PORT = 8080
 POSTGRES_PORT = 5432
 CNPG_WEBHOOK_PORT = 9443
 ACME_HTTP01_SOLVER_PORT = 8089
@@ -62,14 +64,15 @@ DNS_PORT = 53
 HTTPS_PORT = 443
 K8S_API_PORT = 6443
 
-# Blocked private / link-local CIDRs for Loom egress so compromised agent sessions
-# cannot reach the Kubernetes API server, node metadata endpoints, or Iris task pods.
-LOOM_BLOCKED_EGRESS_CIDRS: tuple[str, ...] = (
+# Excluded from public egress so that pods cannot reach pod, service, node, or metadata addresses.
+PRIVATE_EGRESS_CIDRS: tuple[str, ...] = (
     "10.0.0.0/8",
     "172.16.0.0/12",
     "192.168.0.0/16",
     "169.254.0.0/16",
 )
+# CoreWeave serves the in-cluster Kubernetes API endpoint from this range.
+CGNAT_CIDR = "100.64.0.0/10"
 
 CONTROL_PLANE_NODE_SELECTOR: dict[str, str] = {
     CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE,
@@ -112,7 +115,6 @@ class ControlPlaneSubstrateArgs:
     """Arguments for the ControlPlaneSubstrate Pulumi component."""
 
     nodepool: ControlPlaneNodePoolSpec
-    loom_port: int = LOOM_PORT
 
 
 def build_control_plane_nodepool_manifest(spec: ControlPlaneNodePoolSpec) -> dict[str, Any]:
@@ -326,7 +328,7 @@ def _postgres_network_policies() -> list[dict[str, Any]]:
                             {
                                 "ipBlock": {
                                     "cidr": "0.0.0.0/0",
-                                    "except": list(LOOM_BLOCKED_EGRESS_CIDRS),
+                                    "except": list(PRIVATE_EGRESS_CIDRS),
                                 }
                             }
                         ],
@@ -357,7 +359,6 @@ def _marina_network_policies() -> list[dict[str, Any]]:
                     {
                         "from": [
                             _namespace_peer(TRAEFIK_NAMESPACE),
-                            _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                         ],
                         "ports": [{"protocol": "TCP", "port": MARINA_PORT}],
@@ -397,7 +398,7 @@ def _marina_network_policies() -> list[dict[str, Any]]:
                             {
                                 "ipBlock": {
                                     "cidr": "0.0.0.0/0",
-                                    "except": list(LOOM_BLOCKED_EGRESS_CIDRS),
+                                    "except": list(PRIVATE_EGRESS_CIDRS),
                                 }
                             }
                         ],
@@ -459,14 +460,14 @@ def _marina_network_policies() -> list[dict[str, Any]]:
     ]
 
 
-def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[str, list[dict[str, Any]]]:
+def build_control_plane_network_policies() -> dict[str, list[dict[str, Any]]]:
     """Build strict NetworkPolicy manifests keyed by control-plane namespace.
 
     Each namespace receives an explicit default-deny policy paired with minimal
     allow rules:
     - `openbao` permits port 8200 from control-plane callers, the Iris spoke controller,
       `cert-manager`, and `traefik`. Only pods in `openbao` can use port 8201.
-    - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, and
+    - `iris-hub`: controller port 10000 only from `traefik`, `iris-hub`, and
       `marina` pods labeled `app: marina`. Grafana reaches the hub through Cloudflare and
       `traefik`.
     - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`,
@@ -474,16 +475,15 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
     - `grafana`: ingress port 8080 only from `traefik`; default-deny egress. The
       CiliumNetworkPolicy `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
       is the only egress allow policy.
-    - `loom`: ingress on `loom_port` only from `traefik`; egress allows DNS (53 to
-      `kube-system`), public internet (`0.0.0.0/0` excluding RFC1918 and link-local),
-      `openbao:8200`, and `iris-hub:10000` — blocking K8s API server, `postgres`, and
-      `iris` pods.
+    - `loom`: ingress only from `traefik` to the access proxy; egress allows only DNS (53 to
+      `kube-system`) and public HTTPS (443 excluding RFC1918, link-local, and CGNAT, which holds the
+      Kubernetes API endpoint).
     - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG operator
       admission webhooks; egress allows self, DNS, TCP 6443 (unscoped by CIDR so pods can reach
       the cluster's Kubernetes API endpoints), `openbao:8200`, and public HTTPS (443 excluding
       RFC1918 and link-local) for Barman S3 backups.
-    - `marina`: ingress port 8080 from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01
+    - `marina`: ingress port 8080 from `traefik` and `iris-hub` plus ACME HTTP-01
       solver; baseline egress allows DNS, `postgres:5432`, `openbao:8200`, and public HTTPS
       (443 excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress
       is restricted to `app: marina`, with `finelog-hub:10001` also allowed for
@@ -509,7 +509,6 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                             _namespace_pod_peer(IRIS_SPOKE_NAMESPACE, app=CONTROLLER_APP),
                             _namespace_peer(FINELOG_HUB_NAMESPACE),
-                            _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
                             _namespace_peer(CERT_MANAGER_NAMESPACE),
                             _namespace_peer(POSTGRES_NAMESPACE),
@@ -546,7 +545,6 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                     {
                         "from": [
                             _namespace_peer(TRAEFIK_NAMESPACE),
-                            _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(IRIS_HUB_NAMESPACE),
                             _namespace_pod_peer(MARINA_NAMESPACE, app=MARINA_WEB_APP),
                         ],
@@ -588,13 +586,16 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
         },
     ]
 
+    # Loom runs model-controlled code. Kubernetes joins allow rules, so this must stay the only
+    # allow policy that selects Loom pods.
     loom_policies = [
         _default_deny_policy(LOOM_NAMESPACE, policy_types=["Ingress", "Egress"]),
-        _acme_http01_solver_policy(LOOM_NAMESPACE),
         {
             "apiVersion": "networking.k8s.io/v1",
             "kind": "NetworkPolicy",
             "metadata": {
+                # Do not rename: `kubectl apply` keeps the policy with the old name, and Kubernetes
+                # joins the allow rules of the two.
                 "name": "loom-allow-ingress-egress",
                 "namespace": LOOM_NAMESPACE,
                 "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
@@ -605,7 +606,7 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                 "ingress": [
                     {
                         "from": [_namespace_peer(TRAEFIK_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": loom_port}],
+                        "ports": [{"protocol": "TCP", "port": LOOM_PROXY_PORT}],
                     }
                 ],
                 "egress": [
@@ -621,18 +622,11 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             {
                                 "ipBlock": {
                                     "cidr": "0.0.0.0/0",
-                                    "except": list(LOOM_BLOCKED_EGRESS_CIDRS),
+                                    "except": [*PRIVATE_EGRESS_CIDRS, CGNAT_CIDR],
                                 }
                             }
-                        ]
-                    },
-                    {
-                        "to": [_namespace_peer(OPENBAO_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": OPENBAO_API_PORT}],
-                    },
-                    {
-                        "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
+                        ],
+                        "ports": [{"protocol": "TCP", "port": HTTPS_PORT}],
                     },
                 ],
             },
@@ -723,7 +717,7 @@ class ControlPlaneSubstrate(pulumi.ComponentResource):
             )
 
         self.network_policies: dict[str, list[k8s.networking.v1.NetworkPolicy]] = {}
-        policies_by_ns = build_control_plane_network_policies(loom_port=args.loom_port)
+        policies_by_ns = build_control_plane_network_policies()
         for ns_name, manifests in policies_by_ns.items():
             ns_resource = self.namespaces[ns_name]
             created: list[k8s.networking.v1.NetworkPolicy] = []
