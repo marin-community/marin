@@ -70,7 +70,7 @@ class AdversaryExecution(StrEnum):
 
 
 def uses_adversary_rollouts(policy: Policy) -> bool:
-    """Select the final-candidate rollout independently of the solver harness name."""
+    """Honor an explicit rollout choice before applying the solver-harness default."""
     execution = AdversaryExecution(policy.setting("adversary.execution", str))
     return (
         execution is AdversaryExecution.ROLLOUT
