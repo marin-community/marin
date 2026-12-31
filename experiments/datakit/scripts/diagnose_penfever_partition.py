@@ -18,6 +18,7 @@ from marin.datakit.download.penfever_rollouts import (
     PENFEVER_ROLLOUTS,
     THINK_TOKENS_BY_COHORT,
     _opencode_conversation,
+    row_to_chat_doc,
 )
 from marin.datakit.download.rollout_transforms import openai_chat_document
 from marin.datakit.download.terminus import TerminusParseMode, terminus_protocol_messages
@@ -54,6 +55,11 @@ def main(argv: list[str] | None = None) -> int:
                 mode=TerminusParseMode.STRICT,
             )
             verdicts[f"terminus={'yes' if terminus else 'no'}"] += 1
+            try:
+                converted = row_to_chat_doc(dataset)(row)
+                verdicts[f"conversion={'yes' if converted else 'no'}"] += 1
+            except BaseException as error:
+                verdicts[f"conversion=raised ({type(error).__name__})"] += 1
             try:
                 openai_chat_document(row.get("conversations") or [], dataset.hf_dataset_id)
                 verdicts["openai_document=yes"] += 1
