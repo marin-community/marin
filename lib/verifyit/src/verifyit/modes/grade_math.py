@@ -236,15 +236,9 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
         return [], False
     normalized, use_stripped = result
     # Parse directly so math-verify cannot recover an inner fragment or the last equation.
-    try:
-        parsed = latex2sympy(
-            normalized, is_real=not should_treat_as_complex(normalized), convert_degrees=False, normalization_config=None
-        )
-    except Exception as error:
-        # latex2sympy's grammar raises bare Exception for syntax errors.
-        if type(error) is not Exception:
-            raise
-        return [], False
+    parsed = latex2sympy(
+        normalized, is_real=not should_treat_as_complex(normalized), convert_degrees=False, normalization_config=None
+    )
     return ([parsed] if parsed is not None else []), use_stripped
 
 
@@ -314,8 +308,14 @@ def _parse_answer_candidate(text: str, strip_units: bool) -> list:
 
     try:
         return _parse_final_expression(text, strip_units)
-    except (ArithmeticError, RecursionError, TypeError, ValueError, TimeoutException):
-        # Invalid operations such as adding a scalar to a matrix and candidate deadlines score zero.
+    except (NotImplementedError, RecursionError, TimeoutException):
+        # Unsupported operations, excessive nesting and per-answer deadlines score zero.
+        return []
+    except (ImportError, MemoryError, OSError, RuntimeError):
+        raise
+    except Exception:
+        # latex2sympy raises bare Exception for syntax errors and invokes SymPy operations
+        # on model-supplied operands. Even valid LaTeX such as \det(A) can raise AttributeError.
         return []
 
 

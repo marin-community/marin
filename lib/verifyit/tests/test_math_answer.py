@@ -625,6 +625,22 @@ def test_unknown_direct_math_profile_cannot_award_correct_answer():
         grade_math.grade_math_candidate(MathSpec("2", profile="unknown"), "2")
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        r"\det(A)",
+        r"\|v\|",
+        r"\frac{1}{\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}}",
+        r"\operatorname{eig}\left(\begin{pmatrix}1 & 1 \\ 0 & 1\end{pmatrix}\right)",
+        r"\operatorname{eigenvects}\left(\begin{pmatrix}1 & 2\end{pmatrix}\right)",
+        r"\operatorname{gcd}(\begin{pmatrix}1 & 2\end{pmatrix}, 2)",
+    ],
+)
+def test_unsupported_symbolic_operations_score_zero(expression):
+    result = grade_candidate(MathSpec(expected="2"), rf"\boxed{{{expression}}}", {})
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+
+
 @pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
 @pytest.mark.parametrize(
     "profile,backend,name",
