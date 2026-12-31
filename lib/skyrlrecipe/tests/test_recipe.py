@@ -19,6 +19,25 @@ def base_recipe():
     )
 
 
+def test_evaluation_options_override_settings_in_the_same_backend_order():
+    training, evaluation = declared.shellbox_options(
+        {
+            "factory_order": ["docker", "daytona"],
+            "daytona": {"api_key_env": "TRAIN_KEY", "ttl_minutes": 90},
+            "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_KEY", "image_build": "declarative"}},
+        }
+    )
+
+    assert training == {
+        "order": ("docker", "daytona"),
+        "options": {"daytona": {"api_key_env": "TRAIN_KEY", "ttl_minutes": 90}},
+    }
+    assert evaluation == {
+        "order": training["order"],
+        "options": {"daytona": {"api_key_env": "EVAL_KEY", "image_build": "declarative", "ttl_minutes": 90}},
+    }
+
+
 def test_recipe_round_trip_preserves_immutable_containers_and_mapping_order():
     context = ContextBudget(request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=2)
     supplied = {
@@ -107,13 +126,6 @@ def test_settings_merge_required_sections_and_preserve_empty_mappings(base_recip
     )
     computed = schema.RecipePatch(trainer=sections.Trainer(ckpt_interval=4))
     expected = base.merge(part, computed)
-    grouped = expected.with_settings(
-        ["config_groups.algorithm_recipe=grpo", "config_groups.terminal_bench_config=terminal_bench"]
-    )
-    assert grouped.to_skyrl()["config_groups"] == {
-        "terminal_bench_config": "terminal_bench",
-        "algorithm_recipe": "grpo",
-    }
     local = schema.RecipePatch(environment=sections.Environment(task_sessions={"local": {}}))
     for enabled in (
         base.merge(local),
@@ -166,8 +178,5 @@ def test_recipe_validation_reports_owned_removed_and_nonnullable_paths(base_reci
         with pytest.raises(ValueError) as setting_error:
             base.with_settings([f"{path}={{}}"])
         assert f"{path}: {message}" in str(setting_error.value)
-    removed = {"harbor": {"max_episodes": 1}}
-    with pytest.raises(ValueError, match=r"use context_budget.max_turns; Harbor reads max_turns"):
-        schema.RecipePatch(terminal_bench=removed)
     with pytest.raises(ValueError, match="micro_forward_batch_size_per_gpu"):
         base.with_settings(["trainer.micro_forward_batch_size_per_gpu=null"])

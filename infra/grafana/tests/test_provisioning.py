@@ -6,8 +6,12 @@ datasource UIDs and refIds, every rule's query URL answers on the bridge, and
 dashboard datasources exist. These files only otherwise fail inside a deployed
 Grafana, which is the most expensive place to find out."""
 
+import ast
 import json
+import os
 import re
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,29 +19,38 @@ from urllib.parse import urlsplit
 import duckdb
 import httpx
 import pyarrow as pa
+import pytest
 import yaml
 from config import CLUSTERS, K8S_CLUSTERS, ClusterTarget
 from conftest import bridge_config, healthy_k8s_routes, k8s_api, make_k8s_source
 from dashboard_stitch import stitch_all
 from errors import FinelogUnavailableError
 from finelog_health import FinelogHealth, FinelogRole
+from fleet_allocated_observability import GENERATIONS, fleet_allocated_dataset
 from github_source import GithubSource
+from iris_source import PeerPreemptibleCapacity
 from k8s_source import K8sFleet
 from relay_health import RelaySenderStatus
+from segment_backlog import TableStorageStats, table_segment_rows
 from server import create_app
 from starlette.testclient import TestClient
 from training_observability import training_overview_dataset
-from wandb_source import WandbSource
+from wandb_source import WANDB_GRAPHQL_URL, WandbSource
 
 ROOT = Path(__file__).resolve().parent.parent
 ALERTING = ROOT / "provisioning" / "alerting"
 DASHBOARDS = ROOT / "dashboards"
+PROMTOOL_CASES = Path(__file__).resolve().parent / "storage_rules_promtool.yaml"
+PROMTOOL_IMAGE = "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
 
 EXPRESSION_UID = "__expr__"
 # Grafana's built-in fan-out datasource: the panel's targets each name a real one.
 MIXED_DATASOURCE = "-- Mixed --"
 VALID_SEVERITIES = {"critical", "warning"}
-STORAGE_QUOTA_EXCEEDED_FRACTION = 1.0
+CHECKPOINT_ALERT_UID = "iris-controller-checkpoint-failed"
+CHECKPOINT_METRIC = "iris_controller_checkpoint_upload_success"
+# The CoreWeave Prometheus API. Its rules send PromQL, not bridge URLs.
+COREWEAVE_OBSERVE_UID = "coreweave-observe"
 
 
 def _stitched_dashboards() -> dict[str, dict]:
@@ -74,26 +87,6 @@ def _create_levanter_stream_view(database: duckdb.DuckDBPyConnection) -> None:
     database.execute('CREATE VIEW "levanter.metrics" AS SELECT * FROM telemetry_v1')
 
 
-def _storage_usage_database() -> duckdb.DuckDBPyConnection:
-    database = duckdb.connect()
-    database.execute(
-        """
-        CREATE TABLE "storage.usage"(
-            provider VARCHAR,
-            metric VARCHAR,
-            zone VARCHAR,
-            bucket VARCHAR,
-            storage_class VARCHAR,
-            value_bytes DOUBLE,
-            observed_at TIMESTAMPTZ,
-            collected_at TIMESTAMPTZ,
-            seq BIGINT
-        )
-        """
-    )
-    return database
-
-
 def _load(path: Path) -> dict:
     return yaml.safe_load(path.read_text())
 
@@ -105,6 +98,89 @@ def _datasources() -> dict[str, str]:
         for datasource in _load(path)["datasources"]:
             uids[datasource["uid"]] = urlsplit(datasource["url"]).path
     return uids
+
+
+def _manifest_item(kind: str) -> dict:
+    (item,) = [item for item in _load(ROOT / "k8s" / "cw-us-east-02a.yaml")["items"] if item["kind"] == kind]
+    return item
+
+
+def test_egress_allowlist_admits_each_upstream_host():
+    """Cilium blocks a host that is not on the list, so a new upstream must be added there too."""
+    egress = _manifest_item("CiliumNetworkPolicy")["spec"]["egress"]
+    https_names = {match["matchName"] for rule in egress for match in rule.get("toFQDNs", [])}
+    dns_names = {
+        match["matchName"]
+        for rule in egress
+        for port in rule.get("toPorts", [])
+        for match in port.get("rules", {}).get("dns", [])
+        if "matchName" in match
+    }
+    (container,) = _manifest_item("Deployment")["spec"]["template"]["spec"]["containers"]
+    env = {variable["name"]: variable.get("value") for variable in container["env"]}
+    (observe,) = _load(ROOT / "provisioning" / "datasources" / "coreweave-observe.yaml")["datasources"]
+    upstreams = {urlsplit(cluster.api_server).hostname for cluster in K8S_CLUSTERS} | {
+        urlsplit(env["MARIN_IRIS_URL"]).hostname,
+        urlsplit(observe["url"]).hostname,
+        urlsplit(WANDB_GRAPHQL_URL).hostname,
+        urlsplit(env["GF_AUTH_JWT_JWK_SET_URL"]).hostname,
+        "slack.com",  # the native Slack contact points
+    }
+
+    assert upstreams <= https_names
+    assert dns_names == https_names
+
+
+def test_ingress_routes_the_public_host_through_the_cloudflare_allowlist_to_grafana():
+    """Each name in the Ingress must resolve in this manifest; Traefik reports a bad one only at request time."""
+    ingress = _manifest_item("Ingress")
+    middleware = _manifest_item("Middleware")["metadata"]
+    service = _manifest_item("Service")
+    (container,) = _manifest_item("Deployment")["spec"]["template"]["spec"]["containers"]
+    env = {variable["name"]: variable.get("value") for variable in container["env"]}
+    (rule,) = ingress["spec"]["rules"]
+    (path,) = rule["http"]["paths"]
+    (tls,) = ingress["spec"]["tls"]
+
+    assert ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"] == (
+        f"{middleware['namespace']}-{middleware['name']}@kubernetescrd"
+    )
+    assert path["backend"]["service"]["name"] == service["metadata"]["name"]
+    assert path["backend"]["service"]["port"]["name"] in {port["name"] for port in service["spec"]["ports"]}
+    assert rule["host"] == urlsplit(env["GF_SERVER_ROOT_URL"]).hostname
+    assert tls["hosts"] == [rule["host"]]
+
+
+def test_cloudflare_allowlist_matches_the_iris_hub_list():
+    """Cloudflare publishes one list of edge ranges, so the Grafana and Iris hub allowlists must not drift."""
+    source = (ROOT.parent / "control-plane" / "iris_hub.py").read_text()
+    (assignment,) = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "CLOUDFLARE_IP_RANGES"
+    ]
+
+    sources = _manifest_item("Middleware")["spec"]["ipAllowList"]["sourceRange"]
+    assert sources == list(ast.literal_eval(assignment.value))
+
+
+def test_image_build_starts_for_each_file_that_the_image_copies():
+    """A merge that changes an image input without a matching push path gives no new image."""
+    workflow = _load(ROOT.parents[1] / ".github" / "workflows" / "ops-docker-images.yaml")
+    paths = workflow[True]["push"]["paths"]  # YAML 1.1 reads the key `on` as True.
+    sources = [
+        source
+        for line in (ROOT / "Dockerfile").read_text().splitlines()
+        if line.startswith("COPY ") and "--from=" not in line
+        for source in line.split()[1:-1]
+    ]
+    for source in sources:
+        path = f"infra/grafana/{source}"
+        assert path in paths or any(
+            pattern.endswith("/**") and f"{path}/".startswith(pattern[:-2]) for pattern in paths
+        ), source
 
 
 def _rules() -> list[dict]:
@@ -136,13 +212,19 @@ def test_alert_rules_have_resolvable_datasources_and_refids():
 
 
 def test_alert_rules_define_nodata_and_error_behavior():
-    # Most alert endpoints return explicit zeros when healthy. The storage rules
-    # stay normal until the optional CoreWeave collector writes its first rows.
+    # Most alert endpoints return explicit zeros when healthy.
     for rule in _rules():
-        optional_metrics = rule["uid"].startswith("coreweave-storage-") or rule["uid"] == "node-runtime-filesystem-full"
-        expected_no_data = "OK" if optional_metrics else "Alerting"
+        no_data_ok = rule["uid"].startswith("coreweave-storage-") or rule["uid"] in {
+            "iris-preemptible-capacity-high",
+            "node-runtime-filesystem-full",
+            CHECKPOINT_ALERT_UID,
+        }
+        expected_no_data = "OK" if no_data_ok else "Alerting"
         assert rule["noDataState"] == expected_no_data, rule["uid"]
-        assert rule["execErrState"] == "Alerting", rule["uid"]
+        # A CoreWeave API failure must give one TelemetryMissing warning, not a false quota alert.
+        quota_rule = rule["uid"].startswith("coreweave-storage-") and rule["uid"] != "coreweave-storage-telemetry-stale"
+        expected_error = "KeepLast" if quota_rule else "Alerting"
+        assert rule["execErrState"] == expected_error, rule["uid"]
         assert rule["labels"]["severity"] in VALID_SEVERITIES, rule["uid"]
 
 
@@ -164,6 +246,19 @@ class _FakeIris:
             }
         ]
 
+    def peer_preemptible_capacity(self) -> list[PeerPreemptibleCapacity]:
+        return [
+            PeerPreemptibleCapacity(
+                cluster="cw-a",
+                chip_type="gb200",
+                idle=1,
+                batch=2,
+                scavenger=1,
+                total=8,
+                alert_capacity_percent=50.0,
+            )
+        ]
+
 
 class _FakeFinelog:
     def __init__(self, name: str) -> None:
@@ -183,21 +278,19 @@ class _FakeFinelog:
         )
 
     def query(self, sql: str, *, max_rows: int) -> pa.Table:
+        if CHECKPOINT_METRIC in sql:
+            return pa.table({"cluster": ["cw-rno2a"], "value": [0]})
         if "node_filesystem_available_bytes" in sql:
             return pa.table(
                 {"cluster": ["cw-a"], "node": ["n1"], "node_uid": ["uid1"], "mountpoint": ["/"], "value": [0.5]}
-            )
-        if '"storage.usage"' in sql:
-            return pa.table(
-                {
-                    "region": ["US-EAST-02A"],
-                    "value": [0.81],
-                }
             )
         return pa.table({})
 
     def relay_status(self) -> tuple[RelaySenderStatus, ...]:
         return ()
+
+    def table_segments(self) -> tuple[TableStorageStats, ...]:
+        return (TableStorageStats("log", 40, (28, 12), row_count=9, byte_size=4096),)
 
 
 class _UnavailableFinelog(_FakeFinelog):
@@ -206,7 +299,7 @@ class _UnavailableFinelog(_FakeFinelog):
 
 
 def _bridge_client(finelog_source: _FakeFinelog) -> TestClient:
-    iris_sources = {name: _FakeIris(name) for name in ("marin", "marin-dev")}
+    iris_sources = {name: _FakeIris(name) for name in ("marin",)}
     fleet = K8sFleet([make_k8s_source(k8s_api(healthy_k8s_routes()))])
     return TestClient(
         create_app(
@@ -226,7 +319,7 @@ def test_every_rule_query_url_answers_on_the_bridge():
     base_paths = _datasources()
     for rule in _rules():
         for node in rule["data"]:
-            if node["datasourceUid"] == EXPRESSION_UID:
+            if node["datasourceUid"] in {EXPRESSION_UID, COREWEAVE_OBSERVE_UID}:
                 continue
             model = node["model"]
             params = {p["key"]: p["value"] for p in model.get("url_options", {}).get("params", [])}
@@ -234,6 +327,36 @@ def test_every_rule_query_url_answers_on_the_bridge():
             response = client.get(url, params=params)
             assert response.status_code == 200, f"{rule['uid']}: GET {url} -> {response.status_code}"
             assert response.json(), f"{rule['uid']}: GET {url} returned no rows"
+
+
+def test_controller_checkpoint_alert_tracks_latest_attempt_per_cluster():
+    (rule,) = [rule for rule in _rules() if rule["uid"] == CHECKPOINT_ALERT_UID]
+    sql = rule["data"][0]["model"]["url_options"]["params"][0]["value"]
+    database = duckdb.connect()
+    database.execute(
+        'CREATE TABLE "telemetry_v1.iris" '
+        "(cluster VARCHAR, service VARCHAR, name VARCHAR, value DOUBLE, timestamp_ms BIGINT, seq BIGINT)"
+    )
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    database.executemany(
+        'INSERT INTO "telemetry_v1.iris" VALUES (?, ?, ?, ?, ?, ?)',
+        [
+            ("cw-rno2a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 120_000, 1),
+            ("cw-rno2a", "iris-controller", CHECKPOINT_METRIC, 1, now_ms - 60_000, 2),
+            ("cw-us-east-02a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 30_000, 3),
+            ("cw-us-east-08a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 14_400_000, 4),
+            ("cw-rno2a", "iris-controller", "unrelated_metric", 0, now_ms, 5),
+            ("cw-us-west-04a", "iris-controller", CHECKPOINT_METRIC, 0, now_ms - 5_400_000, 6),
+        ],
+    )
+
+    assert dict(database.execute(sql).fetchall()) == {
+        "cw-rno2a": 0,
+        "cw-us-east-02a": 1,
+        "cw-us-west-04a": 1,
+    }
+    database.execute('DELETE FROM "telemetry_v1.iris"')
+    assert database.execute(sql).fetchall() == []
 
 
 def test_configured_finelog_query_dependent_alerts_stay_normal_when_query_path_is_unavailable():
@@ -261,7 +384,7 @@ def test_alert_queries_select_exactly_one_numeric_column():
     # numeric column is what the threshold expression evaluates.
     for rule in _rules():
         for node in rule["data"]:
-            if node["datasourceUid"] == EXPRESSION_UID:
+            if node["datasourceUid"] in {EXPRESSION_UID, COREWEAVE_OBSERVE_UID}:
                 continue
             numeric = [c for c in node["model"]["columns"] if c["type"] == "number"]
             assert len(numeric) == 1, f"{rule['uid']}: expected exactly one numeric column"
@@ -275,6 +398,7 @@ def test_policies_reference_provisioned_contact_points():
         for route in policy.get("routes", []):
             assert route["receiver"] in contact_points
             assert set(route.get("mute_time_intervals", ())) <= mute_timings
+            assert set(route.get("active_time_intervals", ())) <= mute_timings
 
 
 def test_warning_alerts_remain_visible_without_notifications():
@@ -287,7 +411,9 @@ def test_warning_alerts_remain_visible_without_notifications():
 
     assert routes_by_severity["critical"].get("mute_time_intervals") is None
     assert routes_by_severity["warning"]["mute_time_intervals"] == ["dashboard-only"]
-    (dashboard_only,) = _load(ALERTING / "mute-timings.yaml")["muteTimes"]
+    dashboard_only = next(
+        timing for timing in _load(ALERTING / "mute-timings.yaml")["muteTimes"] if timing["name"] == "dashboard-only"
+    )
     assert dashboard_only["time_intervals"] == [
         {
             "times": [{"start_time": "00:00", "end_time": "24:00"}],
@@ -296,127 +422,77 @@ def test_warning_alerts_remain_visible_without_notifications():
     ]
 
 
-def test_coreweave_storage_capacity_pages_critical_ops():
-    (rule,) = [rule for rule in _rules() if rule["uid"] == "coreweave-storage-capacity"]
-    source, threshold = rule["data"]
-    sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
+def test_coreweave_storage_alert_routes():
+    capacity = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-capacity")
+    capacity_route = _route_for(capacity)
+    assert capacity_route["receiver"] == "ops-critical"
+    assert not capacity_route.get("mute_time_intervals")
 
-    assert rule["for"] == "5m"
-    assert rule["noDataState"] == "OK"
-    assert rule["labels"] == {"severity": "critical"}
-    assert source["datasourceUid"] == "finelog-marin"
-    assert {column["selector"] for column in source["model"]["columns"]} == {"region", "value"}
-    assert threshold["model"]["conditions"][0]["evaluator"] == {
-        "type": "gt",
-        "params": [STORAGE_QUOTA_EXCEEDED_FRACTION],
-    }
+    missing = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-telemetry-stale")
+    missing_route = _route_for(missing)
+    assert missing_route["receiver"] == "ops-slack"
+    assert not missing_route.get("mute_time_intervals")
 
-    (policy,) = _load(ALERTING / "policies.yaml")["policies"]
-    routes = policy["routes"]
-    route = next(route for route in routes if route["object_matchers"] == [["severity", "=", "critical"]])
-    assert route["receiver"] == "ops-critical"
-    assert "mute_time_intervals" not in route
+    growth = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-growth")
+    growth_route = _route_for(growth)
+    assert growth_route["receiver"] == "ops-slack"
+    assert not growth_route.get("active_time_intervals")
+    assert not growth_route.get("mute_time_intervals")
 
-    database = _storage_usage_database()
-    database.executemany(
-        'INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [
-            (
-                "coreweave",
-                "used_bytes",
-                "US-EAST-02A",
-                "bucket",
-                "STANDARD",
-                120.0,
-                "2026-08-27 11:00:00+00",
-                "2026-08-26 10:00:00+00",
-                1,
-            ),
-            (
-                "coreweave",
-                "quota_bytes",
-                "US-EAST-02A",
-                None,
-                "STANDARD",
-                100.0,
-                "2026-08-27 11:00:00+00",
-                "2026-08-26 10:00:00+00",
-                2,
-            ),
-            (
-                "coreweave",
-                "used_bytes",
-                "US-EAST-02A",
-                "deleted-bucket",
-                "STANDARD",
-                70.0,
-                "2026-08-27 11:00:00+00",
-                "2026-08-26 10:00:00+00",
-                5,
-            ),
-            (
-                "coreweave",
-                "used_bytes",
-                "US-EAST-02A",
-                "bucket",
-                "STANDARD",
-                80.0,
-                "2026-08-26 09:00:00+00",
-                "2026-08-27 11:00:00+00",
-                3,
-            ),
-            (
-                "coreweave",
-                "quota_bytes",
-                "US-EAST-02A",
-                None,
-                "STANDARD",
-                100.0,
-                "2026-08-26 09:00:00+00",
-                "2026-08-27 11:00:00+00",
-                4,
-            ),
-        ],
-    )
-    assert database.execute(sql).fetchall() == [("US-EAST-02A", 0.8)]
+    headroom = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-headroom")
+    headroom_route = _route_for(headroom)
+    assert headroom_route["receiver"] == "ops-slack"
+    assert headroom_route.get("active_time_intervals")
+    assert not headroom_route.get("mute_time_intervals")
 
 
-def test_coreweave_storage_alert_notifies_slack_when_collection_is_missing_for_24_hours():
-    (rule,) = [rule for rule in _rules() if rule["uid"] == "coreweave-storage-telemetry-stale"]
-    source, threshold = rule["data"]
-    sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
+def test_storage_telemetry_alert_finds_each_zone_that_the_quota_alerts_cannot_divide():
+    """A zone with usage but no quota gives the quota alerts no data, and their NoData state is OK."""
+    rules = {rule["uid"]: rule for rule in _rules()}
 
-    assert rule["for"] == "5m"
-    assert rule["noDataState"] == "OK"
-    assert rule["labels"] == {"severity": "warning", "notification": "slack"}
-    assert {column["selector"] for column in source["model"]["columns"]} == {"value"}
-    assert threshold["model"]["conditions"][0]["evaluator"] == {"type": "gt", "params": [0]}
+    def expr(uid: str) -> str:
+        return " ".join(rules[uid]["data"][0]["model"]["expr"].split())
 
-    sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-08-27 12:00:00+00:00'")
-    for collected_at, expected in [
-        ("2026-08-26 13:00:00+00", []),
-        ("2026-08-26 11:00:00+00", [(1,)]),
-    ]:
-        database = _storage_usage_database()
-        database.execute(
-            'INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            ("coreweave", "used_bytes", "US-EAST-02A", "bucket", "STANDARD", 80.0, collected_at, collected_at, 1),
-        )
-        assert database.execute(sql).fetchall() == expected
+    quota = expr("coreweave-storage-capacity").split(" / ", 1)[1]
+    for uid in ("coreweave-storage-growth", "coreweave-storage-headroom"):
+        assert f"/ {quota}" in expr(uid), uid
+    usage_zones = 'count by (zone, storage_class) (billing:object_storage_used_bytes:total{storage_class="STANDARD"})'
+    assert f"{usage_zones} unless on (zone, storage_class) {quota}" in expr("coreweave-storage-telemetry-stale")
 
 
-def test_every_delivered_alert_uses_the_loom_bridge():
-    """Both receivers open a Loom session on the Slack thread they announce."""
+def _storage_rules_as_prometheus_alerts() -> dict:
+    """Each coreweave-storage rule as a Prometheus alert: query A with the threshold of C."""
+    (group,) = [group for group in _load(ALERTING / "rules.yaml")["groups"] if group["name"] == "coreweave-storage"]
+    operators = {"gt": ">", "gte": ">="}
+    alerts = []
+    for rule in group["rules"]:
+        models = {node["refId"]: node["model"] for node in rule["data"]}
+        assert rule["condition"] == "C" and models["C"]["expression"] == "A", rule["uid"]
+        (condition,) = models["C"]["conditions"]
+        evaluator = condition["evaluator"]
+        expr = f"({models['A']['expr']}) {operators[evaluator['type']]} {evaluator['params'][0]}"
+        alerts.append({"alert": rule["title"], "expr": expr, "for": rule["for"]})
+    return {"groups": [{"name": group["name"], "rules": alerts}]}
+
+
+@pytest.mark.docker
+def test_storage_rules_fire_on_promtool_series(tmp_path: Path):
+    """Each storage rule fires only on the zone series that storage_rules_promtool.yaml expects."""
+    (tmp_path / "rules.yaml").write_text(yaml.safe_dump(_storage_rules_as_prometheus_alerts(), sort_keys=False))
+    shutil.copy(PROMTOOL_CASES, tmp_path / "test.yaml")
+    command = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{tmp_path}:/work"]
+    command += ["--workdir", "/work", "--entrypoint", "promtool", PROMTOOL_IMAGE, "test", "rules", "test.yaml"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_each_contact_point_posts_one_slack_message_with_the_environment_token():
+    """A second receiver would post a duplicate message, and a literal token would be a committed secret."""
     points = {point["name"]: point for point in _load(ALERTING / "contact-points.yaml")["contactPoints"]}
-    assert {receiver["type"] for receiver in points["ops-critical"]["receivers"]} == {"email", "webhook"}
-    assert {receiver["type"] for receiver in points["ops-slack"]["receivers"]} == {"webhook"}
-    slack_receivers = [r for point in points.values() for r in point["receivers"] if r["type"] == "slack"]
-    assert slack_receivers == [], "a Slack receiver would post a second message Loom cannot route"
-
-    (loom,) = [receiver for receiver in points["ops-critical"]["receivers"] if receiver["type"] == "webhook"]
-    assert loom["settings"] == {"url": "http://127.0.0.1:8081/alerts/loom", "httpMethod": "POST"}
-    (fallback,) = points["ops-slack"]["receivers"]
-    assert fallback["settings"] == {"url": "http://127.0.0.1:8081/alerts/loom", "httpMethod": "POST"}
+    for name in ("ops-critical", "ops-slack"):
+        (receiver,) = points[name]["receivers"]
+        assert receiver["type"] == "slack"
+        assert receiver["settings"]["token"] == "$SLACK_ALERTS_BOT_TOKEN"
 
 
 def test_finelog_health_alert_pages_critical_after_five_minutes():
@@ -518,6 +594,17 @@ def test_clusters_dashboard_shows_finelog_fleet_health():
     assert panel["datasource"]["uid"] == "finelog-marin"
     selectors = {column["selector"] for column in panel["targets"][0]["columns"]}
     assert {"cluster", "server", "responsive", "ready", "desired", "latency_ms"} <= selectors
+
+
+def test_table_segments_panel_selects_the_columns_the_bridge_serves():
+    (panel,) = [
+        panel
+        for panel in _all_panels(_stitched_dashboards()["clusters.json"])
+        if any(target.get("url") == "/table_segments" for target in panel.get("targets", []))
+    ]
+    selectors = {column["selector"] for column in panel["targets"][0]["columns"]}
+    (row,) = table_segment_rows([TableStorageStats("log", 40, (28, 12), row_count=9, byte_size=4096)])
+    assert selectors == set(row)
 
 
 def test_clusters_dashboard_shows_finelog_forwarding_failures_and_drops():
@@ -632,28 +719,17 @@ def test_accelerators_dashboard_shows_per_gpu_sm_raster_and_temperature_distribu
     )
 
 
-def test_storage_dashboard_shows_latest_coreweave_bucket_bytes():
+def test_storage_dashboard_plots_the_ratio_that_the_quota_alert_evaluates():
     dashboard = _stitched_dashboards()["storage.json"]
     panels = {panel["title"]: panel for panel in _all_panels(dashboard)}
-    bucket_panel = panels["CoreWeave object storage by bucket"]
-    quota_panel = panels["CoreWeave zone quota usage"]
-    sql_by_panel = {title: _panel_sql({**dashboard, "panels": [panel]})[0] for title, panel in panels.items()}
+    for panel in panels.values():
+        assert panel["datasource"]["uid"] == COREWEAVE_OBSERVE_UID
+        assert {target["datasource"]["uid"] for target in panel["targets"]} == {COREWEAVE_OBSERVE_UID}
 
-    assert bucket_panel["type"] == "timeseries"
-    assert bucket_panel["fieldConfig"]["defaults"]["unit"] == "bytes"
-    assert bucket_panel["datasource"]["uid"] == "finelog-marin"
-    bucket_sql = sql_by_panel[bucket_panel["title"]]
-    assert 'FROM "storage.usage"' in bucket_sql
-    assert "provider = 'coreweave'" in bucket_sql
-    assert "metric = 'used_bytes'" in bucket_sql
-    assert "PARTITION BY observed_at, provider, metric, zone, bucket, storage_class ORDER BY seq DESC" in bucket_sql
-
-    assert quota_panel["type"] == "timeseries"
-    assert quota_panel["fieldConfig"]["defaults"]["unit"] == "percentunit"
-    quota_sql = sql_by_panel[quota_panel["title"]]
-    assert 'FROM "storage.usage"' in quota_sql
-    assert "metric IN ('used_bytes', 'quota_bytes')" in quota_sql
-    assert "usage_bytes / NULLIF(quota_bytes, 0) AS value" in quota_sql
+    (quota_target,) = panels["CoreWeave zone quota usage"]["targets"]
+    capacity = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-capacity")
+    alert_expr = capacity["data"][0]["model"]["expr"]
+    assert " ".join(quota_target["expr"].split()) == " ".join(alert_expr.split())
     for source in ("home.json", "infra.json"):
         (link,) = [link for link in _stitched_dashboards()[source]["links"] if link["url"] == "/d/marin-storage"]
         assert not link["keepTime"]
@@ -728,9 +804,6 @@ def test_status_page_has_each_required_source():
 
     assert panel["datasource"]["uid"] == "status"
     assert {ref_id: target["url"] for ref_id, target in targets.items()} == {
-        "N": "/github/nightlies",
-        "G": "/github/builds",
-        "W": "/iris/marin/workers",
         "T": "/wandb/report/train-loss",
         "L": "/wandb/report/paloma-macro-loss",
         "M": "/wandb/report/mfu",
@@ -1214,3 +1287,46 @@ def test_training_moe_health_queries_show_routing_signals():
     assert query("token_drops") == [(at, 0.04, 0.03, 0.02, 0.07)]
     assert query("router_health") == [(at, 5.93, 390.0, -380.0, 25.0, -31.0, 5.92, 400.0, -400.0)]
     assert query("parameter_norms") == [(at, 4800.0, 200.0)]
+
+
+UTILIZATION = DASHBOARDS / "utilization.json"
+FLEET_ALLOCATED_URL = "/v1/fleet/allocated"
+
+
+def _route_targets(dashboard: dict, url: str) -> list[tuple[dict, dict[str, str]]]:
+    """Each panel addressing ``url``, with its target's query parameters."""
+    return [
+        (panel, {param["key"]: param["value"] for param in target["url_options"]["params"]})
+        for panel in _all_panels(dashboard)
+        for target in panel.get("targets") or []
+        if target.get("url") == url
+    ]
+
+
+def test_fleet_utilization_uses_allocated_route_without_auto_refresh():
+    dashboard = json.loads(UTILIZATION.read_text())
+
+    assert dashboard.get("refresh", "") == ""
+    assert not [v for v in dashboard["templating"]["list"] if v.get("type") == "query"]
+    finelog_urls = {
+        target.get("url")
+        for panel in _all_panels(dashboard)
+        for target in panel.get("targets") or []
+        if str((target.get("datasource") or panel.get("datasource") or {}).get("uid", "")).startswith("finelog-")
+    }
+    assert finelog_urls == {FLEET_ALLOCATED_URL}
+
+
+def test_fleet_utilization_panels_show_every_cluster_and_chip_type():
+    views = fleet_allocated_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
+    targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_ALLOCATED_URL)
+    configured = {cluster.name for cluster in CLUSTERS} | {cluster.name for cluster in K8S_CLUSTERS}
+
+    assert targets
+    for panel, params in targets:
+        assert params["from"] == "${__from}" and params["to"] == "${__to}", panel["title"]
+        assert params["view"] in views, panel["title"]
+        # No dropdowns: every panel draws one row per cluster and chip type the bridge knows.
+        assert set(params["clusters"].split(",")) == configured, panel["title"]
+        assert params["generations"].split(",") == list(GENERATIONS), panel["title"]
+        assert params["bucket_ms"] == "${__interval_ms}" and panel.get("maxDataPoints"), panel["title"]

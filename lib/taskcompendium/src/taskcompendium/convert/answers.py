@@ -9,12 +9,14 @@ defect. ``evidence`` is source material kept with the grader for review, never s
 """
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
+from shellbox.image import TaskResource
 from verifyit.grade import InvalidTask
 from verifyit.modes.extract import extract_boxed
-from verifyit.modes.grade_math import grade_math_candidate
+from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
 from verifyit.numeric import numeric_literal
 from verifyit.spec import (
     Constraint,
@@ -32,18 +34,28 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    Boxed,
     ConversationInput,
     EnvironmentRequirements,
+    NormalAnswerFormat,
     PlainText,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
     TextMessage,
 )
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.submission import submission_instruction
 
 EVIDENCE_PATH = "reference/source-evidence.json"
+
+BOXED_ANSWER_FORMAT = PlainText(instruction=submission_instruction(Boxed()))
+r"""The boxed instruction with the whole reply preserved.
+
+The verifyit math comparator extracts the last ``\boxed{...}`` itself, and it must see the whole
+reply: unwrapping first leaves only the box's last line, which grades the wrong expression. The
+instruction is the one ``Boxed`` appends, so the appended turn is the boxed one the sources expect.
+"""
 
 
 def source_defect(reason: str, detail: str) -> ImportRejection:
@@ -54,7 +66,7 @@ def unsupported(reason: str, detail: str) -> ImportRejection:
     return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=reason, detail=detail)
 
 
-def _text(value: Any) -> str | None:
+def nonempty_text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
@@ -74,6 +86,7 @@ def answer_task(
     prompt: str,
     spec: Spec,
     answer_type: AnswerType = AnswerType.TEXT,
+    answer_format: NormalAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -87,13 +100,25 @@ def answer_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
-        answer_format=PlainText(),
+        answer_format=answer_format if answer_format is not None else PlainText(),
         grader=package.grader,
     )
 
 
+PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
+QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\bqed\b", re.IGNORECASE)
+
+
+def demands_proof(problem: str, answer: str) -> bool:
+    """Whether the public problem asks for a proof, or the reference closes one."""
+    return bool(PROOF_DEMAND.search(problem) or QED_MARKER.search(answer))
+
+
 def math_type(expected: str) -> MathType:
     """Keep structured mathematical answers distinct from scalar values."""
+    choice = math_reference_choice(expected)
+    if choice is not None:
+        _, expected = choice
     if expected.startswith("[") and expected.endswith("]"):
         return MathType.LIST
     if expected.startswith(("[", "(")) and expected.endswith(("]", ")")) and "," in expected:
@@ -112,23 +137,31 @@ def math_answer_task(
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
+    answer_format: NormalAnswerFormat | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
-    Positive symbols must also be stated in the public prompt.
+    Positive symbols must also be stated in the public prompt. ``Boxed()`` declares the boxed
+    answer format, matching the comparator's last-boxed-else-last-line contract when the task's
+    own text demands ``\\boxed{}``.
     """
-    problem, reference = _text(prompt), _text(answer)
+    problem, reference = nonempty_text(prompt), nonempty_text(answer)
     if problem is None:
         return source_defect("missing_prompt", "The problem must be a nonempty string")
     if reference is None:
         return source_defect("invalid_reference", "The reference answer must be a nonempty string")
     expected = extract_boxed(reference) or reference
-    spec = MathSpec(expected=expected, math_type=math_type(expected), positive_symbols=positive_symbols)
+    spec = MathSpec(
+        expected=expected,
+        math_type=math_type(expected),
+        positive_symbols=positive_symbols,
+    )
     try:
+        # Anchored grading validates the reference value before it inspects the reply.
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(row, prompt=problem, spec=spec, evidence=evidence)
+    return answer_task(row, prompt=problem, spec=spec, answer_format=answer_format, evidence=evidence)
 
 
 def numeric_answer_task(
@@ -141,7 +174,7 @@ def numeric_answer_task(
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a numeric literal within absolute and relative tolerances."""
-    problem = _text(prompt)
+    problem = nonempty_text(prompt)
     if problem is None:
         return source_defect("missing_prompt", "The problem must be a nonempty string")
     reference = answer.strip() if isinstance(answer, str) else str(answer) if isinstance(answer, int | float) else None
@@ -164,7 +197,7 @@ def mcq_task(
     row: RawRow, *, prompt: Any, answer: Any, options: int, evidence: Mapping[str, Any] | None = None
 ) -> TaskSpec | ImportRejection:
     """Grade an option letter; ``prompt`` already lists the ``options`` labeled choices."""
-    question, letter = _text(prompt), _text(answer)
+    question, letter = nonempty_text(prompt), nonempty_text(answer)
     if question is None:
         return source_defect("missing_prompt", "The question must be a nonempty string")
     if letter is None or len(letter) != 1 or not "A" <= letter.upper() < chr(65 + options):
@@ -181,10 +214,10 @@ def exact_answer_task(
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade an answer equal to one of ``answers`` after whitespace normalization."""
-    question = _text(prompt)
+    question = nonempty_text(prompt)
     if question is None:
         return source_defect("missing_prompt", "The question must be a nonempty string")
-    if not answers or not all(_text(item) for item in answers):
+    if not answers or not all(nonempty_text(item) for item in answers):
         return source_defect("invalid_reference", "Accepted answers must be nonempty strings")
     return answer_task(row, prompt=question, spec=ExactSpec(tuple(answers), ignore_case=ignore_case), evidence=evidence)
 
@@ -197,7 +230,7 @@ def ifeval_task(
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade the fraction of instruction-following constraints the reply satisfies."""
-    instruction = _text(prompt)
+    instruction = nonempty_text(prompt)
     if instruction is None:
         return source_defect("missing_prompt", "The instruction must be a nonempty string")
     if not constraints:
@@ -214,7 +247,7 @@ def json_schema_task(
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
     """Grade a reply against ``schema`` (serialized schema text), shipped as the grader's ``schema.json``."""
-    instruction, document = _text(prompt), _text(schema)
+    instruction, document = nonempty_text(prompt), nonempty_text(schema)
     if instruction is None:
         return source_defect("missing_prompt", "The instruction must be a nonempty string")
     if document is None:

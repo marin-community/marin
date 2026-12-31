@@ -21,7 +21,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
 
 import tomli
 import tomli_w
@@ -33,9 +32,7 @@ from shellbox.backends.local.python_environment import (
     PythonEnvironment,
     build_python_environment,
 )
-from shellbox.machine import Backend, HostImage, MachineFactory, MachineSpec, Mount, NetworkPolicy
-
-from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements, require_resolved_environment
+from shellbox.machine import Mount
 
 # Compiled extension modules are host-platform artifacts of optimized wheels. Staging ships the
 # pure-Python sources, so the runtime identity, image, and exports stay platform-neutral.
@@ -250,27 +247,3 @@ def local_runtime(lock_url: str) -> LocalRuntime:
     stored = lock.parent / ENVIRONMENT_MANIFEST
     manifest = load_manifest(stored.read_text()) if stored.exists() else EnvironmentManifest()
     return LocalRuntime(lock_url, hashlib.sha256(lock.read_bytes()).hexdigest(), manifest)
-
-
-@cache
-def local_factory() -> MachineFactory:
-    """Return the shared bubblewrap machine factory."""
-    from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
-
-    return LocalMachineFactory()
-
-
-@dataclass(frozen=True)
-class LocalGraderMachines:
-    """Unbuilt local grading machines with declared packages or a lock."""
-
-    def identity(self) -> dict[str, Any]:
-        return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
-
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
-        """Return an unprepared bubblewrap spec; ``memory_mb`` is advisory."""
-        require_resolved_environment(environment)
-        if environment.packages_lock is None and environment.package_spec is None:
-            raise ValueError("A local grader requires a package spec or packages lock")
-        spec = MachineSpec(HostImage(), network=NetworkPolicy.DENY, workdir=DEFAULT_WORKSPACE)
-        return local_factory(), spec

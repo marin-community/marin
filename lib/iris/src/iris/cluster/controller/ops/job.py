@@ -3,6 +3,7 @@
 
 """Aggregate-scoped commands for jobs: submit, cancel, complete, remove_finished."""
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -27,12 +28,14 @@ from iris.cluster.controller.reconcile.policy import (
     MAX_REPLICAS_PER_JOB,
 )
 from iris.cluster.controller.schema import (
+    job_config_table,
     job_workdir_files_table,
     jobs_table,
 )
 from iris.cluster.egress import format_egress_rule
-from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, LOCAL_CLUSTER, TERMINAL_JOB_STATES, JobName
+from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, LOCAL_CLUSTER, TERMINAL_JOB_STATES, JobName, job_tags_dict
 from iris.rpc import controller_pb2, job_pb2
+from iris.rpc.proto_display import priority_band_rank
 from iris.time_proto import duration_from_proto
 
 
@@ -86,17 +89,21 @@ def _materialize_tasks(
     writes.bulk_insert_tasks(cur, rows)
 
 
-def resolve_priority_band(requested_band: int, inherited_band: int | None) -> job_pb2.PriorityBand:
+def resolve_priority_band(requested_band: int, inherited_band: int | None, max_band: int) -> job_pb2.PriorityBand:
     """Resolve ``PRIORITY_BAND_INHERIT`` to a real band. Call at ingestion only.
 
     Args:
         requested_band: The band on the launch request; INHERIT means the client asked for none.
         inherited_band: The parent job's stored band, or ``None`` for a root job.
+        max_band: The job owner's highest submittable band. A root job that asks for no band
+            gets INTERACTIVE, or ``max_band`` when it ranks below INTERACTIVE.
     """
     if requested_band != job_pb2.PRIORITY_BAND_INHERIT:
         return job_pb2.PriorityBand.ValueType(requested_band)
     if inherited_band:
         return job_pb2.PriorityBand.ValueType(inherited_band)
+    if priority_band_rank(max_band) > priority_band_rank(job_pb2.PRIORITY_BAND_INTERACTIVE):
+        return job_pb2.PriorityBand.ValueType(max_band)
     return job_pb2.PRIORITY_BAND_INTERACTIVE
 
 
@@ -195,11 +202,12 @@ def insert_job_and_config(
 
     parent_job_id = job_id.parent.to_wire() if job_id.parent is not None else None
     root_submitted_ms = effective_submission_ms
+    tags = job_tags_dict(request.tags)
     if job_id.parent is not None:
         parent_row = cur.execute(
-            select(jobs_table.c.root_submitted_at_ms, jobs_table.c.submitting_user).where(
-                jobs_table.c.job_id == bindparam("job_id")
-            ),
+            select(jobs_table.c.root_submitted_at_ms, jobs_table.c.submitting_user, job_config_table.c.tags_json)
+            .select_from(jobs_table.outerjoin(job_config_table, job_config_table.c.job_id == jobs_table.c.job_id))
+            .where(jobs_table.c.job_id == bindparam("job_id")),
             {"job_id": job_id.parent},
         ).first()
         if parent_row is None:
@@ -209,6 +217,9 @@ def insert_job_and_config(
         # caller: a federated subtree stays attributed to the principal that
         # launched the root.
         submitting_user = parent_row.submitting_user
+        # Each tag the child leaves empty comes from its parent.
+        if parent_row.tags_json is not None:
+            tags = {**json.loads(parent_row.tags_json), **tags}
     elif submitting_user is None:
         # A root with no resolved principal is an identity-less direct/loopback
         # submit — the same case the submit-time resolver attributes to local_admin.
@@ -300,6 +311,8 @@ def insert_job_and_config(
         egress_allow_json=[format_egress_rule(rule) for rule in request.egress_allow],
         submit_argv_json=list(request.submit_argv),
         fail_if_exists=bool(request.fail_if_exists),
+        tags_json=json.dumps(tags) if tags else None,
+        description=request.description or None,
     )
     observability_rows.record_job_submit(cur, job_id)
 

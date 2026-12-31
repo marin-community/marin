@@ -116,6 +116,11 @@ Confirm it actually reviewed the branch and inspect its findings and failures.
 Resolve every finding, checking the matching `infra/lint` rule, and fix failed
 checks. Put fixes in a new commit after validating the affected behavior.
 
+For a design finding, revisit the caller or maintenance cost the reviewer
+identified. If the design stays because a real constraint justifies that
+cost, explain the constraint briefly in the PR description so the next
+reviewer can evaluate the decision.
+
 Do not recursively rerun `--review` after small, targeted touch-ups made in
 response to its findings. Validate behavioral edits with the normal mechanical
 checks and relevant tests. For a formatter-only mechanical edit, rerun formatting
@@ -155,6 +160,11 @@ gh pr create --title "<title>" --body-file "<body-file>" \
   The label records that lint pass; without it, CI launches a Loom lint review.
 - Never credit yourself in commits or PR descriptions.
 - Include `Fixes #NNNN` when addressing a pre-existing issue.
+
+After opening the PR, follow the `triage-pr` skill to decide whether it needs
+human review and to request reviewers. Triage again when a later push materially
+changes the scope. Do not merge a PR marked `REQUIRED` before a human other than
+the author approves it.
 
 ## 9. Monitor the PR
 

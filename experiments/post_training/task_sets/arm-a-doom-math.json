@@ -1,0 +1,44 @@
+{
+  "admitted_graders": [
+    "in_process",
+    "package"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
+      "version": "2026.11.25.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 2695,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.15.2/drops.parquet",
+      "version": "2026.12.15.2"
+    }
+  ],
+  "family_limits": {
+    "math": 44683
+  },
+  "held_out_sets": [
+    "eval-lite"
+  ],
+  "heldout": [],
+  "kind": "selection",
+  "released": [
+    {
+      "agentic": false,
+      "family": "math",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 48657,
+      "sha256": "ccd65d02d2e023186a4695ab2f69844f4d4ba7290d7afe0e4d6a054a398b2a82",
+      "source_id": "POLARIS-Project:Polaris-Dataset-53K",
+      "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet",
+      "version": "2026.12.07.1"
+    }
+  ],
+  "seed": 20261222,
+  "sources": {},
+  "validation_per_family": 512
+}

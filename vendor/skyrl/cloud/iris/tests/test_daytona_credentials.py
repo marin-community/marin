@@ -1,9 +1,32 @@
-"""Credential selection for task backends and remote graders."""
+"""Iris task settings for sandbox backends and remote graders."""
+
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
+import yaml
 from omegaconf import OmegaConf
+from shellbox.deployment import DAYTONA_EGRESS
 
 import cloud.iris.iris_backend as launcher
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+
+
+def test_unlisted_daytona_needs_no_credentials(monkeypatch):
+    monkeypatch.delenv("UNUSED_DAYTONA_KEY", raising=False)
+    sessions = OmegaConf.create(
+        {"factory_order": ["shellsim"], "daytona": {"api_key_env": "UNUSED_DAYTONA_KEY", "ttl_minutes": 60}}
+    )
+    config = OmegaConf.create(
+        {
+            "runtime": {"entrypoint": "train", "task_env": {}},
+            "skyrl": {"environment": {"task_sessions": sessions}},
+        }
+    )
+
+    settings = launcher.config_task_settings(config)
+    assert settings.environment == {}
+    assert not settings.egress_allow
 
 
 @pytest.mark.parametrize("export", [False, True])
@@ -15,86 +38,90 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
                 "entrypoint": launcher.CHECKPOINT_EXPORT_ENTRYPOINT if export else "train",
                 "task_env": {"SETTING": 1},
             },
-            "skyrl": {"environment": {"task_sessions": {backend: {"api_key_env": "JUDGE_TEST_KEY"}}}},
+            "skyrl": {
+                "environment": {
+                    "task_sessions": {
+                        "factory_order": ["daytona"] if backend == "daytona" else ["shellsim"],
+                        backend: {
+                            "api_key_env": "JUDGE_TEST_KEY",
+                            **({"base_url": "https://judge.example.org/v1"} if backend == "remote_judge" else {}),
+                        },
+                    }
+                }
+            },
         }
     )
     serialized = OmegaConf.to_yaml(config)
     monkeypatch.setenv("JUDGE_TEST_KEY", "secret-at-submission")
     monkeypatch.setenv("UNRELATED_SECRET", "do-not-forward")
-    expected = {"SETTING": "1"}
-    if not export:
-        expected["JUDGE_TEST_KEY"] = "secret-at-submission"
-    assert launcher.config_task_environment(config) == expected
+    settings = launcher.config_task_settings(config)
+    assert settings.environment == {"SETTING": "1"}
+    assert settings.secrets == ({} if export else {"JUDGE_TEST_KEY": "secret-at-submission"})
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("JUDGE_TEST_KEY")
     if export:
-        assert launcher.config_task_environment(config) == expected
+        assert launcher.config_task_settings(config) == settings
     else:
-        with pytest.raises(KeyError, match="JUDGE_TEST_KEY"):
-            launcher.config_task_environment(config)
+        with pytest.raises(ValueError, match="JUDGE_TEST_KEY"):
+            launcher.config_task_settings(config)
 
 
-def test_resolve_daytona_rl_api_key_prefers_explicit_rl_key(monkeypatch):
-    monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-key")
-    monkeypatch.setenv("DAYTONA_API_KEY", "generic-key")
-    monkeypatch.setattr(launcher, "_daytona_rl_api_key_from_secret_manager", lambda: "secret-manager-key")
-
-    assert launcher._resolve_daytona_rl_api_key() == "rl-key"
-
-
-def test_inline_validation_forwards_separate_org_credentials_without_serializing_secrets(monkeypatch):
+def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monkeypatch):
     config = OmegaConf.create(
         {
             "runtime": {"entrypoint": "train", "task_env": {}},
             "skyrl": {
-                "environment": {"task_sessions": {"daytona": {"api_key_env": "DAYTONA_RL_API_KEY"}}},
-                "trainer": {"callbacks": [{"type": "harbor_evaluation", "daytona_api_key_env": "EVAL_ORG_KEY"}]},
+                "environment": {
+                    "task_sessions": {
+                        "factory_order": ["daytona"],
+                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+                        "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_ORG_KEY"}},
+                    }
+                },
             },
         }
     )
     serialized = OmegaConf.to_yaml(config)
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
     monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
-    assert launcher.config_task_environment(config) == {
+    monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
+    assert launcher.config_task_settings(config).secrets == {
         "DAYTONA_RL_API_KEY": "rl-credential",
         "EVAL_ORG_KEY": "eval-credential",
     }
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("EVAL_ORG_KEY")
-    with pytest.raises(KeyError, match="EVAL_ORG_KEY"):
-        launcher.config_task_environment(config)
+    with pytest.raises(ValueError, match="EVAL_ORG_KEY"):
+        launcher.config_task_settings(config)
 
 
-def test_resolve_daytona_rl_api_key_rejects_generic_key(monkeypatch):
-    monkeypatch.delenv("DAYTONA_RL_API_KEY", raising=False)
-    monkeypatch.setenv("DAYTONA_API_KEY", "generic-key")
-    monkeypatch.setattr(launcher, "_daytona_rl_api_key_from_secret_manager", lambda: None)
-
-    with pytest.raises(SystemExit, match="no Daytona RL key available"):
-        launcher._resolve_daytona_rl_api_key()
-
-
-@pytest.mark.parametrize(
-    ("entrypoint", "terminal_bench_data", "backend", "expected"),
-    [
-        ("skyrl_train.entrypoints.main_base", [], "daytona", False),
-        ("skyrl_train.entrypoints.terminal_bench", [], "daytona", True),
-        ("skyrl_train.entrypoints.terminal_bench_generate", [], "daytona", True),
-        ("skyrl_train.entrypoints.terminal_bench", [], "docker", False),
-        ("skyrl_train.entrypoints.main_base", ["s3://bucket/tasks.parquet"], "docker", False),
-        # Nemotron Ultra routing sends its SWE rows to Harbor from the standard entrypoint.
-        ("skyrl_train.entrypoints.main_base", ["s3://bucket/tasks.parquet"], "daytona", True),
-    ],
-)
-def test_daytona_preflight_follows_task_backend(entrypoint, terminal_bench_data, backend, expected):
-    config = OmegaConf.create(
-        {
-            "runtime": {"entrypoint": entrypoint},
-            "skyrl": {
-                "data": {"terminal_bench_data": terminal_bench_data},
-                "terminal_bench_config": {"harbor": {"environment_type": backend}},
-            },
+def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
+    raw = raw_launch_config()
+    raw["run"]["submission"] = "detach"
+    raw["skyrl"]["environment"] = {
+        "task_sessions": {
+            "factory_order": ["daytona"],
+            "daytona": {"api_key_env": "TRAIN_TEST_KEY"},
+            "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_TEST_KEY"}},
+            "remote_judge": {"base_url": "https://api.together.ai/v1", "api_key_env": "JUDGE_TEST_KEY"},
         }
-    )
+    }
+    config_path = tmp_path / "launch.yaml"
+    config_path.write_text(yaml.safe_dump(raw))
+    monkeypatch.setenv("TRAIN_TEST_KEY", "train-test")
+    monkeypatch.setenv("EVAL_TEST_KEY", "eval-test")
+    monkeypatch.setenv("JUDGE_TEST_KEY", "judge-test")
+    submitted = {}
 
-    assert launcher._rl_config_uses_daytona(config) is expected
+    def submit(**kwargs):
+        submitted.update(kwargs)
+        return SimpleNamespace(job_id="/user/smoke")
+
+    @contextmanager
+    def submission_client(*_args):
+        yield SimpleNamespace(submit=submit), None
+
+    monkeypatch.setattr(launcher, "submission_client", submission_client)
+    monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
+    assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
+    assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}
