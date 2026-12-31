@@ -84,6 +84,7 @@ KEYS_VERSION = 1
 # Bump when the scan's pairs change (key matching, readings, excerpts).
 SCAN_VERSION = 1
 ITEMS_SUBDIR = "items"
+_MARKS_SUBDIR = "outputs/main"
 KEYS_FILENAME = "keys.parquet"
 LOCATORS_FILENAME = "locators.parquet"
 _WINDOWS_FILENAME = "windows.npz"
@@ -587,7 +588,7 @@ def _make_mark(scores_dir: str, output_dir: str, cutoff: float, flagged_sample_s
             flagged: list[dict[str, Any]] = []
             rows = _mark_rows(path, partition_of[path], best, matched, flagged, flagged_sample_size, rng)
             yield write_parquet_file(
-                rows, output_path=prefix_join(output_dir, f"outputs/main/{name}"), schema=ATTRIBUTE_SCHEMA
+                rows, output_path=prefix_join(output_dir, f"{_MARKS_SUBDIR}/{name}"), schema=ATTRIBUTE_SCHEMA
             )
             if flagged:
                 write_parquet_file(
@@ -696,8 +697,16 @@ def mark_source(
         ),
         map_task_resources=worker_resources,
     )
+    main = prefix_join(output_path, _MARKS_SUBDIR)
+    expected = {os.path.basename(path) for path in files}
+    written = {os.path.basename(path) for path in parquet_files(main)}
+    if written != expected:
+        raise RuntimeError(
+            f"Incomplete marks at {output_path}. Missing {sorted(expected - written)[:5]}, "
+            f"unexpected {sorted(written - expected)[:5]}"
+        )
     return DeconAttributes(
-        main_output_dir=prefix_join(output_path, "outputs/main"),
+        main_output_dir=main,
         flagged_output_dir=prefix_join(output_path, "outputs/flagged_sample"),
         num_partitions=len(files),
         counters=dict(marked.counters),
