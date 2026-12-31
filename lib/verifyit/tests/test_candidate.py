@@ -237,12 +237,13 @@ def test_structured_exact_numeric_policy_survives_json_and_toml_roundtrips(polic
 
 @pytest.mark.parametrize(
     "policy,reward",
-    [(StringPolicy.EXACT, 0.0), (StringPolicy.SVG_PATH, 1.0)],
+    [(StringPolicy.EXACT, 0.0), (StringPolicy.TOKEN_SPELLING, 1.0)],
 )
-def test_structured_exact_svg_path_policy_survives_json_and_toml_roundtrips(policy, reward):
+def test_structured_exact_string_policy_survives_json_and_toml_roundtrips(policy, reward):
     spec = StructuredExactSpec(
         expected={"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}, {"d": "M 1 2 L 3 4"}]},
         string_policy=policy,
+        string_policy_keys=("d",),
     )
     table = spec_to_table(spec)
     mode = table.pop("mode")

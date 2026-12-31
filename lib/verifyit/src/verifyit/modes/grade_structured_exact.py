@@ -25,7 +25,11 @@ def grade_structured_exact_candidate(spec: StructuredExactSpec, candidate: JsonV
     return scored(
         float(
             json_values_equal(
-                spec.expected, candidate, numeric_types=spec.numeric_types, string_policy=spec.string_policy
+                spec.expected,
+                candidate,
+                numeric_types=spec.numeric_types,
+                string_policy=spec.string_policy,
+                string_policy_keys=spec.string_policy_keys,
             )
         )
     )

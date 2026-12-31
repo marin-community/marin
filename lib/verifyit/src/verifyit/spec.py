@@ -154,6 +154,7 @@ class StructuredExactSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     numeric_types: NumericTypePolicy = field(default=NumericTypePolicy.VALUE, kw_only=True)
     string_policy: StringPolicy = field(default=StringPolicy.EXACT, kw_only=True)
+    string_policy_keys: tuple[str, ...] = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True)

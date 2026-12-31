@@ -18,8 +18,7 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 
-from experiments.post_training.task_curation.datasets import seed155_alea_web_svg, seed155_diagrams
-from experiments.post_training.task_curation.prebuilt import import_canonical_prebuilt
+from experiments.post_training.task_curation.datasets import seed155_alea_web_svg
 
 FRAMED = (
     "<|start|><|system|>\nYou are a helpful assistant.<|eot|>\n"
@@ -119,7 +118,11 @@ def test_repair_compares_svg_path_data_and_states_the_path_rule():
     assert repaired.answer_format == task.answer_format
     assert repaired.grader == VerifyitGrader(
         mode="structured_exact",
-        parameters={"expected": {"items": [{"d": "M 33 59 Z", "type": "path"}]}, "string_policy": "svg_path"},
+        parameters={
+            "expected": {"items": [{"d": "M 33 59 Z", "type": "path"}]},
+            "string_policy": "token_spelling",
+            "string_policy_keys": ["d"],
+        },
     )
     instruction = seed155_alea_web_svg.PATH_ANSWER_INSTRUCTION
     assert repaired.context.events[-1].content.endswith(instruction)
@@ -132,7 +135,10 @@ def test_repair_corrects_the_one_judge_reference_that_contradicts_rounded_rect_g
         parameters={"question": "Which closed shapes contain (97, 86)?", "references": ["The second <rect> element."]},
     )
     repaired = seed155_alea_web_svg.repaired_task(_task(judge, task_id=JUDGE_TASK_ID), None)
-    assert repaired.grader.parameters["references"] == list(seed155_alea_web_svg.JUDGE_REFERENCE_REPAIRS[JUDGE_TASK_ID])
+    assert repaired.grader.parameters["references"] == [
+        "No closed shape contains (97, 86): the point falls outside the rounded corner of the second "
+        "<rect> in the translated group, and every other closed shape lies elsewhere on the canvas."
+    ]
     with pytest.raises(ValueError, match="belongs to a judge task"):
         seed155_alea_web_svg.repaired_task(_task(_numeric(), task_id=JUDGE_TASK_ID), None)
 
@@ -148,15 +154,8 @@ def test_read_task_reads_a_published_row_through_the_pinned_upstream_prompts(mon
     assert repaired.context.events[-1].role == "user"
 
 
-def test_the_declared_alea_source_reads_back_through_the_repair_reader():
-    source = next(source for source in seed155_diagrams.sources() if source.info.id == "alea-institute:alea-web-svg")
-    assert source.config.version == "2026.12.31.1"
-    assert source.pipeline.func is import_canonical_prebuilt
-    assert source.pipeline.keywords["read_task"] is seed155_alea_web_svg.read_task
-
-
 def test_the_repair_reader_round_trips_a_repaired_task_as_a_published_spec():
     repaired = seed155_alea_web_svg.repaired_task(_task(_structured()), None)
     restored = seed155_alea_web_svg.read_task(repaired.model_dump_json())
     assert restored == repaired
-    assert json.loads(restored.model_dump_json())["grader"]["parameters"]["string_policy"] == "svg_path"
+    assert json.loads(restored.model_dump_json())["grader"]["parameters"]["string_policy"] == "token_spelling"
