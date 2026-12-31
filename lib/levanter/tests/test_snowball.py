@@ -1333,7 +1333,7 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
 
 
 def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
-    cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring")
+    cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
     with use_test_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
         bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
