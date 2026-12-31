@@ -152,12 +152,22 @@ distinct private script and closure contracts. Each source-quota group, or famil
 when source quotas are omitted, is sampled without replacement in seeded task-ID
 order. Quotas must fit the eligible population;
 a shortfall fails before publishing the training files. These rules provide
-exact overlap checks, not semantic decontamination.
+exact overlap checks.
+
+A recipe with a `decontamination` block also removes training tasks that pose an evaluation question, before sampling:
+
+```json
+"decontamination": {"targets": []}
+```
+
+The evaluation side is the Datakit eval item table that the code pins (`ITEMS_VERSION` in `experiments/datakit/decontam/items.py`), the recipe's heldout panels, `held_out_sets`, and any extra `targets` panels, such as the converted corpora of an eval policy that the item table lacks. Training drop lists in `exclusions` are not treated as evaluation questions. A step at `rl-data/decontamination/<name>/<version>` writes `flagged.parquet` with each flagged task digest, source ID, overlap score, and matched evals and items, and selection drops those digests before sampling and counts them as `decontaminated`.
+
+The match uses normalized token-shingle containment over every user message (`experiments/post_training/task_curation/decon_shingles.py`). It folds Unicode, case, LaTeX layout and synonyms, numbers variable and point names inside each shingle so renamed restatements still match, drops repeated template text on both sides, and weights shingles inversely by source frequency so stock phrasing alone does not flag a task. Paraphrases and translations are not caught.
 
 The artifact contains `train.parquet`, the per-family evaluation sample in
 `validation.parquet`, and the complete exclusion set in `full_validation.parquet`.
 These files have a `task_spec` JSON column. `summary.json` records the recipe,
-source paths, eligible/overlap/duplicate/selected counts, evaluation IDs and
+source paths, eligible/overlap/decontaminated/duplicate/selected counts, evaluation IDs and
 grader-kind counts for each file.
 
 Every training row carries `family`, `aai_category`, `source`, `topic` and
@@ -298,6 +308,20 @@ across runs because the endpoint can change. The
 it reports aggregate accuracy only at 90% scored coverage or higher. Keep
 calibration and replay results in a linked artifact.
 
+## Published SWE-rebench cohorts
+
+A sealed SWE-rebench package carries its grading controller, so a repaired
+controller has to travel with the cohort rather than with the library. The
+[sealed declaration][sealed] replaces the published controller and re-binds the
+integrity contract's hashes on import, and `offline_oracle_wave.py` grades the
+official fix of every row with the network cut off. `--variant published` keeps
+the release's own controller, which attributes a failure to the `test_output.log`
+overwrite rather than to the test, and `--online` tells an internet-dependent
+test apart from a task that fails either way. `rebuild_release.py` writes a
+release that embeds the maintained grader and retains only the rows whose
+official fix passed offline, and it refuses to publish a wave that did not reach
+every row.
+
 ## Sources without oracle solutions
 
 Some sources ship no oracle solution: every row has `has_solution` false, or its
@@ -322,13 +346,21 @@ the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
 because the rebuilt setup installs the task's declared dependencies verbatim.
 
-**Empty-submission grading (sandbox).** `verify_empty_submissions` samples tasks by
-base and calls `grade_empty_in_sandbox` on a fresh grading machine. The task
-machine's setup commands do not run in this path; the grader's declared setup
-commands do. A `negative_verdict` requires exit code zero, a reward below one,
-and a positive structured executed-test count (`detail.total`). Numeric reward
-files without execution evidence report `unverified_execution`. Crashes and
-missing exit diagnostics report `verifier_error`, even when a reward is zero.
+**Empty-submission grading.** `verify_empty_submissions` samples tasks by base.
+For an `AgentMachine` grader, it runs task setup and grades on the same machine.
+For a fresh-machine grader, it runs the grader's setup and grades on a separate
+machine. The task machine receives the task's `all` and `worker` resources, as
+in a rollout; verifier resources are staged under `/tests` at grading time. The
+grader runs as the machine's default user, not the task's `execution_user`,
+because a rollout gives that user to the agent alone.
+The default network policy is `deny`. Pass `--network setup-only` to
+allow online task setup for in-place graders whose requirements permit it. This
+mode requires a backend that can cut network access before grading.
+
+A `negative_verdict` requires exit code zero, a reward below one, and a positive
+structured executed-test count (`detail.total`). Numeric reward files without
+execution evidence report `unverified_execution`. Crashes and missing exit
+diagnostics report `verifier_error`, even when a reward is zero.
 
 The offline report records payload preservation and setup execution rates. Its
 verifier results are populated only from an explicit `--liveness` JSONL file. `skipped` is the default
@@ -579,6 +611,7 @@ image for its grader.
 [pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
 [source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
+[sealed]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/swe_rebench_v2/sealed.py
 [sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py
 [tool-calibration]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/scripts/calibrate_tool_judge.py
 [verification]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md#verification-trials
