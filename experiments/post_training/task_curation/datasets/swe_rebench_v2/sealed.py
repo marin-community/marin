@@ -36,7 +36,7 @@ from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.config import parse_task_config
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
-from taskcompendium.pipeline.models import NormalizedTask, field_change
+from taskcompendium.pipeline.models import NormalizationChange, NormalizedTask, field_change
 from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
@@ -98,6 +98,37 @@ def published_sealed_task(document: str) -> NormalizedTask:
     return _lower_package(document, repair_grader=False)
 
 
+def _repair_setup(package: Path, command: str) -> tuple[NormalizationChange, ...]:
+    """Apply checkout and warm-up repairs and return them in order."""
+    repaired_command = ensure_base_only_setup(command)
+    changes = field_change(
+        SETUP_FIELD,
+        original=command,
+        replacement=repaired_command,
+        reason="Restrict the solver checkout to the base commit",
+    )
+    source_input = package / SOURCE_INPUT
+    if source_input.exists():
+        warmed = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
+        changes += field_change(
+            SETUP_FIELD,
+            original=repaired_command,
+            replacement=warmed,
+            reason="Warm the native grader caches before the solver starts",
+        )
+        repaired_command = warmed
+    if repaired_command != command:
+        manifest_path = package / "task.toml"
+        manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))
+        environment = manifest["environment"]
+        assert isinstance(environment, MutableMapping)
+        setup_table = environment["setup"]
+        assert isinstance(setup_table, MutableMapping)
+        setup_table["command"] = repaired_command
+        manifest_path.write_text(manifest.as_string(), encoding="utf-8")
+    return changes
+
+
 def _lower_package(document: str, *, repair_grader: bool) -> NormalizedTask:
     wrapper = TaskSpec.model_validate_json(document)
     if not isinstance(wrapper.grader, NoGrader):
@@ -112,32 +143,7 @@ def _lower_package(document: str, *, repair_grader: bool) -> NormalizedTask:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        repaired_command = ensure_base_only_setup(setup.command)
-        changes += field_change(
-            SETUP_FIELD,
-            original=setup.command,
-            replacement=repaired_command,
-            reason="Restrict the solver checkout to the base commit",
-        )
-        source_input = package / SOURCE_INPUT
-        if source_input.exists():
-            warmed = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
-            changes += field_change(
-                SETUP_FIELD,
-                original=repaired_command,
-                replacement=warmed,
-                reason="Warm the native grader caches before the solver starts",
-            )
-            repaired_command = warmed
-        if repaired_command != setup.command:
-            manifest_path = package / "task.toml"
-            manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))
-            environment = manifest["environment"]
-            assert isinstance(environment, MutableMapping)
-            setup_table = environment["setup"]
-            assert isinstance(setup_table, MutableMapping)
-            setup_table["command"] = repaired_command
-            manifest_path.write_text(manifest.as_string(), encoding="utf-8")
+        changes += _repair_setup(package, setup.command)
         # Every sealed package pins its images by digest, and lowering raises on an unpinned image.
         task = lower_package(
             package,

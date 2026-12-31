@@ -12,7 +12,6 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -109,7 +108,7 @@ def _qualified_name(function: Callable) -> str:
     return f"{function.__module__}.{function.__qualname__}"
 
 
-def _lowered_rows(local: Path) -> Iterator[tuple[NormalizedTask, str | None]]:
+def _lowered_rows(local: Path) -> Iterator[dict]:
     for row in _table_rows(local):
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
@@ -119,7 +118,7 @@ def _lowered_rows(local: Path) -> Iterator[tuple[NormalizedTask, str | None]]:
         reason = missing_environment(lowered.task)
         if reason is not None:
             raise ValueError(f"{row['path']}: {reason}")
-        yield NormalizedTask(lowered.task), row["path"]
+        yield _normalized_row(NormalizedTask(lowered.task), row["path"], None)
 
 
 def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[NormalizedTask, str | None]]:
@@ -159,13 +158,15 @@ def import_canonical_prebuilt(
     reject_task: RejectTask | None = None,
 ) -> ArtifactStep[CampaignArtifact]:
     """Apply the source admission policy to each repaired canonical task."""
-    return _prebuilt_artifact(
-        source,
-        options,
-        partial(_canonical_rows, read_task=read_task),
-        _qualified_name(read_task),
-        reject_task=reject_task,
-    )
+
+    def rows(local: Path) -> Iterator[dict]:
+        for item, path in _canonical_rows(local, read_task):
+            yield _normalized_row(item, path, reject_task)
+
+    reader = _qualified_name(read_task)
+    if reject_task is not None:
+        reader = f"{reader} with {_qualified_name(reject_task)}"
+    return _prebuilt_artifact(source, options, rows, reader)
 
 
 def _normalized_row(item: NormalizedTask, path: str | None, reject_task: RejectTask | None) -> dict:
@@ -176,22 +177,17 @@ def _normalized_row(item: NormalizedTask, path: str | None, reject_task: RejectT
     )
 
 
-def _write_views(
-    items: Iterator[tuple[NormalizedTask, str | None]],
-    normalized: Path,
-    final: Path,
-    reject_task: RejectTask | None,
-) -> tuple[int, Counter[str]]:
+def _write_views(rows: Iterator[dict], normalized: Path, final: Path) -> tuple[int, Counter[str]]:
+    """Write both views and return the admitted count and rejections by reason."""
     admitted = 0
     rejections: Counter[str] = Counter()
     with (
         pq.ParquetWriter(normalized, NORMALIZED_SCHEMA) as normalized_writer,
         pq.ParquetWriter(final, NORMALIZED_SCHEMA) as final_writer,
     ):
-        for batch in itertools.batched(items, ROW_BATCH):
-            rows = [_normalized_row(item, path, reject_task) for item, path in batch]
-            rejections.update(row["normalization_reason"] for row in rows if row["normalization_reason"] is not None)
-            table = pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA)
+        for batch in itertools.batched(rows, ROW_BATCH):
+            rejections.update(row["normalization_reason"] for row in batch if row["normalization_reason"] is not None)
+            table = pa.Table.from_pylist(batch, schema=NORMALIZED_SCHEMA)
             normalized_writer.write_table(table)
             accepted = table.filter(table["task_json"].is_valid()) if table["task_json"].null_count else table
             if accepted.num_rows:
@@ -203,10 +199,8 @@ def _write_views(
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
-    read_rows: Callable[[Path], Iterator[tuple[NormalizedTask, str | None]]],
+    read_rows: Callable[[Path], Iterator[dict]],
     reader: str,
-    *,
-    reject_task: RejectTask | None = None,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
@@ -217,8 +211,7 @@ def _prebuilt_artifact(
         raise ValueError(f"A published cohort is imported for admission, not for a quick pass: {source.name}")
 
     def build_config(context) -> PrebuiltImport:
-        policy = reader if reject_task is None else f"{reader} with {_qualified_name(reject_task)}"
-        return PrebuiltImport(context.output_path, config, options.mode, policy)
+        return PrebuiltImport(context.output_path, config, options.mode, reader)
 
     def run(invocation: PrebuiltImport) -> CampaignArtifact:
         local = _download(invocation.cohort)
@@ -227,7 +220,7 @@ def _prebuilt_artifact(
         with TemporaryDirectory() as scratch:
             normalized = Path(scratch) / "normalize.parquet"
             final = Path(scratch) / "final.parquet"
-            admitted, rejections = _write_views(read_rows(local), normalized, final, reject_task)
+            admitted, rejections = _write_views(read_rows(local), normalized, final)
             count = admitted + sum(rejections.values())
             _check_size(invocation.cohort, count)
 
