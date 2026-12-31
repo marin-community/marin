@@ -43,6 +43,7 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
     ResourcePoint,
     SandboxRole,
     SandboxSizing,
+    SizingBasis,
     UnsizedSandboxError,
     embedded_taskcompendium_spec,
     profile_source_environments,
@@ -268,21 +269,39 @@ def test_grid_search_selects_smallest_passing_point_for_both_environments() -> N
     assert placement.environment.storage_mb == 2048
 
 
-def test_a_source_without_a_golden_control_is_judged_on_its_negatives() -> None:
-    """A missing oracle is recorded, not a rejection: only the negative controls decide the point."""
+def test_a_source_without_a_golden_control_is_sized_negative_only_with_one_step_of_headroom() -> None:
+    """No positive control: the negatives decide, one grid step of headroom is added, and the basis is recorded."""
     task = _agent_task()
 
     def probe(request: ProbeRequest) -> ProbeOutcome:
         _ = request
         return ProbeOutcome(golden_tested=0, negative_failed=1, negative_tested=1)
 
-    selection = profile_source_environments(source_id="demo/no-oracle", tasks=[task], probe=_CallableProbe(probe))
+    selection = profile_source_environments(
+        source_id="demo/no-oracle", tasks=[task], probe=_CallableProbe(probe), positive_controls=False
+    )
 
+    role_profile = selection.profile.roles[0]
     selected = selection.profile.selected(SandboxRole.AGENT)
     assert selected is not None
-    evidence = selection.profile.roles[0].attempts[-1].outcome
-    assert evidence.golden_tested == 0
-    assert evidence.to_dict()["passed"] is True
+    assert role_profile.basis is SizingBasis.NEGATIVE_ONLY
+    assert role_profile.headroom_steps == 1
+    assert role_profile.controls_missing is True
+    assert role_profile.to_dict()["sizing_basis"] == "negative_only"
+    # The smallest clean point is (1, 2048, 2048); one step up is (1, 2048, 4096).
+    assert selected.resources.storage_mb == 4096
+    assert role_profile.attempts[0].outcome.to_dict()["passed"] is False
+
+
+def test_requiring_a_positive_control_rejects_a_negative_only_point() -> None:
+    task = _agent_task()
+
+    def probe(request: ProbeRequest) -> ProbeOutcome:
+        _ = request
+        return ProbeOutcome(golden_tested=0, negative_failed=1, negative_tested=1)
+
+    with pytest.raises(EnvironmentProfileFailedError):
+        profile_source_environments(source_id="demo/no-oracle", tasks=[task], probe=_CallableProbe(probe))
 
 
 def test_a_point_passes_only_with_golden_pass_and_negative_fail() -> None:

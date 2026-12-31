@@ -80,6 +80,15 @@ class SandboxRole(StrEnum):
     GRADER = "grader"
 
 
+class SizingBasis(StrEnum):
+    """What a role's selection was measured against."""
+
+    CONTROLS = "controls"
+    """A positive (golden) control passed and the negative controls still failed."""
+    NEGATIVE_ONLY = "negative_only"
+    """No positive control exists: the negatives failed cleanly and one grid step of headroom was added."""
+
+
 @dataclass(frozen=True)
 class ResourcePoint:
     """One point of the cpus/memory/disk grid, in the units a machine request declares."""
@@ -196,20 +205,23 @@ class ProbeOutcome:
     """One sampled task's control trial: machine start, setup, oracle and grading across the sample."""
     detail: str = ""
 
+    def satisfied(self, *, require_positive: bool) -> bool:
+        """Whether this point ran clean: every tested golden scored one and every negative scored zero.
+
+        ``require_positive`` demands that a golden control actually ran. A source without one is
+        sized negative-only, where the negatives alone must fail cleanly: no infrastructure
+        failure, no timeout, no full disk.
+        """
+        negatives_clean = (
+            self.negative_tested > 0 and self.negative_failed == self.negative_tested and self.infra_failures == 0
+        )
+        golden_clean = self.golden_passed == self.golden_tested and (self.golden_tested > 0 or not require_positive)
+        return negatives_clean and golden_clean
+
     @property
     def passed(self) -> bool:
-        """A point passes when every tested golden control scores one and every negative scores zero.
-
-        A source that declares no golden control has nothing to score one: the evidence records
-        ``golden_tested == 0`` and the point is judged on its negative controls alone, matching
-        the settled rule that a missing oracle is recorded rather than rejecting the source.
-        """
-        return (
-            self.golden_passed == self.golden_tested
-            and self.negative_tested > 0
-            and self.negative_failed == self.negative_tested
-            and self.infra_failures == 0
-        )
+        """A point passes the ruling's control criterion: a positive control ran and the negatives failed."""
+        return self.satisfied(require_positive=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -250,12 +262,18 @@ class RoleProfile:
     sample_task_ids: tuple[str, ...]
     selected: SandboxSizing | None
     attempts: tuple[ProfileAttempt, ...] = ()
+    basis: SizingBasis = SizingBasis.CONTROLS
+    headroom_steps: int = 0
+    controls_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "role": self.role.value,
             "sample_task_ids": list(self.sample_task_ids),
             "selected": self.selected.to_dict() if self.selected is not None else None,
+            "sizing_basis": self.basis.value,
+            "headroom_steps": self.headroom_steps,
+            "controls_missing": self.controls_missing,
             "attempts": [attempt.to_dict() for attempt in self.attempts],
         }
 
@@ -414,9 +432,10 @@ def _profile_role(
     sample: Sequence[TaskSpec],
     probe: "SandboxProbe",
     source_id: str,
+    require_positive: bool,
     start: "_DeclaredSizing | None" = None,
 ) -> RoleProfile:
-    """Measure one role: smallest passing resource point and network, then timeouts from the measurement.
+    """Measure one role: smallest clean resource point and network, then timeouts from the measurement.
 
     Resources and the network policy reach the machine a control trial boots, so each point is
     probed for real from the smallest up, denying the network until a point needs it for setup.
@@ -424,6 +443,9 @@ def _profile_role(
     measured per-task time by its safety factor. That derived size is probed again, because a
     shorter timeout can fail a trial the longer one completed; a failing derivation escalates
     through the larger timeout pairs before the role fails.
+
+    A source with no positive control is sized negative-only: the smallest point whose negatives
+    fail cleanly, plus one grid step of headroom, and the evidence says so.
     """
     attempts: list[ProfileAttempt] = []
     phases = NETWORK_GRID if start is None or start.network is NetworkPolicy.DENY else (NetworkPolicy.ALLOW,)
@@ -435,10 +457,15 @@ def _profile_role(
         phases=phases,
         attempts=attempts,
         image_backed_role=image_backed(_role_environment(sample[0], role)),
+        require_positive=require_positive,
     )
     if measured is None:
         raise EnvironmentProfileFailedError(source_id, role, attempts)
     resources, network, outcome = measured
+    basis = SizingBasis.CONTROLS if require_positive else SizingBasis.NEGATIVE_ONLY
+    headroom = 0 if require_positive else 1
+    if headroom:
+        resources = _headroom_point(resources, sample=sample, role=role)
     selected = _derived_timeouts(outcome)
     for startup_timeout, turn_timeout in (selected, *_timeouts_above(selected)):
         sizing = SandboxSizing(
@@ -448,14 +475,36 @@ def _profile_role(
             startup_timeout=startup_timeout,
             turn_timeout=turn_timeout,
         )
-        if _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts).passed:
+        if _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts).satisfied(
+            require_positive=require_positive
+        ):
             return RoleProfile(
                 role=role,
                 sample_task_ids=tuple(task.task_id for task in sample),
                 selected=sizing,
                 attempts=tuple(attempts),
+                basis=basis,
+                headroom_steps=headroom,
+                controls_missing=not require_positive,
             )
     raise EnvironmentProfileFailedError(source_id, role, attempts)
+
+
+def _headroom_point(point: ResourcePoint, *, sample: Sequence[TaskSpec], role: SandboxRole) -> ResourcePoint:
+    """One grid step above a clean point, or the largest point the grid offers."""
+    points = _role_resource_points(
+        _DeclaredSizing(resources=point, network=NetworkPolicy.DENY),
+        image_backed_role=image_backed(_role_environment(sample[0], role)),
+    )
+    ordered = sorted(points, key=lambda candidate: (candidate.cpus, candidate.memory_mb, candidate.storage_mb or 0))
+    for candidate in ordered:
+        if (candidate.cpus, candidate.memory_mb, candidate.storage_mb or 0) > (
+            point.cpus,
+            point.memory_mb,
+            point.storage_mb or 0,
+        ):
+            return candidate
+    return points[-1]
 
 
 def _probe_once(
@@ -531,6 +580,7 @@ def _probe_role_resources(
     phases: Sequence[NetworkPolicy],
     attempts: list[ProfileAttempt],
     image_backed_role: bool,
+    require_positive: bool,
 ) -> tuple[ResourcePoint, NetworkPolicy, ProbeOutcome] | None:
     """Probe each resource point from the smallest up, at the largest timeouts so the trial can finish."""
     for network in phases:
@@ -543,7 +593,7 @@ def _probe_role_resources(
                 turn_timeout=TURN_TIMEOUT_GRID[-1],
             )
             outcome = _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts)
-            if outcome.passed:
+            if outcome.satisfied(require_positive=require_positive):
                 return resources, network, outcome
     return None
 
@@ -650,6 +700,7 @@ def profile_source_environments(
     source_id: str,
     tasks: Sequence[TaskSpec],
     probe: SandboxProbe | None,
+    positive_controls: bool = True,
     sample_size: int = DEFAULT_PROFILE_SAMPLE_SIZE,
 ) -> ProfileSelection:
     """Profile a seeded sample of one source and stamp its selected sizes on every task.
@@ -657,6 +708,10 @@ def profile_source_environments(
     A source whose tasks already carry complete sizing keeps it; only a machine-bearing
     environment without a size, or a machine-bearing task without a timeout, is profiled, and
     a source with no machine-bearing environment is returned untouched.
+
+    ``positive_controls`` says whether the caller could supply a positive submission (a reference
+    solution or a passing rollout). Without one the roles are sized negative-only, with
+    ``controls_missing`` recorded and one grid step of headroom over the smallest clean point.
     """
     if sample_size <= 0:
         raise ValueError(f"Profiling requires a positive sample size, got {sample_size}")
@@ -692,6 +747,7 @@ def profile_source_environments(
                 sample=role_sample,
                 probe=probe,
                 source_id=source_id,
+                require_positive=positive_controls,
                 start=start,
             )
         )

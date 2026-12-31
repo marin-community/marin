@@ -190,6 +190,50 @@ def _machines() -> Any:
     return ShellboxContext((ShellSimMachineFactory(), factory, LocalMachineFactory()))
 
 
+def _positive_controls(source_id: str, tasks: Sequence[TaskSpec]) -> tuple[Any, str]:
+    """The controls a probe runs, and where its positive submission comes from.
+
+    A recipe's own golden control wins; otherwise a task's reference solution answers the same
+    way, which is the dataset's own positive. A source with neither is sized negative-only.
+    """
+    from taskcompendium.pipeline.controls import answer_reply  # noqa: PLC0415
+    from taskcompendium.pipeline.models import Controls, Reply  # noqa: PLC0415
+
+    controls = _controls(source_id)
+    if controls is not None and controls.golden is not None:
+        return controls, "recipe_control"
+    answers: dict[str, str] = {}
+    for task in tasks:
+        spec = embedded_taskcompendium_spec(task)
+        if spec is None or not task.reference_solution:
+            continue
+        answers[spec.id] = task.reference_solution
+
+    if not answers:
+        return controls, "negative_only"
+
+    def golden(task: Any) -> Any:
+        answer = answers.get(task.id)
+        return None if answer is None else Reply(answer_reply(task, answer))
+
+    if controls is None:
+        return Controls(golden=golden), "reference_solution"
+    return replace_controls(controls, golden=golden), "reference_solution"
+
+
+def replace_controls(controls: Any, *, golden: Any) -> Any:
+    """The source's controls with a supplied positive submission."""
+    from taskcompendium.pipeline.models import Controls  # noqa: PLC0415
+
+    return Controls(
+        golden=golden,
+        negative=controls.negative,
+        memory_mb=controls.memory_mb,
+        negative_reward=controls.negative_reward,
+        storage_mb=controls.storage_mb,
+    )
+
+
 def _controls(source_id: str) -> Any:
     """The source's own golden and negative control submissions, or None when it declares none."""
     from experiments.post_training.task_curation.pipeline import CurationRecipe  # noqa: PLC0415
@@ -210,13 +254,10 @@ def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
 
 
 def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) -> dict[str, Any]:
-    """Profile one source's sandbox roles through its own golden and negative controls."""
+    """Profile one source's sandbox roles through its own controls or, failing that, its negatives."""
     from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor  # noqa: PLC0415
 
     source_id = str(item["source_id"])
-    controls = _controls(source_id)
-    if controls is None:
-        return {"source_id": source_id, "status": "skipped_no_controls"}
     try:
         tasks = _tasks(str(item["final_tasks_uri"]), rows=PROFILE_SCAN_ROWS)
     except OversizedRowGroupError as error:
@@ -226,10 +267,21 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
     if _judge_graded(tasks):
         return {"source_id": source_id, "status": "skipped_judge"}
 
-    executor = TaskCompendiumControlExecutor(controls_by_source={source_id: controls}, open_machines=_machines)
+    controls, controls_source = _positive_controls(source_id, tasks)
+    positive = controls_source != "negative_only"
+    executor = TaskCompendiumControlExecutor(
+        controls_by_source={source_id: controls} if controls is not None else None,
+        open_machines=_machines,
+    )
     probe = ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=concurrency)
     try:
-        selection = profile_source_environments(source_id=source_id, tasks=tasks, probe=probe, sample_size=sample_size)
+        selection = profile_source_environments(
+            source_id=source_id,
+            tasks=tasks,
+            probe=probe,
+            positive_controls=positive,
+            sample_size=sample_size,
+        )
     except Exception as error:
         return {"source_id": source_id, "status": "failed", "error": f"{type(error).__name__}: {error}"[:500]}
     profile = selection.profile
@@ -240,10 +292,12 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
         "status": "profiled",
         "rows_sampled": len(tasks),
         "sample_size": profile.sample_size,
+        "positive_controls": controls_source,
+        "controls_missing": not positive,
         "selected": {
             role.role.value: asdict(role.selected) if role.selected is not None else None for role in profile.roles
         },
-        "attempts": {role.role.value: [attempt.to_dict() for attempt in role.attempts] for role in profile.roles},
+        "roles": {role.role.value: role.to_dict() for role in profile.roles},
     }
 
 
