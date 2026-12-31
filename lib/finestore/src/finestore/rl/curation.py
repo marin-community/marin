@@ -226,6 +226,7 @@ class SourceOrigin(StrEnum):
     MIROVERSE = "MiroVerse"
     MULTILINGUAL_MULTIMODAL_NLP = "Multilingual-Multimodal-NLP"
     OPENGCUA = "OpenGCUA"
+    NYU_MLDA = "NYU-MLDA"
     PAFITIS = "pafitis"
     RENAISSANCE_LABS = "RenaissanceLabsEU"
     SWE_REBENCH = "SWE-rebench"

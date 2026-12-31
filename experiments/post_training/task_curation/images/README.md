@@ -173,4 +173,6 @@ import, and desktop-session validation gates in the publish path before any
 image reaches GHCR.
 
 The job summary prints the immutable digest reference to pin in
-`Environment(image=...)`.
+`Environment(image=...)`. The `chip-synthesis` buildable environment is also a
+named recipe, so CI can build and size the chip-synthesis image and its digest
+can be pinned where a task needs a stable image.
