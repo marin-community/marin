@@ -9,6 +9,8 @@ The driver defaults to training sources. Select [evaluation tasks](evaluation-ta
 explicitly with `--source` and `--mode quick`. Evaluation prepares prompts and
 protocols and publishes the full benchmark population.
 
+This reference is synced to Atlas revision r83 (2026-12-31).
+
 ## Pipeline overview
 
 The driver runs each dataset's conversion graph, then binds the embedding graph
@@ -238,6 +240,27 @@ the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
 data in its private store. An entry with no pipeline appears in Atlas as
 inventory and cannot supply admitted tasks.
 
+Every source declares one Atlas type: `RLVR` (verifiable RL, including agentic
+tasks), `SFT`, `EVAL` or `RLHF`. An empty type fails the specification sync and
+the release commit.
+
+A first-party export, which our own pipelines produced, carries `openmdw-1.1`
+whichever organization hosts it. A missing card or `LICENSE` file on such a
+dataset is a repair that keeps the source Pending, never a license exclusion.
+When the hosting organization's card cannot be edited, record the grant in the
+source declaration. A mixed-license source stays Pending until each item is
+attributed to its upstream license; keep the items whose license is on the
+accepted list, and exclude the whole source only when its items cannot be
+attributed.
+
+License bans, missing licenses, non-task data, duplicates, contamination risk
+and third-party service credentials are terminal exclusions
+(`TERMINAL_EXCLUSION_REASONS` in
+[`status_taxonomy.py`](https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/status_taxonomy.py)).
+No repair lane works on them; only a recorded user ruling reopens them.
+Downstream admission, such as rollout queues, refuses an Excluded source's tasks
+and keeps the artifacts already produced from it.
+
 SFT-only sources — datasets with no verifiable RL reward or grader — are not
 `grader-missing` exclusions in Atlas. Register them in Datakit through the SFT
 registration workflow in the [chat dataset guide][chat-dataset] and the
@@ -285,6 +308,24 @@ Set `SHELL_SIMULATOR` explicitly for a simulated shell. Conversation-only
 tasks need no agent machine. See the [environment guide][environment-guide]
 for allowed build inputs, registration and the build command.
 
+Every agent and grader machine must carry an explicit size; conversion fails
+rather than apply a default. An environment-profiling substage fills missing
+values on an in-region random sample of the source. It searches CPU, memory and
+disk from 1 vCPU, 2 GiB and 2 GiB, the startup timeout, the per-turn timeout and
+network access (off unless the task breaks without it), and selects the
+smallest point at which reference solutions pass and negative controls fail.
+The selected values go into each TaskSpec, and the grid, sample size and
+per-point results go into the ingest receipt. A source without
+`CurationRecipe.controls` uses a positive from a graded rollout when one exists;
+otherwise it is sized on a failing null submission with one grid step of
+headroom, tagged `sizing_basis=negative_only` and recorded as
+`controls_missing`.
+
+Rows that exceed a backend's capacity, such as the hard file-size limit of LOCAL
+worker pods, stay Pending with a capacity reason while the rest of the source
+proceeds. They wait for the platform limit to change; do not build a separate
+pod profile for them.
+
 ## Graders and controls
 
 `VerifyitGrader` uses a stock grader in process, in a fresh grader machine or,
@@ -304,6 +345,20 @@ collecting `GraderMachine` graders) instead prepare the task's agent
 environment with its worker resources and setup commands and score each
 control against that untouched machine: golden and negative controls
 upload any workspace files or run the oracle in it before grading.
+
+Before ingestion, a static check runs on every row: each output the grader
+reads, such as a workspace path or an answer marker, must be stated in the
+prompt or the environment instructions. A row the check cannot decide becomes a
+QC rubric item. A failing source goes to Pending for repair, never to Excluded.
+
+A defect in a grader or converter that the whole source shares is repaired and
+the source is re-ingested; its tasks are not dropped for it. Inspect every
+defect class before filtering tasks: grader formatting, extraction and
+normalization faults, and prompts missing from the conversion but present
+upstream, go to repair. Task filters remove only genuine upstream content
+defects and exact duplicates, each with a typed reason. When a grader fix lands,
+regrade every affected task and update the QC, difficulty and admission records
+that used the old grades; this needs no separate approval.
 
 Judge controls require an explicit `JudgeConnection` and a remote verdict,
 even when a local check could reject the control input. Credentials stay on
@@ -497,6 +552,10 @@ machine size. Check your [snapshot quota][snapshot-quota] before launching.
 Package locks run in local bubblewrap. Iris workers default to
 `CONTAINER_PROFILE_PRIVILEGED` for in-pod grading. CPU and memory limits on
 Local depend on cgroup delegation.
+
+Submit curation jobs without an execution deadline (`--timeout`); only a step
+that can hang forever carries its own guard. Read a job's state from
+`iris job list` or `iris job status`, not from logs or memory.
 
 Add `--run` to execute. The GLM review client reads its API key from the
 `GLM_BULK_TOKEN` driver secret. Select the Iris relay with `--relay-job` or
