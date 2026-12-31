@@ -19,10 +19,10 @@ import functools
 import json
 import os
 import tempfile
-import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -30,7 +30,7 @@ from typing import Any
 
 import click
 import fsspec
-from huggingface_hub import snapshot_download
+from huggingface_hub import HfApi, RepoFile, hf_hub_download
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
@@ -93,7 +93,6 @@ DECON_KEYS = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
 """The regional Datakit reference keys the decontamination stage reads."""
 CONTROL_CONCURRENCY = 8
 UPSTREAM_FETCH_WORKERS = 32
-STAGING_REPORT_SECONDS = 60
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 
 PROGRAMGYM_CPUS = 8
@@ -141,13 +140,50 @@ class RepositoryPackageFetcher:
     the same acquisition step in region: it resolves the pinned snapshot (LFS content included) and
     exposes each package directory as its reproducible ``tasks/<name>.tar.gz`` archive. The snapshot is
     fetched file by file so the stage reports progress instead of sitting inside one opaque call.
+
+    ``packages`` limits the shard to the first N package directories and ``context_limit_mb`` keeps only
+    packages whose largest file is at most that size. The full release ships 151 GB of build context,
+    dominated by two toolchain tarballs that every ``ubuntu:24.04`` package and its tests copy twice; a
+    shard is how this lane proves the LOCAL chain without staging that volume.
     """
 
-    def __init__(self, repo: str, revision: str, *, workers: int = UPSTREAM_FETCH_WORKERS) -> None:
+    def __init__(
+        self,
+        repo: str,
+        revision: str,
+        *,
+        packages: int = 0,
+        context_limit_mb: float = 0.0,
+        workers: int = UPSTREAM_FETCH_WORKERS,
+    ) -> None:
         self._repo = repo
         self._revision = revision
+        self._packages = packages
+        self._context_limit_mb = context_limit_mb
         self._workers = workers
         self._root: Path | None = None
+
+    def _selected_paths(self) -> list[str]:
+        entries = [
+            entry
+            for entry in HfApi().list_repo_tree(self._repo, repo_type="dataset", revision=self._revision, recursive=True)
+            if isinstance(entry, RepoFile)
+        ]
+        groups: dict[str, list[RepoFile]] = {}
+        for entry in entries:
+            groups.setdefault(entry.path.split("/", 1)[0], []).append(entry)
+        names = sorted(groups)
+        if self._context_limit_mb > 0:
+            limit = self._context_limit_mb * 1024 * 1024
+            names = [name for name in names if max((entry.size or 0) for entry in groups[name]) <= limit]
+        if self._packages > 0:
+            names = names[: self._packages]
+        print(
+            f"[wave] selected {len(names)} of {len(groups)} packages "
+            f"(context_limit_mb={self._context_limit_mb}, packages={self._packages})",
+            flush=True,
+        )
+        return [entry.path for name in names for entry in groups[name]]
 
     def _download(self) -> Path:
         root = Path(tempfile.mkdtemp(prefix="programgym-upstream-"))
@@ -155,30 +191,23 @@ class RepositoryPackageFetcher:
         os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
         # The Xet client stalls part-way through this release inside an Iris pod; plain HTTP keeps moving.
         os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+        paths = self._selected_paths()
         started = time.time()
-        watcher = threading.Thread(target=self._report_staging, args=(root, started), daemon=True)
-        watcher.start()
-        snapshot_download(
-            self._repo,
-            repo_type="dataset",
-            revision=self._revision,
-            local_dir=str(root),
-            max_workers=self._workers,
-        )
+        done = 0
+
+        def fetch(relpath: str) -> str:
+            return hf_hub_download(
+                self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
+            )
+
+        with ThreadPoolExecutor(max_workers=self._workers) as pool:
+            for _ in as_completed([pool.submit(fetch, path) for path in paths]):
+                done += 1
+                if done % 500 == 0:
+                    print(f"[wave] staged {done}/{len(paths)} files in {round(time.time() - started)}s", flush=True)
         files, total = _staged_files(root)
         print(f"[wave] staged {files} files / {total} bytes in {round(time.time() - started)}s", flush=True)
         return root
-
-    @staticmethod
-    def _report_staging(root: Path, started: float) -> None:
-        """Print how much of the release is on disk, because one opaque snapshot call shows no progress."""
-        while True:
-            time.sleep(STAGING_REPORT_SECONDS)
-            files, total = _staged_files(root)
-            print(
-                f"[wave] staging {files} files / {total} bytes after {round(time.time() - started)}s",
-                flush=True,
-            )
 
     def _packages(self) -> list[Path]:
         if self._root is None:
@@ -341,6 +370,8 @@ def production_deps(
     daytona_key: str | None,
     max_sandboxes: int,
     with_probe: bool,
+    packages: int,
+    context_limit_mb: float,
 ) -> PerSourceDeps:
     """Wire the production boundaries for one source, as ``atlas_v2.iris_worker`` does."""
     chat_client = OpenAIChatClient(
@@ -380,7 +411,9 @@ def production_deps(
     return PerSourceDeps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(raw),
-        upstream_fetcher=RepositoryPackageFetcher(REPO, REVISION),
+        upstream_fetcher=RepositoryPackageFetcher(
+            REPO, REVISION, packages=packages, context_limit_mb=context_limit_mb
+        ),
         env_builder=env_builder,
         start_prober=start_prober,
         runtime_runner=capped_executor,
@@ -412,6 +445,14 @@ def production_deps(
 @click.option("--no-profile", is_flag=True, help="Stamp the declared sizing instead of probing a sample.")
 @click.option("--no-probe", is_flag=True, help="Refuse to profile instead of creating sandboxes.")
 @click.option("--no-start-probes", is_flag=True, help="Skip the Stage 5 live start probe.")
+@click.option("--packages", default=0, show_default=True, type=int, help="Stage only the first N packages; 0 stages all.")
+@click.option(
+    "--context-limit-mb",
+    default=0.0,
+    show_default=True,
+    type=float,
+    help="Keep only packages whose largest file is at most this many MiB; 0 keeps all.",
+)
 def main(
     stop_after: str,
     storage_root: str,
@@ -424,6 +465,8 @@ def main(
     no_profile: bool,
     no_probe: bool,
     no_start_probes: bool,
+    packages: int,
+    context_limit_mb: float,
 ) -> None:
     """Run one phase and record the run catalog and its status under ``results_prefix``."""
     local_dir = Path(tempfile.mkdtemp(prefix="programgym-wave-"))
@@ -455,6 +498,8 @@ def main(
         daytona_key=daytona_key,
         max_sandboxes=max_sandboxes,
         with_probe=not no_probe,
+        packages=packages,
+        context_limit_mb=context_limit_mb,
     )
     if no_start_probes:
         deps = replace(deps, start_prober=None)
@@ -468,6 +513,8 @@ def main(
         "backend": backend,
         "max_sandboxes": max_sandboxes,
         "control_sample": control_sample or "all",
+        "packages": packages or "all",
+        "context_limit_mb": context_limit_mb,
         "updated_at": time.time(),
     }
     started = time.time()
