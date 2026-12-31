@@ -333,16 +333,45 @@ def test_snowball_load_pretrained_machinery_is_exact():
     assert np.array_equal(src_logits, loaded_logits), "load_pretrained machinery changed logits"
 
 
-def test_snowball_moe_capacity_is_a_runtime_setting():
-    """The capacity reaches every expert MLP, is not exported to HF metadata, and survives an HF reload."""
-    cfg = _tiny_config(moe_capacity_factor=4.0)
+def test_snowball_moe_runtime_settings_survive_hf_reload():
+    cfg = _tiny_config(moe_capacity_factor=4.0, decode_moe_implementation="ring")
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
     assert {block.mlp.expert_mlp.capacity_factor for block in model.transformer.blocks} == {4.0}
     hf = cfg.to_hf_config(cfg.vocab_size).to_dict()
-    assert "moe_capacity_factor" not in hf and "capacity_factor" not in hf
+    assert "moe_capacity_factor" not in hf and "capacity_factor" not in hf and "decode_moe_implementation" not in hf
     reloaded = SnowballConfig.from_hf_config(cfg.to_hf_config(cfg.vocab_size))
-    assert preserve_hf_runtime_settings(reloaded, cfg).moe_capacity_factor == 4.0
+    restored = preserve_hf_runtime_settings(reloaded, cfg)
+    assert restored.moe_capacity_factor == 4.0
+    assert restored.decode_moe_implementation == "ring"
+
+
+@pytest.mark.multidevice
+def test_snowball_decode_can_force_grouped_ring():
+    with use_test_devices(2) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, 2, 1, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        with jax.set_mesh(mesh):
+            cfg = _tiny_config(moe_implementation="ring", moe_capacity_factor=1.0)
+            inputs = jnp.arange(2 * cfg.hidden_dim, dtype=jnp.float32).reshape(2, 1, cfg.hidden_dim)
+            valid = jnp.ones(2, dtype=jnp.bool_)
+            decode = jax.jit(SnowballMoEMLP.decode)
+
+            def run(config):
+                mlp = SnowballMoEMLP.init(config, key=random.key(17))
+                # The two kernels agree numerically. Only selected dispatch slices a single down projection.
+                hlo = decode.lower(mlp, inputs, valid).as_text()
+                matrix = f"tensor<1x{cfg.intermediate_dim}x{cfg.hidden_dim}xf32>"
+                selected = any("stablehlo.dynamic_slice" in line and matrix in line for line in hlo.splitlines())
+                return decode(mlp, inputs, valid), selected
+
+            automatic, selected = run(cfg)
+            grouped, forced_selected = run(replace(cfg, decode_moe_implementation="ring"))
+            assert selected and not forced_selected
+            np.testing.assert_allclose(automatic, grouped, rtol=1e-5, atol=1e-5)
 
 
 def test_snowball_training_reports_capacity_drops():
