@@ -198,10 +198,14 @@ class ProbeOutcome:
 
     @property
     def passed(self) -> bool:
-        """A point passes when every sampled golden control scores one and every negative scores zero."""
+        """A point passes when every tested golden control scores one and every negative scores zero.
+
+        A source that declares no golden control has nothing to score one: the evidence records
+        ``golden_tested == 0`` and the point is judged on its negative controls alone, matching
+        the settled rule that a missing oracle is recorded rather than rejecting the source.
+        """
         return (
-            self.golden_tested > 0
-            and self.golden_passed == self.golden_tested
+            self.golden_passed == self.golden_tested
             and self.negative_tested > 0
             and self.negative_failed == self.negative_tested
             and self.infra_failures == 0

@@ -268,6 +268,23 @@ def test_grid_search_selects_smallest_passing_point_for_both_environments() -> N
     assert placement.environment.storage_mb == 2048
 
 
+def test_a_source_without_a_golden_control_is_judged_on_its_negatives() -> None:
+    """A missing oracle is recorded, not a rejection: only the negative controls decide the point."""
+    task = _agent_task()
+
+    def probe(request: ProbeRequest) -> ProbeOutcome:
+        _ = request
+        return ProbeOutcome(golden_tested=0, negative_failed=1, negative_tested=1)
+
+    selection = profile_source_environments(source_id="demo/no-oracle", tasks=[task], probe=_CallableProbe(probe))
+
+    selected = selection.profile.selected(SandboxRole.AGENT)
+    assert selected is not None
+    evidence = selection.profile.roles[0].attempts[-1].outcome
+    assert evidence.golden_tested == 0
+    assert evidence.to_dict()["passed"] is True
+
+
 def test_a_point_passes_only_with_golden_pass_and_negative_fail() -> None:
     task = _agent_task()
 
