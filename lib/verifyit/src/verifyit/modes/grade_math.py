@@ -668,11 +668,12 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
 def _exponential_identity(expected: list, candidate: list) -> bool:
     """Prove equivalence of expanded powers with symbolic exponents."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, Pow, exp, expand_log, simplify  # noqa: PLC0415
+    from sympy import Add, Expr, Mul, Pow, exp, expand_log, simplify  # noqa: PLC0415
 
     @timeout(_timeout())
     def agrees(gold: Expr, answer: Expr) -> bool:
-        return simplify(expand_log(gold.rewrite(exp) - answer.rewrite(exp))).is_zero is True
+        difference = Add(gold.rewrite(exp), Mul(-1, answer.rewrite(exp)))
+        return simplify(expand_log(difference)).is_zero is True
 
     return any(
         agrees(gold, answer)
