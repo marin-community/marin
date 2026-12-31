@@ -244,35 +244,31 @@ def assert_bf16_export_with_fp32_biases(env, export_dir, expected):
             np.testing.assert_array_equal(value, expected[name].astype(jnp.bfloat16))
 
 
-def test_without_field_dtype_overrides_frozen_biases_round_to_compute_dtype(fp32_snowball):
+def test_hf_init_preserves_fp32_parameters_with_bf16_compute(fp32_snowball):
     env = fp32_snowball
-    compute_config = dataclasses.replace(env.trainer_config, field_dtype_overrides={})
-    compute_trainer = Trainer(compute_config, optax.adamw(0.1), loss, add_default_hooks=False)
-    rounded = _load_lm_model_from_configured_source(
+    plain_config = dataclasses.replace(env.trainer_config, field_dtype_overrides={})
+    plain_trainer = Trainer(plain_config, optax.adamw(0.1), loss, add_default_hooks=False)
+    loaded = _load_lm_model_from_configured_source(
         **{
             **env.source_kwargs,
-            "config": dataclasses.replace(env.lm_config, trainer=compute_config),
-            "trainer": compute_trainer,
+            "config": dataclasses.replace(env.lm_config, trainer=plain_config),
+            "trainer": plain_trainer,
         }
     )
-    for block, original_block in zip(rounded.transformer.blocks, env.model.transformer.blocks):
-        expected_rounded = original_block.mlp.router_bias.astype(jnp.bfloat16).astype(jnp.float32)
-        np.testing.assert_array_equal(block.mlp.router_bias, expected_rounded)
-        assert not np.array_equal(block.mlp.router_bias, original_block.mlp.router_bias)
+    for block, original_block in zip(loaded.transformer.blocks, env.model.transformer.blocks, strict=True):
+        original = original_block.mlp.router_bias
+        assert not np.array_equal(original, original.astype(jnp.bfloat16).astype(jnp.float32))
+        np.testing.assert_array_equal(block.mlp.router_bias, original)
 
 
 @pytest.mark.parametrize("overridden", [True, False])
-def test_load_model_from_source_honours_field_dtype_overrides(fp32_snowball, overridden):
-    """The DPO load path keeps overridden biases at their stored float32 bits and rounds them otherwise."""
+def test_dpo_hf_init_preserves_fp32_parameters_with_bf16_compute(fp32_snowball, overridden):
     env = fp32_snowball
     mp = env.trainer.mp if overridden else env.trainer_config.mp
     loaded = load_through_dpo_source(env, mp)
-    for block, original_block in zip(loaded.transformer.blocks, env.model.transformer.blocks):
-        original = original_block.mlp.router_bias
-        expected = original if overridden else original.astype(jnp.bfloat16).astype(jnp.float32)
+    for block, original_block in zip(loaded.transformer.blocks, env.model.transformer.blocks, strict=True):
         assert block.mlp.router_bias.dtype == jnp.float32
-        np.testing.assert_array_equal(block.mlp.router_bias, expected)
-        assert np.array_equal(block.mlp.router_bias, original) == overridden
+        np.testing.assert_array_equal(block.mlp.router_bias, original_block.mlp.router_bias)
 
 
 def test_dpo_load_and_export_hook_keep_overridden_biases(fp32_snowball):

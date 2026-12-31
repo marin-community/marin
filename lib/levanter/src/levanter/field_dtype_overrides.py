@@ -102,9 +102,8 @@ def with_field_dtype_overrides(mp: jmp.Policy, overrides: Mapping[str, jnp.dtype
 
 
 def hf_load_dtype(mp: jmp.Policy) -> jnp.dtype | None:
-    """The dtype for an HF load under ``mp``.
+    """Load HF training weights at parameter precision.
 
-    Without overrides, the whole model loads in compute dtype. With overrides, it loads at the stored dtypes and
-    ``mp.cast_to_param`` casts it afterwards; a compute-dtype load would round the overridden fields first.
+    With per-field overrides, preserve stored dtypes until the policy casts each field.
     """
-    return None if isinstance(mp, FieldDtypePolicy) else mp.compute_dtype
+    return None if isinstance(mp, FieldDtypePolicy) else mp.param_dtype
