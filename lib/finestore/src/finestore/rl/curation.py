@@ -152,6 +152,7 @@ class SourceOrigin(StrEnum):
     AML_HUG = "AmL-hug"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
+    AMAZON_SCIENCE = "AmazonScience"
     ANTHROPIC = "Anthropic"
     BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
     BINPREY = "BinPrey"
