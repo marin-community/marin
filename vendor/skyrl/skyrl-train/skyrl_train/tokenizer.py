@@ -29,11 +29,12 @@ def create_tokenizer(
     disable_fast_tokenizer: bool,
     padding_side: str = "left",
     revision: str | None = None,
+    trust_remote_code: bool = True,
 ) -> PreTrainedTokenizerBase:
     """Create a model tokenizer with the repository's padding contract."""
     tokenizer = AutoTokenizer.from_pretrained(
         model_path,
-        trust_remote_code=True,
+        trust_remote_code=trust_remote_code,
         use_fast=not disable_fast_tokenizer,
         revision=revision,
     )

@@ -1,6 +1,7 @@
 """Iris task settings for sandbox backends and remote graders."""
 
 import json
+import sys
 from pathlib import Path
 from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import yaml
+from loguru import logger
 from omegaconf import OmegaConf
 from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from shellbox.backends.daytona import snapshot
@@ -16,6 +18,7 @@ from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from skyrl_gym.rollout_specs import rollout_spec
+from transformers import AutoTokenizer
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -31,6 +34,7 @@ from taskcompendium.models import (
 
 import cloud.iris.daytona_preflight as preflight
 import cloud.iris.iris_backend as launcher
+from cloud.iris import task_runtime
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
 
@@ -250,7 +254,6 @@ def preflight_launch(tmp_path, monkeypatch):
     fake_daytona = object()
     monkeypatch.setenv(TRAIN_CREDENTIAL, "train-test")
     monkeypatch.setenv(EVAL_CREDENTIAL, "eval-test")
-    monkeypatch.setattr(preflight, "_policy_tokenizer", lambda _config: FixtureTokenizer())
 
     @asynccontextmanager
     async def connect():
@@ -283,9 +286,11 @@ def preflight_launch(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "submission_client", submission_client)
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
 
-    def launch(raw, *, credential="train-test", purge_fails=False):
+    def launch(raw, *, credential="train-test", purge_fails=False, real_tokenizer=False):
         nonlocal expected_key, fail_purge
         expected_key, fail_purge = credential, purge_fails
+        if not real_tokenizer:
+            monkeypatch.setattr(preflight, "_policy_tokenizer", lambda _config: FixtureTokenizer())
         config_path = tmp_path / "launch.yaml"
         config_path.write_text(yaml.safe_dump(raw))
         assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
@@ -389,3 +394,115 @@ def test_preflight_validates_directory_path_before_reading(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="must stay below its source root"):
         launch(raw)
     assert events == []
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_preflight_refuses_tokenizers_that_require_custom_code(tmp_path, monkeypatch, preflight_launch, staged):
+    path, _ = _write_preflight_task(tmp_path, "daytona_actor")
+    raw = _preflight_config(path)
+    if staged:
+        monkeypatch.setattr(task_runtime, "load_model_manifest", lambda _uri: object())
+        monkeypatch.setattr(task_runtime, "stage_model_metadata", lambda *_: None)
+        monkeypatch.setattr(task_runtime, "_require_tokenizer_metadata", lambda *_: None)
+    else:
+        raw["inputs"]["model"].update(tokenizer_uri="fixture/tokenizer")
+
+    def reject_custom_tokenizer(_source, *, trust_remote_code, **_kwargs):
+        assert trust_remote_code is False
+        raise ValueError("Fixture requires custom tokenizer code")
+
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", reject_custom_tokenizer)
+    launch, events = preflight_launch
+    with pytest.raises(ValueError, match="requires custom tokenizer code"):
+        launch(raw, real_tokenizer=True)
+    assert events == []
+
+
+def test_embedded_tokenizer_uses_pinned_worker_revision(tmp_path, monkeypatch, preflight_launch):
+    path, daytona = _write_preflight_task(tmp_path, "daytona_actor")
+    _, shellsim = _write_preflight_task(tmp_path, "shellsim")
+    shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
+    context = ConversationInput(events=(TextMessage(role="user", content=LONG_PROMPT),))
+    daytona = daytona.model_copy(update={"task": daytona.task.model_copy(update={"context": context})})
+    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [shellsim.model_dump_json(), daytona.model_dump_json()]}), path)
+    raw = _preflight_config(path)
+    revision = "a" * 40
+    raw["inputs"]["model"].update(
+        uri="fixture/model", local_path="fixture/model", identity=revision, tokenizer_uri=None, tokenizer_revision=None
+    )
+
+    def create(_path, *, revision, **_kwargs):
+        context_budget = raw["skyrl"]["context_budget"]
+        budget = context_budget["request_window_tokens"] - context_budget["max_new_tokens_per_turn"]
+        if revision is not None:
+            assert revision == raw["inputs"]["model"]["identity"]
+
+        def tokenize(messages, **_kwargs):
+            is_long = any(LONG_PROMPT in str(message.get("content")) for message in messages)
+            return [1] * (budget + int(revision is not None) if is_long else 1)
+
+        return SimpleNamespace(apply_chat_template=tokenize)
+
+    monkeypatch.setattr(preflight, "create_tokenizer", create)
+    launch, events = preflight_launch
+    launch(raw, real_tokenizer=True)
+    assert events == ["submit"]
+
+
+@pytest.mark.parametrize(
+    ("daytona_first", "evaluate", "reuse", "expected"),
+    [
+        (False, False, False, ["submit"]),
+        (True, False, False, ["connect", "purge", "submit"]),
+        (False, True, False, ["connect", "purge", "submit"]),
+        (True, False, True, ["submit"]),
+    ],
+)
+def test_preflight_matches_mismatch_probe_row_selection(
+    tmp_path, preflight_launch, daytona_first, evaluate, reuse, expected
+):
+    path, daytona = _write_preflight_task(tmp_path, "daytona_actor")
+    _, shellsim = _write_preflight_task(tmp_path, "shellsim")
+    shellsim = shellsim.model_copy(update={"task": shellsim.task.model_copy(update={"id": "shellsim"})})
+    rows = (daytona, shellsim) if daytona_first else (shellsim, daytona)
+    pq.write_table(pa.table({TASK_ROLLOUT_COLUMN: [row.model_dump_json() for row in rows]}), path)
+
+    raw = _preflight_config(path)
+    raw["run"].update(export_hf=False, seed=1)  # A seeded one-row subset selects the second row.
+    raw["inputs"]["validation_data"] = raw["inputs"]["train_data"]
+    if not reuse:
+        raw["inputs"]["train_data"] = []
+    raw["skyrl"]["trainer"].update(
+        eval_interval=int(evaluate),
+        eval_num_prompts=1 if evaluate or daytona_first else None,
+        mismatch_probe={
+            "enabled": True,
+            "prompts": {"count": 1, "samples_per_prompt": 2},
+            "seed": 17,
+            "updates": 0,
+            "archive_uri": "s3://fixture/probe",
+            "reuse_probe": "s3://fixture/reused" if reuse else None,
+        },
+    )
+    raw["skyrl"]["generator"].update(
+        sampling_params={"temperature": 1.0, "logprobs": 0},
+        engine_init_kwargs={"logprobs_mode": "processed_logprobs", "generation_config": "vllm"},
+    )
+
+    launch, events = preflight_launch
+    launch(raw)
+    assert events == expected
+
+
+def test_preflight_reports_purge_counts_on_stderr(tmp_path, preflight_launch, capsys):
+    path, _ = _write_preflight_task(tmp_path, "daytona_actor")
+    launch, _ = preflight_launch
+    handler = logger.add(sys.stderr, level="INFO")
+    try:
+        launch(_preflight_config(path))
+    finally:
+        logger.remove(handler)
+    output = capsys.readouterr()
+    assert "deleted=1" in output.err
+    assert "kept=10" in output.err
+    assert "Daytona snapshot preflight" not in output.out

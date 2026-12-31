@@ -1,11 +1,12 @@
 """Find and reclaim stale Daytona snapshots before submitting an RL job."""
 
 import asyncio
-import logging
 from argparse import Namespace
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from itertools import chain
 from typing import Any, Never
 
+from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rolloutengine.harness.core import Harness
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
@@ -28,15 +29,13 @@ from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.resource_locator import RolloutModelLoading, is_cloud_uri, join_resource_path
 from marinskyrl.runtime_options import shellbox_configs
 from marinskyrl.task_sources import DirectoryDataSource, data_source
+from skyrl_train.config.callbacks import has_explicit_callbacks
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_train.dataset.tasks import SourceTaskDataset
-from skyrl_train.evaluation_profiles import needs_validation_data, resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import DEFAULT_EVALUATION_STEPS, needs_validation_data, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.tokenizer import create_tokenizer
 from skyrl_train.utils.trainer_utils import select_evaluation_dataset
-
-logger = logging.getLogger(__name__)
-
 
 def _source_uri(entry: Mapping[str, Any]) -> str:
     source = data_source(entry)
@@ -49,9 +48,17 @@ def _policy_tokenizer(config: DictConfig) -> PreTrainedTokenizerBase:
     model = config.inputs.model
     source = model.tokenizer_uri or model.uri
     revision = model.tokenizer_revision
+    skyrl = config.skyrl
+    if not model.tokenizer_uri and not is_cloud_uri(source):
+        policy = skyrl.trainer.policy.model
+        source = policy.tokenizer_path
+        revision = policy.get("tokenizer_revision")
     if is_cloud_uri(source):
         if model.tokenizer_uri:
-            staged = prepare_policy_tokenizer(Namespace(policy_tokenizer=source, policy_tokenizer_revision=revision))
+            staged = prepare_policy_tokenizer(
+                Namespace(policy_tokenizer=source, policy_tokenizer_revision=revision),
+                trust_remote_code=False,
+            )
             assert staged is not None
             source = staged.local_path
         else:
@@ -67,9 +74,11 @@ def _policy_tokenizer(config: DictConfig) -> PreTrainedTokenizerBase:
             source = staged_model.local_path
         revision = None
 
-    skyrl = config.skyrl
     tokenizer = create_tokenizer(
-        source, disable_fast_tokenizer=skyrl.trainer.disable_fast_tokenizer, revision=revision
+        source,
+        disable_fast_tokenizer=skyrl.trainer.disable_fast_tokenizer,
+        revision=revision,
+        trust_remote_code=False,
     )
     template = get_custom_chat_template(skyrl.generator.chat_template)
     if template is None and model.chat_template:
@@ -111,6 +120,25 @@ def _has_primary_daytona_route(
     return False
 
 
+def _runs_evaluation(config: DictConfig, *, probe_only: bool) -> bool:
+    trainer = config.trainer
+    if not has_explicit_callbacks(config):
+        return trainer.get("eval_interval", DEFAULT_EVALUATION_STEPS) > 0
+    for callback in trainer.callbacks:
+        if callback.get("type") != "evaluation":
+            continue
+        if any(
+            (profile or {}).get("schedule") == "final"
+            for profile in (callback.get("additional_evaluations") or {}).values()
+        ):
+            return True
+        if callback.get("eval_steps", DEFAULT_EVALUATION_STEPS) > 0 and (
+            not probe_only or callback.get("eval_on_train_end", True)
+        ):
+            return True
+    return False
+
+
 def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
     if config.runtime.entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT:
         return
@@ -136,31 +164,46 @@ def _snapshot_credentials(config: DictConfig) -> Iterator[str]:
         ),
     )
     profiles = resolve_evaluation_profiles(skyrl)
+    probe = skyrl.trainer.get("mismatch_probe") or {}
+    probing = not generation and probe.get("enabled", False)
+    probe_only = probing and probe.get("updates") == 0
+    probe_count = probe["prompts"]["count"] if probing and probe.get("reuse_probe") is None else 0
+    ordinary_eval = generation or (
+        needs_validation_data(skyrl, profile_count=len(profiles))
+        and _runs_evaluation(skyrl, probe_only=probe_only)
+    )
     sources = []
-    if training_key and skyrl.data.train_data:
-        sources.append((skyrl.data.train_data, training, training_key, False))
-    if evaluation_key:
-        if skyrl.data.val_data and (generation or needs_validation_data(skyrl, profile_count=len(profiles))):
-            sources.append((skyrl.data.val_data, evaluation, evaluation_key, True))
-        for profile in profiles.values():
-            if profile.data_files:
-                sources.append((profile.data_files, evaluation, evaluation_key, True))
+    if training_key and skyrl.data.train_data and not probe_only:
+        sources.append((skyrl.data.train_data, training, training_key, False, 0))
+    if evaluation_key and skyrl.data.val_data:
+        if ordinary_eval or probe_count:
+            sources.append((skyrl.data.val_data, evaluation, evaluation_key, ordinary_eval, probe_count))
+        if ordinary_eval:
+            for profile in profiles.values():
+                if profile.data_files:
+                    sources.append((profile.data_files, evaluation, evaluation_key, True, 0))
     if not sources:
         return
 
     tokenizer = _policy_tokenizer(config)
     harnesses = _agent_harnesses(config, sessions)
     routed = set()
-    for files, deployment, credential, is_eval in sources:
+    for files, deployment, credential, is_eval, prefix in sources:
         if credential in routed:
             continue
         dataset = SourceTaskDataset.from_config(skyrl, files, tokenizer, num_workers=1)
-        rows = (
+        if prefix and len(dataset) < prefix:
+            raise ValueError(
+                f"mismatch probe requested {prefix} validation prompts but only {len(dataset)} exist"
+            )
+        selected = (
             select_evaluation_dataset(dataset, skyrl.trainer.eval_num_prompts, skyrl.trainer.seed)
             if is_eval
             else dataset
         )
-        if _has_primary_daytona_route((rows[index] for index in range(len(rows))), deployment, harnesses):
+        rows = (selected[index] for index in range(len(selected) if is_eval or not prefix else 0))
+        probe_rows = (dataset[index] for index in range(prefix))
+        if _has_primary_daytona_route(chain(probe_rows, rows), deployment, harnesses):
             routed.add(credential)
             yield credential
 
@@ -172,7 +215,7 @@ async def _purge_snapshot_accounts(credentials: Sequence[str], secrets: Mapping[
         async with DaytonaConnection(api_key=secrets[name]).client_factory()() as client:
             report = await purge_stale_snapshots(client)
         logger.info(
-            "Daytona snapshot preflight (%s): deleted=%d referenced=%d kept=%d pending_removal=%d",
+            "Daytona snapshot preflight ({}): deleted={} referenced={} kept={} pending_removal={}",
             name,
             len(report.deleted),
             len(report.referenced),
