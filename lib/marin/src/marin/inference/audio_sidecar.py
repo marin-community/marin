@@ -136,12 +136,14 @@ def build_audio_sidecar_command(
     """Construct the isolated ``uv run`` command for the audio sidecar."""
     cmd = ["uv", "run", "--no-project", "--python", WORKER_PYTHON_VERSION]
     if sys.platform == "linux" and effective_device.startswith("cuda"):
-        # Add the CUDA 13 PyTorch index on Linux GPU hosts (including aarch64 GB200)
-        # so uv resolves CUDA-enabled torch wheels instead of CPU-only aarch64 wheels.
-        cmd.extend(["--index", _CUDA_PYTORCH_INDEX, "--index-strategy", "unsafe-best-match"])
+        # Resolve torch/torchaudio from the CUDA 13 PyTorch index first on Linux GPU hosts
+        # (including aarch64 GB200) before falling back to PyPI for audio packages.
+        cmd.extend(["--index", _CUDA_PYTORCH_INDEX, "--index-strategy", "first-index"])
     for req in _sidecar_requirements(config):
         cmd.extend(["--with", req])
-    cmd.extend(["--", "python", str(_audio_server_script()), "--host", host, "--port", str(port)])
+    # -P prevents Python from prepending audio_server.py's directory (which contains
+    # marin/inference/types.py) to sys.path and shadowing stdlib `types`.
+    cmd.extend(["--", "python", "-P", str(_audio_server_script()), "--host", host, "--port", str(port)])
     cmd.extend(["--device", effective_device])
     backend = config.resolved_tts_backend()
     if config.tts_model and backend is not None:

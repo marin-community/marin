@@ -190,8 +190,9 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
 
     cmd = build_audio_sidecar_command(cfg, host="127.0.0.1", port=9090, effective_device=effective_device)
     sep = cmd.index("--")
-    # Slice off `python <script_path>` and parse through the real audio_server CLI parser.
-    parsed = build_arg_parser().parse_args(cmd[sep + 3 :])
+    # Slice off `python -P <script_path>` and parse through the real audio_server CLI parser.
+    assert cmd[sep + 1 : sep + 3] == ["python", "-P"]
+    parsed = build_arg_parser().parse_args(cmd[sep + 4 :])
     assert parsed.host == "127.0.0.1"
     assert parsed.port == 9090
     assert parsed.tts_model == "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
