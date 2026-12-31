@@ -27,13 +27,15 @@ QUERY_GRADS = [
 ]
 
 
-def query_grad_grid(run, title):
-    """One run's AttnRes pseudo-query grad norms (pre-clip), one line per query group."""
-    one = wr.Runset(E, P, name=run, filters=f"Metric('Name') in ['{run}']")
+def query_grad_grid(runs, title):
+    """AttnRes pseudo-query grad norms (pre-clip) of one run (or run 6 with its 6b continuation), one line per query
+    group."""
+    names = ", ".join(f"'{r}'" for r in runs)
+    one = wr.Runset(E, P, name=" + ".join(runs), filters=f"Metric('Name') in [{names}]")
     panel = wr.LinePlot(
         title=f"{title}: AttnRes query grad norm",
         y=[k for k, _ in QUERY_GRADS],
-        legend_template="${metricName}",
+        legend_template="${runName}: ${metricName}" if len(runs) > 1 else "${metricName}",
         x="Step",
         layout=wr.Layout(w=24, h=8),
     )
@@ -116,13 +118,12 @@ blocks += [
         "(runs 3-4 clip them with the whole model at 1.0)."
     ),
     *[
-        query_grad_grid(run, title)
-        for run, title in [
-            ("mvb-d2048-3-belayarch", "Run 3"),
-            ("mvb-d2048-4-belayopt", "Run 4"),
-            ("mvb-d2048-5-simple", "Run 5"),
-            ("mvb-d2048-6-sqrtd", "Run 6"),
-            ("mvb-d2048-6b-pesafe", "Run 6b"),
+        query_grad_grid(runs, title)
+        for runs, title in [
+            (["mvb-d2048-3-belayarch"], "Run 3"),
+            (["mvb-d2048-4-belayopt"], "Run 4"),
+            (["mvb-d2048-5-simple"], "Run 5"),
+            (["mvb-d2048-6-sqrtd", "mvb-d2048-6b-pesafe"], "Run 6 (6b from step 14,600)"),
         ]
     ],
 ]
