@@ -66,6 +66,7 @@ const props = defineProps<{
   conversation: Conversation
   params: SamplingParams
   model: string
+  displayName?: string | null
   hasChatTemplate: boolean
   chatTemplateProtocol: ChatTemplateProtocol | null
   streaming: boolean
@@ -142,14 +143,15 @@ const effectiveVoiceId = computed({
 watch(
   () => props.audioInfo,
   (audio) => {
+    if (!audio) return
     // When a hosted TTS voice appears and the user has not explicitly picked a voice, prefer hosted.
-    if (audio?.tts && !voiceSettings.voiceId) {
+    if (audio.tts && !voiceSettings.voiceId) {
       voiceSettings.voiceId = defaultVoiceSelection(audio)
     }
-    if (audio?.tts && !hadSavedVoiceSettings) {
+    if (audio.tts && !hadSavedVoiceSettings) {
       voiceSettings.speakReplies = true
     }
-    if (!audio?.stt && voiceSettings.sttMode === 'hosted') {
+    if (!audio.stt && voiceSettings.sttMode === 'hosted') {
       voiceSettings.sttMode = 'browser'
     } else if (!hadSavedVoiceSettings && shouldAutoUseHostedStt(audio, hasWebGpu(), isLikelyMobileDevice())) {
       voiceSettings.sttMode = 'hosted'
@@ -686,7 +688,7 @@ async function complete(
     <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto">
       <div v-if="!conversation.messages.length" class="flex h-full items-center justify-center px-6">
         <div class="w-full max-w-2xl">
-          <div class="mb-1 text-center font-mono text-sm text-text-secondary">{{ model || '…' }}</div>
+          <div class="mb-1 text-center font-mono text-sm text-text-secondary">{{ displayName || model || '…' }}</div>
           <div class="mb-5 text-center text-sm text-text-muted">
             Send a message to start. Conversations stay in this browser.
           </div>
