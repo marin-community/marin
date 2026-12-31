@@ -33,6 +33,7 @@ from taskcompendium.models import (
     BaseAnswerFormat,
     Boxed,
     ConversationEvent,
+    ConversationTranscript,
     FinalAction,
     FunctionDefinition,
     GradingAttempt,
@@ -216,6 +217,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
             return instruction or "Give your answer as plain text."
         case StatedFormat():
             return ""
+        case ConversationTranscript():
+            return ""
         case Boxed():
             return "Put your final answer within \\boxed{}."
         case JsonAnswer():
@@ -246,31 +249,7 @@ def render_instruction(task: TaskSpec) -> str:
 
 def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
     """Convert conversation events to OpenAI-compatible chat messages."""
-    messages: list[dict[str, Any]] = []
-    for event in events:
-        if isinstance(event, TextMessage):
-            messages.append({"role": event.role, "content": event.content})
-        elif isinstance(event, AssistantToolCalls):
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": event.content,
-                    "tool_calls": [
-                        {
-                            "id": call.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                            },
-                        }
-                        for call in event.calls
-                    ],
-                }
-            )
-        else:
-            messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
-    return messages
+    return [event.chat_message() for event in events]
 
 
 def chat_request(task: TaskSpec) -> dict[str, Any]:

@@ -25,7 +25,6 @@ pins nor sidecars, so the guard's host pins become an environment setup step wri
 
 import re
 import shlex
-import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,7 +34,7 @@ from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.importers.harbor.config import TASK_CONFIG, HarborTaskConfig, UnsupportedHarborFeature
+from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -44,13 +43,14 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
     convert_package,
+    host_verifier_variables,
     lower_directory,
     migrate_healthcheck_setup,
+    package_config,
 )
 from experiments.post_training.task_curation.harbor_packages import extract_package, package_rows
 from experiments.post_training.task_curation.pipeline import Converter, CurationRecipe, HarborRepoSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
-from experiments.post_training.task_curation.task_tars import open_task_tar
 
 VERSION = "2026.12.26.1"
 """The MiMo and fineproof releases' converter revision."""
@@ -60,8 +60,6 @@ RESOLVED_AT = "2026-12-26T06:00:00+00:00"
 """When the MiMo code, general and music receipts and fineproof's were resolved."""
 LATER_RESOLVED_AT = "2026-12-26T12:00:00+00:00"
 """When the MiMo terminal and webdev receipts and the Repo2RLEnv receipts were resolved."""
-HOST_VALUE = "${"
-"""A Harbor ``${VAR}`` reference is resolved on the host that starts the trial, never inside a sandbox."""
 TASKS_ROOT = "tasks"
 COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
 GUARD_SETUP_TIMEOUT = 60.0
@@ -245,14 +243,6 @@ def cli_gym_license_receipt() -> LicenseReceipt:
     )
 
 
-def host_verifier_variables(config: HarborTaskConfig) -> list[str]:
-    """The verifier variables whose value is read from the host that starts the trial."""
-    variables = {name: value for name, value in config.verifier.env.items()}
-    if config.verifier.environment is not None:
-        variables.update(config.verifier.environment.env)
-    return sorted(name for name, value in variables.items() if HOST_VALUE in value)
-
-
 def convert_mimo(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one MiMo package with its one-time setup healthcheck replayed as the sandbox setup."""
     with TemporaryDirectory(prefix="mimo-package-") as root:
@@ -264,12 +254,7 @@ def convert_mimo(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
 
 def convert_fineproof(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one proof package unless its verifier needs a host judge credential this stage cannot supply."""
-    with open_task_tar(row.data["archive"]) as package:
-        declared = package.extractfile(TASK_CONFIG)
-        if declared is None:
-            raise ValueError(f"{row.data['name']}: package has no {TASK_CONFIG}")
-        config = HarborTaskConfig.model_validate(tomllib.loads(declared.read().decode("utf-8")))
-    variables = host_verifier_variables(config)
+    variables = host_verifier_variables(package_config(row.data["archive"]))
     if variables:
         return unsupported(
             "verifier_host_credential",
