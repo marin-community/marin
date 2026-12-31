@@ -107,8 +107,8 @@ def test_convert_lowers_the_pinned_package_offline_onto_its_base_image():
     assert placement.environment.setup_commands[0] == programgym.V_FOVERLAY_SETUP
     assert (placement.environment.cpus, placement.environment.memory_mb) == (8, 16384)
     assert {resource.path for resource in task.resources.verifier} >= {
-        f"tests/{programgym.VERIFIER_OVERLAY_ARCHIVE}",
-        f"tests/{programgym.VERIFIER_OVERLAY_SCRIPT}",
+        programgym.VERIFIER_OVERLAY_ARCHIVE,
+        programgym.VERIFIER_OVERLAY_SCRIPT,
     }
 
 
@@ -132,7 +132,7 @@ def test_convert_publishes_each_build_context_file_as_a_shared_blob(tmp_path):
 
     assert isinstance(task, TaskSpec)
     worker = [r for r in task.resources.worker if r.path.startswith(f"setup_files/{CONTEXT_DIR}/")]
-    verifier = [r for r in task.resources.verifier if r.path.startswith(f"tests/{CONTEXT_DIR}/")]
+    verifier = [r for r in task.resources.verifier if r.path.startswith(f"{CONTEXT_DIR}/")]
     assert [resource.path.rsplit("/", 1)[-1] for resource in worker] == ["executable"]
     assert sorted(resource.path.rsplit("/", 1)[-1] for resource in verifier) == ["executable", "test.sh"]
     assert all(resource.source.kind == "object_file" for resource in worker + verifier)

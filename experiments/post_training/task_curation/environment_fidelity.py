@@ -516,12 +516,15 @@ def compile_package_environment(
     archive_name: str,
     script_name: str,
     context_dir: str | None = None,
+    setup_root: str = SETUP_ROOT,
 ) -> PackageOverlay:
     """Compile a Harbor package's Dockerfile into a base reference, setup script and fixtures.
 
-    ``context_dir`` stages the build context as individual resource files under ``SETUP_ROOT``
+    ``context_dir`` stages the build context as individual resource files under ``setup_root``
     instead of one archive the overlay extracts, so a fixture shared by many packages is stored and
-    fetched once per content hash rather than once per task archive.
+    fetched once per content hash rather than once per task archive. ``setup_root`` is where the
+    caller stages the resources: the agent overlay uses ``/setup_files`` and a separate verifier
+    overlay stages its own files under ``/tests``.
     """
     dockerfile = environment_dir / "Dockerfile"
     if not dockerfile.is_file():
@@ -567,7 +570,7 @@ def compile_package_environment(
         "trap 'rm -rf \"$stage\"' EXIT",
     ]
     if context_dir is None:
-        commands.append(f'tar -xzf {SETUP_ROOT}/{archive_name} -C "$stage"')
+        commands.append(f'tar -xzf {setup_root}/{archive_name} -C "$stage"')
     else:
         commands.append(f'if [ -d {SETUP_ROOT}/{context_dir} ]; then cp -a {SETUP_ROOT}/{context_dir}/. "$stage"/; fi')
     fixture_files: dict[str, FixtureFile] = {}
@@ -684,11 +687,11 @@ def compile_package_environment(
             raise EnvironmentLoweringError("requires_instruction_support:" + keyword.lower())
 
     cleanup = (
-        f"rm -f {SETUP_ROOT}/{archive_name} {SETUP_ROOT}/{script_name}"
+        f"rm -f {setup_root}/{archive_name} {setup_root}/{script_name}"
         if context_dir is None
-        else f"rm -rf {SETUP_ROOT}/{context_dir} {SETUP_ROOT}/{script_name}"
+        else f"rm -rf {setup_root}/{context_dir} {setup_root}/{script_name}"
     )
-    commands.extend((cleanup, f"rmdir {SETUP_ROOT} 2>/dev/null || true"))
+    commands.extend((cleanup, f"rmdir {setup_root} 2>/dev/null || true"))
     return PackageOverlay(
         base_reference=base_reference,
         workdir=workdir,
