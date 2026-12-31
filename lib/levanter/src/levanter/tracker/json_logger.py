@@ -11,7 +11,7 @@ import numpy as np
 
 from levanter.tracker import Tracker
 from levanter.tracker.tracker import NoopTracker, TrackerConfig
-from levanter.utils.jax_utils import jnp_to_python
+from levanter.tracker.helpers import jnp_to_python
 
 
 def _to_jsonable(value: Any):
