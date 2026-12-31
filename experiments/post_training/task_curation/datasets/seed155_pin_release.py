@@ -5,6 +5,7 @@
 
 from dataclasses import replace
 from enum import StrEnum
+from functools import partial
 
 from finestore.rl.curation import huggingface_dataset_url
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
@@ -14,7 +15,7 @@ from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource
 
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, ReadTask, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
 
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
@@ -132,6 +133,7 @@ def release(
     upstream_url: str | None = None,
     filter_reason: ReductionReason | None = None,
     manifest_subset_rows: int | None = None,
+    read_task: ReadTask | None = None,
 ):
     validate_population(source_id, rows=rows, upstream_rows=upstream_rows, filter_reason=filter_reason)
     if manifest_subset_rows is not None and manifest_subset_rows <= 0:
@@ -166,4 +168,7 @@ def release(
         ),
         notes=f"{notes}{provenance} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
     )
-    return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
+    pipeline = (
+        import_canonical_prebuilt if read_task is None else partial(import_canonical_prebuilt, read_task=read_task)
+    )
+    return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=pipeline)

@@ -18,7 +18,7 @@ from typing import Any, Literal, get_origin
 
 from verifyit.closure_scoring import ClosureFormat
 from verifyit.compat import StrEnum, tomllib
-from verifyit.json_comparison import JsonValue, NumericTypePolicy
+from verifyit.json_comparison import JsonValue, NumericTypePolicy, StringPolicy
 from verifyit.json_objects import unique_object
 
 DEFAULT_REWARD_KEY = "reward"
@@ -153,6 +153,7 @@ class StructuredExactSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     numeric_types: NumericTypePolicy = field(default=NumericTypePolicy.VALUE, kw_only=True)
+    string_policy: StringPolicy = field(default=StringPolicy.EXACT, kw_only=True)
 
 
 @dataclass(frozen=True)

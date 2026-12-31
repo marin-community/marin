@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 import pytest
 from verifyit.candidate import Candidate, candidate_spec, grade_candidate, grade_ejection_candidate
 from verifyit.grade import InvalidTask, Status, run
-from verifyit.json_comparison import NumericTypePolicy
+from verifyit.json_comparison import NumericTypePolicy, StringPolicy
 from verifyit.spec import (
     ExactSpec,
     FunctionCall,
@@ -233,3 +233,26 @@ def test_structured_exact_numeric_policy_survives_json_and_toml_roundtrips(polic
         assert isinstance(restored, StructuredExactSpec)
         assert grade_candidate(restored, {"nested": [16.0, True]}, {}).reward == reward
         assert grade_candidate(restored, {"nested": [16, 1]}, {}).reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "policy,reward",
+    [(StringPolicy.EXACT, 0.0), (StringPolicy.SVG_PATH, 1.0)],
+)
+def test_structured_exact_svg_path_policy_survives_json_and_toml_roundtrips(policy, reward):
+    spec = StructuredExactSpec(
+        expected={"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}, {"d": "M 1 2 L 3 4"}]},
+        string_policy=policy,
+    )
+    table = spec_to_table(spec)
+    mode = table.pop("mode")
+    rewritten = {"items": [{"d": "M33,59 l274,29 Z", "type": "path"}, {"d": "M1 2 L3 4"}]}
+    for restored in (candidate_spec(mode, json.loads(json.dumps(table))), parse_spec(render_spec(spec))):
+        assert isinstance(restored, StructuredExactSpec)
+        assert grade_candidate(restored, rewritten, {}).reward == reward
+        assert (
+            grade_candidate(
+                restored, {"items": [{"d": "M 33 59 l 274 30 Z", "type": "path"}, {"d": "M 1 2 L 3 4"}]}, {}
+            ).reward
+            == 0.0
+        )
