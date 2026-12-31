@@ -794,15 +794,14 @@ def _summarize_population(manifest: Sequence[dict[str, Any]], *, profile_prefix:
 
 def _lane_cap_reason(results: Sequence[dict[str, Any]], preexisting: set[str] | None) -> str | None:
     """Stop a Daytona wave once it has created the per-lane snapshot allowance."""
-    created = {
-        name
-        for result in results
-        for name in result.get("snapshots_booted", ())
-        if preexisting is None or name not in preexisting
-    }
-    if len(created) < LANE_SNAPSHOT_CAP:
+    booted = {name for result in results for name in result.get("snapshots_booted", ())}
+    deleted = {name for result in results for name in result.get("snapshots_deleted", ())}
+    # The allowance bounds what this lane holds live, so a source whose snapshots it already
+    # deleted gives its slot back instead of ending the wave after eight images.
+    live = {name for name in booted - deleted if preexisting is None or name not in preexisting}
+    if len(live) < LANE_SNAPSHOT_CAP:
         return None
-    return f"this lane created {len(created)} snapshots, at its {LANE_SNAPSHOT_CAP}-snapshot allowance"
+    return f"this lane holds {len(live)} live snapshots, at its {LANE_SNAPSHOT_CAP}-snapshot allowance"
 
 
 def _snapshot_gate(preexisting: set[str] | None) -> str | None:
