@@ -89,6 +89,10 @@ BLOCKED_SOURCES = frozenset({"nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use
 # were built from. Rows from that source are skipped until they carry an accepted pool revision.
 TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
 TIKZ_REPAIRED_POOL_REVISIONS: frozenset[str] = frozenset()
+REPAIRED_HELD_POOLS = {
+    "Goedel v3": "d059905cb07796f74dd57ffd1a7ac14092867fcc00e3ce35796315b15356e448",
+    "ai-and/termgrade-environments": "6ffcee694a769796d2be8a3cf10235f2b773cd6e61419b4c72540d2e2a4096b2",
+}
 PARTIAL_RELEASE_FRACTION = 0.5
 
 
@@ -117,7 +121,11 @@ def should_skip(
     if source == SILICONGYM_SOURCE:
         return revision != SILICONGYM_ATLAS_POOL_REVISION or (region is not None and row.get("region") != region)
     if source in held_sources:
-        return True
+        # The source hold covers every build except its reviewed immutable replacement.
+        approved = REPAIRED_HELD_POOLS.get(source)
+        return not (
+            approved and revision == approved and str(row.get("pool") or "").endswith(f"/{approved}/pool.parquet")
+        )
     if allow_blocked:
         return False
     if source == TIKZ_SOURCE:

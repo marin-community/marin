@@ -121,6 +121,25 @@ def test_only_pinned_nonpositional_silicongym_rows_can_run_in_their_region(field
     assert should_skip({"source": "Other held source"}, allow_blocked=True, held_sources=held)
 
 
+@pytest.mark.parametrize(
+    ("source", "digest"),
+    [
+        ("Goedel v3", "d059905cb07796f74dd57ffd1a7ac14092867fcc00e3ce35796315b15356e448"),
+        ("ai-and/termgrade-environments", "6ffcee694a769796d2be8a3cf10235f2b773cd6e61419b4c72540d2e2a4096b2"),
+    ],
+)
+def test_held_sources_accept_only_rebuilt_pool(source, digest):
+    repaired = {
+        "source": source,
+        "pool_revision": digest,
+        "pool": f"s3://fixture/lead-v2-0905/{digest}/pool.parquet",
+    }
+    held = frozenset({source})
+    assert not should_skip(repaired, held_sources=held)
+    assert should_skip({**repaired, "pool_revision": "legacy"}, held_sources=held, allow_blocked=True)
+    assert should_skip({**repaired, "pool": "s3://fixture/legacy.parquet"}, held_sources=held)
+
+
 def test_a_blocked_source_runs_when_the_run_allows_it():
     source = {"source": "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"}
     assert should_skip(source)
