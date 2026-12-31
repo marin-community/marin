@@ -102,7 +102,9 @@ TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
 _DISPLAY_MATH = re.compile(r"(?<!\\)\\\[(.*?)\\\]|(?<![\\$])\$\$(?!\$)(.*?)\$\$(?!\$)", re.DOTALL)
-_DISPLAY_CLAIM_GAP = re.compile(r"[\s,;:.]*(?:(?:or|and|equivalently|alternatively)\s+)?", re.IGNORECASE)
+_DISPLAY_CLAIM_GAP = re.compile(
+    r"[\s,;:.]*(?:(?:or|and|equivalently|alternatively|hence|thus|therefore)\b[\s,;:.]*)?", re.IGNORECASE
+)
 _SYMBOLIC_LABEL = re.compile(r"[\w\\{}()\[\]|^+\-*/.,\s]+")
 NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
 LEADING_LIST_CONNECTOR = re.compile(r"^\\text\{" + TEXT_CONNECTOR_CONTENT + r"\}\s*")
@@ -206,7 +208,7 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
 def _prepare_math_latex(text: str) -> str:
     # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
     value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text))
-    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
+    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value.replace("°", r"^\circ"))
 
 
 def _parse(text: str, strip_units: bool) -> list:
@@ -663,6 +665,26 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
     return False
 
 
+def _exponential_identity(expected: list, candidate: list) -> bool:
+    """Prove equivalence of expanded powers with symbolic exponents."""
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Expr, Pow, exp, expand_log, simplify  # noqa: PLC0415
+
+    @timeout(_timeout())
+    def agrees(gold: Expr, answer: Expr) -> bool:
+        return simplify(expand_log(gold.rewrite(exp) - answer.rewrite(exp))).is_zero is True
+
+    return any(
+        agrees(gold, answer)
+        for gold in expected
+        for answer in candidate
+        if isinstance(gold, Expr)
+        and isinstance(answer, Expr)
+        and gold.free_symbols == answer.free_symbols
+        and any(power.exp.free_symbols and power.base.is_positive for power in gold.atoms(Pow) | answer.atoms(Pow))
+    )
+
+
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
@@ -883,7 +905,7 @@ def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Calla
         if not parsed:
             return scored(0.0, reason="missing_parse", expected_parsed=bool(expected), candidate_parsed=bool(parsed))
         with _deadline_phase(MATH_DEADLINE_COMPARISON):
-            match = bool(_verify(expected, parsed))
+            match = bool(_verify(expected, parsed)) or _exponential_identity(expected, parsed)
             if not match and spec.positive_symbols:
                 match = _positive_symbol_match(expected, parsed, spec.positive_symbols)
             if not match and spec.allow_additive_constant:
@@ -964,6 +986,8 @@ def _grade_parsed_math(
             match = _members_match(expected, parsed)
         else:
             match = _verify(expected[0], parsed[0], allow_set_relation_comp=spec.math_type in SET_TYPES)
+            if not match and spec.math_type is MathType.SCALAR:
+                match = _exponential_identity(expected[0], parsed[0])
             if not match and spec.positive_symbols:
                 match = _positive_symbol_match(expected[0], parsed[0], spec.positive_symbols)
         if not match and spec.allow_additive_constant and not is_list:
@@ -993,7 +1017,7 @@ def _trailing_display_claims(text: str) -> tuple[str, ...]:
 
 
 def _strict_math_value(spec: MathSpec, claim: str) -> str:
-    value = _unwrap_math_delimiters(claim)
+    value = _unwrap_math_delimiters(claim.replace("∠", r"\angle "))
     if spec.math_type is MathType.SCALAR and "=" not in spec.expected and value.count("=") == 1:
         label, expression = (part.strip() for part in value.split("=", 1))
         if (
