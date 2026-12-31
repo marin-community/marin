@@ -866,18 +866,9 @@ an unresolved verdict rather than a licence.
 # atlas-rulings/first-party-openmdw-20261219.md). The value states the repair the card needs.
 FIRST_PARTY_SFT_REPAIRS: Mapping[str, str] = MappingProxyType(
     {
-        "penfever-traces/": (
-            "A first-party Marin Open Athena trace export: the rows are our own generated traces, so the grant "
-            "is ours to publish. Its pinned card declares no license, which is the card repair this source "
-            "waits on: the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE file, and "
-            "the source then registers for training."
-        ),
-        "glm-5.2-kernelgym-rollouts": (
-            "A first-party marin-community rollout export: the rows are our own generated rollouts, so the "
-            "grant is ours to publish. Its pinned card declares no license, which is the card repair this "
-            "source waits on: the repository gains `license: openmdw-1.1` and the full OpenMDW 1.1 LICENSE "
-            "file, and the source then registers for training."
-        ),
+        # The 140 `penfever-traces/*` exports and `glm-5.2-kernelgym-rollouts` carried this repair
+        # until their pins moved onto the repaired cards: every moved head declares
+        # `openmdw-1.1` and ships the canonical LICENSE, so they no longer wait on one.
         "calibforge-relay/": (
             "A first-party trace export: our own student worked our CalibForge tasks and the teacher is an "
             "Apache-2.0 open-weight model, so hosting the traces in the `laion` org does not change their "
