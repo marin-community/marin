@@ -153,6 +153,8 @@ class RepositoryPackageFetcher:
         root = Path(tempfile.mkdtemp(prefix="programgym-upstream-"))
         # Each file is a separate HTTP request; the hub client's default timeout retries a slow one forever.
         os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
+        # The Xet client stalls part-way through this release inside an Iris pod; plain HTTP keeps moving.
+        os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
         started = time.time()
         watcher = threading.Thread(target=self._report_staging, args=(root, started), daemon=True)
         watcher.start()
