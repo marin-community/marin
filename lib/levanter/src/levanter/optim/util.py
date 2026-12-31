@@ -210,7 +210,7 @@ def map_flattened_linear_layers(
 
 
 # Newton-Schulz coefficient options for zeropower iteration
-CoefficientType = Literal["simple", "quintic", "polar_express", "aol", "tight_top", "boost_low"]
+CoefficientType = Literal["simple", "quintic", "polar_express", "polar_express_safe", "aol", "tight_top", "boost_low"]
 
 # Coefficient sets from https://github.com/NVIDIA-NeMo/Emerging-Optimizers
 NEWTON_SCHULZ_COEFFICIENTS = {
@@ -259,6 +259,17 @@ NEWTON_SCHULZ_COEFFICIENTS = {
         (2.8366, -3.0525, 1.2012),
     ],
 }
+
+# polar_express with an extra 1.01 safety on every step but the last: p(x / 1.01), i.e. (a / s, b / s^3, c / s^5).
+# Doubles the per-step relative error the iteration tolerates before diverging (1.05% -> 2.05%) at unchanged convergence.
+_POLAR_EXPRESS_EXTRA_SAFETY = 1.01
+NEWTON_SCHULZ_COEFFICIENTS["polar_express_safe"] = [
+    *(
+        (a / _POLAR_EXPRESS_EXTRA_SAFETY, b / _POLAR_EXPRESS_EXTRA_SAFETY**3, c / _POLAR_EXPRESS_EXTRA_SAFETY**5)
+        for a, b, c in NEWTON_SCHULZ_COEFFICIENTS["polar_express"][:-1]
+    ),
+    NEWTON_SCHULZ_COEFFICIENTS["polar_express"][-1],
+]
 
 
 def zeropower_via_newtonschulz5(X, steps: int = 5, eps: float = 1e-7, coefficient_type: CoefficientType = "quintic"):
