@@ -133,8 +133,9 @@ def convert_raw_rows_with_main_recipe(
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
     grader_environment = _resolve_grader_environment(recipe.grader)
     ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
-    select_fn = recipe.dataset.select if recipe.dataset is not None else None
-    decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
+    # Only a per-row dataset source selects and decodes; a package repository source reads its own rows.
+    select_fn = getattr(recipe.dataset, "select", None)
+    decode_fn = getattr(recipe.dataset, "decode", None)
 
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
