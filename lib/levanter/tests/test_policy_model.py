@@ -19,7 +19,7 @@ from levanter.policy_model import (
     response_logprobs,
 )
 from levanter.grug.sharding import compact_grug_mesh
-from levanter.layers.attention import AttentionBackend
+from levanter.layers.attention import AttentionBackend, AttentionMask
 from levanter.models.llama import LlamaConfig
 from levanter.models.qwen import QwenConfig
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
@@ -252,4 +252,21 @@ def test_packed_snowball_scores_use_the_same_captured_expert_ids():
         assert not np.allclose(natural, original, atol=1e-5, rtol=0)
         np.testing.assert_allclose(
             packed_scores[np.asarray(packed.response_mask.array, dtype=bool)], original.ravel(), atol=1e-5, rtol=0
+        )
+
+        # Preserve live routing for the real prompt prefix even when only predictors were captured.
+        _, live_ids = eqx.filter_jit(model.activations_with_routes)(
+            tokens, AttentionMask.causal().with_segment_ids(attended)
+        )
+        recorded = (hax.arange(S) >= S.size - R.size - 1).broadcast_to((B, S)) & route_valid
+        partial = prepare_policy_route_replay(model, tokens, hax.named(live_ids, ("layer", B, S, "top_k")), recorded)
+        partial_batch = dataclasses.replace(batch, route_replay=partial)
+        partial_packed = pack_policy_batch(partial_batch, sequence_length=13, pad_token_id=0)
+        np.testing.assert_allclose(score(model, partial_batch, block_size=8).array, natural, atol=1e-5, rtol=0)
+        packed_scores = np.asarray(score(model, partial_packed, block_size=8).array)
+        np.testing.assert_allclose(
+            packed_scores[np.asarray(partial_packed.response_mask.array, dtype=bool)],
+            natural.ravel(),
+            atol=1e-5,
+            rtol=0,
         )

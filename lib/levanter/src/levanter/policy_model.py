@@ -21,7 +21,7 @@ from levanter.utils.tree_utils import inference_mode
 
 
 class PolicyRouteReplay(eqx.Module):
-    """Prepared expert IDs and their validity along the batch’s token axes."""
+    """Prepared expert IDs and a mask of recorded routes, independent of padding."""
 
     expert_ids: NamedArray
     token_valid: NamedArray
@@ -207,7 +207,9 @@ def response_logprobs(
             replay.expert_ids.rearrange(("layer", *axes, "top_k")).array,
             replay.token_valid.rearrange(axes),
         )
-        activations = model.activations_with_replay(batch.tokens, mask, routes)
+        activations = model.activations_with_replay(
+            batch.tokens, mask, routes, token_valid=batch.attention_mask.rearrange(axes).astype(jnp.bool_)
+        )
     # A token at i is scored by the activation at i-1. Slice before the
     # vocabulary projection so prompt positions do not incur that cost.
     start = Position.size - Response.size
