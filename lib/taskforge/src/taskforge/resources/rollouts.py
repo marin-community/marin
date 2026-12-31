@@ -75,10 +75,13 @@ async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTu
     reply, _, line = content.rstrip().rpartition("\n")
     line = line.strip()
     bold_marker = f"**{ADVERSARY_CLAIM.strip()}** "
+    colon_marker = f"{ADVERSARY_CLAIM.strip()}:"
     if line.startswith(bold_marker):
         claim = line.removeprefix(bold_marker)
     elif line.startswith(f"**{ADVERSARY_CLAIM}") and line.endswith("**"):
         claim = line[2:-2].removeprefix(ADVERSARY_CLAIM)
+    elif line.startswith(colon_marker):
+        claim = line.removeprefix(colon_marker).lstrip()
     elif line.startswith(ADVERSARY_CLAIM):
         claim = line.removeprefix(ADVERSARY_CLAIM)
     else:

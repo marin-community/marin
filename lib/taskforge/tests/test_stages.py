@@ -496,11 +496,12 @@ async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(wo
         metadata={CLAIM_METADATA: '{"defect":"false_accept","deserved_reward":0,"why":"The sum is wrong."}'},
     )
     record = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(done=True), 0, 0),))
+    completed = GradedRollout(Rollout("claim", (record,), "stop"), GradeResult(Outcome.GRADED, 0))
 
     async def final_candidate(event: SolverRollout) -> GradedRollout:
         assert event.spec == spec and event.trial == -1
         assert "false_accept" in (event.adversary_brief or "")
-        return GradedRollout(Rollout("claim", (record,), "stop"), GradeResult(Outcome.GRADED, 0))
+        return completed
 
     context.handle(SolverRollout, final_candidate)
     result = await adversary_result(context, workpiece, setup, bundle, spec, "false_accept", -1)
@@ -509,6 +510,12 @@ async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(wo
     assert result.status is AdversaryStatus.REPORTED
     (finding,) = result.findings
     assert finding.candidate.reply == "9" and not finding.met
+
+    request = SolverRollout(spec, -1, 0, "false_accept candidate")
+    assert replayable_grade(Resolved(request, (), completed, False))
+    missing_claim = replace(record, steps=(replace(record.steps[0], turn=replace(turn, metadata={})),))
+    incomplete = replace(completed, rollout=replace(completed.rollout, conversations=(missing_claim,)))
+    assert not replayable_grade(Resolved(request, (), incomplete, False))
 
 
 @pytest.mark.parametrize("reply,confirmed", [("9", False), ("12", True)])
