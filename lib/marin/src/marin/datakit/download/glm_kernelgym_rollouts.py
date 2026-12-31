@@ -46,7 +46,7 @@ from marin.datakit.normalize import normalize_step
 from marin.execution.step_spec import StepSpec
 
 HF_DATASET_ID = "marin-community/glm-5.2-kernelgym-rollouts"
-HF_REVISION = "6dbe98d"
+HF_REVISION = "bea26d7815be703dda42be08f905496db45af87b"
 DATA_GLOB = "data/*.jsonl.gz"
 
 REASONING_CLOSE_TAG = "</think>"
