@@ -484,13 +484,15 @@ def _profile_role(
         phases=phases,
         attempts=attempts,
         image_backed_role=image_backed(_role_environment(sample[0], role)),
-        require_positive=require_positive,
     )
     if measured is None:
         raise EnvironmentProfileFailedError(source_id, role, attempts)
     resources, network, outcome = measured
-    basis = SizingBasis.CONTROLS if require_positive else SizingBasis.NEGATIVE_ONLY
-    headroom = 0 if require_positive else 1
+    # A declared positive control can still yield no golden test (its callable returns None for
+    # this task), so the outcome decides the basis, never the declaration.
+    positive_ran = require_positive and outcome.golden_tested > 0
+    basis = SizingBasis.CONTROLS if positive_ran else SizingBasis.NEGATIVE_ONLY
+    headroom = 0 if positive_ran else 1
     if headroom:
         resources = _headroom_point(resources, sample=sample, role=role)
     selected = _derived_timeouts(outcome)
@@ -503,7 +505,7 @@ def _profile_role(
             turn_timeout=turn_timeout,
         )
         if _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts).satisfied(
-            require_positive=require_positive
+            require_positive=positive_ran
         ):
             return RoleProfile(
                 role=role,
@@ -512,7 +514,7 @@ def _profile_role(
                 attempts=tuple(attempts),
                 basis=basis,
                 headroom_steps=headroom,
-                controls_missing=not require_positive,
+                controls_missing=not positive_ran,
             )
     raise EnvironmentProfileFailedError(source_id, role, attempts)
 
@@ -607,7 +609,6 @@ def _probe_role_resources(
     phases: Sequence[NetworkPolicy],
     attempts: list[ProfileAttempt],
     image_backed_role: bool,
-    require_positive: bool,
 ) -> tuple[ResourcePoint, NetworkPolicy, ProbeOutcome] | None:
     """Probe each resource point from the smallest up, at the largest timeouts so the trial can finish."""
     for network in phases:
@@ -620,7 +621,9 @@ def _probe_role_resources(
                 turn_timeout=TURN_TIMEOUT_GRID[-1],
             )
             outcome = _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts)
-            if outcome.satisfied(require_positive=require_positive):
+            # A clean point is one whose sampled negatives all failed and whose sampled goldens,
+            # where any ran, all passed. Whether a positive control ran decides the basis later.
+            if outcome.satisfied(require_positive=False):
                 return resources, network, outcome
     return None
 
