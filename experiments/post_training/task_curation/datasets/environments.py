@@ -154,11 +154,111 @@ CURRICULUM_EASY_GRADER_PACKAGES = replace(
 )
 """A separate grader lock preserves the environment identity of the other sources."""
 
+# The chip-design and scientific-simulator families are derived from the tool list of the
+# hpretl/iic-osic-tools recipe, never from that multi-GB image: each declaration installs only what
+# its own graders run and is sized for the disk of one Daytona sandbox
+# (PER_SANDBOX_MAXIMUM in lib/shellbox/src/shellbox/backends/daytona/usage_cli.py). The layout image
+# is the largest, and its first build must confirm the size before a sandbox relies on it.
+CHIP_FRAGMENTS = HERE / "chip_sim"
+CHIP_PDK_ROOT = "/opt/pdk"
+"""Where the layout family installs the sky130 kit; the declaration's env exports it to the fragment."""
+
+NETLIST_APT = (
+    # Netlist simulation and synthesis, plus the SMT and word-level solvers: what both chip families
+    # share, so an equivalence check of a placed netlist runs in the image that produced it. Debian
+    # trixie, the pinned base image's distribution, has no `yices2` package; Boolector and Z3 cover the
+    # SMT engines SBY drives.
+    "boolector",
+    "build-essential",
+    "ca-certificates",
+    "curl",
+    "git",
+    "iverilog",
+    "verilator",
+    "yosys",
+    "z3",
+)
+CHIP_SYNTHESIS_ENVIRONMENT = Environment(
+    requirements=(
+        # SBY is a Python driver for Yosys' SMT flow and imports click, which no apt package pins.
+        "click==8.1.8",
+        # Co-simulation graders drive Icarus Verilog and Verilator from Python.
+        "cocotb==1.9.2",
+    ),
+    apt=NETLIST_APT,
+    dockerfile=CHIP_FRAGMENTS / "synthesis.Dockerfile",
+)
+"""Chip-design tiers (a) and (b): prove a formal property or an equivalence with SBY over Yosys."""
+
+LAYOUT_APT = (
+    # OpenROAD's build, the kit's layout, extraction and LVS steps, and the analog simulator. Debian
+    # trixie, the pinned base image's distribution, has no `magic` package and open_pdks requires Magic
+    # to generate the sky130 cell views, so the fragment builds Magic from source; these are the
+    # libraries that build needs.
+    "bison",
+    "flex",
+    "klayout",
+    "libboost-all-dev",
+    "libcairo2-dev",
+    "libeigen3-dev",
+    "libncurses-dev",
+    "libreadline-dev",
+    "libx11-dev",
+    "netgen-lvs",
+    "ngspice",
+    "swig",
+    "tcl-dev",
+    "tk-dev",
+    "unzip",
+    "zlib1g-dev",
+)
+CHIP_LAYOUT_ENVIRONMENT = Environment(
+    requirements=SCIENTIFIC_STACK,
+    apt=(*NETLIST_APT, *LAYOUT_APT),
+    dockerfile=CHIP_FRAGMENTS / "layout.Dockerfile",
+    env={"PDK": "sky130hd", "PDK_ROOT": CHIP_PDK_ROOT},
+)
+"""Chip-design tiers (c) and (d): place and route through OpenROAD on the sky130 kit, or size an
+analog topology until ngspice meets its simulated specs on the same kit."""
+
+QUANTUM_SIMULATOR_ENVIRONMENT = Environment(
+    requirements=(
+        *SCIENTIFIC_STACK,
+        # Three circuit front ends, their simulators, and a density-matrix/steady-state stack.
+        "cirq==1.4.1",
+        "pennylane==0.39.0",
+        "qiskit==1.3.1",
+        "qiskit-aer==0.15.1",
+        "qutip==5.0.4",
+    ),
+)
+"""Scientific-simulator tier (f): grade a submitted circuit by simulating it locally, with no quantum backend."""
+
+PHYSICS_SIMULATOR_ENVIRONMENT = Environment(
+    requirements=(
+        *SCIENTIFIC_STACK,
+        # Rigid-body, molecular-dynamics and electronic-structure simulators, all CPU builds.
+        "mujoco==3.2.3",
+        "openmm==8.1.1",
+        "pyscf==2.6.2",
+    ),
+)
+"""Scientific-simulator tier (g): grade a submitted simulation by re-running it to a target observable on CPU."""
+
+CHIP_SIM_ENVIRONMENTS = {
+    "chip-layout": CHIP_LAYOUT_ENVIRONMENT,
+    "chip-synthesis": CHIP_SYNTHESIS_ENVIRONMENT,
+    "sim-physics": PHYSICS_SIMULATOR_ENVIRONMENT,
+    "sim-quantum": QUANTUM_SIMULATOR_ENVIRONMENT,
+}
+"""Chip-design and scientific-simulator environments keyed by family name."""
+
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,
     COMPILER_GRADER_PACKAGES,
     LEAN_GRADER_PACKAGES,
     LEAN_KERNEL_GRADER_PACKAGES,
     CURRICULUM_EASY_GRADER_PACKAGES,
+    *CHIP_SIM_ENVIRONMENTS.values(),
 )
 """Explicit environment registrations for the images build CLI."""

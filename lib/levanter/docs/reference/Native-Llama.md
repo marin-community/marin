@@ -2,8 +2,9 @@
 
 `model.type: llama_native` selects the array-backed Llama implementation in
 `levanter.main.train_lm` and `levanter.main.eval_lm`. The default `llama` model
-continues to use named arrays. Native Llama keeps the `LmHeadModel` input and
-loss interface and stores parameters in output-first Hugging Face layouts.
+continues to use named arrays. Native Llama consumes raw token arrays, loss
+weights and attention masks in training and tagged evaluation. It also supports
+the named `LmHeadModel` interface. Parameters use output-first Hugging Face layouts.
 
 See [Native model sharding](Native-Model-Sharding.md) for the mesh and parameter layouts.
 Native Llama requires scanned layers, a replicated sequence dimension and
@@ -19,3 +20,17 @@ the training entrypoint. Native checkpoints include model architecture and
 vocabulary metadata; restore validates those fields before constructing the
 explicitly sharded template. Metadata-free weight loading relies on the
 caller's complete vocabulary and architecture configuration.
+
+## Training with the array APIs
+
+The [base installation](../Installation.md#installing-as-a-library) supports
+`NativeLlamaConfig.build` and `NativeLlamaModel.next_token_loss` directly.
+Use `ArrayDataLoader` with a JAX `NamedSharding` for the leading batch axis.
+The [two-device example](https://github.com/marin-community/marin/blob/main/lib/levanter/scripts/check_native_llama.py)
+compares microbatch gradients with a full batch, applies an Adam update through
+`TrainerState`, saves a checkpoint and verifies that the restored state preserves
+parameter values and shardings.
+
+Install the `named` extra for the general training and evaluation entry points,
+the named model interface, and block RMS clipping. Native Llama does not support
+`xla_flash`, even with the `named` extra installed.
