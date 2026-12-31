@@ -34,7 +34,7 @@ from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.hardware import AcceleratorChoice, Platform
 from marin.evaluation.inference_metrics import InferenceMetricWindow
 from marin.evaluation.model_config import ModelConfig
-from marin.evaluation.serving_config import inference_build_spec, inference_config_for_model
+from marin.evaluation.serving_config import checkpoint_digest, inference_build_spec, inference_config_for_model
 from marin.execution.fingerprint import canonical_json
 from marin.inference.config import ResolvedModelLocator, SpeculativeMethod, SpeculativeServingConfig
 from marin.inference.iris import remote_inference
@@ -43,6 +43,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.models import models
+from experiments.evaluation.policy.plan import prepare_model
 
 logger = logging.getLogger(__name__)
 
@@ -262,7 +263,44 @@ def _json_value(value: dict) -> dict:
     return json.loads(json.dumps(value))
 
 
-def _reuse_baseline(source: StoragePath, settings: dict, scratch: Path) -> ArmResult:
+def resolved_target(model: ModelConfig) -> tuple[ModelConfig, str | None]:
+    """Pin the target's Hub revisions and resolve its serving settings, with a digest of an object-store checkpoint.
+
+    A catalog entry without a revision follows its Hub branch, and an object-store path can be rewritten, so the
+    catalog name alone does not identify the checkpoint a server loads.
+    """
+    resolved = prepare_model(model)
+    return resolved, checkpoint_digest(resolved.location) if "://" in resolved.location else None
+
+
+def baseline_settings(
+    model_name: str,
+    baseline: ModelConfig,
+    checkpoint: str | None,
+    *,
+    accelerator: str,
+    sampling: Sampling,
+    inference_build: dict,
+) -> dict:
+    """Everything a reused no-draft arm must share with this run, round-tripped through JSON so it compares equal
+    to an earlier run's settings.json."""
+    return _json_value(
+        {
+            "model": model_name,
+            # The resolved no-draft model and its checkpoint digest, so a new revision, rewritten checkpoint,
+            # tokenizer or serving setting under the same catalog name refuses an earlier baseline.
+            "baseline_model": json.loads(canonical_json(baseline)),
+            "checkpoint_digest": checkpoint,
+            "prompts_sha256": SPEED_BENCH_SHA256,
+            "accelerator": accelerator,
+            "sampling": asdict(sampling),
+            "aiperf": AIPERF_REQUIREMENT,
+            "inference_build": inference_build,
+        }
+    )
+
+
+def reuse_baseline(source: StoragePath, settings: dict, scratch: Path) -> ArmResult:
     """Copy the no-draft arm of an earlier run in ``source`` after checking every baseline setting matches."""
     earlier = json.loads((source / SETTINGS_FILE).read_text())
     mismatched = [key for key, value in settings.items() if earlier.get(key) != value]
@@ -366,8 +404,9 @@ def run(
     catalog = models()
     if model_name not in catalog:
         raise click.BadParameter(f"{model_name!r} is not in the evaluation catalog", param_hint="--model")
-    # A catalog entry may ship with its own draft; the baseline arm serves the target alone.
-    baseline = without_draft(catalog[model_name])
+    # A catalog entry may ship with its own draft; the baseline arm serves the target alone. Both arms serve the
+    # target as resolved here, so they load the same checkpoint and a reused baseline is checked against it.
+    baseline, checkpoint = resolved_target(without_draft(catalog[model_name]))
     draft_uri, draft_identity = _split_ref(draft_ref, "--draft")
     if "://" not in draft_uri:
         # A Hub draft's commit is its identity; the model cache pins and caches the repo at that commit.
@@ -384,20 +423,13 @@ def run(
     accelerator = MARIN_EVAL_HARDWARE.select(drafted, Platform.GPU, None)
     band = priority_band_value(priority)
     sampling = Sampling(concurrency, max_output_tokens, temperature)
-    # Everything a reused no-draft arm must share with this run, round-tripped through JSON so it compares equal
-    # to an earlier run's settings.json.
-    settings = _json_value(
-        {
-            "model": model_name,
-            # The resolved no-draft model, so a changed checkpoint, tokenizer or serving setting under the same
-            # catalog name refuses an earlier baseline.
-            "baseline_model": json.loads(canonical_json(baseline)),
-            "prompts_sha256": SPEED_BENCH_SHA256,
-            "accelerator": accelerator.label,
-            "sampling": asdict(sampling),
-            "aiperf": AIPERF_REQUIREMENT,
-            "inference_build": inference_build_spec(drafted.serve, Platform.GPU),
-        }
+    settings = baseline_settings(
+        model_name,
+        baseline,
+        checkpoint,
+        accelerator=accelerator.label,
+        sampling=sampling,
+        inference_build=inference_build_spec(drafted.serve, Platform.GPU),
     )
 
     with TemporaryDirectory(prefix="speed-bench-") as directory:
@@ -409,7 +441,7 @@ def run(
         if baseline_from is None:
             baseline_result = _run_arm(BASELINE_ARM, baseline, accelerator, band, data, sampling, arms, destination)
         else:
-            baseline_result = _reuse_baseline(StoragePath(baseline_from), settings, arms)
+            baseline_result = reuse_baseline(StoragePath(baseline_from), settings, arms)
             (destination / BASELINE_ARM).upload_from(str(baseline_result.artifacts), recursive=True)
         results = {
             BASELINE_ARM: baseline_result,

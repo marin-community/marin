@@ -279,7 +279,10 @@ reusable baseline. When both arms succeed it also receives `summary.json`,
 which records both throughputs, the speedup and the acceptance lengths. To compare another draft against the same baseline, pass that output
 directory as `--baseline-from`: the job copies its no-draft arm instead of
 serving the model again, after checking that the model, accelerator, sampling,
-AIPerf version and vLLM build match.
+AIPerf version and vLLM build match. The model is compared as resolved at the
+start of each run: its Hub revision pinned to a commit and, for an
+object-store checkpoint, a digest of its files, so a moved Hub branch or a
+rewritten checkpoint refuses the earlier baseline.
 
 The job reads a resolved copy of the split from Marin storage. SPEED-Bench
 publishes placeholders for prompts whose sources forbid redistribution, and
