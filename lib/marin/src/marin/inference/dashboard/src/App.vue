@@ -179,7 +179,7 @@ function clearHistory() {
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
+  <div class="flex h-full flex-col overflow-x-hidden">
     <AppHeader :info="info" :status="status" :model="model" />
     <div class="relative flex min-h-0 flex-1">
       <HistoryPanel

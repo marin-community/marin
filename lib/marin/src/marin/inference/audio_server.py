@@ -20,10 +20,9 @@ import argparse
 import asyncio
 import contextlib
 import importlib
+import io
 import logging
-import os
 import struct
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -297,33 +296,69 @@ class Qwen3TtsEngine:
         yield SpeechChunk(pcm16=_float_audio_to_pcm16(wavs[0]), sample_rate=self.sample_rate)
 
 
+def _decode_audio_to_16k_mono(audio_bytes: bytes) -> np.ndarray:
+    """Decode uploaded audio (mp4/aac, webm/opus, ogg, wav) into 16 kHz mono float32 PCM."""
+    try:
+        av = importlib.import_module("av")
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+        chunks: list[np.ndarray] = []
+        with av.open(io.BytesIO(audio_bytes)) as container:
+            stream = next((s for s in container.streams if s.type == "audio"), None)
+            if stream is None:
+                raise ValueError("Uploaded file contains no audio stream")
+            for frame in container.decode(stream):
+                for resampled in resampler.resample(frame):
+                    arr = resampled.to_ndarray()
+                    chunks.append(np.asarray(arr, dtype=np.float32).reshape(-1))
+            for resampled in resampler.resample(None):
+                arr = resampled.to_ndarray()
+                chunks.append(np.asarray(arr, dtype=np.float32).reshape(-1))
+        if chunks:
+            return np.concatenate(chunks)
+        return np.zeros(0, dtype=np.float32)
+    except ImportError:
+        sf = importlib.import_module("soundfile")
+        data, sr = sf.read(io.BytesIO(audio_bytes), dtype="float32", always_2d=False)
+        arr = np.asarray(data, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        if sr != 16000 and arr.size > 0:
+            new_len = max(1, round(arr.size * 16000 / sr))
+            arr = np.interp(np.linspace(0, arr.size - 1, new_len), np.arange(arr.size), arr).astype(np.float32)
+        return np.asarray(arr, dtype=np.float32)
+
+
 class WhisperSttEngine:
-    """Optional hosted Whisper transcription engine using transformers."""
+    """Optional hosted Whisper transcription engine using transformers + PyAV decoding."""
 
     def __init__(self, model_id: str, *, device: str) -> None:
         torch = _import_torch()
         tf_mod = importlib.import_module("transformers")
         self.model_id = model_id
         resolved = _resolve_torch_device(device)
-        dtype = torch.float16 if resolved.startswith(("cuda", "mps")) else torch.float32
+        dtype = (
+            torch.bfloat16 if resolved.startswith("cuda") else (torch.float16 if resolved == "mps" else torch.float32)
+        )
         self._pipe = tf_mod.pipeline(
             "automatic-speech-recognition",
             model=model_id,
             device=resolved,
             torch_dtype=dtype,
         )
-        logger.info("Loaded hosted Whisper STT (%s) on %s", model_id, resolved)
+        logger.info("Loaded hosted Whisper STT (%s) on %s (%s)", model_id, resolved, dtype)
+        # Warm up once on short silence so the first mobile tap transcribes promptly.
+        self._pipe({"array": np.zeros(4000, dtype=np.float32), "sampling_rate": 16000})
 
     def transcribe(self, audio_bytes: bytes, *, filename: str, language: str | None = None) -> str:
-        suffix = os.path.splitext(filename)[1] or ".wav"
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-            tmp.write(audio_bytes)
-            tmp.flush()
-            gen_kwargs = {"language": language} if language else {}
-            result = self._pipe(tmp.name, generate_kwargs=gen_kwargs)
-            if isinstance(result, dict):
-                return str(result.get("text", "")).strip()
-            return str(result).strip()
+        del filename
+        samples = _decode_audio_to_16k_mono(audio_bytes)
+        if samples.size < 1600:
+            return ""
+        gen_kwargs = {"language": language} if language else {}
+        result = self._pipe({"array": samples, "sampling_rate": 16000}, generate_kwargs=gen_kwargs)
+        if isinstance(result, dict):
+            return str(result.get("text", "")).strip()
+        return str(result).strip()
 
 
 async def _parse_speech_request(request: Request) -> SpeechRequest | Response:

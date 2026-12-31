@@ -70,6 +70,58 @@ export function defaultVoiceSelection(audioInfo: ServingAudioInfo | null | undef
   return `kokoro:${BROWSER_KOKORO_VOICES[0].id}`
 }
 
+const PREFERRED_RECORDING_MIMES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/aac',
+] as const
+
+/** Pick the first MediaRecorder MIME type supported by this browser (webm/opus on Chrome/Android, mp4/aac on iOS Safari). */
+export function selectRecordingMimeType(isTypeSupported?: (mime: string) => boolean): string {
+  const check =
+    isTypeSupported ??
+    (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+      ? (mime: string) => MediaRecorder.isTypeSupported(mime)
+      : undefined)
+  if (!check) return ''
+  for (const mime of PREFERRED_RECORDING_MIMES) {
+    try {
+      if (check(mime)) return mime
+    } catch {
+      // Ignore probe errors from strict implementations.
+    }
+  }
+  return ''
+}
+
+/** Return an upload filename extension matching the negotiated recording MIME type. */
+export function recordingFilenameForMime(mimeType: string): string {
+  const lower = mimeType.toLowerCase()
+  if (lower.includes('mp4') || lower.includes('aac') || lower.includes('m4a')) return 'recording.m4a'
+  if (lower.includes('webm')) return 'recording.webm'
+  if (lower.includes('ogg')) return 'recording.ogg'
+  return 'recording.wav'
+}
+
+export function isLikelyMobileDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
+  const coarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+  const narrowViewport = window.innerWidth <= 768
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+  return mobileUa || (coarsePointer && narrowViewport)
+}
+
+/** Prefer hosted Whisper automatically on mobile phones or browsers without WebGPU when server STT is available. */
+export function shouldAutoUseHostedStt(
+  audioInfo: ServingAudioInfo | null | undefined,
+  webGpuAvailable: boolean,
+  isMobile: boolean,
+): boolean {
+  if (!audioInfo?.stt) return false
+  return isMobile || !webGpuAvailable
+}
+
 /** Encode mono Float32 samples into a standard 16-bit PCM WAV Blob. */
 export function encodeWavBlob(samples: Float32Array, sampleRate: number): Blob {
   const numSamples = samples.length

@@ -10,9 +10,13 @@ import type { ServingAudioInfo } from './types'
 import {
   BROWSER_KOKORO_VOICES,
   encodeWavBlob,
+  isLikelyMobileDevice,
   KOKORO_ESM_URL,
   KOKORO_MODEL_ID,
   KOKORO_MODEL_REVISION,
+  recordingFilenameForMime,
+  selectRecordingMimeType,
+  shouldAutoUseHostedStt,
   TRANSFORMERS_ESM_URL,
   WHISPER_MODEL_ID,
   WHISPER_MODEL_REVISION,
@@ -24,10 +28,14 @@ export {
   defaultVoiceSelection,
   encodeWavBlob,
   hasSavedVoiceSettings,
+  isLikelyMobileDevice,
   KOKORO_MODEL_ID,
   KOKORO_MODEL_REVISION,
   loadVoiceSettings,
+  recordingFilenameForMime,
   saveVoiceSettings,
+  selectRecordingMimeType,
+  shouldAutoUseHostedStt,
   WHISPER_MODEL_ID,
   WHISPER_MODEL_REVISION,
   type SttBackendMode,
@@ -73,17 +81,56 @@ function concatFloat32(chunks: Float32Array[]): Float32Array {
   return out
 }
 
-/** Microphone recorder producing 16 kHz mono Float32 PCM and live RMS level for the UI meter. */
+export interface RecordedAudio {
+  blob: Blob
+  mimeType: string
+  filename: string
+  durationMs: number
+  pcm16k?: Float32Array
+}
+
+function createAudioContext(): AudioContext {
+  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!Ctor) throw new Error('Web Audio API is not supported in this browser.')
+  return new Ctor()
+}
+
+async function decodeBlobTo16kMono(blob: Blob): Promise<Float32Array> {
+  const ctx = createAudioContext()
+  try {
+    const arrayBuffer = await blob.arrayBuffer()
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0))
+    const mono = audioBuffer.getChannelData(0)
+    return resampleMono(mono, audioBuffer.sampleRate, TARGET_STT_SAMPLE_RATE)
+  } finally {
+    await ctx.close().catch(() => {})
+  }
+}
+
+/** Cross-platform microphone recorder supporting iOS Safari (mp4/aac), Android Chrome (webm/opus), and desktop. */
 export class MicRecorder {
   private stream: MediaStream | null = null
-  private context: AudioContext | null = null
-  private processor: ScriptProcessorNode | null = null
-  private source: MediaStreamAudioSourceNode | null = null
-  private chunks: Float32Array[] = []
-  private sourceSampleRate = 48000
+  private recorder: MediaRecorder | null = null
+  private recordedBlobs: Blob[] = []
+  private mimeType = ''
+  private startedAt = 0
+  private meterCtx: AudioContext | null = null
+  private meterTimer: number | null = null
+  private fallbackProcessor: ScriptProcessorNode | null = null
+  private fallbackSource: MediaStreamAudioSourceNode | null = null
+  private fallbackChunks: Float32Array[] = []
+  private fallbackSampleRate = 48000
 
   async start(onLevel?: (rms: number) => void): Promise<void> {
-    this.chunks = []
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      throw new Error('Microphone access requires HTTPS (or localhost). Open this page over HTTPS.')
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone access requires a browser with MediaDevices support over HTTPS.')
+    }
+    this.recordedBlobs = []
+    this.fallbackChunks = []
+    this.startedAt = Date.now()
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
@@ -92,51 +139,138 @@ export class MicRecorder {
         autoGainControl: true,
       },
     })
-    this.context = new AudioContext()
-    this.sourceSampleRate = this.context.sampleRate
-    this.source = this.context.createMediaStreamSource(this.stream)
-    // ScriptProcessorNode works reliably inside single-file HTML pages (no separate AudioWorklet URL).
-    this.processor = this.context.createScriptProcessor(4096, 1, 1)
-    this.processor.onaudioprocess = (event) => {
+
+    if (typeof MediaRecorder !== 'undefined') {
+      const preferredMime = selectRecordingMimeType()
+      const options: MediaRecorderOptions = preferredMime ? { mimeType: preferredMime } : {}
+      const recorder = new MediaRecorder(this.stream, options)
+      this.mimeType = recorder.mimeType || preferredMime || 'audio/mp4'
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) this.recordedBlobs.push(event.data)
+      }
+      this.recorder = recorder
+      recorder.start(250)
+      if (onLevel) this.startLevelMeter(this.stream, onLevel)
+      return
+    }
+
+    // Legacy fallback when MediaRecorder is unavailable.
+    this.meterCtx = createAudioContext()
+    this.fallbackSampleRate = this.meterCtx.sampleRate
+    this.fallbackSource = this.meterCtx.createMediaStreamSource(this.stream)
+    this.fallbackProcessor = this.meterCtx.createScriptProcessor(4096, 1, 1)
+    this.fallbackProcessor.onaudioprocess = (event) => {
       const input = event.inputBuffer.getChannelData(0)
       const copy = new Float32Array(input.length)
       copy.set(input)
-      this.chunks.push(copy)
+      this.fallbackChunks.push(copy)
       if (onLevel) {
         let sum = 0
         for (let i = 0; i < copy.length; i++) sum += copy[i] * copy[i]
         onLevel(Math.sqrt(sum / copy.length))
       }
     }
-    this.source.connect(this.processor)
-    this.processor.connect(this.context.destination)
+    this.fallbackSource.connect(this.fallbackProcessor)
+    this.fallbackProcessor.connect(this.meterCtx.destination)
   }
 
-  async stop(): Promise<Float32Array> {
-    this.processor?.disconnect()
-    this.source?.disconnect()
+  private startLevelMeter(stream: MediaStream, onLevel: (rms: number) => void): void {
+    try {
+      const ctx = createAudioContext()
+      this.meterCtx = ctx
+      const source = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 512
+      source.connect(analyser)
+      const buf = new Float32Array(analyser.fftSize)
+      this.meterTimer = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(buf)
+        let sum = 0
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i]
+        onLevel(Math.sqrt(sum / buf.length))
+      }, 80)
+    } catch {
+      // Level meter is best-effort; recording continues without it.
+    }
+  }
+
+  private stopMeter(): void {
+    if (this.meterTimer !== null) {
+      window.clearInterval(this.meterTimer)
+      this.meterTimer = null
+    }
+    this.fallbackProcessor?.disconnect()
+    this.fallbackSource?.disconnect()
+    this.fallbackProcessor = null
+    this.fallbackSource = null
+    const ctx = this.meterCtx
+    this.meterCtx = null
+    if (ctx) void ctx.close().catch(() => {})
+  }
+
+  async stop(): Promise<RecordedAudio> {
+    const durationMs = Math.max(0, Date.now() - this.startedAt)
+    const recorder = this.recorder
+    this.recorder = null
+
+    if (recorder) {
+      await new Promise<void>((resolve) => {
+        if (recorder.state === 'inactive') {
+          resolve()
+          return
+        }
+        recorder.onstop = () => resolve()
+        recorder.onerror = () => resolve()
+        try {
+          recorder.stop()
+        } catch {
+          resolve()
+        }
+      })
+      this.stopMeter()
+      this.stream?.getTracks().forEach((track) => track.stop())
+      this.stream = null
+      const mimeType = recorder.mimeType || this.mimeType || 'audio/mp4'
+      const blob = new Blob(this.recordedBlobs, { type: mimeType })
+      this.recordedBlobs = []
+      return {
+        blob,
+        mimeType,
+        filename: recordingFilenameForMime(mimeType),
+        durationMs,
+      }
+    }
+
+    this.stopMeter()
     this.stream?.getTracks().forEach((track) => track.stop())
-    const ctx = this.context
-    this.processor = null
-    this.source = null
     this.stream = null
-    this.context = null
-    if (ctx) await ctx.close().catch(() => {})
-    const raw = concatFloat32(this.chunks)
-    this.chunks = []
-    return resampleMono(raw, this.sourceSampleRate, TARGET_STT_SAMPLE_RATE)
+    const raw = concatFloat32(this.fallbackChunks)
+    this.fallbackChunks = []
+    const pcm16k = resampleMono(raw, this.fallbackSampleRate, TARGET_STT_SAMPLE_RATE)
+    const wav = encodeWavBlob(pcm16k, TARGET_STT_SAMPLE_RATE)
+    return {
+      blob: wav,
+      mimeType: 'audio/wav',
+      filename: 'recording.wav',
+      durationMs,
+      pcm16k,
+    }
   }
 
   cancel(): void {
-    this.processor?.disconnect()
-    this.source?.disconnect()
+    if (this.recorder && this.recorder.state !== 'inactive') {
+      try {
+        this.recorder.stop()
+      } catch {
+        // Ignore stop errors on cancel.
+      }
+    }
+    this.recorder = null
+    this.stopMeter()
     this.stream?.getTracks().forEach((track) => track.stop())
-    this.context?.close().catch(() => {})
-    this.processor = null
-    this.source = null
     this.stream = null
-    this.context = null
-    this.chunks = []
+    this.recordedBlobs = []
+    this.fallbackChunks = []
   }
 }
 
@@ -171,23 +305,41 @@ async function getWhisperPipeline(onStatus?: (msg: string) => void): Promise<any
 }
 
 export async function transcribeAudio(
-  pcm16k: Float32Array,
+  recorded: RecordedAudio,
   mode: SttBackendMode,
   signal: AbortSignal,
-  baseUrl?: string,
-  onStatus?: (msg: string) => void,
+  options: {
+    baseUrl?: string
+    hostedFallback?: boolean
+    onStatus?: (msg: string) => void
+  } = {},
 ): Promise<string> {
-  if (pcm16k.length < TARGET_STT_SAMPLE_RATE * 0.15) return ''
-  if (mode === 'hosted') {
+  const { baseUrl, hostedFallback = false, onStatus } = options
+  if (recorded.durationMs < 150 || recorded.blob.size === 0) return ''
+
+  const runHosted = async () => {
     onStatus?.('Transcribing on server…')
-    const wav = encodeWavBlob(pcm16k, TARGET_STT_SAMPLE_RATE)
-    return requestTranscription(wav, 'recording.wav', signal, baseUrl)
+    return requestTranscription(recorded.blob, recorded.filename, signal, baseUrl)
   }
-  const pipe = await getWhisperPipeline(onStatus)
-  if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-  onStatus?.('Transcribing…')
-  const result = await pipe(pcm16k, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: false })
-  return typeof result?.text === 'string' ? result.text.trim() : ''
+
+  if (mode === 'hosted') {
+    return runHosted()
+  }
+
+  try {
+    const pcm16k = recorded.pcm16k ?? (await decodeBlobTo16kMono(recorded.blob))
+    if (pcm16k.length < TARGET_STT_SAMPLE_RATE * 0.15) return ''
+    const pipe = await getWhisperPipeline(onStatus)
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    onStatus?.('Transcribing…')
+    const result = await pipe(pcm16k, { chunk_length_s: 30, stride_length_s: 5, return_timestamps: false })
+    return typeof result?.text === 'string' ? result.text.trim() : ''
+  } catch (err) {
+    if (signal.aborted || !hostedFallback) throw err
+    console.warn('Browser Whisper failed; falling back to hosted Whisper:', err)
+    onStatus?.('Browser Whisper unavailable — using server Whisper…')
+    return runHosted()
+  }
 }
 
 let kokoroInstancePromise: Promise<any> | null = null
@@ -251,9 +403,26 @@ export class VoicePlaybackQueue {
     this.onStatusChange = callbacks?.onStatusChange
   }
 
+  /** Unlock WebAudio synchronously inside the first user tap/click (required by iOS Safari & Android Chrome). */
+  unlock(): void {
+    try {
+      const ctx = this.ensureContext()
+      if (ctx.state === 'suspended') {
+        void ctx.resume()
+      }
+      const silent = ctx.createBuffer(1, 1, ctx.sampleRate)
+      const src = ctx.createBufferSource()
+      src.buffer = silent
+      src.connect(ctx.destination)
+      src.start(0)
+    } catch {
+      // Ignore unlock failures on non-browser environments.
+    }
+  }
+
   private ensureContext(): AudioContext {
     if (!this.context || this.context.state === 'closed') {
-      this.context = new AudioContext()
+      this.context = createAudioContext()
     }
     if (this.context.state === 'suspended') {
       void this.context.resume()

@@ -48,7 +48,7 @@ _TTS_REQUIREMENTS: tuple[str, ...] = ("faster-qwen3-tts==0.3.2", "torch")
 
 _CUDA_PYTORCH_INDEX = "https://download.pytorch.org/whl/cu130"
 
-_STT_REQUIREMENTS: tuple[str, ...] = ("transformers>=4.48", "accelerate", "torch")
+_STT_REQUIREMENTS: tuple[str, ...] = ("transformers>=4.48", "accelerate", "av>=12.0", "torch")
 _HEALTH_POLL_SECONDS = 1.0
 _STOP_TIMEOUT_SECONDS = 15.0
 

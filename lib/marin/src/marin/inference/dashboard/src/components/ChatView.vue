@@ -30,9 +30,12 @@ import {
   BROWSER_KOKORO_VOICES,
   defaultVoiceSelection,
   hasSavedVoiceSettings,
+  hasWebGpu,
+  isLikelyMobileDevice,
   loadVoiceSettings,
   MicRecorder,
   saveVoiceSettings,
+  shouldAutoUseHostedStt,
   transcribeAudio,
   VoicePlaybackQueue,
 } from '../lib/voice_engine'
@@ -77,6 +80,7 @@ const showTools = ref(false)
 const showWorkspace = ref(false)
 const showRawChat = ref(false)
 const showVllmDebug = ref(false)
+const showMobileControls = ref(false)
 const rawChat = computed(() => plainTextChat(props.conversation))
 const scroller = ref<HTMLElement | null>(null)
 const composer = ref<HTMLTextAreaElement | null>(null)
@@ -131,6 +135,8 @@ watch(
     }
     if (!audio?.stt && voiceSettings.sttMode === 'hosted') {
       voiceSettings.sttMode = 'browser'
+    } else if (!hadSavedVoiceSettings && shouldAutoUseHostedStt(audio, hasWebGpu(), isLikelyMobileDevice())) {
+      voiceSettings.sttMode = 'hosted'
     }
   },
   { immediate: true },
@@ -176,44 +182,47 @@ function stopSpeaking() {
   voiceQueue.stop()
 }
 
-async function toggleMic() {
-  voiceError.value = ''
-  // Barge-in: starting to talk immediately halts any in-progress TTS playback.
-  voiceQueue.stop()
-  if (transcribing.value) {
-    sttAbort?.abort()
-    sttAbort = null
-    transcribing.value = false
-    voiceStatus.value = ''
-    return
-  }
-  if (!recording.value) {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      voiceError.value = 'Microphone access requires a browser with MediaDevices support (HTTPS or localhost).'
-      return
-    }
-    try {
-      await micRecorder.start((rms) => {
-        micLevel.value = Math.min(1, rms * 6)
-      })
-      recording.value = true
-      voiceStatus.value = 'Listening… click mic to stop'
-    } catch (error) {
-      voiceError.value = error instanceof Error ? error.message : 'Could not access microphone.'
-    }
-    return
-  }
+const HOLD_TO_TALK_MS = 350
+let micPointerDownAt = 0
+let micStartedOnPointerDown = false
+let micStarting = false
 
+async function startMicRecording(): Promise<void> {
+  if (recording.value || micStarting) return
+  micStarting = true
+  try {
+    await micRecorder.start((rms) => {
+      micLevel.value = Math.min(1, rms * 6)
+    })
+    recording.value = true
+    voiceStatus.value = 'Listening… tap mic or release to send'
+  } catch (error) {
+    voiceError.value = error instanceof Error ? error.message : 'Could not access microphone.'
+  } finally {
+    micStarting = false
+  }
+}
+
+async function finishMicRecording(): Promise<void> {
+  if (!recording.value) return
   recording.value = false
   micLevel.value = 0
   transcribing.value = true
   sttAbort = new AbortController()
   const signal = sttAbort.signal
   try {
-    const pcm16k = await micRecorder.stop()
-    const sttMode = voiceSettings.sttMode === 'hosted' && props.audioInfo?.stt ? 'hosted' : 'browser'
-    const transcript = await transcribeAudio(pcm16k, sttMode, signal, props.baseUrl, (msg) => {
-      voiceStatus.value = msg
+    const recorded = await micRecorder.stop()
+    const autoHosted = shouldAutoUseHostedStt(props.audioInfo, hasWebGpu(), isLikelyMobileDevice())
+    const sttMode =
+      props.audioInfo?.stt && (voiceSettings.sttMode === 'hosted' || (autoHosted && !hadSavedVoiceSettings))
+        ? 'hosted'
+        : 'browser'
+    const transcript = await transcribeAudio(recorded, sttMode, signal, {
+      baseUrl: props.baseUrl,
+      hostedFallback: Boolean(props.audioInfo?.stt),
+      onStatus: (msg) => {
+        voiceStatus.value = msg
+      },
     })
     if (signal.aborted) return
     if (!transcript) {
@@ -237,6 +246,63 @@ async function toggleMic() {
     transcribing.value = false
     sttAbort = null
     voiceStatus.value = ''
+  }
+}
+
+/** Supports both tap-to-talk (tap to start, tap again to stop) and press-and-hold (hold >= 350ms, release to send). */
+function onMicPointerDown(event: PointerEvent) {
+  if (event.button !== 0 && event.pointerType === 'mouse') return
+  voiceError.value = ''
+  // Unlock WebAudio synchronously inside the user gesture for iOS Safari / Android Chrome.
+  voiceQueue.unlock()
+  // Barge-in: starting to talk immediately halts any in-progress TTS playback.
+  voiceQueue.stop()
+  if (transcribing.value) {
+    sttAbort?.abort()
+    sttAbort = null
+    transcribing.value = false
+    voiceStatus.value = ''
+    micPointerDownAt = 0
+    micStartedOnPointerDown = false
+    return
+  }
+  micPointerDownAt = Date.now()
+  if (recording.value) {
+    micStartedOnPointerDown = false
+    void finishMicRecording()
+    return
+  }
+  micStartedOnPointerDown = true
+  void startMicRecording()
+}
+
+function onMicPointerUp() {
+  if (!micStartedOnPointerDown || !micPointerDownAt) return
+  const heldMs = Date.now() - micPointerDownAt
+  micPointerDownAt = 0
+  micStartedOnPointerDown = false
+  if (heldMs >= HOLD_TO_TALK_MS && recording.value) {
+    void finishMicRecording()
+  }
+}
+
+function onMicKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  event.preventDefault()
+  voiceError.value = ''
+  voiceQueue.unlock()
+  voiceQueue.stop()
+  if (transcribing.value) {
+    sttAbort?.abort()
+    sttAbort = null
+    transcribing.value = false
+    voiceStatus.value = ''
+    return
+  }
+  if (recording.value) {
+    void finishMicRecording()
+  } else {
+    void startMicRecording()
   }
 }
 
@@ -582,9 +648,42 @@ async function complete(
       </div>
     </div>
 
-    <div v-if="composerMode !== 'external'" class="border-t border-surface-border px-4 py-3">
+    <div v-if="composerMode !== 'external'" class="border-t border-surface-border px-3 py-2.5 sm:px-4 sm:py-3">
       <div class="mx-auto max-w-3xl">
-        <div class="mb-2 flex flex-wrap items-center justify-between gap-3">
+        <!-- Mobile collapsed settings bar (<640px): keeps settings in a toggleable menu with zero horizontal scroll. -->
+        <div class="mb-2 flex items-center justify-between gap-2 sm:hidden">
+          <button
+            type="button"
+            class="flex items-center gap-1.5 rounded-lg border border-surface-border bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-text-secondary"
+            :aria-expanded="showMobileControls"
+            @click="voiceQueue.unlock(); showMobileControls = !showMobileControls"
+          >
+            <span>{{ showMobileControls ? '▾' : '▸' }}</span>
+            <span>Voice &amp; tools</span>
+          </button>
+          <div class="flex items-center gap-2">
+            <label
+              class="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-text-muted"
+              :class="{ 'text-accent': voiceSettings.speakReplies }"
+              @click="voiceQueue.unlock()"
+            >
+              <input v-model="voiceSettings.speakReplies" type="checkbox" class="h-4 w-4 accent-accent" />
+              Speak
+            </label>
+            <button
+              v-if="speaking"
+              type="button"
+              class="rounded-lg border border-status-danger/50 bg-status-danger/10 px-2.5 py-1 text-xs font-medium text-status-danger"
+              @click="stopSpeaking"
+            >
+              Stop audio
+            </button>
+          </div>
+        </div>
+        <div
+          class="mb-2 flex-wrap items-center justify-between gap-3 rounded-xl border border-surface-border bg-surface-sunken/70 p-2.5 sm:flex sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0"
+          :class="showMobileControls ? 'flex' : 'hidden sm:flex'"
+        >
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
             <button
               class="flex items-center gap-2 text-xs font-medium text-text-muted transition-colors hover:text-text-secondary"
@@ -624,11 +723,12 @@ async function complete(
               Web search
             </label>
           </div>
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
             <label
-              class="flex cursor-pointer items-center gap-2 text-xs font-medium text-text-muted"
+              class="hidden cursor-pointer items-center gap-2 text-xs font-medium text-text-muted sm:flex"
               :class="{ 'text-accent': voiceSettings.speakReplies }"
               title="Stream assistant replies aloud sentence by sentence (skips thinking blocks and tool calls)"
+              @click="voiceQueue.unlock()"
             >
               <input v-model="voiceSettings.speakReplies" type="checkbox" class="accent-accent" />
               Speak replies
@@ -638,7 +738,7 @@ async function complete(
               v-model="effectiveVoiceId"
               aria-label="Voice"
               title="Select hosted or browser fallback voice"
-              class="max-w-44 rounded-lg border border-surface-border bg-surface px-2 py-0.5 text-xs text-text outline-none transition-colors focus:border-accent"
+              class="max-w-full rounded-lg border border-surface-border bg-surface px-2 py-1 text-base text-text outline-none transition-colors focus:border-accent sm:max-w-44 sm:py-0.5 sm:text-xs"
             >
               <optgroup
                 v-if="audioInfo?.tts && audioInfo.voices.length"
@@ -658,15 +758,15 @@ async function complete(
               v-if="audioInfo?.stt"
               v-model="voiceSettings.sttMode"
               aria-label="Speech recognition backend"
-              title="Choose browser WebGPU Whisper (default) or server Whisper"
-              class="rounded-lg border border-surface-border bg-surface px-2 py-0.5 text-xs text-text outline-none transition-colors focus:border-accent"
+              title="Choose browser WebGPU Whisper or server Whisper (mobile defaults to server Whisper)"
+              class="max-w-full rounded-lg border border-surface-border bg-surface px-2 py-1 text-base text-text outline-none transition-colors focus:border-accent sm:py-0.5 sm:text-xs"
             >
               <option value="browser">Mic: Browser Whisper</option>
               <option value="hosted">Mic: Server Whisper</option>
             </select>
             <button
               v-if="speaking"
-              class="flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent transition-colors hover:border-status-danger hover:bg-status-danger/10 hover:text-status-danger"
+              class="hidden items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent transition-colors hover:border-status-danger hover:bg-status-danger/10 hover:text-status-danger sm:flex"
               title="Stop speaking (barge-in)"
               @click="stopSpeaking"
             >
@@ -687,11 +787,11 @@ async function complete(
         </div>
         <div
           v-if="voiceStatus || voiceError"
-          class="mb-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-xs"
+          class="mb-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
           :class="voiceError ? 'bg-status-danger/10 text-status-danger' : 'bg-surface-sunken text-text-secondary'"
         >
-          <span>{{ voiceError || voiceStatus }}</span>
-          <button v-if="voiceError" class="text-[0.7rem] underline" @click="voiceError = ''">Dismiss</button>
+          <span class="min-w-0 break-words">{{ voiceError || voiceStatus }}</span>
+          <button v-if="voiceError" class="shrink-0 text-[0.7rem] underline" @click="voiceError = ''">Dismiss</button>
         </div>
         <div v-if="showTools" class="mb-3">
           <textarea
@@ -700,7 +800,7 @@ async function complete(
             :disabled="busy"
             spellcheck="false"
             placeholder="def lookup(value: str) -> dict[str, str]:&#10;    &quot;&quot;&quot;Describe the tool.&quot;&quot;&quot;&#10;    return {&quot;value&quot;: value}"
-            class="w-full resize-y rounded-xl border border-surface-border bg-surface-sunken px-3 py-2 font-mono text-xs leading-relaxed text-text outline-none transition-colors focus:border-accent disabled:opacity-60"
+            class="w-full resize-y rounded-xl border border-surface-border bg-surface-sunken px-3 py-2 font-mono text-base leading-relaxed text-text outline-none transition-colors focus:border-accent disabled:opacity-60 sm:text-xs"
             @input="emit('persist')"
           ></textarea>
           <p class="mt-1 text-[0.7rem] text-text-muted">
@@ -720,36 +820,41 @@ async function complete(
             v-model="draft"
             rows="1"
             :placeholder="`Message…${COMPOSER_HINT}`"
-            class="max-h-50 min-h-10 flex-1 resize-none rounded-xl border border-surface-border bg-surface-raised px-3.5 py-2.5 text-[0.925rem] leading-relaxed text-text outline-none transition-colors focus:border-accent"
+            class="max-h-50 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-surface-border bg-surface-raised px-3.5 py-2.5 text-base leading-relaxed text-text outline-none transition-colors focus:border-accent sm:min-h-10 sm:text-[0.925rem]"
             @input="resizeComposer"
             @keydown="onKeydown"
           ></textarea>
           <button
             type="button"
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors"
+            data-testid="mic-button"
+            class="flex h-14 w-14 shrink-0 touch-none select-none items-center justify-center rounded-full border-2 shadow-sm transition-all sm:h-11 sm:w-11 sm:rounded-xl sm:border"
             :class="
               recording
-                ? 'border-status-danger bg-status-danger/15 text-status-danger'
+                ? 'scale-105 border-status-danger bg-status-danger text-white'
                 : transcribing
-                  ? 'border-accent bg-accent/10 text-accent'
-                  : 'border-surface-border text-text-secondary hover:border-accent hover:text-accent'
+                  ? 'border-accent bg-accent/15 text-accent'
+                  : 'border-accent/60 bg-accent/10 text-accent hover:bg-accent hover:text-surface'
             "
             :title="
               recording
-                ? 'Stop recording and transcribe'
+                ? 'Tap or release to stop and send'
                 : transcribing
-                  ? 'Cancel transcription'
+                  ? 'Tap to cancel transcription'
                   : speaking
-                    ? 'Speak (interrupts audio)'
-                    : 'Voice input (Browser Whisper WebGPU)'
+                    ? 'Tap or hold to speak (interrupts audio)'
+                    : 'Tap to talk or press and hold'
             "
             :aria-label="recording ? 'Stop recording' : 'Start voice input'"
-            @click="toggleMic"
+            @pointerdown.prevent="onMicPointerDown"
+            @pointerup="onMicPointerUp"
+            @pointercancel="onMicPointerUp"
+            @keydown="onMicKeydown"
+            @contextmenu.prevent
           >
-            <svg v-if="recording" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
+            <svg v-if="recording" class="h-5 w-5 sm:h-4 sm:w-4" viewBox="0 0 24 24" fill="currentColor">
               <rect x="6" y="6" width="12" height="12" rx="2" />
             </svg>
-            <svg v-else class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg v-else class="h-6 w-6 sm:h-5 sm:w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="2" width="6" height="12" rx="3" />
               <path d="M5 10a7 7 0 0 0 14 0" />
               <path d="M12 19v3m-3 0h6" />
@@ -757,18 +862,18 @@ async function complete(
           </button>
           <button
             v-if="busy"
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-surface-border text-text-secondary transition-colors hover:border-status-danger hover:text-status-danger"
+            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-surface-border text-text-secondary transition-colors hover:border-status-danger hover:text-status-danger sm:h-11 sm:w-11"
             title="Stop generating"
             @click="stopStreaming"
           >
-            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
           </button>
           <button
             v-else
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-surface transition-colors hover:bg-accent-hover disabled:opacity-40"
+            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-accent text-surface transition-colors hover:bg-accent-hover disabled:opacity-40 sm:h-11 sm:w-11"
             :disabled="!draft.trim()"
             title="Send"
-            @click="send()"
+            @click="voiceQueue.unlock(); send()"
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M12 19V5m-6 6 6-6 6 6" />
