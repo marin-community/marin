@@ -91,6 +91,7 @@ ones stay out of `final/`.
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 | [ultradata_rl_2609.py](ultradata_rl_2609.py) | openbmb/UltraData-RL-2609 Math and Knowledge configs: the source prompt and its reference answer, with the verifyit math comparator grading Math and the standard reference judge returning the verdict for Knowledge. Both are private-always, because the card forbids reposting or re-hosting its artifacts without written permission. |
 | [lc_ordinality/tasks.py](lc_ordinality/tasks.py) | The cleared `marin-logbooks#195` long-context ordinal binding release as two populations: the 8,000-row training split and the 600-row held-out evaluation split. Each row's own accepted answers bind a verifyit `ExactSpec`, graded in process; the golden control is the row's answer and the empty reply scores zero. |
+| [chip_sim/](chip_sim/) | Chip-synthesis sources, each in its own subdirectory: riscv-formal's RV32I instruction models, Ibex's vendored SECDED assertion bundles, the EPFL combinational circuits and OpenABC-D's initial netlists. Formal tasks are graded by an SBY proof in the `chip-synthesis` image; synthesis tasks by an ABC equivalence check plus a required LUT-6 size or depth improvement. |
 
 ## Judge-graded sources
 
