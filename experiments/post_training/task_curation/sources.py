@@ -81,6 +81,9 @@ from experiments.post_training.task_curation.datasets.lean import numina as lean
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.physical_engineerings_last_exam import (
+    tasks as physical_engineerings_last_exam,
+)
 from experiments.post_training.task_curation.datasets.polaris import tasks as polaris
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
@@ -152,6 +155,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_puzzles.sources(),
         *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),
+        *physical_engineerings_last_exam.sources(),
         *lean_numina.sources(),
         *lean_goedel_prover_v3.sources(),
         *arc.sources(),
