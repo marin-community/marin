@@ -205,15 +205,22 @@ def _classify_start_probe_failure(error: BaseException) -> str:
 
 
 class DaytonaStartProber:
-    """Measure the admitted Daytona machine through Shellbox and TaskCompendium setup."""
+    """Measure an admitted Sandbox machine through Shellbox and TaskCompendium setup."""
 
-    def __init__(self, factory: MachineFactory, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        factory: MachineFactory,
+        *,
+        backend: Backend = Backend.DAYTONA,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._factory = factory
+        self._backend = backend
         self._clock = clock
 
     async def _probe_async(self, target: BackendStartTarget) -> BackendStartProbeResult:
         result = BackendStartProbeResult.unprobed(target)
-        if target.backend != Backend.DAYTONA.value:
+        if target.backend != self._backend.value:
             return result
 
         started = self._clock()
@@ -247,14 +254,14 @@ class DaytonaStartProber:
                     status="start_failed",
                     startup_seconds=self._clock() - started,
                     failure_class=INFRA_FAILURE_CLASS,
-                    error=str(error) or "Daytona never started the sandbox within the declared startup timeout",
+                    error=str(error) or f"{self._backend.value} never started the machine within the declared startup timeout",
                 )
             return replace(
                 result,
                 status="timeout_undersized",
                 startup_seconds=self._clock() - started,
                 failure_class="startup_timeout",
-                error=str(error) or "Daytona startup exceeded the declared timeout",
+                error=str(error) or f"{self._backend.value} startup exceeded the declared timeout",
             )
         except (RuntimeError, UnsupportedMachineSpec) as error:
             return replace(

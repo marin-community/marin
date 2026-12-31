@@ -106,6 +106,32 @@ DEFAULT_LOCAL_HOST_RUNTIME = MachineRuntimeSpec(
     startup_timeout=600,
     cleanup_timeout=60,
 )
+DEFAULT_LOCAL_IMAGE_RUNTIME = MachineRuntimeSpec(
+    cpus=2,
+    memory_mb=4096,
+    storage_mb=None,
+    gpus=0,
+    network=NetworkPolicy.ALLOW,
+    startup_timeout=3600,
+    cleanup_timeout=120,
+)
+"""The LOCAL image runtime, which charges memory to the pod's cgroups and allocates no disk."""
+
+
+class DiskAdmission(StrEnum):
+    """How an admission profile treats a declared disk size the backend cannot enforce."""
+
+    HONOR = "honor"
+    IGNORE = "ignore"
+    """Drop the declared disk size, for a backend with no quota until #14048 lands."""
+
+
+class EgressCutoff(StrEnum):
+    """How an admission profile treats ``offline_after_setup``, which blocks egress once setup passes."""
+
+    HONOR = "honor"
+    TOLERATE = "tolerate"
+    """Admit an environment whose backend cannot cut egress, when the pod's own egress rule is the boundary."""
 
 
 @dataclass(frozen=True)
@@ -123,12 +149,32 @@ class ShellboxAdmissionProfile:
             Backend.LOCAL: DEFAULT_LOCAL_HOST_RUNTIME,
         }
     )
+    disk: DiskAdmission = DiskAdmission.HONOR
+    egress_cutoff: EgressCutoff = EgressCutoff.HONOR
 
 
 DEFAULT_ADMISSION_PROFILES: tuple[ShellboxAdmissionProfile, ...] = (
     ShellboxAdmissionProfile(platform=TargetPlatform.AMD64),
     ShellboxAdmissionProfile(platform=TargetPlatform.ARM64),
 )
+
+LOCAL_ADMISSION_PROFILES: tuple[ShellboxAdmissionProfile, ...] = (
+    ShellboxAdmissionProfile(
+        platform=TargetPlatform.AMD64,
+        backends=(Backend.LOCAL,),
+        default_image_runtime=DEFAULT_LOCAL_IMAGE_RUNTIME,
+        default_verifier_image_runtime=DEFAULT_LOCAL_IMAGE_RUNTIME,
+        runtime_by_backend={Backend.LOCAL: DEFAULT_LOCAL_HOST_RUNTIME},
+        disk=DiskAdmission.IGNORE,
+        egress_cutoff=EgressCutoff.TOLERATE,
+    ),
+)
+"""The profiles a wave that runs its machines on the LOCAL backend admits against.
+
+LOCAL enforces no disk quota and cannot cut a running machine's egress, so a declared disk size or
+``offline_after_setup`` is dropped here rather than failing admission. The wave that uses these
+profiles runs its trials inside one pod whose own egress rule bounds what a machine reaches.
+"""
 
 
 @dataclass(frozen=True)
@@ -545,6 +591,16 @@ class _AdmittedEnvironment:
     requirements: EnvironmentRequirements
 
 
+def _admission_environment(env_dict: Mapping[str, Any], profile: ShellboxAdmissionProfile) -> Mapping[str, Any]:
+    """Drop a declared disk size or egress cutoff the profile's backend cannot honor."""
+    normalized = dict(env_dict)
+    if profile.disk is DiskAdmission.IGNORE:
+        normalized.pop("storage_mb", None)
+    if profile.egress_cutoff is EgressCutoff.TOLERATE:
+        normalized.pop("offline_after_setup", None)
+    return normalized
+
+
 def _check_environment_admission(
     *,
     task_id: str,
@@ -552,6 +608,7 @@ def _check_environment_admission(
     env_dict: Mapping[str, Any],
     profile: ShellboxAdmissionProfile,
 ) -> tuple[_AdmittedEnvironment | None, AdmissionFailure | None]:
+    env_dict = _admission_environment(env_dict, profile)
     raw_required_backend = env_dict.get("required_backend")
     required_backend: Backend | None = None
     if raw_required_backend is not None:

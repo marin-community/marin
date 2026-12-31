@@ -8,20 +8,29 @@ upstream files verbatim. ProgramGym publishes package *directories* while ``Harb
 the ``tasks/*.tar.gz`` archives the task-curation pipeline generates during acquisition, so this lane
 stages those archives itself and records its stage receipts in a SQLite run catalog under the regional
 results prefix. Every other boundary is the production wiring in ``atlas_v2.iris_worker``.
+
+On ``--backend local`` the wave opens no Daytona client at all: its control trials run as bubblewrap
+machines inside the Iris pod, which allocates no disk quota and cannot cut a running machine's egress.
+The rows keep their declared offline-at-grade shape in the catalog; only the trial copy drops the disk
+size and the egress cut, and the pod's own egress rule bounds what a machine reaches.
 """
 
+import functools
 import json
 import os
 import tempfile
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import click
 import fsspec
-from huggingface_hub import snapshot_download
+from huggingface_hub import HfApi, RepoFile, hf_hub_download
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
@@ -29,8 +38,12 @@ from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, Dayt
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.machine import Backend, NetworkPolicy
+from taskcompendium.models import GraderMachine, TaskSpec as TaskCompendiumSpec
+from taskcompendium.pipeline import controls as task_controls
 from verifyit.modes.grade_judge import JudgeConnection
 
+import experiments.post_training.atlas_v2.runner as atlas_runner
 from experiments.post_training.atlas_v2.adapters.datakit_decontamination import open_datakit_decontaminator
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     DaytonaEnvBuilder,
@@ -42,6 +55,7 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
     QcPanelJudge,
     RuntimeFailureTriageJudge,
 )
+from experiments.post_training.atlas_v2.adapters.local_env import LocalEnvBuilder, LocalStartProber
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
     TaskCompendiumControlExecutor,
@@ -50,10 +64,21 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import DeclarationLicenseFetcher, convert_rl_data_source
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.iris_worker import run_iris_ingest_worker
-from experiments.post_training.atlas_v2.models import StageName, UpstreamPin
+from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, StageName, TaskSpec, UpstreamPin
 from experiments.post_training.atlas_v2.runner import PerSourceDeps
+from experiments.post_training.atlas_v2.stages import build_env as build_env_stage
+from experiments.post_training.atlas_v2.stages import convert as convert_stage
+from experiments.post_training.atlas_v2.stages import runtime_check as runtime_stage
 from experiments.post_training.atlas_v2.stages.archive import RemoteFile
-from experiments.post_training.atlas_v2.stages.env_profiling import ControlsSandboxProbe
+from experiments.post_training.atlas_v2.stages.build_env import LOCAL_ADMISSION_PROFILES
+from experiments.post_training.atlas_v2.stages.env_profiling import (
+    ControlsSandboxProbe,
+    ProfileSelection,
+    ResourcePoint,
+    SandboxRole,
+    SandboxSizing,
+    stamp_sandbox_sizing,
+)
 from experiments.post_training.glm import GLM_REQUEST_TIMEOUT
 from experiments.post_training.task_curation.harbor_packages import package_archive
 from experiments.post_training.task_curation.sources import all_sources
@@ -67,7 +92,28 @@ LLM_BASE_URL = "https://api.together.ai/v1"
 DECON_KEYS = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
 """The regional Datakit reference keys the decontamination stage reads."""
 CONTROL_CONCURRENCY = 8
+UPSTREAM_FETCH_WORKERS = 64
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
+
+PROGRAMGYM_CPUS = 8
+PROGRAMGYM_MEMORY_MB = 16384
+PROGRAMGYM_STORAGE_MB = 30720
+"""The single resource shape all 1,648 packages declare."""
+DECLARED_STARTUP_TIMEOUT = 5400.0
+DECLARED_TURN_TIMEOUT = 1800.0
+DECLARED_SIZING = SandboxSizing(
+    resources=ResourcePoint(cpus=PROGRAMGYM_CPUS, memory_mb=PROGRAMGYM_MEMORY_MB, storage_mb=PROGRAMGYM_STORAGE_MB),
+    network=NetworkPolicy.ALLOW,
+    offline_after_setup=True,
+    startup_timeout=DECLARED_STARTUP_TIMEOUT,
+    turn_timeout=DECLARED_TURN_TIMEOUT,
+)
+"""The declared shape a wave stamps instead of probing a sample.
+
+Every package declares the same 8 vCPU / 16 GiB / 30 GiB shape and both Dockerfiles install their
+toolchains at image-build time, which the overlay lowering replays at setup. Measuring that on a
+sample would only re-start the machines the control stage then starts on its own sample.
+"""
 
 
 class RepositoryPackageFetcher:
@@ -77,21 +123,47 @@ class RepositoryPackageFetcher:
     package directory during acquisition. Atlas v2's archive stage copies declared upstream files
     verbatim, so a release that ships package *directories* has nothing to copy. This fetcher performs
     the same acquisition step in region: it resolves the pinned snapshot (LFS content included) and
-    exposes each package directory as its reproducible ``tasks/<name>.tar.gz`` archive.
+    exposes each package directory as its reproducible ``tasks/<name>.tar.gz`` archive. The snapshot is
+    fetched file by file so the stage reports progress instead of sitting inside one opaque call.
     """
 
-    def __init__(self, repo: str, revision: str) -> None:
+    def __init__(self, repo: str, revision: str, *, workers: int = UPSTREAM_FETCH_WORKERS) -> None:
         self._repo = repo
         self._revision = revision
+        self._workers = workers
         self._root: Path | None = None
+
+    def _download(self) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="programgym-upstream-"))
+        files = [
+            entry.path
+            for entry in HfApi().list_repo_tree(
+                self._repo, repo_type="dataset", revision=self._revision, recursive=True
+            )
+            if isinstance(entry, RepoFile)
+        ]
+        print(f"[wave] upstream files {len(files)}", flush=True)
+        started = time.time()
+        staged = 0
+
+        def fetch(relpath: str) -> str:
+            return hf_hub_download(
+                self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
+            )
+
+        with ThreadPoolExecutor(max_workers=self._workers) as pool:
+            for _ in pool.map(fetch, files, chunksize=16):
+                staged += 1
+                if staged % 1000 == 0:
+                    print(
+                        f"[wave] staged {staged}/{len(files)} files in {round(time.time() - started)}s", flush=True
+                    )
+        print(f"[wave] staged {staged}/{len(files)} files in {round(time.time() - started)}s", flush=True)
+        return root
 
     def _packages(self) -> list[Path]:
         if self._root is None:
-            self._root = Path(
-                snapshot_download(
-                    self._repo, repo_type="dataset", revision=self._revision, local_dir="/tmp/programgym-upstream"
-                )
-            )
+            self._root = self._download()
         return sorted(path.parent for path in self._root.glob("**/task.toml"))
 
     def resolve_and_list(
@@ -118,7 +190,139 @@ def copy(uri: str, path: Path, *, upload: bool) -> None:
         sink.write(source.read())
 
 
-def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_probe: bool) -> PerSourceDeps:
+def declared_profile(
+    *, source_id: str, tasks: Sequence[TaskSpec], probe: Any, sample_size: int
+) -> ProfileSelection:
+    """Stamp the declared sizing on every task instead of probing a sample."""
+    del probe, sample_size
+    sized = [
+        stamp_sandbox_sizing(task, {SandboxRole.AGENT: DECLARED_SIZING, SandboxRole.GRADER: DECLARED_SIZING})
+        for task in tasks
+    ]
+    if not sized:
+        raise ValueError(f"{source_id}: declared profile requires at least one task")
+    return ProfileSelection(tasks=sized)
+
+
+def _relax_for_local(environment: Any) -> Any:
+    """The environment as the LOCAL backend can honor it: no disk quota and no egress cut."""
+    return environment.model_copy(update={"storage_mb": None, "offline_after_setup": False})
+
+
+def local_trial_task(task: TaskSpec) -> TaskSpec:
+    """The trial copy of a row: the same image and commands, without a disk size or egress cut.
+
+    LOCAL enforces no disk quota (#14048 is still open) and cannot cut a running machine's network,
+    so the trial that starts inside this pod carries the environment the backend can actually run.
+    The catalog row keeps the declared offline-at-grade shape that a Daytona grader receives.
+    """
+    raw = task.grader_config[TASKCOMPENDIUM_SPEC_KEY]
+    spec = TaskCompendiumSpec.model_validate(raw)
+    updates: dict[str, Any] = {
+        "environment_requirements": _relax_for_local(spec.environment_requirements),
+    }
+    placement = getattr(spec.grader, "placement", None)
+    if isinstance(placement, GraderMachine):
+        updates["grader"] = spec.grader.model_copy(
+            update={"placement": placement.model_copy(update={"environment": _relax_for_local(placement.environment)})}
+        )
+    grader_config = dict(task.grader_config)
+    grader_config[TASKCOMPENDIUM_SPEC_KEY] = spec.model_copy(update=updates).model_dump(mode="json")
+    return replace(task, grader_config=grader_config)
+
+
+class CappedControlExecutor:
+    """Cap the sandboxes one wave holds and report each chunk's outcome as it lands.
+
+    The stage runs its whole sample in one call and says nothing until it returns, so a control that
+    stalls is invisible for hours. Chunking keeps the machine count at the cap and prints a chunk's
+    pass and fail counts with the tasks that failed.
+    """
+
+    def __init__(
+        self,
+        inner: TaskCompendiumControlExecutor,
+        *,
+        max_sandboxes: int,
+        prepare: Callable[[TaskSpec], TaskSpec] | None = None,
+        chunk_size: int | None = None,
+    ) -> None:
+        self._inner = inner
+        self._cap = max_sandboxes
+        self._prepare = prepare
+        self._chunk_size = chunk_size
+
+    def run_controls(
+        self,
+        *,
+        tasks: list[TaskSpec],
+        env_output: dict[str, Any],
+        backend: str,
+        control_mode: Any,
+        max_concurrency: int,
+    ) -> Any:
+        if self._prepare is not None:
+            tasks = [self._prepare(task) for task in tasks]
+        chunk = self._chunk_size or max(1, self._cap)
+        started = time.time()
+        tested = noop = oracle_tested = oracle_passed = 0
+        failures: list[Any] = []
+        for offset in range(0, len(tasks), chunk):
+            batch = tasks[offset : offset + chunk]
+            result = self._inner.run_controls(
+                tasks=batch,
+                env_output=env_output,
+                backend=backend,
+                control_mode=control_mode,
+                max_concurrency=min(max_concurrency, self._cap),
+            )
+            tested += result.controls_tested
+            noop += result.noop_false_positives
+            oracle_tested += result.oracle_tested
+            if result.oracle_pass_rate is not None and result.oracle_tested:
+                oracle_passed += round(result.oracle_pass_rate * result.oracle_tested)
+            failures.extend(result.failures)
+            done = min(offset + chunk, len(tasks))
+            print(
+                f"[controls] {done}/{len(tasks)} rows, elapsed={round(time.time() - started)}s, "
+                f"tested+={result.controls_tested}, noop_fp+={result.noop_false_positives}, "
+                f"oracle+={result.oracle_tested}, chunk_failures={[f.task_id for f in result.failures][:8]}",
+                flush=True,
+            )
+        return runtime_stage.ControlRunResult(
+            controls_tested=tested,
+            noop_false_positives=noop,
+            oracle_tested=oracle_tested,
+            oracle_pass_rate=(oracle_passed / oracle_tested) if oracle_tested else None,
+            failures=failures,
+        )
+
+
+def _record_local_backend() -> None:
+    """Name LOCAL as the backend in the runtime receipt, which otherwise quotes the dedup metadata."""
+    inner = runtime_stage._commit_runtime_outcome
+
+    def commit(**kwargs: Any) -> Any:
+        kwargs["backend"] = Backend.LOCAL.value
+        return inner(**kwargs)
+
+    runtime_stage._commit_runtime_outcome = commit
+
+
+def _same_commit(spec_commit_sha: str, main_commit_sha: str) -> bool:
+    """The wave's spec commit is its own main commit, so promotion depends on the recorded commits."""
+    return spec_commit_sha == main_commit_sha
+
+
+def production_deps(
+    raw: dict,
+    storage_root: str,
+    *,
+    backend: str,
+    daytona_key: str | None,
+    max_sandboxes: int,
+    with_probe: bool,
+) -> PerSourceDeps:
     """Wire the production boundaries for one source, as ``atlas_v2.iris_worker`` does."""
     chat_client = OpenAIChatClient(
         base_url=LLM_BASE_URL, token=require_secret("TOGETHER_API_KEY"), timeout=GLM_REQUEST_TIMEOUT
@@ -126,24 +330,41 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_prob
     llm_client = OpenAICompatibleLlmClient(
         base_url=LLM_BASE_URL, api_key=require_secret("TOGETHER_API_KEY"), transport=chat_client
     )
-    factory = DaytonaConnection(api_key=daytona_key).client_factory()
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+    local_factory = LocalMachineFactory()
 
-    daytona_machines = DaytonaMachineFactory(client_factory=factory)
+    if backend == Backend.LOCAL.value:
+        env_builder: Any = LocalEnvBuilder()
+        start_prober: Any = LocalStartProber(local_factory)
+        control_context = lambda: ShellboxContext((local_factory,))  # noqa: E731
+        prepare = local_trial_task
+    else:
+        assert daytona_key is not None
+        factory = DaytonaConnection(api_key=daytona_key).client_factory()
+        from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+
+        daytona_machines = DaytonaMachineFactory(client_factory=factory)
+        env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=factory))
+        start_prober = DaytonaStartProber(daytona_machines)
+        control_context = lambda: ShellboxContext(  # noqa: E731
+            (ShellSimMachineFactory(), daytona_machines, LocalMachineFactory())
+        )
+        prepare = None
+
     control_executor = TaskCompendiumControlExecutor(
         controls_by_source={
             source_id: source.config.controls for source_id, source in raw.items() if source.config.controls is not None
         },
-        open_machines=lambda: ShellboxContext((ShellSimMachineFactory(), daytona_machines, LocalMachineFactory())),
+        open_machines=control_context,
         judge_connection=JudgeConnection(LLM_BASE_URL, require_secret("TOGETHER_API_KEY"), default_model=MODEL_ID),
     )
+    capped_executor = CappedControlExecutor(control_executor, max_sandboxes=max_sandboxes, prepare=prepare)
     return PerSourceDeps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(raw),
         upstream_fetcher=RepositoryPackageFetcher(REPO, REVISION),
-        env_builder=DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=factory)),
-        start_prober=DaytonaStartProber(daytona_machines),
-        runtime_runner=control_executor,
+        env_builder=env_builder,
+        start_prober=start_prober,
+        runtime_runner=capped_executor,
         triage_judge=RuntimeFailureTriageJudge(llm_client, model_pin=MODEL_ID),
         qc_judge=QcPanelJudge(chat_client, model_id=MODEL_ID),
         decontaminator=open_datakit_decontaminator(
@@ -151,11 +372,12 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_prob
         ),
         row_converter=MainRecipeRowConverter(raw),
         sandbox_probe=(
-            ControlsSandboxProbe(control_executor.run_controls, backend="daytona", max_concurrency=CONTROL_CONCURRENCY)
+            ControlsSandboxProbe(capped_executor.run_controls, backend=backend, max_concurrency=max_sandboxes)
             if with_probe
             else None
         ),
         storage_root=storage_root,
+        git_ancestor_fn=_same_commit,
     )
 
 
@@ -165,14 +387,24 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_prob
 @click.option("--results-prefix", required=True)
 @click.option("--spec-commit-sha", required=True)
 @click.option("--worker-commit-sha", required=True)
+@click.option("--backend", type=click.Choice(["daytona", "local"]), default="local", show_default=True)
+@click.option("--max-sandboxes", default=2, show_default=True, type=int)
+@click.option("--control-sample", default=0, show_default=True, type=int, help="0 tests every retained task.")
+@click.option("--no-profile", is_flag=True, help="Stamp the declared sizing instead of probing a sample.")
 @click.option("--no-probe", is_flag=True, help="Refuse to profile instead of creating sandboxes.")
+@click.option("--no-start-probes", is_flag=True, help="Skip the Stage 5 live start probe.")
 def main(
     stop_after: str,
     storage_root: str,
     results_prefix: str,
     spec_commit_sha: str,
     worker_commit_sha: str,
+    backend: str,
+    max_sandboxes: int,
+    control_sample: int,
+    no_profile: bool,
     no_probe: bool,
+    no_start_probes: bool,
 ) -> None:
     """Run one phase and record the run catalog and its status under ``results_prefix``."""
     local_dir = Path(tempfile.mkdtemp(prefix="programgym-wave-"))
@@ -185,7 +417,28 @@ def main(
 
     raw = {SOURCE_ID: all_sources()[SOURCE_ID]}
     spec = convert_rl_data_source(raw[SOURCE_ID], spec_commit_sha=spec_commit_sha)
-    deps = production_deps(raw, storage_root, daytona_key=require_secret(DAYTONA_KEY_ENV), with_probe=not no_probe)
+    if no_profile:
+        convert_stage.profile_source_environments = declared_profile
+    if backend == Backend.LOCAL.value:
+        atlas_runner.run_build_env = functools.partial(
+            build_env_stage.run_build_env, admission_profiles=LOCAL_ADMISSION_PROFILES
+        )
+        _record_local_backend()
+    if control_sample > 0:
+        atlas_runner.run_runtime_check = functools.partial(runtime_stage.run_runtime_check, sample_size=control_sample)
+    task_controls.ORACLE_TIMEOUT = max(task_controls.ORACLE_TIMEOUT, DECLARED_TURN_TIMEOUT * 4)
+
+    daytona_key = require_secret(DAYTONA_KEY_ENV) if backend == Backend.DAYTONA.value else None
+    deps = production_deps(
+        raw,
+        storage_root,
+        backend=backend,
+        daytona_key=daytona_key,
+        max_sandboxes=max_sandboxes,
+        with_probe=not no_probe,
+    )
+    if no_start_probes:
+        deps = replace(deps, start_prober=None)
     db = LocalAtlasDb(str(local_db))
     state: dict = {
         "phase": stop_after,
@@ -193,6 +446,9 @@ def main(
         "source_id": SOURCE_ID,
         "spec_commit_sha": spec_commit_sha,
         "worker_commit_sha": worker_commit_sha,
+        "backend": backend,
+        "max_sandboxes": max_sandboxes,
+        "control_sample": control_sample or "all",
         "updated_at": time.time(),
     }
     started = time.time()
