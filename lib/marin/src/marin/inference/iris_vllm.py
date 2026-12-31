@@ -217,11 +217,26 @@ def _wait_for_coordinator_state(
     check_alive: Callable[[], None] | None = None,
     maximum_poll_seconds: float = _MAX_POLL_SECONDS,
 ) -> _GangState:
+    def read_state(client: ActorClient) -> _GangState:
+        try:
+            if check_alive is not None:
+                check_alive()
+        except RuntimeError as exited:
+            # The leader may have requested shutdown before or during the health check.
+            # Confirm once so a dead follower bypasses the coordinator retry loop.
+            try:
+                state = client.state()
+            except ConnectError as error:
+                raise exited from error
+            if state is not _GangState.STOPPING:
+                raise
+            return state
+        return client.state()
+
     return _poll_coordinator(
         launch,
-        lambda client: client.state(),
+        read_state,
         lambda state: state in states,
-        check_alive=check_alive,
         maximum_poll_seconds=maximum_poll_seconds,
     )
 

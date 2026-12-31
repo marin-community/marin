@@ -19,6 +19,8 @@ _WHITESPACE = re.compile(r"\s+")
 _MATH_DELIMITERS = ((r"\[", r"\]"), (r"\(", r"\)"), ("$$", "$$"), ("$", "$"))
 _DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
 _LATEX_BRACE = re.compile(r"\\.|[{}]")
+_ESCAPED_SUFFIX = re.compile(r"(?:^|[^\\])(?:\\\\)*\\$")
+_INVISIBLE_DELIMITER = re.compile(r"\\(?:left|right|middle|(?:big|Big|bigg|Bigg)[lrm]?)\s*\.$")
 
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
 _CLAIM_VERB = r"\s+(?:is|equals)(?:\b|(?=__))"
@@ -179,12 +181,25 @@ def final_math_claim(line: str) -> str:
     elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
         line = line[counting.start(1) : counting.end(1)]
 
-    return unwrap_bold_answer(line).removesuffix(".").rstrip()
+    return strip_trailing_sentence_punctuation(unwrap_bold_answer(line), ".")
 
 
 def collapse_whitespace(text: str) -> str:
     """Every run of whitespace becomes a single space, and the result is stripped."""
     return _WHITESPACE.sub(" ", text).strip()
+
+
+def strip_trailing_sentence_punctuation(text: str, punctuation: str = ".,") -> str:
+    """Drop one trailing sentence mark, keeping ellipses, LaTeX escapes, and invisible delimiters."""
+    value = text.strip()
+    if not value or value[-1] not in punctuation:
+        return value
+    if _ESCAPED_SUFFIX.search(value[:-1]) or _INVISIBLE_DELIMITER.search(value):
+        return value
+    stem = value[:-1].rstrip()
+    if stem and stem[-1] in ".," and not _ESCAPED_SUFFIX.search(stem[:-1]):
+        return value
+    return stem
 
 
 def strip_math_delimiters(text: str) -> str:

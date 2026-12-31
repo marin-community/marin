@@ -23,6 +23,23 @@ Snowball and Mochi read the Snowball 100K training lock and the EvalLite
 evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
 includes its run evidence.
 
+## Source collapse
+
+The cross-source duplicate map also decides which sources Atlas folds under a
+canonical parent. `experiments/post_training/task_curation/cross_source_dedup.py`
+attributes every duplicate task to the canonical source that holds it, and
+`taskcompendium.source_fingerprints.collapse_contained_sources` folds a source
+under the owner that holds at least `CONTAINMENT_COLLAPSE_THRESHOLD` (0.95) of
+its tasks, electing one canonical parent per containment component. The fold is
+written to `atlas_v2_duplicate_groups`, the table the catalog already nests rows
+with, so a folded source keeps its own row for provenance and stops counting as
+a separate Available source.
+
+Selection consumes the same map through `DuplicateMapIndex`; bind it with
+`task_selection_step(curated, recipe, duplicate_map=step)`. The rule, the API
+surface, the drift `collapsed_sources` bucket and the operational commands are in
+the [Atlas reference](../../../docs/references/rl-data-atlas.md#collapsed-duplicate-sources).
+
 ## Local conversion loop
 
 From the repository root:

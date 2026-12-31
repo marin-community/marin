@@ -25,10 +25,12 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
+    PlainText,
     ResourceGroups,
     RewardFile,
     ScriptGrader,
     Source,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     VerifierArtifact,
@@ -313,6 +315,29 @@ def test_harbor_public_staging_preserves_submitted_edits(normalized_row, tmp_pat
     submitted.unlink()
     subprocess.run(command, check=True)
     assert not submitted.exists()
+
+
+def test_harbor_emits_a_stated_format_text_task_without_appending_an_instruction(normalized_row):
+    """A source that owns its answer contract exports the same text as a plain-text declaration."""
+    _, original = normalized_row
+    source = original.source.model_copy(update={"dataset": "generic"})
+
+    def exported_instruction(answer_format) -> str:
+        task = answer_task(
+            RawRow("fixture", source, {}),
+            prompt="Give the answer.",
+            spec=ExactSpec(expected=("gold",)),
+            answer_format=answer_format,
+        )
+        record = harbor_record(
+            {"task_json": task.model_dump_json(), "source_row": task.source.row, "original_path": "fixture-task"},
+            fallback_actor_image=BASE_IMAGE,
+            grader_image=GRADER_IMAGE,
+            family="fixture",
+        )
+        return archive_files(record.task_binary)["instruction.md"].decode()
+
+    assert exported_instruction(StatedFormat()) == exported_instruction(PlainText())
 
 
 @pytest.mark.parametrize(
