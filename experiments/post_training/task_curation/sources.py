@@ -76,6 +76,7 @@ from experiments.post_training.task_curation.datasets.chip_sim.openmm_md import 
 from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry import tasks as pyscf_chemistry
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
+from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
@@ -167,6 +168,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *litmus.sources(),
         *litmus_v03.sources(),
         *lang_gap_multilingual.sources(),
+        *lc_ordinality.sources(),
         *workplace.sources(),
         *facet_terminal.sources(),
         *fineenvs_repo2rlenv.sources(),
