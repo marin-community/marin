@@ -9,6 +9,7 @@ type, which a driver could not load.
 """
 
 import logging
+from functools import partial
 from pathlib import Path
 
 import click
@@ -27,7 +28,10 @@ from experiments.evaluation.benchmarks.environments import (
     MATH_JUDGE_GRADER,
     PYTHON_GRADER,
 )
-from experiments.post_training.task_curation.datasets.environments import BUILDABLE_ENVIRONMENTS
+from experiments.post_training.task_curation.datasets.environments import (
+    BUILDABLE_ENVIRONMENTS,
+    CHIP_SYNTHESIS_ENVIRONMENT,
+)
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images.build import (
     DEFAULT_REPOSITORY,
@@ -35,9 +39,17 @@ from experiments.post_training.task_curation.images.build import (
     identity_digest,
     publish_image,
 )
+from experiments.post_training.task_curation.images.cua_desktop.recipes import (
+    CUA_DESKTOP_RECIPES,
+    validate_recipe_image,
+)
 
 IMAGE_RECIPES: dict[str, Environment] = {
     "eval-mini-grader": EVAL_MINI_GRADER_RECIPE,
+    **{name: recipe.environment for name, recipe in CUA_DESKTOP_RECIPES.items()},
+    # The chip-synthesis family buildable environment, published by the same workflow so its size
+    # is measured from a CI build and the digest can be pinned when a task needs a stable image.
+    "chip-synthesis": CHIP_SYNTHESIS_ENVIRONMENT,
 }
 """Named image recipes published directly to GHCR for digest-pinned Placement.IMAGE graders."""
 
@@ -63,7 +75,8 @@ def declared_environments() -> dict[str, Environment]:
 def _publish_recipe(recipe_name: str, repository: str, output_file: Path | None) -> None:
     environment = IMAGE_RECIPES[recipe_name]
     tag = f"{recipe_name}-{identity_digest(environment)[:IDENTITY_CHARS]}"
-    image_ref = publish_image(environment, tag=tag, repository=repository)
+    validate = partial(validate_recipe_image, recipe_name) if recipe_name in CUA_DESKTOP_RECIPES else None
+    image_ref = publish_image(environment, tag=tag, repository=repository, validate=validate)
     if output_file is not None:
         output_file.write_text(f"{image_ref}\n")
     click.echo(image_ref)
