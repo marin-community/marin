@@ -2054,7 +2054,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         if self._paged_attention == "tpu_v3" and experts.w_down.shape[-2:] == (1280, 2560):
             if jax.devices()[0].device_kind == "TPU v5":
                 if token_rows <= 2048:
-                    megablox_tiles = (32 if token_rows <= 512 else 64, 1280)
+                    megablox_tiles = (32 if token_rows <= 512 else 64, experts.w_down.shape[-2])
                 else:
                     megablox_tiles = (128 if token_rows <= 8192 else 256, None)
         experts = dataclasses.replace(

@@ -79,6 +79,8 @@ from levanter.trainer_state import TrainerState
 from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
+_V5P_DEVICE_KIND = "TPU v5"
+
 
 def _tiny_config(**overrides) -> SnowballConfig:
     base = dict(
@@ -1515,7 +1517,7 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(shard_kv_on_expert
 @pytest.mark.tpu
 @pytest.mark.timeout(240)
 def test_snowball_64k_compact_kv_allocates_expert_sharded_layers_on_v5p():
-    if jax.device_count() != 4 or jax.devices()[0].device_kind != "TPU v5":
+    if jax.device_count() != 4 or jax.devices()[0].device_kind != _V5P_DEVICE_KIND:
         pytest.skip("The 64K cache geometry requires one v5p-8")
     cfg = _tiny_config(
         num_layers=26, num_heads=20, num_kv_heads=5, head_dim=128, max_seq_len=65536, sliding_window=2048
@@ -1590,7 +1592,7 @@ def test_snowball_tpu_rmsnorm_matches_shared_reference():
 
 @pytest.mark.tpu
 def test_snowball_v5p_sparse_expert_tiles_match_reference_decode():
-    if jax.device_count() != 4 or jax.devices()[0].device_kind != "TPU v5":
+    if jax.device_count() != 4 or jax.devices()[0].device_kind != _V5P_DEVICE_KIND:
         pytest.skip("The Snowball sparse expert tiles require one v5p-8")
     cfg = _tiny_config(
         hidden_dim=2560,
