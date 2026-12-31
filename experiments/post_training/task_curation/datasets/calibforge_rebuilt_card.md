@@ -12,98 +12,51 @@ language:
 - en
 ---
 
-# CalibForge V1, rebuilt for a bounded snapshot budget
+# CalibForge V1 rebuilt
 
-TaskCompendium-format rebuild of the CalibForge V1 cohort, published so the RL data
-Atlas points at a converted artifact rather than at the deprecated native release.
+Release `2026.12.16.1` contains 1,294 TaskCompendium tasks for software-agent
+reinforcement learning. The private Hub release holds the task data and audit
+receipts. [Release files](https://huggingface.co/datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209/tree/883c460ade70afd067d2bca64886e754638368bd)
 
-> **Private pending release.** This repository is private. It is used for training and
-> auditability within Marin and is not a public dataset release; do not cite it as one.
+The upstream `smartie-continuation-20261016/calibforge` cohort is pinned at
+`6a6429ccba098e11ea9f6297a70cb43a34670c0f`. The rebuild keeps task instructions,
+fixtures and grader assertions, and stages files with their archived modes.
+It lowers supported Dockerfile recipes onto digest-pinned bases and applies
+the 115-task decontamination list from #10832. The release README records
+earlier exclusions and the reasons for the 732 deferred tasks.
 
-> **Research artifact.** These tasks are training data for reinforcement learning on
-> software agents. They are not a benchmark, they carry no leaderboard, and their
-> graders are the original tasks' own verifiers, not a reviewed specification. Scores
-> produced from them are not comparable across sources or over time.
+## Runtime and qualification
 
-## Provenance
+Recipe installs run during online setup. Big Mochi cuts egress before the solver
+and grader start. Image builds carry grader dependencies and warm uvx environments.
+The release uses 17 Daytona snapshot identities, measured by the production naming
+function, including task-specific distro Python and the dedicated Torch and SciPy
+images.
 
-| Field | Value |
-| --- | --- |
-| Upstream source | CalibForge V1, `smartie-continuation-20261016/calibforge` |
-| Upstream revision | `6a6429ccba098e11ea9f6297a70cb43a34670c0f` |
-| Decontamination | curated exclusion list from #10832 (115 tasks) |
-| Rebuild code | `experiments/post_training/task_curation/calibforge_rebuild.py` |
-| Format | TaskCompendium task specs (one row per task) |
+The tb2 agent uses its native image and setup to select Python. The grader runs
+in a separate seeded virtual environment, and eight graders that explicitly use
+distro Python get a task-specific layer. Grading takes place on the agent machine,
+where the agent has root access and can modify grader files.
 
-The upstream cohort names its own prebuilt registry image in every task's `task.toml`,
-so a run provisions 2,205 snapshots. This rebuild lowers each task onto a fixed,
-digest-pinned base set and stages its fixtures through the task resources and
-`environment_requirements.setup_commands` that the rollout runner executes.
+All 563 rebuilt tb2 tasks graded untouched workspaces at zero with exit code
+zero and 5,868 executed tests. The receipts record the selected agent
+interpreter and independent grader package resolution. The 735 other admitted
+task specs match the preceding release byte-for-byte.
 
-Every task's own instruction, fixture bytes, file modes and verifier are preserved. The
-rebuild changes the environment and the staging mechanism, not the task.
-
-## Cohort
-
-| Outcome | Count |
-| --- | --- |
-| Rebuilt and admitted | 1,357 |
-| Deferred | 732 |
-| Excluded by the decontamination list | 115 |
-| Excluded because its own setup fails | 1 |
-
-**Seven** distinct snapshot identities, measured through the production path
-(`shellbox.snapshot_identity` with Harbor's `machine_spec`); zero snapshot-build
-failures and zero tasks refused by `check_execution_requirements`.
-
-### Deferred tasks, by reason
-
-| Reason | Count |
-| --- | --- |
-| Unsupported `RUN` step | 615 |
-| Multi-stage pipeline | 64 |
-| Environment too large for the normalized shape | 18 |
-| Machine shape larger than 2 CPU / 4 GiB / 10 GiB | 17 |
-| Dynamic `COPY` source | 8 |
-| Unsupported `COPY` flags | 6 |
-| Heredoc | 2 |
-| Unreadable instruction | 1 |
-| Missing source file | 1 |
-
-Within the unsupported `RUN` steps: python3 build scripts 220, verifier interpreters 51,
-`uv` 40, `gcc` 32, `useradd` 24, `cd` 23, and others. A step the lowering cannot
-express defers the task instead of approximating it, because running a task in an
-environment other than the one it specifies is not admissible.
-
-### Excluded task
+## Exclusions in this release
 
 | Task | Reason |
 | --- | --- |
-| `contrastive_solver/software-engineering_20260507_093408_007` | `setup_failure: segfault during pip install, reproducible at 1 worker` |
+| `contrastive_solver/software-engineering_20260513_204848_012` | the tests import RateLimiter and RateLimitManager, but the prompt never names the classes |
+| `contrastive_solver/data-processing_20260603_181444_001` | the tests require support in source_systems and stripped title prefixes, while the prompt lists mainframe,crm,web and never mentions honorifics |
+| `contrastive_solver/scientific-computing_20260611_210349_004` | the test normalises by the exact spherical shell volume, a convention the prompt does not state |
+| `contrastive_solver/debugging_20260604_144210_002` | the grader executes dbread directly although the native archive ships it with mode 0644. The test also requires four rows, while the 32-byte payload fits four or eight rows and the prompt does not specify which header field is correct |
+| `contrastive_solver/software-engineering_20260611_210349_005` | the prompt's gcc command omits zlib and the native setup deliberately excludes it. The offline grader unconditionally links with -lz |
 
-## Qualification
+## Artifacts
 
-The cohort ships no oracle solutions, so execution was qualified without one:
+- `tasks.parquet` stores one TaskCompendium spec and its SHA-256 per task.
+- `tb2-qualification.jsonl` records the executed-test receipts.
+- `tb2-rebuild-manifest.json` records source digests, bake kinds, grader environments and setup needs.
 
-- **Payload preservation** — every file the native recipe copies appears in the
-  rebuilt setup payload with identical bytes and mode.
-- **Setup execution** — each task's own setup command runs in its declared base image
-  and reproduces the native recipe's files at their native destinations:
-  1,357 of 1,357 pass.
-- **Verifier liveness** — each sampled task's verifier runs in a real sandbox against
-  the untouched workspace: 76 of 76 returned a well-formed negative verdict with
-  reward 0.0 and no infrastructure error.
-
-## License
-
-The upstream CalibForge V1 tasks carry their own license and terms; this rebuild
-inherits them and adds no new grant. Consult the upstream release at the pinned
-revision before redistribution or commercial use. The rebuild code is Apache-2.0, as
-with the rest of this repository.
-
-## Contents
-
-`tasks.parquet` holds one row per admitted task: `path` (the upstream task id) and
-`lowered_task_spec` (the TaskCompendium spec the rollout consumes). The spec carries
-the instruction as its context, the archived tests as verifier resources, the fixtures
-as `all` resources, the pinned base image, and the setup command that stages them.
+The source tasks retain their upstream terms. The Marin rebuild code is Apache-2.0.

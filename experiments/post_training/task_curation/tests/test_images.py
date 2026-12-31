@@ -279,3 +279,50 @@ def test_registered_environment_build_command_resolves_new_grader(tmp_path, monk
     result = CliRunner().invoke(images.main, ["--identity", identity, "--repository", REPOSITORY])
     assert result.exit_code == 0, result.output
     assert StoragePath(built_environment(environment).lock_url).read_text()
+
+
+def test_publish_image_scans_oci_layout_before_pushing_without_marin_prefix(tmp_path, monkeypatch):
+    docker_log = install_fake_build_tools(tmp_path, monkeypatch)
+    monkeypatch.delenv("MARIN_PREFIX", raising=False)
+    archive = install_fake_archive(monkeypatch)
+    recipe = Environment(
+        requirements=REQUIREMENTS,
+        files={DATA_PATH: archive},
+        env={"NLTK_DATA": "/srv/nltk_data"},
+    )
+    monkeypatch.setitem(images.IMAGE_RECIPES, "eval-mini-grader", recipe)
+    events: list[str] = []
+
+    def fake_scan(layout):
+        commands = [shlex.split(line) for line in docker_log.read_text().splitlines()]
+        assert any("--output=type=oci," in arg for cmd in commands for arg in cmd)
+        assert not any("--output=type=registry," in arg for cmd in commands for arg in cmd)
+        events.append(f"scanned:{layout.name}")
+
+    monkeypatch.setattr(build, "scan_image_layout", fake_scan)
+    output_file = tmp_path / "ref.txt"
+    result = CliRunner().invoke(
+        images.main,
+        ["--publish-image", "eval-mini-grader", "--repository", REPOSITORY, "--output-file", str(output_file)],
+    )
+    assert result.exit_code == 0, result.output
+    expected_tag = f"{REPOSITORY}:eval-mini-grader-{identity_digest(recipe)[:IDENTITY_CHARS]}"
+    expected_ref = f"{REPOSITORY}@sha256:{hashlib.sha256(expected_tag.encode()).hexdigest()}"
+    assert events == ["scanned:oci"]
+    assert output_file.read_text().strip() == expected_ref
+    assert result.output.strip() == expected_ref
+
+
+def test_publish_image_aborts_before_push_when_scan_fails(tmp_path, monkeypatch):
+    docker_log = install_fake_build_tools(tmp_path, monkeypatch)
+    recipe = Environment(requirements=REQUIREMENTS)
+    monkeypatch.setitem(images.IMAGE_RECIPES, "eval-mini-grader", recipe)
+
+    def fail_scan(_layout):
+        raise RuntimeError("secret found")
+
+    monkeypatch.setattr(build, "scan_image_layout", fail_scan)
+    result = CliRunner().invoke(images.main, ["--publish-image", "eval-mini-grader", "--repository", REPOSITORY])
+    assert result.exit_code != 0
+    commands = [shlex.split(line) for line in docker_log.read_text().splitlines()]
+    assert not any("--output=type=registry," in arg for cmd in commands for arg in cmd)

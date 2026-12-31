@@ -15,7 +15,7 @@ from .results_db import verify_schema
 
 
 def main() -> int:
-    """Copy new playground reports, then reconcile every record prefix, into EvalDash's PostgreSQL schema once."""
+    """Run one PostgreSQL ingest pass for reports, records, and policy releases."""
     config = EvaldashConfig.from_env(os.environ)
     if config.store is not StoreMode.POSTGRES:
         raise RuntimeError("the scheduled EvalDash ingest requires the postgres store")
@@ -25,7 +25,13 @@ def main() -> int:
         verify_schema(engine)
         # Reports first: copying them is quick, and a slow or failing record pass must not delay them.
         failures = ingest_reports(engine, config.report_prefixes)
-        ingestor = PostgresIngestor(engine, config.prefixes, config.ingest_interval, config.revalidate_after)
+        ingestor = PostgresIngestor(
+            engine,
+            config.prefixes,
+            config.ingest_interval,
+            config.revalidate_after,
+            releases_prefix=config.releases_prefix,
+        )
         failures += asyncio.run(ingestor.run_once())
         if failures:
             raise RuntimeError(f"EvalDash ingest failed for prefixes: {', '.join(failures)}")

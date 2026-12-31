@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>.loop{stroke:#1f5c4a;fill:none}.loop-head{fill:#1f5c4a}.mochi{fill:#f7bccb;stroke:#a8475f}@media (prefers-color-scheme:dark){.loop{stroke:#96dbb6}.loop-head{fill:#96dbb6}.mochi{fill:#fbd3dc;stroke:#fbd3dc}}</style>
+  <path class="loop" stroke-width="2.8" stroke-linecap="round" d="M25.0 9.6A11.4 11.4 0 1 1 13.6 5.4"/>
+  <path class="loop-head" d="M19.6 4.6L12.2 1.4L13.3 9.7Z"/>
+  <path class="mochi" stroke-width="1.2" stroke-linejoin="round" d="M9.2 20.8C9.2 15.9 12.1 12.9 16 12.9S22.8 15.9 22.8 20.8C22.8 22.8 20.9 23.4 16 23.4S9.2 22.8 9.2 20.8Z"/>
+</svg>

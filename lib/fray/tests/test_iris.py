@@ -27,10 +27,12 @@ from fray.iris_backend import (
 )
 from fray.types import (
     ANY_REGION,
+    ActorConfig,
     Entrypoint,
     GpuConfig,
     JobRequest,
     JobStatus,
+    JobTags,
     ResourceConfig,
     TpuConfig,
 )
@@ -274,6 +276,40 @@ class TestResourceConfigScale:
     def test_scale_with_mixed_factor_and_kwargs_raises_value_error(self):
         with pytest.raises(ValueError, match="either a single factor"):
             ResourceConfig(cpu=1, ram="4g").scale(2, cpu=3)
+
+
+def _recording_iris_client() -> tuple[FrayIrisClient, MagicMock]:
+    fake_iris = MagicMock()
+    fake_iris.submit.return_value = MagicMock(job_id="/user/job")
+    return FrayIrisClient.from_iris_client(fake_iris), fake_iris
+
+
+def _noop() -> None:
+    return None
+
+
+class _DummyActor:
+    pass
+
+
+def test_fray_job_tags_reach_iris_as_given():
+    client, fake_iris = _recording_iris_client()
+    client.submit(
+        JobRequest(
+            name="job",
+            entrypoint=Entrypoint.from_callable(_noop),
+            tags=JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
+            description="Made-up serving note.",
+        )
+    )
+    client.create_actor_group(
+        _DummyActor, name="group", count=1, actor_config=ActorConfig(tags=JobTags(category="data-processing"))
+    )
+    assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [
+        job_pb2.JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
+        job_pb2.JobTags(category="data-processing"),
+    ]
+    assert fake_iris.submit.call_args_list[0].kwargs["description"] == "Made-up serving note."
 
 
 class TestImagePlumbing:

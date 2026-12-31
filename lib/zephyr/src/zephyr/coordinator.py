@@ -24,7 +24,7 @@ from connectrpc.errors import ConnectError
 from fray.actor import ActorGroup, ActorHandle, current_actor
 from fray.current_client import current_client
 from fray.local_backend import LocalClient
-from fray.types import ActorConfig, ResourceConfig
+from fray.types import ActorConfig, EnvironmentConfig, ResourceConfig
 from iris.client.client import get_iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from rigging import telemetry
@@ -85,6 +85,7 @@ from zephyr.writers import ensure_parent_dir
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_HEARTBEAT_TIMEOUT = 120.0
 MAX_SHARD_FAILURES = 3
 MAX_SHARD_INFRA_FAILURES = 20
 MAX_STATUS_TEXT_LENGTH = 1000
@@ -372,7 +373,7 @@ class ZephyrCoordinator:
         chunk_prefix: str,
         worker_resources: ZephyrTaskResources,
         no_workers_timeout: float = 60.0,
-        heartbeat_timeout: float = 120.0,
+        heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
         max_shard_failures: int = MAX_SHARD_FAILURES,
         max_shard_infra_failures: int = MAX_SHARD_INFRA_FAILURES,
         drain_idle_workers: bool = False,
@@ -458,6 +459,7 @@ class ZephyrCoordinator:
         task_resources: ZephyrTaskResources,
         worker_resources: ResourceConfig,
         actor_config: ActorConfig,
+        environment: EnvironmentConfig | None,
     ) -> None:
         """Create the worker group from inside this coordinator's job.
 
@@ -477,10 +479,12 @@ class ZephyrCoordinator:
             stage_runner_factory,
             task_resources,
             stats_config=self._stats_config,
+            heartbeat_timeout=self._heartbeat_timeout,
             name=f"{self._name}-workers",
             count=worker_count,
             resources=worker_resources,
             actor_config=actor_config,
+            environment=environment,
         )
 
     def worker_handles(self, count: int, timeout: float) -> tuple[ActorHandle, ...]:
@@ -1656,7 +1660,7 @@ class ZephyrCoordinator:
         with suppress(Exception):
             group.shutdown()
 
-    def check_heartbeats(self, timeout: float = 120.0) -> None:
+    def check_heartbeats(self, timeout: float = DEFAULT_HEARTBEAT_TIMEOUT) -> None:
         """Marks stale workers as FAILED, re-queues their in-flight tasks."""
         with self._lock:
             now = time.monotonic()

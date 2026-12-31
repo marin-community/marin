@@ -620,10 +620,8 @@ def run_preemption_pass(
     preemptor to the worker(s) its victims free.
 
     Rules:
-    - SYSTEM preempts PRODUCTION, INTERACTIVE, and BATCH.
-    - PRODUCTION preempts INTERACTIVE and BATCH.
-    - INTERACTIVE preempts BATCH only.
-    - BATCH never preempts.
+    - Each band preempts every band below it: SYSTEM, PRODUCTION, INTERACTIVE,
+      BATCH, SCAVENGER, highest first.
     - Within same band, no preemption (compete via scheduling order only).
     - Solo (non-coscheduled) preemptors only evict solo victims of the same
       device-variant.
@@ -702,9 +700,10 @@ def run_preemption_pass(
         if c.job_name.parent is not None:
             sibling_count[c.job_name.parent] += 1
 
+    # Candidates at or below the lowest running band have no eligible victims.
+    lowest_running_rank = max((priority_band_rank(v.priority_band) for v in running_tasks_info), default=-1)
     for candidate in unscheduled_tasks:
-        # Batch never preempts
-        if candidate.band == job_pb2.PRIORITY_BAND_BATCH:
+        if priority_band_rank(candidate.band) >= lowest_running_rank:
             continue
 
         parent = candidate.job_name.parent

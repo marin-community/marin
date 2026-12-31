@@ -319,7 +319,7 @@ def _load_legacy_split_expert_checkpoint(checkpoint_path: str, model_cfg: Any):
     import jax.numpy as jnp  # noqa: PLC0415
     from haliax import Axis  # noqa: PLC0415
     from levanter.checkpoint import latest_checkpoint_path, load_checkpoint  # noqa: PLC0415
-    from levanter.utils.jax_utils import is_inexact_arrayish  # noqa: PLC0415
+    from levanter.gradients import is_inexact_arrayish  # noqa: PLC0415
 
     class LegacySplitMoEMLP(eqx.Module):
         router: jax.Array

@@ -45,6 +45,11 @@ class PeerStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PEER_STATUS_SYNCED: _ClassVar[PeerStatus]
     PEER_STATUS_REJECTED: _ClassVar[PeerStatus]
 
+class SecretBehavior(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SECRET_BEHAVIOR_INHERIT: _ClassVar[SecretBehavior]
+    SECRET_BEHAVIOR_ISOLATE: _ClassVar[SecretBehavior]
+
 class ConstraintOp(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     CONSTRAINT_OP_EQ: _ClassVar[ConstraintOp]
@@ -82,6 +87,7 @@ class PriorityBand(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PRIORITY_BAND_SYSTEM: _ClassVar[PriorityBand]
     PRIORITY_BAND_INTERACTIVE: _ClassVar[PriorityBand]
     PRIORITY_BAND_BATCH: _ClassVar[PriorityBand]
+    PRIORITY_BAND_SCAVENGER: _ClassVar[PriorityBand]
 
 class ContainerProfile(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -92,6 +98,7 @@ class ContainerProfile(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     CONTAINER_PROFILE_PRIVILEGED: _ClassVar[ContainerProfile]
     CONTAINER_PROFILE_GVISOR: _ClassVar[ContainerProfile]
     CONTAINER_PROFILE_SANDBOX: _ClassVar[ContainerProfile]
+    CONTAINER_PROFILE_USERNS: _ClassVar[ContainerProfile]
 
 class EgressPolicy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -127,6 +134,8 @@ PEER_STATUS_PENDING_SCHEDULING: PeerStatus
 PEER_STATUS_ASSIGNED: PeerStatus
 PEER_STATUS_SYNCED: PeerStatus
 PEER_STATUS_REJECTED: PeerStatus
+SECRET_BEHAVIOR_INHERIT: SecretBehavior
+SECRET_BEHAVIOR_ISOLATE: SecretBehavior
 CONSTRAINT_OP_EQ: ConstraintOp
 CONSTRAINT_OP_NE: ConstraintOp
 CONSTRAINT_OP_EXISTS: ConstraintOp
@@ -150,6 +159,7 @@ PRIORITY_BAND_PRODUCTION: PriorityBand
 PRIORITY_BAND_SYSTEM: PriorityBand
 PRIORITY_BAND_INTERACTIVE: PriorityBand
 PRIORITY_BAND_BATCH: PriorityBand
+PRIORITY_BAND_SCAVENGER: PriorityBand
 CONTAINER_PROFILE_UNSPECIFIED: ContainerProfile
 CONTAINER_PROFILE_RESTRICTED: ContainerProfile
 CONTAINER_PROFILE_DEFAULT: ContainerProfile
@@ -157,6 +167,7 @@ CONTAINER_PROFILE_DOCKER_ACCESS: ContainerProfile
 CONTAINER_PROFILE_PRIVILEGED: ContainerProfile
 CONTAINER_PROFILE_GVISOR: ContainerProfile
 CONTAINER_PROFILE_SANDBOX: ContainerProfile
+CONTAINER_PROFILE_USERNS: ContainerProfile
 EGRESS_POLICY_UNSPECIFIED: EgressPolicy
 EGRESS_POLICY_CLUSTER: EgressPolicy
 EGRESS_POLICY_INTERNET: EgressPolicy
@@ -626,7 +637,7 @@ class ResourceSpecProto(_message.Message):
     def __init__(self, cpu_millicores: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., device: _Optional[_Union[DeviceConfig, _Mapping]] = ...) -> None: ...
 
 class EnvironmentConfig(_message.Message):
-    __slots__ = ("env_vars", "secrets", "setup_scripts")
+    __slots__ = ("env_vars", "secrets", "setup_scripts", "secret_refs", "secret_behavior")
     class EnvVarsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -644,10 +655,14 @@ class EnvironmentConfig(_message.Message):
     ENV_VARS_FIELD_NUMBER: _ClassVar[int]
     SECRETS_FIELD_NUMBER: _ClassVar[int]
     SETUP_SCRIPTS_FIELD_NUMBER: _ClassVar[int]
+    SECRET_REFS_FIELD_NUMBER: _ClassVar[int]
+    SECRET_BEHAVIOR_FIELD_NUMBER: _ClassVar[int]
     env_vars: _containers.ScalarMap[str, str]
     secrets: _containers.ScalarMap[str, str]
     setup_scripts: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, env_vars: _Optional[_Mapping[str, str]] = ..., secrets: _Optional[_Mapping[str, str]] = ..., setup_scripts: _Optional[_Iterable[str]] = ...) -> None: ...
+    secret_refs: _containers.RepeatedScalarFieldContainer[str]
+    secret_behavior: SecretBehavior
+    def __init__(self, env_vars: _Optional[_Mapping[str, str]] = ..., secrets: _Optional[_Mapping[str, str]] = ..., setup_scripts: _Optional[_Iterable[str]] = ..., secret_refs: _Optional[_Iterable[str]] = ..., secret_behavior: _Optional[_Union[SecretBehavior, str]] = ...) -> None: ...
 
 class CommandEntrypoint(_message.Message):
     __slots__ = ("argv",)
@@ -763,6 +778,14 @@ class WorkerMetadata(_message.Message):
     attributes: _containers.MessageMap[str, AttributeValue]
     provenance: Provenance
     def __init__(self, hostname: _Optional[str] = ..., ip_address: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., device: _Optional[_Union[DeviceConfig, _Mapping]] = ..., tpu_name: _Optional[str] = ..., tpu_worker_hostnames: _Optional[str] = ..., tpu_worker_id: _Optional[str] = ..., tpu_chips_per_host_bounds: _Optional[str] = ..., gpu_count: _Optional[int] = ..., gpu_name: _Optional[str] = ..., gpu_memory_mb: _Optional[int] = ..., gce_instance_name: _Optional[str] = ..., gce_zone: _Optional[str] = ..., attributes: _Optional[_Mapping[str, AttributeValue]] = ..., provenance: _Optional[_Union[Provenance, _Mapping]] = ...) -> None: ...
+
+class JobTags(_message.Message):
+    __slots__ = ("category", "gh_issue")
+    CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    GH_ISSUE_FIELD_NUMBER: _ClassVar[int]
+    category: str
+    gh_issue: str
+    def __init__(self, category: _Optional[str] = ..., gh_issue: _Optional[str] = ...) -> None: ...
 
 class EgressRule(_message.Message):
     __slots__ = ("domain", "cidr", "ports")

@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveInt
 
-from .declared import Callback, CorrectionRule, LoggingBackend, Teacher, TeacherRouting
+from .declared import Callback, CorrectionRule, LoggingBackend, Teacher, TeacherRouting, TrainerMemoryProfile
 from .model import CountMap, NumberMap, OpenMap, Section, SectionMap, field, unset_field
 from .sampling import EvalSamplingParams
 
@@ -53,15 +53,9 @@ class Sampling(Section):
 
 
 class Data(Section):
-    task_cache_dir: str = field("~/.cache/marinskyrl/tasks")
     train_data: tuple[str, ...] | None = field(["${oc.env:HOME}/data/gsm8k/train.parquet"])
     val_data: tuple[str, ...] | None = field(["${oc.env:HOME}/data/gsm8k/validation.parquet"])
     shuffle: bool = field(True)
-    preference_pair_format: Literal["text", "tokenized"] = field("text")
-    "text completions or tokenized conversations with assistant masks"
-    terminal_bench_data: tuple[str, ...] = field([])
-    """Optional task-directory sidechannel for mixed Nemotron Ultra RLVR. The parquet dataloader remains
-    authoritative; SWE rows resolve their instance ID against these terminal-bench task roots at rollout time."""
     sampling: Sampling = Field(default_factory=Sampling)
     kind: Literal["tasks", "parquet"] = field("tasks")
 
@@ -93,8 +87,8 @@ class Progress(Section):
 class Placement(Section):
     colocate_all: bool = field(True)
     """TOPOLOGY-SENSITIVE: the launcher uses this to merge or split physical role bundles, while the runtime also
-    uses it to choose placement groups, model residency, weight transfer, and Terminal Bench sync/async execution.
-    A wrapper must treat this as part of the launch topology, not as a trainer-only optimization."""
+    uses it to choose placement groups, model residency, and weight transfer. A wrapper must treat this as part of
+    the launch topology, not as a trainer-only optimization."""
     colocate_policy_ref: bool = field(True)
     """TOPOLOGY-SENSITIVE: when a reference role is active, this decides whether it shares the policy bundle or
     claims a separate physical bundle. Keep the pre-submit role plan and runtime placement in agreement."""
@@ -186,12 +180,16 @@ class PolicyMegatronConfig(Section):
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = field("fully_reshardable")
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""
+    checkpoint_max_staged_host_bytes: PositiveInt = field(17179869184)
+    "Each policy rank waits for buffer space if its S3 checkpoint share exceeds this budget."
     check_train_eval_parity: bool = field(False)
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
     moe_router_replay: bool = field(False)
     "Replay expert choices captured during rollout."
     check_dp_weight_consistency: bool = field(False)
+    output_projection_chunk_size: PositiveInt | None = unset_field()
+    memory_profile: TrainerMemoryProfile = unset_field()
 
 
 class Policy(Section):
@@ -259,6 +257,8 @@ class RefMegatronConfig(Section):
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = unset_field()
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""
+    checkpoint_max_staged_host_bytes: int = unset_field()
+    "Each policy rank waits for buffer space if its S3 checkpoint share exceeds this budget."
     check_train_eval_parity: bool = unset_field()
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
@@ -306,11 +306,6 @@ class Ftpo(Section):
     ] = unset_field()
     repair_sft_weight: int | float | None = unset_field()
     auxiliary_weight: int | float | None = unset_field()
-
-
-class Dpo(Section):
-    beta: int | float = field(0.1)
-    label_smoothing: int | float = field(0.0)
 
 
 class Sapo(Section):
@@ -402,20 +397,17 @@ class Algorithm(Section):
         "sapo",
         "sft",
         "ftpo",
-        "dpo",
         "importance_sampling",
     ] = field("regular")
     ftpo: Ftpo = Field(default_factory=Ftpo)
     """FTPOConfig owns the defaults. policy_loss_type=ftpo selects standalone supervision; ftpo.auxiliary_weight adds
     it to a task-reward policy loss."""
-    dpo: Dpo = Field(default_factory=Dpo)
-    """DPO pairing parameters; set policy_loss_type=dpo (and loss_reduction=pair_mean,
-    environment.env_class=preference_pair) to activate."""
     loss_reduction: Literal[
-        "token_mean", "sequence_mean", "pair_mean", "seq_mean_token_sum_norm", "seq_mean_token_sum_norm_global"
+        "token_mean", "sequence_mean", "seq_mean_token_sum_norm", "seq_mean_token_sum_norm_global"
     ] = field("token_mean")
     grpo_norm_by_std: bool = field(True)
     rloo_n_filter_zero_reward_groups: bool = field(True)
+    rloo_clamp_all_fail_positive_advantage: bool = field(False)
     gamma: int | float = field(1.0)
     eps_clip_low: int | float = field(0.2)
     eps_clip_high: int | float = field(0.2)
@@ -438,22 +430,27 @@ class Algorithm(Section):
 class RolloutBuffer(Section):
     max_staleness_steps: NonNegativeInt = field(0)
     "How many steps the generating policy may lag the step that trains on its group. colocate_all requires 0."
+    dispatch_batches: PositiveInt | None = field(None)
+    """Maximum outstanding prompt groups in units of training batches, including the current batch. Defaults to
+    max_staleness_steps + 1. A smaller window lets late rolling groups keep their original deadline."""
     batch_policy: Literal["full_batch", "rolling"] = field("full_batch")
     """How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    fills each batch in commit order and regenerates groups that miss the staleness window, so a slow rollout
-    never blocks training, but quick rollouts train more often and at lower staleness."""
+    fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window."""
     max_stale_retries: int = field(1)
     """How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     prompt waits until the prompt order offers it again."""
     max_unusable_groups: PositiveInt = field(3)
     """How many unusable groups in a row (every sample masked, or too few graded samples for the group baseline) a
-    prompt may produce before it sits out 10 training steps. A prompt stays in rotation when one batch needs every
-    prompt still offered."""
+    prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
+    open batches and one spare."""
+    refill: Literal["group", "completion"] = field("group")
+    """group frees capacity on commit. completion starts a prompt when a full group's worth of responses have
+    finished across any prompts. Both train only complete groups."""
     max_in_flight: PositiveInt | None = field(None)
-    """Cap on prompt groups generating at once. An Iris launch replaces null with 1.5 training batches, rounded up;
-    in a run with a terminal_bench_config, at most its Harbor n_concurrent_trials (16 when unset) divided by
-    n_samples_per_prompt. Elsewhere null bounds generation only by staleness."""
+    """Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up. Elsewhere null bounds
+    generation only by the dispatch window."""
     object_store_root: str | None = field(None)
     """Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then records
     URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps payloads
@@ -515,8 +512,6 @@ class Trainer(Section):
     HF export"""
     batch_builder: Literal["driver", "worker"] = field("driver")
     "driver, worker"
-    evaluation_runner: Literal["training", "task", "harbor"] = field("training")
-    "task or harbor selects generated validation for offline preference training"
     trajectory_selector: TrajectorySelector = Field(default_factory=TrajectorySelector)
     debug_mode: Literal["off", "light", "distributed"] = field("light")
     """light is the shared default: fatal Python stacks, bounded NCCL flight recording, process receipts, and per-
@@ -581,6 +576,8 @@ class Trainer(Section):
     eval_batch_size: PositiveInt = field(1024)
     eval_num_prompts: PositiveInt | None = field(None)
     "Deterministically sample this many validation prompts. Null evaluates the\ncomplete validation dataset."
+    overlap_eval_with_rollouts: bool = field(False)
+    "Let active training requests finish alongside evaluation while new dispatch stays paused."
     eval_before_train: bool = field(True)
     eval_interval: int = field(5)
     preflight_gate: PreflightGate = Field(default_factory=PreflightGate)
@@ -592,6 +589,7 @@ class Trainer(Section):
     tracker_commit_each_step: bool = field(True)
     dump_data_batch: bool = field(False)
     dump_eval_results: bool = field(True)
+    dump_grader_report: bool = field(False)
     log_level: str = field("INFO")
     rope_scaling: OpenMap | None = field(None)
     rope_theta: int | float | None = field(None)
@@ -631,12 +629,12 @@ class ChatTemplate(Section):
     name_or_path: str | None = field(None)
 
 
-class SpeculatorModel(Section):
+class DraftModel(Section):
     source_uri: str = unset_field()
     source_identity: str = unset_field()
 
 
-class SpeculatorTraining(Section):
+class DraftTraining(Section):
     interval_steps: PositiveInt = unset_field()
     max_tokens_per_update: PositiveInt = unset_field()
     max_window_tokens: PositiveInt = unset_field()
@@ -653,10 +651,10 @@ class SpeculatorTraining(Section):
 
 
 class SpeculativeDecoding(Section):
-    method: Literal["eagle3"] = unset_field()
-    model: SpeculatorModel = unset_field()
+    method: Literal["eagle3", "dspark"] = unset_field()
+    model: DraftModel = unset_field()
     num_speculative_tokens: PositiveInt = unset_field()
-    training: SpeculatorTraining | None = field(None)
+    training: DraftTraining | None = field(None)
 
 
 class SamplingParams(Section):
@@ -673,17 +671,46 @@ class SamplingParams(Section):
     min_tokens: NonNegativeInt = unset_field()
 
 
+class LoopJudge(Section):
+    enabled: bool = field(False)
+    penalty: NonNegativeFloat = field(1.0)
+    reward_floor: float = field(-2.0)
+    "Terminal-reward floor for judged failed rows; 0 disables the floor."
+    max_concurrent: PositiveInt = field(4)
+    judge_masked_timeouts: bool = field(False)
+    """Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory
+    projection."""
+
+
+class Family(Section):
+    periodic_max_period_tokens: int = field(512)
+    "The family's own periodic-run rule, independent of the token-credit tail window above."
+    periodic_tail_tokens: int = field(4096)
+    periodic_minimum_occurrences: int = field(4)
+    ngram: int = field(8)
+    ngram_ratio_threshold: int | float = field(0.5)
+    ngram_min_tokens: int = field(64)
+    near_dup_jaccard: int | float = field(0.8)
+    near_dup_window: int = field(8)
+    near_dup_chain: int = field(3)
+
+
 class Loop(Section):
     max_period_tokens: int = field(64)
     tail_tokens: int = field(256)
     minimum_occurrences: int = field(4)
     advantage_penalty_per_token: int | float = field(0.0)
     max_advantage_penalty: int | float = field(0.2)
+    penalty: int | float = field(0.0)
+    """Outcome-gated trajectory charge when the loop-detector family fires on a failed final row. The family detects
+    near-duplicate action chains, action cycles, a non-anchored periodic token run in the family window, and
+    n-gram degeneration. The acting turns are derived from evidence_messages."""
+    family: Family = Field(default_factory=Family)
 
 
 class Passthrough(Section):
     penalty: int | float = field(0.0)
-    "Subtract from optimization reward when the Harbor taxonomy classifies the terminal exception as PASSTHROUGH."
+    "Subtract from optimization reward for terminal exceptions classified as PASSTHROUGH."
 
 
 class NonTermination(Section):
@@ -709,8 +736,18 @@ class ReasoningSpan(Section):
     each span goes wrong, or charges the reward when a violation has no such token."""
 
 
+class ClosureCompiler(Section):
+    enabled: bool = field(False)
+    "Failed-only token penalties; max_penalty=0 collects diagnostics without charging them."
+    markup_weight: int | float = field(0.25)
+    json_weight: int | float = field(0.25)
+    schema_weight: int | float = field(0.15)
+    stray_weight: int | float = field(0.1)
+    max_penalty: int | float = field(1.0)
+
+
 class TrajectoryRewardShaping(Section):
-    schema_version: int = field(2)
+    schema_version: int = field(3)
     enabled: bool = field(False)
     loop: Loop = Field(default_factory=Loop)
     passthrough: Passthrough = Field(default_factory=Passthrough)
@@ -718,48 +755,16 @@ class TrajectoryRewardShaping(Section):
     overlong: Overlong = Field(default_factory=Overlong)
     successful_length: SuccessfulLength = Field(default_factory=SuccessfulLength)
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
-
-
-class TrajectoryRetention(Section):
-    enabled: bool = field(True)
-    run_id: str = field("${oc.env:SKYRL_RUN_ID,${trainer.run_name}}")
-    "The initiator names the run so retained trajectories and telemetry share an identity."
-    phases: tuple[Literal["train", "eval"], ...] = field(["train"])
-    sample_count_per_step: int = field(1)
-    sample_fraction: int | float = field(0.0)
-    eval_sample_fraction: Annotated[int | float, Field(ge=0, le=1)] | None = field(None)
-    "null uses sample_fraction for evaluation as well."
-    always_retain_failures: bool = field(True)
-    always_retain_non_terminating: bool = field(True)
-    always_retain_loops: bool = field(True)
-    accepted_stop_reasons: tuple[str, ...] = unset_field()
-    reward_below: int | float | None = field(None)
-    reward_above: int | float | None = field(None)
-    max_bytes_per_step: int | None = field(838860800)
-    "Set either bound to null to make that dimension unlimited."
-    max_bytes_per_run: int | None = field(26843545600)
-    required: bool = field(False)
-    publish_timeout_seconds: int = field(120)
-    shutdown_timeout_seconds: int = field(30)
-    redact_fields: tuple[str, ...] = field([])
-    model_path: str = unset_field()
-    model_source_identity: str = unset_field()
-    model_checkpoint_step: NonNegativeInt | None = field(None)
-    "Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance."
-    resume_path: str = unset_field()
-    inference_backend: Literal["vllm"] = unset_field()
+    closure_compiler: ClosureCompiler = Field(default_factory=ClosureCompiler)
 
 
 class Generator(Section):
     model_loading: Literal["stream", "stage_local"] = field("stream")
     "stage_local copies immutable model weights before Ray starts on each node"
-    model_name: str = unset_field()
     model_dtype: str = field("bfloat16")
     timeout_multiplier: int | float = field(1.0)
     engine_init_timeout_seconds: int = field(1800)
-    run_engines_locally: bool = field(True)
-    """TOPOLOGY-SENSITIVE: switching between local and remote engines adds or removes the local rollout resource
-    pool. Wrappers must update endpoint configuration and the compiled physical plan at the same time."""
+    run_engines_locally: Literal[True] = field(True)
     num_inference_engines: PositiveInt | None = field(1)
     """TOPOLOGY-SENSITIVE: this is a replica count; local disaggregated launchers compile replica geometry into a
     packed whole-node rollout pool. Wrappers must not assume that changing replicas leaves the requested gang
@@ -806,29 +811,26 @@ class Generator(Section):
     inference_stats_interval: int = field(1)
     gpu_memory_utilization: int | float = field(0.8)
     max_num_seqs: int = field(1024)
-    remote_inference_engine_urls: tuple[str, ...] = field(["127.0.0.1:8001"])
     enable_http_endpoint: bool = field(False)
     http_endpoint_host: str = field("127.0.0.1")
     http_endpoint_port: int = field(8000)
     weight_sync_pause_timeout_seconds: int | float = field(30.0)
     "Deadline for every engine to acknowledge a weight-sync pause or resume."
     error_handling: ErrorHandling = Field(default_factory=ErrorHandling)
-    """Shared Harbor/Gym terminal-error taxonomy. Unknown Gym failures retain the previous masking behavior; context
-    overflow and timeouts are agent errors."""
+    "Terminal-error treatment by name/category; unknown failures use the configured default treatment."
     chat_template: ChatTemplate | None = Field(default_factory=ChatTemplate)
     chat_template_kwargs: OpenMap = field({})
     engine_init_kwargs: OpenMap = field({})
     speculative_decoding: SpeculativeDecoding | None = field(None)
-    """Managed EAGLE serving and optional online draft training. vLLM resolves immutable Hugging Face revisions or
-    streams object-store checkpoints through Run:ai."""
-    override_existing_update_group: Literal["auto", "enable", "disable"] = field("auto")
+    """Managed speculative decoding with optional online training for EAGLE3. SkyRL mirrors pinned Hugging Face
+    drafts and streams object-store checkpoints into vLLM through Run:ai."""
     sampling_params: SamplingParams = Field(default_factory=SamplingParams)
     """Objectives that consume rollout logprobs use processed probabilities and require full-distribution,
     temperature-only sampling."""
     eval_sampling_params: EvalSamplingParams = Field(default_factory=EvalSamplingParams)
     eval_n_samples_per_prompt: int = field(1)
+    loop_judge: LoopJudge = Field(default_factory=LoopJudge)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
-    trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
     apply_overlong_filtering: bool = field(False)
     rope_scaling: OpenMap = unset_field()
     rope_theta: int | float = unset_field()
@@ -840,6 +842,8 @@ class Environment(Section):
 
 
 class RolloutWorkers(Section):
+    placement: Literal["driver", "spread"] = field("driver")
+    "Pin workers to the driver or spread them across Ray nodes with a shared trainer.export_path."
     num_workers: int = field(4)
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
@@ -856,8 +860,10 @@ class TrajectoryRunner(Section):
     shutdown_timeout: int = field(45)
     max_concurrent_tasks: int = field(1024)
     "Trajectories each rollout worker runs at once; an evaluation runs at most this many across all workers."
+    max_concurrent_training_machine_tasks: PositiveInt | None = field(None)
+    "Training machine trajectories across the rollout worker pool, with at least one slot per worker."
     rollout_workers: RolloutWorkers = Field(default_factory=RolloutWorkers)
-    "One worker pool executes all task families on the trainer's node."
+    "One worker pool executes all task families."
 
 
 class RecipeSections(Section):
@@ -866,11 +872,9 @@ class RecipeSections(Section):
     generator: Generator = Field(default_factory=Generator)
     environment: Environment = Field(default_factory=Environment)
     trajectory_runner: TrajectoryRunner = Field(default_factory=TrajectoryRunner)
-    terminal_bench: OpenMap | None = unset_field()
     teachers: SectionMap[Teacher] = unset_field()
     teacher_routing: SectionMap[TeacherRouting] = unset_field()
 
 
 class ConfigGroups(Section):
-    terminal_bench_config: Literal["terminal_bench"] = unset_field()
-    algorithm_recipe: Literal["cispo", "dapo", "dpo", "dr_grpo", "ftpo", "grpo", "gspo", "mopd", "opd"] = unset_field()
+    algorithm_recipe: Literal["cispo", "dapo", "dr_grpo", "ftpo", "grpo", "gspo", "mopd", "opd"] = unset_field()

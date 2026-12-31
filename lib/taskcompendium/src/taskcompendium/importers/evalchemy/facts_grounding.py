@@ -5,7 +5,7 @@
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
@@ -55,13 +55,14 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
         question=row.data["user_request"],
         references=(row.data["context_document"],),
         exact_gate=False,
+        # Greedy decoding traps reasoning judges in deterministic 32K-token loops across every retry.
+        sampling=JudgeSamplingParams(),
         max_completion_tokens=JUDGE_REPLY_TOKENS,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=3,
         transport_budget=JUDGE_TRANSPORT_BUDGET,
     )
     environment = required_grader_environment(context)
-    environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=row.data["full_prompt"]),),
