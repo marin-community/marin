@@ -652,7 +652,7 @@ class SnowballPagedResult(NamedTuple):
 
 
 class SnowballRouteReplay(eqx.Module):
-    """Layer-ordered expert IDs and token validity from a packed rollout."""
+    """Layer-ordered expert IDs and their recording mask from a rollout."""
 
     expert_ids: Array  # [layers, *token_axes, top_k]
     token_valid: NamedArray
@@ -725,7 +725,7 @@ class SnowballMoEMLP(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: tuple[Array, Array] | None = None,
     ) -> MoeForwardOutput:
         b, s, _ = x.shape
         x_flat = jnp.reshape(x, (b * s, x.shape[-1]), out_sharding=_token_spec())
@@ -738,12 +738,15 @@ class SnowballMoEMLP(eqx.Module):
         # router_bias is [E]; replicate it (like the norm weights) so the add keeps the expert axis
         # unsharded. A safetensors load auto-shards [E] over `data` when E % data == 0, which would
         # otherwise make router_logits + router_bias illegally sharded on multi-device meshes.
-        if replay_experts is None:
-            biased_logits = router_logits + unshard(self.router_bias)
-            _, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
-            selected_experts = selected_experts[:, :-1]
-        else:
-            selected_experts = reshard(replay_experts, P(_token_spec()[0], None))
+        biased_logits = router_logits + unshard(self.router_bias)
+        _, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
+        selected_experts = selected_experts[:, :-1]
+        if replay is not None:
+            expert_ids, replayed = replay
+            token_axis = _token_spec()[0]
+            expert_ids = reshard(expert_ids, P(token_axis, None))
+            replayed = reshard(replayed, P(token_axis))
+            selected_experts = jnp.where(replayed[:, None], expert_ids, selected_experts)
         # Sigmoid combine weights on UNbiased logits for the selected experts, renormed to sum to 2.5.
         unbiased_topk = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
         combine_weights_f = jax.nn.sigmoid(unbiased_topk)
@@ -838,7 +841,7 @@ class SnowballBlock(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: tuple[Array, Array] | None = None,
     ) -> MoeForwardOutput:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
         # ``lax.cond`` keeps a uniform per-layer body so the transformer can scan the layers:
@@ -851,7 +854,7 @@ class SnowballBlock(eqx.Module):
             operand=None,
         )
         return self._after_attention(
-            x, attn_out, return_routes, token_valid, collect_counts=collect_counts, replay_experts=replay_experts
+            x, attn_out, return_routes, token_valid, collect_counts=collect_counts, replay=replay
         )
 
     def _after_attention(
@@ -862,13 +865,11 @@ class SnowballBlock(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: tuple[Array, Array] | None = None,
     ) -> MoeForwardOutput:
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
-        routed = self.mlp._forward(
-            mlp_in, return_routes, token_valid, collect_counts=collect_counts, replay_experts=replay_experts
-        )
+        routed = self.mlp._forward(mlp_in, return_routes, token_valid, collect_counts=collect_counts, replay=replay)
         return MoeForwardOutput(x + (routed.output + self.shared(mlp_in)), routed.routes, routed.counts)
 
     def decode(
@@ -959,7 +960,7 @@ class SnowballTransformer(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: tuple[Array, Array] | None = None,
     ) -> MoeForwardOutput:
         cfg = self.config
         if mask is None:
@@ -993,7 +994,7 @@ class SnowballTransformer(eqx.Module):
                     return_routes,
                     token_valid,
                     collect_counts=collect_counts,
-                    replay_experts=layer_replay,
+                    replay=(layer_replay, replay[1]) if replay is not None else None,
                 )
                 return result.output, (result.routes, result.counts)
             if return_routes:
@@ -1003,7 +1004,7 @@ class SnowballTransformer(eqx.Module):
 
         # Bound routed-expert activation memory during the backward pass as well as forward.
         hidden, (routes, counts) = jax.lax.scan(
-            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, replay_experts)
+            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, None if replay is None else replay[0])
         )
         return MoeForwardOutput(self.final_gated_norm(self.final_norm(hidden)), routes, counts)
 
@@ -1043,6 +1044,17 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray | None = None,
     ) -> NamedArray:
         return self._activations(input_ids, return_routes=False, attn_mask=attn_mask)[0]
+
+    def activations_with_replay(
+        self,
+        input_ids: NamedArray,
+        attn_mask: LmHeadAttentionMask,
+        route_replay: SnowballRouteReplay,
+        *,
+        token_valid: NamedArray,
+    ) -> NamedArray:
+        """Use recorded IDs where available and route other real tokens normally."""
+        return self._activations(input_ids, False, attn_mask, route_replay=route_replay, token_valid=token_valid)[0]
 
     def activations_with_routes(
         self, input_ids: NamedArray, attn_mask: LmHeadAttentionMask | NamedArray | None = None
@@ -1125,6 +1137,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         *,
         collect_counts: bool = False,
         route_replay: SnowballRouteReplay | None = None,
+        token_valid: NamedArray | None = None,
     ) -> tuple[NamedArray, Array | None, MoeDispatchCounts | None]:
         Pos = input_ids.resolve_axis(self.Pos.name)
         raw = input_ids.array
@@ -1134,21 +1147,26 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         tokens = reshard(raw.reshape(b, s), P(_BATCH_AXES, _context_axis()))
         # [B, S, D], and [L, B, S, K] with return_routes
         mask = self._attention_mask(input_ids, attn_mask)
-        token_valid = replay_experts = None
+        replay = None
         if route_replay is not None:
             if route_replay.token_valid.axes != input_ids.axes:
                 raise ValueError("Route replay must use the learner's token axes")
-            token_valid = route_replay.token_valid.array.reshape(b, s)
-            replay_experts = route_replay.expert_ids.reshape(
+            replayed = route_replay.token_valid.array.reshape(b * s)
+            expert_ids = route_replay.expert_ids.reshape(
                 self.config.num_layers, b * s, self.config.num_experts_per_token
             )
+            replay = (expert_ids, replayed)
+            if token_valid is None:
+                token_valid = route_replay.token_valid
+        if token_valid is not None and (token_valid.axes != input_ids.axes or token_valid.dtype != jnp.bool_):
+            raise ValueError("token_valid must be boolean with the token axes")
         result = self.transformer._forward(
             tokens,
             mask,
             return_routes,
-            token_valid,
+            None if token_valid is None else token_valid.array.reshape(b, s),
             collect_counts=collect_counts,
-            replay_experts=replay_experts,
+            replay=replay,
         )
         hidden = (
             result.output.reshape(*lead, s, self.Embed.size) if lead else result.output.reshape(s, self.Embed.size)
