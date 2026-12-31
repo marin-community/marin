@@ -134,10 +134,10 @@ def test_repair_corrects_the_one_judge_reference_that_contradicts_rounded_rect_g
         parameters={"question": "Which closed shapes contain (97, 86)?", "references": ["The second <rect> element."]},
     )
     repaired = seed155_alea_web_svg.repaired_task(_task(judge, task_id=JUDGE_TASK_ID), None)
-    assert repaired.grader.parameters["references"] == [
-        "No closed shape contains (97, 86): the point falls outside the rounded corner of the second "
-        "<rect> in the translated group, and every other closed shape lies elsewhere on the canvas."
-    ]
+    references = repaired.grader.parameters["references"]
+    assert references != judge.parameters["references"]
+    assert references == [seed155_alea_web_svg.CORRECTED_JUDGE_REFERENCE]
+    assert "No closed shape contains (97, 86)" in references[0]
     with pytest.raises(ValueError, match="belongs to a judge task"):
         seed155_alea_web_svg.repaired_task(_task(_numeric(), task_id=JUDGE_TASK_ID), None)
 

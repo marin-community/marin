@@ -202,7 +202,7 @@ def sources() -> list[RlDataSource]:
                 "Full upstream training split of alea-institute/alea-web-svg converted to canonical TaskSpecs"
                 " with the #155 repair and restored JSON answer contracts: 34,890 upstream rows, 34,876 published tasks,"
                 " 14 dropped (9 Atlas QC BAD rows and 5 content duplicates of QC BAD rows). Upstream pin"
-                " ['alea-institute/alea-web-svg@f09291b2fc865ffaab910faa1ca96d64dbd18d4d']. Private canonical"
+                f" ['alea-institute/alea-web-svg@{seed155_alea_web_svg.UPSTREAM_PIN}']. Private canonical"
                 " release"
                 " open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65@"
                 "de01e12395cebe12a64b6faab28e09174c353565."

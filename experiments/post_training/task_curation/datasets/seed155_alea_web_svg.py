@@ -5,8 +5,7 @@
 
 The published #155 cohort keeps a chat-framed upstream row's system preamble and drops the user
 turn that follows it, so 1,858 tasks ask nothing while their grader still holds a private
-reference. The 2026-12-31 QC lane sampled 951 of those tasks; the other 907 belong to the same
-defect. The pinned upstream rows carry those prompts, so reading a cohort row back with
+reference. The pinned upstream rows carry those prompts, so reading a cohort row back with
 :func:`read_task` rebuilds the conversation from them by task id, keeping the system preamble and
 the user question and never the upstream assistant turn, which is a reference answer.
 

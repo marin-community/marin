@@ -256,12 +256,12 @@ STRUCTURED_POLICY_CASES = (
 )
 
 
-@pytest.mark.parametrize(("parameters", "correct", "wrong", "reward"), STRUCTURED_POLICY_CASES)
-def test_structured_exact_policies_survive_json_and_toml_roundtrips(parameters, correct, wrong, reward):
+@pytest.mark.parametrize(("parameters", "candidate", "other", "reward"), STRUCTURED_POLICY_CASES)
+def test_structured_exact_policies_survive_json_and_toml_roundtrips(parameters, candidate, other, reward):
     spec = StructuredExactSpec(**parameters)
     table = spec_to_table(spec)
     mode = table.pop("mode")
     for restored in (candidate_spec(mode, json.loads(json.dumps(table))), parse_spec(render_spec(spec))):
         assert isinstance(restored, StructuredExactSpec)
-        assert grade_candidate(restored, correct, {}).reward == reward
-        assert grade_candidate(restored, wrong, {}).reward == 0.0
+        assert grade_candidate(restored, candidate, {}).reward == reward
+        assert grade_candidate(restored, other, {}).reward == 0.0

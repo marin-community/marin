@@ -13,9 +13,10 @@ SEPARATOR = re.compile(r"[\s,]*")
 def string_tokens(value: str) -> tuple[str | float, ...] | None:
     """The letter runs and numbers of a string, or ``None`` when it carries anything else.
 
-    A caller that declares spelling-insensitive strings accepts the same value written with or
-    without separators between its tokens: ``M33,59`` and ``M 33 59`` both read as ``M``, ``33``,
-    ``59``. Numbers compare by value. Letter runs keep their case.
+    A caller that declares spelling-insensitive strings accepts one token sequence written with or
+    without separators: ``M33,59`` and ``M 33 59`` both read as ``M``, ``33``, ``59``. Separators
+    that carry meaning still distinguish values, because merging tokens changes the sequence
+    (``M 33 59`` is not ``M3359``). Numbers compare by value; letter runs keep their case.
     """
     tokens: list[str | float] = []
     position = 0
