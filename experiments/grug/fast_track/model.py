@@ -83,8 +83,11 @@ _SKIP_KEEP = "layer_skip_keep"
 # The entropy head's prediction (``entropy_skip_layers``), from the forward to the loss.
 _ENTROPY_PRED = "entropy_pred"
 _ENTROPY_CHUNK = 1024
-# Per-layer branch-output stats, stacked over layers like the router stats.
+# Per-layer sublayer stats (branch inputs and outputs), stacked over layers like the router stats.
 _OUTSTAT_PREFIX = "outstat/"
+# Activation RMS stats read every this many tokens along the sequence: one pass over 1/16 of each sublayer's
+# input and output, so the stats cost a fraction of the pass a full read would take.
+_ACTIVATION_STAT_TOKEN_STRIDE = 16
 
 # Kimi K3's KDA layer: low-rank forget-gate width, and the per-token log-decay floor
 # ``g = -KDA_MIN_LOG_DECAY * sigmoid(...)``.
@@ -600,6 +603,23 @@ class InklingRelPos(eqx.Module):
             self.proj.astype(x.dtype),
             out_sharding=P(_BATCH_AXES, "model", None, None),
         )
+
+
+def _activation_rms_stats(
+    attn_in: Float[Array, "B S D"],
+    attn_out: Float[Array, "B S D"],
+    mlp_in: Float[Array, "B S D"],
+    mlp_out: Float[Array, "B S D"],
+) -> dict[str, jax.Array]:
+    """RMS of what one layer's attention and MLP sublayers read (before their input norms) and write, over every
+    ``_ACTIVATION_STAT_TOKEN_STRIDE``-th token; logging-only."""
+
+    def rms(x: jax.Array) -> jax.Array:
+        sampled = jax.lax.stop_gradient(x[:, ::_ACTIVATION_STAT_TOKEN_STRIDE]).astype(jnp.float32)
+        return jnp.sqrt(jnp.mean(jnp.square(sampled)))
+
+    sites = {"attn_in": attn_in, "attn_out": attn_out, "mlp_in": mlp_in, "mlp_out": mlp_out}
+    return {f"{_OUTSTAT_PREFIX}{name}_rms": rms(x) for name, x in sites.items()}
 
 
 def _log_head_gate_off(head_gate: Float[Array, "B S N"], stats: dict[str, jax.Array]) -> None:
@@ -1410,9 +1430,9 @@ class Block(eqx.Module):
         is_global: bool | jax.Array = False,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         attn_out, _ = self.attn_branch(x, mask, disable_rope, is_global)
-        x = x + attn_out
-        mlp_out, router_stats = self.mlp_branch(x, mask)
-        return x + mlp_out, router_stats
+        mlp_in = x + attn_out
+        mlp_out, router_stats = self.mlp_branch(mlp_in, mask)
+        return mlp_in + mlp_out, {**router_stats, **_activation_rms_stats(x, attn_out, mlp_in, mlp_out)}
 
 
 def _expert_mlp_init(cfg: GrugModelConfig, width: int, key: PRNGKeyArray) -> MoEExpertMlp:
@@ -1690,7 +1710,7 @@ def _attn_res_layer(
             blocks[:keep], block_logits[:keep], None, queries, gate_index, eps, plain_sum=cfg.attn_res_plain_sum
         )
 
-    h, z_attn, w_attn = mix(partial, 2 * layer_index)
+    attn_in, z_attn, w_attn = mix(partial, 2 * layer_index)
     attn_branch = type(layer).attn_branch
     if cfg.attn_res_remat_attention:
         attn_branch = eqx.filter_checkpoint(attn_branch, policy=None)
@@ -1699,18 +1719,19 @@ def _attn_res_layer(
         # KV-gate queries follow the per-layer gates: the KV gate of layer i is row 2 L + i.
         h_kv, _, _ = mix(None, 2 * cfg.num_layers + layer_index, leading_sources_only=True)
         kv_input = layer.attn_input(h_kv)
-    attn_out, attn_stats = attn_branch(layer, h, mask, use_long, use_long, token_ids, kv_input)
+    attn_out, attn_stats = attn_branch(layer, attn_in, mask, use_long, use_long, token_ids, kv_input)
     skip_keep = None if extras is None else extras.get(_SKIP_KEEP)
     if skip_keep is not None:
         attn_out = attn_out * skip_keep[..., None].astype(attn_out.dtype)
     partial = attn_out if partial is None else partial + attn_out
-    h, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
-    mlp_out, router_stats = layer.mlp_branch(h, mask)
+    mlp_in, z_mlp, w_mlp = mix(partial, 2 * layer_index + 1)
+    mlp_out, router_stats = layer.mlp_branch(mlp_in, mask)
     if skip_keep is not None:
         mlp_out = mlp_out * skip_keep[..., None].astype(mlp_out.dtype)
     return partial + mlp_out, {
         **router_stats,
         **attn_stats,
+        **_activation_rms_stats(attn_in, attn_out, mlp_in, mlp_out),
         _ATTN_RES_Z: z_attn + z_mlp,
         _ATTN_RES_W_ATTN: w_attn,
         _ATTN_RES_W_MLP: w_mlp,
@@ -1994,9 +2015,10 @@ class Transformer(eqx.Module):
             hidden, stacked_router_stats = jax.lax.scan(
                 _scan_layer, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
             )
-        if cfg.dense_mlp:
-            router_metrics: dict[str, jax.Array] = {}
-        else:
+        router_metrics: dict[str, jax.Array] = {
+            k: v for k, v in stacked_router_stats.items() if k.startswith(_OUTSTAT_PREFIX)
+        }
+        if not cfg.dense_mlp:
             # One cross-device reduction for the whole layer stack, not one per layer (see router_metrics).
             reduced_router_stats = reduce_router_stats(
                 stacked_router_stats,
@@ -2004,7 +2026,7 @@ class Transformer(eqx.Module):
                 num_experts_per_token=cfg.num_experts_per_token,
                 num_tokens=batch_size * seq_len,
             )
-            router_metrics = {
+            router_metrics |= {
                 "routing_entropy_per_layer": reduced_router_stats["routing_entropy"],
                 "routing_counts_per_layer": reduced_router_stats["routing_counts"],
                 "load_balancing_loss_per_layer": reduced_router_stats["load_balancing_loss"],
@@ -2016,7 +2038,6 @@ class Transformer(eqx.Module):
                 "margin_min_per_layer": stacked_router_stats["margin_min"],
                 "margin_max_per_layer": stacked_router_stats["margin_max"],
             }
-            router_metrics.update({k: v for k, v in stacked_router_stats.items() if k.startswith(_OUTSTAT_PREFIX)})
         router_metrics.update(final_gate_stats)
         if pre_norm_grad_probe is not None:
             rms = jnp.sqrt(jnp.mean(jnp.square(jax.lax.stop_gradient(hidden).astype(jnp.float32)), axis=-1))
@@ -2225,6 +2246,11 @@ class Transformer(eqx.Module):
         probe_metrics = {} if final_norm_rms is None else {FINAL_NORM_INPUT_RMS_KEY: final_norm_rms}
         entropy_pred = router_metrics.pop(_ENTROPY_PRED, None)
         outstats = {k: router_metrics.pop(k) for k in list(router_metrics) if k.startswith(_OUTSTAT_PREFIX)}
+        outstat_metrics = {
+            f"train/aux/{name}_L{i}": per_layer[i]
+            for name, per_layer in outstats.items()
+            for i in range(per_layer.shape[0])
+        }
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         loss_weight = loss_weight.astype(loss_dtype)
 
@@ -2279,15 +2305,14 @@ class Transformer(eqx.Module):
                 **probe_metrics,
                 **final_gate_metrics,
                 **entropy_metrics,
+                **outstat_metrics,
             }
         summarized_metrics = summarize_router_metrics(router_metrics)
         summarized_metrics.update(final_gate_metrics)
         summarized_metrics.update(entropy_metrics)
         summarized_metrics["train/cross_entropy_loss"] = cross_entropy_loss
         summarized_metrics.update(probe_metrics)
-        for name, per_layer in outstats.items():
-            for i in range(per_layer.shape[0]):
-                summarized_metrics[f"train/aux/{name}_L{i}"] = per_layer[i]
+        summarized_metrics.update(outstat_metrics)
         num_moe_layers = router_metrics["router_z_loss_per_layer"].shape[0]
         summarized_metrics["train/router/z_loss_logging_only"] = (
             jnp.sum(router_metrics["router_z_loss_per_layer"]) / num_moe_layers
