@@ -198,7 +198,7 @@ async def test_chat_preserves_numeric_scores_at_tied_boundary_and_rejects_token_
     capture.attach(response)
     actual = response["choices"][0][CHOICE_TOPK_KEY]
     assert actual.sampled_logprobs == [-12500, -2]
-    np.testing.assert_array_equal(actual.topk_indices, [[2, 5], [3, 4]])
+    np.testing.assert_array_equal(actual.topk_indices, [[2, 5], [3, 9]])
     np.testing.assert_array_equal(actual.topk_logprobs, [[-0.5, -1.5], [-1, -2]])
 
 

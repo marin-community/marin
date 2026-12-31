@@ -82,8 +82,8 @@ can also activate PPO clipping.
 
 ## Chat and generate
 
-Native exact-token chat and generate return the same K candidates for the
-same sampler output. Both order candidates by decreasing probability and
+Native exact-token chat and generate keep vLLM's K candidates even when the
+sampled token ties the cutoff. Both sort by decreasing probability and
 break ties by token ID. Both preserve numeric log probabilities below the
 display floor. Chat retries append evidence in response order
 and check the exact prompt prefix and token IDs. Public OpenAI logprobs and
