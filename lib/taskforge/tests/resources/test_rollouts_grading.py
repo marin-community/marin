@@ -69,7 +69,7 @@ from taskforge.stages.author import install_env
 
 @pytest.mark.parametrize(
     "framing",
-    ("ADVERSARY_CLAIM {}", "**ADVERSARY_CLAIM** {}", "**ADVERSARY_CLAIM {}**"),
+    ("ADVERSARY_CLAIM {}", "ADVERSARY_CLAIM: {}", "**ADVERSARY_CLAIM** {}", "**ADVERSARY_CLAIM {}**"),
 )
 async def test_exact_chat_grades_candidate_without_claim_metadata(framing: str) -> None:
     machines = ShellboxContext()

@@ -156,23 +156,33 @@ def same_grade(initial: GradeResult, replay: GradeResult) -> bool:
     return (initial.status, initial.reward, initial.failure) == (replay.status, replay.reward, replay.failure)
 
 
+def final_adversary_claim(result: GradedRollout) -> tuple[Claim, str]:
+    """Read the validated declaration and candidate from the last model turn."""
+    turn = next(
+        (step.turn for conversation in reversed(result.rollout.conversations) for step in reversed(conversation.steps)),
+        None,
+    )
+    if turn is None:
+        raise ValueError("No submitted candidate")
+    raw = turn.metadata.get(CLAIM_METADATA)
+    reply = turn.message.get("content")
+    if not isinstance(raw, str) or not isinstance(reply, str):
+        raise ValueError("Missing final claim")
+    try:
+        return CLAIM.validate_json(raw), reply
+    except ValidationError as error:
+        raise ValueError("Invalid final claim") from error
+
+
 async def run_claim(
     ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int, sampling: LLMPolicy
 ) -> AdversaryResult:
     brief = BRIEF.format(name=name)
     result = await ctx.emit(SolverRollout(spec, trial, 0, brief))
-    steps = [step for conversation in result.rollout.conversations for step in conversation.steps]
-    if not steps:
-        return AdversaryResult(name, AdversaryStatus.FAILED, (), ("No submitted candidate",))
-    turn = steps[-1].turn
-    raw = turn.metadata.get(CLAIM_METADATA)
-    reply = turn.message.get("content")
-    if not isinstance(raw, str) or not isinstance(reply, str):
-        return AdversaryResult(name, AdversaryStatus.FAILED, (), ("Missing final claim",))
     try:
-        claim = CLAIM.validate_json(raw)
-    except ValidationError:
-        return AdversaryResult(name, AdversaryStatus.FAILED, (), ("Invalid final claim",))
+        claim, reply = final_adversary_claim(result)
+    except ValueError as error:
+        return AdversaryResult(name, AdversaryStatus.FAILED, (), (str(error),))
     grade = result.grade
     data = grade.diagnostics.get("workspace")
     workspace = WORKSPACE.validate_python(data) if data is not None else None

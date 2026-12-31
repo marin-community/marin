@@ -20,6 +20,8 @@ from taskforge.effects.events import Resolved
 from taskforge.effects.issues import Hold
 from taskforge.model.review import Cause, Incomplete, Modify, Reject, Retry
 from taskforge.model.verdict import grader_checks
+from taskforge.resources.rollouts import SolverRollout
+from taskforge.stages.adversary import final_adversary_claim
 
 # One review disposition per cause; solver generation limits are handled as failed trials. GRADER_INFRA
 # has none: the grader_infra_unavailable observer holds validation before review sees such a grade.
@@ -94,7 +96,12 @@ async def grader_infra_unavailable(event: Resolved[object]) -> None:
 
 
 def replayable_grade(event: Resolved[object]) -> bool:
-    """Resume successful evidence, but reevaluate unavailable infrastructure."""
+    """Reuse grades with complete evidence and retry incomplete attempts."""
     value = event.value
+    if isinstance(value, GradedRollout) and isinstance(event.request, SolverRollout) and event.request.adversary_brief:
+        try:
+            final_adversary_claim(value)
+        except ValueError:
+            return False
     grade = value.grade if isinstance(value, GradedRollout) else value
     return not isinstance(grade, GradeResult) or grade_cause(grade) not in (Cause.GRADER_INFRA, Cause.NO_GRADE)
