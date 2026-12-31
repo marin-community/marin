@@ -542,7 +542,8 @@ def profile_source(
     }
 
 
-def main() -> None:
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """The one place this tool's flags are declared, so a caller and a test see the same set."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("audit", "profile", "purge", "summarize"), required=True)
     parser.add_argument("--manifest-uri", default=None, help="Object-storage JSON of the source manifest.")
@@ -561,7 +562,17 @@ def main() -> None:
         default=None,
         help="Write each source's verdict here as its own immutable JSON, and resume past the ones already written.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--backend",
+        choices=PROFILE_BACKENDS,
+        default=LOCAL_BACKEND,
+        help="Where probes boot: local (worker host, no Daytona snapshots) or daytona.",
+    )
+    return parser.parse_args(argv)
+
+
+def main() -> None:
+    args = _parse_args()
 
     manifest = _manifest(args.manifest_uri)
     if args.sources:
@@ -583,10 +594,14 @@ def main() -> None:
         audited = manifest[: args.max_sources] if args.max_sources is not None else manifest
         results = [_logged(audit_source, item) for item in audited]
     else:
-        limit, usage = asyncio.run(_daytona_limits())
-        # A failed quota read leaves the concurrency at the caller's cap rather than stopping the wave.
-        concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
-        report["daytona_usage"] = usage
+        if args.backend == LOCAL_BACKEND:
+            # A local wave touches no Daytona account, so it needs neither quota nor credentials.
+            concurrency = max(1, args.max_concurrent)
+        else:
+            limit, usage = asyncio.run(_daytona_limits())
+            # A failed quota read leaves the concurrency at the caller's cap rather than stopping it.
+            concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
+            report["daytona_usage"] = usage
         report["sandbox_concurrency"] = concurrency
         unsized = [item for item in manifest if audit_source(item).get("status", "").startswith("unsized")]
         report["unsized_sources"] = len(unsized)
