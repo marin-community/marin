@@ -579,7 +579,7 @@ def test_cpu_reserve_routes_only_to_a_compatible_peer(variant, capacity_type, di
         priority_band=job_pb2.PRIORITY_BAND_BATCH,
         submitted_at_ms=0,
         shape_constraints=constraints,
-        availability_gate=peer_availability_gate(job_pb2.DeviceConfig(cpu=job_pb2.CpuDevice()), replicas=1),
+        availability_gate=peer_availability_gate(job_pb2.ResourceSpecProto(cpu_millicores=1000), replicas=1),
     )
 
     with thread_container_scope() as threads:

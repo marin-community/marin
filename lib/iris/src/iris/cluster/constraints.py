@@ -394,7 +394,7 @@ def available_key(token: str) -> str:
     return f"{AVAILABLE_PREFIX}{token.strip().lower()}"
 
 
-def required_resource_amounts(device: job_pb2.DeviceConfig, replicas: int, cpu_millicores: int = 0) -> dict[str, int]:
+def required_resource_amounts(resources: job_pb2.ResourceSpecProto, replicas: int) -> dict[str, int]:
     """Free-capacity amounts a whole job needs from a single peer backend, per token.
 
     A federated root job runs entirely on one peer, so its requirement is the sum
@@ -403,6 +403,7 @@ def required_resource_amounts(device: job_pb2.DeviceConfig, replicas: int, cpu_m
     advertise TPU-slice availability in v1) — those carry no availability gate and
     fall back to shape-only peer eligibility, exactly as today.
     """
+    device = resources.device
     variant = get_device_variant(device)
     if not variant or variant == AUTO_DEVICE_VARIANT:
         return {}
@@ -410,12 +411,12 @@ def required_resource_amounts(device: job_pb2.DeviceConfig, replicas: int, cpu_m
         return {}
     replicas = max(1, replicas)
     amounts = {variant.strip().lower(): replicas * (device.gpu.count or 1)}
-    if cpu_millicores:
-        amounts[CPU_MILLICORES] = replicas * cpu_millicores
+    if resources.cpu_millicores:
+        amounts[CPU_MILLICORES] = replicas * resources.cpu_millicores
     return amounts
 
 
-def peer_availability_gate(device: job_pb2.DeviceConfig, replicas: int, cpu_millicores: int = 0) -> list[Constraint]:
+def peer_availability_gate(resources: job_pb2.ResourceSpecProto, replicas: int) -> list[Constraint]:
     """The ``ge(available:<token>, amount)`` constraints a peer backend must satisfy to host the job.
 
     One ``GE`` constraint per gated resource token, its threshold the whole job's
@@ -425,7 +426,7 @@ def peer_availability_gate(device: job_pb2.DeviceConfig, replicas: int, cpu_mill
     """
     return [
         Constraint.create(key=available_key(token), op=ConstraintOp.GE, value=amount)
-        for token, amount in required_resource_amounts(device, replicas, cpu_millicores).items()
+        for token, amount in required_resource_amounts(resources, replicas).items()
     ]
 
 

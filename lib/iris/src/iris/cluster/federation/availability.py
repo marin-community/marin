@@ -209,6 +209,12 @@ class _WorkingCapacity:
     free: dict[str, int]
     held: dict[int, dict[str, int]]
 
+    def gate_for(self, candidate: QueuedCandidate) -> list[Constraint]:
+        """Apply the CPU constraint only to peers reporting CPU capacity."""
+        if CPU_MILLICORES in self.free:
+            return candidate.availability_gate
+        return [c for c in candidate.availability_gate if _token(c) != CPU_MILLICORES]
+
     def available(self, token: str, band: int) -> int:
         """Idle capacity plus everything held below ``band``."""
         return self.free.get(token, 0) + sum(
@@ -340,10 +346,8 @@ def assign_queued(
         reserved: dict[str, int] = {}
         key = (peer_id, backend_id)
         if key in working:  # a metric backend was chosen: charge and decrement its capacity
-            for constraint in candidate.availability_gate:
+            for constraint in working[key].gate_for(candidate):
                 token = _token(constraint)
-                if token == CPU_MILLICORES and token not in working[key].free:
-                    continue
                 need = int(constraint.values[0].value)
                 working[key].spend(token, need, candidate.priority_band)
                 reserved[token] = reserved.get(token, 0) + need
@@ -393,12 +397,9 @@ def _place_on_peer(
     best: _Placement | None = None
     for backend in shape_matching:
         capacity = working.get((peer.peer_id, backend.backend_id))
-        gate = candidate.availability_gate
-        if capacity is not None and CPU_MILLICORES not in capacity.free:
-            gate = [c for c in gate if _token(c) != CPU_MILLICORES]
         if capacity is None:  # legacy backend: no metric, matched on shape alone
             option = _shape_only_placement(backend.backend_id)
-        elif _availability_ok(capacity, gate, candidate.priority_band):
+        elif _availability_ok(capacity, gate := capacity.gate_for(candidate), candidate.priority_band):
             option = _Placement(
                 shape_only=False,
                 preempts=_preempts(capacity, gate),
