@@ -265,6 +265,11 @@ the pinned release and reuses completed archives. Run
 `uv run python -m experiments.post_training.task_curation.harbor_hub --help`
 for local acquisition.
 
+Canonical prebuilt readers return `NormalizedTask`. Use `field_change` to record
+repairs in order. The importer checks the original checksum before repairs.
+The `normalize` view keeps all repairs and rejection reasons. The `final` view
+keeps only admitted tasks and their repairs.
+
 ## Environments
 
 An [`Environment`][environment] declares pinned build inputs. The converter
