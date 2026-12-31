@@ -176,6 +176,8 @@ Useful flags:
 - `eval/macro_loss`: macro average loss across tags with scored tokens when multiple tags exist.
 - `eval/<tag>/loss`, `eval/<tag>/micro_loss`, `eval/<tag>/macro_loss`: per-tag loss views. A tag with no scored tokens logs none of them.
 - `eval/bpb`, `eval/macro_bpb`, `eval/<tag>/bpb`, `eval/<tag>/macro_bpb`: bits-per-byte metrics when tokenizer/BPB logging is enabled.
+- `eval/bpb_fixed`, `eval/macro_bpb_fixed`, `eval/<tag>/bpb_fixed`, `eval/<tag>/macro_bpb_fixed`: the same views as total bits over total bytes, which does not depend on how eval batches split the data. The `bpb` keys average per-batch bits per byte by scored tokens.
+- `eval/<tag>/tokens`, `eval/<tag>/bytes`: scored tokens of each eval set, and its scored bytes when BPB logging is enabled.
 - `grad/*`, `params/*`, `updates/*`, `opt_state/*`: optional watch metrics (norms/histograms) when watch is enabled.
 - `backward_flow/<scope>/*`: sampled activation and backward-gradient scale stats when `trainer.backward_flow.interval > 0`. Grug also logs `*_gradient_rms_scaled`, where gradients are multiplied by `sum(loss_weight)` to undo mean-loss scaling for the visualization.
 
