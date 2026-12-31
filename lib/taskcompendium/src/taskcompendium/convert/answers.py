@@ -53,7 +53,7 @@ BOXED_ANSWER_FORMAT = PlainText(instruction=submission_instruction(Boxed()))
 r"""The boxed instruction with the whole reply preserved.
 
 The verifyit math comparator extracts the last ``\boxed{...}`` itself, and it must see the whole
-reply: unwrapping first leaves only the box's last line, which grades the wrong expression. The
+reply: its stricter rules for unboxed text would otherwise grade the unwrapped answer. The
 instruction is the one ``Boxed`` appends, so the appended turn is the boxed one the sources expect.
 """
 
