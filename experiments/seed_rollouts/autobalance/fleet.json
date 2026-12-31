@@ -530,38 +530,6 @@
         "concurrency": 8
       },
       {
-        "name": "glm-rno",
-        "teacher": "glm",
-        "cluster": "cw-rno2a",
-        "endpoint": "/serve/teacher-glm-rno2a",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
-        "name": "glm-east",
-        "teacher": "glm",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-glm-02a",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
-        "name": "glm-east-08a",
-        "teacher": "glm",
-        "cluster": "cw-us-east-08a",
-        "endpoint": "/serve/teacher-glm-08a",
-        "running_per_worker": 16,
-        "concurrency": 4
-      },
-      {
-        "name": "glm-west",
-        "teacher": "glm",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-glm",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
         "name": "inkling-rno",
         "teacher": "inkling",
         "cluster": "cw-rno2a",
