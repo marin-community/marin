@@ -48,6 +48,11 @@ def test_relay_alert_distinguishes_missing_heartbeat_namespace_and_each_stalled_
     assert state(sender(published=10, cursor=8, cursor_progress_at_ms=NOW_MS - 600_000)) == "forwarding_stalled"
 
 
+def test_relay_alert_reports_a_table_that_never_published():
+    stale = NOW_MS - 600_000
+    assert state(sender(visible=12, published=0, cursor=0, publication_progress_at_ms=stale)) == "publication_stalled"
+
+
 def test_relay_alert_allows_recent_progress_and_returns_an_explicit_zero():
     assert relay_alert_rows((sender(visible=12, published=10, cursor=8),), ("cw-a",), NOW_MS) == [
         {

@@ -72,7 +72,11 @@ from harbor.tasks.client import TaskClient, TaskDownloadResult, TaskIdType
 from harbor.trial.hooks import HookCallback, TrialEvent, TrialHookEvent
 from harbor.trial.queue import TrialQueue
 from harbor.utils.artifact_authority import validate_artifact_authority
-from harbor.utils.artifact_writer import ArtifactUploadTimeoutError, get_artifact_writer
+from harbor.utils.artifact_writer import (
+    ArtifactUploadTimeoutError,
+    get_artifact_writer,
+    write_required,
+)
 from harbor.utils.logger import logger
 from harbor.utils.pass_at_k import compute_pass_at_k_by_evals
 from harbor.utils.path_compat import safe_rmtree
@@ -706,20 +710,10 @@ class Job:
 
     @staticmethod
     def _is_resume_retryable_result(trial_result: TrialResult) -> bool:
-        """True if this on-disk trial result should be RE-RUN on a fresh resume.
+        """Return whether a saved trial needs another attempt on resume.
 
-        Results without confirmed teardown and final timestamps are incomplete
-        regardless of their score or exception type. Confirmed results use the shared
-        :func:`harbor_config.errors.is_resume_retryable` taxonomy. Kept separate
-        from :meth:`_is_cancelled_result`, which drives cancelled-specific
-        progress bookkeeping (``n_cancelled_trials``); this predicate is only
-        the resume-level "re-run vs keep" decision and defaults to include BOTH
-        CancelledError and SandboxBuildFailedError.
-
-        Also re-runs legacy ``BadRequestError`` results whose payload is the
-        exact context-budget-exhausted signal (see
-        :data:`_BAD_REQUEST_MAX_TOKENS_ZERO_SIGNAL`) — those predate
-        :class:`ContextManagementInfrastructureError` but are the same failure.
+        Missing completion or finish timestamps, retryable failures, and
+        historical zero-budget BadRequestError results need a fresh attempt.
         """
         if trial_result.completion is None or trial_result.finished_at is None:
             return True
@@ -804,12 +798,12 @@ class Job:
     async def _write_required_job_result(self) -> None:
         result_json = self._serialize_job_result()
         writer = get_artifact_writer()
-        future = await writer.submit_required(
+        await write_required(
             self._job_result_path,
             lambda result_json=result_json: result_json,
             description="required job result",
+            writer=writer,
         )
-        await writer.await_write(future)
 
     async def _flush_job_result_snapshots(self) -> None:
         writer = get_artifact_writer()

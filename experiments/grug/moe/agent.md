@@ -152,7 +152,7 @@ mutation {
 ## Authentication
 
 Assume the user has already completed these before job submission:
-- `WANDB_API_KEY` set in the environment
+- A `WANDB_API_KEY` file in the submitting machine's Rigging secrets directory for W&B logging
 - `gcloud auth login` and `gcloud auth application-default login`
 
 ## Job Submission
@@ -165,7 +165,6 @@ Jobs in this directory are submitted to **Iris** on a **v5p-8**.
 .venv/bin/iris --cluster=marin job run \
   --no-wait \
   --reserve v5p-8 \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
   -- python -m experiments.grug.moe.launch --version dev --run
 ```
 

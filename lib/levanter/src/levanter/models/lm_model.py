@@ -4,19 +4,21 @@
 import abc
 import dataclasses
 from dataclasses import dataclass
-from typing import Generic, Optional, Protocol, Type, TypeVar, cast
+from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast, runtime_checkable
 
 import draccus
 import equinox as eqx
 import jax.numpy as jnp
 import haliax.nn as hnn
 from haliax.jax_utils import maybe_rng_split
+from haliax.partitioning import ResourceMapping, round_axis_for_partitioning
 from jaxtyping import PRNGKeyArray
 from typing_extensions import Self
 
 import haliax as hax
 from haliax import Axis, NamedArray, NamedOrNumeric
 
+from levanter.data.text.examples import GrugLmExample
 from levanter.layers.attention import AttentionMask
 from levanter.metrics import Metric
 from levanter.models.loss import maybe_fused_next_token_loss
@@ -24,6 +26,19 @@ from levanter.models.loss import maybe_fused_next_token_loss
 
 LmConfigT = TypeVar("LmConfigT", bound="LmConfig")
 LmT = TypeVar("LmT", bound="LmHeadModel")
+
+
+@runtime_checkable
+class ArrayLmLoss(Protocol):
+    """Training and evaluation loss for models that consume raw LM batches."""
+
+    def raw_loss(
+        self, batch: GrugLmExample, *, key: PRNGKeyArray | None = None, logsumexp_weight: float | None = None
+    ) -> jnp.ndarray: ...
+
+    def raw_eval_loss(self, batch: GrugLmExample) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Return unweighted per-token losses, scoring weights and target IDs."""
+        ...
 
 
 class SupportsResizeEmbeddings(Protocol):
@@ -151,6 +166,25 @@ class LmExample(eqx.Module):
         return loss_weight
 
 
+@dataclass(frozen=True)
+class ModelPlacement:
+    """Framework mappings available to a model under the active device mesh."""
+
+    parameter_mapping: ResourceMapping
+    compute_mapping: ResourceMapping
+    batch_axis_name: str = "batch"
+
+    @property
+    def batch_axes(self):
+        return self.compute_mapping.get(self.batch_axis_name, self.compute_mapping.get("batch"))
+
+    def evaluation_mapping(self, mesh) -> ResourceMapping:
+        """Remove unit mesh axes from the batch placement used by named evaluation."""
+        batch = self.batch_axes
+        axes = (batch,) if isinstance(batch, str) else batch or ()
+        return {**self.compute_mapping, self.batch_axis_name: tuple(axis for axis in axes if mesh.shape[axis] > 1)}
+
+
 # TODO: for some reason, pyrefly doesn't like the discover_packages_path argument?
 @dataclass(frozen=True)
 class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_path="levanter.models"):  # type: ignore
@@ -180,6 +214,28 @@ class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_
         decide whether to set ``TrainerConfig.use_explicit_mesh_axes``.
         """
         return False
+
+    @property
+    def owns_parameter_placement(self) -> bool:
+        """Whether checkpoint templates carry the model's complete parameter placement."""
+        return False
+
+    def vocab_axis_for_mesh(self, Vocab: Axis, placement: ModelPlacement) -> Axis:
+        """Round a fresh model vocabulary to its parameter partition size."""
+        return round_axis_for_partitioning(Vocab, placement.parameter_mapping)
+
+    def checkpoint_vocab(self, Vocab: Axis, metadata: Mapping[str, Any]) -> Axis:
+        """Use the stored vocabulary after validating the checkpoint architecture."""
+        size = self.checkpoint_vocab_size(metadata)
+        if size is None:
+            return Vocab
+        if Vocab.size > size:
+            raise ValueError("Tokenizer vocabulary exceeds the checkpoint vocabulary")
+        return Vocab.resize(size)
+
+    def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:
+        """Return the complete checkpoint vocabulary when the model records it."""
+        return None
 
     @property
     @abc.abstractmethod

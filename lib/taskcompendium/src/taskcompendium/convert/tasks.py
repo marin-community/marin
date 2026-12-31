@@ -4,20 +4,24 @@
 """Construct conversation and shell workspace tasks with packaged graders."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Any
 
-from verifyit.spec import Spec
+from shellbox.image import TaskResource
+from verifyit.spec import PytestSpec, Spec
 
 from taskcompendium.convert.answers import evidence_resource
 from taskcompendium.grader import GraderPackage, verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    BaseAnswerFormat,
     ConversationEvent,
     ConversationInput,
     EnvironmentRequirements,
+    GraderMachine,
     PlainText,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
     TextMessage,
 )
@@ -33,6 +37,23 @@ def shell_environment(environment: EnvironmentRequirements) -> EnvironmentRequir
             "capabilities": tuple(dict.fromkeys((*environment.capabilities, *SHELL_CAPABILITIES))),
         }
     )
+
+
+def _pytest_candidate_modules(spec: PytestSpec, output_paths: tuple[str, ...]) -> tuple[str, ...]:
+    workspace = PurePosixPath(spec.workspace)
+    modules = dict.fromkeys(spec.candidate_modules)
+    for output in map(PurePosixPath, output_paths):
+        if not output.is_relative_to(workspace):
+            continue
+        relative = output.relative_to(workspace)
+        if relative.suffix != ".py":
+            continue
+        parts = relative.with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1] or (workspace.name,)
+        if all(part.isidentifier() for part in parts):
+            modules[".".join(parts)] = None
+    return tuple(modules)
 
 
 def workspace_task(
@@ -54,7 +75,9 @@ def workspace_task(
     under ``/tests`` for the grader only; ``worker`` files are mounted for the agent and ``oracle``
     files for the grader controls.
     """
-    package = verifyit_package(spec, verifier, environment=grader_environment)
+    if isinstance(spec, PytestSpec):
+        spec = replace(spec, candidate_modules=_pytest_candidate_modules(spec, output_paths))
+    package = verifyit_package(spec, verifier, placement=GraderMachine(environment=grader_environment))
     return TaskSpec(
         id=row.id,
         source=row.source,
@@ -75,10 +98,13 @@ def conversation_task(
     events: Sequence[ConversationEvent],
     package: GraderPackage,
     evidence: Mapping[str, Any] | None = None,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
     """A task whose plain-text reply to ``events`` the packaged grader scores.
 
     ``evidence`` is source material kept beside the grader for review, never shown to the solver.
+    ``answer_format`` defaults to ``PlainText``; a source whose own text states the answer contract
+    passes ``StatedFormat`` so the runtime appends no competing instruction.
     """
     verifier = (*package.resources, *((evidence_resource(evidence),) if evidence else ()))
     return TaskSpec(
@@ -88,6 +114,6 @@ def conversation_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=verifier),
         answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
+        answer_format=answer_format or PlainText(),
         grader=package.grader,
     )

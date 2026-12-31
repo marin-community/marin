@@ -20,6 +20,7 @@ guards against drift.
 """
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
@@ -36,10 +37,9 @@ from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
 from haliax import Axis, NamedArray
-from haliax.jax_utils import named_call
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.grug._moe.common import MoeDispatchCounts, _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS, _init_weight
 from levanter.grug.attention import (
     AttentionMask,
@@ -48,7 +48,7 @@ from levanter.grug.attention import (
     align_kv_heads,
     apply_rotary_embedding,
     attention,
-    ragged_paged_attention,
+    token_validity_from_attention_mask,
 )
 from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp, validate_captured_experts
 from levanter.grug.sharding import (
@@ -61,11 +61,14 @@ from levanter.grug.sharding import (
 )
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
-from levanter.layers.kv_cache import KvPageCache, ListCache
+from levanter.layers.kv_cache import KvPageCache, StackedKvPageCache
+from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
+from levanter.sharding import partition_spec_of
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -139,6 +142,8 @@ def validate_single_name_config(serialized: dict, config: Any) -> None:
 
 
 _GATED_NORM_RANK = 128
+_CACHE_LAYER_AXIS = "layer"
+_FUSED_APPEND_MAX_TOKENS = 32
 # June recipe: every _LONG_ATTENTION_INTERVAL-th layer and the last layer run full-causal attention.
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
@@ -202,7 +207,7 @@ class SnowballConfig(HFCompatConfig):
     Only shape/size knobs are configurable; the architectural switches (QB-routed MoE, GatedNorm,
     XSA, half-RoPE on short layers, NoPE + full-causal on long layers, PKO disabled) are pinned to
     the June recipe. All fields are defaulted so the config is no-arg constructible, which the HF
-    discovery path (``HFCheckpointConverter.from_hf``) requires.
+    discovery path (``HfLmCheckpointConverter.from_hf``) requires.
     """
 
     vocab_size: int = 128256
@@ -227,10 +232,10 @@ class SnowballConfig(HFCompatConfig):
     moe_implementation: Optional[MoeImplementation] = None
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
-    moe_capacity_factor: float = 1.0
-    """Expert-parallel capacity: each expert shard keeps at most ``factor x assignments / shards`` routed
-    assignments and silently drops the rest. At the expert-axis size it covers every assignment (dropless). A
-    runtime knob like ``router_dot_fp32``: not exported in HF metadata."""
+    moe_capacity_factor: Optional[float] = None
+    """Expert-parallel capacity. ``None`` (the default) resolves to a dropless factor for the
+    active mesh and dispatch backend. A numeric factor uses that backend's capacity rule.
+    This is a runtime setting omitted from HF metadata."""
     fp32_activations: bool = False
     """Compute the SiLU and sigmoid activations in FP32 and cast to the input dtype once: GatedNorm, the attention
     head gate, the shared MLP and the routed experts. Off, they run in the compute dtype. A runtime knob like
@@ -248,7 +253,7 @@ class SnowballConfig(HFCompatConfig):
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
         if self.num_experts_per_token > self.num_experts:
             raise ValueError("num_experts_per_token must be <= num_experts")
-        if not self.moe_capacity_factor > 0:
+        if self.moe_capacity_factor is not None and not self.moe_capacity_factor > 0:
             raise ValueError(f"moe_capacity_factor must be positive, got {self.moe_capacity_factor}")
         if self.shared_expert_intermediate_dim <= 0:
             raise ValueError("snowball requires an always-on shared expert (shared_expert_intermediate_dim > 0)")
@@ -349,9 +354,9 @@ class SnowballConfig(HFCompatConfig):
 
     def hf_checkpoint_converter(  # pyrefly: ignore[bad-override]
         self, ref_checkpoint: Optional[str] = None
-    ) -> HFCheckpointConverter["SnowballConfig"]:  # type: ignore[type-var]
+    ) -> HfLmCheckpointConverter["SnowballConfig"]:  # type: ignore[type-var]
         ref = self.reference_checkpoint if ref_checkpoint is None else ref_checkpoint
-        return HFCheckpointConverter(
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref,
             HfConfigClass=GrugMoeHfConfig,
@@ -549,29 +554,30 @@ class SnowballAttention(eqx.Module):
         pos_ids: jax.Array,
         *,
         mode: Literal["short", "long"],
+        implementation: PagedAttentionImplementation | None = None,
     ) -> tuple[jax.Array, KvPageCache]:
         """Write the new keys and values, then attend over each request's cached prefix."""
         cfg = self.cfg
         head_dim = cfg.inferred_head_dim
         q, k, v = self._project_qkv(x, disable_rope=mode == "long", position_ids=pos_ids[:, None])
-        token_axis = batch_info.new_token_dests.axes[0]
-        kv_axes = (token_axis, Axis("kv_head", cfg.num_kv_heads), Axis("head_size", head_dim))
         cache_k = reshard(k[:, 0], P(None, "model", None))
         cache_v = reshard(v[:, 0], P(None, "model", None))
-        cache = cache.update(batch_info, hax.named(cache_k, kv_axes), hax.named(cache_v, kv_axes))
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
         q = reshard(q, P(None, "model", None, None))
-        out = ragged_paged_attention(
+        # The scheduler assigns contiguous suffixes to exclusive writers.
+        out, pages = ragged_paged_attention_append(
             q,
             cache.kv_pages.array,
-            batch_info.seq_lens.array,
-            batch_info.page_indices.array,
-            batch_info.cu_q_lens.array,
-            batch_info.num_seqs,
+            batch_info,
+            k=cache_k,
+            v=cache_v,
             sm_scale=head_dim**-0.5,
             sliding_window=cfg.sliding_window if mode == "short" else None,
-        ).reshape(x.shape[0], 1, cfg.num_heads, head_dim)
-        return self._project_output(x, out, v), cache
+            implementation=implementation,
+            max_fused_append_tokens=_FUSED_APPEND_MAX_TOKENS,
+        )
+        out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
+        return self._project_output(x, out, v), KvPageCache(hax.named(pages, cache.kv_pages.axes))
 
 
 def _partition_match(aligned_v: jax.Array, attn_out: jax.Array) -> jax.Array:
@@ -623,10 +629,10 @@ class MoeForwardStats(eqx.Module):
 
     Backends mask invalid assignments before counting drops. Receiver losses are
     counted after sender selection, so their sum counts each lost assignment once.
-    Padding skips are not capacity drops, and padding does not consume capacity in
-    this forward. The unmasked training forward (``activations``,
-    ``compute_next_token_loss``) lets padding consume capacity, so these counts
-    describe it only at dropless capacity or on a batch with no padding.
+    Padding skips are not capacity drops, and padding does not consume capacity. The
+    training forward (``activations``, ``compute_next_token_loss``) skips the same
+    padding, read from negative segment ids in its attention mask, so these counts
+    describe it whenever its mask marks the padding that ``token_valid`` excludes.
     """
 
     routes: Array
@@ -638,31 +644,24 @@ class MoeForwardStats(eqx.Module):
         return self.sender_dropped + self.receiver_dropped
 
 
-class SnowballDecodeRoutes(eqx.Module):
-    """Expert IDs across the padded query rows and their validity mask."""
-
-    expert_ids: Array  # [layer, position, top_k]
-    token_valid: Array  # [position]
-
-
 class SnowballPagedResult(NamedTuple):
     logits: NamedArray
-    cache: ListCache[KvPageCache]
-    routes: SnowballDecodeRoutes | None
+    cache: StackedKvPageCache
+    routes: Array | None
 
 
 class SnowballRouteReplay(eqx.Module):
-    """Layer-ordered expert IDs and token validity from a packed rollout."""
+    """Layer-ordered expert IDs and the packed positions with recorded routes."""
 
     expert_ids: Array  # [layers, *token_axes, top_k]
-    token_valid: NamedArray
+    replayed: NamedArray
 
 
 class MoeForwardOutput(NamedTuple):
     """One MoE-bearing forward's output with its optional observers.
 
     ``routes`` is set when the caller asked for the selected expert ids. ``counts``
-    is set when the caller passed ``token_valid`` or enabled capacity reporting.
+    is set when the caller enabled capacity reporting with ``collect_counts``.
     """
 
     output: Array
@@ -725,8 +724,9 @@ class SnowballMoEMLP(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: SnowballRouteReplay | None = None,
     ) -> MoeForwardOutput:
+        """``token_valid`` keeps padding out of expert capacity; ``collect_counts`` also returns the drop counts."""
         b, s, _ = x.shape
         x_flat = jnp.reshape(x, (b * s, x.shape[-1]), out_sharding=_token_spec())
         router_input = x_flat
@@ -738,12 +738,14 @@ class SnowballMoEMLP(eqx.Module):
         # router_bias is [E]; replicate it (like the norm weights) so the add keeps the expert axis
         # unsharded. A safetensors load auto-shards [E] over `data` when E % data == 0, which would
         # otherwise make router_logits + router_bias illegally sharded on multi-device meshes.
-        if replay_experts is None:
-            biased_logits = router_logits + unshard(self.router_bias)
-            _, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
-            selected_experts = selected_experts[:, :-1]
-        else:
-            selected_experts = reshard(replay_experts, P(_token_spec()[0], None))
+        biased_logits = router_logits + unshard(self.router_bias)
+        # Select top-(K+1) on biased logits; the (K+1)-th is only the QB threshold (unused at inference).
+        _topk_logits, selected_experts = jax.lax.top_k(biased_logits, self.cfg.num_experts_per_token + 1)
+        selected_experts = selected_experts[:, :-1]
+        if replay is not None:
+            recorded = reshard(replay.expert_ids, P(_token_spec()[0], None))
+            replayed = reshard(replay.replayed.array.reshape(-1), P(_token_spec()[0]))
+            selected_experts = jnp.where(replayed[:, None], recorded, selected_experts)
         # Sigmoid combine weights on UNbiased logits for the selected experts, renormed to sum to 2.5.
         unbiased_topk = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
         combine_weights_f = jax.nn.sigmoid(unbiased_topk)
@@ -752,17 +754,16 @@ class SnowballMoEMLP(eqx.Module):
         combine_weights = combine_weights_f if self.cfg.router_combine_fp32 else combine_weights_f.astype(x.dtype)
 
         valid_flat = None if token_valid is None else reshard(token_valid.reshape(b * s), P(_token_spec()[0]))
-        report_capacity_overflow = token_valid is not None or collect_counts
         result = self.expert_mlp(
             x_flat,
             selected_experts.astype(jnp.int32),
             combine_weights,
             mesh=get_abstract_mesh(),
             token_valid=valid_flat,
-            report_capacity_overflow=report_capacity_overflow,
+            report_capacity_overflow=collect_counts,
         )
         counts = None
-        if report_capacity_overflow:
+        if collect_counts:
             routed_flat, counts = cast(tuple[Array, MoeDispatchCounts], result)
         else:
             routed_flat = cast(Array, result)
@@ -814,19 +815,7 @@ class SnowballBlock(eqx.Module):
         long_mask: AttentionMask,
         use_long: Bool[Array, ""],
     ) -> Float[Array, "B S D"]:
-        return self.forward(x, short_mask, long_mask, use_long, return_routes=False)[0]
-
-    def forward(
-        self,
-        x: Float[Array, "B S D"],
-        short_mask: AttentionMask,
-        long_mask: AttentionMask,
-        use_long: Bool[Array, ""],
-        return_routes: bool,
-    ) -> tuple[Float[Array, "B S D"], Array | None]:
-        """The block output and, with ``return_routes``, the MoE's selected expert ids [B, S, K] (an observer)."""
-        result = self._forward(x, short_mask, long_mask, use_long, return_routes)
-        return result.output, result.routes
+        return self._forward(x, short_mask, long_mask, use_long, return_routes=False).output
 
     def _forward(
         self,
@@ -838,7 +827,7 @@ class SnowballBlock(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: SnowballRouteReplay | None = None,
     ) -> MoeForwardOutput:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
         # ``lax.cond`` keeps a uniform per-layer body so the transformer can scan the layers:
@@ -851,7 +840,7 @@ class SnowballBlock(eqx.Module):
             operand=None,
         )
         return self._after_attention(
-            x, attn_out, return_routes, token_valid, collect_counts=collect_counts, replay_experts=replay_experts
+            x, attn_out, return_routes, token_valid, collect_counts=collect_counts, replay=replay
         )
 
     def _after_attention(
@@ -862,13 +851,11 @@ class SnowballBlock(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: SnowballRouteReplay | None = None,
     ) -> MoeForwardOutput:
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
-        routed = self.mlp._forward(
-            mlp_in, return_routes, token_valid, collect_counts=collect_counts, replay_experts=replay_experts
-        )
+        routed = self.mlp._forward(mlp_in, return_routes, token_valid, collect_counts=collect_counts, replay=replay)
         return MoeForwardOutput(x + (routed.output + self.shared(mlp_in)), routed.routes, routed.counts)
 
     def decode(
@@ -877,34 +864,43 @@ class SnowballBlock(eqx.Module):
         cache: KvPageCache,
         batch_info: PageBatchInfo,
         pos_ids: Array,
-        use_long: Bool[Array, ""],
+        use_long: bool | Bool[Array, ""],
         token_valid: Array,
         *,
+        implementation: PagedAttentionImplementation | None = None,
         return_routes: bool = False,
     ) -> tuple[MoeForwardOutput, KvPageCache]:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
-        attn_out, cache = jax.lax.cond(
-            use_long,
-            lambda _: self.attn.decode(attn_in, cache, batch_info, pos_ids, mode="long"),
-            lambda _: self.attn.decode(attn_in, cache, batch_info, pos_ids, mode="short"),
-            operand=None,
-        )
-        return self._after_attention(x, attn_out, return_routes, token_valid), cache
+
+        def attend(long_context: bool):
+            return self.attn.decode(
+                attn_in,
+                cache,
+                batch_info,
+                pos_ids,
+                mode="long" if long_context else "short",
+                implementation=implementation,
+            )
+
+        if isinstance(use_long, bool):
+            attn_out, cache = attend(use_long)
+        else:
+            attn_out, cache = jax.lax.cond(use_long, lambda: attend(True), lambda: attend(False))
+        return self._after_attention(x, attn_out, return_routes=return_routes, token_valid=token_valid), cache
+
+
+def _is_long_attention_layer(index, num_layers: int):
+    return ((index + 1) % _LONG_ATTENTION_INTERVAL == 0) | (index == num_layers - 1)
 
 
 def long_attention_layer_mask(num_layers: int) -> jnp.ndarray:
     """Bool[num_layers], True where a layer runs full-causal attention instead of the sliding window."""
-    idx = jnp.arange(num_layers)
-    return ((idx % _LONG_ATTENTION_INTERVAL) == _LONG_ATTENTION_INTERVAL - 1) | (idx == num_layers - 1)
+    return _is_long_attention_layer(jnp.arange(num_layers), num_layers)
 
 
 def num_long_attention_layers(num_layers: int) -> int:
     """Number of layers that run full-causal attention, counted without JAX for FLOP estimates."""
-    return sum(
-        1
-        for i in range(num_layers)
-        if i % _LONG_ATTENTION_INTERVAL == _LONG_ATTENTION_INTERVAL - 1 or i == num_layers - 1
-    )
+    return sum(_is_long_attention_layer(i, num_layers) for i in range(num_layers))
 
 
 class SnowballTransformer(eqx.Module):
@@ -945,7 +941,7 @@ class SnowballTransformer(eqx.Module):
         self, token_ids: Array, token_valid: Array, mask: AttentionMask | None = None
     ) -> tuple[Array, MoeForwardStats]:
         """Run causal attention with document segments, dispatch validity and counts."""
-        result = self._forward(token_ids, mask, True, token_valid)
+        result = self._forward(token_ids, mask, True, token_valid, collect_counts=True)
         assert result.routes is not None and result.counts is not None
         stats = MoeForwardStats(result.routes, result.counts.sender_dropped, result.counts.receiver_dropped)
         return result.output, stats
@@ -959,12 +955,17 @@ class SnowballTransformer(eqx.Module):
         token_valid: Array | None = None,
         *,
         collect_counts: bool = False,
-        replay_experts: Array | None = None,
+        replay: SnowballRouteReplay | None = None,
     ) -> MoeForwardOutput:
         cfg = self.config
         if mask is None:
             mask = AttentionMask.causal()
         segment_ids = mask.segment_ids if isinstance(mask, AttentionMask) else None
+        if token_valid is None and segment_ids is not None:
+            # Padding (negative segment ids) must not take expert capacity from real tokens.
+            token_valid = token_validity_from_attention_mask(
+                mask, batch_size=token_ids.shape[0], sequence_length=token_ids.shape[1]
+            )
         short_mask = AttentionMask(is_causal=True, sliding_window=cfg.sliding_window, segment_ids=segment_ids)
         long_mask = AttentionMask(is_causal=True, sliding_window=None, segment_ids=segment_ids)
 
@@ -982,28 +983,25 @@ class SnowballTransformer(eqx.Module):
         stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.blocks)
         long_schedule = long_attention_layer_mask(num_blocks)
 
-        def _scan_layer(carry: Float[Array, "B S D"], layer_data):
-            layer, use_long, layer_replay = layer_data
-            if token_valid is not None or collect_counts or layer_replay is not None:
-                result = layer._forward(
-                    carry,
-                    short_mask,
-                    long_mask,
-                    use_long,
-                    return_routes,
-                    token_valid,
-                    collect_counts=collect_counts,
-                    replay_experts=layer_replay,
-                )
-                return result.output, (result.routes, result.counts)
-            if return_routes:
-                hidden, routes = layer.forward(carry, short_mask, long_mask, use_long, return_routes=True)
-                return hidden, (routes, None)
-            return layer(carry, short_mask, long_mask, use_long), (None, None)
+        def _scan_layer(carry: Float[Array, "B S D"], layer_and_flag):
+            layer, use_long, expert_ids = layer_and_flag
+            layer_replay = SnowballRouteReplay(expert_ids, replay.replayed) if replay is not None else None
+            result = layer._forward(
+                carry,
+                short_mask,
+                long_mask,
+                use_long,
+                return_routes,
+                token_valid,
+                collect_counts=collect_counts,
+                replay=layer_replay,
+            )
+            return result.output, (result.routes, result.counts)
 
         # Bound routed-expert activation memory during the backward pass as well as forward.
+        expert_ids = replay.expert_ids if replay is not None else None
         hidden, (routes, counts) = jax.lax.scan(
-            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, replay_experts)
+            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, expert_ids)
         )
         return MoeForwardOutput(self.final_gated_norm(self.final_norm(hidden)), routes, counts)
 
@@ -1020,6 +1018,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     transformer: SnowballTransformer
     _config: SnowballConfig = eqx.field(static=True)
+    _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
+    _unroll_decode: bool = eqx.field(static=True, default=False)
+
+    def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
+        """Select the attention backend for cache-based generation."""
+        return dataclasses.replace(self, _paged_attention=implementation)
+
+    def with_unrolled_decode(self) -> "SnowballLMHeadModel":
+        """Return a model that unrolls its layer loop during token decode."""
+        return dataclasses.replace(self, _unroll_decode=True)
 
     @property
     def config(self) -> SnowballConfig:
@@ -1062,9 +1070,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         """Return hidden states, routes and raw per-call valid-assignment counts.
 
         Callers must sum the count arrays across microbatches for update totals.
-        ``token_valid`` excludes padding from capacity here; the training forward
-        passes no mask, so zero drops here prove it dropped nothing only at dropless
-        capacity or with no padding (see ``MoeForwardStats``).
+        ``token_valid`` excludes padding from capacity here. The training forward
+        excludes the padding its attention mask marks with negative segment ids
+        (see ``MoeForwardStats``).
         """
         if token_valid.axes != input_ids.axes or token_valid.dtype != jnp.bool_:
             raise ValueError("token_valid must be boolean with the token axes")
@@ -1105,17 +1113,15 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         keys = reshard(keys, P(_BATCH_AXES, None))
         return AttentionMask.causal().with_segment_ids(query, keys)
 
-    def prepare_route_replay(self, expert_ids: Array, token_valid: NamedArray) -> SnowballRouteReplay:
-        """Validate a packed rollout's route IDs on the host before a learner JIT."""
-        expected = (self.config.num_layers, *token_valid.array.shape, self.config.num_experts_per_token)
+    def prepare_route_replay(self, expert_ids: Array, replayed: NamedArray) -> SnowballRouteReplay:
+        """Validate recorded expert IDs on the host before a learner JIT."""
+        expected = (self.config.num_layers, *replayed.array.shape, self.config.num_experts_per_token)
         ids = np.asarray(expert_ids)
-        if ids.shape != expected or ids.dtype.kind not in "iu" or token_valid.dtype != jnp.bool_:
-            raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean token mask")
-        active = np.broadcast_to(np.asarray(token_valid.array), ids.shape[:-1])
-        validate_captured_experts(ids[active], self.config.num_experts)
-        # Padding is excluded from dispatch, but gather still needs valid IDs.
-        ids = np.where(active[..., None], ids, np.arange(expected[-1], dtype=np.int32))
-        return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), token_valid)
+        if ids.shape != expected or ids.dtype.kind not in "iu" or replayed.dtype != jnp.bool_:
+            raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean replay mask")
+        recorded = np.broadcast_to(np.asarray(replayed.array), ids.shape[:-1])
+        validate_captured_experts(ids[recorded], self.config.num_experts)
+        return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), replayed)
 
     def _activations(
         self,
@@ -1134,21 +1140,17 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         tokens = reshard(raw.reshape(b, s), P(_BATCH_AXES, _context_axis()))
         # [B, S, D], and [L, B, S, K] with return_routes
         mask = self._attention_mask(input_ids, attn_mask)
-        token_valid = replay_experts = None
         if route_replay is not None:
-            if route_replay.token_valid.axes != input_ids.axes:
+            if route_replay.replayed.axes != input_ids.axes:
                 raise ValueError("Route replay must use the learner's token axes")
-            token_valid = route_replay.token_valid.array.reshape(b, s)
-            replay_experts = route_replay.expert_ids.reshape(
-                self.config.num_layers, b * s, self.config.num_experts_per_token
+            route_replay = dataclasses.replace(
+                route_replay,
+                expert_ids=route_replay.expert_ids.reshape(
+                    self.config.num_layers, b * s, self.config.num_experts_per_token
+                ),
             )
         result = self.transformer._forward(
-            tokens,
-            mask,
-            return_routes,
-            token_valid,
-            collect_counts=collect_counts,
-            replay_experts=replay_experts,
+            tokens, mask, return_routes, collect_counts=collect_counts, replay=route_replay
         )
         hidden = (
             result.output.reshape(*lead, s, self.Embed.size) if lead else result.output.reshape(s, self.Embed.size)
@@ -1159,26 +1161,40 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def next_token_loss_and_metrics(
         self, example: LmExample, *, key=None, route_replay: SnowballRouteReplay | None = None, **kwargs
     ):
-        """Return loss and the fraction of routed assignments dropped. Replay counts valid positions."""
+        """Return loss and the dropped fraction of real tokens' assignments.
+
+        Padding (negative segment ids) is routed nowhere, so it is neither a drop nor in the denominator.
+        """
         activations, _, counts = self._activations(
             example.tokens, False, example.attn_mask, collect_counts=True, route_replay=route_replay
         )
         assert counts is not None
         loss = self._loss_from_activations(example, activations, **kwargs)
-        num_tokens = (
-            float(example.tokens.array.size)
-            if route_replay is None
-            else jnp.sum(route_replay.token_valid.array, dtype=jnp.float32)
-        )
-        assignments = num_tokens * self.config.num_experts_per_token * self.config.num_layers
+        mask = example.attn_mask
+        if isinstance(mask, LmHeadAttentionMask) and mask.segment_ids is not None:
+            query_segments = mask.segment_ids[0].broadcast_to(example.tokens.axes).array
+            real_tokens = jnp.sum(query_segments >= 0, dtype=jnp.float32)
+        else:
+            real_tokens = float(example.tokens.array.size)
+        assignments = real_tokens * (self.config.num_experts_per_token * self.config.num_layers)
         return loss, {
-            "moe/dropped_assignment_fraction": Metric.from_value(
-                counts.dropped.sum(dtype=jnp.float32) / jnp.maximum(assignments, 1.0), ReductionType.MEAN
+            "moe/dropped_assignment_fraction": Metric(
+                _value=counts.dropped.sum(dtype=jnp.float32), _count=assignments, reduction=ReductionType.MEAN
             )
         }
 
     def get_lm_head(self) -> NamedArray:
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
+
+    def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> "SnowballLMHeadModel":
+        """Scale selected embedding rows and LM-head columns in the update tree."""
+        embed, head = self.transformer.token_embed, self.transformer.output_proj
+        if any(i < 0 or i >= embed.shape[0] for i in token_ids):
+            raise ValueError(f"token ids {tuple(token_ids)} must lie in the {embed.shape[0]}-token vocabulary")
+        scales = jnp.ones((embed.shape[0],), dtype=jnp.float32).at[jnp.asarray(token_ids)].set(multiplier)
+        embed = embed * scales[:, None].astype(embed.dtype)
+        head = head * scales[None, :].astype(head.dtype)
+        return eqx.tree_at(lambda m: (m.transformer.token_embed, m.transformer.output_proj), self, (embed, head))
 
     def resize_vocab(self, new_size: int, key: Optional[PRNGKeyArray] = None) -> "SnowballLMHeadModel":
         old = self._config.vocab_size
@@ -1188,113 +1204,132 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         op = _resize_axis(self.transformer.output_proj, 1, new_size, self._config.initializer_std, key)
         new_cfg = dataclasses.replace(self._config, vocab_size=new_size)
         new_tf = eqx.tree_at(lambda t: (t.token_embed, t.output_proj, t.config), self.transformer, (te, op, new_cfg))
-        return SnowballLMHeadModel(new_tf, new_cfg)
+        return dataclasses.replace(self, transformer=new_tf, _config=new_cfg)
 
-    def initial_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> ListCache[KvPageCache]:
+    def initial_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> StackedKvPageCache:
         """Allocate paged KV state on a serving mesh with context parallelism disabled."""
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
         cfg = self.config
         kv_heads, head_size = Axis("kv_head", cfg.num_kv_heads), Axis("head_size", cfg.inferred_head_dim)
-        caches = []
-        for _ in self.transformer.blocks:
-            cache = KvPageCache.init(spec, kv_heads, head_size, dtype=dtype)
-            # Interleaved K/V heads stay adjacent within each tensor-parallel shard.
-            pages = reshard(cache.kv_pages.array, P(None, None, "model", None))
-            caches.append(KvPageCache(hax.named(pages, cache.kv_pages.axes)))
-        return ListCache(tuple(caches))
+        layer = Axis(_CACHE_LAYER_AXIS, len(self.transformer.blocks))
+        pages = KvPageCache.init(spec, kv_heads, head_size, dtype=dtype).kv_pages
+        stacked = pages.broadcast_axis(layer).rearrange((layer, ...))
+        # Interleaved K/V heads stay adjacent within each tensor-parallel shard.
+        stacked = hax.named(reshard(stacked.array, P(None, None, None, "model", None)), stacked.axes)
+        return StackedKvPageCache(stacked)
 
     @named_call
     def decode(
         self,
         input_ids: NamedArray,
-        kv_cache: ListCache[KvPageCache],
+        kv_cache: StackedKvPageCache,
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
-    ) -> tuple[NamedArray, ListCache[KvPageCache]]:
-        """Prefill or decode packed sequences using absolute positions and paged KV state.
+        *,
+        logit_positions: NamedArray | None = None,
+    ) -> tuple[NamedArray, StackedKvPageCache]:
+        """Update paged KV state and return logits for the requested input rows.
 
-        Tokens occupy a flat position axis, with a valid prefix described by batch_info.
-        Expert assignments are independent of other requests and padding.
+        When supplied, logit_positions indexes the flat input array. Its axes
+        replace the input position axis in the returned logits.
         """
-        logits, caches, _ = self._decode(input_ids, kv_cache, batch_info, pos_ids, capture_routes=False)
-        return logits, caches
+        result = self._decode(input_ids, kv_cache, batch_info, pos_ids, logit_positions, capture_routes=False)
+        return result.logits, result.cache
 
     def decode_with_routes(
         self,
         input_ids: NamedArray,
-        kv_cache: ListCache[KvPageCache],
+        kv_cache: StackedKvPageCache,
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
         *,
         sample_indices: NamedArray | None = None,
     ) -> SnowballPagedResult:
-        """Return logits, updated cache, and the selected expert IDs for every query row.
-
-        The optional sample_indices limits only the vocabulary projection.
-        """
-        return self._decode(
-            input_ids, kv_cache, batch_info, pos_ids, capture_routes=True, sample_indices=sample_indices
-        )
+        """Capture the selected experts for every query row, including rows without logits."""
+        return self._decode(input_ids, kv_cache, batch_info, pos_ids, sample_indices, capture_routes=True)
 
     def _decode(
         self,
         input_ids: NamedArray,
-        kv_cache: ListCache[KvPageCache],
+        kv_cache: StackedKvPageCache,
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
+        logit_positions: NamedArray | None,
         *,
         capture_routes: bool,
-        sample_indices: NamedArray | None = None,
     ) -> SnowballPagedResult:
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
-        if len(kv_cache) != len(self.transformer.blocks):
+        num_layers = len(self.transformer.blocks)
+        if kv_cache.kv_pages.axis_size(_CACHE_LAYER_AXIS) != num_layers:
             raise ValueError("Snowball decode requires one KV cache per transformer layer")
         tokens = reshard(input_ids.array[:, None], P(_BATCH_AXES, None))
         hidden = self.transformer.token_embed.at[tokens].get(out_sharding=_activation_spec())
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
         token_valid = jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
-        stacked = self._stacked_inference_blocks()
-        cache_pages = jnp.stack([cache.kv_pages.array for cache in kv_cache])
-        cache_axes = kv_cache[0].kv_pages.axes
-        long_schedule = long_attention_layer_mask(len(kv_cache))
+        cache_axes = kv_cache.kv_pages.axes[1:]
 
-        def layer_step(x, layer_data):
-            block, pages, use_long = layer_data
-            cache = KvPageCache(hax.named(pages, cache_axes))
+        def layer_step(carry, layer_data):
+            x, pages = carry
+            layer, block, use_long = layer_data
+            layer_pages = jax.lax.dynamic_index_in_dim(pages, layer, keepdims=False)
+            cache = KvPageCache(hax.named(layer_pages, cache_axes))
             result, cache = block.decode(
-                x, cache, batch_info, pos_ids.array, use_long, token_valid, return_routes=capture_routes
+                x,
+                cache,
+                batch_info,
+                pos_ids.array,
+                use_long,
+                token_valid,
+                implementation=self._paged_attention,
+                return_routes=capture_routes,
             )
+            pages = jax.lax.dynamic_update_index_in_dim(pages, cache.kv_pages.array, layer, axis=0)
             routes = None if result.routes is None else result.routes[:, 0]
-            return result.output, (cache.kv_pages.array, routes)
+            return (result.output, pages), routes
 
-        hidden, (cache_pages, expert_ids) = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
-        hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
-        if sample_indices is None:
-            logits = jnp.einsum(
-                "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
-            )
-            output = hax.named(logits[:, 0], (*input_ids.axes, self.Vocab))
+        initial = (hidden, kv_cache.kv_pages.array)
+        if self._unroll_decode and batch_info.is_decode:
+            state = initial
+            layer_routes = []
+            for layer_index, block in enumerate(self.transformer.blocks):
+                use_long = _is_long_attention_layer(layer_index, num_layers)
+                state, routes = layer_step(state, (layer_index, self._inference_block(block), use_long))
+                if routes is not None:
+                    layer_routes.append(routes)
+            hidden, cache_pages = state
+            expert_ids = jnp.stack(layer_routes) if capture_routes else None
         else:
-            sampled = hidden[:, 0].at[sample_indices.array].get(out_sharding=P())
-            logits = jnp.einsum("pd,dv->pv", sampled, self.transformer.output_proj, out_sharding=P())
-            output = hax.named(logits, (*sample_indices.axes, self.Vocab))
-        caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
-        routes = SnowballDecodeRoutes(expert_ids, token_valid) if expert_ids is not None else None
-        return SnowballPagedResult(output, caches, routes)
+            stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.transformer.blocks)
+            layer_data = (
+                jnp.arange(num_layers),
+                self._inference_block(stacked),
+                long_attention_layer_mask(num_layers),
+            )
+            (hidden, cache_pages), expert_ids = jax.lax.scan(layer_step, initial, layer_data)
+        hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
+        updated_cache = StackedKvPageCache(hax.named(cache_pages, kv_cache.kv_pages.axes))
+        if logit_positions is not None:
+            rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
+            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
+            return SnowballPagedResult(
+                hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache, expert_ids
+            )
 
-    def _stacked_inference_blocks(self) -> SnowballBlock:
-        stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.transformer.blocks)
+        logits = jnp.einsum(
+            "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
+        )
+        return SnowballPagedResult(hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache, expert_ids)
+
+    def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
         expert_size = _mesh_axis_size(_current_mesh(), "expert")
         if expert_size <= 1:
-            return stacked
+            return block
         # A receiver can get every sender's assignments. Reserve that worst-case
         # capacity so expert dispatch cannot drop tokens at serving time.
-        experts = dataclasses.replace(
-            stacked.mlp.expert_mlp, implementation="ring", capacity_factor=float(expert_size)
-        )
-        return eqx.tree_at(lambda block: block.mlp.expert_mlp, stacked, experts)
+        experts = dataclasses.replace(block.mlp.expert_mlp, implementation="ring", capacity_factor=float(expert_size))
+        return eqx.tree_at(lambda block: block.mlp.expert_mlp, block, experts)
 
     # --- state dict (bidirectional HF serialization) ---
     def to_state_dict(self, prefix: Optional[str] = None) -> StateDict:
@@ -1302,7 +1337,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def from_state_dict(self, state_dict: StateDict, prefix: Optional[str] = None) -> "SnowballLMHeadModel":
         new_tf = snowball_from_state_dict(self.transformer, state_dict, prefix=prefix)
-        return SnowballLMHeadModel(new_tf, self._config)
+        return dataclasses.replace(self, transformer=new_tf)
 
 
 def _resize_axis(arr: jax.Array, axis: int, new_size: int, std: float, key) -> jax.Array:
@@ -1419,6 +1454,14 @@ def snowball_final_from_state_dict(
     return m
 
 
+def _expert_import_spec(weight: jax.Array | jax.ShapeDtypeStruct, fallback: P) -> P:
+    # HF loading can supply a shape-only template with optional concrete placement.
+    if isinstance(weight, jax.ShapeDtypeStruct):
+        return weight.sharding.spec if isinstance(weight.sharding, NamedSharding) else fallback
+    spec = partition_spec_of(weight)
+    return fallback if spec is None else spec
+
+
 def snowball_block_from_state_dict(
     template: SnowballBlock, state_dict: StateDict, layer_index: int, prefix: Optional[str] = None
 ) -> SnowballBlock:
@@ -1458,17 +1501,26 @@ def snowball_block_from_state_dict(
     m = eqx.tree_at(
         lambda t: t.mlp.expert_mlp.w_gate,
         m,
-        _reshard(_T(g(f"{p}.mlp.experts.gate_proj.weight")), _EXPERT_GATE_UP_SPEC),
+        _reshard(
+            _T(g(f"{p}.mlp.experts.gate_proj.weight")),
+            _expert_import_spec(template.mlp.expert_mlp.w_gate, _EXPERT_GATE_UP_SPEC),
+        ),
     )
     m = eqx.tree_at(
         lambda t: t.mlp.expert_mlp.w_up,
         m,
-        _reshard(_T(g(f"{p}.mlp.experts.up_proj.weight")), _EXPERT_GATE_UP_SPEC),
+        _reshard(
+            _T(g(f"{p}.mlp.experts.up_proj.weight")),
+            _expert_import_spec(template.mlp.expert_mlp.w_up, _EXPERT_GATE_UP_SPEC),
+        ),
     )
     m = eqx.tree_at(
         lambda t: t.mlp.expert_mlp.w_down,
         m,
-        _reshard(_T(g(f"{p}.mlp.experts.down_proj.weight")), _EXPERT_DOWN_SPEC),
+        _reshard(
+            _T(g(f"{p}.mlp.experts.down_proj.weight")),
+            _expert_import_spec(template.mlp.expert_mlp.w_down, _EXPERT_DOWN_SPEC),
+        ),
     )
     m = eqx.tree_at(
         lambda t: t.shared.w_gate,
