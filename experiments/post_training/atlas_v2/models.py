@@ -416,6 +416,9 @@ class RLSource:
             {
                 "source_id": self.source_id,
                 "intended_use": self.intended_use,
+                # The canonical type is part of the spec identity: an override that changes what
+                # the source means must invalidate the commit receipt, not ride the fast path.
+                "source_type": self.resolve_source_type().value,
                 "upstream_digest": upstream_digest,
                 "env_digest": env_digest,
                 "grader_digest": grader_digest,
