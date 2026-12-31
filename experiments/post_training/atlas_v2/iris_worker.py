@@ -83,6 +83,7 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
 )
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT
 from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.resource_blobs import ContentAddressedBlobs
 from experiments.post_training.task_curation.sources import all_sources
 
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
@@ -402,7 +403,9 @@ def main(
         triage_judge=triage_judge,
         qc_judge=qc_judge,
         decontaminator=decontaminator,
-        row_converter=MainRecipeRowConverter(selected_raw),
+        row_converter=MainRecipeRowConverter(
+            selected_raw, blobs=ContentAddressedBlobs(f"{storage_root.rstrip('/')}/resources")
+        ),
         storage_root=storage_root,
     )
     report, _ = run_iris_ingest_worker(

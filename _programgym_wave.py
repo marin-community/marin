@@ -82,6 +82,7 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
 )
 from experiments.post_training.glm import GLM_REQUEST_TIMEOUT
 from experiments.post_training.task_curation.harbor_packages import package_archive
+from experiments.post_training.task_curation.resource_blobs import ContentAddressedBlobs
 from experiments.post_training.task_curation.sources import all_sources
 
 SOURCE_ID = "ProgramGym:programgym-1648"
@@ -431,7 +432,9 @@ def production_deps(
         decontaminator=open_datakit_decontaminator(
             keys_artifact=DECON_KEYS, storage_root=storage_root, text_field="prompt"
         ),
-        row_converter=MainRecipeRowConverter(raw),
+        row_converter=MainRecipeRowConverter(
+            raw, blobs=ContentAddressedBlobs(f"{storage_root.rstrip('/')}/resources")
+        ),
         sandbox_probe=(
             ControlsSandboxProbe(capped_executor.run_controls, backend=backend, max_concurrency=max_sandboxes)
             if with_probe

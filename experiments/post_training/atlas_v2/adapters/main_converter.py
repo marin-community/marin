@@ -32,7 +32,7 @@ from taskcompendium.pipeline.controls import (
     reference_reply,
     run_controls,
 )
-from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.inputs import BlobPublisher, ConversionContext
 from taskcompendium.pipeline.models import (
     CheckResult,
     CheckStatus,
@@ -122,6 +122,7 @@ def convert_raw_rows_with_main_recipe(
     rows: Sequence[Mapping[str, Any]],
     revision: str,
     importer_revision: str,
+    blobs: BlobPublisher | None = None,
 ) -> ConversionResult:
     """Convert raw rows against the supplied source's task-curation recipe."""
     if not isinstance(source.config, CurationRecipe):
@@ -132,7 +133,7 @@ def convert_raw_rows_with_main_recipe(
     recipe = source.config
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
     grader_environment = _resolve_grader_environment(recipe.grader)
-    ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
+    ctx = ConversionContext(inputs={}, grader_environment=grader_environment, blobs=blobs)
     # Only a per-row dataset source selects and decodes; a package repository source reads its own rows.
     select_fn = getattr(recipe.dataset, "select", None)
     decode_fn = getattr(recipe.dataset, "decode", None)
@@ -196,8 +197,9 @@ def convert_raw_rows_with_main_recipe(
 class MainRecipeRowConverter:
     """Convert registered sources from their task-curation recipes."""
 
-    def __init__(self, raw_sources: Mapping[str, RlDataSource[Any]]) -> None:
+    def __init__(self, raw_sources: Mapping[str, RlDataSource[Any]], *, blobs: BlobPublisher | None = None) -> None:
         self._raw_sources = raw_sources
+        self._blobs = blobs
 
     def convert_rows(
         self,
@@ -215,6 +217,7 @@ class MainRecipeRowConverter:
             rows=raw_rows,
             revision=revision,
             importer_revision=stage_commit_sha,
+            blobs=self._blobs,
         )
 
 
