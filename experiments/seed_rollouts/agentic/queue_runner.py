@@ -91,7 +91,7 @@ TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
 TIKZ_REPAIRED_POOL_REVISIONS: frozenset[str] = frozenset()
 REPAIRED_HELD_POOLS = {
     "Goedel v3": "d059905cb07796f74dd57ffd1a7ac14092867fcc00e3ce35796315b15356e448",
-    "ai-and/termgrade-environments": "6ffcee694a769796d2be8a3cf10235f2b773cd6e61419b4c72540d2e2a4096b2",
+    "ai-and/termgrade-environments": "68c53c46c0d278264aa8fed78306f9a6288d7ebe910f5bfb924bbfde8dcf8336",
 }
 PARTIAL_RELEASE_FRACTION = 0.5
 
