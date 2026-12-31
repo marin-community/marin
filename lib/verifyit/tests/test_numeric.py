@@ -142,46 +142,48 @@ def test_float_numeric_grader_preserves_binary_subtraction(expected, candidate, 
     assert result.detail == {"extracted": candidate, "expected": expected}
 
 
-def test_regression_multioutput_fraction_matches_exact_reference():
-    # Per-output normalized squared errors are 1 and 1/2; mean R² is 1/4.
-    reward = grade_math.grade_regression_candidate([[[1, 10], [3, 14]]], [[[2, 10], [2, 12]]], variance_floor=0)
-    assert (reward.status, reward.reward) == (Status.SCORED, 0.25)
-    assert reward.detail == {"nmse": 0.75, "nmae": 0.75, "r2": 0.25}
+@pytest.mark.parametrize(
+    "expected,candidate,scale,want",
+    [
+        ("-4.95861", "-5.95", 3.0, 0.8436),
+        ("10.0", "10.0", 3.0, 1.0),
+        ("10.0", "11.0", 3.0, 0.9566),
+        ("10.0", "15.0", 3.0, 0.4251),
+        ("10.0", "20.0", 3.0, 0.0993),
+        ("0", "0.5", 3.0, 0.4251),
+        ("1.0", "1e9", 3.0, 0.0),
+        # A tiny but nonzero reference keeps the relative branch, and a huge literal keeps an exact error.
+        ("1e-1000", "0", 3.0, 0.0993),
+        ("1.0", "1e3000", 3.0, 0.0),
+    ],
+)
+def test_numeric_sech_scale_matches_envcommons_adme(tmp_path, expected, candidate, scale, want):
+    spec = NumericSpec(expected, tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=scale)
+    _answer(tmp_path, candidate)
+    result = dispatch(spec, tmp_path, tmp_path)
+    assert result.status == Status.SCORED
+    assert result.reward == pytest.approx(want, abs=1e-6)
 
 
-def test_regression_negative_fit_is_zero_with_raw_metric():
-    reward = grade_math.grade_regression_candidate([[[0], [2]]], [[[10], [10]]], variance_floor=0)
-    assert (reward.status, reward.reward, reward.detail["r2"]) == (Status.SCORED, 0, -81)
+@pytest.mark.parametrize("expected", ["42", "0", "1e-1000", "1e3000"])
+def test_numeric_sech_scale_negative_candidate_scores_zero(tmp_path, expected):
+    spec = NumericSpec(expected, tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=3.0)
+    candidate = negative_candidate(spec)
+    assert candidate is not None
+    _answer(tmp_path, candidate)
+    assert grade_math.grade(spec, tmp_path, tmp_path).reward == 0
 
 
-def test_regression_variance_floor_is_explicit_and_constant_reference_is_valid():
-    truth = [[0], [0.00001]]
-    assert grade_math.grade_regression_candidate([truth], [truth], variance_floor=0).reward == 1
-    assert grade_math.grade_regression_candidate([truth], [truth], variance_floor=1e-9).reward == 0
-    result = grade_math.grade_regression_candidate([[[1], [1]]], [[[1], [1]]], variance_floor=0)
-    assert (result.status, result.reward) == (Status.SCORED, 0)
+@pytest.mark.parametrize("scale", [1e-308, 5e-324, 1e308])
+def test_numeric_sech_scale_negative_candidate_survives_extreme_scales(scale):
+    spec = NumericSpec("42", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=scale)
+    candidate = negative_candidate(spec)
+
+    assert candidate is not None
 
 
-@pytest.mark.parametrize("bad", [[], [[]], [[1], [2, 3]], [[float("nan")]], [[float("inf")]], [[True]]])
-def test_regression_validates_reference_before_candidate(bad):
-    reference = grade_math.grade_regression_candidate([bad], None, variance_floor=0)
-    assert (reference.status, reference.reward) == (Status.INVALID_TASK, 0)
-    candidate = grade_math.grade_regression_candidate([[[1], [2]]], [bad], variance_floor=0)
-    assert (candidate.status, candidate.reward) == (Status.SCORED, 0)
-
-
-def test_regression_constant_output_keeps_multioutput_reward_at_floor():
-    # Source NMSE uses a large sentinel for the constant column, so even a
-    # perfect second output cannot turn the aggregate into positive credit.
-    truth = [[1, 0], [1, 2]]
-    reward = grade_math.grade_regression_candidate([truth], [truth], variance_floor=1e-9)
-    assert (reward.status, reward.reward) == (Status.SCORED, 0)
-
-
-def test_regression_cannot_hide_missing_group_rows_with_extra_rows_elsewhere():
-    truth = [[[0], [1]], [[2], [3]]]
-    # Flattened predictions are exactly correct, but came from the wrong groups.
-    shifted = [[[0]], [[1], [2], [3]]]
-    result = grade_math.grade_regression_candidate(truth, shifted, variance_floor=0)
-    assert (result.status, result.reward) == (Status.SCORED, 0)
-    assert grade_math.grade_regression_candidate(truth, truth, variance_floor=0).reward == 1
+@pytest.mark.parametrize("bad_scale", [0.0, -3.0, float("inf"), float("nan")])
+def test_numeric_sech_scale_rejects_nonpositive_or_nonfinite(tmp_path, bad_scale):
+    spec = NumericSpec("1.0", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=bad_scale)
+    _answer(tmp_path, "1.0")
+    assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK

@@ -16,6 +16,7 @@ import pytest
 from shellbox.backends.local.images import prepare_local_image
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
 from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
+from shellbox.machine import UnsupportedMachineSpec
 
 
 @pytest.mark.parametrize("working_directory,expected", [("/task workspace", "/task workspace"), ("", "/")])
@@ -85,7 +86,14 @@ def test_local_image_unpack_applies_layers_and_keeps_each_member_private(tmp_pat
     assert first.environment == {"PATH": "/bin", "FIXTURE": "from=image"}
     assert first.workdir == "/data"
     assert first.entrypoint + first.arguments == ("/bin/service", "--foreground", "--port", "8000")
-    assert first.user == "0:0"
+
+
+def test_local_image_refuses_nonroot_default_user_before_unpack(tmp_path, oci_image):
+    image = oci_image((), {"User": "1000:1000"})
+    destination = tmp_path / "unpacked"
+    with pytest.raises(UnsupportedMachineSpec):
+        prepare_local_image(image, destination, umoci=tmp_path / "must-not-run")
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize("tampering", ["config", "tag", "manifest-path"])
@@ -184,6 +192,33 @@ def test_registry_index_pin_can_resolve_platform_manifest_online(tmp_path, layer
     prepared = ImageCache(tmp_path / "cache").prepare(RegistryImage(f"registry.invalid/task@sha256:{'0' * 64}"))
     assert prepared.manifest_digest == image.manifest_digest
     assert prepared_image_workdir(prepared) == "/data"
+
+
+@pytest.mark.parametrize(
+    "reference,copied",
+    [
+        (f"python:3.10-slim@sha256:{'1' * 64}", f"docker://python@sha256:{'1' * 64}"),
+        (
+            f"registry.invalid:5000/team/task:v1@sha256:{'1' * 64}",
+            f"docker://registry.invalid:5000/team/task@sha256:{'1' * 64}",
+        ),
+        ("registry.invalid:5000/team/task:v1", "docker://registry.invalid:5000/team/task:v1"),
+    ],
+)
+def test_registry_copy_drops_the_tag_of_a_digest_pinned_reference(
+    tmp_path, layered_oci_image, monkeypatch, reference, copied
+):
+    sources = []
+
+    def copy(args, **_kwargs):
+        sources.append(args[-2])
+        destination = Path(args[-1].removeprefix("oci:").removesuffix(":image"))
+        shutil.copytree(layered_oci_image.layout, destination)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", copy)
+    ImageCache(tmp_path / "cache").prepare(RegistryImage(reference))
+    assert sources == [copied]
 
 
 def test_identical_contexts_share_a_build_and_content_changes_rebuild(tmp_path, monkeypatch):

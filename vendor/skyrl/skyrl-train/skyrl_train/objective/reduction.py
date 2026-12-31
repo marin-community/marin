@@ -31,7 +31,7 @@ def policy_data_weights(
     """Return loss eligibility weighted by the configured THINK-token contribution."""
     if response_span_tags is None or think_token_weight == 1.0:
         return loss_mask
-    # Tags and loss masks share response positions; span_tagger uses 1 for THINK.
+    # Tags and loss masks share response positions.
     tags = torch.zeros_like(loss_mask)
     width = min(response_span_tags.shape[-1], loss_mask.shape[-1])
     tags[..., :width] = response_span_tags[..., :width]
@@ -92,9 +92,6 @@ def reduce_to_step(
         row_weights = data_weights.sum(-1)
         row_denominator = torch.where(row_weights > 0, row_weights, 1)
         return (weighted.sum(-1) / row_denominator).sum() / max(counts.rows, 1.0)
-    if mode == LossReduction.PAIR_MEAN:
-        # Both rows of a valid pair are nonempty, so half the global row count is the pair count.
-        return weighted.sum() / max(counts.rows / 2.0, 1.0)
     if mode == LossReduction.SEQ_MEAN_TOKEN_SUM_NORM:
         return weighted.sum() / (max(counts.rows, 1.0) * max_seq_len)
     if mode == LossReduction.SEQ_MEAN_TOKEN_SUM_NORM_GLOBAL:

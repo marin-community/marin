@@ -28,9 +28,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from marinskyrl.runtime_options import POLICY_MODEL_ID
 from skyrl_train.inference_engines.inference_http_backend import InferenceHTTPBackend
 from skyrl_train.inference_engines.vllm.stats import HTTPBridgeStatsAccumulator
-from skyrl_train.rollouts.agent_backend import AgentInferenceBackend
 
 
 logger = logging.getLogger(__name__)
@@ -154,13 +154,10 @@ def _validate_backend_model(model: Optional[str]) -> Optional[ErrorResponse]:
                 code=HTTPStatus.INTERNAL_SERVER_ERROR.value,
             ),
         )
-    if model is not None and _global_inference_engine_client.model_name != model:
-        # `served_model_name` is supported in generator.engine_init_kwargs. Both
-        # vllm_engine.py and InferenceEngineClient use it for Harbor/LiteLLM compatibility.
+    if model is not None and model != POLICY_MODEL_ID:
         return ErrorResponse(
             error=ErrorInfo(
-                message=f"Model name mismatch: loaded model name {_global_inference_engine_client.model_name} "
-                f"!= model name in request {model}",
+                message=f"Unknown model {model!r}; this endpoint serves {POLICY_MODEL_ID!r}.",
                 type=HTTPStatus.BAD_REQUEST.phrase,
                 code=HTTPStatus.BAD_REQUEST.value,
             ),
@@ -172,17 +169,6 @@ def _validate_openai_request(request_json: Dict[str, Any], endpoint: str) -> Opt
     """Common validation for /chat/completions and /completions endpoints."""
     assert endpoint in ["/completions", "/chat/completions"]
 
-    backend_error = _validate_backend_model(request_json.get("model"))
-    if backend_error is not None:
-        return backend_error
-    if "model" not in request_json:
-        return ErrorResponse(
-            error=ErrorInfo(
-                message=f"The field `model` is required in your `{endpoint}` request.",
-                type=HTTPStatus.BAD_REQUEST.phrase,
-                code=HTTPStatus.BAD_REQUEST.value,
-            ),
-        )
     if endpoint == "/completions" and "n" in request_json and request_json["n"] > 1:
         # TODO(Charlie): this constraint can be removed when we leave DP routing to
         # inference frameworks. Or we could try to resolve it when needed.
@@ -325,10 +311,9 @@ async def handle_openai_request(
     try:
         request_json = await raw_request.json()
 
-        # SkyRL-side validation
-        if endpoint == TOKENIZE_ENDPOINT:
-            error_response = _validate_backend_model(request_json.get("model"))
-        else:
+        # The OpenAI-facing ID ends here. Each serving engine has one default model.
+        error_response = _validate_backend_model(request_json.pop("model", None))
+        if error_response is None and endpoint != TOKENIZE_ENDPOINT:
             error_response = _validate_openai_request(request_json, endpoint=endpoint)
         if error_response is not None:
             return _json_response(
@@ -346,15 +331,7 @@ async def handle_openai_request(
 
         # ── Streaming branch ──────────────────────────────────────────────
         if request_json.get("stream", False) and endpoint == "/chat/completions":
-            if isinstance(_global_inference_engine_client, AgentInferenceBackend):
-                # Installed agents need an HTTP error before SSE starts so their clients can compact and retry.
-                response = await _await_with_disconnect(raw_request, _global_inference_engine_client.chat_completion(payload))
-                if is_engine_error_response(response):
-                    error_code = response["error"]["code"]
-                    return _json_response(response, endpoint=endpoint, bridge_stats=bridge_stats, status_code=error_code)
-                raw_gen = _global_inference_engine_client.stream_chat_completion(response)
-            else:
-                raw_gen = _global_inference_engine_client.chat_completion_stream(payload)
+            raw_gen = _global_inference_engine_client.chat_completion_stream(payload)
             return StreamingResponse(
                 content=_safe_sse_stream(raw_gen, endpoint=endpoint, bridge_stats=bridge_stats),
                 media_type="text/event-stream",
@@ -496,7 +473,7 @@ async def handle_models_request(
     response = ModelList(
         data=[
             ModelCard(
-                id=backend.model_name,
+                id=POLICY_MODEL_ID,
                 created=_SERVER_CREATED_TIME,
                 max_model_len=backend.max_model_len,
             )

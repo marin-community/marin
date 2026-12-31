@@ -104,6 +104,8 @@ principals:
   human-085: CiQAKk3j6WnrTfIdJ+loS/2XSTZ1KVXAqzZvH7VU/GzZo//Df40SPQCdtF6imiI9+gdIG0pHz3gj//cyBLqaqRqQKu4ZdV6Z9UDuQmdfs1FgoOaW/RJ/l6XdGQnn2tZRmfc/oQM=
   human-086: CiQAKk3j6TkS9Kg+HpW94wyxOol/M2lrg+wS0KRRPeA/SjnBH2ASRgCdtF6iHtVcYb9YeS0Y925rDEikAP94HWOWtav7Yk+3O9RGlrwW5e1whZhJk8OVZNHnGOzDgJYgabUEqocg/ZVAlGR+ZZo=
   human-087: CiQAKk3j6fDJkVG4K0pRJqsxl4rkHJRQ+6wUH/yrmJQKL2ogpgISRgCdtF6imSu5bC2e+w7RJZErdbR+RAAbEqTV99jp1e4jYdfGaeLel7KBk15MUsispp2+K53WXXmj8cmEcZ4vOw2+fAQH65M=
+  human-088: CiQAKk3j6bpstWKhoBSrZZCphQTyfLoPNgTRjXYeRiymKB4Z3r8SPQCdtF6i+RnX2msGEImh40pSCJcmboz7KHAAoNdWL8uHPQyhib+UqjRTlTP/rOrhxw1+HCRZPCxMuHjuX0k=
+  human-089: CiQAKk3j6UMZgtqBbpqkxoJ7QATXLiyfttuKyjueOjXmwE8eu/USOgCdtF6iO2oVYlNLrdkWEG3xIiTuwNDaMCu/kahtjCnkO9e/AiZ4nm4B95pKFLxmHP5i2Ir6t+Puc0k=
 custom_roles:
 - role_id: marinGcpResourcePreviewer
   title: Marin GCP Resource Previewer
@@ -148,6 +150,14 @@ custom_roles:
   permissions:
   - iap.webServices.getIamPolicy
   - iap.webServices.setIamPolicy
+- role_id: marinInfra
+  title: Marin Infra
+  description: Deploy Iris GCE hub controllers through VM metadata, administrator SSH, and IAP tunnels.
+  permissions:
+  - compute.instances.osAdminLogin
+  - compute.instances.osLogin
+  - compute.instances.setMetadata
+  - iap.tunnelInstances.accessViaIAP
 - role_id: marinPulumiAdmin
   title: Marin Pulumi Admin
   description: Apply resources and IAM bindings owned by the marin-iac marin stack. Pair with the Marin Dev role.
@@ -914,6 +924,12 @@ project_grants:
 - role: projects/hai-gcp-models/roles/marinIapIamManager
   members:
   - serviceAccount:marin-cd-cloud-run-deploy@hai-gcp-models.iam.gserviceaccount.com
+- role: projects/hai-gcp-models/roles/marinInfra
+  members:
+  - principal: human-032
+  - principal: human-064
+  - principal: human-075
+  - principal: human-082
 - role: projects/hai-gcp-models/roles/marinPulumiAdmin
   members:
   - principal: human-076
@@ -1510,6 +1526,11 @@ secrets:
     members:
     - serviceAccount:service-748532799086@gcp-sa-devconnect.iam.gserviceaccount.com
 buckets:
+- bucket: marin-eu-west4
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
 - bucket: marin-iac-state
   grants:
   - role: roles/storage.legacyBucketOwner
@@ -1545,6 +1566,36 @@ buckets:
   - role: roles/storage.objectUser
     members:
     - serviceAccount:github-iris@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-central1
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-central2
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-east1
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-east5
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-west1
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
+- bucket: marin-us-west4
+  grants:
+  - role: roles/storage.objectViewer
+    members:
+    - serviceAccount:percy-agent@hai-gcp-models.iam.gserviceaccount.com
 artifact_repositories:
 - location: europe
   repository: pypi-mirror

@@ -335,7 +335,7 @@ class NativePolicyRuntime:
 
     def publication(self, method: str, payload: dict):
         if method == "inventory":
-            return self.publisher.inventory(self.version)
+            return self.publisher.inventory()
         if method == "begin":
             if payload["version"] != self.version:
                 raise ValueError(f"Requested policy version {payload['version']} differs from learner {self.version}")

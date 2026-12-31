@@ -1,12 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Comprehensive test suite for the HF-backed MarinTokenizer.
-
-Tests are parameterized over the available tokenizer backends. The test model
-is meta-llama/Llama-3.1-8B, which requires HF authentication (tests skip if
-auth is missing).
-"""
+"""Exercise tokenizer encoding, chat templates, and staging using local fixtures."""
 
 import json
 import os
@@ -23,6 +18,8 @@ import jinja2.exceptions
 import pytest
 from huggingface_hub import __version__ as _hf_hub_version
 from tokenizers import Tokenizer as HfBaseTokenizer
+from tokenizers.models import BPE
+from tokenizers.pre_tokenizers import Metaspace
 
 import levanter.tokenizers as tk
 from levanter.data.text._batch_tokenizer import BatchTokenizer
@@ -39,49 +36,10 @@ from levanter.tokenizers import (
     load_tokenizer,
 )
 
-MODEL_NAME = "meta-llama/Llama-3.1-8B"
-
-
-def _can_load_model() -> bool:
-    """Check if we can authenticate and load the gated model."""
-    try:
-        load_tokenizer.cache_clear()
-        load_tokenizer(MODEL_NAME)
-        return True
-    except Exception:
-        return False
-
-
-# Set once at import time to avoid repeated network calls.
-_MODEL_AVAILABLE = _can_load_model()
-
-requires_model = pytest.mark.skipif(not _MODEL_AVAILABLE, reason="HF auth or network unavailable for gated model")
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
-# Backends are loaded lazily inside the fixture and cached here, one instance per module.
-# Loading must NOT happen at collection time: a network/auth failure there would make xdist
-# workers disagree on the parametrize ids and abort the run (issue #7076).
-_BACKEND_TOKENIZERS: dict[str, MarinTokenizer] = {}
-
 
 @pytest.fixture(scope="module", params=["hf"])
-def backend_tokenizer(request):
-    """Parameterized fixture yielding each backend tokenizer, loaded once per module.
-
-    The param list is fixed so every xdist worker collects identical test ids; a backend that
-    cannot be loaded (gated model, offline) skips at call time rather than dropping its id.
-    """
-    backend = request.param
-    if backend not in _BACKEND_TOKENIZERS:
-        try:
-            _BACKEND_TOKENIZERS[backend] = load_tokenizer(MODEL_NAME, backend=TokenizerBackend(backend))
-        except Exception as exc:
-            pytest.skip(f"tokenizer backend {backend!r} unavailable: {exc}")
-    return _BACKEND_TOKENIZERS[backend]
+def backend_tokenizer(request, local_chat_tokenizer_path):
+    return load_tokenizer(local_chat_tokenizer_path, backend=TokenizerBackend(request.param))
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +312,6 @@ REAL_WORLD_TEXTS = [
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 def test_protocol_conformance(backend_tokenizer):
     assert isinstance(backend_tokenizer, MarinTokenizer)
 
@@ -364,59 +321,45 @@ def test_protocol_conformance(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
-def test_name_or_path(backend_tokenizer):
-    assert backend_tokenizer.name_or_path == MODEL_NAME
+def test_name_or_path(backend_tokenizer, local_chat_tokenizer_path):
+    assert backend_tokenizer.name_or_path == local_chat_tokenizer_path
 
 
-@requires_model
 def test_len_equals_vocab_size(backend_tokenizer):
     assert len(backend_tokenizer) == backend_tokenizer.vocab_size
 
 
-@requires_model
-def test_vocab_size_is_128256(backend_tokenizer):
-    assert backend_tokenizer.vocab_size == 128256
+def test_vocab_size_includes_added_tokens(backend_tokenizer):
+    assert backend_tokenizer.vocab_size == len(backend_tokenizer.as_hf_tokenizer())
 
 
-@requires_model
 def test_bos_token(backend_tokenizer):
     assert backend_tokenizer.bos_token == "<|begin_of_text|>"
 
 
-@requires_model
 def test_eos_token(backend_tokenizer):
     assert backend_tokenizer.eos_token == "<|end_of_text|>"
 
 
-@requires_model
-def test_bos_token_id(backend_tokenizer):
-    assert backend_tokenizer.bos_token_id == 128000
+def test_bos_and_eos_encode_to_their_special_token_ids(backend_tokenizer):
+    assert backend_tokenizer.encode("<|begin_of_text|>", add_special_tokens=False) == [backend_tokenizer.bos_token_id]
+    assert backend_tokenizer.encode("<|end_of_text|>", add_special_tokens=False) == [backend_tokenizer.eos_token_id]
 
 
-@requires_model
-def test_eos_token_id(backend_tokenizer):
-    assert backend_tokenizer.eos_token_id == 128001
-
-
-@requires_model
 def test_pad_token_id_is_none(backend_tokenizer):
     assert backend_tokenizer.pad_token_id is None
 
 
-@requires_model
 def test_all_special_ids_is_list(backend_tokenizer):
     ids = backend_tokenizer.all_special_ids
     assert isinstance(ids, list)
     assert all(isinstance(i, int) for i in ids)
 
 
-@requires_model
 def test_bos_in_special_ids(backend_tokenizer):
     assert backend_tokenizer.bos_token_id in backend_tokenizer.all_special_ids
 
 
-@requires_model
 def test_eos_in_special_ids(backend_tokenizer):
     assert backend_tokenizer.eos_token_id in backend_tokenizer.all_special_ids
 
@@ -426,7 +369,6 @@ def test_eos_in_special_ids(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 @pytest.mark.parametrize("text", BASIC_TEXTS, ids=[t[:30] for t in BASIC_TEXTS])
 def test_encode_returns_list_of_ints(backend_tokenizer, text):
     ids = backend_tokenizer.encode(text)
@@ -434,7 +376,6 @@ def test_encode_returns_list_of_ints(backend_tokenizer, text):
     assert all(isinstance(i, int) for i in ids)
 
 
-@requires_model
 @pytest.mark.parametrize("text", BASIC_TEXTS, ids=[t[:30] for t in BASIC_TEXTS])
 def test_encode_decode_roundtrip(backend_tokenizer, text):
     ids = backend_tokenizer.encode(text)
@@ -442,25 +383,21 @@ def test_encode_decode_roundtrip(backend_tokenizer, text):
     assert decoded == text
 
 
-@requires_model
 def test_encode_empty_string(backend_tokenizer):
     ids = backend_tokenizer.encode("")
     assert ids == []
 
 
-@requires_model
 def test_encode_single_char(backend_tokenizer):
     ids = backend_tokenizer.encode("a")
     assert len(ids) >= 1
 
 
-@requires_model
 def test_encode_single_space(backend_tokenizer):
     ids = backend_tokenizer.encode(" ")
     assert len(ids) >= 1
 
 
-@requires_model
 def test_encode_very_long_string(backend_tokenizer):
     text = "Hello world. " * 1000  # ~13k chars
     ids = backend_tokenizer.encode(text)
@@ -469,7 +406,6 @@ def test_encode_very_long_string(backend_tokenizer):
     assert decoded == text
 
 
-@requires_model
 def test_encode_repeated_chars(backend_tokenizer):
     text = "a" * 1000
     ids = backend_tokenizer.encode(text)
@@ -478,7 +414,6 @@ def test_encode_repeated_chars(backend_tokenizer):
     assert decoded == text
 
 
-@requires_model
 def test_encode_numbers(backend_tokenizer):
     text = "1234567890"
     ids = backend_tokenizer.encode(text)
@@ -486,7 +421,6 @@ def test_encode_numbers(backend_tokenizer):
     assert backend_tokenizer.decode(ids) == text
 
 
-@requires_model
 def test_encode_punctuation(backend_tokenizer):
     text = "!@#$%^&*()"
     ids = backend_tokenizer.encode(text)
@@ -499,14 +433,12 @@ def test_encode_punctuation(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 @pytest.mark.parametrize("name,text", UNICODE_TEXTS, ids=[u[0] for u in UNICODE_TEXTS])
 def test_unicode_encode_nonempty(backend_tokenizer, name, text):
     ids = backend_tokenizer.encode(text)
     assert len(ids) >= 1, f"Unicode text '{name}' should produce at least one token"
 
 
-@requires_model
 @pytest.mark.parametrize(
     "name,text",
     [u for u in UNICODE_TEXTS if u[0] not in ("null_byte", "bom", "zwsp", "private_use")],
@@ -523,14 +455,12 @@ def test_unicode_roundtrip(backend_tokenizer, name, text):
     assert decoded == text, f"Roundtrip failed for '{name}': {repr(text)} -> {repr(decoded)}"
 
 
-@requires_model
 def test_mixed_scripts_encode(backend_tokenizer):
     text = "English 日本語 العربية Кириллица"
     ids = backend_tokenizer.encode(text)
     assert len(ids) >= 4  # At least one token per script segment
 
 
-@requires_model
 def test_combining_characters_encode(backend_tokenizer):
     """Both composed (é) and decomposed (e + combining accent) should encode."""
     composed = "é"
@@ -541,7 +471,6 @@ def test_combining_characters_encode(backend_tokenizer):
     assert len(ids_d) >= 1
 
 
-@requires_model
 def test_zwj_emoji_encode(backend_tokenizer):
     """ZWJ emoji sequences should encode to some tokens."""
     text = "👨‍👩‍👧‍👦"
@@ -549,14 +478,12 @@ def test_zwj_emoji_encode(backend_tokenizer):
     assert len(ids) >= 1
 
 
-@requires_model
 def test_flag_emoji_encode(backend_tokenizer):
     text = "🇺🇸🇯🇵"
     ids = backend_tokenizer.encode(text)
     assert len(ids) >= 1
 
 
-@requires_model
 def test_surrogate_adjacent_codepoints(backend_tokenizer):
     """Codepoints near the surrogate range should encode without error."""
     text = "\ud7ff\ue000"  # Just outside surrogate range
@@ -564,7 +491,6 @@ def test_surrogate_adjacent_codepoints(backend_tokenizer):
     assert isinstance(ids, list)
 
 
-@requires_model
 def test_fullwidth_vs_halfwidth(backend_tokenizer):
     """Full-width and half-width forms should both encode."""
     fw = "\uff21\uff22\uff23"  # ABC full-width
@@ -575,14 +501,12 @@ def test_fullwidth_vs_halfwidth(backend_tokenizer):
     assert len(ids_hw) >= 1
 
 
-@requires_model
 def test_musical_symbols(backend_tokenizer):
     text = "♪♫♬𝄞"
     ids = backend_tokenizer.encode(text)
     assert len(ids) >= 1
 
 
-@requires_model
 def test_mathematical_bold(backend_tokenizer):
     text = "𝐀𝐁𝐂"  # Mathematical bold
     ids = backend_tokenizer.encode(text)
@@ -594,14 +518,12 @@ def test_mathematical_bold(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 @pytest.mark.parametrize("name,text", WHITESPACE_TEXTS, ids=[w[0] for w in WHITESPACE_TEXTS])
 def test_whitespace_encodes(backend_tokenizer, name, text):
     ids = backend_tokenizer.encode(text)
     assert len(ids) >= 1, f"Whitespace text '{name}' should produce at least one token"
 
 
-@requires_model
 def test_multiple_consecutive_spaces(backend_tokenizer):
     text = "a     b"
     ids = backend_tokenizer.encode(text)
@@ -609,7 +531,6 @@ def test_multiple_consecutive_spaces(backend_tokenizer):
     assert decoded == text
 
 
-@requires_model
 def test_mixed_line_endings(backend_tokenizer):
     text = "line1\nline2\r\nline3\rline4"
     ids = backend_tokenizer.encode(text)
@@ -622,7 +543,6 @@ def test_mixed_line_endings(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 def test_add_special_tokens_prepends_bos(backend_tokenizer):
     text = "hello"
     ids_plain = backend_tokenizer.encode(text, add_special_tokens=False)
@@ -631,7 +551,6 @@ def test_add_special_tokens_prepends_bos(backend_tokenizer):
     assert ids_special[0] == backend_tokenizer.bos_token_id
 
 
-@requires_model
 def test_add_special_tokens_false_no_bos(backend_tokenizer):
     text = "hello"
     ids = backend_tokenizer.encode(text, add_special_tokens=False)
@@ -659,7 +578,6 @@ def _longest_homogeneous_run(s: str) -> int:
     return longest
 
 
-@requires_model
 def test_multi_chunk_path_preserves_bos(backend_tokenizer, monkeypatch):
     """When the safe-split path activates, BOS handling must still match the
     single-chunk path (BOS prepended exactly once when add_special_tokens=True,
@@ -709,7 +627,6 @@ def test_multi_chunk_path_preserves_bos(backend_tokenizer, monkeypatch):
     assert backend_tokenizer.decode(multi_special, skip_special_tokens=True) == text
 
 
-@requires_model
 def test_normal_text_unchanged_by_splitter(backend_tokenizer):
     """For text where no homogeneous run exceeds the cap, the splitter must
     not change tokenization at all. ``encode(text)`` should return exactly
@@ -734,7 +651,6 @@ def test_normal_text_unchanged_by_splitter(backend_tokenizer):
     )
 
 
-@requires_model
 def test_encode_batch_scatters_parts_back_to_originals(backend_tokenizer, monkeypatch):
     """encode_batch must reassemble per-text token sequences correctly when
     some texts are split into multiple parts and others aren't."""
@@ -793,7 +709,6 @@ def test_safe_split_caps_runs_and_roundtrips(monkeypatch):
         assert len(p) <= tk._MAX_ENCODE_CHARS
 
 
-@requires_model
 def test_decode_skip_special_tokens(backend_tokenizer):
     text = "hello"
     ids_with_bos = [backend_tokenizer.bos_token_id] + backend_tokenizer.encode(text)
@@ -801,7 +716,6 @@ def test_decode_skip_special_tokens(backend_tokenizer):
     assert "hello" in decoded_skip
 
 
-@requires_model
 def test_encode_text_containing_special_token_string(backend_tokenizer):
     """Encoding text that literally contains special token strings should work."""
     text = "The token <|begin_of_text|> appears in this sentence."
@@ -815,7 +729,6 @@ def test_encode_text_containing_special_token_string(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 def test_encode_batch_matches_individual(backend_tokenizer):
     texts = ["Hello world", "foo bar baz", "The quick brown fox"]
     batch_result = backend_tokenizer.encode_batch(texts)
@@ -823,12 +736,10 @@ def test_encode_batch_matches_individual(backend_tokenizer):
     assert batch_result == individual
 
 
-@requires_model
 def test_encode_batch_empty_list(backend_tokenizer):
     assert backend_tokenizer.encode_batch([]) == []
 
 
-@requires_model
 def test_encode_batch_single_element(backend_tokenizer):
     texts = ["hello"]
     batch = backend_tokenizer.encode_batch(texts)
@@ -836,7 +747,6 @@ def test_encode_batch_single_element(backend_tokenizer):
     assert batch[0] == backend_tokenizer.encode("hello")
 
 
-@requires_model
 def test_encode_batch_with_empty_strings(backend_tokenizer):
     texts = ["hello", "", "world"]
     batch = backend_tokenizer.encode_batch(texts)
@@ -844,7 +754,6 @@ def test_encode_batch_with_empty_strings(backend_tokenizer):
     assert batch[1] == []
 
 
-@requires_model
 def test_encode_batch_mixed_lengths(backend_tokenizer):
     texts = ["a", "hello world this is a longer sentence", "b"]
     batch = backend_tokenizer.encode_batch(texts)
@@ -852,7 +761,6 @@ def test_encode_batch_mixed_lengths(backend_tokenizer):
     assert len(batch[0]) < len(batch[1])
 
 
-@requires_model
 def test_encode_batch_large(backend_tokenizer):
     """Batch encoding 1000 items should work and match individual encoding."""
     texts = [f"sentence number {i} with some extra words" for i in range(1000)]
@@ -863,7 +771,6 @@ def test_encode_batch_large(backend_tokenizer):
         assert batch[i] == backend_tokenizer.encode(texts[i])
 
 
-@requires_model
 def test_encode_batch_add_special_tokens(backend_tokenizer):
     texts = ["hello", "world"]
     batch_plain = backend_tokenizer.encode_batch(texts, add_special_tokens=False)
@@ -878,14 +785,12 @@ def test_encode_batch_add_special_tokens(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 def test_get_vocab_returns_dict(backend_tokenizer):
     vocab = backend_tokenizer.get_vocab()
     assert isinstance(vocab, dict)
     assert len(vocab) > 0
 
 
-@requires_model
 def test_get_vocab_values_are_ints(backend_tokenizer):
     vocab = backend_tokenizer.get_vocab()
     sample = list(vocab.items())[:100]
@@ -894,14 +799,12 @@ def test_get_vocab_values_are_ints(backend_tokenizer):
         assert isinstance(idx, int)
 
 
-@requires_model
 def test_convert_ids_to_tokens_single(backend_tokenizer):
     """Converting a single token ID returns a string."""
     token = backend_tokenizer.convert_ids_to_tokens(0)
     assert isinstance(token, str)
 
 
-@requires_model
 def test_convert_ids_to_tokens_list(backend_tokenizer):
     tokens = backend_tokenizer.convert_ids_to_tokens([0, 1, 2])
     assert isinstance(tokens, list)
@@ -909,7 +812,6 @@ def test_convert_ids_to_tokens_list(backend_tokenizer):
     assert all(isinstance(t, str) for t in tokens)
 
 
-@requires_model
 def test_convert_tokens_to_ids_single(backend_tokenizer):
     vocab = backend_tokenizer.get_vocab()
     some_token = next(iter(vocab.keys()))
@@ -918,7 +820,6 @@ def test_convert_tokens_to_ids_single(backend_tokenizer):
     assert idx == vocab[some_token]
 
 
-@requires_model
 def test_convert_tokens_to_ids_list(backend_tokenizer):
     vocab = backend_tokenizer.get_vocab()
     tokens = list(vocab.keys())[:5]
@@ -929,21 +830,18 @@ def test_convert_tokens_to_ids_list(backend_tokenizer):
         assert idx == vocab[token]
 
 
-@requires_model
 def test_convert_tokens_to_ids_unknown_returns_minus_one(backend_tokenizer):
     """Unknown tokens should return -1."""
     idx = backend_tokenizer.convert_tokens_to_ids("__DEFINITELY_NOT_A_TOKEN__")
     assert idx == -1
 
 
-@requires_model
 def test_convert_ids_to_tokens_unknown_returns_unk_format(backend_tokenizer):
     """Unknown token IDs should return a formatted unk string."""
     token = backend_tokenizer.convert_ids_to_tokens(999999999)
     assert "unk" in token.lower() or "999999999" in token
 
 
-@requires_model
 def test_token_id_roundtrip(backend_tokenizer):
     """convert_tokens_to_ids(convert_ids_to_tokens(id)) should return original id for valid ids.
 
@@ -957,7 +855,6 @@ def test_token_id_roundtrip(backend_tokenizer):
         assert recovered == token_id, f"Roundtrip failed for id {token_id}: {token} -> {recovered}"
 
 
-@requires_model
 def test_vocab_dict_subset_of_vocab_size(backend_tokenizer):
     """get_vocab() length should be <= vocab_size."""
     vocab = backend_tokenizer.get_vocab()
@@ -982,12 +879,9 @@ def test_chat_template_blocks_python_internal_attribute_access():
         tokenizer.apply_chat_template([{"role": "user", "content": "hi"}], tokenize=False)
 
 
-@requires_model
-def test_chat_template_no_template_raises(backend_tokenizer):
-    """Llama 3.1 base model has no chat template; should raise ValueError."""
-    if backend_tokenizer.chat_template is None:
-        with pytest.raises(ValueError, match="no chat template"):
-            backend_tokenizer.apply_chat_template([{"role": "user", "content": "hi"}])
+def test_chat_template_no_template_raises(local_gpt2_tokenizer):
+    with pytest.raises(ValueError, match="no chat template"):
+        local_gpt2_tokenizer.apply_chat_template([{"role": "user", "content": "hi"}])
 
 
 _SIMPLE_CHAT_TEMPLATE = """\
@@ -1003,7 +897,6 @@ _SIMPLE_CHAT_TEMPLATE = """\
 """
 
 
-@requires_model
 def test_apply_chat_template_with_masks_structure(backend_tokenizer):
     """apply_chat_template_with_masks should return dict with input_ids and assistant_masks."""
     conversations = [
@@ -1020,7 +913,6 @@ def test_apply_chat_template_with_masks_structure(backend_tokenizer):
     assert len(result["input_ids"][0]) == len(result["assistant_masks"][0])
 
 
-@requires_model
 def test_apply_chat_template_with_masks_has_assistant_content(backend_tokenizer):
     conversations = [
         [
@@ -1034,7 +926,6 @@ def test_apply_chat_template_with_masks_has_assistant_content(backend_tokenizer)
     assert any(m == 0 for m in mask), "Mask should have 0s for non-assistant content"
 
 
-@requires_model
 def test_apply_chat_template_with_masks_batch(backend_tokenizer):
     conversations = [
         [
@@ -1056,7 +947,6 @@ def test_apply_chat_template_with_masks_batch(backend_tokenizer):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 @pytest.mark.parametrize("name,code", CODE_SAMPLES, ids=[c[0] for c in CODE_SAMPLES])
 def test_code_sample_roundtrip(backend_tokenizer, name, code):
     ids = backend_tokenizer.encode(code)
@@ -1064,7 +954,6 @@ def test_code_sample_roundtrip(backend_tokenizer, name, code):
     assert decoded == code, f"Code sample '{name}' roundtrip failed"
 
 
-@requires_model
 @pytest.mark.parametrize("name,text", REAL_WORLD_TEXTS, ids=[r[0] for r in REAL_WORLD_TEXTS])
 def test_real_world_roundtrip(backend_tokenizer, name, text):
     ids = backend_tokenizer.encode(text)
@@ -1077,7 +966,6 @@ def test_real_world_roundtrip(backend_tokenizer, name, text):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
 @pytest.mark.parametrize("text", BASIC_TEXTS + ["αβγδ", "こんにちは", "Hello 🌍"], ids=lambda t: t[:30])
 def test_idempotent_encoding(backend_tokenizer, text):
     """encode(decode(encode(x))) == encode(x): encoding is idempotent after one roundtrip."""
@@ -1092,24 +980,17 @@ def test_idempotent_encoding(backend_tokenizer, text):
 # ---------------------------------------------------------------------------
 
 
-@requires_model
-def test_load_tokenizer_caching():
+def test_load_tokenizer_caching(local_chat_tokenizer_path):
     load_tokenizer.cache_clear()
-    tok1 = load_tokenizer(MODEL_NAME)
-    tok2 = load_tokenizer(MODEL_NAME)
+    tok1 = load_tokenizer(local_chat_tokenizer_path)
+    tok2 = load_tokenizer(local_chat_tokenizer_path)
     assert tok1 is tok2
 
 
-@requires_model
-def test_local_tokenizer_encode_batch(tmp_path):
+def test_local_tokenizer_encode_batch(tmp_path, local_chat_tokenizer_path):
     """Ensure encode_batch works with local tokenizer paths (no hub round-trip)."""
-    staged_dir = _stage_tokenizer(MODEL_NAME)
     local_dir = tmp_path / "tokenizer"
-    local_dir.mkdir()
-    for fname in os.listdir(staged_dir):
-        src = os.path.join(staged_dir, fname)
-        if os.path.isfile(src):
-            shutil.copy2(src, local_dir / fname)
+    shutil.copytree(local_chat_tokenizer_path, local_dir)
 
     load_tokenizer.cache_clear()
     with patch(
@@ -1144,16 +1025,15 @@ def test_exception_propagation_on_network_error():
 # 14. Regression tests
 # ---------------------------------------------------------------------------
 
-CHAT_MODEL_WITH_PAD = "mistralai/Mistral-7B-Instruct-v0.2"
 
-
-def test_padding_uses_pad_token_id_not_zero():
+def test_padding_uses_pad_token_id_not_zero(local_chat_tokenizer_path, tmp_path):
     """Verify BatchTokenizer pads input_ids with pad_token_id, not hardcoded 0."""
 
-    try:
-        tok = load_tokenizer(CHAT_MODEL_WITH_PAD)
-    except Exception:
-        pytest.skip("Cannot load chat model")
+    hf_tokenizer = load_tokenizer(local_chat_tokenizer_path).as_hf_tokenizer()
+    hf_tokenizer.pad_token = hf_tokenizer.eos_token
+    hf_tokenizer.save_pretrained(tmp_path)
+    tok = load_tokenizer(str(tmp_path))
+    assert tok.pad_token_id and tok.pad_token_id != 0
 
     bt = BatchTokenizer(
         tok,
@@ -1181,12 +1061,9 @@ def test_padding_uses_pad_token_id_not_zero():
         assert mask[i] == 0, f"Position {i}: attention_mask should be 0 for padding"
 
 
-def test_chat_processor_with_marin_tokenizer():
+def test_chat_processor_with_marin_tokenizer(local_chat_tokenizer_path):
     """ChatProcessor must work with MarinTokenizer (not just HfTokenizer)."""
-    if not _MODEL_AVAILABLE:
-        pytest.skip("HF auth or network unavailable")
-
-    tok = load_tokenizer(MODEL_NAME)
+    tok = load_tokenizer(local_chat_tokenizer_path)
     assert isinstance(tok, MarinTokenizer)
 
     processor = ChatProcessor(tok, chat_template=_SIMPLE_CHAT_TEMPLATE, mask_user_turns=True)
@@ -1205,69 +1082,18 @@ def test_chat_processor_with_marin_tokenizer():
     assert any(m == 1 for m in mask), "assistant_masks should mark assistant content"
 
 
-# Loaded lazily inside the fixture; see backend_tokenizer for why collection stays network-free.
-_GEMMA_TOKENIZERS: dict[str, MarinTokenizer] = {}
-_GEMMA_MODEL = "google/gemma-3-4b-it"
+def test_sentencepiece_bpe_merge_rank(tmp_path):
+    # Both "ab" and "bc" can merge in "abc". Ranking "bc" first must win even
+    # though "ab" occurs earlier in the input and has a lower vocabulary ID.
+    vocab = {piece: i for i, piece in enumerate(["▁", "a", "b", "c", "ab", "bc", "▁a"])}
+    tokenizer = HfBaseTokenizer(BPE(vocab, [("b", "c"), ("a", "b"), ("▁", "a")]))
+    tokenizer.pre_tokenizer = Metaspace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    tok = load_tokenizer(str(tmp_path))
+    assert tok.encode("abc ab", add_special_tokens=False) == [vocab["▁a"], vocab["bc"], vocab["▁"], vocab["ab"]]
 
 
-@pytest.fixture(scope="module", params=["hf"])
-def gemma_tokenizer(request):
-    """gemma-3-4b-it tokenizer per backend, loaded lazily so collection is deterministic.
-
-    Static params keep xdist workers' collection identical (issue #7076); a load failure (the
-    model is gated) skips at call time.
-    """
-    backend = request.param
-    if backend not in _GEMMA_TOKENIZERS:
-        try:
-            _GEMMA_TOKENIZERS[backend] = load_tokenizer(_GEMMA_MODEL, backend=TokenizerBackend(backend))
-        except Exception as exc:
-            pytest.skip(f"{_GEMMA_MODEL} tokenizer unavailable: {exc}")
-    return _GEMMA_TOKENIZERS[backend]
-
-
-# Correctness check for SentencePiece BPE merge-rank handling on gemma-3.
-_GEMMA_EXPECTED_IDS = {
-    "In [[political philosophy]], the concept of [[limited government]]": [
-        902,
-        15385,
-        61754,
-        19548,
-        36878,
-        506,
-        3495,
-        529,
-        15385,
-        21028,
-        3251,
-        10660,
-    ],
-    "The quick brown fox jumps over the lazy dog.": [
-        818,
-        3823,
-        8864,
-        37423,
-        38167,
-        1024,
-        506,
-        31770,
-        4799,
-        236761,
-    ],
-}
-
-
-@pytest.mark.parametrize(
-    "text,expected_ids",
-    _GEMMA_EXPECTED_IDS.items(),
-    ids=[t[:40] for t in _GEMMA_EXPECTED_IDS],
-)
-def test_sentencepiece_bpe_gemma3(gemma_tokenizer, text, expected_ids):
-    actual = gemma_tokenizer.encode(text, add_special_tokens=False)
-    assert actual == expected_ids
-
-
-@requires_model
 def test_encode_batch_correctness_many_strings(backend_tokenizer):
     texts = [
         "hello world",

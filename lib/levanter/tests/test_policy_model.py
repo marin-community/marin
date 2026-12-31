@@ -19,7 +19,7 @@ from levanter.policy_model import (
     response_logprobs,
 )
 from levanter.grug.sharding import compact_grug_mesh
-from levanter.layers.attention import AttentionBackend
+from levanter.layers.attention import AttentionBackend, AttentionMask
 from levanter.models.llama import LlamaConfig
 from levanter.models.qwen import QwenConfig
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
@@ -225,7 +225,9 @@ def test_packed_snowball_scores_use_the_same_captured_expert_ids():
     attended = hax.named(jnp.asarray([[0, 1, 1, 1, 1, 1, 1, 1], [0, 0, 0, 1, 1, 1, 1, 1]]), (B, S))
     route_valid = attended.astype(bool).at[S, -1].set(False)
     # Supply recorded routes that don't follow the live router. The final targets have no predictor forward.
-    forced = hax.full((B, S, hax.Axis("layer", 2), hax.Axis("top_k", 1)), 3, dtype=jnp.int32)
+    row, position, layer = jnp.indices((B.size, S.size, cfg.num_layers))
+    expert = (row + position + 2 * layer) % cfg.num_experts
+    forced = hax.named(expert[..., None], (B, S, hax.Axis("layer", cfg.num_layers), hax.Axis("top_k", 1)))
     active = hax.ones((B, R), dtype=jnp.float32)
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(hax.Axis("vocab", 32), cfg, key=jax.random.key(15))
@@ -250,4 +252,21 @@ def test_packed_snowball_scores_use_the_same_captured_expert_ids():
         assert not np.allclose(natural, original, atol=1e-5, rtol=0)
         np.testing.assert_allclose(
             packed_scores[np.asarray(packed.response_mask.array, dtype=bool)], original.ravel(), atol=1e-5, rtol=0
+        )
+
+        # Preserve live routing for the real prompt prefix even when only predictors were captured.
+        _, live_ids = eqx.filter_jit(model.activations_with_routes)(
+            tokens, AttentionMask.causal().with_segment_ids(attended)
+        )
+        recorded = (hax.arange(S) >= S.size - R.size - 1).broadcast_to((B, S)) & route_valid
+        partial = prepare_policy_route_replay(model, tokens, hax.named(live_ids, ("layer", B, S, "top_k")), recorded)
+        partial_batch = dataclasses.replace(batch, route_replay=partial)
+        partial_packed = pack_policy_batch(partial_batch, sequence_length=13, pad_token_id=0)
+        np.testing.assert_allclose(score(model, partial_batch, block_size=8).array, natural, atol=1e-5, rtol=0)
+        packed_scores = np.asarray(score(model, partial_packed, block_size=8).array)
+        np.testing.assert_allclose(
+            packed_scores[np.asarray(partial_packed.response_mask.array, dtype=bool)],
+            natural.ravel(),
+            atol=1e-5,
+            rtol=0,
         )

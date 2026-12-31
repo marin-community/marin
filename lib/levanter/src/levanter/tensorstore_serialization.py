@@ -5,11 +5,14 @@
 # * Orbax: https://github.com/google/orbax/blob/11d2934ecfff77e86b5e07d0fef02b67eff4511b/orbax/checkpoint/pytree_checkpoint_handler.py#L312
 import asyncio
 import collections
+import contextlib
 import ctypes
+import errno
 import logging
 import math
 import os
 import pathlib
+import socket
 import sys
 import threading
 import time
@@ -17,11 +20,10 @@ import urllib.parse
 import zlib
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import lru_cache, partial
+from functools import lru_cache
 from typing import Any, Callable, Literal, Optional, Sequence
 
 import equinox
-import haliax as hax
 import jax
 import jax.experimental.array_serialization.serialization as array_ser
 import jax.numpy as jnp
@@ -29,9 +31,6 @@ import jax.tree_util as jtu
 import numpy as np
 import tensorstore as ts
 from jax.experimental.array_serialization import tensorstore_impl as ts_impl
-from haliax.jax_utils import is_jax_array_like
-from haliax.partitioning import ResourceMapping
-from haliax.util import is_named_array
 from jax._src.mesh import get_concrete_mesh
 from jax._src.sharding import IndivisibleError
 from jax.sharding import Mesh, NamedSharding, PartitionSpec, Sharding, SingleDeviceSharding
@@ -42,17 +41,29 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from levanter._debug_logging import flush_debug_output
 from levanter.checkpoint_manifest import CheckpointArray, build_manifest, read_manifest, write_manifest
-from levanter.utils import jax_utils
+from levanter.utils import multihost, tree_utils
 from levanter.utils.byte_budget import HostByteBudget
 
 logger = logging.getLogger(__name__)
 
 ARRAY_DRIVER = "zarr3"
+_ZARR_METADATA_SUFFIX = "/zarr.json"
 FileIoLocking = Literal["os", "lockfile", "none"]
 KVSTORE_DRIVER = "ocdbt"
 _FILE_KVSTORE_DRIVER = "file"
 # TensorStore's file driver writes a key through "<key>.__lock" and renames it into place.
 _LOCK_FILE_SUFFIX = ".__lock"
+# Orders manifest commits across processes. TensorStore's lock excludes writers but does not
+# refresh another client's cached directory entry, so a commit can rename over a newer manifest.
+_COMMIT_ORDER_LOCK_NAME = ".commit-order.lock"
+_COMMIT_ORDER_TIMEOUT_S = 600
+# A live save refreshes this file. The next save removes lock files only after it is gone or stale.
+_WRITER_LEASE_NAME = ".writer-lease"
+_WRITER_LEASE_REFRESH_S = 30
+_WRITER_LEASE_STALE_S = 90
+_AT_FDCWD = -100
+_AT_STATX_FORCE_SYNC = 0x2000
+_STATX_BASIC_STATS = 0x7FF
 # JAX's memory kind for host memory a device can address. Offloaded optimizer state lives here.
 _HOST_MEMORY_KIND = "pinned_host"
 _PAGEABLE_HOST_MEMORY_KIND = "unpinned_host"
@@ -147,11 +158,11 @@ def build_kvstore_spec(path: str) -> dict:
         # a readable config path, even if that config is empty.
         if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
             spec["aws_credentials"] = {"type": "environment"}
-        elif credentials_file := os.environ.get("AWS_SHARED_CREDENTIALS_FILE"):
+        elif (credentials_file := os.environ.get("AWS_SHARED_CREDENTIALS_FILE")) or os.environ.get("AWS_CONFIG_FILE"):
             spec["aws_credentials"] = {
                 "type": "profile",
                 "profile": os.environ.get("AWS_PROFILE") or "default",
-                "credentials_file": credentials_file,
+                "credentials_file": credentials_file or os.devnull,
                 "config_file": os.environ.get("AWS_CONFIG_FILE") or os.devnull,
             }
 
@@ -221,6 +232,8 @@ class TensorStoreWriteConfig:
     """Host memory this process may hold in staged snapshots at once.
 
     A save whose share fits returns while the commits drain. A larger save rolls through.
+    Under ``lockfile`` locking, a share that does not fit is one OCDBT manifest commit per wave
+    of this budget. A share that fits commits each chunk as it is staged.
     """
 
     cache_pool_bytes: int = 1024**3
@@ -311,34 +324,257 @@ def _file_io_locking(config: TensorStoreWriteConfig, checkpoint_dir: str) -> Fil
     return None
 
 
-def _remove_abandoned_lock_files(checkpoint_dir: str) -> None:
-    """Delete lock files that an interrupted save left in a local checkpoint directory.
-
-    Callers run this before any process opens the checkpoint's stores, so every lock file present
-    belongs to a commit that can no longer finish. Removing it leaves the OCDBT database as OS
-    locking would see it: the last committed manifest, plus unreferenced data files.
-    """
+def _checkpoint_directory(checkpoint_dir: str) -> str | None:
     kvstore = build_kvstore_spec(checkpoint_dir)
-    if kvstore["driver"] != _FILE_KVSTORE_DRIVER or not os.path.isdir(kvstore["path"]):
+    if kvstore["driver"] != _FILE_KVSTORE_DRIVER:
+        return None
+    return kvstore["path"]
+
+
+def _delete_lock_files(directory: str) -> None:
+    if not os.path.isdir(directory):
         return
-    for lock_file in pathlib.Path(kvstore["path"]).rglob(f"*{_LOCK_FILE_SUFFIX}"):
+    for lock_file in pathlib.Path(directory).rglob(f"*{_LOCK_FILE_SUFFIX}"):
         logger.warning("Removing lock file %s abandoned by an interrupted save", lock_file)
         lock_file.unlink(missing_ok=True)
 
 
-def _prepare_file_io_locking(config: TensorStoreWriteConfig, checkpoint_dir: str) -> FileIoLocking | None:
-    """Resolve the save's locking mode and, for ``lockfile``, clear abandoned lock files.
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
-    Call once every process has finished its previous save and before any opens this one's stores.
-    Process 0 sweeps while the others wait at a barrier, so no lock file it removes is held by a
-    live commit.
+
+def _read_writer_lease(path: str) -> tuple[str, int] | None:
+    try:
+        text = pathlib.Path(path).read_text()
+    except FileNotFoundError:
+        return None
+    host, _, pid = text.strip().partition(" ")
+    if not host or not pid.isdigit():
+        return None
+    return host, int(pid)
+
+
+def _writer_lease_is_live(path: str) -> bool:
+    """A lease is live when its local process still exists, or a remote one refreshed it recently."""
+    parsed = _read_writer_lease(path)
+    if parsed is None:
+        return False
+    host, pid = parsed
+    if host == socket.gethostname():
+        # This process is between saves when it reads its own lease. A crashed save has a different pid.
+        if pid == os.getpid():
+            return False
+        return _pid_alive(pid)
+    try:
+        age = time.time() - os.stat(path).st_mtime
+    except FileNotFoundError:
+        return False
+    return age < _WRITER_LEASE_STALE_S
+
+
+def _locks_may_be_removed(directory: str) -> bool:
+    """False while a live save holds the directory. A stale or absent lease leaves the locks abandoned."""
+    path = os.path.join(directory, _WRITER_LEASE_NAME)
+    return not (os.path.exists(path) and _writer_lease_is_live(path))
+
+
+class _WriterLease:
+    """Names the save that currently owns a checkpoint directory."""
+
+    def __init__(self, directory: str):
+        self.path = os.path.join(directory, _WRITER_LEASE_NAME)
+        self._directory = directory
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _create(self) -> None:
+        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        try:
+            os.write(fd, f"{socket.gethostname()} {os.getpid()}\n".encode())
+        finally:
+            os.close(fd)
+
+    def _refresh(self) -> None:
+        while not self._stop.wait(_WRITER_LEASE_REFRESH_S):
+            try:
+                os.utime(self.path)
+            except FileNotFoundError:
+                return
+
+    def try_acquire(self) -> bool:
+        """Take the directory if its lease is absent or stale. A live lease is left untouched."""
+        if not _locks_may_be_removed(self._directory):
+            return False
+        if os.path.lexists(self.path):
+            try:
+                os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+        try:
+            self._create()
+        except FileExistsError:
+            return False
+        # The previous writer is gone. Its lock files can no longer belong to a live commit.
+        _delete_lock_files(self._directory)
+        self._thread = threading.Thread(target=self._refresh, daemon=True)
+        self._thread.start()
+        return True
+
+    def acquire(self) -> None:
+        deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
+        while not self.try_acquire():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting for the checkpoint writer holding {self.path}")
+            time.sleep(0.05)
+
+    def release(self) -> None:
+        self._stop.set()
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+
+
+def _claim_writer_lease(checkpoint_dir: str) -> _WriterLease | None:
+    directory = _checkpoint_directory(checkpoint_dir)
+    if directory is None:
+        return None
+    os.makedirs(directory, exist_ok=True)
+    lease = _WriterLease(directory)
+    lease.acquire()
+    return lease
+
+
+def _release_lease_when_commits_finish(lease: _WriterLease, commit_futures: Sequence[ts.Future]) -> None:
+    if not commit_futures:
+        lease.release()
+        return
+    remaining = len(commit_futures)
+    lock = threading.Lock()
+
+    def finished(future: ts.Future) -> None:
+        nonlocal remaining
+        del future
+        with lock:
+            remaining -= 1
+            if remaining == 0:
+                lease.release()
+
+    for future in commit_futures:
+        future.add_done_callback(finished)
+
+
+def _prepare_file_io_locking(
+    config: TensorStoreWriteConfig, checkpoint_dir: str
+) -> tuple[FileIoLocking | None, _WriterLease | None]:
+    """Resolve the save's locking mode and claim the directory before removing stale lock files.
+
+    Process 0 takes the writer lease, then deletes lock files. A lease whose process is still
+    running, or whose remote holder refreshed it within ``_WRITER_LEASE_STALE_S``, blocks that
+    sweep. The other processes wait at the barrier until the sweep has finished.
     """
     file_io_locking = _file_io_locking(config, checkpoint_dir)
+    lease = None
+    if file_io_locking == "lockfile" and jax.process_index() == 0:
+        lease = _claim_writer_lease(checkpoint_dir)
     if file_io_locking == "lockfile":
-        if jax.process_index() == 0:
-            _remove_abandoned_lock_files(checkpoint_dir)
-        jax_utils.barrier_sync()
-    return file_io_locking
+        multihost.barrier_sync()
+    return file_io_locking, lease
+
+
+def _revalidate_directory(directory: str) -> None:
+    """Ask the file server for ``directory``'s current entries.
+
+    An NFS client answers later lookups from its directory cache and can keep opening the inode
+    from before another client replaced the file. ``statx(AT_STATX_FORCE_SYNC)`` refreshes that
+    cache. A kernel without ``statx`` leaves the cache as it is.
+    """
+    buffer = ctypes.create_string_buffer(256)
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    libc.statx.restype = ctypes.c_int
+    if libc.statx(_AT_FDCWD, os.fsencode(directory), _AT_STATX_FORCE_SYNC, _STATX_BASIC_STATS, buffer) == 0:
+        return
+    error = ctypes.get_errno()
+    if error == errno.ENOSYS:
+        return
+    raise OSError(error, os.strerror(error), directory)
+
+
+class _HeldCommit:
+    def __init__(self, path: str, fd: int):
+        self.path = path
+        self._fd: int | None = fd
+
+    def release(self) -> None:
+        fd = self._fd
+        if fd is None:
+            return
+        self._fd = None
+        os.close(fd)
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+
+
+class _CommitOrder:
+    """Serialize one directory's manifest commits across processes.
+
+    The holder refreshes the directory, then publishes. The next holder therefore rewrites the
+    manifest the previous holder left, rather than a copy cached before that publish.
+    """
+
+    def __init__(self, directory: str):
+        self.directory = directory
+        self._path = os.path.join(directory, _COMMIT_ORDER_LOCK_NAME)
+
+    def acquire(self) -> _HeldCommit:
+        deadline = time.monotonic() + _COMMIT_ORDER_TIMEOUT_S
+        while True:
+            try:
+                fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting to commit {self.directory}; {self._path} is still held")
+                time.sleep(0.02)
+        os.write(fd, f"{socket.gethostname()} {os.getpid()}\n".encode())
+        return _HeldCommit(self._path, fd)
+
+    @contextlib.contextmanager
+    def hold(self):
+        held = self.acquire()
+        try:
+            _revalidate_directory(self.directory)
+            yield
+        finally:
+            held.release()
+
+
+def _prepare_commit_order(checkpoint_dir: str) -> _CommitOrder | None:
+    """Order manifest commits when several processes share a filesystem checkpoint.
+
+    Process 0 removes a lock left by a save that died mid-commit. Every process then waits, so
+    no one is holding the lock that removal deletes. Call this only after the writer lease is held,
+    so a live save is not the owner of that lock.
+    """
+    directory = _checkpoint_directory(checkpoint_dir)
+    if jax.process_count() <= 1 or directory is None:
+        return None
+    if jax.process_index() == 0 and os.path.isdir(directory):
+        abandoned = os.path.join(directory, _COMMIT_ORDER_LOCK_NAME)
+        if os.path.lexists(abandoned):
+            logger.warning("Removing commit lock %s abandoned by an interrupted save", abandoned)
+            os.unlink(abandoned)
+    multihost.barrier_sync()
+    return _CommitOrder(directory)
 
 
 def _tensorstore_write_context(config: TensorStoreWriteConfig, file_io_locking: FileIoLocking | None) -> ts.Context:
@@ -569,8 +805,10 @@ async def _list_ocdbt_keys(checkpoint_root: str) -> list[str]:
     return [key.decode("utf-8") for key in keys_bytes]
 
 
-def _is_named_or_none(x):
-    return x is None or is_named_array(x)
+def _checkpoint_paths(pytree, structure: jtu.PyTreeDef) -> list[str]:
+    """Use the same tree order and structural None nodes for reads and writes."""
+    keys = structure.flatten_up_to(tree_utils.leaf_key_paths(pytree))
+    return [key.replace(".", "/") for key in keys]
 
 
 def _flatten_serializable_leaves(pytree) -> tuple[list[str], list[Any]]:
@@ -579,32 +817,16 @@ def _flatten_serializable_leaves(pytree) -> tuple[list[str], list[Any]]:
     Paths come from tree position with dots turned into slashes: ``model.layers.0.w_q``
     becomes ``model/layers/0/w_q``. Python scalars become arrays.
     """
-    leaf_key_paths = jax_utils.leaf_key_paths(pytree, is_leaf=is_named_array)
-    assert len(jax.tree.leaves(leaf_key_paths, is_leaf=is_named_array)) == len(
-        jax.tree.leaves(pytree, is_leaf=is_named_array)
-    )
-
-    paths = jtu.tree_map(lambda key_path: "/".join(key_path.split(".")), leaf_key_paths)
-
-    # make a dataclass since tuples are pytrees
-    @dataclass
-    class Pair:
-        path: str
-        leaf: Any
-
-    zipped = jax.tree.map(lambda x, y: Pair(x, y), paths, pytree, is_leaf=lambda x: x is None)
-    paired_leaves = jax.tree.leaves(zipped)
-
-    def to_array(leaf):
-        if is_named_array(leaf):
-            return leaf.array
+    arrays, structure = jtu.tree_flatten(pytree)
+    paths = _checkpoint_paths(pytree, structure)
+    keys, values = [], []
+    for path, leaf in zip(paths, arrays, strict=True):
         if isinstance(leaf, (int, float, bool, complex)):
-            return jnp.array(leaf)
-        return leaf
-
-    with_arrays = [(pair.path, to_array(pair.leaf)) for pair in paired_leaves]
-    keep = [(path, array) for path, array in with_arrays if equinox.is_array_like(array)]
-    return [path for path, _ in keep], [array for _, array in keep]
+            leaf = jnp.array(leaf)
+        if equinox.is_array_like(leaf):
+            keys.append(path)
+            values.append(leaf)
+    return keys, values
 
 
 def _log_write_share(
@@ -741,6 +963,502 @@ def tree_serialize_leaves_tensorstore(
     return staged_host_bytes
 
 
+class _Wave:
+    """One transaction's worth of checkpoint writes. Committing it publishes the manifest once."""
+
+    def __init__(self, txn: ts.Transaction, bound: ts.KvStore):
+        self.txn = txn
+        self.bound = bound
+        self.pending = 0
+        self.bytes = 0
+        self.close_requested = False
+        self.error: BaseException | None = None
+        self.stores: dict[str, ts.Future] = {}
+        self.writes: list[ts.WriteFutures] = []
+        promise, self.future = ts.Promise.new()
+        self._promise = promise
+
+    def open_store(self, path: str, metadata: dict, context: ts.Context, *, create: bool) -> ts.Future:
+        store = self.stores.get(path)
+        if store is None:
+            spec = {"driver": ARRAY_DRIVER, "metadata": metadata}
+            kvstore = _array_kvstore(self.bound, path)
+            if create:
+                store = ts.open(spec, kvstore=kvstore, create=True, open=True, context=context)
+            else:
+                # Another process published this metadata. Reading it back reads the manifest
+                # without the lock, and on NFS that fails with ESTALE when another client's
+                # commit replaces the manifest during the read.
+                store = ts.open(spec, kvstore=kvstore, assume_metadata=True, context=context)
+            self.stores[path] = store
+        return store
+
+    def succeed(self) -> None:
+        self._promise.set_result(None)
+
+    def fail(self, error: BaseException) -> None:
+        self._promise.set_exception(error)
+
+
+class _ManifestWaves:
+    """Group this process's checkpoint writes into one OCDBT commit per staging wave.
+
+    Every array in the save shares one OCDBT database, so each ``write().commit`` rewrites
+    ``manifest.ocdbt``. On a file kvstore that rewrite takes the file lock. A wave instead
+    opens every array on one atomic transactional view of that database and commits it once,
+    after every write is staged in it. The next wave starts when the host-byte budget has a
+    waiter and this wave's writes are staged, or when every write has been staged.
+    """
+
+    def __init__(
+        self,
+        base: ts.KvStore,
+        context: ts.Context,
+        gate: HostByteBudget,
+        expected_writes: int,
+        *,
+        create_metadata: bool,
+        commit_order: _CommitOrder | None,
+    ):
+        self._base = base
+        self._context = context
+        self._gate = gate
+        self._expected = expected_writes
+        self._create_metadata = create_metadata
+        self._commit_order = commit_order
+        self._finished = 0
+        self._wave: _Wave | None = None
+        self._lock = threading.Lock()
+        self.commits: list[ts.Future] = []
+
+    def reserve(self, num_bytes: int) -> _Wave:
+        """Count ``num_bytes`` in the open wave. Call only after the budget has been acquired.
+
+        The caller must not await between acquiring the budget and this call. The event loop
+        would otherwise run a waiter that closes the wave before this write joins it.
+        """
+        with self._lock:
+            wave = self._ensure_wave()
+            wave.pending += 1
+            wave.bytes += num_bytes
+            return wave
+
+    def cancel(self, wave: _Wave, num_bytes: int, error: BaseException) -> None:
+        with self._lock:
+            wave.pending -= 1
+            wave.bytes -= num_bytes
+            if wave.error is None:
+                wave.error = error
+            self._finished += 1
+            self._gate.release(num_bytes)
+            self._close_if_ready(wave)
+
+    def launch(self, wave: _Wave, data, path: str, metadata: dict, region: _ShardWrite | None) -> None:
+        with self._lock:
+            store_future = wave.open_store(path, metadata, self._context, create=self._create_metadata)
+        store_future.force()
+
+        def opened(fut: ts.Future) -> None:
+            try:
+                store = fut.result()
+                target = store if region is None else store[region.index]
+                # TensorStore's referenced-source fast path can commit only fill values
+                # for large bfloat16 chunks. Let it copy the staged snapshot instead.
+                write = target.write(data)
+                write.commit.force()
+            except BaseException as error:
+                self._write_finished(wave, error)
+                return
+            with self._lock:
+                wave.writes.append(write)
+            # A transactional write's commit means it is staged in the transaction, not stored.
+            write.commit.add_done_callback(lambda fut: self._write_finished(wave, _future_error(fut)))
+
+        store_future.add_done_callback(opened)
+
+    def close_blocked_wave(self) -> None:
+        """Close the wave a budget waiter is stuck behind, once its writes are staged."""
+        with self._lock:
+            wave = self._wave
+            if wave is not None:
+                wave.close_requested = True
+                self._close_if_ready(wave)
+
+    def _write_finished(self, wave: _Wave, error: BaseException | None) -> None:
+        with self._lock:
+            if error is not None and wave.error is None:
+                wave.error = error
+            wave.pending -= 1
+            self._finished += 1
+            self._close_if_ready(wave)
+
+    def _ensure_wave(self) -> _Wave:
+        if self._wave is None:
+            # A non-atomic transaction commits metadata and chunks as separate manifest versions.
+            # An atomic one over the single OCDBT database is one version, and all or nothing.
+            txn = ts.Transaction(atomic=True)
+            wave = _Wave(txn, self._base.with_transaction(txn))
+            self._wave = wave
+            self.commits.append(wave.future)
+        return self._wave
+
+    def _close_if_ready(self, wave: _Wave) -> None:
+        if wave.pending != 0 or wave is not self._wave:
+            return
+        # Waiters waking from a previous commit may still fit in this wave.
+        # Only close early if this wave has already blocked a new reservation.
+        if self._finished != self._expected and not wave.close_requested:
+            return
+        self._wave = None
+        held = wave.bytes
+        wave.bytes = 0
+        if wave.error is not None:
+            wave.txn.abort()
+            wave.fail(wave.error)
+            self._gate.release(held)
+            return
+        held_commit = None
+        try:
+            if self._commit_order is not None:
+                held_commit = self._commit_order.acquire()
+                _revalidate_directory(self._commit_order.directory)
+            commit = wave.txn.commit_async()
+        except BaseException as error:
+            if held_commit is not None:
+                held_commit.release()
+            wave.fail(error)
+            self._gate.release(held)
+            return
+
+        def committed(fut: ts.Future) -> None:
+            try:
+                fut.result()
+            except BaseException as error:
+                wave.fail(error)
+            else:
+                wave.succeed()
+            finally:
+                if held_commit is not None:
+                    held_commit.release()
+            self._gate.release(held)
+
+        commit.add_done_callback(committed)
+
+
+@dataclass(frozen=True)
+class _CheckpointWrite:
+    """One staged write: a host array, or one device's slice of a sharded array."""
+
+    path: str
+    metadata: dict
+    num_bytes: int
+    region: _ShardWrite | None
+    stage: Callable
+
+
+def _checkpoint_writes(
+    arrays: Sequence[Any],
+    tspecs: Sequence[dict],
+    plans: Sequence[_WritePlan],
+) -> list[_CheckpointWrite]:
+    """The writes this process contributes. Other processes skip arrays they do not own."""
+    jobs: list[_CheckpointWrite] = []
+    for array, tspec, plan in zip(arrays, tspecs, plans):
+        metadata = tspec["metadata"]
+        path = tspec["kvstore"].get("path", "")
+        if not isinstance(array, jax.Array):
+            # Unsharded and identical everywhere, so process 0 writes all of it.
+            if jax.process_index() != 0:
+                continue
+
+            def stage_host(array=array):
+                async def stage():
+                    # The caller owns this buffer and may mutate it after the save returns.
+                    return np.array(array, copy=True)
+
+                return stage
+
+            jobs.append(
+                _CheckpointWrite(
+                    path=path,
+                    metadata=metadata,
+                    num_bytes=_estimate_array_nbytes(array),
+                    region=None,
+                    stage=stage_host(),
+                )
+            )
+            continue
+
+        for shard in array.addressable_shards:
+            region = _shard_write_region(shard, plan)
+            if region is None:
+                continue
+
+            def stage_shard(shard=shard, region=region):
+                async def stage():
+                    return await _transfer_shard_to_pageable_host(shard, region.local_slice)
+
+                return stage
+
+            jobs.append(
+                _CheckpointWrite(
+                    path=path,
+                    metadata=metadata,
+                    num_bytes=_estimate_array_nbytes(shard.data) // plan.write_replicas,
+                    region=region,
+                    stage=stage_shard(),
+                )
+            )
+    return jobs
+
+
+def _array_kvstore(base: ts.KvStore, path: str) -> ts.KvStore:
+    """The OCDBT prefix ``_create_ocdbt_spec`` gives the array at ``path``.
+
+    A non-empty path needs the trailing separator, or ``zarr.json`` is appended onto the array
+    name. A bare-array PyTree has the empty path and lives at the root, not under ``/``.
+    """
+    if not path:
+        return base
+    return base / f"{path}/"
+
+
+def _commit_array_metadata(
+    base: ts.KvStore,
+    context: ts.Context,
+    tspecs: Sequence[dict],
+    commit_order: _CommitOrder | None,
+) -> None:
+    """Publish every array's metadata in one transaction.
+
+    Two processes must not create the same ``zarr.json`` in separate transactions: the second
+    commit fails with ``ALREADY_EXISTS``. One process publishes the metadata, then every process
+    commits only the chunks it owns.
+    """
+
+    def publish() -> None:
+        txn = ts.Transaction(atomic=True)
+        bound = base.with_transaction(txn)
+        opened: list[ts.Future] = []
+        seen: set[str] = set()
+        for tspec in tspecs:
+            path = tspec["kvstore"].get("path", "")
+            if path in seen:
+                continue
+            seen.add(path)
+            opened.append(
+                ts.open(
+                    {"driver": ARRAY_DRIVER, "metadata": tspec["metadata"]},
+                    kvstore=_array_kvstore(bound, path),
+                    create=True,
+                    open=True,
+                    context=context,
+                )
+            )
+        for future in opened:
+            future.result()
+        if opened:
+            txn.commit_sync()
+
+    if commit_order is None:
+        publish()
+        return
+    with commit_order.hold():
+        publish()
+
+
+def _future_error(fut: ts.Future) -> BaseException | None:
+    try:
+        fut.result()
+    except BaseException as error:
+        return error
+    return None
+
+
+def _publish_array_metadata(
+    checkpoint_dir: str,
+    context: ts.Context,
+    tspecs: Sequence[dict],
+    commit_order: _CommitOrder | None,
+) -> None:
+    """Process 0 commits every array's metadata, and the others wait before opening it.
+
+    Opening ``zarr.json`` reads the manifest without the lock. On NFS that read fails with
+    ESTALE when another client's commit replaces the manifest, so the others then open with
+    the metadata this published instead of reading it back.
+    """
+    if jax.process_index() == 0:
+        base = ts.KvStore.open(
+            {"driver": KVSTORE_DRIVER, "base": build_kvstore_spec(checkpoint_dir)},
+            context=context,
+        ).result()
+        _commit_array_metadata(base, context, tspecs, commit_order)
+    multihost.barrier_sync()
+
+
+def _write_each_chunk(
+    jobs: Sequence[_CheckpointWrite],
+    tspecs: Sequence[dict],
+    config: TensorStoreWriteConfig,
+    context: ts.Context,
+    checkpoint_dir: str,
+    commit_order: _CommitOrder | None,
+    *,
+    published_metadata: bool,
+) -> tuple[HostByteBudget, list[ts.Future]]:
+    """Commit every chunk on its own as soon as it is staged."""
+    gate = HostByteBudget(config.max_staged_host_bytes)
+    commit_futures: list[ts.Future] = []
+    tspec_by_path = {tspec["kvstore"].get("path", ""): tspec for tspec in tspecs}
+    stores: dict[str, ts.Future] = {}
+    base: ts.KvStore | None = None
+
+    def store_for(path: str) -> ts.Future:
+        store = stores.get(path)
+        if store is None:
+            if base is None:
+                store = ts.open(ts.Spec(tspec_by_path[path]), create=True, open=True, context=context)
+            else:
+                # assume_metadata skips the unlocked manifest read that fails with ESTALE while
+                # another client commits.
+                spec = {"driver": ARRAY_DRIVER, "metadata": tspec_by_path[path]["metadata"]}
+                store = ts.open(spec, kvstore=_array_kvstore(base, path), assume_metadata=True, context=context)
+            # Start I/O without waiting; staging never depends on open completion.
+            store.force()
+            stores[path] = store
+        return store
+
+    async def issue_write(job: _CheckpointWrite):
+        store_future = store_for(job.path)
+        await gate.acquire(job.num_bytes)
+        try:
+            data = await job.stage()
+        except BaseException:
+            gate.release(job.num_bytes)
+            raise
+
+        promise, commit_future = ts.Promise.new()
+        commit_futures.append(commit_future)
+        # Fires on failure as well as success, so a failed commit cannot strand the budget.
+        commit_future.add_done_callback(lambda _: gate.release(job.num_bytes))
+
+        def store_opened(future: ts.Future) -> None:
+            try:
+                store = future.result()
+                target = store if job.region is None else store[job.region.index]
+                # TensorStore's referenced-source fast path can commit only fill values
+                # for large bfloat16 chunks. Let it copy the staged snapshot instead.
+                write = target.write(data)
+                write.commit.add_done_callback(write_finished)
+                if commit_order is None:
+                    write.commit.force()
+                    return
+                order = commit_order
+            except BaseException as error:
+                promise.set_exception(error)
+                return
+
+            def publish_latest() -> None:
+                try:
+                    # Refresh and rewrite the manifest another client last published. Releasing
+                    # the lock before result() returns lets the next client reopen that file.
+                    with order.hold():
+                        write.commit.force()
+                        write.commit.result()
+                except BaseException as error:
+                    # A commit that started reports through write_finished. One that did not
+                    # must still settle the promise, or the save waits on it forever.
+                    if not commit_future.done():
+                        promise.set_exception(error)
+
+            threading.Thread(target=publish_latest, daemon=True).start()
+
+        def write_finished(future: ts.Future) -> None:
+            error = _future_error(future)
+            if error is None:
+                promise.set_result(None)
+            else:
+                promise.set_exception(error)
+
+        store_future.add_done_callback(store_opened)
+
+    async def write_all():
+        nonlocal base
+        # Open every store before any staging wait, so one array's open never queues behind
+        # another array's budget wait.
+        if published_metadata:
+            base = await ts.KvStore.open(
+                {"driver": KVSTORE_DRIVER, "base": build_kvstore_spec(checkpoint_dir)},
+                context=context,
+            )
+        for job in jobs:
+            store_for(job.path)
+        await asyncio.gather(*(issue_write(job) for job in jobs))
+
+    asyncio.run(write_all())
+    return gate, commit_futures
+
+
+def _write_in_manifest_waves(
+    jobs: Sequence[_CheckpointWrite],
+    tspecs: Sequence[dict],
+    config: TensorStoreWriteConfig,
+    checkpoint_dir: str,
+    context: ts.Context,
+    commit_order: _CommitOrder | None,
+) -> tuple[HostByteBudget, list[ts.Future]]:
+    """Commit the chunks staged together as one atomic manifest commit per wave."""
+    # Assigned before the first acquire. A waiter calls it once the gate exists.
+    waves: _ManifestWaves | None = None
+
+    def close_blocked_wave() -> None:
+        if waves is not None:
+            waves.close_blocked_wave()
+
+    gate = HostByteBudget(config.max_staged_host_bytes, on_blocked=close_blocked_wave)
+
+    async def stage_write(job: _CheckpointWrite, committer: _ManifestWaves):
+        await gate.acquire(job.num_bytes)
+        # Join the wave before the next await. See ``_ManifestWaves.reserve``.
+        wave = committer.reserve(job.num_bytes)
+        try:
+            data = await job.stage()
+        except BaseException as error:
+            committer.cancel(wave, job.num_bytes, error)
+            raise
+        committer.launch(wave, data, job.path, job.metadata, job.region)
+
+    async def open_base() -> ts.KvStore:
+        return await ts.KvStore.open(
+            {"driver": KVSTORE_DRIVER, "base": build_kvstore_spec(checkpoint_dir)},
+            context=context,
+        )
+
+    async def write_all():
+        nonlocal waves
+        # Concurrent transactions that both create an array's metadata fail with ALREADY_EXISTS.
+        # One process publishes it, and the data waves below only write disjoint chunks.
+        share_metadata = jax.process_count() > 1 and bool(tspecs)
+        if share_metadata:
+            if jax.process_index() == 0:
+                _commit_array_metadata(await open_base(), context, tspecs, commit_order)
+            multihost.barrier_sync()
+        if not jobs:
+            return
+        waves = _ManifestWaves(
+            await open_base(),
+            context,
+            gate,
+            len(jobs),
+            create_metadata=not share_metadata,
+            commit_order=commit_order,
+        )
+        await asyncio.gather(*(stage_write(job, waves) for job in jobs))
+
+    asyncio.run(write_all())
+    return gate, [] if waves is None else waves.commits
+
+
 def _serialize_arrays(
     arrays: Sequence[Any],
     tspecs: Sequence[dict],
@@ -762,169 +1480,107 @@ def _serialize_arrays(
     """
     manager.wait_until_finished()
 
-    file_io_locking = _prepare_file_io_locking(config, checkpoint_dir)
+    file_io_locking, writer_lease = _prepare_file_io_locking(config, checkpoint_dir)
+    handed_off = False
+    try:
+        commit_order = _prepare_commit_order(checkpoint_dir)
 
-    # JAX's process-lifetime context accumulates caches across saves, since each save writes a
-    # new OCDBT database (#6785). Give each save bounded caches and copy concurrency of its own.
-    context = _tensorstore_write_context(config, file_io_locking)
-    gate = HostByteBudget(config.max_staged_host_bytes)
-    commit_futures: list[ts.Future] = []
-
-    async def issue_write(num_bytes: int, stage, store_future, region: _ShardWrite | None):
-        await gate.acquire(num_bytes)
-        try:
-            data = await stage()
-        except BaseException:
-            gate.release(num_bytes)
-            raise
-
-        promise, commit_future = ts.Promise.new()
-        commit_futures.append(commit_future)
-        # Fires on failure as well as success, so a failed commit cannot strand the budget.
-        commit_future.add_done_callback(lambda _: gate.release(num_bytes))
-
-        def store_opened(future: ts.Future) -> None:
-            try:
-                store = future.result()
-                target = store if region is None else store[region.index]
-                # TensorStore's referenced-source fast path can commit only fill values
-                # for large bfloat16 chunks. Let it copy the staged snapshot instead.
-                write = target.write(data)
-                write.commit.add_done_callback(write_finished)
-                write.commit.force()
-            except BaseException as error:
-                promise.set_exception(error)
-
-        def write_finished(future: ts.Future) -> None:
-            try:
-                future.result()
-            except BaseException as error:
-                promise.set_exception(error)
-            else:
-                promise.set_result(None)
-
-        store_future.add_done_callback(store_opened)
-
-    async def write_host_array(store_future, array):
-        async def stage():
-            # The caller owns this buffer and may mutate it after the save returns.
-            return np.array(array, copy=True)
-
-        await issue_write(_estimate_array_nbytes(array), stage, store_future, None)
-
-    async def write_shard(store_future, shard, plan, region: _ShardWrite):
-        async def stage():
-            return await _transfer_shard_to_pageable_host(shard, region.local_slice)
-
-        await issue_write(
-            _estimate_array_nbytes(shard.data) // plan.write_replicas,
-            stage,
-            store_future,
-            region,
+        # JAX's process-lifetime context accumulates caches across saves, since each save writes a
+        # new OCDBT database (#6785). Give each save bounded caches and copy concurrency of its own.
+        context = _tensorstore_write_context(config, file_io_locking)
+        jobs = _checkpoint_writes(arrays, tspecs, plans)
+        # Each process chooses from its own share; both lock-file paths reach one metadata barrier.
+        use_waves = file_io_locking == "lockfile" and sum(job.num_bytes for job in jobs) > config.max_staged_host_bytes
+        if use_waves:
+            gate, commit_futures = _write_in_manifest_waves(
+                jobs, tspecs, config, checkpoint_dir, context, commit_order
+            )
+        else:
+            # A fitting multi-process save still commits each chunk on its own, and those commits
+            # replace the manifest while another process may be opening it.
+            published_metadata = file_io_locking == "lockfile" and jax.process_count() > 1 and bool(tspecs)
+            if published_metadata:
+                _publish_array_metadata(checkpoint_dir, context, tspecs, commit_order)
+            gate, commit_futures = _write_each_chunk(
+                jobs,
+                tspecs,
+                config,
+                context,
+                checkpoint_dir,
+                commit_order,
+                published_metadata=published_metadata,
+            )
+        if writer_lease is not None:
+            _release_lease_when_commits_finish(writer_lease, commit_futures)
+            handed_off = True
+        logger.info(
+            "Checkpoint staged %.2f GiB peak against a %.2f GiB budget across %d writes "
+            "in %d manifest commits (about %.0f GiB of host memory while in flight)",
+            gate.peak_bytes / 1024**3,
+            config.max_staged_host_bytes / 1024**3,
+            len(jobs),
+            len(commit_futures),
+            _STAGED_BYTE_OVERHEAD * gate.peak_bytes / 1024**3,
         )
+        staged_host_bytes = gate.peak_bytes
 
-    async def write_one(array, tspec, plan):
-        store_future = ts.open(ts.Spec(tspec), create=True, open=True, context=context)
+        _trim_host_memory_after_commits(commit_futures)
 
-        if not isinstance(array, jax.Array):
-            # Unsharded and identical everywhere, so process 0 writes all of it.
-            if jax.process_index() != 0:
-                return
-            # Start I/O without waiting; staging below never depends on open completion.
-            store_future.force()
-            await write_host_array(store_future, array)
-            return
+        # Private to AsyncManager. Its own `serialize` calls these.
+        manager._add_futures(commit_futures)
+        if on_staged is not None:
+            on_staged(staged_host_bytes)
+        if on_local_commit is not None:
+            remaining = len(commit_futures)
+            callback_lock = threading.Lock()
+            local_status = "local_completed"
 
-        shard_writes = [
-            (shard, region)
-            for shard in array.addressable_shards
-            if (region := _shard_write_region(shard, plan)) is not None
-        ]
-        if not shard_writes:
-            return
-        store_future.force()
-        await asyncio.gather(*(write_shard(store_future, shard, plan, region) for shard, region in shard_writes))
+            def local_write_finished(future: ts.Future) -> None:
+                nonlocal remaining, local_status
+                try:
+                    future.result()
+                    failed = False
+                except BaseException:
+                    failed = True
+                with callback_lock:
+                    if failed:
+                        local_status = "local_failed"
+                    remaining -= 1
+                    if remaining == 0:
+                        on_local_commit(local_status)
 
-    async def write_all():
-        await asyncio.gather(*(write_one(a, s, p) for a, s, p in zip(arrays, tspecs, plans)))
-
-    asyncio.run(write_all())
-    logger.info(
-        "Checkpoint staged %.2f GiB peak against a %.2f GiB budget across %d writes "
-        "(about %.0f GiB of host memory while in flight)",
-        gate.peak_bytes / 1024**3,
-        config.max_staged_host_bytes / 1024**3,
-        len(commit_futures),
-        _STAGED_BYTE_OVERHEAD * gate.peak_bytes / 1024**3,
-    )
-    staged_host_bytes = gate.peak_bytes
-
-    _trim_host_memory_after_commits(commit_futures)
-
-    # Private to AsyncManager. Its own `serialize` calls these.
-    manager._add_futures(commit_futures)
-    if on_staged is not None:
-        on_staged(staged_host_bytes)
-    if on_local_commit is not None:
-        remaining = len(commit_futures)
-        callback_lock = threading.Lock()
-        local_status = "local_completed"
-
-        def local_write_finished(future: ts.Future) -> None:
-            nonlocal remaining, local_status
-            try:
-                future.result()
-                failed = False
-            except BaseException:
-                failed = True
-            with callback_lock:
-                if failed:
-                    local_status = "local_failed"
-                remaining -= 1
-                if remaining == 0:
-                    on_local_commit(local_status)
-
-        for future in commit_futures:
-            future.add_done_callback(local_write_finished)
-        if not commit_futures:
-            on_local_commit(local_status)
-    manager._start_async_commit(commit_callback)
-    return staged_host_bytes
+            for future in commit_futures:
+                future.add_done_callback(local_write_finished)
+            if not commit_futures:
+                on_local_commit(local_status)
+        manager._start_async_commit(commit_callback)
+        return staged_host_bytes
+    finally:
+        if writer_lease is not None and not handed_off:
+            writer_lease.release()
 
 
-def _sharding_from_leaf(leaf, axis_mapping, mesh) -> Optional[jax.sharding.Sharding]:
-    def _concretize_sharding(sharding: jax.sharding.Sharding) -> jax.sharding.Sharding:
-        # `eqx.filter_eval_shape` can produce `NamedSharding(mesh=AbstractMesh(...))`, but JAX array
-        # deserialization requires a concrete device assignment (i.e., a concrete Mesh).
-        if isinstance(sharding, jax.sharding.NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
-            concrete_mesh = mesh or hax.partitioning._get_mesh()
-            if isinstance(concrete_mesh, jax.sharding.AbstractMesh) or concrete_mesh is None or concrete_mesh.empty:
-                # Fall back to JAX's concrete mesh getter when available.
-                concrete_mesh = get_concrete_mesh()
-
-            if concrete_mesh is not None and not concrete_mesh.empty:
-                # Preserve memory_kind: an offloaded run's leaves carry `pinned_host`, and dropping it
-                # here would silently reload the state into device memory.
-                return jax.sharding.NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
-        return sharding
-
-    if is_named_array(leaf):
-        if not is_jax_array_like(leaf.array):
-            return None
-        return hax.partitioning.sharding_for_axis(leaf.axes, axis_mapping, mesh)
-    elif hasattr(leaf, "sharding") and getattr(leaf, "sharding") is not None:
-        return _concretize_sharding(leaf.sharding)
-    elif is_jax_array_like(leaf):
-        return _fully_replicated_sharding(mesh)
-    elif isinstance(leaf, (bool, float, complex, int, np.ndarray)):
-        return _fully_replicated_sharding(mesh)
-    else:
-        logger.warning(f"Unknown leaf type {type(leaf)}")
+def restore_sharding(leaf, mesh: Mesh | None) -> Sharding | None:
+    """Resolve an array template's placement on the concrete restore mesh."""
+    if leaf is None:
         return None
 
-
-def _fully_replicated_sharding(mesh):
-    return hax.partitioning.sharding_for_axis((), {}, mesh)
+    sharding = getattr(leaf, "sharding", None)
+    if isinstance(sharding, NamedSharding) and isinstance(sharding.mesh, jax.sharding.AbstractMesh):
+        # eval_shape can leave a logical partition spec without a device assignment.
+        concrete_mesh = mesh or get_concrete_mesh()
+        if concrete_mesh.empty:
+            raise ValueError("A concrete mesh is required to restore an abstract sharding")
+        return NamedSharding(concrete_mesh, sharding.spec, memory_kind=sharding.memory_kind)
+    if sharding is not None:
+        return sharding
+    if equinox.is_array_like(leaf) or isinstance(leaf, jax.ShapeDtypeStruct):
+        concrete_mesh = mesh or get_concrete_mesh()
+        if concrete_mesh.empty:
+            raise ValueError("A concrete mesh is required to restore a leaf without sharding")
+        return NamedSharding(concrete_mesh, PartitionSpec())
+    logger.warning("Unknown leaf type %s", type(leaf))
+    return None
 
 
 def _replica_staging_sharding(sharding: Sharding, shape: tuple[int, ...]) -> NamedSharding | None:
@@ -963,6 +1619,15 @@ def _replica_count(staging_sharding: NamedSharding) -> int:
 
 
 @dataclass(frozen=True)
+class _CheckpointRead:
+    index: int
+    path: str
+    shape: tuple[int, ...]
+    sharding: Sharding
+    spec: dict
+
+
+@dataclass(frozen=True)
 class _LeafReadPlan:
     path: str
     store: ts.TensorStore
@@ -983,15 +1648,16 @@ class _RestoreReadResult:
 
 
 async def _leaf_read_plan(
-    path: str,
-    sharding: Sharding,
-    tensorstore_spec: dict,
+    request: _CheckpointRead,
     *,
     context: ts.Context,
     config: TensorStoreReadConfig,
 ) -> _LeafReadPlan:
-    store = await ts.open(tensorstore_spec, open=True, context=context)
+    store = await ts.open(request.spec, open=True, context=context)
     shape = tuple(store.shape)
+    if shape != request.shape:
+        raise ValueError(f"Checkpoint array {request.path!r} has shape {shape}, expected {request.shape}")
+    sharding = request.sharding
     dtype = np.dtype(jax.dtypes.canonicalize_dtype(store.dtype.numpy_dtype))
     shard_shape = tuple(sharding.shard_shape(shape))
     shard_bytes = math.prod(shard_shape) * np.dtype(dtype).itemsize
@@ -1018,7 +1684,7 @@ async def _leaf_read_plan(
         # The collective input remains live after the pageable TensorStore destination is copied.
         temporary_bytes += shard_bytes
     return _LeafReadPlan(
-        path=path,
+        path=request.path,
         store=store,
         sharding=sharding,
         shape=shape,
@@ -1090,8 +1756,11 @@ async def _stage_leaf(plan: _LeafReadPlan) -> tuple[jax.Array, int]:
 
 
 def _restore_replica_axis(value: jax.Array) -> jax.Array:
+    # Exactly one replica contributes each value and the others hold zeros, so bytewise sum
+    # preserves every checkpoint bit. Booleans cannot be bitcast; their bytes are 0 or 1.
+    if value.dtype == jnp.bool_:
+        return jnp.any(value, axis=0)
     bits = jax.lax.bitcast_convert_type(value, jnp.uint8)
-    # Exactly one replica contributes each value, so bytewise sum preserves every checkpoint bit.
     bits = jnp.sum(bits, axis=0, dtype=bits.dtype)
     return jax.lax.bitcast_convert_type(bits, value.dtype)
 
@@ -1127,21 +1796,13 @@ def _read_batches(plans: Sequence[_LeafReadPlan], limit_bytes: int) -> list[list
     return batches
 
 
-def _deserialize_leaves(
-    paths: list[str],
-    shardings: list[Sharding],
-    tensorstore_specs: list[dict],
-    config: TensorStoreReadConfig,
-) -> list:
+def _deserialize_leaves(requests: list[_CheckpointRead], config: TensorStoreReadConfig) -> list[jax.Array]:
     """Restore leaves into their requested shardings and memory kinds."""
     context = _tensorstore_read_context(config)
 
     async def read_all():
         plans = await asyncio.gather(
-            *(
-                _leaf_read_plan(path, sharding, spec, context=context, config=config)
-                for path, sharding, spec in zip(paths, shardings, tensorstore_specs)
-            )
+            *(_leaf_read_plan(request, context=context, config=config) for request in requests)
         )
         leaves = []
         store_bytes = 0
@@ -1180,165 +1841,25 @@ def _deserialize_leaves(
     return result.leaves
 
 
-def _restore_ocdbt(
-    checkpoint_root: str,
-    paths: list[str],
-    real_indices: list[int],
-    shardings_leaves: list,
-    leaf_key_paths,
-    read_config: TensorStoreReadConfig,
-    allow_missing: bool,
-) -> tuple[list, list[int]]:
-    """Restore arrays from an OCDBT checkpoint."""
-    manifest = read_manifest(checkpoint_root)
-    if manifest is not None:
-        # Listing the kvstore walks every chunk key.
-        present = manifest.array_paths
-    else:
-        keys = asyncio.run(_list_ocdbt_keys(checkpoint_root))
-        present = {key[: -len("/zarr.json")] for key in keys if key.endswith("/zarr.json")}
-
-    paths_to_load = []
-    indices_to_load = []
-    shardings_to_load = []
-    missing_paths = []
-    missing_indices = []
-
-    for i in real_indices:
-        path = paths[i]
-
-        if path not in present:
-            missing_paths.append(path)
-            missing_indices.append(i)
-            continue
-
-        paths_to_load.append(path)
-        indices_to_load.append(i)
-        shardings_to_load.append(shardings_leaves[i])
-
-    # Check for missing paths
-    if missing_paths:
-        if not allow_missing:
-            raise FileNotFoundError(
-                f"Missing {len(missing_paths)} arrays in OCDBT checkpoint {checkpoint_root}: {missing_paths}."
-                f" The checkpoint holds {sorted(present)}"
-            )
-        else:
-            to_log = f"Several keys were missing from the OCDBT checkpoint {checkpoint_root}:"
-            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_named_or_none)
-            for i in missing_indices:
-                to_log += f"\n  - {leaf_paths[i]}"
-            logger.warning(to_log)
-
-    tspecs_to_load = []
-    for path in paths_to_load:
-        spec = _create_ocdbt_spec(checkpoint_root, path)
-        tspecs_to_load.append(spec)
-
-    deser_leaves = _deserialize_leaves(paths_to_load, shardings_to_load, tspecs_to_load, read_config)
-    return deser_leaves, indices_to_load
+def _checkpoint_root(path: str) -> str:
+    """A subtree restore can start below the root containing the OCDBT manifest."""
+    current = path
+    while current and current != os.path.dirname(current):
+        if StoragePath(prefix_join(current, "metadata.json")).exists():
+            return current
+        current = os.path.dirname(current)
+    return path
 
 
-def _restore_old_ts(
+def _checkpoint_reads(
     checkpoint_dir: str,
     paths: list[str],
-    real_indices: list[int],
-    shardings_leaves: list,
-    leaf_key_paths,
-    read_config: TensorStoreReadConfig,
-    allow_missing: bool,
-) -> tuple[list, list[int]]:
-    """Restore arrays from an old (non-OCDBT) tensorstore checkpoint."""
-    paths = [prefix_join(checkpoint_dir, p) for p in paths]
-
-    paths_to_load = []
-    indices_to_load = []
-    shardings_to_load = []
-
-    missing_paths = []
-    missing_indices = []
-
-    for i in real_indices:
-        path = paths[i]
-
-        if not StoragePath(path).exists():
-            missing_paths.append(path)
-            missing_indices.append(i)
-            continue
-
-        paths_to_load.append(path)
-        indices_to_load.append(i)
-        shardings_to_load.append(shardings_leaves[i])
-
-    # Check for missing paths
-    if missing_paths:
-        if not allow_missing:
-            raise FileNotFoundError(f"Missing paths: {missing_paths}")
-        else:
-            to_log = f"Several keys were missing from the checkpoint directory {checkpoint_dir}:"
-            leaf_paths = jtu.tree_leaves(leaf_key_paths, is_leaf=_is_named_or_none)
-            for i in missing_indices:
-                to_log += f"\n  - {leaf_paths[i]}"
-            logger.warning(to_log)
-
-    tspecs_to_load = [array_ser.get_tensorstore_spec(path) for path in paths_to_load]
-    deser_leaves = _deserialize_leaves(paths_to_load, shardings_to_load, tspecs_to_load, read_config)
-    return deser_leaves, indices_to_load
-
-
-def tree_deserialize_leaves_tensorstore(
-    checkpoint_dir,
-    pytree,
-    axis_mapping: Optional[ResourceMapping] = None,
-    mesh: Optional[Mesh] = None,
+    leaves: list[Any],
+    shardings: Sequence[Sharding | None],
     *,
-    allow_missing: bool = False,
-    read_config: Optional[TensorStoreReadConfig] = None,
-):
-    """Deserialize a checkpoint into the shape of ``pytree``.
-
-    ``pytree`` may hold ShapeDtypeStructs from ``eval_shape``; ``axis_mapping`` and ``mesh``
-    supply the shardings. ``allow_missing`` keeps absent leaves as they are.
-    """
-    read_config = read_config or TensorStoreReadConfig()
-
-    # Pre-charge the cross-region budget from the exemplar pytree, an upper bound under
-    # `allow_missing=True`. See the save path.
-    estimated_bytes = sum(
-        _estimate_array_nbytes(leaf.array if is_named_array(leaf) else leaf)
-        for leaf in jtu.tree_leaves(pytree, is_leaf=_is_named_or_none)
-        if leaf is not None
-    )
-    record_transfer(estimated_bytes, checkpoint_dir)
-
-    shardings: PyTree[Optional[Sharding]] = jtu.tree_map(
-        partial(_sharding_from_leaf, axis_mapping=axis_mapping, mesh=mesh), pytree, is_leaf=_is_named_or_none
-    )
-
-    # TODO: support ShapeDtypeStructs that are not NamedArrays
-    leaf_key_paths = jax_utils.leaf_key_paths(shardings, is_leaf=_is_named_or_none)
-    paths = jtu.tree_map(lambda kp: "/".join(kp.split(".")), leaf_key_paths)
-    paths = jtu.tree_leaves(paths, is_leaf=lambda x: x is None)
-
-    shardings_leaves, shardings_structure = jtu.tree_flatten(shardings, is_leaf=_is_named_or_none)
-
-    assert len(shardings_leaves) == len(paths)
-    # ok, so, jax really doesn't want any Nones in the leaves here, so we need to temporarily partition the pytree
-    real_indices = [i for i, x in enumerate(shardings_leaves) if x is not None]
-
-    # The checkpoint code has munged our paths to add the subpath in explicitly to the `checkpoint_dir`.
-    # For OCDBT, we need to determine the actual root and then adjust the requests tensor paths accordingly.
-    def find_checkpoint_root(path):
-        """Find the checkpoint root by looking for metadata.json"""
-        current = path
-        while current and current != os.path.dirname(current):
-            metadata_path = prefix_join(current, "metadata.json")
-            if StoragePath(metadata_path).exists():
-                return current
-            current = os.path.dirname(current)
-        return path  # fallback to original path
-
-    checkpoint_root = find_checkpoint_root(checkpoint_dir)
+    allow_missing: bool,
+) -> list[_CheckpointRead]:
+    checkpoint_root = _checkpoint_root(checkpoint_dir)
     manifest = read_manifest(checkpoint_root)
     if manifest is not None:
         if manifest.array_driver != ARRAY_DRIVER:
@@ -1352,36 +1873,75 @@ def tree_deserialize_leaves_tensorstore(
         is_ocdbt_checkpoint = StoragePath(prefix_join(checkpoint_root, "manifest.ocdbt")).exists()
 
     if is_ocdbt_checkpoint:
-        subpath = os.path.relpath(checkpoint_dir, start=find_checkpoint_root(checkpoint_dir))
+        subpath = pathlib.Path(os.path.relpath(checkpoint_dir, start=checkpoint_root)).as_posix()
         if subpath != ".":
-            logger.info("Adjusting paths for OCDBT checkpoint with subpath: %s", subpath)
-            paths = [os.path.join(subpath, p) for p in paths]
-        deser_leaves, indices_to_load = _restore_ocdbt(
-            checkpoint_root, paths, real_indices, shardings_leaves, leaf_key_paths, read_config, allow_missing
-        )
-    else:
-        deser_leaves, indices_to_load = _restore_old_ts(
-            checkpoint_dir, paths, real_indices, shardings_leaves, leaf_key_paths, read_config, allow_missing
-        )
-
-    # now we need to recreate the original structure
-    out_leaves = jax.tree.leaves(pytree, is_leaf=_is_named_or_none)
-    assert len(out_leaves) == len(shardings_leaves)
-    # out_leaves = [None] * len(shardings_leaves)
-    for i, x in zip(indices_to_load, deser_leaves):
-        out_leaves[i] = x
-
-    deser_arrays = jtu.tree_unflatten(shardings_structure, out_leaves)
-
-    # deser_arrays only has arrays for the deserialized arrays, but we need named arrays for at least some.
-    # The original pytree has the structure we want, so we'll use that to rebuild the named arrays
-    def _rebuild_named_array(like, array):
-        if is_named_array(array):
-            return array
-
-        if is_named_array(like):
-            return hax.NamedArray(array, like.axes)
+            paths = [prefix_join(subpath, path) if path else subpath for path in paths]
+        if manifest is not None:
+            present = manifest.array_paths
         else:
-            return array
+            keys = asyncio.run(_list_ocdbt_keys(checkpoint_root))
+            present = {key.removesuffix(_ZARR_METADATA_SUFFIX) for key in keys if key.endswith(_ZARR_METADATA_SUFFIX)}
+    else:
+        paths = [prefix_join(checkpoint_dir, path) for path in paths]
+        present = None
 
-    return jtu.tree_map(_rebuild_named_array, pytree, deser_arrays, is_leaf=_is_named_or_none)
+    requests = []
+    missing_paths = []
+    for i, (path, sharding) in enumerate(zip(paths, shardings, strict=True)):
+        if sharding is None:
+            continue
+        exists = path in present if present is not None else StoragePath(path).exists()
+        if not exists:
+            missing_paths.append(path)
+            continue
+        spec = (
+            _create_ocdbt_spec(checkpoint_root, path) if is_ocdbt_checkpoint else array_ser.get_tensorstore_spec(path)
+        )
+        requests.append(_CheckpointRead(i, path, np.shape(leaves[i]), sharding, spec))
+
+    if missing_paths:
+        message = f"Missing {len(missing_paths)} arrays in checkpoint {checkpoint_root}: {missing_paths}"
+        if not allow_missing:
+            raise FileNotFoundError(message)
+        logger.warning(message)
+
+    return requests
+
+
+def tree_deserialize_leaves_tensorstore(
+    checkpoint_dir,
+    pytree,
+    *,
+    mesh: Optional[Mesh] = None,
+    shardings: PyTree[Sharding] | None = None,
+    allow_missing: bool = False,
+    read_config: Optional[TensorStoreReadConfig] = None,
+):
+    """Deserialize a checkpoint into the shape of ``pytree``.
+
+    Infer placement from the template and concrete mesh, or supply a matching
+    tree of resolved shardings. Missing leaves retain their template values
+    when ``allow_missing`` is set. Present arrays must match the template shapes.
+    """
+    read_config = read_config or TensorStoreReadConfig()
+    out_leaves, structure = jtu.tree_flatten(pytree)
+    paths = _checkpoint_paths(pytree, structure)
+    if shardings is None:
+        shardings_leaves = [restore_sharding(leaf, mesh) for leaf in out_leaves]
+    else:
+        if mesh is not None:
+            raise ValueError("Supply either a mesh or resolved shardings")
+        shardings_leaves, sharding_structure = jtu.tree_flatten(shardings)
+        if sharding_structure != structure:
+            raise ValueError("The sharding tree must match the checkpoint template")
+
+    # Pre-charge the cross-region budget before reading the checkpoint.
+    record_transfer(sum(_estimate_array_nbytes(leaf) for leaf in out_leaves), checkpoint_dir)
+
+    requests = _checkpoint_reads(checkpoint_dir, paths, out_leaves, shardings_leaves, allow_missing=allow_missing)
+    restored = _deserialize_leaves(requests, read_config)
+    for request, array in zip(requests, restored, strict=True):
+        out_leaves[request.index] = array
+
+    # The original treedef restores array wrappers and their static metadata.
+    return jtu.tree_unflatten(structure, out_leaves)
