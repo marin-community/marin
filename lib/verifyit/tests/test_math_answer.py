@@ -999,6 +999,7 @@ def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
         ("1/2", r"\boxed{0, 1/2}", 0.0),
         ("1/2", r"\boxed{} or \boxed{1/2}", 0.0),
         ("160", "So the result is\n$$160$$", 1.0),
+        ("160", "Answer: 159\nSo the result is\n$$160$$", 0.0),
         ("160", "$$160$$", 1.0),
         ("160", "Thus\n$$\n160\n$$", 1.0),
         ("160", "Therefore\n\\[\n160\n\\]", 1.0),

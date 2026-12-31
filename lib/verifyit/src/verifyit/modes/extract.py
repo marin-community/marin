@@ -180,6 +180,11 @@ def _explicit_claims(text: str) -> list[re.Match[str]]:
     return claims
 
 
+def math_claim_introducer(line: str) -> bool:
+    """Recognize a complete answer label whose expression is on the next line."""
+    return _FINAL_CLAIM.fullmatch(unwrap_bold_answer(line).strip()) is not None
+
+
 def explicit_math_claims(line: str) -> tuple[str, ...]:
     """Read every explicitly labelled math answer on the line."""
     value = unwrap_bold_answer(line)

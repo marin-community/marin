@@ -48,6 +48,7 @@ from verifyit.modes.extract import (
     final_math_claim,
     labelled_numeric_or_math_claims,
     last_line,
+    math_claim_introducer,
     strip_math_delimiters,
     strip_trailing_sentence_punctuation,
 )
@@ -1006,15 +1007,27 @@ def _strict_math_value(spec: MathSpec, claim: str) -> str:
 
 
 def _strict_math_claims(text: str, boxes: tuple[str, ...], display: tuple[str, ...]) -> tuple[str, ...]:
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    # Scan through an already counted display as its value so adjacent bare claims
-    # are still checked without counting the display delimiters as another claim.
-    for index, line in enumerate(lines):
+    introductions = (
+        {
+            len(text[: match.start()].rstrip().splitlines()) - 1
+            for match in tuple(_DISPLAY_MATH.finditer(text))[-len(display) :]
+        }
+        if display
+        else set()
+    )
+    lines, marked_lines = [], []
+    for index, raw in enumerate(text.splitlines()):
+        if not (line := raw.strip()):
+            continue
+        # Read through a counted display as its scalar value for the adjacent bare-claim check.
         if display and (match := _DISPLAY_MATH.fullmatch(line.rstrip(".,"))):
             value = (match[1] if match[1] is not None else match[2]).strip()
             if value in display:
-                lines[index] = value
-    marked = tuple(extract_boxed(claim) or claim for claim in labelled_numeric_or_math_claims(lines))
+                line = value
+        lines.append(line)
+        if index not in introductions or not math_claim_introducer(line):
+            marked_lines.append(line)
+    marked = tuple(extract_boxed(claim) or claim for claim in labelled_numeric_or_math_claims(marked_lines))
     return (*boxes, *display, *marked, *trailing_numeric_literals(lines))
 
 
