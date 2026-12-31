@@ -176,6 +176,8 @@ class SourceOrigin(StrEnum):
     SILICON_EVOL = "silicon-evol"
     YIL384 = "yil384"
     YOSYSHQ = "YosysHQ"
+    QISKIT_COMMUNITY = "qiskit-community"
+    PENNYLANE_AI = "PennyLaneAI"
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
