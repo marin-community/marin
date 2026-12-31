@@ -84,23 +84,25 @@ def sample(pairs: pd.DataFrame, high: int, other: int) -> pd.DataFrame:
     return chosen
 
 
-def write_batches(chosen: pd.DataFrame, directory: Path, batches: int) -> None:
-    (directory / "batches").mkdir(parents=True, exist_ok=True)
-    chosen.to_parquet(directory / "pairs.parquet")
+def write_batches(chosen: pd.DataFrame, prefix: str, batches: int) -> None:
+    write_frame(chosen, prefix_join(prefix, "pairs.parquet"))
     size = -(-len(chosen) // batches)
     for batch in range(batches):
-        with open(directory / "batches" / f"batch_{batch:03d}.jsonl", "w") as sink:
-            for _, row in chosen.iloc[batch * size : (batch + 1) * size].iterrows():
-                task = {
-                    "uid": row["uid"],
-                    "kind": "question",
-                    "eval_text": row["question"],
-                    "eval_choices": list(row["choices"]),
-                    "eval_answer": row["answer"],
-                    "eval_passage": row.get("passage") or "",
-                    "document_excerpt": row["right"][:EXCERPT],
-                }
-                sink.write(json.dumps(task, ensure_ascii=False) + "\n")
+        lines = []
+        for _, row in chosen.iloc[batch * size : (batch + 1) * size].iterrows():
+            task = {
+                "uid": row["uid"],
+                "kind": "question",
+                "eval_text": row["question"],
+                "eval_choices": list(row["choices"]),
+                "eval_answer": row["answer"],
+                "eval_passage": row.get("passage") or "",
+                "document_excerpt": row["right"][:EXCERPT],
+            }
+            lines.append(json.dumps(task, ensure_ascii=False))
+        StoragePath(prefix_join(prefix, f"batches/batch_{batch:03d}.jsonl")).write_text(
+            "\n".join(lines) + ("\n" if lines else "")
+        )
 
 
 def judge_labels(prefix: str, judge: str) -> pd.DataFrame:
@@ -191,7 +193,7 @@ def main() -> None:
         pairs = read_frame(args.scored)
         pairs = pairs[~pairs["item"].isin(excluded)]
         chosen = sample(pairs, args.high, args.other)
-        write_batches(chosen, directory, args.batches)
+        write_batches(chosen, args.set, args.batches)
         logger.info(
             "%d pairs; %s; %d families",
             len(chosen),
