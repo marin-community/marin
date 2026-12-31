@@ -6204,7 +6204,7 @@ source = { editable = "lib/taskcompendium" }
 dependencies = [
     { name = "marin-rigging" },
     { name = "marin-shellbox" },
-    { name = "marin-verifyit", extra = ["judge", "math", "reasoning-gym", "schema"] },
+    { name = "marin-verifyit", extra = ["judge", "math", "reasoning-gym", "schema", "smiles"] },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "tomli" },
@@ -6246,7 +6246,7 @@ requires-dist = [
     { name = "marin-finestore", marker = "extra == 'pipeline'", editable = "lib/finestore" },
     { name = "marin-rigging", editable = "lib/rigging" },
     { name = "marin-shellbox", editable = "lib/shellbox" },
-    { name = "marin-verifyit", extras = ["judge", "math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
+    { name = "marin-verifyit", extras = ["judge", "math", "reasoning-gym", "schema", "smiles"], editable = "lib/verifyit" },
     { name = "marin-zephyr", marker = "extra == 'pipeline'", editable = "lib/zephyr" },
     { name = "numpy", marker = "extra == 'pipeline'", specifier = ">=1.26" },
     { name = "pyarrow", marker = "extra == 'pipeline'", specifier = ">=15.0" },
@@ -6339,6 +6339,7 @@ all = [
     { name = "openai" },
     { name = "openapi-schema-validator" },
     { name = "pyyaml" },
+    { name = "rdkit" },
     { name = "reasoning-gym" },
     { name = "sympy" },
     { name = "xmltodict" },
@@ -6359,6 +6360,9 @@ schema = [
     { name = "pyyaml" },
     { name = "xmltodict" },
 ]
+smiles = [
+    { name = "rdkit" },
+]
 
 [package.dev-dependencies]
 test = [
@@ -6373,18 +6377,19 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", marker = "extra == 'schema'", specifier = ">=4.20" },
-    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym"], marker = "extra == 'all'", editable = "lib/verifyit" },
+    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym", "smiles"], marker = "extra == 'all'", editable = "lib/verifyit" },
     { name = "math-verify", marker = "extra == 'math'", specifier = ">=0.9" },
     { name = "openai", marker = "extra == 'judge'", specifier = ">=1.59.9" },
     { name = "openapi-schema-validator", marker = "extra == 'schema'", specifier = ">=0.6" },
     { name = "pyyaml", marker = "extra == 'schema'", specifier = ">=6.0" },
+    { name = "rdkit", marker = "extra == 'smiles'", specifier = "==2025.9.3" },
     { name = "reasoning-gym", marker = "extra == 'reasoning-gym'", specifier = ">=0.1.25" },
     { name = "sympy", marker = "extra == 'math'", specifier = ">=1.12" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
     { name = "tomli-w", specifier = ">=1.2" },
     { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
 ]
-provides-extras = ["math", "schema", "judge", "reasoning-gym", "all"]
+provides-extras = ["math", "schema", "judge", "reasoning-gym", "smiles", "all"]
 
 [package.metadata.requires-dev]
 test = [
