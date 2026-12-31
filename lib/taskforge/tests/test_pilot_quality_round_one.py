@@ -64,6 +64,7 @@ from taskforge.stages.quality_contract import (
     grader_contract_findings,
     ifbench_content_findings,
     prepare_binary_judge_draft,
+    prepare_ifbench_draft,
     prepare_numeric_fields_draft,
     prepare_proof_draft,
     prepare_research_draft,
@@ -832,3 +833,23 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
         "visible-samples/input_1.txt",
         "visible-samples/output_1.txt",
     }
+
+
+def test_ifbench_judge_options_track_literal_word_and_markup_instructions() -> None:
+    spec = IfevalSpec(
+        (
+            Constraint("count:count_unique", {}),
+            Constraint("detectable_format:number_highlighted_sections", {"num_highlights": 1}),
+        )
+    )
+    task = arithmetic_task(grader=verifyit_package(spec).grader)
+    event = TextMessage(
+        role="user", content="Internal apostrophes join words. Use each word once. Use single asterisks for highlights."
+    )
+    task = task.model_copy(update={"context": task.context.model_copy(update={"events": (event,)})})
+    prepared = prepare_ifbench_draft(task)
+    actual = verifyit_spec(prepared.grader)
+    assert isinstance(actual, IfevalSpec)
+    assert actual.constraints[0].params == {"preserve_possessives": True}
+    assert actual.constraints[1].params == {"num_highlights": 1, "single_asterisks": True}
+    assert prepare_ifbench_draft(prepared) == prepared

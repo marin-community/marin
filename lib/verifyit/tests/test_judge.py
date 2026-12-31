@@ -1832,9 +1832,14 @@ def test_research_checklist_requires_its_own_answer_to_stand(
 
 
 @pytest.mark.parametrize(
-    "first,second", [("Draft for a different request", "Correct draft"), ("Correct draft", "Wrong draft")]
+    "reply,committed,expected",
+    [
+        ("Option 1: walk, takes twenty minutes.\nOption 2: ride, takes five.\nI recommend riding.", True, 1.0),
+        ("Option A: the primary venue.\nOption B: the requested fallback.\nUse A unless it closes.", True, 1.0),
+        ("Option 1: an unrelated draft.\nOption 2: the requested reply.", False, 0.0),
+    ],
 )
-def test_label_judge_rejects_competing_options_before_model_call(first: str, second: str) -> None:
+def test_labelled_sections_are_checked_by_the_judge(fake_judge, reply: str, committed: bool, expected: float) -> None:
     spec = JudgeSpec(
         references=(REFERENCE,),
         rubric="labels",
@@ -1844,9 +1849,10 @@ def test_label_judge_rejects_competing_options_before_model_call(first: str, sec
         label_scores={"PASS": 1.0, "FAIL": 0.0},
         positive_label_requires_true=("single_committed_response",),
     )
-    reply = f"Option 1:\n{first}\n\nOption 2:\n{second}"
-    reward = grade_judge.grade_judge_candidate(spec, reply, runtime=None)
-    assert (reward.reward, reward.detail["gate"]) == (0.0, "single_answer")
+    fake_judge.replies = [json.dumps({"verdict": "PASS", "single_committed_response": committed})]
+    reward = grade_judge.grade_judge_candidate(spec, reply)
+    assert len(fake_judge.prompts) == 1
+    assert reward.reward == expected
 
 
 def test_json_label_judge_sends_flat_reference_aliases(fake_judge) -> None:

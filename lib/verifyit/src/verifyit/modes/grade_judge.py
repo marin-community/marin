@@ -70,7 +70,6 @@ from verifyit.spec import (
     RUBRIC_LABELS,
     RUBRIC_PAIRWISE,
     RUBRIC_REFERENCE,
-    SINGLE_COMMITTED_RESPONSE_FIELD,
     EmptyOutputPolicy,
     ExactSpec,
     JudgeCompletionPolicy,
@@ -90,11 +89,6 @@ EXTRA_BODY_ENV = "VERIFYIT_JUDGE_EXTRA_BODY"
 
 REASONING_LIMIT = 400
 FINAL_DISJUNCTION = re.compile(r"\bor\b", re.IGNORECASE)
-OPTION_HEADING = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+)?(?:\*\*|__)?(?:option|alternative|draft)[ \t]+([A-Z]|[0-9]+)"
-    r"[ \t]*(?:\*\*|__)?[:.)\u2013\u2014-]",
-    re.IGNORECASE | re.MULTILINE,
-)
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _TransportResult = TypeVar("_TransportResult")
 
@@ -415,9 +409,6 @@ def grade_judge_candidate(
     ]
     if failed:
         return scored(0.0, gate="constraints", failed=failed)
-    single_response = spec.require_single_answer or SINGLE_COMMITTED_RESPONSE_FIELD in spec.positive_label_requires_true
-    if single_response and len({match[1].casefold() for match in OPTION_HEADING.finditer(untransformed_candidate)}) > 1:
-        return scored(0.0, gate="single_answer")
     if spec.require_single_answer and _invalid_single_answer(untransformed_candidate):
         return scored(0.0, gate="single_answer")
     if spec.require_committed_answer and EXPLICIT_DISAVOWAL.match(untransformed_candidate):

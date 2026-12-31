@@ -79,6 +79,7 @@ from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch,
 from taskforge.stages.quality_contract import (
     QUALITY_PROFILE,
     prepare_binary_judge_draft,
+    prepare_ifbench_draft,
     prepare_numeric_fields_draft,
     prepare_proof_draft,
     prepare_research_draft,
@@ -342,6 +343,7 @@ def build_config(
         QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
         QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
         QualityProfile.PHYSICS: prepare_numeric_fields_draft,
+        QualityProfile.IFBENCH: prepare_ifbench_draft,
         QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
