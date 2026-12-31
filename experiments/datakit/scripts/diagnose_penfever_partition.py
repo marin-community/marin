@@ -14,7 +14,13 @@ import json
 from collections import Counter
 
 from marin.datakit.download.opencode import opencode_protocol_messages
-from marin.datakit.download.penfever_rollouts import PENFEVER_ROLLOUTS, _opencode_conversation
+from marin.datakit.download.penfever_rollouts import (
+    PENFEVER_ROLLOUTS,
+    THINK_TOKENS_BY_COHORT,
+    _opencode_conversation,
+)
+from marin.datakit.download.rollout_transforms import openai_chat_document
+from marin.datakit.download.terminus import TerminusParseMode, terminus_protocol_messages
 from marin.datakit.sft_registration import download_row_files
 from rigging.filesystem.storage_path import StoragePath
 from zephyr.readers import load_file
@@ -42,6 +48,32 @@ def main(argv: list[str] | None = None) -> int:
             if recovered is not None:
                 converted = opencode_protocol_messages(recovered[0], recovered[1])
                 verdicts[f"protocol={'yes' if converted else 'no'}"] += 1
+            terminus = terminus_protocol_messages(
+                row.get("conversations") or [],
+                THINK_TOKENS_BY_COHORT.get(dataset.cohort_name),
+                mode=TerminusParseMode.STRICT,
+            )
+            verdicts[f"terminus={'yes' if terminus else 'no'}"] += 1
+            try:
+                openai_chat_document(row.get("conversations") or [], dataset.hf_dataset_id)
+                verdicts["openai_document=yes"] += 1
+            except BaseException as error:
+                verdicts[f"openai_document=no ({type(error).__name__})"] += 1
+                if len(samples) < 3:
+                    samples.append({"openai_error": f"{type(error).__name__}: {error}"[:300]})
+            if len(samples) < 6:
+                samples.append(
+                    {
+                        "message_shapes": [
+                            {
+                                "role": message.get("role"),
+                                "content_type": type(message.get("content")).__name__,
+                                "content_head": str(message.get("content"))[:120],
+                            }
+                            for message in (row.get("conversations") or [])[:3]
+                        ]
+                    }
+                )
             if len(samples) < 3:
                 samples.append(
                     {
