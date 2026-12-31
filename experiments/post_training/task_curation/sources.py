@@ -54,6 +54,7 @@ from experiments.post_training.task_curation.datasets import (
     spreadsheet_rl,
     structeval,
     structure_closure,
+    swe_polybench,
     taskforge,
     tasktrove_qa_releases,
     termgrade,
@@ -70,6 +71,9 @@ from experiments.post_training.task_curation.datasets import (
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.chip_sim.mujoco_control import tasks as mujoco_control
+from experiments.post_training.task_curation.datasets.chip_sim.openmm_md import tasks as openmm_md
+from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry import tasks as pyscf_chemistry
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
@@ -77,6 +81,9 @@ from experiments.post_training.task_curation.datasets.lean import numina as lean
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.physical_engineerings_last_exam import (
+    tasks as physical_engineerings_last_exam,
+)
 from experiments.post_training.task_curation.datasets.polaris import tasks as polaris
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
@@ -148,6 +155,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_puzzles.sources(),
         *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),
+        *physical_engineerings_last_exam.sources(),
         *lean_numina.sources(),
         *lean_goedel_prover_v3.sources(),
         *arc.sources(),
@@ -177,6 +185,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *structeval.sources(),
         *genomeqa.sources(),
         *swe_rebench_sealed.sources(),
+        *swe_polybench.sources(),
         *terminus_pivot.sources(),
         *terminus_pivot_v2.sources(),
         *openresearcher_retained.sources(),
@@ -211,6 +220,9 @@ def all_sources() -> dict[str, RlDataSource]:
         *rtl_single_rl_pool.sources(),
         *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
+        *mujoco_control.sources(),
+        *pyscf_chemistry.sources(),
+        *openmm_md.sources(),
         *ultradata_rl_2609.sources(),
         *unconverted.sources(),
     ]

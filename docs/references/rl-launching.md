@@ -49,6 +49,15 @@ Iris delivers the bundle as read-only files to ordinary jobs and their children.
 The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
+For a direct launch, `--tracking-category` overrides the coordinator category from
+`rl_build_options(tracking_category=...)`. The default is `rl`. Pass a GitHub issue URL or
+`<owner>/<repo>#<number>` to `--tracking-gh-issue`. The SkyRL job inherits these two tags.
+Use `--description` for a coordinator note of up to 1,000 characters. Finelog keeps the tags
+and description permanently. Do not include sensitive information.
+
+If you start the launcher through `iris job run`, put all three options before `--`.
+Inside that job, `--run` executes the graph in place and rejects these options because it submits no coordinator.
+
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
 Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the
 cluster. CoreWeave clusters read each other's object storage without transfer fees, so an SFT preset
