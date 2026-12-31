@@ -98,7 +98,10 @@ def test_the_release_declares_a_training_and_a_held_out_population():
         assert source.declaration.status == "Available"
         assert source.info.data_restriction is DataRestriction.OPEN
         assert source.info.license_receipt.classification is LicenseClass.PERMISSIVE
-        source.require_license()
+        # The receipt marks model-generated outputs without naming a model, so admission waits
+        # for the generating model's record even though the dataset evidence is permissive.
+        with pytest.raises(ValueError, match="blocks ingest"):
+            source.require_license()
 
 
 def test_the_receipt_is_pinned_to_the_file_the_recipe_downloads():

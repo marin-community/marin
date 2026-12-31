@@ -120,7 +120,9 @@ def test_the_receipt_is_pinned_to_the_payload_the_recipe_downloads():
     assert (source.config.source.repo, source.config.source.revision) == (decompile_eval.REPO, decompile_eval.REVISION)
     assert source.config.source.select is decompile_eval.select_c
     assert source.config.source.read is decompile_eval.read_arrow
-    source.require_license()
+    # Model-generated outputs with no named model escalate on the model record, not the dataset.
+    with pytest.raises(ValueError, match="blocks ingest"):
+        source.require_license()
 
 
 def test_the_verifier_rewards_a_passing_function_and_zero_for_a_wrong_one(tmp_path):

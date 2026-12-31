@@ -4,6 +4,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from finestore.rl.licenses import LicenseClass
 from taskcompendium.models import ScriptGrader, Source
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -112,7 +113,9 @@ def test_the_two_splits_are_separate_sources_under_their_own_use():
     for source in (train, valid):
         assert source.info.license_receipt is not None
         assert source.info.license_receipt.classification is LicenseClass.PERMISSIVE
-        source.require_license()
+        # A model-generated receipt that names no model waits on the model record.
+        with pytest.raises(ValueError, match="blocks ingest"):
+            source.require_license()
 
 
 def test_grade_script_writes_each_fenced_block_and_names_headerless_blocks(tmp_path: Path):
