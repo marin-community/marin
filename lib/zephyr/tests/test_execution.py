@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import cloudpickle
 import pytest
 import zephyr.coordinator as coordinator_module
-from fray.actor import ActorContext
+from fray.actor import ActorContext, _reset_current_actor, _set_current_actor
 from fray.local_backend import LocalClient
 from fray.types import ActorConfig, EnvironmentConfig, JobTags, ResourceConfig, create_environment
 from rigging.filesystem.storage_path import StoragePath
@@ -44,6 +44,7 @@ from zephyr.coordinator import (
 )
 from zephyr.dataset import Dataset
 from zephyr.plan import compute_plan
+from zephyr.runners import InlineRunner
 from zephyr.shuffle import ListShard
 from zephyr.stage_io import (
     PickleDiskChunk,
@@ -62,6 +63,8 @@ from zephyr.testing.coordinator import (
 )
 from zephyr.worker import ZephyrWorker
 from zephyr.worker_context import CounterEntry, CounterKey, CounterSnapshot, zephyr_worker_ctx
+
+WORKER_SHUTDOWN_TIMEOUT = 2.0
 
 
 class _UnpicklableError(Exception):
@@ -1687,54 +1690,40 @@ def test_stage_index_correct_with_join(local_client, tmp_path):
         assert main_idx == expected_idx, f"{main_name!r} has current_stage_index={main_idx}, expected {expected_idx}"
 
 
-def test_heartbeat_failures_fail_actor_context():
-    """After max consecutive heartbeat failures, the worker records a
-    ``CoordinatorUnreachable`` on its actor context and sets the host
-    shutdown event so ``_host_actor`` re-raises it.
+@pytest.mark.parametrize("stalled", [False, True])
+def test_heartbeat_failure_stops_worker_before_registration(monkeypatch, stalled):
+    heartbeat: Future = Future()
+    if not stalled:
+        monkeypatch.setattr(worker_module, "WORKER_STATS_INTERVAL", 0.01)
+        heartbeat.set_exception(ConnectionError("coordinator unreachable"))
 
-    Without this, the worker would set only its internal ``_shutdown_event``
-    and exit cleanly — iris would mark the task SUCCEEDED and never retry.
-    """
+    coordinator = MagicMock()
+    coordinator.register_worker.remote.return_value = Future()
+    coordinator.heartbeat.remote.return_value = heartbeat
+    failure: Future[tuple[BaseException, threading.Thread]] = Future()
 
-    class _FailingMethod:
-        def remote(self, *args, **kwargs):
-            f: Future = Future()
-            f.set_exception(ConnectionError("simulated coordinator unreachable"))
-            return f
+    class WorkerHost(ActorContext):
+        def fail(self, exc: BaseException) -> None:
+            super().fail(exc)
+            failure.set_result((exc, threading.current_thread()))
 
-    class _FailingCoordinator:
-        def __getattr__(self, name):
-            return _FailingMethod()
+    host_shutdown = threading.Event()
+    host = WorkerHost(handle=MagicMock(), index=0, group_name="workers", shutdown_event=host_shutdown)
+    token = _set_current_actor(host)
+    try:
+        worker = ZephyrWorker(coordinator, InlineRunner, TEST_WORKER_AVAILABLE, heartbeat_timeout=0.05)
+    finally:
+        _reset_current_actor(token)
 
-    shutdown_event = threading.Event()
-    actor_ctx = ActorContext(
-        handle=MagicMock(),
-        index=0,
-        group_name="test-worker",
-        shutdown_event=shutdown_event,
-    )
-
-    worker = ZephyrWorker.__new__(ZephyrWorker)
-    worker._actor_ctx = actor_ctx
-    worker._shutdown_event = threading.Event()
-    worker._active_shards = []
-    worker._resources_lock = threading.Lock()
-    worker._last_reported_counters = {}
-    worker._counter_generation = 0
-    worker._worker_id = "test-worker-0"
-    worker._report_worker_iris_status = lambda: None
-
-    t = threading.Thread(
-        target=worker._heartbeat_loop,
-        kwargs={"coordinator": _FailingCoordinator(), "interval": 0.01, "max_consecutive_failures": 3},
-    )
-    t.start()
-    t.join(timeout=5.0)
-
-    assert not t.is_alive(), "heartbeat loop did not exit after exhausting failure budget"
-    assert shutdown_event.is_set(), "actor_ctx.shutdown_event should have been set by fail()"
-    assert actor_ctx._errors, "expected at least one error recorded on actor_ctx"
-    assert isinstance(actor_ctx._errors[0], CoordinatorUnreachable)
+    try:
+        error, thread = failure.result(timeout=WORKER_SHUTDOWN_TIMEOUT)
+        assert isinstance(error, CoordinatorUnreachable)
+        assert host_shutdown.is_set()
+        thread.join(timeout=WORKER_SHUTDOWN_TIMEOUT)
+        assert not thread.is_alive()
+    finally:
+        heartbeat.cancel()
+        worker.shutdown()
 
 
 def test_registration_retries_a_failed_rpc_and_waits_out_a_slow_one():
