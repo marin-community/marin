@@ -3,15 +3,17 @@
 
 """Stage 3: convert (raw archive -> schema-validated TaskSpecs parquet)."""
 
+import fnmatch
 import io
 import json
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from uuid import UUID
 
+import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -68,6 +70,7 @@ class RowConverter(Protocol):
 def _discover_matching_files(
     manifest: dict[str, Any],
     source_format: SourceFormat,
+    declared_files: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     files = list(manifest.get("files") or ())
     if source_format == SourceFormat.JSONL:
@@ -76,6 +79,19 @@ def _discover_matching_files(
         return [f for f in files if str(f["relpath"]).endswith(".parquet")]
     if source_format == SourceFormat.HARBOR:
         return [f for f in files if str(f["relpath"]).endswith("task.json")]
+    if source_format in (SourceFormat.CSV, SourceFormat.XML, SourceFormat.GENERATED):
+        # These releases archive whatever the declaration's own reader consumes: a CSV export, an
+        # XML dump, a distribution wheel or a set of package archives. The declaration states the
+        # patterns; match them against the archived relpaths instead of guessing an extension.
+        patterns = [pattern for pattern in declared_files if pattern]
+        if not patterns:
+            return files
+        matched: list[dict[str, Any]] = []
+        for entry in files:
+            relpath = str(entry["relpath"])
+            if any(fnmatch.fnmatchcase(relpath, pattern) or fnmatch.fnmatchcase(PurePosixPath(relpath).name, pattern) for pattern in patterns):
+                matched.append(entry)
+        return matched
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
 
@@ -100,6 +116,15 @@ def _parse_raw_records(
     if source_format == SourceFormat.PARQUET:
         table = pq.read_table(io.BytesIO(data))
         return table.to_pylist()
+
+    if source_format == SourceFormat.CSV:
+        table = pacsv.read_csv(io.BytesIO(data))
+        return table.to_pylist()
+
+    if source_format == SourceFormat.GENERATED:
+        # The declaration's own ``read`` produces these rows from the archived file, so the stage
+        # keeps no per-file record list for them.
+        return []
 
     if source_format == SourceFormat.HARBOR:
         parsed = json.loads(data.decode("utf-8"))
@@ -187,7 +212,11 @@ def run_convert(
             arch.output_ref["manifest_uri"],
             expected_sha256=arch.output_ref["manifest_sha256"],
         )
-        discovered = _discover_matching_files(manifest, source.converter.source_format)
+        discovered = _discover_matching_files(
+            manifest,
+            source.converter.source_format,
+            [str(f) for f in source.converter.config.get("files") or [] if str(f).strip()],
+        )
         if not discovered:
             archived_paths = sorted(str(f["relpath"]) for f in manifest.get("files") or () if isinstance(f, dict))
             archived_exts = sorted({Path(p).suffix.lower() or "<none>" for p in archived_paths})

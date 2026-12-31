@@ -231,8 +231,16 @@ def convert_raw_rows_with_main_recipe(
     if read_fn is not None:
         if raw_dir is None:
             raise ValueError(f"Source {source.info.id!r} declares a read over its archived files, not raw rows")
-        row_path = raw_dir / str(recipe.dataset.files[0])
-        rows = list(read_fn(row_path, ctx))
+        rows = []
+        for pattern in (str(name) for name in recipe.dataset.files):
+            matched = sorted(raw_dir.glob(pattern)) if any(ch in pattern for ch in "*?[") else [raw_dir / pattern]
+            present = [path for path in matched if path.exists()]
+            if not present:
+                raise ValueError(
+                    f"Source {source.info.id!r} declares read input {pattern!r} but no archived file matches it"
+                )
+            for path in present:
+                rows.extend(read_fn(path, ctx))
 
     for idx, raw_data in enumerate(rows):
         row_dict = dict(raw_data)
