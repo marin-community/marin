@@ -60,6 +60,7 @@ from levanter.compat.hf_export import run_on_export_writer, save_hf_shards
 from levanter.compat.hf_generation_config import (
     GENERATION_CONFIG_FILENAME,
     GenerationConfigDict,
+    compatible_reference_config,
     export_generation_config,
     write_generation_config,
 )
@@ -86,6 +87,12 @@ from transformers import (  # noqa: E402  # noqa: E402
     TokenizersBackend,
 )
 from transformers import PretrainedConfig as HfConfig  # noqa: E402
+from transformers.tokenization_utils_base import (  # noqa: E402
+    ADDED_TOKENS_FILE,
+    FULL_TOKENIZER_FILE,
+    SPECIAL_TOKENS_MAP_FILE,
+    TOKENIZER_CONFIG_FILE,
+)
 from transformers.dynamic_module_utils import get_class_from_dynamic_module  # noqa: E402
 from transformers.models.auto.tokenization_auto import get_tokenizer_config  # noqa: E402
 
@@ -194,7 +201,7 @@ def _embed_chat_template_in_tokenizer_config(
         with open(jinja_path, "w") as f:
             f.write(template)
 
-    config_path = os.path.join(local_path, "tokenizer_config.json")
+    config_path = os.path.join(local_path, TOKENIZER_CONFIG_FILE)
     if not os.path.exists(config_path):
         logger.warning("Tokenizer config missing at %s; cannot embed chat_template", config_path)
         return
@@ -215,11 +222,11 @@ def _normalize_fast_tokenizer_class(tokenizer: PreTrainedTokenizerBase, local_pa
     if tokenizer.__class__ is not PreTrainedTokenizerFast:
         return
 
-    tokenizer_json_path = os.path.join(local_path, "tokenizer.json")
+    tokenizer_json_path = os.path.join(local_path, FULL_TOKENIZER_FILE)
     if not os.path.exists(tokenizer_json_path):
         return
 
-    config_path = os.path.join(local_path, "tokenizer_config.json")
+    config_path = os.path.join(local_path, TOKENIZER_CONFIG_FILE)
     with open(config_path) as f:
         tokenizer_config = json.load(f)
 
@@ -1363,27 +1370,68 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         )
         return _add_legacy_rope_keys(dict_config)
 
-    def _load_reference_generation_config(self) -> GenerationConfigDict | None:
-        if self.reference_checkpoint is None:
-            return None
+    def _read_reference_file(self, filename: str) -> bytes | None:
+        """Return ``filename`` from the pinned reference checkpoint, or ``None`` when the checkpoint lacks it."""
         repo, revision = self._get_ref(self.reference_checkpoint)
         if _is_url_like(repo) or os.path.isdir(repo):
-            source = StoragePath(repo) / "generation_config.json"
             try:
-                contents = source.read_bytes()
+                return (StoragePath(repo) / filename).read_bytes()
             except FileNotFoundError:
                 return None
+        try:
+            source_path = hf_hub_download(repo_id=repo, filename=filename, revision=revision)
+        except RemoteEntryNotFoundError:
+            return None
+        with open(source_path, "rb") as source_file:
+            return source_file.read()
+
+    def _reference_vocab(self) -> dict[str, int] | None:
+        """Load the reference vocabulary, including tokens from tokenizer metadata."""
+        repo, revision = self._get_ref(self.reference_checkpoint)
+        if _is_url_like(repo):
+            root = StoragePath(repo)
+            with tempfile.TemporaryDirectory() as directory:
+                if not fetch_file_atomic(
+                    str(root / FULL_TOKENIZER_FILE), os.path.join(directory, FULL_TOKENIZER_FILE)
+                ):
+                    return None
+                for name in (TOKENIZER_CONFIG_FILE, ADDED_TOKENS_FILE, SPECIAL_TOKENS_MAP_FILE):
+                    fetch_file_atomic(str(root / name), os.path.join(directory, name))
+                return PreTrainedTokenizerFast.from_pretrained(directory).get_vocab()
+
+        if os.path.isdir(repo):
+            if not os.path.isfile(os.path.join(repo, FULL_TOKENIZER_FILE)):
+                return None
         else:
+            # Only a missing file permits fallback. Propagate Hub access errors.
             try:
-                source_path = hf_hub_download(repo_id=repo, filename="generation_config.json", revision=revision)
+                hf_hub_download(repo_id=repo, filename=FULL_TOKENIZER_FILE, revision=revision)
             except RemoteEntryNotFoundError:
                 return None
-            with open(source_path, "rb") as source_file:
-                contents = source_file.read()
+        return PreTrainedTokenizerFast.from_pretrained(repo, revision=revision).get_vocab()
+
+    def _load_reference_generation_config(self) -> GenerationConfigDict | None:
+        """Return compatible reference settings, or let the export derive them."""
+        if self.reference_checkpoint is None:
+            return None
+        contents = self._read_reference_file(GENERATION_CONFIG_FILENAME)
+        if contents is None:
+            return None
         config = json.loads(contents)
         if not isinstance(config, dict):
             raise ValueError(f"Reference generation config must be a JSON object: {self.reference_checkpoint}")
-        return config
+        if self.tokenizer is None:
+            return config
+        reference_vocab = self._reference_vocab()
+        if reference_vocab is None:
+            logger.info("No %s in %s", FULL_TOKENIZER_FILE, self.reference_checkpoint)
+            return None
+        preserved = compatible_reference_config(
+            config, reference_vocab, self.tokenizer.get_vocab(), export_pad_token_id=self.tokenizer.pad_token_id
+        )
+        if preserved is None:
+            logger.info("Skipping incompatible generation settings from %s", self.reference_checkpoint)
+        return preserved
 
     def save_pretrained(
         self,
@@ -1420,6 +1468,13 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         This is useful when using custom architectures, as it will allow the model to be loaded without the custom
         architecture code being present (using trust_remote_code=True). "Code" here means anything not stored in LFS.
         If None, will save code for models that aren't in the HF repo.
+        :param generation_config: explicit generation settings. Otherwise, the export checks the
+        reference settings when a tokenizer is available. It derives new settings if the tokenizer
+        does not preserve the reference vocabulary or a ``*_token_id`` or suppression ID has no
+        reference token. For an unmapped padding ID alone, the export uses the tokenizer's padding
+        ID or omits the field.
+        :param generation_config_defaults: caller policy for generation fields missing from the explicit or
+        preserved generation config.
         :param chat_template: if given, overrides the tokenizer's chat template in the exported checkpoint
         (written to both tokenizer_config.json and chat_template.jinja)
         :param export_host_budget_bytes: target for in-flight host arrays and safetensors serialization buffers.
@@ -1429,31 +1484,32 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         Shard and metadata writer failures propagate to every process through matched collectives.
         """
 
+        def resolve_generation_config() -> GenerationConfigDict | None:
+            preserved = generation_config
+            if preserved is None:
+                preserved = self._load_reference_generation_config()
+            if self.tokenizer is None:
+                return preserved
+            return export_generation_config(
+                self.tokenizer,
+                chat_template=chat_template if chat_template is not None else self.tokenizer.chat_template,
+                explicit=preserved,
+                sampling_defaults=generation_config_defaults,
+            )
+
+        # A failed reference read must leave existing shards intact.
+        resolved = run_on_export_writer(resolve_generation_config)
+
         def save_extra_metadata(local_path: str) -> None:
             if save_tokenizer and self.tokenizer is not None:
                 _save_tokenizer_pretrained(self.tokenizer, local_path, chat_template=chat_template)
             if save_feature_extractor and self.feature_extractor is not None:
                 self.feature_extractor.save_pretrained(local_path)
-            preserved_generation_config = generation_config
-            if preserved_generation_config is None:
-                preserved_generation_config = self._load_reference_generation_config()
-            if self.tokenizer is None:
-                if preserved_generation_config is None:
-                    logger.warning(
-                        "No tokenizer or reference generation config; not writing %s", GENERATION_CONFIG_FILENAME
-                    )
-                else:
-                    write_generation_config(local_path, preserved_generation_config)
-            else:
-                shipped_template = chat_template if chat_template is not None else self.tokenizer.chat_template
-                completed = export_generation_config(
-                    self.tokenizer,
-                    chat_template=shipped_template,
-                    explicit=preserved_generation_config,
-                    sampling_defaults=generation_config_defaults,
-                )
-                logger.info("Writing %s: %s", GENERATION_CONFIG_FILENAME, completed)
-                write_generation_config(local_path, completed)
+            if resolved is None:
+                logger.warning("No tokenizer or reference generation config. Skipping %s", GENERATION_CONFIG_FILENAME)
+                return
+            logger.info("Writing %s: %s", GENERATION_CONFIG_FILENAME, resolved)
+            write_generation_config(local_path, resolved)
 
         self._save_pretrained(
             model,

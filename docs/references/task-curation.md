@@ -152,12 +152,22 @@ distinct private script and closure contracts. Each source-quota group, or famil
 when source quotas are omitted, is sampled without replacement in seeded task-ID
 order. Quotas must fit the eligible population;
 a shortfall fails before publishing the training files. These rules provide
-exact overlap checks, not semantic decontamination.
+exact overlap checks.
+
+A recipe with a `decontamination` block also removes training tasks that pose an evaluation question, before sampling:
+
+```json
+"decontamination": {"targets": []}
+```
+
+The evaluation side is the Datakit eval item table that the code pins (`ITEMS_VERSION` in `experiments/datakit/decontam/items.py`), the recipe's heldout panels, `held_out_sets`, and any extra `targets` panels, such as the converted corpora of an eval policy that the item table lacks. Training drop lists in `exclusions` are not treated as evaluation questions. A step at `rl-data/decontamination/<name>/<version>` writes `flagged.parquet` with each flagged task digest, source ID, overlap score, and matched evals and items, and selection drops those digests before sampling and counts them as `decontaminated`.
+
+The match uses normalized token-shingle containment over every user message (`experiments/post_training/task_curation/decon_shingles.py`). It folds Unicode, case, LaTeX layout and synonyms, numbers variable and point names inside each shingle so renamed restatements still match, drops repeated template text on both sides, and weights shingles inversely by source frequency so stock phrasing alone does not flag a task. Paraphrases and translations are not caught.
 
 The artifact contains `train.parquet`, the per-family evaluation sample in
 `validation.parquet`, and the complete exclusion set in `full_validation.parquet`.
 These files have a `task_spec` JSON column. `summary.json` records the recipe,
-source paths, eligible/overlap/duplicate/selected counts, evaluation IDs and
+source paths, eligible/overlap/decontaminated/duplicate/selected counts, evaluation IDs and
 grader-kind counts for each file.
 
 Every training row carries `family`, `aai_category`, `source`, `topic` and
