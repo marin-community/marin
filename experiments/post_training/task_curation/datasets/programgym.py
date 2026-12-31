@@ -40,7 +40,7 @@ from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.importers.harbor.config import TASK_CONFIG, NetworkMode
 from taskcompendium.models import EnvironmentRequirements, GraderMachine, TaskSpec
-from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.inputs import BlobPublisher, ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
@@ -50,6 +50,7 @@ from experiments.post_training.task_curation.environment_fidelity import (
     compile_package_environment,
 )
 from experiments.post_training.task_curation.harbor_packages import extract_package
+from experiments.post_training.task_curation.resource_blobs import resource_source
 
 AGENT_API_HOSTS = frozenset({"api.anthropic.com", "api.openai.com"})
 """The model endpoints ProgramGym's in-sandbox agent loop calls; the harness calls them from the host."""
@@ -122,12 +123,12 @@ def _fixtures_archive(overlay: PackageOverlay) -> bytes:
     return buffer.getvalue()
 
 
-def _overlay_resources(overlay: PackageOverlay) -> tuple[TaskResource, ...]:
+def _overlay_resources(overlay: PackageOverlay, blobs: BlobPublisher | None) -> tuple[TaskResource, ...]:
     """The setup archive and script a verifier machine replays before its tests run."""
     return (
         TaskResource(
             path=f"{VERIFIER_SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_ARCHIVE}",
-            source=InlineFile(content_base64=base64.b64encode(_fixtures_archive(overlay)).decode("ascii")),
+            source=resource_source(_fixtures_archive(overlay), blobs),
             mode="0644",
         ),
         TaskResource(
@@ -138,7 +139,7 @@ def _overlay_resources(overlay: PackageOverlay) -> tuple[TaskResource, ...]:
     )
 
 
-def _overlaid_verifier(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
+def _overlaid_verifier(task: TaskSpec, overlay: PackageOverlay, blobs: BlobPublisher | None) -> TaskSpec:
     """Grade on the verifier's own base image plus the overlay that replays its ``tests/`` Dockerfile."""
     placement = task.grader.placement
     if not isinstance(placement, GraderMachine):
@@ -166,7 +167,7 @@ def _overlaid_verifier(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
                 update={"placement": placement.model_copy(update={"environment": verifier_environment})}
             ),
             "resources": task.resources.model_copy(
-                update={"verifier": (*task.resources.verifier, *_overlay_resources(overlay))}
+                update={"verifier": (*task.resources.verifier, *_overlay_resources(overlay, blobs))}
             ),
         }
     )
@@ -195,13 +196,13 @@ def keep_declared_sizes(task: TaskSpec, directory: Path) -> TaskSpec:
     )
 
 
-def lower_package(directory: Path, row: RawRow) -> TaskSpec | ImportRejection:
+def lower_package(directory: Path, row: RawRow, *, blobs: BlobPublisher | None = None) -> TaskSpec | ImportRejection:
     """Lower one extracted package onto its shared bases, keeping the package's own sizes."""
     try:
         prepare_offline_network(directory)
     except ValueError as error:
         return unsupported(ALLOWLIST_REASON, f"{row.id}: {error}")
-    task = harbor_cohorts.lower_overlay_package(directory, row)
+    task = harbor_cohorts.lower_overlay_package(directory, row, blobs=blobs)
     if isinstance(task, ImportRejection) or task.environment_requirements.docker_build is not None:
         return task
     try:
@@ -212,12 +213,12 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec | ImportRejection:
         )
     except EnvironmentLoweringError as error:
         return unsupported("verifier_overlay", f"{row.id}: {error}")
-    return keep_declared_sizes(_overlaid_verifier(task, verifier_overlay), directory)
+    return keep_declared_sizes(_overlaid_verifier(task, verifier_overlay, blobs), directory)
 
 
-def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one row's Harbor package as an offline task on shared base images."""
     with TemporaryDirectory(prefix="programgym-") as root:
         directory = Path(root) / row.data["name"]
         extract_package(row.data["archive"], directory)
-        return lower_package(directory, row)
+        return lower_package(directory, row, blobs=context.blobs)

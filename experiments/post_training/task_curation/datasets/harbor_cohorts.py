@@ -46,7 +46,7 @@ from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
 from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
 from taskcompendium.models import EnvironmentRequirements, TaskSpec
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.inputs import BlobPublisher, ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.calibforge_fixtures import (
@@ -71,6 +71,7 @@ from experiments.post_training.task_curation.harbor_packages import (
     staged_tar_package_rows,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, HfSource, process_rows
+from experiments.post_training.task_curation.resource_blobs import resource_source
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.task_tars import open_task_tar
 
@@ -354,6 +355,7 @@ def _overlay_task(
     overlay: PackageOverlay,
     *,
     setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
+    blobs: BlobPublisher | None = None,
 ) -> TaskSpec:
     requirements = task.environment_requirements
     reference = overlay.base_reference
@@ -375,7 +377,7 @@ def _overlay_task(
         network_update = {"network": NetworkPolicy.ALLOW, "offline_after_setup": True}
     archive_resource = TaskResource(
         path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
-        source=InlineFile(content_base64=base64.b64encode(_fixture_archive(overlay.fixture_files)).decode("ascii")),
+        source=resource_source(_fixture_archive(overlay.fixture_files), blobs),
         mode="0644",
     )
     script_resource = TaskResource(
@@ -448,6 +450,7 @@ def _lower_directory_package(
     prepare: Callable[[Path], None] | None,
     overlay_fallback: OverlayFallback,
     setup_command_placement: SetupCommandPlacement,
+    blobs: BlobPublisher | None = None,
 ) -> TaskSpec | ImportRejection:
     try:
         if prepare is not None:
@@ -471,6 +474,7 @@ def _lower_directory_package(
             task,
             overlay,
             setup_command_placement=setup_command_placement,
+            blobs=blobs,
         )
     except EnvironmentLoweringError as error:
         if overlay_fallback is OverlayFallback.KEEP_PINNED_BUILD and str(error) in {
@@ -498,6 +502,7 @@ def convert_package_with_shared_bases(
     prepare: Callable[[Path], None] | None = None,
     overlay_fallback: OverlayFallback = OverlayFallback.DEFER,
     setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
+    blobs: BlobPublisher | None = None,
 ) -> TaskSpec | ImportRejection:
     """Lower one package onto its shared pinned base and per-task setup overlay.
 
@@ -517,11 +522,16 @@ def convert_package_with_shared_bases(
             prepare=prepare,
             overlay_fallback=overlay_fallback,
             setup_command_placement=setup_command_placement,
+            blobs=blobs,
         )
 
 
 def lower_overlay_package(
-    directory: Path, row: RawRow, *, prepare: Callable[[Path], None] | None = None
+    directory: Path,
+    row: RawRow,
+    *,
+    prepare: Callable[[Path], None] | None = None,
+    blobs: BlobPublisher | None = None,
 ) -> TaskSpec | ImportRejection:
     """Lower one extracted package onto its shared bases, deferring what the overlay cannot replay."""
     return _lower_directory_package(
@@ -530,6 +540,7 @@ def lower_overlay_package(
         prepare=prepare,
         overlay_fallback=OverlayFallback.DEFER,
         setup_command_placement=SetupCommandPlacement.SEPARATE,
+        blobs=blobs,
     )
 
 

@@ -1,9 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import io
 import tarfile
 
+from shellbox.image import ObjectFile
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import GraderMachine, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -116,3 +118,29 @@ def test_convert_defers_an_allowlist_that_names_a_host_the_task_needs():
     assert result.kind == ImportFailureKind.UNSUPPORTED
     assert result.reason == programgym.ALLOWLIST_REASON
     assert "pypi.org" in result.detail
+
+
+class _RecordingPublisher:
+    def __init__(self) -> None:
+        self.published: list[bytes] = []
+
+    def publish(self, data: bytes) -> ObjectFile:
+        self.published.append(data)
+        return ObjectFile(uri=f"s3://bucket/blobs/{len(self.published)}", sha256=hashlib.sha256(data).hexdigest())
+
+
+def test_convert_references_the_overlay_archives_as_published_blobs():
+    publisher = _RecordingPublisher()
+
+    task = programgym.convert(_row(), ConversionContext({}, None, blobs=publisher))
+
+    assert isinstance(task, TaskSpec)
+    agent_archive = next(r for r in task.resources.worker if r.path.endswith(programgym.OVERLAY_ARCHIVE))
+    verifier_archive = next(r for r in task.resources.verifier if r.path.endswith(programgym.VERIFIER_OVERLAY_ARCHIVE))
+    assert agent_archive.source.kind == "object_file"
+    assert verifier_archive.source.kind == "object_file"
+    assert agent_archive.source.sha256 == hashlib.sha256(publisher.published[0]).hexdigest()
+    # The small setup scripts stay inline; only the build-context archives are published.
+    assert all(
+        resource.source.kind == "inline_file" for resource in task.resources.worker if resource.path.endswith(".sh")
+    )
