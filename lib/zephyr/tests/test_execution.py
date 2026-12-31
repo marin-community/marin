@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import cloudpickle
 import pytest
 import zephyr.coordinator as coordinator_module
-from fray.actor import ActorContext
+from fray.actor import ActorContext, _reset_current_actor, _set_current_actor
 from fray.local_backend import LocalClient
 from fray.types import ActorConfig, EnvironmentConfig, JobTags, ResourceConfig, create_environment
 from rigging.filesystem.storage_path import StoragePath
@@ -44,6 +44,7 @@ from zephyr.coordinator import (
 )
 from zephyr.dataset import Dataset
 from zephyr.plan import compute_plan
+from zephyr.runners import InlineRunner
 from zephyr.shuffle import ListShard
 from zephyr.stage_io import (
     PickleDiskChunk,
@@ -1688,44 +1689,39 @@ def test_stage_index_correct_with_join(local_client, tmp_path):
 
 
 @pytest.mark.parametrize("stalled", [False, True])
-def test_heartbeat_failures_fail_actor_context(stalled):
-    pending: Future = Future()
-    actor_failure: Future = Future()
+def test_heartbeat_failure_stops_worker_before_registration(monkeypatch, stalled):
+    heartbeat: Future = Future()
+    if not stalled:
+        monkeypatch.setattr(worker_module, "WORKER_STATS_INTERVAL", 0.01)
+        heartbeat.set_exception(ConnectionError("coordinator unreachable"))
 
-    class Heartbeat:
-        def remote(self, *args, **kwargs):
-            if stalled:
-                return pending
-            failure: Future = Future()
-            failure.set_exception(ConnectionError("simulated coordinator unreachable"))
-            return failure
+    coordinator = MagicMock()
+    coordinator.register_worker.remote.return_value = Future()
+    coordinator.heartbeat.remote.return_value = heartbeat
+    failure: Future[tuple[BaseException, threading.Thread]] = Future()
 
-    worker = ZephyrWorker.__new__(ZephyrWorker)
-    worker._actor_ctx = MagicMock(spec=ActorContext, fail=actor_failure.set_exception)
-    worker._shutdown_event = threading.Event()
-    worker._active_shards = []
-    worker._resources_lock = threading.Lock()
-    worker._last_reported_counters = {}
-    worker._counter_generation = 0
-    worker._worker_id = "test-worker-0"
+    class WorkerHost(ActorContext):
+        def fail(self, exc: BaseException) -> None:
+            super().fail(exc)
+            failure.set_result((exc, threading.current_thread()))
 
-    thread = threading.Thread(
-        target=worker._heartbeat_loop,
-        kwargs={
-            "coordinator": MagicMock(heartbeat=Heartbeat()),
-            "interval": 1.0 if stalled else 0.01,
-            "max_consecutive_failures": 3,
-            "heartbeat_timeout": 0.05,
-        },
-    )
-    thread.start()
+    host_shutdown = threading.Event()
+    host = WorkerHost(handle=MagicMock(), index=0, group_name="workers", shutdown_event=host_shutdown)
+    token = _set_current_actor(host)
     try:
-        with pytest.raises(CoordinatorUnreachable):
-            actor_failure.result(timeout=2.0)
+        worker = ZephyrWorker(coordinator, InlineRunner, TEST_WORKER_AVAILABLE, heartbeat_timeout=0.05)
     finally:
-        worker._shutdown_event.set()
-        pending.set_exception(ConnectionError("test finished"))
+        _reset_current_actor(token)
+
+    try:
+        assert host_shutdown.wait(timeout=2.0)
+        error, thread = failure.result(timeout=2.0)
+        assert isinstance(error, CoordinatorUnreachable)
         thread.join(timeout=2.0)
+        assert not thread.is_alive()
+    finally:
+        heartbeat.cancel()
+        worker.shutdown()
 
 
 def test_registration_retries_a_failed_rpc_and_waits_out_a_slow_one():
