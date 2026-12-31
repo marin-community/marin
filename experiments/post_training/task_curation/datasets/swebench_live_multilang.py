@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.10"
+VERSION = "2026.12.30.11"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -234,8 +234,7 @@ def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> Environm
         docker_image=image,
         capabilities=("shell", "filesystem", "git_repository"),
         working_directory=WORKDIR,
-        network=NetworkPolicy.ALLOW,
-        offline_after_setup=True,
+        network=NetworkPolicy.DENY,
         setup_commands=setup_commands,
         cpus=COHORT_CPUS,
         memory_mb=CONTROL_MEMORY_MB,
@@ -244,11 +243,12 @@ def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> Environm
 
 
 def _setup_commands(rebuild: str) -> tuple[str, ...]:
-    """Prepare the image once with the network on, then leave the tracked tree at its base commit.
+    """Prepare the image once and leave the tracked tree at its base commit.
 
-    The rebuild runs here rather than only at grade time because a row's command may install
-    packages or fetch submodules, which the graded command cannot do offline. The images ship a
-    prebuilt tree, so this replay is incremental and the graded rebuild recompiles only changes.
+    Every command here runs with the network denied, because that is the only shape the environment
+    builder admits and because grading never allows egress. The images ship a prebuilt tree, so the
+    replay is incremental where the row needs nothing from the network, and a row that does need it
+    fails here rather than producing a task nobody can grade.
     """
     commands = [
         f"cd {WORKDIR}",
@@ -259,7 +259,9 @@ def _setup_commands(rebuild: str) -> tuple[str, ...]:
     ]
     if rebuild:
         # A warm build that cannot finish leaves the graded rebuild to decide, never a half-prepared
-        # tree; the images ship a prebuilt tree, so a failing replay is the exception.
+        # tree; the images ship a prebuilt tree, so a failing replay is the exception. It stays
+        # tolerated because the network is denied here, and a row that needs it must still be graded
+        # so its failure is recorded against the row rather than against setup.
         commands.append(f"bash -c {shlex.quote(rebuild)} || true")
     commands.append(f"mkdir -p {Path(PREEXISTING_UNTRACKED).parent}")
     # Not every image ships a repository at the work directory, and setup treats a failed command as

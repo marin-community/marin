@@ -114,8 +114,8 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
     task = _task(monkeypatch)
     environment = task.environment_requirements
     setup = environment.setup_commands
-    assert environment.network == "allow"
-    assert environment.offline_after_setup is True
+    assert environment.network == "deny"
+    assert environment.offline_after_setup is not True
     assert environment.cpus == swebench_live_multilang.COHORT_CPUS
     assert environment.memory_mb == swebench_live_multilang.CONTROL_MEMORY_MB
     assert environment.storage_mb == swebench_live_multilang.CONTROL_STORAGE_MB
