@@ -625,16 +625,19 @@ def test_unknown_direct_math_profile_cannot_award_correct_answer():
         grade_math.grade_math_candidate(MathSpec("2", profile="unknown"), "2")
 
 
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
 @pytest.mark.parametrize(
     "profile,backend,name",
     [("anchored", latex2sympy2_extended, "latex2sympy"), ("boxed", math_verify, "parse")],
 )
-def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, tmp_path, profile, backend, name):
+def test_parser_failure_cannot_trigger_fallback_or_positive_reward(
+    monkeypatch, tmp_path, profile, backend, name, failure
+):
     parse = getattr(backend, name)
 
     def parser_failure(text, **kwargs):
         if "1+1" in text:
-            raise TimeoutError("parser budget exhausted")
+            raise failure("candidate parser failed")
         return parse(text, **kwargs)
 
     monkeypatch.setattr(backend, name, parser_failure)

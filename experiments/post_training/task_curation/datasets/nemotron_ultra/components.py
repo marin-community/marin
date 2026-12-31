@@ -511,7 +511,6 @@ REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
-"""The recipe variant carried by every source whose converter declares its answer format."""
 BOXED_MATH_RECIPE_VERSION = "14"
 RECIPE_VERSIONS = {
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,

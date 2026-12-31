@@ -236,9 +236,15 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
         return [], False
     normalized, use_stripped = result
     # Parse directly so math-verify cannot recover an inner fragment or the last equation.
-    parsed = latex2sympy(
-        normalized, is_real=not should_treat_as_complex(normalized), convert_degrees=False, normalization_config=None
-    )
+    try:
+        parsed = latex2sympy(
+            normalized, is_real=not should_treat_as_complex(normalized), convert_degrees=False, normalization_config=None
+        )
+    except Exception as error:
+        # latex2sympy's grammar raises bare Exception for syntax errors.
+        if type(error) is not Exception:
+            raise
+        return [], False
     return ([parsed] if parsed is not None else []), use_stripped
 
 
@@ -308,11 +314,8 @@ def _parse_answer_candidate(text: str, strip_units: bool) -> list:
 
     try:
         return _parse_final_expression(text, strip_units)
-    except TimeoutError:
-        # A backend failure is distinct from math-verify's per-answer TimeoutException.
-        raise
-    except (Exception, TimeoutException):
-        # A failed candidate parse, including a deadline, scores as an unreadable reply.
+    except (ArithmeticError, RecursionError, TypeError, ValueError, TimeoutException):
+        # Invalid operations such as adding a scalar to a matrix and candidate deadlines score zero.
         return []
 
 
