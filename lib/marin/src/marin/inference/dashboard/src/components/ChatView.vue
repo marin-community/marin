@@ -29,6 +29,7 @@ import type { VllmRequestDebug } from '../lib/vllm_debug'
 import {
   BROWSER_KOKORO_VOICES,
   defaultVoiceSelection,
+  HandsFreeListener,
   hasSavedVoiceSettings,
   hasWebGpu,
   isLikelyMobileDevice,
@@ -37,7 +38,9 @@ import {
   saveVoiceSettings,
   shouldAutoUseHostedStt,
   transcribeAudio,
+  VAD_SILENCE_OPTIONS_MS,
   VoicePlaybackQueue,
+  type RecordedAudio,
 } from '../lib/voice_engine'
 import {
   appendToolCallDelta,
@@ -92,19 +95,32 @@ watch(voiceSettings, () => saveVoiceSettings(voiceSettings))
 const speaking = ref(false)
 const recording = ref(false)
 const transcribing = ref(false)
+const handsFreeActive = ref(false)
+const handsFreeHearing = ref(false)
 const micLevel = ref(0)
 const voiceStatus = ref('')
 const voiceError = ref('')
 const micRecorder = new MicRecorder()
+const handsFreeListener = new HandsFreeListener({
+  silenceMs: voiceSettings.vadSilenceMs,
+  pauseWhileSpeaking: voiceSettings.vadPauseWhileSpeaking,
+})
 let sttAbort: AbortController | null = null
 const voiceQueue = new VoicePlaybackQueue({
   onSpeakingChange: (active) => {
     speaking.value = active
   },
   onStatusChange: (status) => {
-    if (!transcribing.value) voiceStatus.value = status
+    if (!transcribing.value && !handsFreeActive.value) voiceStatus.value = status
   },
 })
+
+watch(
+  () => [voiceSettings.vadSilenceMs, voiceSettings.vadPauseWhileSpeaking] as const,
+  ([silenceMs, pauseWhileSpeaking]) => {
+    handsFreeListener.configure({ silenceMs, pauseWhileSpeaking })
+  },
+)
 
 const effectiveVoiceId = computed({
   get(): string {
@@ -169,6 +185,11 @@ function stopVoiceActivity() {
   voiceQueue.stop()
   sttAbort?.abort()
   sttAbort = null
+  if (handsFreeActive.value) {
+    handsFreeListener.stop()
+    handsFreeActive.value = false
+    handsFreeHearing.value = false
+  }
   if (recording.value) {
     micRecorder.cancel()
     recording.value = false
@@ -182,6 +203,96 @@ function stopSpeaking() {
   voiceQueue.stop()
 }
 
+async function transcribeAndSubmit(
+  recorded: RecordedAudio,
+  options: { forceAutoSend?: boolean } = {},
+): Promise<void> {
+  const { forceAutoSend = false } = options
+  transcribing.value = true
+  sttAbort = new AbortController()
+  const signal = sttAbort.signal
+  try {
+    const autoHosted = shouldAutoUseHostedStt(props.audioInfo, hasWebGpu(), isLikelyMobileDevice())
+    const sttMode =
+      props.audioInfo?.stt && (voiceSettings.sttMode === 'hosted' || (autoHosted && !hadSavedVoiceSettings))
+        ? 'hosted'
+        : 'browser'
+    const transcript = await transcribeAudio(recorded, sttMode, signal, {
+      baseUrl: props.baseUrl,
+      hostedFallback: Boolean(props.audioInfo?.stt),
+      onStatus: (msg) => {
+        voiceStatus.value = msg
+      },
+    })
+    if (signal.aborted) return
+    if (!transcript) {
+      voiceStatus.value = handsFreeActive.value ? 'Hands-free listening…' : ''
+      return
+    }
+    voiceStatus.value = ''
+    if ((forceAutoSend || voiceSettings.autoSendVoice) && !busy.value) {
+      await send(transcript)
+    } else {
+      draft.value = draft.value ? `${draft.value.trimEnd()} ${transcript}` : transcript
+      await nextTick()
+      resizeComposer()
+      composer.value?.focus()
+    }
+  } catch (error) {
+    if (!isAbortError(error)) {
+      voiceError.value = error instanceof Error ? error.message : String(error)
+    }
+  } finally {
+    transcribing.value = false
+    sttAbort = null
+    voiceStatus.value = handsFreeActive.value ? 'Hands-free listening…' : ''
+  }
+}
+
+async function toggleHandsFree(): Promise<void> {
+  voiceError.value = ''
+  // Unlock playback synchronously inside the user tap for iOS Safari / Android Chrome.
+  voiceQueue.unlock()
+  if (handsFreeActive.value) {
+    handsFreeListener.stop()
+    handsFreeActive.value = false
+    handsFreeHearing.value = false
+    micLevel.value = 0
+    voiceStatus.value = ''
+    return
+  }
+  if (recording.value) {
+    micRecorder.cancel()
+    recording.value = false
+  }
+  try {
+    await handsFreeListener.start({
+      isTtsSpeaking: () => speaking.value,
+      isSuspended: () => transcribing.value || (busy.value && !speaking.value),
+      onLevel: (rms) => {
+        micLevel.value = Math.min(1, rms * 8)
+      },
+      onSpeechStart: (bargeIn) => {
+        handsFreeHearing.value = true
+        if (bargeIn || speaking.value) {
+          voiceQueue.stop()
+        }
+        voiceStatus.value = bargeIn ? 'Interrupted — hearing you…' : 'Hearing you…'
+      },
+      onUtterance: (recorded) => {
+        handsFreeHearing.value = false
+        void transcribeAndSubmit(recorded, { forceAutoSend: true })
+      },
+    })
+    handsFreeActive.value = true
+    voiceSettings.speakReplies = true
+    voiceStatus.value = 'Hands-free listening…'
+  } catch (error) {
+    handsFreeActive.value = false
+    voiceError.value = error instanceof Error ? error.message : 'Could not start hands-free voice mode.'
+  }
+}
+
 const HOLD_TO_TALK_MS = 350
 let micPointerDownAt = 0
 let micStartedOnPointerDown = false
@@ -189,6 +300,11 @@ let micStarting = false
 
 async function startMicRecording(): Promise<void> {
   if (recording.value || micStarting) return
+  if (handsFreeActive.value) {
+    handsFreeListener.stop()
+    handsFreeActive.value = false
+    handsFreeHearing.value = false
+  }
   micStarting = true
   try {
     await micRecorder.start((rms) => {
@@ -207,46 +323,8 @@ async function finishMicRecording(): Promise<void> {
   if (!recording.value) return
   recording.value = false
   micLevel.value = 0
-  transcribing.value = true
-  sttAbort = new AbortController()
-  const signal = sttAbort.signal
-  try {
-    const recorded = await micRecorder.stop()
-    const autoHosted = shouldAutoUseHostedStt(props.audioInfo, hasWebGpu(), isLikelyMobileDevice())
-    const sttMode =
-      props.audioInfo?.stt && (voiceSettings.sttMode === 'hosted' || (autoHosted && !hadSavedVoiceSettings))
-        ? 'hosted'
-        : 'browser'
-    const transcript = await transcribeAudio(recorded, sttMode, signal, {
-      baseUrl: props.baseUrl,
-      hostedFallback: Boolean(props.audioInfo?.stt),
-      onStatus: (msg) => {
-        voiceStatus.value = msg
-      },
-    })
-    if (signal.aborted) return
-    if (!transcript) {
-      voiceStatus.value = ''
-      return
-    }
-    voiceStatus.value = ''
-    if (voiceSettings.autoSendVoice && !busy.value) {
-      await send(transcript)
-    } else {
-      draft.value = draft.value ? `${draft.value.trimEnd()} ${transcript}` : transcript
-      await nextTick()
-      resizeComposer()
-      composer.value?.focus()
-    }
-  } catch (error) {
-    if (!isAbortError(error)) {
-      voiceError.value = error instanceof Error ? error.message : String(error)
-    }
-  } finally {
-    transcribing.value = false
-    sttAbort = null
-    voiceStatus.value = ''
-  }
+  const recorded = await micRecorder.stop()
+  await transcribeAndSubmit(recorded)
 }
 
 /** Supports both tap-to-talk (tap to start, tap again to stop) and press-and-hold (hold >= 350ms, release to send). */
@@ -764,6 +842,26 @@ async function complete(
               <option value="browser">Mic: Browser Whisper</option>
               <option value="hosted">Mic: Server Whisper</option>
             </select>
+            <label
+              class="flex items-center gap-1.5 text-xs font-medium text-text-muted"
+              title="Silence duration before hands-free mode ends an utterance and sends"
+            >
+              <span>VAD silence</span>
+              <select
+                v-model.number="voiceSettings.vadSilenceMs"
+                aria-label="Hands-free silence threshold"
+                class="rounded-lg border border-surface-border bg-surface px-1.5 py-0.5 text-base text-text outline-none transition-colors focus:border-accent sm:text-xs"
+              >
+                <option v-for="ms in VAD_SILENCE_OPTIONS_MS" :key="ms" :value="ms">{{ ms }} ms</option>
+              </select>
+            </label>
+            <label
+              class="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-text-muted"
+              title="Pause hands-free microphone detection completely while TTS is speaking (otherwise a raised barge-in threshold is used)"
+            >
+              <input v-model="voiceSettings.vadPauseWhileSpeaking" type="checkbox" class="accent-accent" />
+              Pause VAD on TTS
+            </label>
             <button
               v-if="speaking"
               class="hidden items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent transition-colors hover:border-status-danger hover:bg-status-danger/10 hover:text-status-danger sm:flex"
@@ -824,6 +922,38 @@ async function complete(
             @input="resizeComposer"
             @keydown="onKeydown"
           ></textarea>
+          <button
+            type="button"
+            data-testid="hands-free-button"
+            class="flex h-12 shrink-0 touch-none select-none items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all sm:h-11 sm:rounded-xl"
+            :class="
+              handsFreeHearing
+                ? 'border-status-success bg-status-success/15 text-status-success'
+                : handsFreeActive
+                  ? 'border-accent bg-accent text-surface'
+                  : 'border-surface-border bg-surface-raised text-text-secondary hover:border-accent hover:text-accent'
+            "
+            :aria-pressed="handsFreeActive"
+            :title="
+              handsFreeActive
+                ? 'Stop hands-free continuous voice listening'
+                : 'Start hands-free continuous listening with VAD and barge-in'
+            "
+            @click="toggleHandsFree"
+          >
+            <span
+              class="h-2 w-2 rounded-full"
+              :class="
+                handsFreeHearing
+                  ? 'animate-ping bg-status-success'
+                  : handsFreeActive
+                    ? 'animate-pulse bg-surface'
+                    : 'bg-text-muted'
+              "
+            ></span>
+            <span class="hidden sm:inline">{{ handsFreeActive ? (handsFreeHearing ? 'Hearing…' : 'Hands-free on') : 'Hands-free' }}</span>
+            <span class="sm:hidden">{{ handsFreeActive ? 'Auto' : 'Auto' }}</span>
+          </button>
           <button
             type="button"
             data-testid="mic-button"

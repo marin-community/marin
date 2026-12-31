@@ -18,9 +18,12 @@ import {
   selectRecordingMimeType,
   shouldAutoUseHostedStt,
   TRANSFORMERS_ESM_URL,
+  VAD_SILENCE_OPTIONS_MS,
+  VadStateMachine,
   WHISPER_MODEL_ID,
   WHISPER_MODEL_REVISION,
   type SttBackendMode,
+  type VadOptions,
 } from './voice_config'
 
 export {
@@ -36,9 +39,12 @@ export {
   saveVoiceSettings,
   selectRecordingMimeType,
   shouldAutoUseHostedStt,
+  VAD_SILENCE_OPTIONS_MS,
+  VadStateMachine,
   WHISPER_MODEL_ID,
   WHISPER_MODEL_REVISION,
   type SttBackendMode,
+  type VadOptions,
   type VoiceSettings,
 } from './voice_config'
 
@@ -271,6 +277,171 @@ export class MicRecorder {
     this.stream = null
     this.recordedBlobs = []
     this.fallbackChunks = []
+  }
+}
+
+export interface HandsFreeCallbacks {
+  isTtsSpeaking: () => boolean
+  isSuspended?: () => boolean
+  onSpeechStart: (bargeIn: boolean) => void
+  onUtterance: (recorded: RecordedAudio) => void
+  onLevel?: (rms: number) => void
+}
+
+const PRE_ROLL_SECONDS = 0.4
+
+/** Continuous hands-free microphone listener with speech-band VAD, pre-roll ring buffer, and echo protection. */
+export class HandsFreeListener {
+  private stream: MediaStream | null = null
+  private context: AudioContext | null = null
+  private source: MediaStreamAudioSourceNode | null = null
+  private filter: BiquadFilterNode | null = null
+  private processor: ScriptProcessorNode | null = null
+  private vad: VadStateMachine
+  private callbacks: HandsFreeCallbacks | null = null
+  private preRollChunks: Float32Array[] = []
+  private preRollSamples = 0
+  private utteranceChunks: Float32Array[] = []
+  private utteranceStartedAt = 0
+  private sourceSampleRate = 48000
+  private active = false
+
+  constructor(options: VadOptions = {}) {
+    this.vad = new VadStateMachine(options)
+  }
+
+  configure(options: Pick<VadOptions, 'silenceMs' | 'pauseWhileSpeaking'>): void {
+    this.vad.configure(options)
+  }
+
+  isRunning(): boolean {
+    return this.active
+  }
+
+  async start(callbacks: HandsFreeCallbacks): Promise<void> {
+    if (this.active) return
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      throw new Error('Hands-free microphone access requires HTTPS (or localhost).')
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone access requires a browser with MediaDevices support over HTTPS.')
+    }
+    this.callbacks = callbacks
+    this.preRollChunks = []
+    this.preRollSamples = 0
+    this.utteranceChunks = []
+    this.vad.reset()
+
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    })
+    const ctx = createAudioContext()
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => {})
+    this.context = ctx
+    this.sourceSampleRate = ctx.sampleRate
+    this.source = ctx.createMediaStreamSource(this.stream)
+    // Band-pass around human speech (300–3400 Hz) so low rumble and fan hiss do not trigger VAD.
+    this.filter = ctx.createBiquadFilter()
+    this.filter.type = 'bandpass'
+    this.filter.frequency.value = 1200
+    this.filter.Q.value = 0.7
+    this.processor = ctx.createScriptProcessor(2048, 1, 1)
+    const maxPreRollSamples = Math.round(this.sourceSampleRate * PRE_ROLL_SECONDS)
+
+    this.processor.onaudioprocess = (event) => {
+      if (!this.active || !this.callbacks) return
+      const input = event.inputBuffer.getChannelData(0)
+      const copy = new Float32Array(input.length)
+      copy.set(input)
+
+      let sum = 0
+      for (let i = 0; i < copy.length; i++) sum += copy[i] * copy[i]
+      const rms = Math.sqrt(sum / copy.length)
+      this.callbacks.onLevel?.(rms)
+
+      if (this.callbacks.isSuspended?.()) {
+        if (this.vad.isSpeakingUtterance()) {
+          this.vad.reset()
+          this.utteranceChunks = []
+        }
+        return
+      }
+
+      const nowMs = performance.now()
+      const ttsPlaying = this.callbacks.isTtsSpeaking()
+      const ev = this.vad.step(rms, nowMs, ttsPlaying)
+
+      if (ev.kind === 'speech_start') {
+        this.utteranceStartedAt = Date.now()
+        this.utteranceChunks = [...this.preRollChunks, copy]
+        this.preRollChunks = []
+        this.preRollSamples = 0
+        this.callbacks.onSpeechStart(ev.bargeIn)
+        return
+      }
+
+      if (ev.kind === 'speech_end') {
+        this.utteranceChunks.push(copy)
+        const raw = concatFloat32(this.utteranceChunks)
+        this.utteranceChunks = []
+        const pcm16k = resampleMono(raw, this.sourceSampleRate, TARGET_STT_SAMPLE_RATE)
+        const durationMs = Math.max(Date.now() - this.utteranceStartedAt, Math.round((pcm16k.length / TARGET_STT_SAMPLE_RATE) * 1000))
+        const wav = encodeWavBlob(pcm16k, TARGET_STT_SAMPLE_RATE)
+        this.callbacks.onUtterance({
+          blob: wav,
+          mimeType: 'audio/wav',
+          filename: 'handsfree.wav',
+          durationMs,
+          pcm16k,
+        })
+        return
+      }
+
+      if (this.vad.isSpeakingUtterance()) {
+        this.utteranceChunks.push(copy)
+      } else {
+        this.preRollChunks.push(copy)
+        this.preRollSamples += copy.length
+        while (this.preRollSamples > maxPreRollSamples && this.preRollChunks.length > 1) {
+          const dropped = this.preRollChunks.shift()!
+          this.preRollSamples -= dropped.length
+        }
+      }
+    }
+
+    this.source.connect(this.filter)
+    this.filter.connect(this.processor)
+    // Connect through a zero-gain node so ScriptProcessorNode ticks without echoing mic to speakers.
+    const sink = ctx.createGain()
+    sink.gain.value = 0
+    this.processor.connect(sink)
+    sink.connect(ctx.destination)
+    this.active = true
+  }
+
+  stop(): void {
+    this.active = false
+    this.callbacks = null
+    this.vad.reset()
+    this.processor?.disconnect()
+    this.filter?.disconnect()
+    this.source?.disconnect()
+    this.stream?.getTracks().forEach((track) => track.stop())
+    const ctx = this.context
+    this.processor = null
+    this.filter = null
+    this.source = null
+    this.stream = null
+    this.context = null
+    this.preRollChunks = []
+    this.preRollSamples = 0
+    this.utteranceChunks = []
+    if (ctx) void ctx.close().catch(() => {})
   }
 }
 

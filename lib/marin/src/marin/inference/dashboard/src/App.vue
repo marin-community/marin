@@ -19,13 +19,31 @@ import {
   sharedChatSnapshot,
   sharedChatUrl,
 } from './lib/shared_chat'
-import { loadConversations, loadParams, newConversation as createConversation, newId, saveConversations, saveParams } from './lib/storage'
+import {
+  defaultMaxTokensForContext,
+  hasCustomMaxTokens,
+  loadConversations,
+  loadParams,
+  loadSidebarOpen,
+  newConversation as createConversation,
+  newId,
+  saveConversations,
+  saveParams,
+  saveSidebarOpen,
+} from './lib/storage'
 import type { Conversation } from './lib/types'
 
 const { info, status, model } = useServing()
 
+const userCustomizedMaxTokens = ref(hasCustomMaxTokens())
 const params = reactive(loadParams())
 watch(params, () => saveParams(params))
+watch(
+  () => params.maxTokens,
+  (val, prev) => {
+    if (prev !== undefined && val !== prev) userCustomizedMaxTokens.value = true
+  },
+)
 
 const conversations = ref<Conversation[]>(loadConversations())
 const initialHash = window.location.hash
@@ -50,8 +68,10 @@ const compareSettings = reactive({
 })
 const settingsTarget = computed(() => mode.value === 'compare' ? compareSettings : active.value)
 const showParams = ref(false)
-// Below the md breakpoint the history panel is an overlay drawer.
-const showHistory = ref(false)
+// Collapsed by default on mobile (<768 px), expanded on desktop; remembered in localStorage.
+const defaultSidebarOpen = typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+const showHistory = ref(loadSidebarOpen(defaultSidebarOpen))
+watch(showHistory, (open) => saveSidebarOpen(open))
 const shareState = ref<'idle' | 'sharing' | 'copied' | 'ready' | 'failed'>('idle')
 const sharedUrl = ref<string | null>(null)
 const sharedUrlInput = ref<HTMLInputElement | null>(null)
@@ -98,6 +118,9 @@ watch(info, (loaded) => {
   if (loaded.display_name) document.title = `${loaded.display_name} · marin serve`
   if (loaded.default_system_prompt && !active.value.messages.length && !active.value.system) {
     active.value.system = loaded.default_system_prompt
+  }
+  if (!userCustomizedMaxTokens.value && loaded.max_model_len) {
+    params.maxTokens = defaultMaxTokensForContext(loaded.max_model_len)
   }
 })
 
@@ -153,16 +176,20 @@ function persist() {
   saveConversations(conversations.value)
 }
 
+function closeHistoryOnMobile() {
+  if (typeof window !== 'undefined' && window.innerWidth < 768) showHistory.value = false
+}
+
 function newConversation() {
   if (active.value.messages.length) persist()
   active.value = createConversation(model.value, info.value?.default_system_prompt ?? '')
-  showHistory.value = false
+  closeHistoryOnMobile()
 }
 
 function selectConversation(id: string) {
   const found = conversations.value.find((c) => c.id === id)
   if (found) active.value = found
-  showHistory.value = false
+  closeHistoryOnMobile()
 }
 
 function removeConversation(id: string) {
@@ -175,7 +202,7 @@ function clearHistory() {
   conversations.value = []
   saveConversations([])
   active.value = createConversation(model.value, info.value?.default_system_prompt ?? '')
-  showHistory.value = false
+  closeHistoryOnMobile()
 }
 </script>
 
@@ -187,11 +214,12 @@ function clearHistory() {
         v-if="mode !== 'compare'"
         :conversations="sorted"
         :active-id="active.id"
-        :mobile-open="showHistory"
+        :open="showHistory"
         @select="selectConversation"
         @new="newConversation"
         @remove="removeConversation"
         @clear="clearHistory"
+        @close="showHistory = false"
       />
       <main class="@container flex min-w-0 flex-1 flex-col">
         <!-- Breakpoints here use the main column width (@container), not the viewport,
@@ -199,13 +227,17 @@ function clearHistory() {
         <div class="flex shrink-0 items-center gap-1 border-b border-surface-border px-2 @lg:px-4">
           <button
             v-if="mode !== 'compare'"
-            class="mr-1 shrink-0 rounded-lg px-2 py-1 text-text-muted transition-colors hover:text-text md:hidden"
+            data-testid="sidebar-toggle"
+            class="mr-1 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs text-text-muted transition-colors hover:text-text"
             :class="{ 'bg-surface-sunken text-text': showHistory }"
-            title="Conversation history"
+            :title="showHistory ? 'Hide chat history' : 'Show chat history'"
+            :aria-label="showHistory ? 'Hide chat history' : 'Show chat history'"
+            :aria-expanded="showHistory"
             @click="showHistory = !showHistory"
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M4 6h16M4 12h16M4 18h10" />
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
             </svg>
           </button>
           <div class="flex min-w-0 flex-1 overflow-x-auto">

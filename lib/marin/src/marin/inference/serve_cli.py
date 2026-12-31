@@ -133,6 +133,7 @@ def local(
     audio_device: str,
     max_pending_tts: int,
     tts_target_rtf: float,
+    audio_dedicated_host: bool,
     levanter_expert_parallel_size: int,
 ) -> None:
     """Start one inference server on the current host."""

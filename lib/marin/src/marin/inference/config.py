@@ -312,6 +312,7 @@ class AudioSidecarConfig:
     max_pending_tts: int = DEFAULT_AUDIO_MAX_PENDING_TTS
     tts_target_rtf: float | None = DEFAULT_AUDIO_TTS_TARGET_RTF
     cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS
+    dedicated_task: bool = False
     extra_requirements: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:

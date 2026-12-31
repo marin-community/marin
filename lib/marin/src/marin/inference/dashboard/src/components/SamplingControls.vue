@@ -23,7 +23,7 @@ const customInstructions = defineModel<string>('customInstructions', { default: 
         min="1"
         step="1"
         title="Maximum output tokens generated for each response"
-        class="w-24 rounded-lg border border-surface-border bg-surface px-2 py-1.5 text-sm text-text outline-none transition-colors focus:border-accent"
+        class="w-24 rounded-lg border border-surface-border bg-surface px-2 py-1.5 text-base text-text outline-none transition-colors focus:border-accent sm:text-sm"
       />
     </label>
     <label class="flex flex-col gap-1 text-xs text-text-muted">

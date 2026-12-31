@@ -207,6 +207,8 @@ def run_audio_sidecar(
     env, effective_device = _subprocess_env_for_device(config.device, cpu_threads=config.cpu_threads)
     cmd = build_audio_sidecar_command(config, host=host, port=listen_port, effective_device=effective_device)
     base_url = f"http://{host}:{listen_port}"
+    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    probe_url = f"http://{probe_host}:{listen_port}"
     logger.info(
         "Starting audio sidecar on %s (tts=%s stt=%s device=%s cuda_visible=%s "
         "max_pending=%d target_rtf=%s cpu_threads=%d)",
@@ -220,13 +222,13 @@ def run_audio_sidecar(
         config.cpu_threads,
     )
     process = subprocess.Popen(cmd, env=env, start_new_session=True)
-    sidecar = RunningAudioSidecar(base_url=base_url, process=process, config=config)
+    sidecar = RunningAudioSidecar(base_url=probe_url, process=process, config=config)
     try:
         deadline = Deadline.from_seconds(config.startup_timeout_seconds)
         while True:
             sidecar.check_alive()
             try:
-                resp = requests.get(f"{base_url}/health", timeout=2.0)
+                resp = requests.get(f"{probe_url}/health", timeout=2.0)
                 if resp.status_code == 200:
                     logger.info("Audio sidecar ready at %s: %s", base_url, resp.json())
                     break

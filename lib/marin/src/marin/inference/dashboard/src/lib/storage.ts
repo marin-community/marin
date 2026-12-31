@@ -1,15 +1,52 @@
 import { ThinkingMode } from './chat_template'
+import { DEFAULT_MAX_TOKENS, defaultMaxTokensForContext } from './voice_config'
 import type { Conversation, SamplingParams } from './types'
 
+export { DEFAULT_MAX_TOKENS, defaultMaxTokensForContext }
+
 const CONVERSATIONS_KEY = 'marin-serve:conversations:v1'
-const PARAMS_KEY = 'marin-serve:params:v1'
+const PARAMS_KEY = 'marin-serve:params:v2'
+const LEGACY_PARAMS_KEY = 'marin-serve:params:v1'
+const SIDEBAR_OPEN_KEY = 'marin-serve:sidebar-open:v1'
 const MAX_CONVERSATIONS = 100
+
+const LEGACY_DEFAULT_MAX_TOKENS = 1024
 
 export const DEFAULT_PARAMS: SamplingParams = {
   temperature: 0.7,
-  maxTokens: 1024,
+  maxTokens: DEFAULT_MAX_TOKENS,
   topP: 1.0,
   maxToolRounds: 0,
+}
+
+export function loadSidebarOpen(defaultOpen: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_OPEN_KEY)
+    if (raw === 'true') return true
+    if (raw === 'false') return false
+    return defaultOpen
+  } catch {
+    return defaultOpen
+  }
+}
+
+export function saveSidebarOpen(open: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_OPEN_KEY, String(open))
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function hasCustomMaxTokens(): boolean {
+  try {
+    const raw = localStorage.getItem(PARAMS_KEY)
+    if (!raw) return false
+    const parsed = JSON.parse(raw)
+    return typeof parsed?.maxTokens === 'number' && parsed.maxTokens !== DEFAULT_MAX_TOKENS
+  } catch {
+    return false
+  }
 }
 
 export function newId(): string {
@@ -68,7 +105,17 @@ export function saveConversations(conversations: Conversation[]): void {
 export function loadParams(): SamplingParams {
   try {
     const raw = localStorage.getItem(PARAMS_KEY)
-    return raw ? { ...DEFAULT_PARAMS, ...JSON.parse(raw) } : { ...DEFAULT_PARAMS }
+    if (raw) return { ...DEFAULT_PARAMS, ...JSON.parse(raw) }
+    const legacy = localStorage.getItem(LEGACY_PARAMS_KEY)
+    if (legacy) {
+      const parsed = JSON.parse(legacy)
+      const upgradedMaxTokens =
+        typeof parsed?.maxTokens === 'number' && parsed.maxTokens !== LEGACY_DEFAULT_MAX_TOKENS
+          ? parsed.maxTokens
+          : DEFAULT_MAX_TOKENS
+      return { ...DEFAULT_PARAMS, ...parsed, maxTokens: upgradedMaxTokens }
+    }
+    return { ...DEFAULT_PARAMS }
   } catch {
     return { ...DEFAULT_PARAMS }
   }

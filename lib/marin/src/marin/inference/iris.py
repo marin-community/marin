@@ -498,6 +498,61 @@ def _gpus_per_task_for_iris(iris: IrisConfig) -> int:
     return iris.worker_resources.chip_count() if iris.worker_resources.device.kind == "gpu" else 0
 
 
+def _dedicated_audio_endpoint_name() -> str:
+    job_info = get_job_info()
+    if job_info is None:
+        raise RuntimeError("Dedicated audio task requires an Iris job")
+    endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
+    return f"{endpoint_namespace}-audio"
+
+
+def _wait_for_dedicated_audio_endpoint(
+    audio: AudioSidecarConfig,
+    check_alive: Callable[[], None],
+) -> str:
+    """Resolve and health-check the dedicated audio task registered inside the same Iris job."""
+    audio_endpoint = _dedicated_audio_endpoint_name()
+    deadline = Deadline.from_seconds(audio.startup_timeout_seconds)
+    while True:
+        check_alive()
+        deadline.raise_if_expired(
+            f"Dedicated audio task endpoint {audio_endpoint!r} did not become healthy within "
+            f"{audio.startup_timeout_seconds}s"
+        )
+        try:
+            address = iris_ctx().client.resolve_endpoint(audio_endpoint).rstrip("/")
+            response = requests.get(f"{address}/health", timeout=5.0)
+            if response.status_code == 200:
+                logger.info("Connected to dedicated audio host at %s: %s", address, response.json())
+                return address
+        except (requests.RequestException, ConnectError):
+            pass
+        time.sleep(1.0)
+
+
+def _run_dedicated_audio_task(service: IrisServiceConfig) -> None:
+    """Run the audio sidecar on its own dedicated GPU host inside a multi-host Iris job."""
+    assert service.audio is not None
+    job_info = get_job_info()
+    if job_info is None:
+        raise RuntimeError("Dedicated audio task requires an Iris job")
+    audio_port = job_info.ports.get("http")
+    # Dedicated host owns its GPU exclusively: run unthrottled on cuda:0 with ample CPU threads.
+    dedicated_cfg = replace(
+        service.audio,
+        device="cuda:0" if service.audio.device == "auto" else service.audio.device,
+        tts_target_rtf=None,
+        cpu_threads=max(service.audio.cpu_threads, 8),
+    )
+    audio_endpoint = _dedicated_audio_endpoint_name()
+    with run_audio_sidecar(dedicated_cfg, host="0.0.0.0", port=audio_port) as sidecar:
+        listen_port = int(sidecar.base_url.rsplit(":", 1)[1])
+        advertise_url = f"http://{job_info.advertise_host}:{listen_port}"
+        with iris_ctx().registry.registered(audio_endpoint, advertise_url):
+            logger.info("Registered dedicated audio host %s -> %s", audio_endpoint, advertise_url)
+            _block_until_timeout(sidecar.check_alive, service.timeout_hours)
+
+
 @contextlib.contextmanager
 def _audio_sidecar_context(
     audio: AudioSidecarConfig | None,
@@ -505,9 +560,13 @@ def _audio_sidecar_context(
     *,
     iris: IrisConfig | None = None,
 ) -> Iterator[tuple[str | None, Callable[[], None]]]:
-    """Start the optional audio sidecar and compose its liveness check with ``check_alive``."""
+    """Start or connect to the optional audio sidecar and compose its liveness check."""
     if audio is None:
         yield None, check_alive
+        return
+    if audio.dedicated_task:
+        audio_url = _wait_for_dedicated_audio_endpoint(audio, check_alive)
+        yield audio_url, check_alive
         return
     resolved_audio = audio
     if audio.device == "auto" and iris is not None:
@@ -768,6 +827,15 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     geometry = service.iris.serving_geometry
     assert geometry is not None
     assert isinstance(service.engine, VllmEngineConfig)
+    job_info = get_job_info()
+    if (
+        service.audio is not None
+        and service.audio.dedicated_task
+        and job_info is not None
+        and job_info.task_index == geometry.task_count
+    ):
+        _run_dedicated_audio_task(service)
+        return
     model, num_chips = _resolved_model(service.model, service.iris)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
     # Followers that finish staging before the leader wait for its coordinator. The leader's

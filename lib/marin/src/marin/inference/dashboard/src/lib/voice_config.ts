@@ -2,6 +2,22 @@
 
 import type { AudioVoiceInfo, ServingAudioInfo } from './types'
 
+export const DEFAULT_MAX_TOKENS = 4096
+const FALLBACK_MAX_TOKENS_2X = 2048
+const DEFAULT_PROMPT_HEADROOM = 1024
+
+/** Pick 4x default maxTokens (4096), falling back to 2x (2048) if 4x would exceed served context minus prompt headroom. */
+export function defaultMaxTokensForContext(
+  maxModelLen: number | null | undefined,
+  promptHeadroom = DEFAULT_PROMPT_HEADROOM,
+): number {
+  if (!maxModelLen || maxModelLen <= 0) return DEFAULT_MAX_TOKENS
+  const available = maxModelLen - promptHeadroom
+  if (available >= DEFAULT_MAX_TOKENS) return DEFAULT_MAX_TOKENS
+  if (available >= FALLBACK_MAX_TOKENS_2X) return FALLBACK_MAX_TOKENS_2X
+  return Math.max(256, Math.min(FALLBACK_MAX_TOKENS_2X, available))
+}
+
 export const WHISPER_MODEL_ID = 'onnx-community/whisper-large-v3-turbo'
 export const WHISPER_MODEL_REVISION = '20ccdf3fb3c2a33b7f66a4da0ce50b4b1c2db0c0'
 
@@ -29,7 +45,13 @@ export interface VoiceSettings {
   voiceId: string
   sttMode: SttBackendMode
   autoSendVoice: boolean
+  /** End-of-utterance silence duration in milliseconds for hands-free VAD mode. */
+  vadSilenceMs: number
+  /** When true, pause VAD completely while TTS is playing instead of using a raised barge-in threshold. */
+  vadPauseWhileSpeaking: boolean
 }
+
+export const VAD_SILENCE_OPTIONS_MS = [500, 700, 800, 900, 1200, 1500] as const
 
 export function hasSavedVoiceSettings(): boolean {
   try {
@@ -45,6 +67,8 @@ export function loadVoiceSettings(): VoiceSettings {
     voiceId: '',
     sttMode: 'browser',
     autoSendVoice: true,
+    vadSilenceMs: 800,
+    vadPauseWhileSpeaking: false,
   }
   try {
     const raw = localStorage.getItem(VOICE_SETTINGS_KEY)
@@ -120,6 +144,129 @@ export function shouldAutoUseHostedStt(
 ): boolean {
   if (!audioInfo?.stt) return false
   return isMobile || !webGpuAvailable
+}
+
+export interface VadOptions {
+  silenceMs?: number
+  speechStartMs?: number
+  bargeInSpeechStartMs?: number
+  baseThreshold?: number
+  noiseMultiplier?: number
+  bargeInMultiplier?: number
+  postTtsGuardMs?: number
+  pauseWhileSpeaking?: boolean
+  maxUtteranceMs?: number
+}
+
+export type VadEvent =
+  | { kind: 'none' }
+  | { kind: 'speech_start'; bargeIn: boolean }
+  | { kind: 'speech_end' }
+
+/** Adaptive speech-band voice activity detector with echo-tail guard and barge-in hysteresis. */
+export class VadStateMachine {
+  private silenceMs: number
+  private speechStartMs: number
+  private bargeInSpeechStartMs: number
+  private baseThreshold: number
+  private noiseMultiplier: number
+  private bargeInMultiplier: number
+  private postTtsGuardMs: number
+  private pauseWhileSpeaking: boolean
+  private maxUtteranceMs: number
+
+  private state: 'idle' | 'speaking' = 'idle'
+  private noiseFloor = 0.004
+  private aboveSince: number | null = null
+  private silentSince: number | null = null
+  private speechStartedAt = 0
+  private wasSpeaking = false
+  private lastTtsEndedAt = -Infinity
+
+  constructor(options: VadOptions = {}) {
+    this.silenceMs = options.silenceMs ?? 800
+    this.speechStartMs = options.speechStartMs ?? 140
+    this.bargeInSpeechStartMs = options.bargeInSpeechStartMs ?? 280
+    this.baseThreshold = options.baseThreshold ?? 0.018
+    this.noiseMultiplier = options.noiseMultiplier ?? 2.6
+    this.bargeInMultiplier = options.bargeInMultiplier ?? 3.5
+    this.postTtsGuardMs = options.postTtsGuardMs ?? 300
+    this.pauseWhileSpeaking = options.pauseWhileSpeaking ?? false
+    this.maxUtteranceMs = options.maxUtteranceMs ?? 30000
+  }
+
+  configure(options: Pick<VadOptions, 'silenceMs' | 'pauseWhileSpeaking'>): void {
+    if (options.silenceMs !== undefined) this.silenceMs = Math.max(300, Math.min(3000, options.silenceMs))
+    if (options.pauseWhileSpeaking !== undefined) this.pauseWhileSpeaking = options.pauseWhileSpeaking
+  }
+
+  reset(): void {
+    this.state = 'idle'
+    this.aboveSince = null
+    this.silentSince = null
+    this.speechStartedAt = 0
+  }
+
+  isSpeakingUtterance(): boolean {
+    return this.state === 'speaking'
+  }
+
+  step(rms: number, nowMs: number, ttsPlaying: boolean): VadEvent {
+    if (this.wasSpeaking && !ttsPlaying) {
+      this.lastTtsEndedAt = nowMs
+    }
+    this.wasSpeaking = ttsPlaying
+
+    if (this.state === 'idle') {
+      if (ttsPlaying && this.pauseWhileSpeaking) {
+        this.aboveSince = null
+        return { kind: 'none' }
+      }
+      if (!ttsPlaying && nowMs - this.lastTtsEndedAt < this.postTtsGuardMs) {
+        this.aboveSince = null
+        return { kind: 'none' }
+      }
+
+      const normalThreshold = Math.max(this.baseThreshold, this.noiseFloor * this.noiseMultiplier)
+      const threshold = ttsPlaying ? normalThreshold * this.bargeInMultiplier : normalThreshold
+      const onsetMs = ttsPlaying ? this.bargeInSpeechStartMs : this.speechStartMs
+
+      if (rms >= threshold) {
+        if (this.aboveSince === null) this.aboveSince = nowMs
+        if (nowMs - this.aboveSince >= onsetMs) {
+          this.state = 'speaking'
+          this.speechStartedAt = nowMs
+          this.silentSince = null
+          this.aboveSince = null
+          return { kind: 'speech_start', bargeIn: ttsPlaying }
+        }
+      } else {
+        this.aboveSince = null
+        if (!ttsPlaying) {
+          // Adapt ambient noise floor slowly during quiet non-TTS frames.
+          this.noiseFloor = this.noiseFloor * 0.96 + Math.min(rms, this.baseThreshold) * 0.04
+        }
+      }
+      return { kind: 'none' }
+    }
+
+    // Active user utterance: wait for sustained silence (with hysteresis) or max length.
+    const endThreshold = Math.max(this.baseThreshold * 0.75, this.noiseFloor * (this.noiseMultiplier * 0.75))
+    if (nowMs - this.speechStartedAt >= this.maxUtteranceMs) {
+      this.reset()
+      return { kind: 'speech_end' }
+    }
+    if (rms < endThreshold) {
+      if (this.silentSince === null) this.silentSince = nowMs
+      if (nowMs - this.silentSince >= this.silenceMs) {
+        this.reset()
+        return { kind: 'speech_end' }
+      }
+    } else {
+      this.silentSince = null
+    }
+    return { kind: 'none' }
+  }
 }
 
 /** Encode mono Float32 samples into a standard 16-bit PCM WAV Blob. */

@@ -151,6 +151,12 @@ def audio_sidecar_options(command):
     """Attach the shared co-located TTS/STT sidecar options to a Click command."""
     options = (
         click.option(
+            "--audio-dedicated-host",
+            is_flag=True,
+            default=False,
+            help="Run the audio sidecar on its own dedicated host task in the same Iris job (zero LLM contention).",
+        ),
+        click.option(
             "--tts-target-rtf",
             type=float,
             default=DEFAULT_AUDIO_TTS_TARGET_RTF,
@@ -215,6 +221,7 @@ def build_audio_sidecar_config(
     audio_device: str = DEFAULT_AUDIO_DEVICE,
     max_pending_tts: int = DEFAULT_AUDIO_MAX_PENDING_TTS,
     tts_target_rtf: float | None = DEFAULT_AUDIO_TTS_TARGET_RTF,
+    audio_dedicated_host: bool = False,
 ) -> AudioSidecarConfig | None:
     """Validate CLI audio flags into an ``AudioSidecarConfig``, or None when audio is off."""
     resolved_tts_model = tts_model or (DEFAULT_TTS_MODEL if tts else None)
@@ -229,6 +236,7 @@ def build_audio_sidecar_config(
             device=audio_device,
             max_pending_tts=max_pending_tts,
             tts_target_rtf=normalized_rtf,
+            dedicated_task=audio_dedicated_host,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -798,6 +806,7 @@ def main(
     audio_device: str,
     max_pending_tts: int,
     tts_target_rtf: float,
+    audio_dedicated_host: bool,
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
@@ -905,6 +914,10 @@ def main(
     )
     worker_regions = [ANY_REGION] if brokered else None
     if plan.gpu_count is not None:
+        base_replicas = geometry.task_count if geometry is not None else 1
+        extra_audio_host = (
+            1 if (audio_dedicated_host and (tts or tts_model or stt_model) and geometry is not None) else 0
+        )
         worker_resources = ResourceConfig.with_gpu(
             plan.gpu_type or "H100",
             count=plan.gpu_count,
@@ -913,7 +926,7 @@ def main(
             disk=disk,
             image=task_image,
             regions=worker_regions,
-            replicas=geometry.task_count if geometry is not None else 1,
+            replicas=base_replicas + extra_audio_host,
             preemptible=preemptible,
         )
     else:
@@ -963,6 +976,7 @@ def main(
         audio_device=audio_device,
         max_pending_tts=max_pending_tts,
         tts_target_rtf=tts_target_rtf,
+        audio_dedicated_host=audio_dedicated_host,
     )
 
     service = IrisServiceConfig(
