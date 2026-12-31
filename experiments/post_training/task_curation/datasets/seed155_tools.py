@@ -237,7 +237,6 @@ def convert_zinc(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
         resources=ResourceGroups(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        # Use the declared RDKit image when grading a newly curated TaskSpec.
         grader=VerifyitGrader(
             mode="smiles",
             parameters={"heavy_atom_formula": formula, "require_canonical": True},
