@@ -50,10 +50,9 @@ checkpoint root.
 
 Before a large launch, run a smoke through the same strategy, artifact handoffs, and role geometry.
 Confirm the runtime contains the required backend fixes and that host resources, credentials,
-context budget, checkpoint/export policy, and W&B identity are explicit. On CoreWeave Iris, prefer
-OpenBao `--secret-ref` (for example launching under `iris job run --secret-behavior isolate --secret-ref ...`,
-which child RL jobs inherit server-side — see `lib/iris/docs/secrets.md#openbao-secret-references`),
-with local `RIGGING_SECRETS_DIR` as fallback for direct workstation launches.
+context budget, checkpoint/export policy, and W&B identity are explicit. On CoreWeave Iris, pass
+[`--secret-ref`](../../../lib/iris/docs/secrets.md#openbao-secret-references) directly to the RL launcher
+for each OpenBao entry. For a direct workstation launch, you can also use a local `RIGGING_SECRETS_DIR`.
 
 ## Submit and observe
 
@@ -65,6 +64,11 @@ uv run python -m experiments.<module> --version YYYY.MM.DD <selection-options> -
 
 Choose the terminal stage explicitly when a main offers one. For example, use `--stage rl` when the
 request is only to train; a default evaluation stage may add downstream GPU work.
+
+For a direct launch, add `--tracking-gh-issue marin-community/marin#<issue>` if the experiment has an issue.
+If you use `iris job run`, put `--tracking-category rl`, `--description`, and the optional issue flag before `--`.
+The inner RL command rejects these flags with `--run`. For OpenBao, also put
+`--secret-behavior isolate --secret-ref <path>` on the outer command.
 
 For a live submission or inspection, use `use-iris`. Record the coordinator ID, child job ID,
 artifact version, Marin provenance, and topology in the task's durable surface. Verify all expected
