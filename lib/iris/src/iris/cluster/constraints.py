@@ -394,39 +394,19 @@ def available_key(token: str) -> str:
     return f"{AVAILABLE_PREFIX}{token.strip().lower()}"
 
 
-def required_resource_amounts(resources: job_pb2.ResourceSpecProto, replicas: int) -> dict[str, int]:
-    """Free-capacity amounts a whole job needs from a single peer backend, per token.
+def peer_availability_gate(resources: job_pb2.ResourceSpecProto, replicas: int) -> list[Constraint]:
+    """Require the chips and CPU millicores for all replicas of a concrete GPU variant."""
+    gpu = resources.device.gpu
+    if not gpu.variant or gpu.variant == AUTO_DEVICE_VARIANT:
+        return []
 
-    A federated root job runs entirely on one peer, so its requirement is the sum
-    over all its replicas in GPU chips and CPU millicores. Returns an empty map for
-    CPU jobs, an ``auto`` variant (no concrete token to match), or TPU (peers do not
-    advertise TPU-slice availability in v1) — those carry no availability gate and
-    fall back to shape-only peer eligibility, exactly as today.
-    """
-    device = resources.device
-    variant = get_device_variant(device)
-    if not variant or variant == AUTO_DEVICE_VARIANT:
-        return {}
-    if get_device_type_enum(device) != DeviceType.GPU:
-        return {}
     replicas = max(1, replicas)
-    amounts = {variant.strip().lower(): replicas * (device.gpu.count or 1)}
+    amounts = {gpu.variant.strip().lower(): replicas * (gpu.count or 1)}
     if resources.cpu_millicores:
         amounts[CPU_MILLICORES] = replicas * resources.cpu_millicores
-    return amounts
-
-
-def peer_availability_gate(resources: job_pb2.ResourceSpecProto, replicas: int) -> list[Constraint]:
-    """The ``ge(available:<token>, amount)`` constraints a peer backend must satisfy to host the job.
-
-    One ``GE`` constraint per gated resource token, its threshold the whole job's
-    requirement (:func:`required_resource_amounts`). Empty for a job with no gated
-    resource (plain CPU/TPU). The threshold is evaluated against a backend's advertised
-    ``available:<token>`` amount like any other constraint (:func:`evaluate_constraint`).
-    """
     return [
         Constraint.create(key=available_key(token), op=ConstraintOp.GE, value=amount)
-        for token, amount in required_resource_amounts(resources, replicas).items()
+        for token, amount in amounts.items()
     ]
 
 

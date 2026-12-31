@@ -2451,28 +2451,7 @@ class ClusterState:
             self._node_pools = list(node_pools)
 
     def capacity_on_gpu_nodes(self, resource: str, priority_class_names: dict[int, str]) -> DeviceCapacity:
-        """Approximate free vs. total chips or CPU on GPU nodes, split by holder priority.
-
-        Best-effort federation availability hint inferred from the last periodic
-        kubectl sync (no extra kubectl call): total capacity allocatable
-        across GPU nodes, with the free count subtracting what *admitted* pods request.
-        Counts GPUs on all nodes (GPU nodes are commonly tainted, and a taint a GPU
-        pod tolerates does not make the GPU unavailable).
-
-        Admitted means Kueue released the pod's scheduling gate — it has reserved the
-        quota, whether or not the pod is bound to a node yet. A still-gated pod is
-        waiting in the peer's queue and holds nothing, so it neither reduces the free
-        count nor appears in the band split; counting it made a cluster with a long
-        queue advertise nothing free and kept federated work out of it.
-
-        ``held_by_band`` attributes each admitted pod's request to the ``PriorityBand``
-        whose configured PriorityClass it carries, so a parent can see which of the
-        held resources a higher-priority job would reclaim. A pod carrying no known class
-        is dropped from the split (still counted as held) — it cannot be preempted on
-        a band the parent can reason about.
-
-        Deliberately imperfect — it lags the sync and ignores per-node packing,
-        which federation routing tolerates (the peer's own Kueue is the backstop)."""
+        """Estimate free and total GPU or CPU capacity on GPU nodes, splitting held capacity by priority."""
         band_by_class = {name: band for band, name in priority_class_names.items()}
         with self._lock:
             nodes = self._nodes[:]
