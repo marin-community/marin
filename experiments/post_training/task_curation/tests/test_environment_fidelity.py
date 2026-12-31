@@ -18,6 +18,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 
+from experiments.post_training.task_curation.environment import dockerfile_instructions
 from experiments.post_training.task_curation.environment_fidelity import (
     PINNED_BASES,
     UnlowerableRecipe,
@@ -131,3 +132,9 @@ def test_env_applies_to_every_command_in_a_run(tmp_path):
 def test_env_dependent_on_the_base_image_is_deferred():
     with pytest.raises(UnlowerableRecipe, match="ENV"):
         lower_environment("FROM ubuntu:24.04\nENV PATH=/tool/bin:$PATH\n", PINNED_BASES)
+
+
+def test_dockerfile_instructions_skip_heredoc_bodies():
+    text = "FROM ubuntu:24.04\nRUN python3 - <<'PY'\nfrom pathlib import Path\nPY\nUSER root\n"
+
+    assert dockerfile_instructions(text) == ["FROM", "RUN", "USER"]

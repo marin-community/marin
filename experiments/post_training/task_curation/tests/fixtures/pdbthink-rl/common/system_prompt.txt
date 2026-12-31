@@ -1,0 +1,6 @@
+You will receive one or more molecular structures together with a question about them.
+Answer solely from the information provided in the prompt. Do not use tools or external resources.
+
+Protein residues are denoted as <chain>:<one-letter amino-acid code><author residue number>. For instance, A:V22 denotes valine 22 in chain A. If a residue is requested, use exactly this format. If a list is requested, return a comma-separated list. Do not add any further residues.
+
+Put the machine-readable answer after FINAL: using the format specified in the question. You may reason before the final answer, but only the FINAL field will be scored.

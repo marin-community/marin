@@ -29,11 +29,12 @@ import haliax as hax
 import haliax.nn as hnn
 from haliax import Axis
 from haliax.axis import AxisSpec
-from haliax.jax_utils import maybe_rng_split, named_call
+from haliax.jax_utils import maybe_rng_split
 from haliax.nn.mlp import DEFAULT_WIDTH_NAME
 from haliax.quantization import DotGeneralOp
 
 from levanter.utils.activation import ActivationFunction, ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 
 @dataclass(frozen=True)

@@ -46,9 +46,10 @@ from verifyit.modes.extract import (
     final_math_claim,
     last_line,
     strip_math_delimiters,
+    strip_trailing_sentence_punctuation,
 )
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
-from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
+from verifyit.spec import SECH_ZERO_ERROR, MathProfile, MathSpec, MathType, NumericSpec
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
@@ -139,8 +140,17 @@ def _split_choice(text: str, label_pattern: re.Pattern[str]) -> tuple[str, str] 
     return letter[0], value
 
 
+def _unwrap_math_delimiters(text: str, punctuation: str = ".,") -> str:
+    """Strip outer math delimiters and at most one surrounding sentence mark."""
+    stripped = strip_trailing_sentence_punctuation(text, punctuation)
+    inner = strip_math_delimiters(stripped)
+    if inner != stripped:
+        return strip_trailing_sentence_punctuation(inner, punctuation)
+    return inner
+
+
 def _unwrap_choice_text(text: str) -> str:
-    return strip_math_delimiters(text.strip().removesuffix(".")).removesuffix(".")
+    return _unwrap_math_delimiters(text, ".")
 
 
 def _choice_value_text(text: str) -> str:
@@ -182,7 +192,7 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
 
 def _prepare_math_latex(text: str) -> str:
     # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
-    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text))
     return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
 
 
@@ -303,7 +313,7 @@ def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
 
 
 def _parse_final_expression(text: str, strip_units: bool) -> list:
-    value = strip_math_delimiters(text)
+    value = _unwrap_math_delimiters(text)
     if not value or TEXT_ALTERNATIVE.search(value, 1):
         return []
     if currency := CURRENCY_AMOUNT.fullmatch(value):
@@ -523,7 +533,7 @@ def _split_members(text: str) -> list[str]:
     character: ``[1, 2], [3, 4]`` keeps both bracketed members, and ``(1,2),(3,4)`` keeps both
     parenthesized pairs.
     """
-    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text, "."))
     for command in STRETCH_COMMANDS:
         value = value.replace(command, "")
     value = value.strip()
@@ -967,6 +977,30 @@ def grade_numeric_candidate_float(expected: float, value: float | None, *, toler
     return scored(float(abs(value - expected) <= tolerance_abs), extracted=value, expected=expected)
 
 
+def _sech(x: float) -> float:
+    """1/cosh(x), written so large |x| underflows to 0.0 instead of raising OverflowError."""
+    e = math.exp(-abs(x))
+    return 2.0 * e / (1.0 + e * e)
+
+
+def _sech_reward(error: Fraction, reference: Fraction, scale: float) -> float:
+    """1/cosh(scale * error/reference), or the scaled absolute error when the reference is zero.
+
+    The exact error keeps a huge literal from overflowing a float conversion and keeps a tiny nonzero
+    reference from rounding to zero and taking the absolute-error branch. Past ``SECH_ZERO_ERROR`` the
+    reward is zero, so no candidate needs a float conversion that could overflow.
+    """
+    scaled = (abs(error / reference) if reference else abs(error)) * Fraction(scale)
+    if scaled >= SECH_ZERO_ERROR:
+        return 0.0
+    return _sech(float(scaled))
+
+
+def _validate_sech_scale(scale: float | None) -> None:
+    if scale is not None and (not math.isfinite(scale) or scale <= 0):
+        raise InvalidTask("sech_scale must be finite and positive")
+
+
 def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     """Compare an exact scalar against validated private literals and tolerances."""
     empty_output_policy(spec)
@@ -974,6 +1008,14 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
     if not isinstance(value, Fraction):
         raise TypeError("numeric candidate must be an exact Fraction")
     expected = numeric_literal(spec.expected)
+    _validate_sech_scale(spec.sech_scale)
+    if spec.sech_scale is not None:
+        return scored(
+            round(_sech_reward(value - expected, expected, spec.sech_scale), 4),
+            extracted=str(value),
+            expected=spec.expected,
+            sech_scale=spec.sech_scale,
+        )
     match = abs(value - expected) <= tolerance
     return scored(
         float(match),
@@ -987,6 +1029,7 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
 def validate_numeric(spec: NumericSpec) -> None:
     empty_output_policy(spec)
     numeric_tolerance(spec)
+    _validate_sech_scale(spec.sech_scale)
 
 
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:

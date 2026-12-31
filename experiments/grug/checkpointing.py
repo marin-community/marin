@@ -14,7 +14,7 @@ import jax
 from fsspec import AbstractFileSystem
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
 from levanter.checkpoint_manifest import read_manifest
-from levanter.utils.jax_utils import barrier_sync_named
+from levanter.utils.multihost import barrier_sync_named
 
 logger = logging.getLogger(__name__)
 

@@ -17,7 +17,7 @@ import pytest
 import haliax as hax
 from haliax import Axis
 from haliax.partitioning import ResourceAxis, set_mesh
-from haliax.quantization import apply_updates, partition_for_grad_overwrite
+from levanter.gradients import apply_updates, partition_for_grad_overwrite
 from haliax.jax_utils import is_jax_array_like
 from jax.sharding import Mesh
 from safetensors import safe_open
@@ -71,7 +71,7 @@ from levanter.store.cache import SerialCacheWriter
 from levanter.tokenizers import MarinTokenizer, load_tokenizer as load_marin_tokenizer
 from levanter.trainer_state import TrainerState, saveable_training_mask, trainables_only
 from levanter.trainer import Trainer, TrainerHooks
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.tree_utils import inference_mode
 
 

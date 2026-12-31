@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { ROLLOUT_COLUMNS, ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, ROLLOUT_TASK_COLUMNS } from './contracts.js';
-import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
+import { attemptLink, latestLink, listParams, matchesRolloutPage, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
 import Conversation from './Conversation.jsx';
 import './rollouts.css';
 
@@ -265,14 +265,18 @@ function useColumns() {
 function useRolloutRequest(path, query, read, mode) {
   const [retrying, setRetrying] = useState(false);
   const following = mode === 'follow';
-  const [request, setRequest] = useState(null);
+  // Keep the last list while inspecting one attempt.
+  const list = useState(null);
+  const detail = useState(null);
+  const [request, setRequest] = path === 'rollout' ? detail : list;
   const [retry, setRetry] = useState(0);
   const params = new URLSearchParams(query);
-  const pinned = params.has('commit_id');
+  const commit = params.get('commit_id');
+  const pinned = commit !== null;
   params.delete('commit_id');
   const page = params.toString();
-  const current = request?.path === path && (request.query === query ||
-    (!pinned && request.page === page)) ? request : null;
+  const exact = request?.query === query && request.path === path;
+  const current = exact || matchesRolloutPage(request, path, page, commit) ? request : null;
 
   async function load(signal) {
     try {
@@ -293,7 +297,8 @@ function useRolloutRequest(path, query, read, mode) {
   }
 
   const loading = current?.loading && (!current.checked || following || current.manual);
-  const immediate = !current || query !== current.query || (retry !== current.retry && (mode !== 'paused' || !current.checked));
+  const manual = retry !== current?.retry && (mode !== 'paused' || !current?.checked);
+  const immediate = !current || (!pinned && !exact) || manual;
   const key = immediate || following || loading ? path + query + ':' + retry : null;
   const reading = usePoll(key, loading ? buildPollMs : 10000, load, immediate);
   return { current, retrying: reading && retrying, loading, refreshing: reading || loading, reload: () => setRetry((count) => count + 1) };
@@ -339,11 +344,8 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
   }
   function latest() {
     setPaused(false);
-    if (pinned) {
-      navigate(latestLink(search));
-    } else {
-      reload();
-    }
+    if (pinned) navigate(latestLink(search));
+    reload();
   }
   return <>
     <LiveStatus ended={ended} paused={hold} checked={current?.checked} once={inspect}

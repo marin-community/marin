@@ -27,7 +27,8 @@ from levanter.data.dataset import AsyncDataset
 from levanter.layers.attention import AttentionMask
 from levanter.models.lm_model import LmExample
 from levanter.store.jagged_array import JaggedArrayStore
-from levanter.utils.jax_utils import leaf_key_paths, tree_broadcast_to
+from levanter.utils.jax_utils import tree_broadcast_to
+from levanter.utils.tree_utils import leaf_key_paths
 
 # cf https://github.com/tensorflow/tensor2tensor/blob/bafdc1b67730430d38d6ab802cbd51f9d053ba2e/tensor2tensor/data_generators/generator_utils.py#L623
 

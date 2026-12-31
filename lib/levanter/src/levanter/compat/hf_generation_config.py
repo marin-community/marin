@@ -50,6 +50,35 @@ def _token_id_list(value: int | list[int] | None) -> list[int]:
     return list(value)
 
 
+def compatible_reference_config(
+    config: Mapping[str, Any],
+    reference_vocab: Mapping[str, int],
+    export_vocab: Mapping[str, int],
+    *,
+    export_pad_token_id: int | None,
+) -> GenerationConfigDict | None:
+    """Return compatible generation settings with an unmapped padding ID repaired."""
+    if not reference_vocab.items() <= export_vocab.items():
+        return None
+
+    reference_ids = set(reference_vocab.values())
+    result = dict(config)
+    for key, value in config.items():
+        if not key.endswith("_token_id") and key not in ("suppress_tokens", "begin_suppress_tokens"):
+            continue
+        if reference_ids.issuperset(_token_id_list(value)):
+            continue
+        if key != "pad_token_id":
+            return None
+
+        # A new word can occupy an ID that the reference reserved for padding.
+        if export_pad_token_id is None:
+            del result[key]
+        else:
+            result[key] = export_pad_token_id
+    return result
+
+
 def export_generation_config(
     tokenizer: ExportTokenizer,
     *,
