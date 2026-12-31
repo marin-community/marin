@@ -89,6 +89,26 @@ own test timeouts inside that bound."""
 RESOURCE_BUDGET_BYTES = 8_000_000
 """Some rows carry multi-megabyte patches, so the default 1 MB budget would defer them."""
 
+RUBRIC = """
+The row is one repository repair: its problem statement describes a defect the row's own hidden
+test patch detects, and the task is solvable from the statement and the repository at base_commit.
+
+The problem statement stands alone: it names the observable symptom and the code area a solver must
+change. A statement that is only a pull-request title, a changelog entry, a stack trace with no
+context, or a request to look at an external link is a defect.
+
+The shipped evaluation script is a real check of the same defect: it applies that row's hidden test
+patch, builds the repository, and exits nonzero when the tests fail. A script whose commands exit
+zero unconditionally, whose build cannot run in the row's image, or which tests an unrelated target
+is a defect.
+
+The row's declared submission path and working directory match the script's expectations, and the
+script resets the test files it patches so an unrelated change cannot satisfy it.
+
+Judge only what the row itself shows. Uncertain judgment, an unsupported conversion and a duplicate
+row are not defects.
+"""
+
 LANGUAGE_SLUGS = MappingProxyType(
     {
         "C": "c",
@@ -381,6 +401,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
+                rubric=RUBRIC,
                 controls=Controls(golden=golden_control, memory_mb=MEMORY_MB, storage_mb=STORAGE_MB),
                 resource_budget_bytes=RESOURCE_BUDGET_BYTES,
                 web_hosts=REGISTRY_HOSTS,
