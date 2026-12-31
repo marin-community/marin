@@ -43,7 +43,7 @@ from taskforge.model.review import (
     ValidationResult,
 )
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Submission, Workpiece
-from taskforge.policy import Policy
+from taskforge.policy import Policy, sampling
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
@@ -154,7 +154,7 @@ async def adversary_result(
                 result = await run_adversary(ctx, workpiece, config, resources, spec, name)
             else:
                 async with ctx.scope(f"adversary:{name}:{trial}"):
-                    result = await run_claim(ctx, resources, spec, name, trial)
+                    result = await run_claim(ctx, resources, spec, name, trial, sampling(config.policy))
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:
@@ -315,6 +315,7 @@ async def assess_quality(
     spec: TaskRolloutSpec | None = None,
     *,
     contract_findings: tuple[QualityFinding, ...],
+    hardening_baseline: Submission | None = None,
 ) -> Validated:
     floor = policy.setting("quality.context_min_tokens", int)
     if floor < 0:
@@ -330,6 +331,20 @@ async def assess_quality(
     )
     measured = tuple(trial.first_prompt_tokens for trial in evidence.solver if trial.first_prompt_tokens is not None)
     semantic_client = resources.role_inference.get("judge") or resources.role_inference.get("author")
+    alternative_replies = (
+        tuple(
+            dict.fromkeys(
+                trial.final_reply
+                for trial in evidence.solver
+                if trial.final_reply
+                and trial.grade is not None
+                and trial.grade.status is Outcome.GRADED
+                and trial.grade.reward != 1
+            )
+        )
+        if profile is QualityProfile.SHORT_ANSWER
+        else ()
+    )
     async with asyncio.TaskGroup() as group:
         semantic = group.create_task(
             semantic_cues(
@@ -339,6 +354,8 @@ async def assess_quality(
                 semantic_client,
                 document_only=documents,
                 profile=profile,
+                baseline=hardening_baseline.task if hardening_baseline is not None else None,
+                alternate_replies=alternative_replies,
             )
         )
         replay = (
@@ -397,7 +414,9 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
             lowering_error=str(error),
             lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
         )
-        return await assess_quality(ctx, submission, evidence, config.policy, resources, contract_findings=contract_findings)
+        return await assess_quality(
+            ctx, submission, evidence, config.policy, resources, contract_findings=contract_findings
+        )
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
@@ -429,4 +448,13 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         tuple(result.result() for result in adversary),
         difficulty=measure_difficulty(trials, config.band) if config.band.use is not DifficultyUse.ADMISSION else None,
     )
-    return await assess_quality(ctx, submission, evidence, config.policy, resources, spec, contract_findings=contract_findings)
+    return await assess_quality(
+        ctx,
+        submission,
+        evidence,
+        config.policy,
+        resources,
+        spec,
+        contract_findings=contract_findings,
+        hardening_baseline=workpiece.too_easy_baseline,
+    )

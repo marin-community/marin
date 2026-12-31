@@ -10,7 +10,15 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import numeric_answer_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import AnswerType, EnvironmentRequirements, ResourceGroups, Source, TaskSpec
+from taskcompendium.models import (
+    ORACLE_ABSENT_LABEL,
+    ORACLE_ABSENT_VALUE,
+    AnswerType,
+    EnvironmentRequirements,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+)
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -21,7 +29,6 @@ from verifyit.spec import JudgeSpec
 from experiments.post_training.task_curation.datasets.taskforge import (
     JUDGE_GRADED,
     MACHINE_SHAPE,
-    MISSING_GOLDEN,
     NO_ENVIRONMENT,
     UNBUILDABLE_GOLDEN,
     sources,
@@ -137,12 +144,10 @@ def test_a_task_that_needs_a_machine_is_kept_only_with_a_declared_environment(re
     [
         (reply_task(solve=b"true\n"), ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN),
         (file_task(answer=b"7"), ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN),
-        (reply_task(), ImportFailureKind.UNSUPPORTED, MISSING_GOLDEN),
     ],
     ids=[
         "reply-graded solve script without an answer",
         "file-graded answer without a solve script",
-        "script grader without solution files",
     ],
 )
 def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reason):
@@ -150,6 +155,13 @@ def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reaso
 
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (kind, reason)
+
+
+def test_a_task_without_a_reference_is_marked_as_missing_an_oracle():
+    result = converted(CANONICAL_RELEASE, reply_task())
+
+    assert not isinstance(result, ImportRejection)
+    assert result.task.labels[ORACLE_ABSENT_LABEL] == ORACLE_ABSENT_VALUE
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))

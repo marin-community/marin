@@ -78,6 +78,7 @@ class SchemaFormat(StrEnum):
 
 class Compare(StrEnum):
     EXACT = "exact"
+    LITERAL = "literal"
     TOKENS = "tokens"
     FLOAT = "float"
     DECIMAL_LINES = "decimal_lines"
@@ -376,6 +377,7 @@ class GotestSpec:
 RUBRIC_REFERENCE = "reference"
 RUBRIC_CHECKLIST = "checklist"
 RUBRIC_LABELS = "labels"
+SINGLE_COMMITTED_RESPONSE_FIELD = "single_committed_response"
 RUBRIC_ANSWERS = "answers"
 RUBRIC_PAIRWISE = "pairwise"
 RUBRICS = frozenset({RUBRIC_REFERENCE, RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_ANSWERS, RUBRIC_PAIRWISE})

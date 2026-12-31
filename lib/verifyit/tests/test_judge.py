@@ -1829,3 +1829,43 @@ def test_research_checklist_requires_its_own_answer_to_stand(
     if closing_verdict is not None:
         closing = json.loads(fake_judge.requests[1]["messages"][-1]["content"])
         assert closing == {"question": "", "reference": "", "candidate": first["context"]}
+
+
+@pytest.mark.parametrize(
+    "reply,committed,expected",
+    [
+        ("Option 1: walk, takes twenty minutes.\nOption 2: ride, takes five.\nI recommend riding.", True, 1.0),
+        ("Option A: the primary venue.\nOption B: the requested fallback.\nUse A unless it closes.", True, 1.0),
+        ("Option 1: an unrelated draft.\nOption 2: the requested reply.", False, 0.0),
+    ],
+)
+def test_labelled_sections_are_checked_by_the_judge(fake_judge, reply: str, committed: bool, expected: float) -> None:
+    spec = JudgeSpec(
+        references=(REFERENCE,),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scan="json",
+        label_field="verdict",
+        label_scores={"PASS": 1.0, "FAIL": 0.0},
+        positive_label_requires_true=("single_committed_response",),
+    )
+    fake_judge.replies = [json.dumps({"verdict": "PASS", "single_committed_response": committed})]
+    reward = grade_judge.grade_judge_candidate(spec, reply)
+    assert len(fake_judge.prompts) == 1
+    assert reward.reward == expected
+
+
+def test_json_label_judge_sends_flat_reference_aliases(fake_judge) -> None:
+    spec = JudgeSpec(
+        references=("12", "twelve"),
+        rubric="labels",
+        prompt_format=JudgePromptFormat.JSON,
+        label_scan="json",
+        label_field="verdict",
+        exact_gate_answers=("12", "twelve"),
+        exact_gate_label="CORRECT",
+        label_scores={"CORRECT": 1.0, "WRONG": 0.0},
+    )
+    fake_judge.replies = ['{"verdict":"CORRECT"}']
+    assert grade_judge.grade_judge_candidate(spec, "She got twelve altogether.").reward == 1.0
+    assert json.loads(json.loads(fake_judge.prompts[0])["reference"]) == ["12", "twelve"]

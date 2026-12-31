@@ -37,6 +37,25 @@ Check = Callable[[str, dict], tuple[bool, str]]
 CONSTRAINTS: dict[str, Check] = {}
 LANGUAGE_DETECTOR_SEED = 0
 
+WORD_COUNT_DEFINITION = (
+    "A word is a run of letters or digits. Internal apostrophes join words. " "Hyphens and dashes separate words."
+)
+SENTENCE_COUNT_DEFINITION = (
+    "A sentence ends at a line break or at sentence-final punctuation followed by space, "
+    "including any closing quotes or brackets."
+)
+COUNTED_UNIT_DEFINITIONS = {
+    "length_constraints:number_words": ("word", WORD_COUNT_DEFINITION),
+    "length_constraints:number_sentences": ("sentence", SENTENCE_COUNT_DEFINITION),
+    "length_constraints:number_paragraphs": ("paragraph", "Separate paragraphs with an `***` divider."),
+    "count:counting_composition": ("word", WORD_COUNT_DEFINITION),
+    "open_instruct:word_constraint": ("word", "Each whitespace-separated token counts as one word."),
+    "open_instruct:sentence_constraint": ("sentence", SENTENCE_COUNT_DEFINITION),
+    "open_instruct:paragraph_count": ("paragraph", "Separate paragraphs with an `***` divider."),
+}
+EXACT_WORD_COUNT = "length_constraints:number_words"
+
+
 PARAGRAPH_SEPARATOR = re.compile(r"\n\s*\n+")
 SENTENCE_FINAL = ".!?\u2026"
 # Closing quotes and brackets, including the >> of <<title>>, that may stand between a sentence's
@@ -346,7 +365,7 @@ def number_paragraphs(text: str, params: dict) -> tuple[bool, str]:
     return len(parts) == expected, f"paragraphs={len(parts)} expected={expected}"
 
 
-@constraint("length_constraints:number_words")
+@constraint(EXACT_WORD_COUNT)
 def number_words(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_words")
     if not isinstance(expected, int):
@@ -670,7 +689,16 @@ def number_highlighted_sections(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_highlights")
     if not isinstance(expected, int):
         return False, "missing num_highlights"
-    actual = sum(1 for match in MARKDOWN_HIGHLIGHT.finditer(text) if WORD.search(match.group(2)))
+    single = params.get("single_asterisks", False)
+    double = params.get("double_asterisks", False)
+    if single and double:
+        return False, "expected only one highlight delimiter"
+    delimiter = "*" if single else "**" if double else None
+    actual = sum(
+        1
+        for match in MARKDOWN_HIGHLIGHT.finditer(text)
+        if WORD.search(match.group(2)) and (delimiter is None or match.group(1) == delimiter)
+    )
     return actual >= expected, f"highlights={actual} need>={expected}"
 
 
@@ -886,8 +914,12 @@ def last_word_sent(text: str, params: dict) -> tuple[bool, str]:
 
 @constraint("count:count_unique")
 def count_unique(text: str, params: dict) -> tuple[bool, str]:
-    """No word may appear twice, ignoring case and a trailing 's; in Chinese and Japanese, no letter may."""
-    counts = Counter(word_key(w) for w in compared_words(text))
+    """No word may appear twice under the requested possessive policy."""
+    words = compared_words(text)
+    if params.get("preserve_possessives", False):
+        counts = Counter(word.lower().replace("\u2019", "'") for word in words)
+    else:
+        counts = Counter(word_key(word) for word in words)
     if not counts:
         return False, "empty"
     repeated = sorted(word[:20] for word, count in counts.items() if count > 1)

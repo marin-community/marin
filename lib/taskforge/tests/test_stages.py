@@ -35,6 +35,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
+from taskforge.llm.policy import LLMPolicy
 from taskforge.lowering import lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
@@ -73,6 +74,7 @@ from taskforge.resources.ids import Ids
 from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout
 from taskforge.resources.web import FakeWeb
+from taskforge.stages.adversary import Claim, corroborate
 from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
@@ -81,6 +83,26 @@ from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
 from taskforge.wiring import build_config, install, submit_gate
+
+
+async def test_adversary_corroboration_preserves_provider_compatible_sampling() -> None:
+    ctx = Context(log=EventLog())
+    client = FakeInference((Completion('{"corroborated": false, "requirement": ""}'),))
+    bundle = replace(resources(ctx), role_inference={"adversary": client})
+    attempt = GradedRollout(Rollout("compare", (), "stop"), GradeResult(Outcome.GRADED, 1))
+    await corroborate(
+        ctx,
+        bundle,
+        rollout_spec(arithmetic_task()),
+        Claim("false_accept", 0, "wrong answer"),
+        "9",
+        attempt,
+        None,
+        LLMPolicy(top_p=1.0),
+    )
+    await ctx.drain()
+    assert client.requests[0].sampling.top_p == 1.0
+    assert client.requests[0].sampling.temperature == 0
 
 
 @pytest.fixture
@@ -754,7 +776,9 @@ async def test_pilot_review_requests_an_authored_canonical_reply(
     assert workpiece.submission is not None
     original = workpiece.submission
     artifacts = (inline_resource(CANONICAL_REPLY, b"12"),) if has_artifact else ()
-    task = original.task.model_copy(update={"resources": original.task.resources.model_copy(update={"oracle": artifacts})})
+    task = original.task.model_copy(
+        update={"resources": original.task.resources.model_copy(update={"oracle": artifacts})}
+    )
     submission = replace(original, task=task)
     controls = (
         ControlResult(0, GradeResult(Outcome.GRADED, 1.0), True),
@@ -772,7 +796,9 @@ async def test_pilot_review_requests_an_authored_canonical_reply(
     )
     setup = build_config(policy, "S", ShellboxContext())
     ctx = Context(log=EventLog())
-    decision = (await review(ctx, workpiece.with_(submission=submission, evidence=(result,)), setup, resources(ctx))).decision
+    decision = (
+        await review(ctx, workpiece.with_(submission=submission, evidence=(result,)), setup, resources(ctx))
+    ).decision
     if require_reply and not has_artifact:
         assert isinstance(decision, Modify)
         assert CANONICAL_REPLY in decision.findings[0]
@@ -931,6 +957,21 @@ async def test_target_hardens_once_and_keeps_the_validated_version(
     }
     assert receipt["difficulty"]["band"] == band.name
     assert receipt["difficulty"]["counterpart_pass_rate"] == (1.0 if reverted else solved / 3)
+
+
+async def test_target_retains_the_validated_short_answer_when_hardening_leaves_it_easy(workpiece: Workpiece) -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid({"band.use": "target", "quality.profile": "short_answer"})
+    setup = build_config(policy, "S", ShellboxContext())
+    pending = await target_step(workpiece, setup, 3)
+    baseline = pending.submission
+    assert baseline is not None
+    modified = pending.decisions[-1]
+    assert isinstance(modified, Modify)
+    revised = replace(baseline, task=baseline.task.model_copy(update={"labels": {"revision": "new"}}))
+    final = await target_step(pending.with_(submission=revised), setup, 3)
+    assert final.terminal is Terminal.ACCEPTED
+    assert final.submission == baseline
+    assert final.difficulty is not None and final.difficulty.band is BandOutcome.TOO_EASY
 
 
 async def test_target_keeps_latest_validated_baseline_across_two_attempts(workpiece: Workpiece) -> None:

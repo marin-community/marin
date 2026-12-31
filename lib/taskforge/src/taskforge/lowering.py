@@ -5,8 +5,8 @@
 
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
-import re
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -42,8 +42,8 @@ from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import MODE_DESCRIPTORS, JudgeSpec, Mode, StdioSpec
 
 from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
-from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
 from taskforge.model.quality import QualityFinding
+from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
 
 VERIFYIT_MODES = "quality.verifyit_modes"
 SCRIPT_JUSTIFICATION = "verifyit_script_justification"
@@ -106,7 +106,9 @@ def verifyit_mode_findings(task: TaskSpec, modes: tuple[str, ...]) -> tuple[Qual
     if isinstance(spec, JudgeSpec):
         if spec.model:
             return (QualityFinding("verifyit_judge_uses_counterpart", "grader.parameters.model"),)
-        if any(resource.path.endswith((".py", ".sh", ".bash", ".js", ".pl", ".rb")) for resource in task.resources.verifier):
+        if any(
+            resource.path.endswith((".py", ".sh", ".bash", ".js", ".pl", ".rb")) for resource in task.resources.verifier
+        ):
             return (QualityFinding("verifyit_judge_has_executable_resources", "resources.verifier"),)
         if not spec.require_committed_answer:
             return (QualityFinding("verifyit_judge_commitment_required", "grader.parameters.require_committed_answer"),)
@@ -333,7 +335,9 @@ def lower(
 ) -> TaskRolloutSpec:
     """Lower with shared budgets and only the machines the task requires."""
     if settings.verifyit_modes and (findings := verifyit_mode_findings(task, settings.verifyit_modes)):
-        raise InvalidTaskSpec(f"VerifyIt contract violation: {findings[0].rule}. Allowed modes: {settings.verifyit_modes}")
+        raise InvalidTaskSpec(
+            f"VerifyIt contract violation: {findings[0].rule}. Allowed modes: {settings.verifyit_modes}"
+        )
     check_authored(task)
     judge = judge_spec(task.grader)
     connection = None

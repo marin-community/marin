@@ -638,6 +638,8 @@ class GlmClient:
                             chunk = await asyncio.wait_for(anext(chunks), timeout=max(remaining, 0.0))
                         except StopAsyncIteration:
                             break
+                        if any(choice.finish_reason == "error" for choice in chunk.choices):
+                            raise _AttemptFailed(AttemptOutcome.STREAM_ERROR, "provider ended the stream with an error")
                         events.append(chunk.model_dump_json())
                         try:
                             state.handle_chunk(chunk)

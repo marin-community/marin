@@ -30,7 +30,7 @@ from verifyit.spec import JudgeSpec
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult
-from taskforge.harness.tools.submit import SubmitTool
+from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.validate import ValidateTool
 from taskforge.lowering import (
     SANDBOX_SCHEDULING_TIMEOUT,
@@ -190,7 +190,7 @@ async def test_authored_interface_errors_return_tool_feedback(
     ctx = Context(log=EventLog())
     ctx.handle(ReadFile, read)
     gate = partial(submit_gate, settings=settings, machines=ShellboxContext())
-    tool = tool_type(gate, "/task.json", "/controls.json")
+    tool = tool_type(SubmissionDraft("/task.json", "/controls.json", gate))
     result = await tool(ctx, {})
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()

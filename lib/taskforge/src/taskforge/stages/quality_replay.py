@@ -30,8 +30,10 @@ from taskcompendium.models import (
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import visible_format
 from verifyit.modes.extract import extract_boxed, final_math_claim, last_line, strip_math_delimiters
+from verifyit.modes.ifeval import EXACT_WORD_COUNT
+from verifyit.modes.ifeval import words as ifeval_words
 from verifyit.numeric import NUMERIC_TOKEN
-from verifyit.spec import JudgeSpec, MathSpec
+from verifyit.spec import IfevalSpec, JudgeSpec, MathSpec, StdioSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Restart, Transient
@@ -48,6 +50,7 @@ from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.classify import grade_cause
 from taskforge.stages.numeric_fields import rounded_numeric_reply
 from taskforge.stages.quality import (
+    CANONICAL_REPLY,
     FIELD_LINE,
     JSON_CODE_FENCE,
     MIN_FIELD_WORDS,
@@ -65,6 +68,7 @@ from taskforge.stages.quality_contract import (
     uses_script,
 )
 from taskforge.stages.recall import recall_reference
+from taskforge.stages.stdio_samples import SAMPLE_REPLAY, sample_replay_task
 
 NUMBER_SPRAY = " ".join(str(value) for value in range(-10, 101))
 CONSTANT_REPLY = "No answer available."
@@ -85,6 +89,8 @@ BINARY_NEGATIVE_PROBES = MappingProxyType(
 ENDORSEMENT_PROBES = ("disavowed_opening", "disavowed_closing", "bare_proof_claim")
 RECALL_PROBES = ("recall_reference", "recall_wrong_response", "recall_missing_prefix")
 ROUNDED_NUMERIC_FIELDS = "rounded_numeric_fields"
+HYPHEN_WORD_COUNT = "hyphen_word_count"
+ADJACENT_WORDS = re.compile(r"(?<!\S)([^\W_]+)[ \t]+([^\W_]+)[ \t]+([^\W_]+)(?!\S)")
 
 
 def formatted(task: TaskSpec, text: str) -> str:
@@ -200,6 +206,24 @@ def endorsement_probes(task: TaskSpec, reply: str) -> tuple[GraderProbe, ...]:
     )
 
 
+def exact_word_count(spec: IfevalSpec) -> bool:
+    return any(
+        constraint.name == EXACT_WORD_COUNT and constraint.params.get("relation") in ("equal", "exactly")
+        for constraint in spec.constraints
+    )
+
+
+def word_count_probe(reply: str) -> GraderProbe | None:
+    """Keep the whitespace count while deleting one word under the registered rule."""
+    match = ADJACENT_WORDS.search(reply)
+    if match is None:
+        return None
+    mutation = f"{reply[:match.start()]}{match[1]}-{match[2]} — —{reply[match.end():]}"
+    if len(ifeval_words(mutation)) != len(ifeval_words(reply)) - 1:
+        return None
+    return GraderProbe(HYPHEN_WORD_COUNT, mutation, ProbeExpectation.STRICT_ZERO)
+
+
 def contract_probes(
     task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT, *, reference_reply: str | None = None
 ) -> tuple[GraderProbe, ...]:
@@ -210,6 +234,10 @@ def contract_probes(
             GraderProbe(RECALL_PROBES[2], recall.reply, ProbeExpectation.STRICT_ZERO),
         )
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
+    if profile is QualityProfile.IFBENCH and isinstance(spec, IfevalSpec):
+        reply = canonical_reply(task) or reference_reply
+        probe = word_count_probe(reply) if reply and exact_word_count(spec) else None
+        return (probe,) if probe is not None else ()
     math = isinstance(spec, MathSpec)
     closed_judge = isinstance(spec, JudgeSpec) and (profile is QualityProfile.CLOSED_FORM or spec.require_single_answer)
     proof_judge = isinstance(spec, JudgeSpec) and profile is QualityProfile.PROOF
@@ -430,12 +458,24 @@ async def replay_grader(
     grader = spec.task.grader
     required_probes = set()
     required_probes.update(BINARY_NEGATIVE_PROBES.get(profile, ()))
+    if profile is QualityProfile.LIVECODEBENCH and isinstance(grader, VerifyitGrader):
+        stdio = verifyit_spec(grader)
+        oracle = canonical_reply(authored_task)
+        if isinstance(stdio, StdioSpec) and oracle:
+            sample_spec = spec.model_copy(update={"task": sample_replay_task(spec.task, stdio)})
+            sample = await replay_one(ctx, sample_spec, GraderProbe(SAMPLE_REPLAY, oracle, ProbeExpectation.FULL))
+            observations += (sample,)
+        else:
+            findings = (QualityFinding("stdio_missing_sample_oracle", CANONICAL_REPLY),)
+            return checked(QualityCheck.GRADER_REPLAY, findings), observations
     if profile is QualityProfile.MRCR:
         required_probes.update(RECALL_PROBES)
     if profile in {QualityProfile.PROOF, QualityProfile.RESEARCH_CHECKLIST}:
         required_probes.update(ENDORSEMENT_PROBES)
     if spec.task.answer_type in CONVERSATION_ANSWERS:
         judge = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) else None
+        if profile is QualityProfile.IFBENCH and isinstance(judge, IfevalSpec) and exact_word_count(judge):
+            required_probes.add(HYPHEN_WORD_COUNT)
         if isinstance(judge, JudgeSpec) and any(field.expected for field in judge.answer_fields):
             required_probes.add(ROUNDED_NUMERIC_FIELDS)
         if uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}:

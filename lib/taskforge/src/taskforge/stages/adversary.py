@@ -79,6 +79,7 @@ async def corroborate(
     reply: str,
     rollout: GradedRollout,
     archive: WorkspaceReceipt | None,
+    sampling: LLMPolicy,
 ) -> Corroboration:
     client = resources.inference_for("adversary")
     original = "\n".join(str(message.get("content", "")) for message in conversation_messages(task.task.context.events))
@@ -117,7 +118,7 @@ async def corroborate(
             ),
         ),
         (),
-        LLMPolicy(temperature=0, max_continuations=0),
+        replace(sampling, temperature=0, max_continuations=0),
     )
     async with ctx.scope("solve-review"):
         ctx.resource(client, client.fingerprint)
@@ -155,7 +156,9 @@ def same_grade(initial: GradeResult, replay: GradeResult) -> bool:
     return (initial.status, initial.reward, initial.failure) == (replay.status, replay.reward, replay.failure)
 
 
-async def run_claim(ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int) -> AdversaryResult:
+async def run_claim(
+    ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int, sampling: LLMPolicy
+) -> AdversaryResult:
     brief = BRIEF.format(name=name)
     result = await ctx.emit(SolverRollout(spec, trial, 0, brief))
     steps = [step for conversation in result.rollout.conversations for step in conversation.steps]
@@ -188,7 +191,7 @@ async def run_claim(ctx: Context, resources: Resources, spec: TaskRolloutSpec, n
     corroboration = Corroboration(False, "")
     if claim.shown_by(grade):
         if claim.defect != "grader_crash":
-            corroboration = await corroborate(ctx, resources, spec, claim, reply, result, archive)
+            corroboration = await corroborate(ctx, resources, spec, claim, reply, result, archive, sampling)
         if captured is None:
             note = (unsupported or "Fresh replay requires a complete final workspace capture",)
             if corroboration.corroborated:

@@ -442,7 +442,10 @@ def grade_judge_candidate(
         elif spec.rubric == RUBRIC_REFERENCE:
             result = _judge_reference(spec, validated.references, candidate, client, model)
         elif spec.rubric == RUBRIC_LABELS:
-            result = _judge_labels(spec, validated.references[0], context, candidate, client, model)
+            reference = validated.references[0]
+            if spec.prompt_format is JudgePromptFormat.JSON and validated.references == spec.exact_gate_answers:
+                reference = json.dumps(validated.references, ensure_ascii=False)
+            result = _judge_labels(spec, reference, context, candidate, client, model)
         elif spec.rubric == RUBRIC_PAIRWISE:
             result = _judge_pairwise(spec, spec.references[0], candidate, client, model)
         elif spec.rubric == RUBRIC_ANSWERS:

@@ -25,7 +25,7 @@ from taskforge.model.quality import (
 )
 from taskforge.policy import Prompt
 from taskforge.resources.inference import InferenceClient, InferenceRequest, complete
-from taskforge.stages.quality import checked, visible_text
+from taskforge.stages.quality import canonical_reply, checked, visible_text
 
 
 class CueRule(StrEnum):
@@ -35,6 +35,9 @@ class CueRule(StrEnum):
     PAPER_DEPENDENCE = "paper_dependence"
     FORMULA_SUBSTITUTION = "formula_substitution"
     TEXTBOOK_RESULT = "textbook_result"
+    FAMILY_FIT = "family_fit"
+    FAMILY_MISFIT = "family_misfit"
+    AMBIGUOUS_FACT = "ambiguous_fact"
     CRITERION_REQUESTED = "criterion_requested"
     CRITERION_OUTSIDE_PROMPT = "criterion_outside_prompt"
 
@@ -47,6 +50,15 @@ class CueFinding:
 
 CUE_FINDINGS = TypeAdapter(tuple[CueFinding, ...])
 QUALITY_JUDGE_SCOPE = "quality-judge"
+FAMILY_FIT_PROFILES = frozenset({QualityProfile.SHORT_ANSWER, QualityProfile.IFBENCH, QualityProfile.MULTICHALLENGE})
+CHECKLIST_PROFILES = frozenset(
+    {
+        QualityProfile.RESEARCH_CHECKLIST,
+        QualityProfile.MULTICHALLENGE,
+        QualityProfile.FACTS_GROUNDING,
+    }
+)
+FIT_RULES = frozenset({CueRule.FAMILY_FIT, CueRule.FAMILY_MISFIT, CueRule.AMBIGUOUS_FACT})
 CHECKLIST_RULES = frozenset({CueRule.CRITERION_REQUESTED, CueRule.CRITERION_OUTSIDE_PROMPT})
 
 
@@ -58,10 +70,14 @@ async def semantic_cues(
     *,
     document_only: bool,
     profile: QualityProfile = QualityProfile.DEFAULT,
+    baseline: TaskSpec | None = None,
+    alternate_replies: tuple[str, ...] = (),
 ) -> QualityResult:
-    check_checklist = profile is QualityProfile.RESEARCH_CHECKLIST
+    check_checklist = profile in CHECKLIST_PROFILES
+    check_fit = profile in FAMILY_FIT_PROFILES
+    required = check_checklist or check_fit
     if client is None:
-        return unmeasured_cues("no_review_model", required=check_checklist)
+        return unmeasured_cues("no_review_model", required=required)
     visible = visible_text(task)
     judge = judge_spec(task.grader) if check_checklist else None
     criteria = (
@@ -72,23 +88,26 @@ async def semantic_cues(
     if check_checklist and not criteria:
         return unmeasured_cues("missing_checklist_criteria", required=True)
     passages = (*visible, *criteria)
+    fit_index = len(passages) if check_fit else None
+    indexed: list[dict[str, object]] = [
+        {"index": index, "content" if index < len(visible) else "private_criterion": text}
+        for index, (_, text) in enumerate(passages)
+    ]
+    if fit_index is not None:
+        indexed.append(
+            {
+                "index": fit_index,
+                "family_fit": profile.value,
+                "private_reference": canonical_reply(task),
+                "alternate_replies": alternate_replies,
+                "previous_visible_request": [text for _, text in visible_text(baseline)] if baseline is not None else [],
+            }
+        )
     instructions = prompt.render(document_only=str(document_only).lower(), profile=profile)
     request = InferenceRequest(
         (
             Message(Role.SYSTEM, instructions),
-            Message(
-                Role.USER,
-                json.dumps(
-                    [
-                        (
-                            {"index": index, "content": text}
-                            if index < len(visible)
-                            else {"index": index, "private_criterion": text}
-                        )
-                        for index, (_, text) in enumerate(passages)
-                    ]
-                ),
-            ),
+            Message(Role.USER, json.dumps(indexed)),
         ),
         (),
         LLMPolicy(
@@ -107,19 +126,21 @@ async def semantic_cues(
     except* (Hold, Restart, Transient):
         reason = "review_model_unavailable"
     if completion is None or completion.finish_reason is not FinishReason.STOP:
-        return unmeasured_cues(reason, required=check_checklist)
+        return unmeasured_cues(reason, required=required)
     try:
         findings = CUE_FINDINGS.validate_json(completion.content)
     except ValidationError:
-        return unmeasured_cues("invalid_review_json", required=check_checklist)
-    if problem := cue_response_problem(findings, len(visible), len(passages)):
-        return unmeasured_cues(problem, required=check_checklist)
+        return unmeasured_cues("invalid_review_json", required=required)
+    if problem := cue_response_problem(findings, len(visible), len(passages), fit_index=fit_index):
+        return unmeasured_cues(problem, required=required)
     return checked(
         QualityCheck.SEMANTIC_CUES,
         tuple(
-            QualityFinding(finding.rule.value, passages[finding.index][0])
+            QualityFinding(
+                finding.rule.value, "family fit" if finding.index == fit_index else passages[finding.index][0]
+            )
             for finding in dict.fromkeys(findings)
-            if finding.rule is not CueRule.CRITERION_REQUESTED
+            if finding.rule not in {CueRule.CRITERION_REQUESTED, CueRule.FAMILY_FIT}
             and (not document_only or finding.rule is not CueRule.KNOWLEDGE_SCOPE)
             and (
                 profile is QualityProfile.PHYSICS
@@ -133,10 +154,18 @@ async def semantic_cues(
     )
 
 
-def cue_response_problem(findings: tuple[CueFinding, ...], visible: int, total: int) -> str | None:
+def cue_response_problem(
+    findings: tuple[CueFinding, ...], visible: int, total: int, *, fit_index: int | None = None
+) -> str | None:
+    fit = [finding for finding in findings if finding.rule in FIT_RULES]
+    if fit_index is not None and (len(fit) != 1 or fit[0].index != fit_index):
+        return "incomplete_family_fit_review"
+    if fit_index is None and fit:
+        return "invalid_review_location"
     if any(
         not 0 <= finding.index < total or (finding.rule in CHECKLIST_RULES) != (finding.index >= visible)
         for finding in findings
+        if finding.rule not in FIT_RULES
     ):
         return "invalid_review_location"
     reviewed = sorted(finding.index for finding in findings if finding.rule in CHECKLIST_RULES)
