@@ -25,7 +25,12 @@ from zephyr.dataset import Dataset
 
 from marin.datakit.chat_normalize import CHAT_SCHEMA, normalize_chat_step
 from marin.datakit.download.huggingface import download_hf_step
-from marin.datakit.download.opencode import opencode_conversation, opencode_protocol_messages
+from marin.datakit.download.opencode import (
+    inline_tool_definitions,
+    neutralize_inline_tool_calls,
+    opencode_conversation,
+    opencode_protocol_messages,
+)
 from marin.datakit.download.rollout_transforms import (
     TRAJECTORY_FAILED_TAG,
     TRAJECTORY_SOLVED_TAG,
@@ -1152,7 +1157,7 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
         if not conversations:
             return []
         recovered = None
-        plain_conversations = False
+        allow_plain = False
         if dataset.cohort_name == "qwen35-122b-131k-opencode" and not row.get("prompt_token_ids"):
             # One export of this cohort carries no prompt_token_ids: it was written in the plain
             # conversation shape its siblings use, so the row decides the conversion and a
@@ -1163,32 +1168,47 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
             ):
                 counters.pipeline.update_counter(f"{counter_prefix}/no_rendered_prompt_filtered", 1)
                 return []
-            plain_conversations = True
+            # The export records no served prompt, so the calls it wrote inline are the only
+            # statement of its tools: pair them with their observations when they line up, and
+            # otherwise keep the calls as fenced text so the payload survives without a fabricated
+            # schema.
+            parsed = opencode_protocol_messages(conversations, inline_tool_definitions(conversations))
+            if parsed is not None:
+                messages, metadata = parsed
+                recovered = parsed
         elif dataset.cohort_name == "qwen35-122b-131k-opencode":
             recovered = _opencode_conversation(row)
+            if recovered is not None:
+                recovered_conversations, tools = recovered
+                converted = opencode_protocol_messages(recovered_conversations, tools)
+                if converted is not None:
+                    messages, metadata = converted
+                    recovered = converted
+                else:
+                    recovered = None
             if recovered is None:
                 # The row names prompt ids it cannot produce a prompt from, so it carries no
                 # prompt the conversion could render.
                 counters.pipeline.update_counter(f"{counter_prefix}/prompt_ids_unreadable", 1)
                 return []
-        if recovered is not None:
-            conversations, tools = recovered
-            converted = opencode_protocol_messages(conversations, tools)
-            if converted is None:
-                return []
-            messages, metadata = converted
-        else:
+        if recovered is None:
             messages = terminus_protocol_messages(
                 conversations, THINK_TOKENS_BY_COHORT[dataset.cohort_name], mode=TerminusParseMode.STRICT
             )
-            if messages is None:
-                if not plain_conversations:
-                    return []
-                # This partition's rows are plain chat turns that follow neither wire protocol,
-                # so the row's own messages are the conversation.
-                counters.pipeline.update_counter(f"{counter_prefix}/plain_conversations", 1)
-                messages = [dict(message) for message in conversations]
             metadata = {}
+            if messages is None:
+                if not allow_plain:
+                    return []
+                # The row's own turns are the conversation; its inline calls stay as fenced text.
+                counters.pipeline.update_counter(f"{counter_prefix}/plain_conversations", 1)
+                messages = [
+                    (
+                        {**message, "content": neutralize_inline_tool_calls(message["content"])}
+                        if isinstance(message.get("content"), str)
+                        else dict(message)
+                    )
+                    for message in conversations
+                ]
         if dataset.cohort_name == "qwen35-122b-32k":
             merged: list[dict] = []
             for message in messages:

@@ -44,6 +44,40 @@ def opencode_conversation(conversations: list[dict], prompt: str) -> tuple[list[
     ], tools
 
 
+def inline_tool_definitions(conversations: list[dict]) -> list[dict]:
+    """The tool definitions an export that records no served prompt implies from its inline calls.
+
+    The payload of an inline call names its tool and its arguments but carries no schema, so the
+    definition states the name with an empty parameter object rather than inventing one.
+    """
+    names: list[str] = []
+    for message in conversations:
+        content = message.get("content")
+        if message.get("role") != "assistant" or not isinstance(content, str):
+            continue
+        for encoded in INLINE_TOOL_CALL.findall(content):
+            try:
+                call = json.loads(encoded)
+            except json.JSONDecodeError:
+                continue
+            name = call.get("name") if isinstance(call, dict) else None
+            if isinstance(name, str) and name not in names:
+                names.append(name)
+    return [
+        {"type": "function", "function": {"name": name, "description": "", "parameters": {"type": "object"}}}
+        for name in names
+    ]
+
+
+def neutralize_inline_tool_calls(content: str) -> str:
+    """Render inline call tags as a fenced block, keeping the payload without the tag form.
+
+    An export whose calls cannot be paired with their observations keeps its bytes verbatim; the
+    fenced form states them without claiming a structured call the source recorded no schema for.
+    """
+    return INLINE_TOOL_CALL.sub(lambda match: f"```tool_call\n{match.group(1)}\n```", content)
+
+
 def opencode_protocol_messages(conversations: list[dict], tools: list[dict]) -> tuple[list[dict], dict] | None:
     """Parse OpenCode tool tags into source turns and tool definitions."""
     messages: list[dict] = []
