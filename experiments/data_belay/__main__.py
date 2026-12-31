@@ -52,7 +52,7 @@ from experiments.data_belay.results import (
     run_scored,
     treatment_run_id,
 )
-from experiments.datakit.decontam.config import SCORE_WORKERS
+from experiments.datakit.decontam.config import DEFAULT_SCORE_DEVICE, SCORE_WORKERS
 from experiments.grug.fast_track.launch import (
     SEQ_LEN,
     V16384_TOKENIZER,
@@ -224,7 +224,7 @@ def _prepare_options(command):
     return click.option(
         "--score-workers",
         type=click.Choice(tuple(SCORE_WORKERS)),
-        default="gpu",
+        default=DEFAULT_SCORE_DEVICE,
         show_default=True,
         help="Device for workers that score candidate pairs.",
     )(command)

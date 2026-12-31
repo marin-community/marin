@@ -228,7 +228,7 @@ def write_documents(train_cache: str, tokenizer: str, output_path: str) -> Norma
 
 
 def marked_items(attributes: DeconAttributes, documents: int, marks_root: str) -> Iterator[list[str]]:
-    """Read one partition at a time and check the cached output before reporting a rate."""
+    """Yield matched item IDs for each document. Raise if a partition or row is missing."""
     paths = parquet_files(attributes.main_output_dir)
     recovery = f"Remove the marks step directory {marks_root} and repeat the prepare command."
     if len(paths) != attributes.num_partitions:

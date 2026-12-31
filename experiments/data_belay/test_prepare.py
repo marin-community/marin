@@ -40,7 +40,7 @@ def write_manifest(root, share: float = 0.2) -> None:
     (root / MANIFEST_NAME).write_text(manifest.to_json())
 
 
-def test_prepare_stops_before_reading_training_data_when_the_catalog_is_missing(tmp_path, monkeypatch):
+def test_build_cache_stops_before_tokenization_when_the_catalog_is_missing(tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     plan = CachePlan(str(tmp_path / "new"), ("missing.parquet",), max_rows=50, estimated_tokens=2500, need_tokens=2000)
     with pytest.raises(RuntimeError) as failure:

@@ -43,6 +43,7 @@ CPU_SCORE_WORKERS = ScoreWorkers(
     resources=ResourceConfig(cpu=8, ram="16g", disk="20g"), max_workers=16, pairs_per_worker=10_000, extras=()
 )
 
+DEFAULT_SCORE_DEVICE = "gpu"
 SCORE_WORKERS = {"gpu": GPU_SCORE_WORKERS, "cpu": CPU_SCORE_WORKERS}
 
 

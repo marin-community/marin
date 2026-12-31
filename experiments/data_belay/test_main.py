@@ -48,7 +48,7 @@ def test_submitted_prepare_preserves_cpu_scoring_without_resubmitting(args, monk
     monkeypatch.setattr(sys, "argv", ["data-belay", *argv])
     submitted = []
 
-    def capture_job(executable, command):
+    def capture_job(_, command):
         submitted.extend(command)
         raise SystemExit(0)
 
