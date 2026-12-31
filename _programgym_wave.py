@@ -117,6 +117,21 @@ sample would only re-start the machines the control stage then starts on its own
 """
 
 
+def _staged_files(root: Path) -> tuple[int, int]:
+    """Count the staged files and bytes, skipping a partial file the hub client is replacing."""
+    files = 0
+    total = 0
+    for path in root.rglob("*"):
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            continue
+        if path.is_file():
+            files += 1
+            total += size
+    return files, total
+
+
 class RepositoryPackageFetcher:
     """Stage a directory-shaped Harbor release as one archive per package.
 
@@ -148,12 +163,8 @@ class RepositoryPackageFetcher:
             local_dir=str(root),
             max_workers=self._workers,
         )
-        files = sum(1 for path in root.rglob("*") if path.is_file())
-        print(
-            f"[wave] staged {files} files / {sum(path.stat().st_size for path in root.rglob('*') if path.is_file())} "
-            f"bytes in {round(time.time() - started)}s",
-            flush=True,
-        )
+        files, total = _staged_files(root)
+        print(f"[wave] staged {files} files / {total} bytes in {round(time.time() - started)}s", flush=True)
         return root
 
     @staticmethod
@@ -161,10 +172,9 @@ class RepositoryPackageFetcher:
         """Print how much of the release is on disk, because one opaque snapshot call shows no progress."""
         while True:
             time.sleep(STAGING_REPORT_SECONDS)
-            files = [path for path in root.rglob("*") if path.is_file()]
+            files, total = _staged_files(root)
             print(
-                f"[wave] staging {len(files)} files / {sum(path.stat().st_size for path in files)} bytes "
-                f"after {round(time.time() - started)}s",
+                f"[wave] staging {files} files / {total} bytes after {round(time.time() - started)}s",
                 flush=True,
             )
 
