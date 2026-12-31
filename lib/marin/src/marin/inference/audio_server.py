@@ -58,6 +58,24 @@ class SpeechChunk:
     sample_rate: int
 
 
+@dataclass(frozen=True)
+class SpeechRequest:
+    text: str
+    voice: str | None
+    speed: float
+    instruct: str | None
+    response_format: str
+
+
+@dataclass(frozen=True)
+class SynthesizedWav:
+    wav_bytes: bytes
+    sample_rate: int
+    ttfa_ms: float
+    gen_ms: float
+    audio_ms: float
+
+
 class TtsEngine(Protocol):
     model_id: str
     backend_name: str
@@ -124,21 +142,25 @@ def _import_torch() -> Any:
 def _cuda_memory_stats() -> dict[str, float] | None:
     try:
         torch = _import_torch()
-        if not torch.cuda.is_available():
-            return None
+    except ImportError:
+        return None
+    if not torch.cuda.is_available():
+        return None
+    try:
         allocated = torch.cuda.memory_allocated() / (1024 * 1024)
         reserved = torch.cuda.memory_reserved() / (1024 * 1024)
         peak = torch.cuda.max_memory_allocated() / (1024 * 1024)
         free_bytes, total_bytes = torch.cuda.mem_get_info()
-        return {
-            "allocated_mb": round(allocated, 1),
-            "reserved_mb": round(reserved, 1),
-            "peak_allocated_mb": round(peak, 1),
-            "device_free_mb": round(free_bytes / (1024 * 1024), 1),
-            "device_total_mb": round(total_bytes / (1024 * 1024), 1),
-        }
-    except Exception:
+    except RuntimeError:
+        logger.warning("Failed to query CUDA memory stats", exc_info=True)
         return None
+    return {
+        "allocated_mb": round(allocated, 1),
+        "reserved_mb": round(reserved, 1),
+        "peak_allocated_mb": round(peak, 1),
+        "device_free_mb": round(free_bytes / (1024 * 1024), 1),
+        "device_total_mb": round(total_bytes / (1024 * 1024), 1),
+    }
 
 
 def _resolve_torch_device(requested: str) -> str:
@@ -191,6 +213,9 @@ class Qwen3TtsEngine:
         if self._device.startswith("cuda"):
             try:
                 faster_mod = importlib.import_module("faster_qwen3_tts")
+            except ImportError:
+                logger.info("faster_qwen3_tts not installed; using qwen_tts.Qwen3TTSModel")
+            else:
                 self._faster_model = faster_mod.FasterQwen3TTS.from_pretrained(
                     model_id, device=self._device, dtype=dtype
                 )
@@ -203,8 +228,6 @@ class Qwen3TtsEngine:
                     self._device,
                     self.supports_streaming,
                 )
-            except Exception as exc:
-                logger.info("FasterQwen3TTS unavailable (%s); using qwen_tts.Qwen3TTSModel", exc)
 
         if self._faster_model is None:
             qwen_mod = importlib.import_module("qwen_tts")
@@ -508,6 +531,110 @@ def _create_tts_engine(backend: str, model_id: str, *, device: str, default_voic
     raise ValueError(f"Unsupported TTS backend: {backend!r}")
 
 
+async def _parse_speech_request(request: Request) -> SpeechRequest | Response:
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return JSONResponse({"error": "request body must be valid JSON"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
+
+    text = str(payload.get("input", "")).strip()
+    if not text:
+        return JSONResponse({"error": "input text must not be empty"}, status_code=400)
+    if len(text) > _MAX_TTS_INPUT_CHARS:
+        return JSONResponse({"error": f"input exceeds {_MAX_TTS_INPUT_CHARS} characters"}, status_code=413)
+
+    voice = payload.get("voice")
+    instruct = payload.get("instruct")
+    response_format = str(payload.get("response_format", "wav")).lower()
+    if response_format not in ("wav", "pcm"):
+        return JSONResponse(
+            {"error": f"unsupported response_format {response_format!r}; use 'wav' or 'pcm'"},
+            status_code=400,
+        )
+    return SpeechRequest(
+        text=text,
+        voice=str(voice) if voice is not None else None,
+        speed=float(payload.get("speed", 1.0)),
+        instruct=str(instruct) if instruct is not None else None,
+        response_format=response_format,
+    )
+
+
+async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: SpeechRequest) -> StreamingResponse:
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=32)
+    first_chunk_ready = asyncio.Event()
+    meta: dict[str, str] = {"sample_rate": str(tts.sample_rate)}
+    started = time.perf_counter()
+
+    def _produce() -> None:
+        got_first = False
+        try:
+            with synth_lock:
+                for chunk in tts.synthesize_stream(req.text, voice=req.voice, speed=req.speed, instruct=req.instruct):
+                    if not got_first:
+                        got_first = True
+                        meta["sample_rate"] = str(chunk.sample_rate)
+                        meta["ttfa_ms"] = f"{(time.perf_counter() - started) * 1000:.1f}"
+                        loop.call_soon_threadsafe(first_chunk_ready.set)
+                    asyncio.run_coroutine_threadsafe(queue.put(chunk.pcm16), loop).result()
+        except Exception as exc:
+            if not got_first:
+                loop.call_soon_threadsafe(first_chunk_ready.set)
+            asyncio.run_coroutine_threadsafe(queue.put(exc), loop).result()
+        finally:
+            if not got_first:
+                loop.call_soon_threadsafe(first_chunk_ready.set)
+            asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
+
+    threading.Thread(target=_produce, name="tts-stream-worker", daemon=True).start()
+    await first_chunk_ready.wait()
+
+    async def _iter_pcm():
+        while True:
+            item = await queue.get()
+            if item is None:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+    headers = {
+        "X-Audio-Sample-Rate": meta["sample_rate"],
+        "X-Audio-Channels": "1",
+        "X-Audio-Format": "pcm_s16le",
+        "Cache-Control": "no-store",
+    }
+    if "ttfa_ms" in meta:
+        headers["X-TTS-TTFA-Ms"] = meta["ttfa_ms"]
+    return StreamingResponse(_iter_pcm(), media_type="audio/pcm", headers=headers)
+
+
+def _synthesize_wav(tts: TtsEngine, synth_lock: threading.Lock, req: SpeechRequest) -> SynthesizedWav:
+    t0 = time.perf_counter()
+    ttfa_ms = 0.0
+    chunks: list[bytes] = []
+    sr = tts.sample_rate
+    with synth_lock:
+        for chunk in tts.synthesize_stream(req.text, voice=req.voice, speed=req.speed, instruct=req.instruct):
+            if not chunks:
+                ttfa_ms = (time.perf_counter() - t0) * 1000.0
+            sr = chunk.sample_rate
+            chunks.append(chunk.pcm16)
+    gen_ms = (time.perf_counter() - t0) * 1000.0
+    pcm = b"".join(chunks)
+    audio_ms = (len(pcm) / (2.0 * sr)) * 1000.0 if sr > 0 else 0.0
+    return SynthesizedWav(
+        wav_bytes=_pcm16_to_wav(pcm, sr),
+        sample_rate=sr,
+        ttfa_ms=ttfa_ms,
+        gen_ms=gen_ms,
+        audio_ms=audio_ms,
+    )
+
+
 def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str) -> Starlette:
     """Create the OpenAI-compatible Starlette application for hosted audio."""
     synth_lock = threading.Lock()
@@ -550,106 +677,21 @@ def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str
     async def speech(request: Request) -> Response:
         if tts is None:
             return JSONResponse({"error": "TTS is not enabled"}, status_code=501)
-        try:
-            payload = await request.json()
-        except Exception:
-            return JSONResponse({"error": "request body must be valid JSON"}, status_code=400)
-        if not isinstance(payload, dict):
-            return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
-
-        text = str(payload.get("input", "")).strip()
-        if not text:
-            return JSONResponse({"error": "input text must not be empty"}, status_code=400)
-        if len(text) > _MAX_TTS_INPUT_CHARS:
-            return JSONResponse({"error": f"input exceeds {_MAX_TTS_INPUT_CHARS} characters"}, status_code=413)
-
-        voice = payload.get("voice")
-        voice_str = str(voice) if voice is not None else None
-        speed = float(payload.get("speed", 1.0))
-        instruct = payload.get("instruct")
-        instruct_str = str(instruct) if instruct is not None else None
-        response_format = str(payload.get("response_format", "wav")).lower()
-        if response_format not in ("wav", "pcm"):
-            return JSONResponse(
-                {"error": f"unsupported response_format {response_format!r}; use 'wav' or 'pcm'"},
-                status_code=400,
-            )
-
-        if response_format == "pcm":
-            loop = asyncio.get_running_loop()
-            queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=32)
-            first_chunk_ready = asyncio.Event()
-            meta: dict[str, str] = {"sample_rate": str(tts.sample_rate)}
-            started = time.perf_counter()
-
-            def _produce() -> None:
-                got_first = False
-                try:
-                    with synth_lock:
-                        for chunk in tts.synthesize_stream(text, voice=voice_str, speed=speed, instruct=instruct_str):
-                            if not got_first:
-                                got_first = True
-                                meta["sample_rate"] = str(chunk.sample_rate)
-                                meta["ttfa_ms"] = f"{(time.perf_counter() - started) * 1000:.1f}"
-                                loop.call_soon_threadsafe(first_chunk_ready.set)
-                            asyncio.run_coroutine_threadsafe(queue.put(chunk.pcm16), loop).result()
-                except Exception as exc:
-                    if not got_first:
-                        loop.call_soon_threadsafe(first_chunk_ready.set)
-                    asyncio.run_coroutine_threadsafe(queue.put(exc), loop).result()
-                finally:
-                    if not got_first:
-                        loop.call_soon_threadsafe(first_chunk_ready.set)
-                    asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
-
-            threading.Thread(target=_produce, name="tts-stream-worker", daemon=True).start()
-            await first_chunk_ready.wait()
-
-            async def _iter_pcm():
-                while True:
-                    item = await queue.get()
-                    if item is None:
-                        return
-                    if isinstance(item, Exception):
-                        raise item
-                    yield item
-
-            headers = {
-                "X-Audio-Sample-Rate": meta["sample_rate"],
-                "X-Audio-Channels": "1",
-                "X-Audio-Format": "pcm_s16le",
-                "Cache-Control": "no-store",
-            }
-            if "ttfa_ms" in meta:
-                headers["X-TTS-TTFA-Ms"] = meta["ttfa_ms"]
-            return StreamingResponse(_iter_pcm(), media_type="audio/pcm", headers=headers)
-
-        def _synthesize_wav() -> tuple[bytes, int, float, float, float]:
-            t0 = time.perf_counter()
-            ttfa_ms = 0.0
-            chunks: list[bytes] = []
-            sr = tts.sample_rate
-            with synth_lock:
-                for chunk in tts.synthesize_stream(text, voice=voice_str, speed=speed, instruct=instruct_str):
-                    if not chunks:
-                        ttfa_ms = (time.perf_counter() - t0) * 1000.0
-                    sr = chunk.sample_rate
-                    chunks.append(chunk.pcm16)
-            gen_ms = (time.perf_counter() - t0) * 1000.0
-            pcm = b"".join(chunks)
-            audio_ms = (len(pcm) / (2.0 * sr)) * 1000.0 if sr > 0 else 0.0
-            return _pcm16_to_wav(pcm, sr), sr, ttfa_ms, gen_ms, audio_ms
-
-        wav_bytes, sr, ttfa_ms, gen_ms, audio_ms = await asyncio.to_thread(_synthesize_wav)
-        rtf = (gen_ms / audio_ms) if audio_ms > 0 else 0.0
+        parsed = await _parse_speech_request(request)
+        if isinstance(parsed, Response):
+            return parsed
+        if parsed.response_format == "pcm":
+            return await _stream_pcm_response(tts, synth_lock, parsed)
+        result = await asyncio.to_thread(_synthesize_wav, tts, synth_lock, parsed)
+        rtf = (result.gen_ms / result.audio_ms) if result.audio_ms > 0 else 0.0
         return Response(
-            content=wav_bytes,
+            content=result.wav_bytes,
             media_type="audio/wav",
             headers={
-                "X-Audio-Sample-Rate": str(sr),
-                "X-TTS-TTFA-Ms": f"{ttfa_ms:.1f}",
-                "X-TTS-Gen-Ms": f"{gen_ms:.1f}",
-                "X-TTS-Audio-Ms": f"{audio_ms:.1f}",
+                "X-Audio-Sample-Rate": str(result.sample_rate),
+                "X-TTS-TTFA-Ms": f"{result.ttfa_ms:.1f}",
+                "X-TTS-Gen-Ms": f"{result.gen_ms:.1f}",
+                "X-TTS-Audio-Ms": f"{result.audio_ms:.1f}",
                 "X-TTS-RTF": f"{rtf:.3f}",
                 "Cache-Control": "no-store",
             },
@@ -682,8 +724,7 @@ def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str
     )
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="[marin-audio] %(asctime)s %(levelname)s %(message)s")
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="OpenAI-compatible TTS/STT audio sidecar")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
@@ -691,8 +732,13 @@ def main() -> None:
     parser.add_argument("--tts-backend", default=None)
     parser.add_argument("--tts-voice", default=None)
     parser.add_argument("--stt-model", default=None)
-    parser.add_argument("--device", default="cuda:0")
-    args = parser.parse_args()
+    parser.add_argument("--device", required=True)
+    return parser
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="[marin-audio] %(asctime)s %(levelname)s %(message)s")
+    args = build_arg_parser().parse_args()
 
     tts_engine: TtsEngine | None = None
     if args.tts_model:

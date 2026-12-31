@@ -8,8 +8,8 @@ from collections.abc import Iterator
 
 import numpy as np
 import pytest
-from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_audio_app
-from marin.inference.audio_sidecar import build_audio_sidecar_command
+from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_arg_parser, build_audio_app
+from marin.inference.audio_sidecar import _subprocess_env_for_device, build_audio_sidecar_command
 from marin.inference.auxiliary import build_auxiliary_app, is_auxiliary_request
 from marin.inference.config import AudioSidecarConfig, AudioTtsBackend
 from marin.inference.dashboard_server import ServingInfo, bind_serving_socket, build_dashboard_app, serve_app_background
@@ -174,18 +174,34 @@ def test_dashboard_and_auxiliary_proxy_audio_routes_to_sidecar():
             assert client.get("/v1/models").json()["data"][0]["id"] == "mochi"
 
 
-def test_audio_sidecar_config_infers_backends_and_builds_command():
-    cfg = AudioSidecarConfig(tts_model="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", tts_voice="Aiden")
+def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(monkeypatch):
+    cfg = AudioSidecarConfig(
+        tts_model="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        tts_voice="Aiden",
+        stt_model="openai/whisper-large-v3-turbo",
+        device="cuda:2",
+    )
     assert cfg.resolved_tts_backend() is AudioTtsBackend.QWEN3_TTS
-    cmd = build_audio_sidecar_command(cfg, host="127.0.0.1", port=9090, effective_device="cuda:0")
-    assert "--tts-backend" in cmd and "qwen3_tts" in cmd
-    assert "--tts-voice" in cmd and "Aiden" in cmd
 
-    vox = AudioSidecarConfig(tts_model="openbmb/VoxCPM2")
-    assert vox.resolved_tts_backend() is AudioTtsBackend.VOXCPM2
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5,6,7")
+    env, effective_device = _subprocess_env_for_device(cfg.device)
+    assert env["CUDA_VISIBLE_DEVICES"] == "6"
+    assert effective_device == "cuda:0"
 
-    zonos = AudioSidecarConfig(tts_model="Zyphra/ZONOS3-Mini")
-    assert zonos.resolved_tts_backend() is AudioTtsBackend.ZONOS3_MINI
+    cmd = build_audio_sidecar_command(cfg, host="127.0.0.1", port=9090, effective_device=effective_device)
+    sep = cmd.index("--")
+    # Slice off `python <script_path>` and parse through the real audio_server CLI parser.
+    parsed = build_arg_parser().parse_args(cmd[sep + 3 :])
+    assert parsed.host == "127.0.0.1"
+    assert parsed.port == 9090
+    assert parsed.tts_model == "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+    assert parsed.tts_backend == "qwen3_tts"
+    assert parsed.tts_voice == "Aiden"
+    assert parsed.stt_model == "openai/whisper-large-v3-turbo"
+    assert parsed.device == "cuda:0"
+
+    assert AudioSidecarConfig(tts_model="openbmb/VoxCPM2").resolved_tts_backend() is AudioTtsBackend.VOXCPM2
+    assert AudioSidecarConfig(tts_model="Zyphra/ZONOS3-Mini").resolved_tts_backend() is AudioTtsBackend.ZONOS3_MINI
 
     with pytest.raises(ValueError, match="Cannot infer TTS backend"):
         AudioSidecarConfig(tts_model="unknown/custom-tts")

@@ -84,6 +84,22 @@ class ServingInfo:
     chat_template_protocol: ChatTemplateProtocol = field(default_factory=ChatTemplateProtocol)
 
 
+@dataclass(frozen=True)
+class AudioCapabilities:
+    """Live audio sidecar capabilities surfaced under ``/info``."""
+
+    tts: bool
+    stt: bool
+    tts_model: str | None
+    tts_backend: str | None
+    tts_streaming: bool
+    sample_rate: int | None
+    default_voice: str | None
+    voices: list[dict[str, object]]
+    stt_model: str | None
+    gpu_memory: dict[str, float] | None
+
+
 async def _json_object_body(request: Request, max_bytes: int, label: str) -> dict[str, object] | Response:
     """Read a bounded JSON object body, or return the error response for the caller to send."""
     body = bytearray()
@@ -208,7 +224,7 @@ def build_dashboard_app(
     async def index(_request: Request) -> Response:
         return HTMLResponse(DASHBOARD_HTML)
 
-    async def _audio_capabilities() -> dict[str, object] | None:
+    async def _audio_capabilities() -> AudioCapabilities | None:
         audio_client = state.get("audio_client")
         if audio_client is None:
             return None
@@ -224,21 +240,21 @@ def build_dashboard_app(
                 voices_resp = await audio_client.get("/v1/audio/voices", timeout=2.0)
                 if voices_resp.status_code == 200:
                     voices = list(voices_resp.json().get("voices") or [])
-            return {
-                "tts": bool(tts_info.get("enabled")),
-                "stt": bool(stt_info.get("enabled")),
-                "tts_model": tts_info.get("model"),
-                "tts_backend": tts_info.get("backend"),
-                "tts_streaming": bool(tts_info.get("streaming")),
-                "sample_rate": tts_info.get("sample_rate"),
-                "default_voice": tts_info.get("default_voice"),
-                "voices": voices,
-                "stt_model": stt_info.get("model"),
-                "gpu_memory": health_data.get("gpu_memory"),
-            }
-        except Exception:
-            logger.warning("Could not query audio sidecar capabilities", exc_info=True)
+        except httpx.HTTPError:
+            logger.warning("Audio sidecar unreachable when querying /info", exc_info=True)
             return None
+        return AudioCapabilities(
+            tts=bool(tts_info.get("enabled")),
+            stt=bool(stt_info.get("enabled")),
+            tts_model=tts_info.get("model"),
+            tts_backend=tts_info.get("backend"),
+            tts_streaming=bool(tts_info.get("streaming")),
+            sample_rate=tts_info.get("sample_rate"),
+            default_voice=tts_info.get("default_voice"),
+            voices=voices,
+            stt_model=stt_info.get("model"),
+            gpu_memory=health_data.get("gpu_memory"),
+        )
 
     async def serving_info(_request: Request) -> Response:
         audio_info = await _audio_capabilities()
@@ -247,7 +263,7 @@ def build_dashboard_app(
                 **dataclasses.asdict(info),
                 "web_search": web_search is not None,
                 "feedback": feedback is not None,
-                "audio": audio_info,
+                "audio": dataclasses.asdict(audio_info) if audio_info is not None else None,
             }
         )
 

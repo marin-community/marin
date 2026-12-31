@@ -72,7 +72,7 @@ function concatFloat32(chunks: Float32Array[]): Float32Array {
   return out
 }
 
-/** Microphone recorder producing 16 kHz mono Float32 PCM + live RMS level for UI/barge-in. */
+/** Microphone recorder producing 16 kHz mono Float32 PCM and live RMS level for the UI meter. */
 export class MicRecorder {
   private stream: MediaStream | null = null
   private context: AudioContext | null = null

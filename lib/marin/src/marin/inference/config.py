@@ -287,6 +287,9 @@ class AudioTtsBackend(StrEnum):
     KOKORO = "kokoro"
 
 
+DEFAULT_AUDIO_DEVICE = "cuda:0"
+
+
 def infer_tts_backend(model: str) -> AudioTtsBackend:
     """Resolve the TTS backend from a Hugging Face repo ID or short name."""
     lowered = model.lower()
@@ -317,7 +320,7 @@ class AudioSidecarConfig:
     tts_backend: AudioTtsBackend = AudioTtsBackend.AUTO
     tts_voice: str | None = None
     stt_model: str | None = None
-    device: str = "cuda:0"
+    device: str = DEFAULT_AUDIO_DEVICE
     startup_timeout_seconds: int = 600
     extra_requirements: tuple[str, ...] = ()
 
@@ -701,6 +704,7 @@ class RemoteInferenceConfig:
     instances: int = 1
     broker: BrokerConfig | None = None
     capability_origin: str | None = None
+    audio: AudioSidecarConfig | None = None
 
     def __post_init__(self) -> None:
         if self.instances <= 0:
