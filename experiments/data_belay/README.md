@@ -77,6 +77,7 @@ Every run logs, at its end:
 |---|---|
 | Paloma | `eval/paloma/macro_bpb` |
 | Uncheatable | `eval/uncheatable_eval/macro_bpb` |
+| Uncheatable GitHub code (C++, Python) | `eval/uncheatable_eval/github_cpp-hero-bpe-v16384/bpb`, `eval/uncheatable_eval/github_python-hero-bpe-v16384/bpb` |
 | Eval Policy knowledge (MMLU-Pro, TriviaQA, TruthfulQA) | `eval/eval_policy/knowledge/macro_bpb` |
 | Eval Policy commonsense (BoolQ, PIQA, WinoGrande) | `eval/eval_policy/commonsense/macro_bpb` |
 | Eval Policy math (GSM8K, MATH-500) | `eval/eval_policy/math/macro_bpb` |

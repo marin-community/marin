@@ -42,6 +42,7 @@ from enum import StrEnum
 from scipy import stats
 
 from experiments.datasets.eval_policy_answer_bpb import TASKS, AnswerTask, TaskGroup, task_component_name
+from experiments.grug.fast_track.launch import V16384_TOKENIZER
 
 # BoolQ is logged but left out of the verdict: its one-token yes/no answer measures the model's prior for "yes", whose
 # BPB varied 10.7% between control seeds at d512 (PIQA and WinoGrande: 0.6%).
@@ -61,10 +62,16 @@ def _task_metric(task: AnswerTask) -> str:
     return f"eval/{task_component_name(task)}/bpb"
 
 
+# Uncheatable's GitHub subsets: whole C++ and Python files from new GitHub projects, which Uncheatable collects in the
+# week or two before each dump. The Eval Policy code group scores the answers to short Python problems, so a source
+# that lowers the loss on real code without changing those answers reads no gain there. The two subsets also sit in
+# the Uncheatable macro average, with five prose subsets.
+GITHUB_CODE_SUBSETS = ("github_cpp", "github_python")
 # Each group's metrics: W&B summary keys, and ``choice/<task>`` for the tasks in CHOICE_TASKS.
 GROUP_METRICS = {
     "paloma": ("eval/paloma/macro_bpb",),
     "uncheatable": ("eval/uncheatable_eval/macro_bpb",),
+    "github_code": tuple(f"eval/uncheatable_eval/{subset}-{V16384_TOKENIZER}/bpb" for subset in GITHUB_CODE_SUBSETS),
     **{
         str(group): tuple(
             _task_metric(task) for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS
