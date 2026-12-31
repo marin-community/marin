@@ -61,7 +61,10 @@ _PARTITION_REPAIR_VERSIONS = MappingProxyType(
         ("finance_v1", "train"): _NO_EMPTY_SYSTEM_VERSION,
         ("instruction_following_chat_v2", "reasoning_off"): _NO_EMPTY_SYSTEM_VERSION,
         ("instruction_following_chat_v2", "reasoning_on"): _NO_EMPTY_SYSTEM_VERSION,
-        ("science_v2", "vendor"): _BLANK_TOOLS_VERSION,
+        # Every science_v2 partition writes "no tools" as an empty string. `vendor` failed
+        # loudly and `rqa`, `so` and `syn_mcq` registered with the rows the quarantine left,
+        # so all four re-key.
+        **{("science_v2", partition): _BLANK_TOOLS_VERSION for partition in ("rqa", "so", "syn_mcq", "vendor")},
     }
 )
 _SWE_V2_FAMILY = "swe_v2"
