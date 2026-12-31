@@ -544,13 +544,23 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize(
     "model_axis_size,expert_axis_size,max_tokens_per_round",
     [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
 )
-@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
+@pytest.mark.parametrize(
+    "n_generations,configure_decode",
+    [
+        pytest.param(1, None, id="scan"),
+        pytest.param(2, None, id="scan-clone"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, id="unroll"),
+        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, id="split_cache"),
+        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, id="split_cache-clone"),
+    ],
+)
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, max_tokens_per_round, n_generations, unroll
+    model_axis_size, expert_axis_size, max_tokens_per_round, n_generations, configure_decode
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_test_devices(model_axis_size * expert_axis_size) as devices:
@@ -561,8 +571,8 @@ def test_snowball_paged_generation_matches_full_forward(
         )
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
-            if unroll:
-                model = model.with_unrolled_decode()
+            if configure_decode is not None:
+                model = configure_decode(model)
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
