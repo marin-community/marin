@@ -265,13 +265,10 @@ the pinned release and reuses completed archives. Run
 `uv run python -m experiments.post_training.task_curation.harbor_hub --help`
 for local acquisition.
 
-Record repairs in `NormalizedTask.changes` in application order. Use
-`field_change` from `taskcompendium.pipeline.models` to omit unchanged values.
-Canonical prebuilt readers return `NormalizedTask`. The importer checks the
-original document against its published checksum and applies `reject_task` to
-the repaired task. The `normalize` view keeps all repairs and rejection reasons.
-The `final` view keeps admitted tasks and their repairs. The importer writes
-both views to local temporary files until it validates the full cohort.
+Canonical prebuilt readers return `NormalizedTask`. Use `field_change` to record
+repairs in order. The importer checks the original checksum before repairs.
+The `normalize` view keeps all repairs and rejection reasons. The `final` view
+keeps only admitted tasks and their repairs.
 
 ## Environments
 

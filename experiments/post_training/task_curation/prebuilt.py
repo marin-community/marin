@@ -1,10 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validate a pinned cohort and record the repairs and admission decision for each task.
-
-The published file keeps its original bytes. Only the derived views contain repaired tasks.
-"""
+"""Import a pinned cohort and keep the published file intact."""
 
 import hashlib
 import itertools
@@ -38,7 +35,7 @@ from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataS
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """Where a published cohort lives and how much of it this source expects."""
+    """A pinned release and its expected row count."""
 
     name: str
     version: str
@@ -62,7 +59,6 @@ class PrebuiltCohort:
 TASK_SPEC_COLUMN = "task_spec"
 TASK_SPEC_SHA256_COLUMN = "task_sha256"
 ROW_BATCH = 256
-"""Rows read and written at once, so an import's memory does not grow with the cohort."""
 
 ReadTask = Callable[[str], NormalizedTask]
 RejectTask = Callable[[TaskSpec], ImportRejection | None]
@@ -84,7 +80,7 @@ def _check_size(config: PrebuiltCohort, count: int) -> None:
 
 
 def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = _published_task) -> str:
-    """Download and validate a canonical release for verification without writing views."""
+    """Return the local path to the validated release."""
     local = _download(config)
     _check_size(config, sum(1 for _ in _canonical_rows(local, read_task)))
     return str(local)
@@ -92,11 +88,7 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = _published_ta
 
 @dataclass(frozen=True)
 class PrebuiltImport:
-    """An import's fingerprinted settings.
-
-    ``reader`` identifies the reader and any rejection policy. Change the source version
-    when the behavior of either function changes.
-    """
+    """The fingerprint includes reader and policy names. Bump the version when their behavior changes."""
 
     output_path: str
     cohort: PrebuiltCohort
@@ -110,7 +102,6 @@ def _qualified_name(function: Callable) -> str:
 
 def _lowered_rows(local: Path) -> Iterator[dict]:
     for row in _table_rows(local):
-        # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
         if not envelope.get("runtime"):
@@ -122,7 +113,6 @@ def _lowered_rows(local: Path) -> Iterator[dict]:
 
 
 def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[NormalizedTask, str | None]]:
-    """Validate each task and check the checksum of the original document."""
     seen = set()
     for row in _table_rows(local):
         document = row[TASK_SPEC_COLUMN]
@@ -146,7 +136,7 @@ def _table_rows(local: Path) -> Iterator[dict]:
 
 
 def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptions) -> ArtifactStep[CampaignArtifact]:
-    """Read a published lowered cohort back and admit its tasks."""
+    """Import tasks from rollout envelopes."""
     return _prebuilt_artifact(source, options, _lowered_rows, _qualified_name(_lowered_rows))
 
 
@@ -157,7 +147,7 @@ def import_canonical_prebuilt(
     *,
     reject_task: RejectTask | None = None,
 ) -> ArtifactStep[CampaignArtifact]:
-    """Apply the source admission policy to each repaired canonical task."""
+    """Verify the published checksum, then apply ``reject_task`` to the repaired task."""
 
     def rows(local: Path) -> Iterator[dict]:
         for item, path in _canonical_rows(local, read_task):
@@ -178,7 +168,7 @@ def _normalized_row(item: NormalizedTask, path: str | None, reject_task: RejectT
 
 
 def _write_views(rows: Iterator[dict], normalized: Path, final: Path) -> tuple[int, Counter[str]]:
-    """Write both views and return the admitted count and rejections by reason."""
+    """Return the admitted count and rejections by reason."""
     admitted = 0
     rejections: Counter[str] = Counter()
     with (
@@ -202,7 +192,6 @@ def _prebuilt_artifact(
     read_rows: Callable[[Path], Iterator[dict]],
     reader: str,
 ) -> ArtifactStep[CampaignArtifact]:
-    """Read the published cohort back and admit its tasks."""
     if EXCLUDED_TAG in source.info.tags:
         raise ValueError(f"Published cohort is excluded pending qualification: {source.name}")
     config = source.config
