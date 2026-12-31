@@ -4,6 +4,7 @@
 import pytest
 from connectrpc.errors import ConnectError
 from iris.rpc import job_pb2
+from iris.testing.journeys import intercept_reconcile_commit
 
 
 def test_root_cancellation_terminates_only_live_descendants(journey):
@@ -30,6 +31,45 @@ def test_root_cancellation_terminates_only_live_descendants(journey):
     assert [task.error for task in child_tasks] == [child_status.error] * 2
     assert journey.job(finished_child).state == job_pb2.JOB_STATE_SUCCEEDED
     assert journey.job(unrelated).state == job_pb2.JOB_STATE_RUNNING
+
+
+def test_parent_cancel_during_reconcile_keeps_child_attempt_killed(journey, monkeypatch):
+    parent = journey.submit("coordinator")
+    journey.settle()
+    child = journey.submit_child(parent, "workers")
+
+    with intercept_reconcile_commit(journey.controller, monkeypatch, lambda: journey.cancel(parent)) as triggered:
+        journey.step()
+    journey.settle()
+
+    assert triggered
+    assert journey.job(child).state == job_pb2.JOB_STATE_KILLED
+    task = journey.task(child[0])
+    assert task.state == job_pb2.TASK_STATE_KILLED
+    assert [attempt.state for attempt in task.attempts] == [job_pb2.TASK_STATE_KILLED]
+    assert (child[0].wire_id, task.current_attempt_id) in {
+        (event.task_id, event.attempt_id) for event in journey.backend_events(kind="stopped")
+    }
+
+
+def test_child_submitted_before_parent_success_commit_has_monotonic_finish_time(journey, monkeypatch):
+    parent = journey.submit("parent")
+    journey.settle()
+    journey.succeed(parent[0])
+    children = []
+
+    def submit_late_child():
+        journey.clock.advance(5)
+        children.append(journey.submit_child(parent, "late-child"))
+
+    with intercept_reconcile_commit(journey.controller, monkeypatch, submit_late_child) as triggered:
+        journey.step()
+
+    assert triggered
+    assert len(children) == 1
+    child = journey.job(children[0])
+    assert child.state == job_pb2.JOB_STATE_KILLED
+    assert child.finished_at.epoch_ms >= child.submitted_at.epoch_ms
 
 
 def test_parent_failure_marks_child_as_parent_terminated(journey):
