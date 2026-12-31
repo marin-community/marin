@@ -5,12 +5,15 @@ import pytest
 from finestore.rl.licenses import LicenseVerdict
 from marin.processing.tokenize.cache_stats import TokenizedCacheStats
 
+from experiments.data_belay.contamination import ContaminationReport
 from experiments.data_belay.intake import IntakeReport, RungNeed, SampleStats
-from experiments.data_belay.prepare import MANIFEST_NAME, CacheManifest, CachePlan, PreparedCache
+from experiments.data_belay.prepare import MANIFEST_NAME, CacheManifest, CachePlan, PreparedCache, build_cache
+from experiments.datakit.decontam.config import CPU_SCORE_WORKERS
+from experiments.datakit.decontam.items import prepared_items_step
 
 
-def write_manifest(root, share: float = 0.2) -> None:
-    report = IntakeReport(
+def intake(share: float) -> IntakeReport:
+    return IntakeReport(
         repo="HuggingFaceTB/finemath",
         revision="e92b25a61673",
         config="finemath-4plus",
@@ -26,9 +29,24 @@ def write_manifest(root, share: float = 0.2) -> None:
         share=share,
         needs=(RungNeed("d512", rung_tokens=10_000, new_tokens=2000, epochs=0.67),),
     )
+
+
+def write_manifest(root, share: float = 0.2) -> None:
+    report = intake(share)
     plan = CachePlan(str(root), ("a.parquet",), max_rows=50, estimated_tokens=2500, need_tokens=2000)
     root.mkdir()
-    (root / MANIFEST_NAME).write_text(CacheManifest(report, plan, TokenizedCacheStats(50, 2600), 0.77).to_json())
+    contamination = ContaminationReport(documents=50, marked_documents=0, cutoff=0.6, marks_dir="decon", groups=())
+    manifest = CacheManifest(report, plan, TokenizedCacheStats(50, 2600), 0.77, contamination)
+    (root / MANIFEST_NAME).write_text(manifest.to_json())
+
+
+def test_build_cache_stops_before_tokenization_when_the_catalog_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    plan = CachePlan(str(tmp_path / "new"), ("missing.parquet",), max_rows=50, estimated_tokens=2500, need_tokens=2000)
+    with pytest.raises(RuntimeError) as failure:
+        build_cache(intake(0.2), plan, "unused", allow_test_in_train=False, score_workers=CPU_SCORE_WORKERS)
+    assert prepared_items_step().output_path in str(failure.value)
+    assert not (tmp_path / "new").exists()
 
 
 def test_train_reads_the_share_and_label_that_prepare_wrote(tmp_path):

@@ -373,8 +373,8 @@ PRE_SOLVED = MappingProxyType(
 )
 """Tasks excluded because their own fixtures satisfy their verifier."""
 
-REPAIR_IMPORTER_REVISION = "6"
-TB2_IMPORTER_REVISION = "7"
+REPAIR_IMPORTER_REVISION = "8"
+TB2_IMPORTER_REVISION = "9"
 EXECUTABLE_MODE = "0755"
 TB2_VERIFIER_PYTHON = "/opt/verifier/bin/python"
 TB2_BASE = "aweaiteam/calibforge:tb2-verifier-base-v1@"
@@ -406,7 +406,7 @@ _BAKE_PINS = MappingProxyType(
         "joblib": "joblib==1.4.2",
         "numpy": _BAKE_NUMPY,
         "pandas": "pandas==2.2.3",
-        "pyarrow": "pyarrow==19.0.1",
+        "pyarrow": "pyarrow==26.0.1",
         "pybind11": "pybind11==2.13.6",
         "pytest": "pytest==8.4.1",
         "pytest-json-ctrf": "pytest-json-ctrf==0.3.5",
@@ -1387,6 +1387,15 @@ def rebuild_task(task_binary: bytes) -> RebuiltTask:
     base_ref, workdir = recipe.base_ref, recipe.workdir
     setup_script, payload = recipe.setup_script, recipe.payload
     output_files = {name: content for name, content in files.items() if not name.startswith(ENVIRONMENT_PREFIX)}
+    # The archived DuckDB grader explicitly reinstalls a vulnerable PyArrow wheel. Update
+    # its install before both the offline bake and the staged verifier read the script.
+    verifier = f"tests/{TEST_WRAPPER_PATH}"
+    if base_ref.startswith(TB2_BASE) and verifier in output_files:
+        output_files[verifier] = re.sub(
+            rb"(?m)^([ \t]*uv pip install [^\n]*[ \t])pyarrow==19\.0\.1(?=\s|$)",
+            rb"\g<1>" + _BAKE_PINS["pyarrow"].encode(),
+            output_files[verifier],
+        )
     output_files["task.toml"] = _rewrite_task_toml(files.get("task.toml"), base_ref, workdir)
     output_files[ENVIRONMENT_DOCKERFILE] = f"FROM {base_ref}\nWORKDIR {workdir}\n".encode()
     output_files[f"setup_files/{FIXTURE_ARCHIVE}"] = payload
