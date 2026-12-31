@@ -16,6 +16,7 @@ size and the egress cut, and the pod's own egress rule bounds what a machine rea
 """
 
 import functools
+import io
 import json
 import os
 import tempfile
@@ -131,6 +132,11 @@ def _staged_files(root: Path) -> tuple[int, int]:
     return files, total
 
 
+def _package_archive_stream(package: Path) -> io.BytesIO:
+    """The package's reproducible archive as the readable stream the archive stage copies."""
+    return io.BytesIO(package_archive(package))
+
+
 class RepositoryPackageFetcher:
     """Stage a directory-shaped Harbor release as one archive per package.
 
@@ -223,7 +229,7 @@ class RepositoryPackageFetcher:
         packages = self._packages()
         print(f"[wave] packages {len(packages)}", flush=True)
         return self._revision, [
-            RemoteFile(relpath=f"tasks/{package.name}.tar.gz", open=partial(package_archive, package))
+            RemoteFile(relpath=f"tasks/{package.name}.tar.gz", open=partial(_package_archive_stream, package))
             for package in packages
         ]
 
