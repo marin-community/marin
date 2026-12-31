@@ -17,7 +17,7 @@ import levanter.main.export_lm_to_hf as export_lm_to_hf
 from levanter.checkpoint import load_checkpoint, save_checkpoint
 from levanter.compat.hf_checkpoints import load_tokenizer
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
-from levanter.utils.jax_utils import is_inexact_arrayish
+from levanter.gradients import is_inexact_arrayish
 from levanter.testing.helpers import use_test_mesh
 
 # Pad the model embedding past the tokenizer vocab (as Qwen does for TPU efficiency), so the
