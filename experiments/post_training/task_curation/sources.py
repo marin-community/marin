@@ -68,6 +68,7 @@ from experiments.post_training.task_curation.datasets import (
     ultradata_rl_2609,
     unconverted,
     workplace,
+    xcodeeval,
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
@@ -142,6 +143,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_structured_outputs.sources(),
         *tasktrove_repositories.sources(),
         *crosscode_python.sources(),
+        *xcodeeval.sources(),
         *decompile_eval.sources(),
         *binprey_x86_vectors.sources(),
         *tasktrove_math.sources(),
