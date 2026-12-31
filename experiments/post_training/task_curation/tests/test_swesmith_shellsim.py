@@ -7,7 +7,13 @@ from pathlib import Path
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import write_resources
 
-from experiments.post_training.task_curation.swesmith_shellsim import SmithRow, SnapshotInputs, shellsim_task
+from experiments.post_training.task_curation.swesmith_shellsim import (
+    Control,
+    SmithRow,
+    SnapshotInputs,
+    control_edits,
+    shellsim_task,
+)
 
 
 def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) -> None:
@@ -16,6 +22,7 @@ def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) 
     subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
     module = repository / "calc.py"
     module.write_text("answer = 42\n")
+    module.chmod(0o755)
     (repository / "test_calc.py").write_text("from calc import answer\ndef test_answer(): assert answer == 42\n")
     subprocess.run(["git", "add", "."], cwd=repository, check=True)
     subprocess.run(
@@ -26,7 +33,10 @@ def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) 
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
     module.write_text("answer = 12\n")
     mutation = subprocess.check_output(["git", "diff"], cwd=repository, text=True)
+    subprocess.run(["git", "add", "calc.py"], cwd=repository, check=True)
     module.write_text("answer = 99\n")
+    incorrect = tmp_path / "incorrect.patch"
+    incorrect.write_bytes(subprocess.check_output(["git", "diff"], cwd=repository))
     row = SmithRow(
         instance_id="calc",
         repo="fixture/calc",
@@ -41,6 +51,13 @@ def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) 
     write_resources(restored.resources.worker, workspace)
     assert (workspace / "testbed/calc.py").read_text() == "answer = 12\n"
     assert not (workspace / "testbed/.git").exists()
+    controls = control_edits(restored, incorrect)
+    # Stage edits separately so the worker file cannot mask a missing mode.
+    staging = tmp_path / "edits"
+    write_resources(controls.edits[Control.INCORRECT], staging)
+    edited = staging / "testbed/calc.py"
+    assert edited.read_text() == "answer = 99\n"
+    assert edited.stat().st_mode & 0o777 == 0o755
     write_resources(restored.resources.oracle, workspace)
     assert (workspace / "testbed/calc.py").read_text() == "answer = 42\n"
     assert module.read_text() == "answer = 99\n"

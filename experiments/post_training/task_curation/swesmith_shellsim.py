@@ -233,15 +233,20 @@ def control_edits(task: TaskSpec, incorrect: Path | None) -> Controls:
     controls: dict[Control, tuple[TaskResource, ...]] = {Control.EMPTY: (), Control.ORACLE: task.resources.oracle}
     originals = {}
     if incorrect:
-        broken = {
-            file.path.removeprefix(ROOT_PREFIX): resource_bytes(file)
+        workers = {
+            file.path.removeprefix(ROOT_PREFIX): file
             for file in task.resources.worker
             if file.path.startswith(ROOT_PREFIX)
         }
+        broken = {name: resource_bytes(file) for name, file in workers.items()}
         wrong = _apply(broken, incorrect.read_text())
         targets = {resource.path for resource in task.resources.oracle}
         originals = {path: broken[path.removeprefix(ROOT_PREFIX)] for path in targets}
-        edits = tuple(inline_resource(ROOT_PREFIX + name, data) for name, data in wrong.items() if data != broken[name])
+        edits = tuple(
+            inline_resource(workers[name].path, data).model_copy(update={"mode": workers[name].mode})
+            for name, data in wrong.items()
+            if data != broken[name]
+        )
         if any(edit.path not in targets for edit in edits):
             raise ValueError("Negative controls must edit only the mutated files")
         controls[Control.INCORRECT] = edits
