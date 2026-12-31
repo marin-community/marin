@@ -237,8 +237,7 @@ def convert_zinc(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
         resources=ResourceGroups(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
-        # The SMILES verifier imports RDKit, which only this image provides; grading in process would
-        # raise a grading-infrastructure error for every row.
+        # Use the declared RDKit image when grading a newly curated TaskSpec.
         grader=VerifyitGrader(
             mode="smiles",
             parameters={"heavy_atom_formula": formula, "require_canonical": True},

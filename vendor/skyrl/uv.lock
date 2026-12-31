@@ -3025,7 +3025,7 @@ source = { editable = "../../lib/taskcompendium" }
 dependencies = [
     { name = "marin-rigging", extra = ["prometheus", "secrets"] },
     { name = "marin-shellbox" },
-    { name = "marin-verifyit", extra = ["judge", "math", "reasoning-gym", "schema"] },
+    { name = "marin-verifyit", extra = ["judge", "math", "reasoning-gym", "schema", "smiles"] },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "tomli" },
@@ -3039,7 +3039,7 @@ requires-dist = [
     { name = "marin-finestore", marker = "extra == 'pipeline'", editable = "../../lib/finestore" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
     { name = "marin-shellbox", editable = "../../lib/shellbox" },
-    { name = "marin-verifyit", extras = ["judge", "math", "reasoning-gym", "schema"], editable = "../../lib/verifyit" },
+    { name = "marin-verifyit", extras = ["judge", "math", "reasoning-gym", "schema", "smiles"], editable = "../../lib/verifyit" },
     { name = "marin-zephyr", marker = "extra == 'pipeline'", editable = "../../lib/zephyr" },
     { name = "numpy", marker = "extra == 'pipeline'", specifier = ">=1.26" },
     { name = "pyarrow", marker = "extra == 'pipeline'", specifier = ">=15.0" },
@@ -3091,22 +3091,26 @@ schema = [
     { name = "pyyaml" },
     { name = "xmltodict" },
 ]
+smiles = [
+    { name = "rdkit" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", marker = "extra == 'schema'", specifier = ">=4.20" },
-    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
+    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym", "smiles"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
     { name = "math-verify", marker = "extra == 'math'", specifier = ">=0.9" },
     { name = "openai", marker = "extra == 'judge'", specifier = ">=1.59.9" },
     { name = "openapi-schema-validator", marker = "extra == 'schema'", specifier = ">=0.6" },
     { name = "pyyaml", marker = "extra == 'schema'", specifier = ">=6.0" },
+    { name = "rdkit", marker = "extra == 'smiles'", specifier = "==2025.9.3" },
     { name = "reasoning-gym", marker = "extra == 'reasoning-gym'", specifier = ">=0.1.25" },
     { name = "sympy", marker = "extra == 'math'", specifier = ">=1.12" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
     { name = "tomli-w", specifier = ">=1.2" },
     { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
 ]
-provides-extras = ["math", "schema", "judge", "reasoning-gym", "all"]
+provides-extras = ["math", "schema", "judge", "reasoning-gym", "smiles", "all"]
 
 [package.metadata.requires-dev]
 test = [
@@ -5828,6 +5832,21 @@ default = [
     { name = "requests" },
     { name = "smart-open" },
     { name = "virtualenv" },
+]
+
+[[package]]
+name = "rdkit"
+version = "2025.9.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'linux'" },
+    { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
+    { name = "pillow" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/33/90/553bbd0749721ed56787262896df62c7d2e248b0a12db7987c463670c40c/rdkit-2025.9.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:f713b4367c8270604c8e308faf06f35ac26078c96835fbbd2c766d1e3bab4a10", size = 29347529, upload-time = "2025-12-03T13:33:34.698Z" },
+    { url = "https://files.pythonhosted.org/packages/11/8b/8853c4280f6adb9558cb791acc1c997c271a387632f0cb732738603ddfd7/rdkit-2025.9.3-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:f1b94496a471a4bd49bf380e2664e4a065a911c897d365781e7e9d397f30907b", size = 34853872, upload-time = "2025-12-03T13:33:38.553Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/90/5e01d1b46698f6856cc831f4456db8b775e4f28423b9f74b80a02a4f5b4f/rdkit-2025.9.3-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:8a1cac2699a57ca700c0b757b89827fabebdf18b8b51c26ece6cb2d936ff3386", size = 36366072, upload-time = "2025-12-03T13:33:42.822Z" },
 ]
 
 [[package]]

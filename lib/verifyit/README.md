@@ -286,9 +286,10 @@ rubric allows, each using its full window of `max(transport_budget, request_time
 uv tool install --python ">=3.10" "marin-verifyit[math]"
 ```
 
-The `math` extra installs `math-verify` and `sympy` for symbolic expression grading. Exact,
-numeric, and multiple-choice modes work with the base package. Other extras are `schema`,
-`judge`, `reasoning-gym`, and `all`. Execution modes use the task image's toolchain.
+The `math` extra installs `math-verify` and `sympy` for symbolic expression grading.
+The `smiles` extra installs RDKit for SMILES grading. Exact, numeric, and multiple-choice modes
+work with the base package. Other extras are `schema`, `judge`, `reasoning-gym`, and `all`.
+Execution modes use the task image's toolchain.
 
 ```python
 from pathlib import Path
