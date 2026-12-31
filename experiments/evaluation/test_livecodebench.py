@@ -13,7 +13,6 @@ from taskcompendium.pipeline.models import ImportRejection
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.evaluation.benchmarks.livecodebench import HERE, source
-from experiments.post_training.task_curation.datasets.skyrl.code import SCORERS
 from experiments.post_training.task_curation.tests.conversion import convert_row
 
 CORRECT = "class Solution:\n    def add(self, a: int, b: int) -> int:\n        return a + b"
@@ -68,8 +67,7 @@ def grade(task: TaskSpec, reply: str) -> float:
         (f"Draft:\n```python\n{CORRECT}\n```\nFinal:\n```python\n{PUBLIC_ONLY}\n```", 0.0),
     ],
 )
-def test_grader_scores_the_last_program_on_public_and_private_tests(monkeypatch, reply, reward):
-    monkeypatch.syspath_prepend(str(SCORERS))
+def test_grader_scores_the_last_program_on_public_and_private_tests(reply, reward):
     private = json.dumps([{"input": "-5\n5", "output": "0", "testtype": "functional"}])
     task = converted(source_row(encoded_private_tests(private)))
     assert isinstance(task, TaskSpec)
