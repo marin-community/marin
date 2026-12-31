@@ -14,13 +14,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from levanter.checkpoint import save_checkpoint
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
 from levanter.models.lm_model import LmExample
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
-from levanter.policy_model import PolicyBatch, response_logprobs
 from levanter.testing.devices import use_cpu_devices
 from levanter.testing.helpers import skip_if_no_torch
 from levanter.testing.model_configs import llama_test_config
@@ -42,9 +40,7 @@ try:
         InferenceServerConfig,
         _compute_tokens,
     )
-    from levanter.inference.snowball_publication import publish_snowball_checkpoint
     from levanter.inference.openai_protocol import ChatMessage
-    from levanter.inference.policy_replay import BinaryRolloutChoice, prepare_binary_policy_batch
 
 except ImportError:
     pytest.skip("Serving imports not installed, use --extra=serve", allow_module_level=True)
@@ -243,14 +239,7 @@ def test_chat_stream_matches_complete_text_for_each_choice(test_client):
     complete = client.post("/v1/chat/completions", json=payload)
     assert complete.status_code == 200, complete.text
     streamed = client.post(
-        "/v1/chat/completions",
-        json={
-            **payload,
-            "max_tokens": 2,
-            "max_completion_tokens": payload["max_tokens"],
-            "stream": True,
-            "stream_options": {"include_usage": True},
-        },
+        "/v1/chat/completions", json={**payload, "stream": True, "stream_options": {"include_usage": True}}
     )
     assert streamed.status_code == 200, streamed.text
     events = [line.removeprefix("data: ") for line in streamed.text.splitlines() if line.startswith("data: ")]
@@ -258,7 +247,6 @@ def test_chat_stream_matches_complete_text_for_each_choice(test_client):
     chunks = [json.loads(event) for event in events[:-1]]
     assert chunks[-1]["choices"] == []
     assert chunks[-1]["usage"] == complete.json()["usage"]
-    assert chunks[-1]["usage"]["completion_tokens"] == 10
     for expected in complete.json()["choices"]:
         deltas = [row for chunk in chunks for row in chunk["choices"] if row["index"] == expected["index"]]
         assert "".join(row["delta"].get("content") or "" for row in deltas) == expected["message"]["content"]
@@ -784,7 +772,6 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
         attention_implementation="reference",
     )
     server_config = InferenceServerConfig(
-        initial_policy_id="test-snowball-policy",
         service=InferenceEngineConfig(
             max_seq_len=32,
             max_pages=16,
@@ -795,7 +782,6 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
             max_rounds=2,
             page_size=2,
             compute_dtype=jnp.float32,
-            logprob_mode=LogprobMode.POLICY,
         ),
     )
     prompt = np.array([2, 7, 4, 9, 6], dtype=np.int32)
@@ -813,7 +799,6 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
                     response = client.post(GENERATE_PATH, content=body, headers={"content-type": MEDIA_TYPE})
                     assert response.status_code == 200, response.text
                     _, tensors = decode_frame(response.content)
-                    rollout = BinaryRolloutChoice(response.content, 0)
                     messages = [{"role": "user", "content": "hi"}]
                     chat = client.post(
                         "/v1/chat/completions",
@@ -851,119 +836,10 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
                 LmExample(tokens, hax.ones(tokens.axes)), route_replay=replay, reduction=None
             )
 
-            padded = hax.named(jnp.asarray(np.pad(inputs, (2, 1))[None]), ("batch", "position"))
-            attended = hax.named(jnp.asarray([[0, 0] + [1] * len(inputs) + [0]]), padded.axes)
-            response_axes = (padded.resolve_axis("batch"), hax.Axis("response", 5))
-            objective = hax.named(jnp.asarray([[1, 1, 1, 1, 0]], dtype=jnp.float32), response_axes)
-            batch = PolicyBatch(
-                tokens=padded,
-                attention_mask=attended,
-                position_ids=hax.maximum(hax.cumsum(attended, "position") - 1, 0),
-                response_mask=objective,
-                advantages=objective,
-                policy_weights=objective / 4,
-                kl_weights=objective / 4,
-                old_logprobs=hax.zeros(response_axes),
-                reference_logprobs=None,
-            )
-            prepared = prepare_binary_policy_batch(model, batch, [rollout], policy_id="test-snowball-policy")
-            np.testing.assert_array_equal(prepared.old_logprobs.array[0, :-1], tensors["choice.0.policy_logprobs"])
-            np.testing.assert_allclose(
-                response_logprobs(model, prepared, block_size=8).array[0, :-1],
-                tensors["choice.0.policy_logprobs"],
-                atol=1e-5,
-                rtol=0,
-            )
-            with pytest.raises(ValueError):
-                prepare_binary_policy_batch(model, batch, [rollout], policy_id="stale-policy")
-
     np.testing.assert_allclose(
-        tensors["choice.0.policy_logprobs"], -learner_loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
+        tensors["choice.0.behavior_logprobs"], -learner_loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
     )
     wrong_inputs = inputs.copy()
     wrong_inputs[0] += 1
     with pytest.raises(ValueError):
         choice_expert_routes(tensors, 0, wrong_inputs)
-
-
-def test_publish_snowball_checkpoint_drives_the_live_binary_snapshot(tmp_path, local_gpt2_tokenizer):
-    cfg = SnowballConfig(
-        vocab_size=48,
-        hidden_dim=16,
-        intermediate_dim=32,
-        shared_expert_intermediate_dim=24,
-        num_layers=2,
-        num_experts=4,
-        num_experts_per_token=2,
-        num_heads=2,
-        num_kv_heads=1,
-        head_dim=8,
-        max_seq_len=16,
-        sliding_window=4,
-        attention_implementation="reference",
-    )
-    options = InferenceServerConfig(
-        service=InferenceEngineConfig(
-            max_seq_len=16,
-            max_pages=16,
-            max_seqs=2,
-            max_rounds=2,
-            page_size=2,
-            max_seqs_in_prefill=2,
-            max_prefill_size=12,
-            max_queued_tokens=4,
-            logprob_mode=LogprobMode.POLICY,
-            compute_dtype=jnp.float32,
-        ),
-        initial_policy_id="starting",
-    )
-    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
-        mesh = compact_grug_mesh()
-        vocab = hax.Axis("vocab", cfg.vocab_size)
-        initial = SnowballLMHeadModel.init(vocab, cfg, key=jax.random.key(18)).with_packed_experts()
-        learned = SnowballLMHeadModel.init(vocab, cfg, key=jax.random.key(21))
-        path = str(tmp_path / "native-policy")
-        save_checkpoint({"model": learned}, 3, path, metadata={"policy_version": 2, "policy_id": "learned:2"})
-        server = InferenceServer.create(options, initial, local_gpt2_tokenizer, mesh=mesh)
-        try:
-            with TestClient(server.app) as client:
-                prompt = np.array([2, 5, 7], dtype=np.int32)
-
-                def generate(policy_id):
-                    request = encode_frame(
-                        {
-                            "max_tokens": 3,
-                            "temperature": 0,
-                            "return_route_captures": True,
-                            "expected_policy_id": policy_id,
-                        },
-                        {"prompt_token_ids": prompt},
-                    )
-                    return client.post(GENERATE_PATH, content=request, headers={"content-type": MEDIA_TYPE})
-
-                before = generate("starting")
-                assert before.status_code == 200
-                with pytest.raises(ValueError):
-                    publish_snowball_checkpoint(server, path, policy_version=1, expected_serving_version=0)
-                assert publish_snowball_checkpoint(server, path, policy_version=2, expected_serving_version=0) == 1
-                assert generate("starting").status_code == 409
-                result = generate("learned:2")
-                assert result.status_code == 200
-                metadata, tensors = decode_frame(result.content)
-                assert metadata["choices"][0]["policy_id"] == "learned:2"
-                _, previous = decode_frame(before.content)
-                assert not np.array_equal(tensors["choice.0.policy_logprobs"], previous["choice.0.policy_logprobs"])
-                tokens = np.r_[prompt, tensors["choice.0.token_ids"]]
-                experts, valid = choice_expert_routes(tensors, 0, tokens)
-                inputs = hax.named(jnp.asarray(tokens[None]), ("batch", "position"))
-                replay = learned.prepare_route_replay(
-                    jnp.asarray(experts[:, None]), hax.named(valid[None], inputs.axes)
-                )
-                loss, _ = learned.next_token_loss_and_metrics(
-                    LmExample(inputs, hax.ones(inputs.axes)), route_replay=replay, reduction=None
-                )
-                np.testing.assert_allclose(
-                    tensors["choice.0.policy_logprobs"], -loss.array[0, prompt.size - 1 : -1], rtol=0, atol=1e-5
-                )
-        finally:
-            server.shutdown()

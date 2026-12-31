@@ -272,11 +272,9 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             # For backward compatibility with models that don't yet support pos_ids
             x = self.activations(input_ids, attn_mask, key=key)
 
-        return self.project_logits(x)
+        lm_logits = hax.dot(x, self.get_lm_head(), axis=self.Embed)
 
-    def project_logits(self, activations: NamedArray) -> NamedArray:
-        """Project the hidden state to vocabulary logits."""
-        return hax.dot(activations, self.get_lm_head(), axis=self.Embed)
+        return lm_logits
 
     @abc.abstractmethod
     def activations(

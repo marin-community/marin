@@ -56,7 +56,7 @@ The inference server is built around a `GenerationService` that encapsulates:
 
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
-- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
+- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, `seed` parameters
 - **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
 - **Error Handling**: Proper HTTP status codes and error messages
 
@@ -90,9 +90,3 @@ The inference server is built around a `GenerationService` that encapsulates:
 - **Configuration**: Uses `draccus` for configuration management, consistent with other Levanter components
 - **Error Handling**: Comprehensive error reporting with proper HTTP status codes
 - **Logging**: Structured logging with configurable verbosity levels
-
-## Strict Snowball policy replay
-
-Call `SnowballConfig.with_zero_kl_replay()` on the same model configuration for serving and learning. The qualified TPUv4 fixture uses a four-device explicit data mesh, four sequence slots of 256 positions, eight 128-token pages, FP32 weights and activations, BF16 serving KV, and highest native matmul precision. Set `InferenceEngineConfig.logprob_mode` to `LogprobMode.POLICY` and capture the served expert IDs for replay.
-
-With the same model snapshot and token history, the v4-8 regression requires each sampled-token log probability to match bitwise. This yields zero KL between the serving and replayed policies at that snapshot. The objective's KL penalty coefficient remains a separate setting. The 67B 64K serving configuration uses a different precision profile.
