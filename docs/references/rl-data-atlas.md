@@ -26,7 +26,6 @@ Its loader and selected release are independent of the sampled grading catalog.
 
 Curation admission and Atlas's sampled quality grades are separate. For the
 curation pipeline and its verification rules, see [task curation](task-curation.md).
-This reference is synced to Atlas revision r83 (2026-12-31).
 
 ## Reading grades
 
