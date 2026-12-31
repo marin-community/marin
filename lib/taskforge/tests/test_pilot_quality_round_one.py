@@ -848,6 +848,7 @@ def test_ifbench_judge_options_track_literal_word_and_markup_instructions() -> N
     )
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": (event,)})})
     prepared = prepare_ifbench_draft(task)
+    assert isinstance(prepared.grader, VerifyitGrader)
     actual = verifyit_spec(prepared.grader)
     assert isinstance(actual, IfevalSpec)
     assert actual.constraints[0].params == {"preserve_possessives": True}
