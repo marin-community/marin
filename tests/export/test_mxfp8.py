@@ -240,6 +240,8 @@ def test_mxfp8_quantize_checkpoint_rejects_same_source_and_destination(tmp_path:
 
     with pytest.raises(ValueError, match="must differ"):
         quantize_checkpoint(str(src), str(src / "."), num_workers=1)
+    with pytest.raises(ValueError, match="must differ"):
+        quantize_checkpoint(src.as_uri(), str(src), num_workers=1)
 
     assert shard1_path.read_bytes() == original_bytes
 

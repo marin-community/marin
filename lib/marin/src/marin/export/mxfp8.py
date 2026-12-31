@@ -306,7 +306,8 @@ def dequantize_mxfp8(q_weight: torch.Tensor, scales: torch.Tensor) -> torch.Tens
 def _normalized_location(url: str) -> str:
     parsed = StoragePath.parse(url)
     if parsed.scheme in (None, "file"):
-        return str(Path(parsed.key if parsed.scheme == "file" else str(parsed)).resolve())
+        _, local_path = filesystem_for(url)
+        return str(Path(local_path).resolve())
     return str(parsed)
 
 
