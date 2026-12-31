@@ -698,7 +698,9 @@ def _profile_and_record(
             if not StoragePath(candidate).exists():
                 continue
             stored = json.loads(StoragePath(candidate).read_bytes().decode("utf-8"))
-            if candidate == f"{read_prefix}/{name}" and not final_verdict(stored):
+            # Only a final verdict resumes: a stored failure — canonical or a previous retry — is
+            # re-measured, which is the whole point of the retry record.
+            if not final_verdict(stored):
                 continue
             print(
                 f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
