@@ -8,12 +8,9 @@ contract and binds the row's derived identity, recording the Taskforge task id a
 replaces. It rejects a task that needs a machine but declares no environment (Taskforge ran these
 in its ShellSim sandbox), since curation cannot provision one. A task's authored reference
 solution, in its ``oracle`` resources, is its golden control; without one, its in-process grader's
-reference answer is. The converter stores a verified golden control with the task and its pinned
-provenance; when a task has neither, it admits the task and records the ``oracle_absent`` label.
-An absent oracle never rejects a task. The converter rejects a task whose solution files cannot
-produce a submission its grader reads (the release does not carry the controls Taskforge authored,
-and a partial oracle is a source defect) and a task graded by an LLM judge, which these releases
-are meant to leave out.
+reference answer is. Tasks with neither are admitted with the ``oracle_absent`` label. The
+converter rejects tasks with unbuildable solution files (a partial oracle is a source defect) and
+LLM-judged tasks.
 """
 
 import json
@@ -60,10 +57,7 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 JUDGE_GRADED = "judge_graded"
 ORACLE_ABSENCE_FIELD = f"labels.{ORACLE_ABSENT_LABEL}"
-ORACLE_ABSENCE_REASON = (
-    "The task has no solution files and no in-process reference answer; record the absent oracle "
-    "instead of rejecting the task"
-)
+ORACLE_ABSENCE_REASON = "no solution files or in-process reference answer"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
