@@ -46,6 +46,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
     SOLUTION_COMMAND,
     case_files,
+    cases_from_lists,
     hidden_case_rejection,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
@@ -162,7 +163,7 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
         return Rejected(ConvertStatus.NULL_GRADER, "At least one aligned input/output case is required")
     if not all(isinstance(value, str) for value in [*inputs, *outputs]):
         return Rejected(ConvertStatus.NULL_GRADER, "Inputs and outputs must be strings")
-    cases = case_files(inputs, outputs)
+    cases = cases_from_lists(inputs, outputs)
     instruction = task.text(INSTRUCTION)
     rejection = hidden_case_rejection(cases, instruction)
     if rejection is not None:
@@ -173,7 +174,7 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
         dockerfile=task.text(DOCKERFILE),
         tags=("code", "competitive-programming", "stdio", "nemotron"),
         language="python",
-        data_files=cases,
+        data_files=case_files(cases),
     )
 
 
@@ -293,9 +294,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 family="stdin-stdout",
                 tags=("agentic", "multi-turn", "language:python"),
                 notes=(
-                    "Hidden cases plus oracle. The converter keeps tasks with at least 5 cases, uses a float "
-                    "compare where the prompt promises a tolerance, and rejects prompts that accept several "
-                    "outputs or whose examples the grader would fail."
+                    "The converter requires an oracle and at least five hidden cases. It reads numeric error limits "
+                    "and checks prompt examples against matching cases. It defers tasks when it detects a choice "
+                    "of outputs, including a choice of letter case."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),

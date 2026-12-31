@@ -15,7 +15,8 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
 from verifyit.grade import Status
 from verifyit.modes import grade_pytest
-from verifyit.spec import PytestSpec
+from verifyit.modes.grade_stdio import grade_stdio_candidate
+from verifyit.spec import PytestSpec, StdioSpec
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import INSTRUCTION, SOLVE_SH
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.code_contests import convert_code_contests
@@ -267,3 +268,25 @@ def test_taco_with_five_hidden_cases_and_a_matching_example_converts():
     files = {INSTRUCTION: prompt, **taco_cases(5), "solution/solution.py": SUM_SOLUTION}
 
     assert isinstance(archive_conversion(archive_data(files), convert_taco), ConvertedTask)
+
+
+@pytest.mark.parametrize(
+    "clause,limit",
+    [
+        ("The result may include a precision error of up to 0.00001.", 1e-5),
+        ("The output should be a real number with an error margin of 0.00001 or less.", 1e-5),
+        ("The output should be accurate to within an error margin of 0.00001.", 1e-5),
+        ("Print decimal fractions with an error less than 0.000001.", 1e-6),
+    ],
+)
+def test_taco_prompt_tolerance_applies_to_samples_and_submissions(clause, limit):
+    prompt = f"Print the sum. {clause}\n```\nInput\n0 0\nOutput\n-0.000000\n```"
+    files = {INSTRUCTION: prompt.encode(), **taco_cases(5), "solution/solution.py": SUM_SOLUTION}
+
+    task = archive_conversion(archive_data(files), convert_taco)
+
+    assert isinstance(task, ConvertedTask)
+    assert isinstance(task.spec, StdioSpec)
+    assert grade_stdio_candidate(task.spec, "0.000000", "-0.000000").reward == 1.0
+    assert grade_stdio_candidate(task.spec, str(limit / 2), "0").reward == 1.0
+    assert grade_stdio_candidate(task.spec, str(limit * 2), "0").reward == 0.0
