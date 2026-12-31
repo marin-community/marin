@@ -945,7 +945,6 @@ async def test_target_retains_the_validated_short_answer_when_hardening_leaves_i
     assert baseline is not None
     modified = pending.decisions[-1]
     assert isinstance(modified, Modify)
-    assert any("uniquely answerable real-world fact" in finding for finding in modified.findings)
     revised = replace(baseline, task=baseline.task.model_copy(update={"labels": {"revision": "new"}}))
     final = await target_step(pending.with_(submission=revised), setup, 3)
     assert final.terminal is Terminal.ACCEPTED

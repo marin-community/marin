@@ -241,6 +241,14 @@ def render_instruction(task: TaskSpec) -> str:
     return f"{conversation}\n\n{instruction}\n"
 
 
+def final_user_text(events: tuple[ConversationEvent, ...]) -> str:
+    """Read the last visible user turn, if one exists."""
+    return next(
+        (event.content for event in reversed(events) if isinstance(event, TextMessage) and event.role == "user"),
+        "",
+    )
+
+
 def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
     """Convert conversation events to OpenAI-compatible chat messages."""
     messages: list[dict[str, Any]] = []
