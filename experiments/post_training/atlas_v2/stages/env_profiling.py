@@ -50,8 +50,11 @@ STARTUP_TIMEOUT_SAFETY_FACTOR = 3.0
 """A control trial measures a cold sandbox start on a warmed image, so the stamp keeps headroom."""
 TURN_TIMEOUT_SAFETY_FACTOR = 1.5
 
-SIZING_FIELDS: tuple[str, ...] = ("cpus", "memory_mb", "storage_mb", "network")
-"""The per-environment fields a machine-bearing environment must declare."""
+IMAGE_SIZING_FIELDS: tuple[str, ...] = ("cpus", "memory_mb", "storage_mb", "network")
+"""The per-environment fields a machine-bearing image environment must declare."""
+
+HOST_SIZING_FIELDS: tuple[str, ...] = ("cpus", "memory_mb", "network")
+"""The fields a host or package-lock environment must declare: its backend allocates no disk."""
 
 TASK_TIMEOUT_FIELDS: tuple[str, ...] = ("declared_startup_timeout", "declared_turn_timeout")
 """The per-task fields a machine-bearing task must declare."""
@@ -77,15 +80,24 @@ class SandboxRole(StrEnum):
     GRADER = "grader"
 
 
+class SizingBasis(StrEnum):
+    """What a role's selection was measured against."""
+
+    CONTROLS = "controls"
+    """A positive (golden) control passed and the negative controls still failed."""
+    NEGATIVE_ONLY = "negative_only"
+    """No positive control exists: the negatives failed cleanly and one grid step of headroom was added."""
+
+
 @dataclass(frozen=True)
 class ResourcePoint:
     """One point of the cpus/memory/disk grid, in the units a machine request declares."""
 
     cpus: int
     memory_mb: int
-    storage_mb: int
+    storage_mb: int | None = None
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, int | None]:
         return asdict(self)
 
 
@@ -193,16 +205,23 @@ class ProbeOutcome:
     """One sampled task's control trial: machine start, setup, oracle and grading across the sample."""
     detail: str = ""
 
+    def satisfied(self, *, require_positive: bool) -> bool:
+        """Whether this point ran clean: every tested golden scored one and every negative scored zero.
+
+        ``require_positive`` demands that a golden control actually ran. A source without one is
+        sized negative-only, where the negatives alone must fail cleanly: no infrastructure
+        failure, no timeout, no full disk.
+        """
+        negatives_clean = (
+            self.negative_tested > 0 and self.negative_failed == self.negative_tested and self.infra_failures == 0
+        )
+        golden_clean = self.golden_passed == self.golden_tested and (self.golden_tested > 0 or not require_positive)
+        return negatives_clean and golden_clean
+
     @property
     def passed(self) -> bool:
-        """A point passes when every sampled golden control scores one and every negative scores zero."""
-        return (
-            self.golden_tested > 0
-            and self.golden_passed == self.golden_tested
-            and self.negative_tested > 0
-            and self.negative_failed == self.negative_tested
-            and self.infra_failures == 0
-        )
+        """A point passes the ruling's control criterion: a positive control ran and the negatives failed."""
+        return self.satisfied(require_positive=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -243,12 +262,18 @@ class RoleProfile:
     sample_task_ids: tuple[str, ...]
     selected: SandboxSizing | None
     attempts: tuple[ProfileAttempt, ...] = ()
+    basis: SizingBasis = SizingBasis.CONTROLS
+    headroom_steps: int = 0
+    controls_missing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "role": self.role.value,
             "sample_task_ids": list(self.sample_task_ids),
             "selected": self.selected.to_dict() if self.selected is not None else None,
+            "sizing_basis": self.basis.value,
+            "headroom_steps": self.headroom_steps,
+            "controls_missing": self.controls_missing,
             "attempts": [attempt.to_dict() for attempt in self.attempts],
         }
 
@@ -277,6 +302,16 @@ class EnvironmentProfile:
             "network_order": [policy.value for policy in NETWORK_GRID],
             "roles": [profile.to_dict() for profile in self.roles],
         }
+
+
+def image_backed(environment: MachineRequirements) -> bool:
+    """Whether the environment runs a container image, the only case a backend allocates disk for."""
+    return environment.docker_image is not None or environment.docker_build is not None
+
+
+def required_sizing_fields(environment: MachineRequirements) -> tuple[str, ...]:
+    """The fields this environment must declare; a host environment has no disk quota."""
+    return IMAGE_SIZING_FIELDS if image_backed(environment) else HOST_SIZING_FIELDS
 
 
 def requires_machine(environment: MachineRequirements) -> bool:
@@ -310,7 +345,7 @@ def sizing_gaps(task: TaskSpec) -> list[TaskSizingGap]:
     for role in roles:
         environment = sandbox_environment(spec, role)
         assert environment is not None
-        missing = tuple(name for name in SIZING_FIELDS if getattr(environment, name) is None)
+        missing = tuple(name for name in required_sizing_fields(environment) if getattr(environment, name) is None)
         if missing:
             gaps.append(TaskSizingGap(task_id=task.task_id, role=role, missing=missing))
     if roles:
@@ -337,16 +372,16 @@ def needs_profiling(tasks: Sequence[TaskSpec]) -> bool:
 
 
 def _sized_environment(environment: EnvironmentRequirements, sizing: SandboxSizing) -> EnvironmentRequirements:
-    return EnvironmentRequirements.model_validate(
-        {
-            **environment.model_dump(mode="json"),
-            "cpus": sizing.resources.cpus,
-            "memory_mb": sizing.resources.memory_mb,
-            "storage_mb": sizing.resources.storage_mb,
-            "network": sizing.network.value,
-            "offline_after_setup": sizing.offline_after_setup,
-        }
-    )
+    sized = {
+        **environment.model_dump(mode="json"),
+        "cpus": sizing.resources.cpus,
+        "memory_mb": sizing.resources.memory_mb,
+        "network": sizing.network.value,
+        "offline_after_setup": sizing.offline_after_setup,
+    }
+    if sizing.resources.storage_mb is not None:
+        sized["storage_mb"] = sizing.resources.storage_mb
+    return EnvironmentRequirements.model_validate(sized)
 
 
 def stamp_sandbox_sizing(task: TaskSpec, sizing_by_role: Mapping[SandboxRole, SandboxSizing]) -> TaskSpec:
@@ -397,9 +432,10 @@ def _profile_role(
     sample: Sequence[TaskSpec],
     probe: "SandboxProbe",
     source_id: str,
+    require_positive: bool,
     start: "_DeclaredSizing | None" = None,
 ) -> RoleProfile:
-    """Measure one role: smallest passing resource point and network, then timeouts from the measurement.
+    """Measure one role: smallest clean resource point and network, then timeouts from the measurement.
 
     Resources and the network policy reach the machine a control trial boots, so each point is
     probed for real from the smallest up, denying the network until a point needs it for setup.
@@ -407,15 +443,29 @@ def _profile_role(
     measured per-task time by its safety factor. That derived size is probed again, because a
     shorter timeout can fail a trial the longer one completed; a failing derivation escalates
     through the larger timeout pairs before the role fails.
+
+    A source with no positive control is sized negative-only: the smallest point whose negatives
+    fail cleanly, plus one grid step of headroom, and the evidence says so.
     """
     attempts: list[ProfileAttempt] = []
     phases = NETWORK_GRID if start is None or start.network is NetworkPolicy.DENY else (NetworkPolicy.ALLOW,)
     measured = _probe_role_resources(
-        role=role, sample=sample, probe=probe, start=start, phases=phases, attempts=attempts
+        role=role,
+        sample=sample,
+        probe=probe,
+        start=start,
+        phases=phases,
+        attempts=attempts,
+        image_backed_role=image_backed(_role_environment(sample[0], role)),
+        require_positive=require_positive,
     )
     if measured is None:
         raise EnvironmentProfileFailedError(source_id, role, attempts)
     resources, network, outcome = measured
+    basis = SizingBasis.CONTROLS if require_positive else SizingBasis.NEGATIVE_ONLY
+    headroom = 0 if require_positive else 1
+    if headroom:
+        resources = _headroom_point(resources, sample=sample, role=role)
     selected = _derived_timeouts(outcome)
     for startup_timeout, turn_timeout in (selected, *_timeouts_above(selected)):
         sizing = SandboxSizing(
@@ -425,14 +475,36 @@ def _profile_role(
             startup_timeout=startup_timeout,
             turn_timeout=turn_timeout,
         )
-        if _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts).passed:
+        if _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts).satisfied(
+            require_positive=require_positive
+        ):
             return RoleProfile(
                 role=role,
                 sample_task_ids=tuple(task.task_id for task in sample),
                 selected=sizing,
                 attempts=tuple(attempts),
+                basis=basis,
+                headroom_steps=headroom,
+                controls_missing=not require_positive,
             )
     raise EnvironmentProfileFailedError(source_id, role, attempts)
+
+
+def _headroom_point(point: ResourcePoint, *, sample: Sequence[TaskSpec], role: SandboxRole) -> ResourcePoint:
+    """One grid step above a clean point, or the largest point the grid offers."""
+    points = _role_resource_points(
+        _DeclaredSizing(resources=point, network=NetworkPolicy.DENY),
+        image_backed_role=image_backed(_role_environment(sample[0], role)),
+    )
+    ordered = sorted(points, key=lambda candidate: (candidate.cpus, candidate.memory_mb, candidate.storage_mb or 0))
+    for candidate in ordered:
+        if (candidate.cpus, candidate.memory_mb, candidate.storage_mb or 0) > (
+            point.cpus,
+            point.memory_mb,
+            point.storage_mb or 0,
+        ):
+            return candidate
+    return points[-1]
 
 
 def _probe_once(
@@ -443,16 +515,60 @@ def _probe_once(
     sizing: SandboxSizing,
     attempts: list[ProfileAttempt],
 ) -> ProbeOutcome:
-    """Probe one sizing against the stamped sampled tasks and record the attempt."""
-    outcome = probe.probe(
-        ProbeRequest(
-            role=role,
-            tasks=tuple(stamp_sandbox_sizing(task, {role: sizing}) for task in sample),
-            sizing=sizing,
-        )
+    """Probe one sizing against the stamped sampled tasks and record the attempt.
+
+    The role under test carries the candidate sizing. The other role, when the task has one,
+    carries the largest grid point so a control trial that also boots that machine (a grader
+    collecting from the agent's, or a grader running in it) can start.
+    """
+    stamped = tuple(
+        stamp_sandbox_sizing(task, _probe_sizings(role, sizing, _other_role_environment(task, role))) for task in sample
     )
+    outcome = probe.probe(ProbeRequest(role=role, tasks=stamped, sizing=sizing))
     attempts.append(ProfileAttempt(role=role, sizing=sizing, outcome=outcome))
     return outcome
+
+
+def _role_environment(task: TaskSpec, role: SandboxRole) -> EnvironmentRequirements:
+    """The environment one task's role runs in; the caller knows the role needs a machine."""
+    spec = embedded_taskcompendium_spec(task)
+    assert spec is not None
+    environment = sandbox_environment(spec, role)
+    assert environment is not None
+    return environment
+
+
+def _other_role(role: SandboxRole) -> SandboxRole:
+    """The role paired with this one on the same task."""
+    return SandboxRole.GRADER if role is SandboxRole.AGENT else SandboxRole.AGENT
+
+
+def _other_role_environment(task: TaskSpec, role: SandboxRole) -> EnvironmentRequirements | None:
+    """The environment the paired role runs in, or None when that role needs no machine."""
+    spec = embedded_taskcompendium_spec(task)
+    if spec is None:
+        return None
+    return sandbox_environment(spec, _other_role(role))
+
+
+def _probe_sizings(
+    role: SandboxRole, sizing: SandboxSizing, other_environment: EnvironmentRequirements | None
+) -> dict[SandboxRole, SandboxSizing]:
+    """The candidate sizing for the probed role and a non-limiting one for the paired role."""
+    sizings = {role: sizing}
+    if other_environment is not None:
+        sizings[_other_role(role)] = SandboxSizing(
+            resources=ResourcePoint(
+                cpus=RESOURCE_GRID[-1].cpus,
+                memory_mb=RESOURCE_GRID[-1].memory_mb,
+                storage_mb=RESOURCE_GRID[-1].storage_mb if image_backed(other_environment) else None,
+            ),
+            network=NetworkPolicy.DENY,
+            offline_after_setup=False,
+            startup_timeout=STARTUP_TIMEOUT_GRID[-1],
+            turn_timeout=TURN_TIMEOUT_GRID[-1],
+        )
+    return sizings
 
 
 def _probe_role_resources(
@@ -463,10 +579,12 @@ def _probe_role_resources(
     start: "_DeclaredSizing | None",
     phases: Sequence[NetworkPolicy],
     attempts: list[ProfileAttempt],
+    image_backed_role: bool,
+    require_positive: bool,
 ) -> tuple[ResourcePoint, NetworkPolicy, ProbeOutcome] | None:
     """Probe each resource point from the smallest up, at the largest timeouts so the trial can finish."""
     for network in phases:
-        for resources in _role_resource_points(start):
+        for resources in _role_resource_points(start, image_backed_role=image_backed_role):
             sizing = SandboxSizing(
                 resources=resources,
                 network=network,
@@ -475,7 +593,7 @@ def _probe_role_resources(
                 turn_timeout=TURN_TIMEOUT_GRID[-1],
             )
             outcome = _probe_once(role=role, sample=sample, probe=probe, sizing=sizing, attempts=attempts)
-            if outcome.passed:
+            if outcome.satisfied(require_positive=require_positive):
                 return resources, network, outcome
     return None
 
@@ -516,17 +634,27 @@ class _DeclaredSizing:
     network: NetworkPolicy
 
 
-def _role_resource_points(start: "_DeclaredSizing | None") -> Sequence[ResourcePoint]:
-    """The points to probe: the whole grid, or the grid at or above an already-declared size."""
-    if start is None:
-        return RESOURCE_GRID
-    declared = start.resources
+def _role_resource_points(start: "_DeclaredSizing | None", *, image_backed_role: bool) -> Sequence[ResourcePoint]:
+    """The points to probe, at or above any declared size, without a disk for a host environment."""
+    points = RESOURCE_GRID if start is None else _covering_points(start.resources)
+    if image_backed_role:
+        return points
+    diskless: list[ResourcePoint] = []
+    for point in points:
+        diskless_point = ResourcePoint(cpus=point.cpus, memory_mb=point.memory_mb)
+        if diskless_point not in diskless:
+            diskless.append(diskless_point)
+    return tuple(diskless)
+
+
+def _covering_points(declared: ResourcePoint) -> Sequence[ResourcePoint]:
+    """Grid points at or above a declared size, or the declared point itself when the grid cannot cover it."""
     covering = tuple(
         point
         for point in RESOURCE_GRID
         if point.cpus >= declared.cpus
         and point.memory_mb >= declared.memory_mb
-        and point.storage_mb >= declared.storage_mb
+        and (declared.storage_mb is None or (point.storage_mb or 0) >= declared.storage_mb)
     )
     return covering or (declared,)
 
@@ -540,17 +668,21 @@ def _declared_sizing(sample: Sequence[TaskSpec], role: SandboxRole) -> "_Declare
         assert spec is not None
         environment = sandbox_environment(spec, role)
         assert environment is not None
-        if any(getattr(environment, name) is None for name in SIZING_FIELDS):
+        if any(getattr(environment, name) is None for name in required_sizing_fields(environment)):
             return None
         assert environment.cpus is not None
         assert environment.memory_mb is not None
-        assert environment.storage_mb is not None
         cpus = max(cpus, environment.cpus)
         memory_mb = max(memory_mb, environment.memory_mb)
-        storage_mb = max(storage_mb, environment.storage_mb)
+        if environment.storage_mb is not None:
+            storage_mb = max(storage_mb, environment.storage_mb)
         allow = allow or environment.network is NetworkPolicy.ALLOW
     return _DeclaredSizing(
-        resources=ResourcePoint(cpus=cpus, memory_mb=memory_mb, storage_mb=storage_mb),
+        resources=ResourcePoint(
+            cpus=cpus,
+            memory_mb=memory_mb,
+            storage_mb=storage_mb if image_backed(environment) else None,
+        ),
         network=NetworkPolicy.ALLOW if allow else NetworkPolicy.DENY,
     )
 
@@ -568,6 +700,7 @@ def profile_source_environments(
     source_id: str,
     tasks: Sequence[TaskSpec],
     probe: SandboxProbe | None,
+    positive_controls: bool = True,
     sample_size: int = DEFAULT_PROFILE_SAMPLE_SIZE,
 ) -> ProfileSelection:
     """Profile a seeded sample of one source and stamp its selected sizes on every task.
@@ -575,6 +708,10 @@ def profile_source_environments(
     A source whose tasks already carry complete sizing keeps it; only a machine-bearing
     environment without a size, or a machine-bearing task without a timeout, is profiled, and
     a source with no machine-bearing environment is returned untouched.
+
+    ``positive_controls`` says whether the caller could supply a positive submission (a reference
+    solution or a passing rollout). Without one the roles are sized negative-only, with
+    ``controls_missing`` recorded and one grid step of headroom over the smallest clean point.
     """
     if sample_size <= 0:
         raise ValueError(f"Profiling requires a positive sample size, got {sample_size}")
@@ -610,6 +747,7 @@ def profile_source_environments(
                 sample=role_sample,
                 probe=probe,
                 source_id=source_id,
+                require_positive=positive_controls,
                 start=start,
             )
         )

@@ -28,7 +28,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
 from taskcompendium.models import grades_with_judge
 
-from experiments.post_training.atlas_v2.models import TaskSpec
+from experiments.post_training.atlas_v2.models import TaskSpec, slug
 from experiments.post_training.atlas_v2.stages.env_profiling import (
     DEFAULT_PROFILE_SAMPLE_SIZE,
     ControlsSandboxProbe,
@@ -51,6 +51,8 @@ DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
 PER_SANDBOX = (4, 8, 10)
 """One sandbox's declared vCPU, GiB memory and GiB disk, for the headroom estimate."""
+QUOTA_READ_ATTEMPTS = 3
+QUOTA_RETRY_SECONDS = 20.0
 
 
 def _manifest(path: str | None) -> list[dict[str, Any]]:
@@ -155,10 +157,21 @@ async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     key = get_secret(ACCOUNT_KEY_ENVS[account])
     if not key:
         raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[account]}; pass the Daytona secret ref")
-    usage = await account_usage(DaytonaConnection(api_key=key), ACCOUNT_LIMITS[account])
-    report = usage_report(usage, SandboxProfile(*PER_SANDBOX))
-    region = next(iter(report["regions"].values()))
-    return int(region["max_concurrency"]["limit"]), report
+    connection = DaytonaConnection(api_key=key)
+    # The inventory paginates over a live account that other lanes churn, so a repeated sandbox
+    # in one reading is a transient race, not a quota verdict.
+    for attempt in range(QUOTA_READ_ATTEMPTS):
+        try:
+            usage = await account_usage(connection, ACCOUNT_LIMITS[account])
+        except ValueError as error:
+            if attempt == QUOTA_READ_ATTEMPTS - 1:
+                return -1, {"error": f"quota read failed: {error}"}
+            await asyncio.sleep(QUOTA_RETRY_SECONDS)
+            continue
+        report = usage_report(usage, SandboxProfile(*PER_SANDBOX))
+        region = next(iter(report["regions"].values()))
+        return int(region["max_concurrency"]["limit"]), report
+    return -1, {"error": "quota read failed"}
 
 
 def _machines() -> Any:
@@ -175,6 +188,50 @@ def _machines() -> Any:
         raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[account]}; pass the Daytona secret ref")
     factory = DaytonaMachineFactory(client_factory=DaytonaConnection(api_key=key).client_factory())
     return ShellboxContext((ShellSimMachineFactory(), factory, LocalMachineFactory()))
+
+
+def _positive_controls(source_id: str, tasks: Sequence[TaskSpec]) -> tuple[Any, str]:
+    """The controls a probe runs, and where its positive submission comes from.
+
+    A recipe's own golden control wins; otherwise a task's reference solution answers the same
+    way, which is the dataset's own positive. A source with neither is sized negative-only.
+    """
+    from taskcompendium.pipeline.controls import answer_reply  # noqa: PLC0415
+    from taskcompendium.pipeline.models import Controls  # noqa: PLC0415
+
+    controls = _controls(source_id)
+    if controls is not None and controls.golden is not None:
+        return controls, "recipe_control"
+    answers: dict[str, str] = {}
+    for task in tasks:
+        spec = embedded_taskcompendium_spec(task)
+        if spec is None or not task.reference_solution:
+            continue
+        answers[spec.id] = task.reference_solution
+
+    if not answers:
+        return controls, "negative_only"
+
+    def golden(task: Any) -> Any:
+        answer = answers.get(task.id)
+        return None if answer is None else answer_reply(task, answer)
+
+    if controls is None:
+        return Controls(golden=golden), "reference_solution"
+    return replace_controls(controls, golden=golden), "reference_solution"
+
+
+def replace_controls(controls: Any, *, golden: Any) -> Any:
+    """The source's controls with a supplied positive submission."""
+    from taskcompendium.pipeline.models import Controls  # noqa: PLC0415
+
+    return Controls(
+        golden=golden,
+        negative=controls.negative,
+        memory_mb=controls.memory_mb,
+        negative_reward=controls.negative_reward,
+        storage_mb=controls.storage_mb,
+    )
 
 
 def _controls(source_id: str) -> Any:
@@ -197,13 +254,10 @@ def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
 
 
 def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) -> dict[str, Any]:
-    """Profile one source's sandbox roles through its own golden and negative controls."""
+    """Profile one source's sandbox roles through its own controls or, failing that, its negatives."""
     from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor  # noqa: PLC0415
 
     source_id = str(item["source_id"])
-    controls = _controls(source_id)
-    if controls is None:
-        return {"source_id": source_id, "status": "skipped_no_controls"}
     try:
         tasks = _tasks(str(item["final_tasks_uri"]), rows=PROFILE_SCAN_ROWS)
     except OversizedRowGroupError as error:
@@ -213,10 +267,21 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
     if _judge_graded(tasks):
         return {"source_id": source_id, "status": "skipped_judge"}
 
-    executor = TaskCompendiumControlExecutor(controls_by_source={source_id: controls}, open_machines=_machines)
+    controls, controls_source = _positive_controls(source_id, tasks)
+    positive = controls_source != "negative_only"
+    executor = TaskCompendiumControlExecutor(
+        controls_by_source={source_id: controls} if controls is not None else None,
+        open_machines=_machines,
+    )
     probe = ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=concurrency)
     try:
-        selection = profile_source_environments(source_id=source_id, tasks=tasks, probe=probe, sample_size=sample_size)
+        selection = profile_source_environments(
+            source_id=source_id,
+            tasks=tasks,
+            probe=probe,
+            positive_controls=positive,
+            sample_size=sample_size,
+        )
     except Exception as error:
         return {"source_id": source_id, "status": "failed", "error": f"{type(error).__name__}: {error}"[:500]}
     profile = selection.profile
@@ -227,10 +292,12 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
         "status": "profiled",
         "rows_sampled": len(tasks),
         "sample_size": profile.sample_size,
+        "positive_controls": controls_source,
+        "controls_missing": not positive,
         "selected": {
             role.role.value: asdict(role.selected) if role.selected is not None else None for role in profile.roles
         },
-        "attempts": {role.role.value: [attempt.to_dict() for attempt in role.attempts] for role in profile.roles},
+        "roles": {role.role.value: role.to_dict() for role in profile.roles},
     }
 
 
@@ -243,32 +310,42 @@ def main() -> None:
     parser.add_argument("--max-sources", type=int, default=None)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_PROFILE_SAMPLE_SIZE)
     parser.add_argument("--max-concurrent", type=int, default=8, help="Sandboxes one probe may open at once.")
+    parser.add_argument(
+        "--profile-prefix",
+        default=None,
+        help="Write each source's verdict here as its own immutable JSON, and resume past the ones already written.",
+    )
     args = parser.parse_args()
 
     manifest = _manifest(args.manifest_uri)
     if args.sources:
         wanted = {source.strip() for source in args.sources.split(",") if source.strip()}
         manifest = [item for item in manifest if item["source_id"] in wanted]
-    if args.max_sources is not None:
-        manifest = manifest[: args.max_sources]
-
     report: dict[str, Any] = {"mode": args.mode, "sources_in_manifest": len(manifest)}
     if args.mode == "audit":
-        results = [_logged(audit_source, item) for item in manifest]
+        audited = manifest[: args.max_sources] if args.max_sources is not None else manifest
+        results = [_logged(audit_source, item) for item in audited]
     else:
         limit, usage = asyncio.run(_daytona_limits())
-        concurrency = max(1, min(args.max_concurrent, limit))
+        # A failed quota read leaves the concurrency at the caller's cap rather than stopping the wave.
+        concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
         report["daytona_usage"] = usage
         report["sandbox_concurrency"] = concurrency
-        unsized = [item for item in manifest if audit_source(item).get("status") == "unsized"]
+        unsized = [item for item in manifest if audit_source(item).get("status", "").startswith("unsized")]
         report["unsized_sources"] = len(unsized)
+        if args.max_sources is not None:
+            unsized = unsized[: args.max_sources]
+        report["sources_profiled_target"] = len(unsized)
         results = [
-            _logged(
-                lambda source: profile_source(source, sample_size=args.sample_size, concurrency=concurrency),
+            _profile_and_record(
                 item,
+                sample_size=args.sample_size,
+                concurrency=concurrency,
+                profile_prefix=args.profile_prefix,
             )
             for item in unsized
         ]
+        report["resumed"] = sum(1 for result in results if result.get("resumed"))
 
     report["results"] = results
     report["status_counts"] = dict(sorted(_count_statuses(results).items()))
@@ -299,11 +376,39 @@ def _audit_summary(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _profile_and_record(
+    item: dict[str, Any], *, sample_size: int, concurrency: int, profile_prefix: str | None
+) -> dict[str, Any]:
+    """Profile one source and keep its verdict, skipping a source a previous wave already profiled."""
+    per_source_uri = f"{profile_prefix.rstrip('/')}/{slug(str(item['source_id']))}.json" if profile_prefix else None
+    if per_source_uri is not None and StoragePath(per_source_uri).exists():
+        stored = json.loads(StoragePath(per_source_uri).read_bytes().decode("utf-8"))
+        print(
+            f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
+            flush=True,
+        )
+        return {**stored, "resumed": True}
+    result = _logged(lambda source: profile_source(source, sample_size=sample_size, concurrency=concurrency), item)
+    if per_source_uri is not None:
+        _write_immutable_json(per_source_uri, result)
+    return result
+
+
+def _write_immutable_json(uri: str, payload: Any) -> str:
+    """Write one JSON document and refuse to overwrite an existing object."""
+    target = StoragePath(uri)
+    if target.exists():
+        raise FileExistsError(f"Refusing to overwrite {target}")
+    target.write_bytes(json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
+    return str(target)
+
+
 def _logged(inspect: Any, item: dict[str, Any]) -> dict[str, Any]:
     """Report one source's verdict as it lands, so a long wave is observable while it runs."""
     result = inspect(item)
+    fields = ("source_id", "status", "selected", "error")
     print(
-        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({k: result[k] for k in ('source_id', 'status') if k in result})}",
+        f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({key: result[key] for key in fields if key in result})}",
         flush=True,
     )
     return result

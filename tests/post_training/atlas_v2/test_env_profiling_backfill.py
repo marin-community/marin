@@ -22,6 +22,7 @@ from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, TaskSpec
 from experiments.post_training.atlas_v2.scripts.env_profiling_backfill import (
     MAX_SAMPLED_COLUMN_BYTES,
+    _positive_controls,
     audit_source,
 )
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
@@ -111,3 +112,35 @@ def test_audit_reports_an_unreadable_artifact(tmp_path: Path) -> None:
 
     assert result["status"] == "unreadable"
     assert json.dumps(result)  # the error detail is JSON-serializable for the receipt report
+
+
+def test_positive_controls_prefer_a_reference_solution_and_record_when_none_exists(tmp_path: Path) -> None:
+    reference = _taskspec(
+        "with-answer",
+        EnvironmentRequirements(docker_image=IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS),
+    )
+    reference = TaskSpec.from_row({**reference.to_row(), "reference_solution": "42"})
+    without = _taskspec(
+        "no-answer",
+        EnvironmentRequirements(docker_image=IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS),
+    )
+
+    controls, source = _positive_controls("demo/unregistered-with-answer", [reference])
+    assert source == "reference_solution"
+    assert controls.golden is not None
+    spec = TaskCompendiumSpec(
+        id="with-answer",
+        source=Source(dataset="d", revision="r", row="1", importer_revision="v"),
+        context=ConversationInput(events=(TextMessage(role="user", content="q"),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=ScriptGrader(argv=("true",), placement=AgentMachine(), answer_path=None),
+    )
+    # The golden must be a submission (a Reply), never a Reply nested inside a grading attempt.
+    assert controls.golden(spec) is not None
+    assert type(controls.golden(spec)).__name__ == "Reply"
+
+    controls, source = _positive_controls("demo/unregistered-no-answer", [without])
+    assert source == "negative_only"
+    assert controls is None
