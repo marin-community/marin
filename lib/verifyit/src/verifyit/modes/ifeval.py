@@ -37,6 +37,25 @@ Check = Callable[[str, dict], tuple[bool, str]]
 CONSTRAINTS: dict[str, Check] = {}
 LANGUAGE_DETECTOR_SEED = 0
 
+WORD_COUNT_DEFINITION = (
+    "A word is a run of letters or digits. Internal apostrophes join words. " "Hyphens and dashes separate words."
+)
+SENTENCE_COUNT_DEFINITION = (
+    "A sentence ends at a line break or at sentence-final punctuation followed by space, "
+    "including any closing quotes or brackets."
+)
+COUNTED_UNIT_DEFINITIONS = {
+    "length_constraints:number_words": ("word", WORD_COUNT_DEFINITION),
+    "length_constraints:number_sentences": ("sentence", SENTENCE_COUNT_DEFINITION),
+    "length_constraints:number_paragraphs": ("paragraph", "Separate paragraphs with an `***` divider."),
+    "count:counting_composition": ("word", WORD_COUNT_DEFINITION),
+    "open_instruct:word_constraint": ("word", "Each whitespace-separated token counts as one word."),
+    "open_instruct:sentence_constraint": ("sentence", SENTENCE_COUNT_DEFINITION),
+    "open_instruct:paragraph_count": ("paragraph", "Separate paragraphs with an `***` divider."),
+}
+EXACT_WORD_COUNT = "length_constraints:number_words"
+
+
 PARAGRAPH_SEPARATOR = re.compile(r"\n\s*\n+")
 SENTENCE_FINAL = ".!?\u2026"
 # Closing quotes and brackets, including the >> of <<title>>, that may stand between a sentence's
@@ -346,7 +365,7 @@ def number_paragraphs(text: str, params: dict) -> tuple[bool, str]:
     return len(parts) == expected, f"paragraphs={len(parts)} expected={expected}"
 
 
-@constraint("length_constraints:number_words")
+@constraint(EXACT_WORD_COUNT)
 def number_words(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_words")
     if not isinstance(expected, int):

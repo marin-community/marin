@@ -22,6 +22,7 @@ class QualityProfile(StrEnum):
     MULTICHALLENGE = "multichallenge"
     FACTS_GROUNDING = "facts_grounding"
     MRCR = "mrcr"
+    LIVECODEBENCH = "livecodebench"
 
 
 class QualityCheck(StrEnum):

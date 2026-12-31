@@ -11,13 +11,30 @@ from taskforge.config import Transitions, transition
 from taskforge.harness.protocol import Returned, Stopped, Submitted
 from taskforge.harness.tools.validate import ValidateRequest
 from taskforge.model.llm import Message, Role, ToolCall
+from taskforge.model.quality import QualityProfile
 from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, DifficultyUse, Incomplete, Modify, Reject, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
+from taskforge.stages.quality_contract import QUALITY_PROFILE
 from taskforge.stages.rules import HARDENING_FINDING
 from taskforge.stages.summary import validation_path, validation_summary
+
+HARDENING_BRIEFS = {
+    QualityProfile.SHORT_ANSWER: (
+        "Ask for one more obscure, uniquely answerable real-world fact. Keep a brief answer. "
+        "Avoid tables, code strings, synthetic puzzles and compound questions."
+    ),
+    QualityProfile.IFBENCH: (
+        "Increase the interaction between literal registered constraints. Keep the composition format. "
+        "State every value directly and avoid puzzles, derived copy targets or ungraded demands."
+    ),
+    QualityProfile.MULTICHALLENGE: (
+        "Require retention across more natural turns. Keep earlier requirements visible, retain the "
+        "revision format, and check each grading criterion against the revised conversation."
+    ),
+}
 
 
 def submitted(wp: Workpiece, result: Submitted) -> Workpiece:
@@ -47,7 +64,7 @@ def after_validation(wp: Workpiece) -> Stage:
     return Stage.AUTHOR if wp.session and wp.session.messages[-1].role == "tool" else Stage.REVIEW
 
 
-def aim_difficulty(wp: Workpiece, result: Decided, rounds: int) -> Decided:
+def aim_difficulty(wp: Workpiece, result: Decided, rounds: int, profile: QualityProfile) -> Decided:
     """Offer an optional revision after the current submission passes review."""
     decision = result.decision
     if not isinstance(decision, Accept):
@@ -58,14 +75,22 @@ def aim_difficulty(wp: Workpiece, result: Decided, rounds: int) -> Decided:
         return result
     if difficulty.band is BandOutcome.TOO_EASY and wp.hardening_rounds < rounds:
         observation = f"The counterpart pass rate was {difficulty.counterpart_pass_rate:.0%}."
-        return Decided(Modify((observation, HARDENING_FINDING), placement=BandOutcome.TOO_EASY))
+        brief = HARDENING_BRIEFS.get(profile)
+        findings = (observation, HARDENING_FINDING, brief) if brief else (observation, HARDENING_FINDING)
+        return Decided(Modify(findings, placement=BandOutcome.TOO_EASY))
+    baseline = wp.pre_hardening_difficulty
+    if profile in HARDENING_BRIEFS and baseline is not None and difficulty.band is baseline.band:
+        fallback = wp.hardening_fallback(("The revision did not improve the measured band.",))
+        assert fallback is not None
+        return Decided(fallback)
     return replace(result, decision=replace(decision, band=difficulty.band))
 
 
 def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -> Workpiece:
     target = policy.setting("band.use", str) == DifficultyUse.TARGET
     if target:
-        result = aim_difficulty(wp, result, policy.setting("band.hardening_rounds", int))
+        profile = QualityProfile(policy.setting(QUALITY_PROFILE, str))
+        result = aim_difficulty(wp, result, policy.setting("band.hardening_rounds", int), profile)
     decision = result.decision
     hardening = target and isinstance(decision, Modify) and decision.placement is BandOutcome.TOO_EASY
     if isinstance(decision, Modify) and not hardening and wp.modify_rounds >= budget.max_modify_rounds:

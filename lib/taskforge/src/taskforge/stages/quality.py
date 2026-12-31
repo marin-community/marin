@@ -255,10 +255,14 @@ def visible_leaks(
     except UnicodeDecodeError:
         reply = None  # The oracle check records the malformed artifact.
     recall = recall_reference(task) if profile is QualityProfile.MRCR else None
-    recall_target = (
-        (TURN_LOCATION.format(recall.reply_index), recall.reply)
+    recall_replies = (
+        {
+            (TURN_LOCATION.format(index), event.content)
+            for index, event in enumerate(task.context.events)
+            if isinstance(event, TextMessage) and event.role == "assistant"
+        }
         if recall is not None and reply == recall.prefix + recall.reply
-        else None
+        else set()
     )
     answer_words = words(reply or "") if grid is None else ()
     width = min(len(answer_words), ANSWER_NGRAM_WORDS)
@@ -273,7 +277,7 @@ def visible_leaks(
             leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
         tokens = words(content) if windows or rubric else ()
         if (grid is not None and visible_grid_answer(grid, content)) or (
-            (location, content) != recall_target
+            (location, content) not in recall_replies
             and windows
             and any(" ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1))
         ):

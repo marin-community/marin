@@ -78,6 +78,7 @@ class SchemaFormat(StrEnum):
 
 class Compare(StrEnum):
     EXACT = "exact"
+    LITERAL = "literal"
     TOKENS = "tokens"
     FLOAT = "float"
     DECIMAL_LINES = "decimal_lines"

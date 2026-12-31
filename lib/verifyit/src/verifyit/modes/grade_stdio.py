@@ -169,6 +169,8 @@ def _decimal_lines(text: str) -> list[str | list[Decimal]]:
 
 
 def _matches(got: str, expected: str, spec: StdioSpec) -> bool:
+    if spec.compare == Compare.LITERAL:
+        return got == expected
     if spec.compare == Compare.EXACT:
         return _normalize_lines(got) == _normalize_lines(expected)
     got_tokens, expected_tokens = got.split(), expected.split()

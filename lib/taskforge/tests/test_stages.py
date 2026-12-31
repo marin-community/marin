@@ -754,7 +754,9 @@ async def test_pilot_review_requests_an_authored_canonical_reply(
     assert workpiece.submission is not None
     original = workpiece.submission
     artifacts = (inline_resource(CANONICAL_REPLY, b"12"),) if has_artifact else ()
-    task = original.task.model_copy(update={"resources": original.task.resources.model_copy(update={"oracle": artifacts})})
+    task = original.task.model_copy(
+        update={"resources": original.task.resources.model_copy(update={"oracle": artifacts})}
+    )
     submission = replace(original, task=task)
     controls = (
         ControlResult(0, GradeResult(Outcome.GRADED, 1.0), True),
@@ -772,7 +774,9 @@ async def test_pilot_review_requests_an_authored_canonical_reply(
     )
     setup = build_config(policy, "S", ShellboxContext())
     ctx = Context(log=EventLog())
-    decision = (await review(ctx, workpiece.with_(submission=submission, evidence=(result,)), setup, resources(ctx))).decision
+    decision = (
+        await review(ctx, workpiece.with_(submission=submission, evidence=(result,)), setup, resources(ctx))
+    ).decision
     if require_reply and not has_artifact:
         assert isinstance(decision, Modify)
         assert CANONICAL_REPLY in decision.findings[0]
@@ -931,6 +935,22 @@ async def test_target_hardens_once_and_keeps_the_validated_version(
     }
     assert receipt["difficulty"]["band"] == band.name
     assert receipt["difficulty"]["counterpart_pass_rate"] == (1.0 if reverted else solved / 3)
+
+
+async def test_target_retains_the_validated_short_answer_when_hardening_leaves_it_easy(workpiece: Workpiece) -> None:
+    policy = load_policy(DEFAULTS_DIR).overlaid({"band.use": "target", "quality.profile": "short_answer"})
+    setup = build_config(policy, "S", ShellboxContext())
+    pending = await target_step(workpiece, setup, 3)
+    baseline = pending.submission
+    assert baseline is not None
+    modified = pending.decisions[-1]
+    assert isinstance(modified, Modify)
+    assert any("uniquely answerable real-world fact" in finding for finding in modified.findings)
+    revised = replace(baseline, task=baseline.task.model_copy(update={"labels": {"revision": "new"}}))
+    final = await target_step(pending.with_(submission=revised), setup, 3)
+    assert final.terminal is Terminal.ACCEPTED
+    assert final.submission == baseline
+    assert final.difficulty is not None and final.difficulty.band is BandOutcome.TOO_EASY
 
 
 async def test_target_keeps_latest_validated_baseline_across_two_attempts(workpiece: Workpiece) -> None:

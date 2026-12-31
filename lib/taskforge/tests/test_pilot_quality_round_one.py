@@ -8,9 +8,22 @@ import pytest
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import AgentMachine, Boxed, PlainText, ResourceGroups, ScriptGrader, TextMessage, judge_spec
+from taskcompendium.models import (
+    AgentMachine,
+    Boxed,
+    EnvironmentRequirements,
+    GraderMachine,
+    PlainText,
+    ResourceGroups,
+    ScriptGrader,
+    TextMessage,
+    judge_spec,
+    verifyit_spec,
+)
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.modes.ifeval import CONSTRAINTS
+from verifyit.modes.grade_ifeval import grade_ifeval_candidate
+from verifyit.modes.grade_stdio import grade_stdio_candidate
+from verifyit.modes.ifeval import CONSTRAINTS, WORD_COUNT_DEFINITION
 from verifyit.spec import (
     RUBRIC_CHECKLIST,
     Constraint,
@@ -59,7 +72,14 @@ from taskforge.stages.quality_contract import (
     short_answer_findings,
 )
 from taskforge.stages.quality_cues import split_semantic_checks
-from taskforge.stages.quality_replay import ProbeExpectation, contract_probes, replay_grader, replay_one
+from taskforge.stages.quality_replay import (
+    HYPHEN_WORD_COUNT,
+    ProbeExpectation,
+    contract_probes,
+    replay_grader,
+    replay_one,
+)
+from taskforge.stages.stdio_samples import sample_replay_task, samples_in_prompt
 
 
 @pytest.mark.parametrize(
@@ -712,3 +732,97 @@ def test_short_answer_cue_rejects_database_scaffolding(prompt: str, leaks: bool)
         arithmetic_task(), (("solver turn", prompt),), document_only=False, profile=QualityProfile.SHORT_ANSWER
     )
     assert awareness.findings == ((QualityFinding("visible_wikidata_source", "solver turn"),) if leaks else ())
+
+
+def test_ifbench_rejects_the_whitespace_definition_and_replays_hyphenated_words() -> None:
+    spec = IfevalSpec((Constraint("length_constraints:number_words", {"num_words": 4, "relation": "exactly"}),))
+    bad = "Write exactly 4 words, counting each whitespace-separated token as one word."
+    task = arithmetic_task(
+        context={"events": (TextMessage(role="user", content=bad),)},
+        grader=verifyit_package(spec).grader,
+    )
+    assert ifbench_content_findings(task, spec) == (QualityFinding("ifbench_incompatible_unit_definition", "word"),)
+    accepted = "Write exactly 4 words. " + WORD_COUNT_DEFINITION
+    task = task.model_copy(
+        update={
+            "context": task.context.model_copy(
+                update={
+                    "events": (TextMessage(role="user", content=accepted),),
+                }
+            )
+        }
+    )
+    assert not ifbench_content_findings(task, spec)
+    oracle = "Choose fragrance free soap."
+    assert grade_ifeval_candidate(spec, oracle).reward == 1
+    (probe,) = contract_probes(task, QualityProfile.IFBENCH, reference_reply=oracle)
+    assert probe.name == HYPHEN_WORD_COUNT
+    assert len(probe.reply.split()) == len(oracle.split())
+    assert grade_ifeval_candidate(spec, probe.reply).reward == 0
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "rule"),
+    [
+        ("Which collection is listed for this filmmaker?", "A museum", "short_answer_knowledge_base_pointer"),
+        ("On what date was the ministry dissolved?", "5 March 1953", "short_answer_date_needs_precise_event"),
+        ("Which island is recorded here?", "Natuna Besar (Q267725)", "short_answer_knowledge_base_pointer"),
+        ("Which island is largest in the group?", "Q267725", "short_answer_raw_reference_id"),
+        ("Read the table.\n| Club | Jersey |", '{"club":"Lakes"}', "short_answer_needs_single_factual_reply"),
+    ],
+)
+def test_short_answer_rejects_database_and_puzzle_contracts(question: str, answer: str, rule: str) -> None:
+    (finding,) = short_answer_findings(canonical_short_answer_spec(question, (answer,)))
+    assert finding.rule == rule
+
+
+def test_short_answer_canonicalizes_an_alias_list_with_display_ids() -> None:
+    spec = canonical_short_answer_spec(
+        "Which island is largest in the group?",
+        ('["Natuna Besar (Q267725)", "Great Natuna Island"]',),
+    )
+    assert spec.exact_gate_answers == ("Natuna Besar", "Great Natuna Island")
+    assert json.loads(spec.references[0]) == list(spec.exact_gate_answers)
+
+
+def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None:
+    spec = StdioSpec(command="python3 solution.py", submission_path="/app/solution.py")
+    placement = GraderMachine(environment=EnvironmentRequirements(docker_image="python:3.12"))
+    task = arithmetic_task(
+        grader=verifyit_package(spec, placement=placement).grader,
+        resources=ResourceGroups(
+            verifier=(
+                inline_resource("cases/input_1.txt", b"2 3\n"),
+                inline_resource("cases/output_1.txt", b"5\n"),
+            )
+        ),
+    )
+    prompt = "Read two numbers and print the sum."
+    example = "\n### Sample Input 1\n```\n2 3\n```\n### Sample Output 1\n```\n5\n```"
+
+    def with_prompt(text):
+        return task.model_copy(
+            update={
+                "context": task.context.model_copy(
+                    update={
+                        "events": (TextMessage(role="user", content=text),),
+                    }
+                )
+            }
+        )
+
+    profile = QualityProfile.LIVECODEBENCH
+    assert grader_contract_findings(with_prompt(prompt), profile)[0].rule == "stdio_missing_sample_io"
+    bad = with_prompt(prompt + example.replace("\n5\n", "\n6\n"))
+    assert grader_contract_findings(bad, profile)[0].rule == "stdio_sample_not_a_verifier_case"
+    good = with_prompt(prompt + example)
+    assert not grader_contract_findings(good, profile)
+    assert samples_in_prompt(good) == ((b"2 3\n", b"5\n"),)
+    replay = sample_replay_task(good, spec)
+    replay_spec = verifyit_spec(replay.grader)
+    assert grade_stdio_candidate(replay_spec, "5\n", "5\n").reward == 1
+    assert grade_stdio_candidate(replay_spec, "5 \n", "5\n").reward == 0
+    assert {item.path for item in replay.resources.verifier} >= {
+        "visible-samples/input_1.txt",
+        "visible-samples/output_1.txt",
+    }

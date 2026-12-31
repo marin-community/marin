@@ -159,3 +159,33 @@ def test_cohort_capacity_override_preserves_duplicate_sampling_requirement() -> 
         findings = {item.check: item.status for item in family.cohort_findings}
         assert findings["seed_capacity"] is expected
         assert findings["seed_near_duplicates"] is QualityStatus.FAIL
+
+
+async def test_multichallenge_hardening_retention_criteria_must_be_visible_in_the_revision() -> None:
+    earlier = TextMessage(role="user", content="Recommend a book under 250 pages.")
+    final = TextMessage(role="user", content="Recommend a book set on an island.")
+    criterion = "The book has at most 250 pages."
+    baseline = arithmetic_task(context={"events": (earlier,)})
+    revised = arithmetic_task(
+        context={"events": (final,)},
+        grader=verifyit_package(JudgeSpec(rubric=RUBRIC_CHECKLIST, criteria=(criterion,))).grader,
+    )
+    response = [{"index": 1, "rule": "criterion_outside_prompt"}, {"index": 2, "rule": "family_fit"}]
+    ctx = Context(log=EventLog())
+    judge = FakeInference((Completion(json.dumps(response)),))
+    result = await semantic_cues(
+        ctx,
+        revised,
+        load_policy(DEFAULTS_DIR).prompt("quality.cue_review"),
+        judge,
+        document_only=False,
+        profile=QualityProfile.MULTICHALLENGE,
+        baseline=baseline,
+    )
+    await ctx.drain()
+    assert result.status is QualityStatus.FAIL
+    assert result.findings == (QualityFinding("criterion_outside_prompt", "grader.parameters.criteria[0]"),)
+    visible, criterion_payload, fit = json.loads(judge.requests[0].messages[-1].content)
+    assert visible["content"] == final.content
+    assert criterion_payload["private_criterion"] == criterion
+    assert fit["previous_visible_request"] == [earlier.content]
