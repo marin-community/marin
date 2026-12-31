@@ -37,8 +37,8 @@ def samples_in_prompt(task: TaskSpec) -> tuple[tuple[bytes, bytes], ...]:
     return tuple((match["input_body"].encode(), match["output_body"].encode()) for match in matches)
 
 
-def samples_match_cases(task: TaskSpec, spec: StdioSpec, samples: tuple[tuple[bytes, bytes], ...]) -> bool:
-    """Find every public example among the private verifier's paired cases."""
+def stdio_case_bytes(task: TaskSpec, spec: StdioSpec) -> set[tuple[bytes, bytes]]:
+    """Read the existing verifier case pairs from their declared resources."""
     directory = PurePosixPath(spec.cases)
     files = {
         PurePosixPath(item.path): item
@@ -54,7 +54,12 @@ def samples_match_cases(task: TaskSpec, spec: StdioSpec, samples: tuple[tuple[by
         expected = next((files[candidate] for candidate in candidates if candidate in files), None)
         if expected is not None:
             paired.add((resource_bytes(item), resource_bytes(expected)))
-    return all(sample in paired for sample in samples)
+    return paired
+
+
+def samples_match_cases(task: TaskSpec, spec: StdioSpec, samples: tuple[tuple[bytes, bytes], ...]) -> bool:
+    """Find every public example among the private verifier's paired cases."""
+    return set(samples) <= stdio_case_bytes(task, spec)
 
 
 def sample_replay_task(task: TaskSpec, spec: StdioSpec) -> TaskSpec:
