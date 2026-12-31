@@ -391,11 +391,22 @@ engine = RolloutEngine(machines, {"pi": pi_harness(options, VllmTokenizer(client
 
 The relay moves request fields that are not OpenAI chat parameters, such as `chat_template_kwargs`, into
 `extra_body`. Serve it with `ChatModel` under `TraceMode.MESSAGES`, so that context-length rejections reach Pi as
-`context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
-normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
-Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
-authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
-`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+`context_length_exceeded` errors.
+
+When Pi exits with an error, the harness either grades Pi's work, which counts against the model, or fails the
+attempt as an infrastructure failure, which an evaluation does not score and retries in a later pass:
+
+- Graded: a context-length exit, or an ordinary error after a completed turn. This includes a connection error that
+  only Pi reports, because the model's own commands can cause it.
+- Infrastructure failure: the host failed a `/tokenize` or chat request and no later chat request completed, and the
+  attempt fails with the host's error. This includes a chat request that Pi sent while its previous one still ran,
+  which Pi does when its HTTP client gives up on a slow turn; the recorder refuses it with `OverlappingModelRequest`.
+  Signal kills, authentication errors and a transport failure that Pi reports before its first completed turn are
+  infrastructure failures too.
+- Infrastructure failure of an unexpected kind: another ordinary error before the first completed turn fails the
+  attempt with Pi's diagnostic. An evaluation retries it as well, but stops the run if the first attempts of a pass
+  all fail with it.
+
 The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 
@@ -567,13 +578,19 @@ unavailable grade instead, and its record has empty `outputs`.
 
 When the grader has a `GraderMachine` placement, and it is not a judge, the engine stages grading inputs on the verifier machine after the harness ends.
 The verifier machine receives verifier resources under `/tests`, `resources.all`, `resources.worker`, captured `output_paths`, and the extracted answer.
+A `ScriptGrader` reads the file the attempt captured at its `answer_path` when the task declares that path in
+`output_paths`; the extracted conversation answer is staged there only when the attempt captured no such file.
 The placement's collect commands run as root on the task machine, then its artifacts are copied from the task machine.
 Collect commands and artifacts require a task machine.
 
 When the grader has an `AgentMachine` placement, the engine grades in the task machine after the harness returns,
 as Harbor's shared verifier does. As root, it empties `/logs/verifier` and installs the verifier resources under
-`/tests`, the verifyit specification, the conversation and the extracted answer. The grader then runs with the task
-machine's default user and network policy, and reads every file and change the agent left, not only `output_paths`.
+`/tests`, the verifyit specification, the conversation and the answer file.
+Only a `ScriptGrader` with an `answer_path` takes the attempt's captured file at that path, and only when the task
+declares the path in `output_paths`. Otherwise a verifyit grader stages the extracted conversation answer at the
+specification's answer file, and any other combination stages no answer file.
+The grader then runs with the task machine's default user and network policy, and reads every file and change the
+agent left, not only `output_paths`.
 Resources the harness pushed for cleanup, such as tool sessions and the agent itself, close before grading;
 those pushed with `push_after_grading`, such as the agent's terminal, close after it.
 Artifacts specify a source, target, kind, exclusions, and missing-file policy.
@@ -679,12 +696,11 @@ task attempt has all of its content or none, and the events table has every task
 written, and `content_rows` how many rows, so a captured event with fewer message rows lost some. A message
 longer than 1 MiB is cut and marked `truncated`.
 
-The messages table repeats content that other stores hold after the fact. The FineStore archive of an evaluation
-has the transcript of each finished attempt, and SkyRL trajectory retention keeps a sample of the trajectories of
-an RL run. This table has the turns of a task attempt while it runs, for every producer, in one place that SQL
-reads across runs. Finelog is telemetry here, and the returned `Rollout` stays the record: a retry can repeat a
-row, so remove duplicates on `(rollout_id, event_index, message_index)`, and rows are lost when the engine's
-event queue or a table's buffer is full, or when the process dies.
+The messages table provides live turns from every producer for SQL queries across runs. FineStore stores completed
+SkyRL rollouts in `rollout_attempts` and `rollout_conversations`.
+The returned `Rollout` stays the record for task attempts. Retries can repeat a Finelog row, so remove duplicates
+on `(rollout_id, event_index, message_index)`. Rows are lost when the engine's event queue or a table's buffer fills
+or when the process dies.
 
 Each table buffers its rows in the process, up to 200,000 rows and 64 MiB of events or 128 MiB of messages by
 the client's size estimate. While Finelog is slow or down, a process with both buffers full held 132 MiB of event
@@ -730,6 +746,37 @@ The harness handles the last response; its next request raises `LimitReached`, a
 With a budget set, a turn that reports neither `usage` nor prompt token IDs, which `TraceMode.MESSAGES` allows,
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
+
+`repeat_stall_copies` sets how many identical copies of a completed tool
+cycle end a Shell rollout. A cycle spans one to eight turns. Eight copies
+of an alternating pair take 16 tool turns. The recorder compares the ordered
+calls and exact results and ignores per-call IDs. Wait-only cycles can
+continue polling, including simple `sleep`, `ps -p "$TARGET_PID"`, and
+`jobs` listings. Compound commands, command substitutions, and `jobs -x`
+count as actions.
+
+The limit defaults to `None`. When it fires, the recorder keeps the last
+tool results and refuses the next model request with `repeat_stall`. The
+engine grades the resulting state.
+
+When a model reports `stop_reason="repetition"`, the recorder completes
+the sampled turn and stops the harness before it executes any action from
+that turn. The completion retains its tokens and log probabilities. Final
+grading receives the state and conversation through the cutoff.
+
+SkyRL leaves exact repetition detection off by default. To enable it for
+an async vLLM engine with a minimum repeated span of 16,384 sampled tokens,
+pass both settings to the RL launcher.
+
+```sh
+--set generator.engine_init_kwargs.scheduler_cls=skyrl_train.inference_engines.vllm.repetition_scheduler.RepetitionStoppingScheduler \
+--set generator.engine_init_kwargs.additional_config.min_repeat_tokens=16384
+```
+
+The scheduler defaults to 1,024 repeated tokens. The span must be a positive
+integer and applies only to the repeated suffix. The generation limit stays
+unchanged. The scheduler checks every 64 tokens and requires at least six
+copies of a pattern of up to 2,048 tokens.
 
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:
@@ -798,7 +845,8 @@ The engine does not capture state, so `check` rejects a graded `state` task for 
 A `VerifyitGrader` with a placement cannot grade a `native_action` answer.
 
 A `ScriptGrader` declares a command, a placement, an answer path, a conversation path, and a reward source.
-The grading machine receives the extracted answer at `answer_path`.
+The grading machine receives the attempt's captured file at `answer_path` when the agent wrote one, and otherwise
+the extracted conversation answer; the measured reward therefore reflects the artifact the task's prompt names.
 It receives the conversation as OpenAI-style chat-message JSON at `conversation_path`, by default `/tests/conversation.json`.
 The verifier deadline controls the full grading phase.
 
@@ -900,6 +948,9 @@ sends no output limit. Its `context_window`, when set, turns a `tool_calls` resp
 `length` stop. It sets `model`, `messages`, `stream`, and `n` itself. A response without `usage` is a model failure.
 A 400 response that reports an exceeded context length raises `ContextRejected`, so a harness that recovers from
 context rejections receives `ContextWindowExceeded`; other harnesses fail with the original `BadRequestError`.
+Marin evaluations also inspect HTTP 400 error bodies when deciding how to score a failed generation.
+The evaluator records the known vLLM request serialization error as an unscored infrastructure failure eligible
+for a fresh attempt. See [Attempt Termination and Scoring](../evaluations/runtime.md#attempt-termination-and-scoring).
 
 ```python
 engine = RolloutEngine({}, {"agent": ShellHarness(command_timeout=None, tools={"lookup/v1": lookup})})

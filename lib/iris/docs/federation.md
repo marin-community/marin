@@ -161,7 +161,7 @@ GCP task Pods use a platform service account. On the Marin hub, ordinary CoreWea
 | Cluster | Task pods can read |
 | --- | --- |
 | GCP worker | `gs://` via the `iris-worker` service account |
-| `cw-*` (CoreWeave) | `s3://` via hub-issued credentials, delivered as files |
+| `cw-*` (CoreWeave) | `s3://` via controller-issued credentials, delivered as files |
 
 Federation forwards the job environment and secret files. It does not
 translate service-account identity or storage URLs. A CoreWeave job cannot use

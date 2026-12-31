@@ -10,13 +10,13 @@ from skyrl_train.metric_names import (
     TIS_EXACT_MATCH_FRACTION_METRIC,
     TIS_UNALIGNED_FRACTION_METRIC,
 )
-from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequestBatch
+from skyrl_train.trajectory_runners.types import TrajectoryBatch, TaskRequestBatch
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
 from skyrl_train.rollout_observability import rollout_phase
 
 
-def propagate_teacher_routes(input_batch: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:
+def propagate_teacher_routes(input_batch: TaskRequestBatch, output: TrajectoryBatch) -> None:
     """Carry explicit dataset routing through a trajectory-runner boundary."""
     route_keys = [row.teacher_route for row in input_batch.metadata]
     if not any(key is not None for key in route_keys):
@@ -44,7 +44,7 @@ def propagate_teacher_routes(input_batch: TrajectoryRequestBatch, output: Trajec
     output["teacher_route_keys"] = route_keys
 
 
-def propagate_data_sources(input_batch: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:
+def propagate_data_sources(input_batch: TaskRequestBatch, output: TrajectoryBatch) -> None:
     """Keep request source labels aligned with whole or step-wise rollout rows."""
     sources = [row.data_source for row in input_batch.metadata]
 
@@ -66,7 +66,7 @@ def propagate_data_sources(input_batch: TrajectoryRequestBatch, output: Trajecto
 
 
 def finalize_trajectory_batch(
-    input_batch: TrajectoryRequestBatch,
+    input_batch: TaskRequestBatch,
     output: TrajectoryBatch,
     config: Mapping[str, Any],
 ) -> TrajectoryBatch:
@@ -89,7 +89,7 @@ def finalize_trajectory_batch(
 
 
 async def judge_trajectory_batch(
-    input_batch: TrajectoryRequestBatch,
+    input_batch: TaskRequestBatch,
     output: TrajectoryBatch,
     loop_judge: LoopJudgeCallback,
 ) -> None:

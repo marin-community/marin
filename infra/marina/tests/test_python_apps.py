@@ -30,7 +30,7 @@ def test_python_app_api_is_mounted_with_identity_and_own_schema(tmp_path: Path, 
             )
         database = UrlDatabase(url=local_url)
         install_preview_sources(apps_dir, database)
-        config = MarinaConfig(data_root=str(tmp_path), iap_audience=None, database=database)
+        config = MarinaConfig(data_root=str(tmp_path), database=database)
         client = TestClient(create_app(config), client=("127.0.0.1", 40000))
 
         assert client.get("/notes/api/whoami").json() == {"user": "anonymous", "data": f"{tmp_path}/notes"}
@@ -89,7 +89,7 @@ def test_named_release_adopts_existing_data_and_rolls_back_failed_migration(
     store.migrate()
     applet_id = UUID(int=101)
     store.publish(read_applet_package(package_applet(source)), "owner", applet_id, 0, frozenset({"owner"}))
-    config = MarinaConfig(data_root=str(tmp_path), iap_audience=None, database=database)
+    config = MarinaConfig(data_root=str(tmp_path), database=database)
     with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
         assert client.get("/notes/api/notes").json() == ["existing"]
         assert client.post("/notes/api/notes", json={"body": "new"}).status_code == 200

@@ -21,12 +21,14 @@ from experiments.post_training.rl_presets import ModelPresets, Preset
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version
 from experiments.post_training.task_curation.campaign import error_chain
+from experiments.post_training.task_curation.decontamination import DECONTAMINATION_VERSION, selection_step
 from experiments.post_training.task_curation.driver import corpus_sources, source_key
 from experiments.post_training.task_curation.local import artifact_prefix
 from experiments.post_training.task_curation.selection import (
     FULL_VALIDATION_FILENAME,
     SELECTION_INPUT_PREFIX,
     SELECTION_PREFIX,
+    SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
@@ -37,7 +39,6 @@ from experiments.post_training.task_curation.selection import (
     canonical_recipe,
     canonical_source_id,
     eval_lite_step,
-    task_selection_step,
 )
 from experiments.post_training.task_curation.task_health import SKIP_FILENAME, SKIP_PREFIX, published_skip_lists
 from experiments.post_training.task_sets import (
@@ -77,6 +78,28 @@ def _recipe[Recipe: SelectionRecipe | EvalLiteRecipe](
     return canonical_recipe(model.model_validate({**fields, "name": name, "version": version}))
 
 
+def _bind_published_release_ids(saved: dict, recipe: SelectionRecipe | EvalLiteRecipe) -> dict:
+    """Name a published recipe's releases, and their quotas, with the canonical IDs.
+
+    A summary written before releases carried ``source_id`` keys each release by its
+    URI; the definition supplies the canonical ID for that same pinned file.
+    """
+    if isinstance(recipe, EvalLiteRecipe) or "released" not in saved:
+        return saved
+    by_uri = {release.uri: release.source_id for release in recipe.released}
+    releases = []
+    for row in saved["released"]:
+        if "source_id" not in row:
+            if row["uri"] not in by_uri:
+                raise ValueError(f"Published release is not in the definition: {row['uri']}")
+            row = {**row, "source_id": by_uri[row["uri"]]}
+        releases.append(row)
+    migrated = {**saved, "released": releases}
+    if (limits := saved.get("source_limits")) is not None:
+        migrated["source_limits"] = {by_uri.get(key, key): value for key, value in limits.items()}
+    return migrated
+
+
 def _stored[Recipe: SelectionRecipe | EvalLiteRecipe](
     root: StoragePath, recipe: Recipe, version: str, files: tuple[str, ...] = _FILES
 ) -> tuple[dict, Recipe]:
@@ -85,8 +108,8 @@ def _stored[Recipe: SelectionRecipe | EvalLiteRecipe](
     for filename in files:
         if not (panel / filename).exists():
             raise FileNotFoundError(str(panel / filename))
-    summary = json.loads((panel / "summary.json").read_text())
-    saved = summary["recipe"]
+    summary = json.loads((panel / SUMMARY_FILENAME).read_text())
+    saved = _bind_published_release_ids(summary["recipe"], recipe)
     if (saved.get("name"), saved.get("version")) != (recipe.name, version):
         raise ValueError(f"Stored recipe does not describe {recipe.name}@{version}")
     return summary, canonical_recipe(type(recipe).model_validate(saved))
@@ -201,8 +224,15 @@ def _selection(request: LockRequest) -> Resolved:
             )
             for child, manifest in published_skip_lists(root / SKIP_PREFIX / name)
         )
+        decontamination_version = DECONTAMINATION_VERSION if recipe.decontamination is not None else None
     else:
         summary, stored = _stored(root, recipe, adopt, (*_FILES, TRAIN_FILENAME))
+        if recipe.decontamination is not None:
+            decontamination_version = summary.get("decontamination_version")
+            if not isinstance(decontamination_version, str) or not decontamination_version:
+                raise ValueError(f"Stored selection {name}@{adopt} has no decontamination_version")
+        else:
+            decontamination_version = None
         pins = {
             canonical_source_id(source["source_id"]): {"root": source["root"], "source_key": source_key(source["root"])}
             for source in summary["sources"]
@@ -240,10 +270,15 @@ def _selection(request: LockRequest) -> Resolved:
             for held, pinned in sorted(held_out.items())
             for panel in (root / SELECTION_PREFIX / held / pinned,)
         )
-        update = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
+        update: dict[str, object] = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
+        if recipe.decontamination is not None:
+            extra = tuple(panel for panel in evaluation if panel not in recipe.decontamination.targets)
+            update["decontamination"] = recipe.decontamination.model_copy(
+                update={"targets": (*recipe.decontamination.targets, *extra)}
+            )
         resolved = recipe.model_copy(update=update)
         if adopt is None:
-            built = _build(task_selection_step(_curated(name, version, pins), resolved), resolved, root)
+            built = _build(selection_step(_curated(name, version, pins), resolved), resolved, root)
         else:
             _same_recipe(resolved, stored)
             built = summary
@@ -260,6 +295,8 @@ def _selection(request: LockRequest) -> Resolved:
         "development_holdout": request.preset.tasks if request.preset is not None else None,
         "allowed_eval_overlap": recipe.allowed_eval_overlap,
     }
+    if decontamination_version is not None:
+        inputs["decontamination"] = decontamination_version
     return inputs, build, {}
 
 

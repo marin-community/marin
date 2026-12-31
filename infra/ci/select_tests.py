@@ -95,25 +95,31 @@ _SKYRL_SOURCES = ("vendor/skyrl/", "lib/skyrlrecipe/")
 TEST_WORKFLOWS = (
     ".github/workflows/marin-integration.yaml",
     ".github/workflows/marin-skyrl-cpu-nightly.yaml",
-    ".github/workflows/ops-pulumi-rollout.yaml",
     ".github/workflows/rust-checks.yaml",
     ".github/workflows/shared-grader-unit.yaml",
     ".github/workflows/unified-unit.yaml",
 )
-MARIN_TEST_INPUTS = {
-    "tests/infra/ci/test_workflow_credentials.py": TEST_WORKFLOWS,
-    "tests/rl/test_skyrl.py": (
-        *_NATIVE_CONFIG,
-        "vendor/skyrl/marinskyrl/checkpoint_paths.py",
-        "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
-    ),
-    "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
-    "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
-    "experiments/post_training/rl_tests/test_rl_gate_configuration.py": _NATIVE_CONFIG,
-    "experiments/post_training/rl_tests/test_rl_gate_report.py": _NATIVE_CONFIG,
-    "experiments/post_training/rl_tests/test_rl_publication.py": _NATIVE_CONFIG,
+# Tests that the import graph misses, by scope: a change under one of a test's prefixes selects it.
+# Marin's launch tests read SkyRL's native configuration files, the workflow credential test reads the
+# test workflows, and the grader-interpreter sweep imports every verifyit module at run time rather
+# than through static imports.
+DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
+    "marin": {
+        "tests/infra/ci/test_workflow_credentials.py": TEST_WORKFLOWS,
+        "tests/rl/test_skyrl.py": (
+            *_NATIVE_CONFIG,
+            "vendor/skyrl/marinskyrl/checkpoint_paths.py",
+            "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
+        ),
+        "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_gate_configuration.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_gate_report.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_publication.py": _NATIVE_CONFIG,
+    },
+    "verifyit": {"lib/verifyit/tests/test_grader_interpreters.py": ("lib/verifyit/src/verifyit/",)},
 }
 
 # uv package names and pytest paths for each workspace scope.
@@ -171,6 +177,7 @@ TEST_DIRS: dict[str, tuple[str, ...]] = {
 # Files outside a scope's test directories that its tests read. The import graph cannot
 # see these reads, so a change to one runs the whole scope.
 EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
+    "levanter": frozenset({"lib/levanter/scripts/check_native_llama.py"}),
     "iac": frozenset(
         {
             ".github/actions/launch-loom-run/action.yaml",
@@ -214,18 +221,6 @@ DEFAULT_LEG_TIMEOUT = 15
 # The Levanter torch suite uses its selected files below.
 DEPENDENCY_MANIFESTS: tuple[str, ...] = ("uv.lock", "pyproject.toml")
 EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
-    "rl-progress": (
-        "infra/marina/",
-        "lib/finestore/src/finestore/rl/",
-        "lib/marin/src/marin/rl/",
-        "lib/marin/src/marin/execution/",
-        "experiments/post_training/rl",
-        "experiments/post_training/snowball_rl.py",
-        "experiments/post_training/skyrl_test_support.py",
-        "infra/ci/",
-        ".github/workflows/unified-unit.yaml",
-        *DEPENDENCY_MANIFESTS,
-    ),
     "skyrl-wheel": (
         "lib/skyrlrecipe/",
         "vendor/skyrl/",
@@ -572,9 +567,10 @@ def classify(
 
         forced.update(scope for scope, inputs in EXTERNAL_TEST_INPUTS.items() if filepath in inputs)
 
-        for owner, prefixes in MARIN_TEST_INPUTS.items():
-            if filepath.startswith(prefixes) and (repo_root / owner).exists():
-                direct_tests["marin"].append(owner)
+        for scope, owners in DIRECT_TEST_TRIGGERS.items():
+            for owner, prefixes in owners.items():
+                if filepath.startswith(prefixes) and (repo_root / owner).exists():
+                    direct_tests[scope].append(owner)
 
         # A native crate's rust/ tree is not on any import root, so this branch
         # runs before source-root handling. The change is invisible to the Python

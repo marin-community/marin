@@ -13,6 +13,7 @@ from openbao_config import (  # pyrefly: ignore[missing-import]
     PRIMARY_CLUSTER,
     OpenBaoConfigStack,
     OpenBaoConfigStackArgs,
+    parse_smoke_clusters_config,
     parse_spokes_config,
 )
 
@@ -35,11 +36,13 @@ def main() -> None:
     operator_emails = tuple(str(email) for email in cfg.get_object("operatorEmails") or [])
     raw_spokes = cfg.get_object("spokes") or []
     spokes = parse_spokes_config(raw_spokes)
+    raw_smoke_clusters = cfg.get_object("smokeClusters") or []
+    smoke_clusters = parse_smoke_clusters_config(raw_smoke_clusters)
 
     if not os.environ.get("VAULT_TOKEN"):
         raise ValueError(
             "marin-openbao-config requires VAULT_TOKEN in the operator environment "
-            "(run `BAO_ADDR=http://127.0.0.1:8200 bao login -method=oidc -role=operator` "
+            "(run `BAO_ADDR=http://127.0.0.1:8200 bao login -method=oidc role=operator` "
             'and `export VAULT_TOKEN="$(bao print token)"`)'
         )
 
@@ -57,6 +60,7 @@ def main() -> None:
             openbao_public_url=openbao_public_url,
             operator_emails=operator_emails,
             spokes=spokes,
+            smoke_clusters=smoke_clusters,
             primary_cluster=primary_cluster,
             human_allowed_email_domain=human_allowed_email_domain,
         ),

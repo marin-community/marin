@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
+    ExitReason,
     Machine,
 )
 
@@ -42,8 +43,25 @@ class BoundShellTool:
     command_parameter: str
 
 
-def resolve_shell_tool(task: TaskSpec, config: ShellToolConfig) -> BoundShellTool | None:
-    """Preserve an explicit task interface, or bind the harness shell capability."""
+def shell_tool_description(command_timeout: float | None) -> str:
+    """Describe the harness shell tool, including the limit of each command when the harness sets one."""
+    description = "Run a Bash command in the task workspace. Files persist between commands."
+    if command_timeout is None:
+        return description
+    return (
+        f"{description} Each command is stopped after {command_timeout:g} seconds, and the output of a stopped "
+        "command may be lost. Run longer work in the background and write its output to a file."
+    )
+
+
+def resolve_shell_tool(
+    task: TaskSpec, config: ShellToolConfig, *, command_timeout: float | None = None
+) -> BoundShellTool | None:
+    """Preserve an explicit task interface, or bind the harness shell capability.
+
+    The harness tool states ``command_timeout``, the limit the harness applies to each command; a task's own tool
+    definition is kept as written.
+    """
     names = {tool.name for tool in task.final_tools}
     if isinstance(task.answer_format, AnswerCall):
         names.add(ANSWER_CALL_NAME)
@@ -84,7 +102,7 @@ def resolve_shell_tool(task: TaskSpec, config: ShellToolConfig) -> BoundShellToo
     return BoundShellTool(
         FunctionDefinition(
             name=config.name,
-            description="Run a Bash command in the task workspace. Files persist between commands.",
+            description=shell_tool_description(command_timeout),
             parameters={
                 "type": "object",
                 "properties": {config.command_parameter: {"type": "string"}},
@@ -121,13 +139,15 @@ async def run_shell_call(
     result = await machine.run(
         Command(("bash", "-c", command), cwd=cwd, timeout=timeout, output_limit_bytes=output_limit_bytes)
     )
-    return json.dumps(
-        {
-            "exit_code": result.exit_code,
-            "reason": result.reason.value,
-            "stdout": result.stdout.decode(errors="replace"),
-            "stderr": result.stderr.decode(errors="replace"),
-            "stdout_truncated": result.stdout_truncated,
-            "stderr_truncated": result.stderr_truncated,
-        }
-    )
+    observation: dict[str, object] = {
+        "exit_code": result.exit_code,
+        "reason": result.reason.value,
+        "stdout": result.stdout.decode(errors="replace"),
+        "stderr": result.stderr.decode(errors="replace"),
+        "stdout_truncated": result.stdout_truncated,
+        "stderr_truncated": result.stderr_truncated,
+    }
+    # The tool description does not state the limit, so a stopped command reports it.
+    if result.reason == ExitReason.TIMED_OUT and timeout is not None:
+        observation["timeout"] = timeout
+    return json.dumps(observation)

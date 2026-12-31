@@ -17,7 +17,6 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
-from urllib.parse import urlsplit
 
 from evalrecords.eval_policy import RUNTIME_COMMITS, policy_violations, runtime_violations
 from evalrecords.records import (
@@ -68,7 +67,7 @@ from marin.evaluation.runner import (
     run_evaluation_steps,
 )
 from marin.evaluation.serving_config import resolved_serve_config
-from marin.evaluation.task_worker import JUDGE_API_KEY
+from marin.evaluation.task_worker import JUDGE_API_KEY, evaluation_worker_egress
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from marin.inference.config import uses_native_vllm_group
@@ -78,7 +77,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import Provenance, git_output
-from rigging.secrets import SecretSpec, get_secret, resolve_secret_spec
+from rigging.secrets import SecretBehavior, SecretSpec, get_secret, resolve_secret_spec
 from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
@@ -174,6 +173,10 @@ class LaunchSpec:
     rl_attempt: RLAttemptRef | None = None
     task_machine_backend: Backend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
+    secret_refs: tuple[str, ...] = ()
+    """OpenBao KV v2 secret refs fetched at orchestrator startup with SecretBehavior.ISOLATE."""
+    max_infra_failure_fractions: Mapping[str, float] = field(default_factory=dict)
+    """Per-evaluation cap on attempted trials allowed to remain in infra_error after final retry."""
 
 
 # EvalDash scans these record roots (`DEFAULT_SCAN_PREFIXES` adds read-only legacy roots).
@@ -297,10 +300,7 @@ def _resolve_definitions(
                 **definition.run.task_secrets,
                 **({JUDGE_API_KEY: definition.run.judge_api_key} if definition.run.judge is not None else {}),
             }
-            egress_allow = (
-                (urlsplit(definition.run.judge_endpoint).hostname,) if definition.run.judge_endpoint is not None else ()
-            )
-            egress_allow += tuple(
+            source_hosts = tuple(
                 host
                 for source in selected_sources(protocol)
                 if source.config is not None
@@ -310,7 +310,6 @@ def _resolve_definitions(
             backend_secrets = {DAYTONA_EVAL_API_KEY_ENV: DAYTONA_EVAL_SECRET}
             for credential in deployment.credentials():
                 secret_env[credential] = backend_secrets.get(credential, (f"secret:{credential}",))
-            egress_allow += deployment.egress()
             resolved.append(
                 (
                     name,
@@ -323,7 +322,10 @@ def _resolve_definitions(
                         executor=None,
                         endpoint_route=EndpointRoute.DIRECT,
                         secret_env=secret_env,
-                        egress_allow=egress_allow,
+                        egress_allow=(
+                            *source_hosts,
+                            *evaluation_worker_egress(deployment, endpoints=(definition.run.judge_endpoint,)),
+                        ),
                     ),
                 )
             )
@@ -408,6 +410,12 @@ def build_evaluation_batch(
         raise ValueError("instances must be at least 1")
     model = spec.model
     requested_definitions = _evaluation_definitions(spec)
+    requested_names = {name for name, _ in requested_definitions}
+    for eval_name, fraction in spec.max_infra_failure_fractions.items():
+        if eval_name not in requested_names:
+            raise ValueError(f"max_infra_failure_fractions names unknown evaluation {eval_name!r}")
+        if not 0.0 <= fraction <= 1.0:
+            raise ValueError(f"max_infra_failure_fractions[{eval_name!r}] must be in [0, 1], got {fraction}")
     has_curated_definitions = any(isinstance(definition, EvaluationSelection) for _, definition in requested_definitions)
     if spec.task_evidence is not None and not has_curated_definitions:
         raise ValueError("--task-evidence applies only to curated evaluations")
@@ -513,6 +521,7 @@ def build_evaluation_batch(
         if spec.policy_finalization is not None:
             reference = policy_reference(reference, spec.policy_finalization)
         executor = definition.executor
+        max_infra = spec.max_infra_failure_fractions.get(eval_key, 0.0)
         if reference.curated is not None:
             selection = next(item for name, item in requested_definitions if name == eval_key)
             assert isinstance(selection, EvaluationSelection)
@@ -525,6 +534,7 @@ def build_evaluation_batch(
                 spec.policy_finalization,
                 policy_judge.accelerator if policy_judge is not None else None,
                 spec.priority_band,
+                max_infra_failure_fraction=max_infra,
             )
         assert executor is not None
         definition = replace(definition, record_ref=reference)
@@ -538,6 +548,7 @@ def build_evaluation_batch(
                     if definition.cache_runtime_descriptor is not None
                     else {}
                 ),
+                **({"max_infra_failure_fraction": max_infra} if max_infra > 0.0 else {}),
                 "judge": (
                     _judge_identity(ModelConfigRef.model_validate(asdict(judge.model))) if judge is not None else None
                 ),
@@ -586,6 +597,7 @@ def build_evaluation_batch(
         judge=judge,
         prepared_judges=(policy_judge,) if policy_judge is not None else (),
         secret_env=secret_env,
+        secret_refs=spec.secret_refs,
         egress_allow=tuple(dict.fromkeys(rule for _, definition in definitions for rule in definition.egress_allow)),
         source_model_config=source_model_config,
     )
@@ -681,6 +693,7 @@ def _execute_curated(
     *,
     backend_state: Callable[[], InferenceBackendState],
     judge: RemoteInferenceSession | None = None,
+    max_infra_failure_fraction: float = 0.0,
 ) -> EvaluationOutcome:
     """Construct the evaluator after its regional corpus dependencies have finished."""
     assert reference.curated is not None and reference.curated.selection is not None
@@ -692,6 +705,7 @@ def _execute_curated(
         judge_endpoint,
         agent=reference.curated.agent,
         task_secrets=task_secrets,
+        max_infra_failure_fraction=max_infra_failure_fraction,
     )
     executor = source if policy is None else policy_executor(source, reference, policy, judge_accelerator, priority)
     return executor(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
@@ -771,13 +785,23 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         constraints = [region_constraint([batch.accelerator.region])]
     launch_env = env_vars_from_keys(EVAL_ENV_KEYS)
     launch_env.pop("MARIN_PREFIX", None)
-    secrets = {name: value for name in EVAL_SECRET_KEYS if (value := get_secret(name))}
-    secrets.update({name: resolve_secret_spec(spec).value for name, spec in batch.secret_env.items()})
+    if batch.secret_refs:
+        secrets: dict[str, str] = {}
+        secret_behavior = SecretBehavior.ISOLATE
+    else:
+        secrets = {name: value for name in EVAL_SECRET_KEYS if (value := get_secret(name))}
+        secrets.update({name: resolve_secret_spec(spec).value for name, spec in batch.secret_env.items()})
+        secret_behavior = SecretBehavior.INHERIT
     job = client.submit(
         entrypoint=Entrypoint.from_callable(run_evaluation_group, batch),
         name=f"eval-{batch.group_id}-{uuid.uuid4().hex[:8]}",
         resources=ResourceSpec(cpu=_ORCHESTRATOR_CPU, memory=_ORCHESTRATOR_MEMORY, disk=_ORCHESTRATOR_DISK),
-        environment=EnvironmentSpec(env_vars=launch_env, secrets=secrets),
+        environment=EnvironmentSpec(
+            env_vars=launch_env,
+            secrets=secrets,
+            secret_behavior=secret_behavior,
+            secret_refs=batch.secret_refs,
+        ),
         constraints=constraints,
         egress_allow=batch.egress_allow,
         max_retries_failure=0,

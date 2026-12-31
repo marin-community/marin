@@ -12,12 +12,13 @@ from click.testing import CliRunner
 from evalrecords.policy_release import PolicyRelease
 from rigging.config_discovery import find_project_root
 
+from experiments.evaluation import cli as eval_cli
 from experiments.evaluation.benchmarks.long_context import (
     GRAPHWALKS_MIN_OUTPUT_TOKENS,
     GRAPHWALKS_OUTPUT_BUDGET_MULTIPLIER,
     GRAPHWALKS_REASONING_RESERVE,
 )
-from experiments.evaluation.policy import cli as policy_cli
+from experiments.evaluation.policy import commands as policy_cli
 from experiments.evaluation.policy.doc_lint import EvidenceViolationKind, check_evidence, lint_docs_dir
 from experiments.evaluation.policy.docs import (
     DEFAULT_DOCS_RELPATH,
@@ -318,15 +319,15 @@ def test_cli_docs_refuses_implicit_write_on_frozen_snapshot_and_handles_external
     )
     runner = CliRunner()
     frozen = runner.invoke(
-        policy_cli.cli, ["docs", "--docs-dir", str(docs_dir), "--policy", TRIAL_POLICY.version, "--write"]
+        eval_cli.cli, ["policy", "docs", "--docs-dir", str(docs_dir), "--policy", TRIAL_POLICY.version, "--write"]
     )
     assert frozen.exit_code == 0, frozen.output
 
-    blocked = runner.invoke(policy_cli.cli, ["docs", "--docs-dir", str(docs_dir), "--write"])
+    blocked = runner.invoke(eval_cli.cli, ["policy", "docs", "--docs-dir", str(docs_dir), "--write"])
     assert blocked.exit_code != 0
     assert "frozen" in blocked.output
 
-    unfrozen = runner.invoke(policy_cli.cli, ["docs", "--docs-dir", str(docs_dir), "--draft", "--write"])
+    unfrozen = runner.invoke(eval_cli.cli, ["policy", "docs", "--docs-dir", str(docs_dir), "--draft", "--write"])
     assert unfrozen.exit_code == 0, unfrozen.output
     assert read_docs_snapshot(docs_dir) == (None, "main")
 
@@ -357,12 +358,12 @@ def test_policy_release_blocks_when_docs_out_of_sync_and_dry_run_only_reports(tm
     monkeypatch.setattr(policy_cli, "publish", publish_mock)
 
     runner = CliRunner()
-    dry = runner.invoke(policy_cli.cli, ["release", "--policy", TRIAL_POLICY.version, "--dry-run"])
+    dry = runner.invoke(eval_cli.cli, ["policy", "release", "--policy", TRIAL_POLICY.version, "--dry-run"])
     assert dry.exit_code == 0, dry.output
     assert "docs:" in dry.output
     publish_mock.assert_not_called()
 
-    live = runner.invoke(policy_cli.cli, ["release", "--policy", TRIAL_POLICY.version])
+    live = runner.invoke(eval_cli.cli, ["policy", "release", "--policy", TRIAL_POLICY.version])
     assert live.exit_code != 0
     assert "out of sync" in live.output
     publish_mock.assert_not_called()

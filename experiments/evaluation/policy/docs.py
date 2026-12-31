@@ -20,6 +20,7 @@ from typing import Any
 from evalrecords.policy_release import release_tag
 from evalrecords.policy_runs import agent_token_budgets, reply_token_budget
 from evalrecords.records import EvaluationSelection
+from evalrecords.rollout_results import LENGTH_STOP_REASON, TIMEOUT_STOP_REASON
 from marin.evaluation.model_config import ModelConfig, ServeBackend, prompt_format
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
@@ -328,19 +329,44 @@ def render_runtime_harnesses(root: Path, ref: str) -> str:
 def render_runtime_thresholds(root: Path, ref: str) -> str:
     defaults = ComplianceThresholds()
     thresholds_link = symbol_link("experiments.evaluation.policy.schema:ComplianceThresholds", root, ref)
-    length_pct = f"{defaults.max_length_stop_fraction:.0%}"
-    scored_pct = f"{defaults.min_scored_fraction:.0%}"
+    length_pct = f"{defaults.max_length_stop_fraction * 100:g}%"
+    timeout_pct = f"{defaults.max_timeout_stop_fraction * 100:g}%"
+    scored_pct = f"{defaults.min_scored_fraction * 100:g}%"
+    chat_infra_pct = f"{defaults.max_chat_infra_failure_fraction * 100:g}%"
+    agent_infra_pct = f"{defaults.max_agent_infra_failure_fraction * 100:g}%"
     rows = [
         (
             "Reply-cap hit rate",
             f"`> {length_pct}`",
-            f'Flags compliant runs where more than {length_pct} of scored attempts ended at `stop_reason="length"`.',
+            f"Flags compliant runs where more than {length_pct} of scored attempts ended at "
+            f'`stop_reason="{LENGTH_STOP_REASON}"`.',
+            thresholds_link,
+        ),
+        (
+            "Turn-timeout hit rate",
+            f"`> {timeout_pct}`",
+            f"Flags compliant runs where more than {timeout_pct} of scored attempts ended at "
+            f'`stop_reason="{TIMEOUT_STOP_REASON}"`.',
             thresholds_link,
         ),
         (
             "Scored-attempt coverage",
             f"`< {scored_pct}`",
             f"Flags compliant runs where fewer than {scored_pct} of selected attempts finished with a scored outcome.",
+            thresholds_link,
+        ),
+        (
+            "Chat infra-error limit",
+            f"`> {chat_infra_pct}`",
+            f"Fails non-agent compliance (and prevents partial sealing) when more than {chat_infra_pct} of attempted "
+            "trials remain in `infra_error` after final retries; any accepted partial run carries a coverage warning.",
+            thresholds_link,
+        ),
+        (
+            "Agent infra-error limit",
+            f"`> {agent_infra_pct}`",
+            f"Fails agent compliance (and prevents partial sealing) when more than {agent_infra_pct} of attempted "
+            "trials remain in `infra_error` after final retries; any accepted partial run carries a coverage warning.",
             thresholds_link,
         ),
         (
@@ -843,10 +869,17 @@ def render_policy_summary(policy: Policy, root: Path, ref: str) -> str:
         ("Exclusions", str(len(policy.exclusions))),
         (
             "Warning thresholds",
-            f"length stops `> {thresholds.max_length_stop_fraction:.0%}`, "
-            f"scored `< {thresholds.min_scored_fraction:.0%}`",
+            f"length stops `> {thresholds.max_length_stop_fraction * 100:g}%`, "
+            f"timeout stops `> {thresholds.max_timeout_stop_fraction * 100:g}%`, "
+            f"scored `< {thresholds.min_scored_fraction * 100:g}%`",
+        ),
+        (
+            "Infra-error limits",
+            f"chat `<= {thresholds.max_chat_infra_failure_fraction * 100:g}%`, "
+            f"agent `<= {thresholds.max_agent_infra_failure_fraction * 100:g}%`",
         ),
         ("Evaluations per server", str(policy.evaluations_per_server)),
+        ("Agent evaluations per server", str(policy.agent_evaluations_per_server)),
         ("Smoke limit", str(policy.smoke_limit)),
         ("Definitions in code", f"{policy_py}, {evals_yaml}"),
     ]

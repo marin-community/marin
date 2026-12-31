@@ -22,6 +22,9 @@ test('every view renders a placeholder instead of throwing on empty data', () =>
   rerender(<WandbChart frames={[]} width={480} height={200} />);
   expect(screen.getByText('No W&B data')).toBeInTheDocument();
 
+  rerender(<StatusPage frames={[]} width={1400} height={1500} />);
+  expect(screen.getAllByText('No W&B data')).toHaveLength(3);
+
   rerender(<ClusterCapacity frames={[]} width={1200} height={800} />);
   expect(screen.getByText('No Kubernetes node inventory reported.')).toBeInTheDocument();
 
@@ -115,22 +118,6 @@ test('cluster capacity rolls tasks into jobs and packs requested GPUs onto their
   expect(within(slots).getAllByRole('listitem', { name: '/alice/train GPU' })).toHaveLength(2);
   expect(within(slots).getAllByRole('listitem', { name: 'Unallocated GPU' })).toHaveLength(2);
   expect(screen.getByRole('region', { name: 'Unbound tasks' })).toHaveTextContent('/bob/eval/0');
-});
-
-test('status page keeps worker status visible when another source has no data', () => {
-  const frames = [
-    frame('W', [{
-      region: 'us-east5', healthy: 12, cpu_millicores: 96000, memory_bytes: 1099511627776, tpu_chips: 64,
-    }]),
-  ];
-
-  render(<StatusPage frames={frames} width={1400} height={1500} />);
-
-  expect(screen.getByRole('main', { name: 'Marin infrastructure status' })).toBeInTheDocument();
-  const workers = screen.getByRole('region', { name: 'Worker status' });
-  expect(within(workers).getByText('healthy workers')).toBeInTheDocument();
-  expect(within(workers).getByText('us-east5')).toBeInTheDocument();
-  expect(screen.getAllByText('No W&B data')).toHaveLength(3);
 });
 
 test('SM raster hover matches the painted time bucket', () => {

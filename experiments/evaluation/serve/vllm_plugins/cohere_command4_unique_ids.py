@@ -14,11 +14,11 @@ by vLLM. It imports vLLM, so it runs only inside the vLLM server process.
 
 from collections.abc import Sequence
 
-from vllm.entrypoints.chat_utils import make_tool_call_id
 from vllm.entrypoints.generate.base.protocol import DeltaToolCall, FunctionCall
 from vllm.parser import ParserManager
 from vllm.parser.abstract_parser import Parser
 from vllm.parser.cohere_command import CohereCommandParser
+from vllm.renderers.chat_utils import make_tool_call_id
 from vllm.tool_parsers import ToolParserManager
 from vllm.tool_parsers.cohere_command_tool_parser import CohereCommand4ToolParser
 
@@ -79,6 +79,7 @@ def _get_parser(
         {
             "reasoning_parser_cls": cohere_parser.reasoning_parser_cls,
             "tool_parser_cls": cohere_parser.tool_parser_cls,
+            "tool_strict_level": cohere_parser.tool_strict_level,
         },
     )
 

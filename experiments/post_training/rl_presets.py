@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
@@ -397,6 +397,16 @@ def validate_agentic_recipe(config: RecipePatch) -> None:
 
 
 CheckpointPolicy = Literal["none", "latest", "best"]
+NO_DRAFT = "none"
+
+
+@dataclass(frozen=True)
+class Draft:
+    """A speculative-decoding draft and the initializer it was trained to propose for."""
+
+    name: str
+    target: ArtifactStep
+    model: sections.DraftModel
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -420,7 +430,8 @@ class Preset:
     data_settings: frozenset[str] = frozenset()
     tasks: str
     model: ArtifactHfModel
-    speculative_decoding_model: sections.SpeculatorModel | None = None
+    default_draft: Draft | None = None
+    optional_drafts: tuple[Draft, ...] = ()
     evaluations: tuple[Evaluation, ...]
     seed: int
     sample_namespace: str
@@ -438,10 +449,13 @@ class Preset:
     budget: str = "hours to days"
     best_window: int = 1
     training_holdout: TrainingHoldout | None = None
+    rack_recipes: Mapping[int, Recipe] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):
             raise ValueError("measured window must lie within the planned steps")
+        if self.gated and self.checkpoints != "none":
+            raise ValueError('gated presets require checkpoints="none"')
         if self.held_out is not None and not self.held_out_tasks:
             raise ValueError("held-out evaluations require a held-out task selection")
         cadence = self.checkpoint_every

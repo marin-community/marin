@@ -40,6 +40,8 @@ class TaskSetLock(BaseModel):
     development_holdout: str | None = None
     allowed_eval_overlap: str | None = None
     skip_lists: tuple[str, ...] = ()
+    # Eval item table and matcher of a decontaminated selection.
+    decontamination: str | None = None
     rows: dict[str, NonNegativeInt] = {}
 
 

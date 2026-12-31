@@ -98,7 +98,14 @@ def native_fixture(root: str, *, master: bool = False, step: int = 17) -> tuple[
         save_checkpoint(state, step=step, checkpoint_path=root, is_temporary=False)
     metadata = json.loads((StoragePath(root) / "metadata.json").read_text())
     return (
-        ExportConfig(root, digest(metadata), config, root + "-export", "44a4188c197a4b5a314e40cc653f150fa9687dcf"),
+        ExportConfig(
+            root,
+            digest(metadata),
+            config,
+            root + "-export",
+            "44a4188c197a4b5a314e40cc653f150fa9687dcf",
+            {"eos_token_id": [2, 3]},
+        ),
         model,
     )
 
@@ -145,6 +152,32 @@ def test_native_export_preserves_all_weights_and_config(tmp_path, monkeypatch):
     expected_config = request.model.to_hf_config(request.model.vocab_size).to_dict()
     expected_config["dtype"] = "bfloat16"
     assert json.loads((root / "config.json").read_text()) == json.loads(json.dumps(expected_config))
+
+
+def test_export_writes_the_base_stop_ids_and_refuses_exports_without_them(tmp_path, monkeypatch):
+    # The base's stop ids reach serving only through the export's own generation_config.json.
+    monkeypatch.setattr(hero_export, "DEFAULT_MAX_SHARD_SIZE", 4096)
+    request, _ = native_fixture(str(tmp_path / "checkpoint"))
+    export(request)
+    root = Path(request.destination)
+    assert json.loads((root / "generation_config.json").read_text()) == {"eos_token_id": [2, 3]}
+    assert json.loads((root / "export-manifest.json").read_text())["request"]["config"]["generation_config"] == {
+        "eos_token_id": [2, 3]
+    }
+
+    for destination, generation_config in [
+        ("missing", {}),
+        ("empty", {"eos_token_id": []}),
+        ("not-ids", {"eos_token_id": ["three"]}),
+        ("past-vocab", {"eos_token_id": [request.model.vocab_size]}),
+    ]:
+        with pytest.raises(ValueError, match="eos_token_id"):
+            export(
+                dataclasses.replace(
+                    request, destination=str(tmp_path / destination), generation_config=generation_config
+                )
+            )
+        assert not (tmp_path / destination / "export-manifest.json").exists()
 
 
 def test_export_recovery_verifies_shards_and_preserves_completed_output(tmp_path, monkeypatch):
@@ -375,6 +408,7 @@ def test_cpu_export_resumes_completed_shards_after_lowering_execution_limits(tmp
         model=native.model,
         destination=str(tmp_path / "cpu-export"),
         source_revision=native.source_revision,
+        generation_config=native.generation_config,
         read_host_budget_bytes=2 * 1024**2,
         export_host_budget_bytes=2 * 1024**2,
         max_concurrent_shards=2,
@@ -449,6 +483,7 @@ def test_cpu_export_matches_device_bytes_and_reads_expert_chunks_once(
         model=request.model,
         destination=str(tmp_path / "cpu-export"),
         source_revision=request.source_revision,
+        generation_config=request.generation_config,
         read_host_budget_bytes=1024**2,
         export_host_budget_bytes=1024**2,
     )
@@ -458,7 +493,7 @@ def test_cpu_export_matches_device_bytes_and_reads_expert_chunks_once(
     device_files = {path.name: path.read_bytes() for path in device_root.glob("*.safetensors")}
     cpu_files = {path.name: path.read_bytes() for path in cpu_root.glob("*.safetensors")}
     assert cpu_files == device_files
-    for filename in ("config.json", "model.safetensors.index.json"):
+    for filename in ("config.json", "generation_config.json", "model.safetensors.index.json"):
         assert (cpu_root / filename).read_bytes() == (device_root / filename).read_bytes()
     completed = json.loads((cpu_root / "export-manifest.json").read_text())
     assert completed["expert_blocks_read"] == 3

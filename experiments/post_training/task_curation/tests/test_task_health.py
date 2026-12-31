@@ -9,7 +9,11 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE
+from finestore.rl.run_records import AttemptRecord, run_records_root
+from finestore.rl.run_records import write_attempt as write_run_attempt
 from finestore.rl.task_health import ATTEMPT_RECEIPTS_DIRECTORY, AttemptReceipt
+from finestore.store import DataStore
 from marin.execution.lazy import ArtifactStep, run
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, TERMINAL_RECEIPT_FILENAME
 from rigging.filesystem.storage_path import StoragePath
@@ -72,6 +76,36 @@ def harbor_task(identifier: str, image: str | None = None, setup: str = SETUP) -
 def selection_digest(task: TaskSpec) -> str:
     """The digest a selection's task manifest records for a training row."""
     return canonical_sha256(task.model_dump(mode="json"))
+
+
+def test_rollout_family_report_joins_archive_rows(tmp_path, monkeypatch, capsys):
+    train, consumed = tmp_path / "train.parquet", tmp_path / "consumed.json"
+    pq.write_table(pa.table({"family": ["calendar", "calendar", "ifeval"]}), train)
+    consumed.write_text(json.dumps(["graded"]))
+    export = str(tmp_path / "exports")
+    write_run_attempt(export, AttemptRecord(run_id="run", attempt_id="pilot"))
+
+    def rollout(index, uid, status, reward, failure):
+        return {
+            "attempt_id": "pilot",
+            "phase": "train",
+            "native_uid": uid,
+            "input_row": {"uri": str(train), "index": index},
+            "outcome": {"status": status, "reward": reward},
+            "failure": failure,
+        }
+
+    graded = rollout(0, "graded", "graded", 0.0, None)
+    failed = rollout(1, "failed", "infra_error", 0.0, {"operation": "grade"})
+    with DataStore.open(run_records_root(export)) as archive:
+        archive.table(ROLLOUT_ATTEMPTS_TABLE, primary_key=("native_uid",)).extend([graded, failed])
+    command = ["task_health", "rollout-families", str(tmp_path), "pilot", str(consumed)]
+    monkeypatch.setattr("sys.argv", command)
+    task_health.main()
+    assert json.loads(capsys.readouterr().out) == {
+        "calendar": {"selected": 2, "started": 2, "scored": 1, "admitted": 1, "valid_zero": 1, "failure/grade": 1},
+        "ifeval": {"selected": 1, "started": 0, "scored": 0, "admitted": 0, "valid_zero": 0},
+    }
 
 
 def test_native_receipts_drive_task_health_without_the_harbor_trial_store(tmp_path):

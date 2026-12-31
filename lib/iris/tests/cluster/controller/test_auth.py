@@ -4,8 +4,10 @@
 """Tests for auth: session cookies, CSRF, default-deny middleware, stateless JWT,
 controller auth setup, and null-auth mode."""
 
+import json
 import time
 from unittest.mock import Mock
+from urllib.parse import quote
 
 import jwt
 import pytest
@@ -20,16 +22,20 @@ from iris.cluster.controller.auth import (
     CONTROL_PLANE_AUDIENCES,
     FEDERATION_AUDIENCE,
     FEDERATION_PEER_ROLE,
+    FINELOG_AUDIENCE,
     SESSION_TOKEN_TTL_SECONDS,
+    VERIFIED_IDENTITY_HEADER,
     WORKER_TOKEN_TTL_SECONDS,
     WORKER_USER,
     ControllerAuth,
     FederationTokenVerifier,
     JwtTokenManager,
+    NativeProxyIdentityAuthenticator,
     RolePolicy,
     _build_jwt_token_manager,
     _ControlPlaneOrFederationVerifier,
     create_controller_auth,
+    native_proxy_auth_policy,
     request_auth_policy,
     require_persistent_signing_key,
 )
@@ -50,7 +56,10 @@ from iris.testing.controller import worker_backend_descriptor
 from iris.testing.controller_state import ControllerTestState
 from rigging.auth import BearerTokenInjector
 from rigging.server_auth import (
+    ANONYMOUS_ADMIN,
     CF_ACCESS_ASSERTION_HEADER,
+    AuthDecision,
+    AuthRequest,
     PolicyAuthInterceptor,
     RequestAuthPolicy,
     RouteAuthMiddleware,
@@ -395,6 +404,22 @@ def test_legacy_issuer_still_requires_this_controllers_key():
     named = _build_jwt_token_manager(cluster_name="named", signing_key_pem=_SIGNING_KEY, previous_public_keys=())
     with pytest.raises(ValueError, match="signature"):
         named.verify(forged)
+
+
+def test_unnamed_cluster_finelog_token_uses_legacy_issuer_subject():
+    """Unnamed clusters (cluster_name='') fall back to the signer's legacy issuer for Finelog JWTs."""
+    auth = create_controller_auth(None, cluster_name="", signing_key_pem=_SIGNING_KEY)
+    assert auth.finelog_token_provider is not None
+    token = auth.finelog_token_provider.get_token()
+    assert token is not None
+    claims = jwt.decode(
+        token,
+        _PUBLIC_KEY,
+        algorithms=["EdDSA"],
+        audience=FINELOG_AUDIENCE,
+        issuer=_LEGACY_ISSUER,
+    )
+    assert claims["sub"] == _LEGACY_ISSUER
 
 
 def test_composite_verifier_routes_each_plane_to_its_verifier():
@@ -1034,3 +1059,68 @@ def test_worker_token_ttl_is_24_hours():
     )
     claims = jwt.decode(auth.worker_token, options={"verify_signature": False})
     assert claims["exp"] - claims["iat"] == 86400 == WORKER_TOKEN_TTL_SECONDS
+
+
+def test_native_proxy_identity_authenticator_fails_closed_when_header_missing(service, verifier):
+    """A missing verified-identity header must never fall back to ANONYMOUS_ADMIN.
+
+    When auth is disabled, the native listener stamps an explicit anonymous
+    identity header; an omitted header means unauthenticated and must be
+    rejected on protected RPCs while public routes remain accessible.
+    """
+    authenticator = NativeProxyIdentityAuthenticator()
+    missing = authenticator.authenticate(AuthRequest(token=None, headers={}))
+    assert missing.decision is AuthDecision.ABSENT
+    assert missing.identity is None
+
+    explicit_anonymous = quote(json.dumps({"user_id": "anonymous", "role": "admin", "audience": None}))
+    anonymous = authenticator.authenticate(
+        AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: explicit_anonymous})
+    )
+    assert anonymous.decision is AuthDecision.AUTHENTICATED
+    assert anonymous.identity == ANONYMOUS_ADMIN
+
+    malformed = authenticator.authenticate(AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: "not-json"}))
+    assert malformed.decision is AuthDecision.REJECTED
+
+    external_policy = RequestAuthPolicy.enforcing(verifier=verifier)
+    proxy_policy = native_proxy_auth_policy(external_policy)
+    with pytest.raises(ValueError, match="Missing authentication"):
+        proxy_policy.resolve(None, headers={})
+
+    dashboard = ControllerDashboard(
+        service,
+        auth_provider="iap",
+        auth_policy=proxy_policy,
+        reported_auth_policy=external_policy,
+    )
+    client = TestClient(dashboard.app)
+
+    # Protected RPCs fail closed when x-iris-verified-identity is absent.
+    for path in (
+        "/iris.cluster.ControllerService/ListJobs",
+        "/%69ris.cluster.ControllerService/ListJobs",
+        "/iris.cluster.EndpointService/ListEndpoints",
+    ):
+        resp = client.post(path, json={}, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 401, f"expected 401 for {path}"
+
+    # An explicit anonymous identity header (stamped by the proxy when auth is
+    # disabled or loopback-trusted) authenticates as ANONYMOUS_ADMIN.
+    ok_resp = client.post(
+        "/iris.cluster.ControllerService/ListJobs",
+        json={},
+        headers={"Content-Type": "application/json", VERIFIED_IDENTITY_HEADER: explicit_anonymous},
+    )
+    assert ok_resp.status_code == 200
+
+    # Public routes remain accessible without the verified-identity header.
+    assert client.get("/").status_code == 200
+    assert client.get("/health").status_code == 200
+    assert client.get("/.well-known/jwks.json").status_code == 200
+    auth_cfg = client.get("/auth/config")
+    assert auth_cfg.status_code == 200
+    assert auth_cfg.json()["authenticated"] is False
+    assert client.get("/static/nonexistent.js").status_code != 401
+    session_resp = client.post("/auth/session", json={"token": _TEST_TOKEN}, headers=CSRF_HEADERS)
+    assert session_resp.status_code == 200

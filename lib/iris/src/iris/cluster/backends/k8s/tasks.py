@@ -15,7 +15,7 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -25,11 +25,13 @@ from typing import NamedTuple
 from finelog.client.log_client import Table
 from google.protobuf import json_format
 from rigging.secrets import (
+    AWS_CONFIG_FILE_ENV,
     AWS_CREDENTIAL_PROCESS_FILENAME,
     AWS_CREDENTIALS_FILENAME,
-    COREWEAVE_SECRET_NAMES,
+    AWS_SHARED_CREDENTIALS_FILE_ENV,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
+    has_coreweave_secret_pair,
     secret_file_environment,
     validate_secret_name,
 )
@@ -78,6 +80,7 @@ from iris.cluster.platforms.k8s.constants import (
     RDMA_RESOURCE,
     SECRET_FILE_MODE,
     SECRET_GROUP,
+    STORAGE_CREDENTIALS_FILE,
     STORAGE_SECRETS_DIR,
 )
 from iris.cluster.platforms.k8s.coreweave_topology import (
@@ -116,7 +119,9 @@ from iris.cluster.platforms.k8s.types import (
 )
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
+    IRIS_CONTROLLER_ADDRESS_ENV,
     IRIS_NODE_NAME_ENV,
+    IRIS_TASK_TOKEN_ENV,
     IRIS_WORKER_REGION_ENV,
     OUTPUT_MOUNT,
     TASK_OUTPUT_FINALIZING_STATUS,
@@ -141,7 +146,12 @@ from iris.cluster.runtime.profile import (
 )
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
 from iris.cluster.runtime.types import ACCELERATOR_SHM_FALLBACK_BYTES, MountKind, MountSpec
-from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME, task_secret_files, task_secret_values
+from iris.cluster.secrets import (
+    AWS_STORAGE_CREDENTIALS_FILENAME,
+    AWS_TASK_HELPER,
+    task_secret_files,
+    task_secret_values,
+)
 from iris.cluster.stats.emitter import PeriodicEmitter
 from iris.cluster.stats.tables import (
     IrisProfile,
@@ -233,6 +243,15 @@ _RUNTIME_LABEL_VALUE = IRIS_KUBERNETES_RUNTIME
 _POD_PHASE_RUNNING = "Running"
 _JOB_SECRET_VOLUME_NAME = "job-secrets"
 _JOB_STORAGE_VOLUME_NAME = "job-storage-secrets"
+_TASK_PROFILE_VOLUME_NAME = "task-storage-profile"
+_CURRENT_KEY_VOLUME = "current-storage-key"
+_CURRENT_KEY_DIR = Path("/run/rigging/storage-key")
+_CURRENT_KEY = _CURRENT_KEY_DIR / AWS_CREDENTIAL_PROCESS_FILENAME
+_OPENBAO_INLINE_SECRETS_VOLUME_NAME = "job-inline-secrets"
+_OPENBAO_INLINE_SECRETS_MOUNT_PATH = "/run/rigging/inline-secrets"
+_OPENBAO_SECRETS_TMPFS_SIZE_LIMIT = "16Mi"
+_OPENBAO_FETCH_CONTAINER_NAME = "fetch-secrets"
+_CONTROLLER_IMAGE_PYTHON = ".venv/bin/python"
 
 # Native log-shipping sidecar (initContainer + restartPolicy: Always). It reads
 # the task container's CRI log file from the node and pushes to finelog, so the
@@ -266,7 +285,7 @@ _TERMINAL_REASON_MAX_CHARS = 500
 
 # Terminal reason for a vanished pod whose disruption was never observed — the
 # pod was deleted between two polls, so no condition survived to name the cause.
-_POD_DELETED_TERMINAL_REASON = "PodDeleted: pod was deleted while the attempt was active"
+POD_DELETED_TERMINAL_REASON = "PodDeleted: pod was deleted while the attempt was active"
 _POD_UNKNOWN_TERMINAL_REASON = "PodUnknown: pod remained in an unknown phase while the attempt was active"
 
 _RESOLVED_POD_PHASES = frozenset({"Pending", "Running", "Succeeded", "Failed"})
@@ -639,6 +658,7 @@ class PodConfig:
     sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
+    storage_broker_enabled: bool = False
     log_server_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
@@ -659,9 +679,164 @@ class PodConfig:
     egress_allowlist: EgressAllowlistConfig | None = None
 
 
-def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: int) -> str:
+def _build_openbao_fetch_init_container(
+    *,
+    fetch_image: str,
+    controller_address: str,
+    task_token: str,
+    has_inline_secrets: bool,
+    mount_policy_secret: bool,
+) -> dict:
+    """Build the init container that mints a fresh OpenBao JWT on demand and populates memory tmpfs."""
+    command = [
+        _CONTROLLER_IMAGE_PYTHON,
+        "-m",
+        "iris.cluster.fetch_secrets",
+        "--output-dir",
+        str(SECRETS_DIR),
+        "--file-mode",
+        f"{SECRET_FILE_MODE:04o}",
+    ]
+    if has_inline_secrets:
+        command.extend(["--merge-dir", _OPENBAO_INLINE_SECRETS_MOUNT_PATH])
+
+    mounts: list[dict[str, object]] = [{"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR)}]
+    if has_inline_secrets or mount_policy_secret:
+        mounts.append(
+            {
+                "name": _OPENBAO_INLINE_SECRETS_VOLUME_NAME,
+                "mountPath": _OPENBAO_INLINE_SECRETS_MOUNT_PATH,
+                "readOnly": True,
+            }
+        )
+    return {
+        "name": _OPENBAO_FETCH_CONTAINER_NAME,
+        "image": fetch_image,
+        "imagePullPolicy": "IfNotPresent",
+        "command": command,
+        "env": [
+            {"name": IRIS_CONTROLLER_ADDRESS_ENV, "value": controller_address},
+            {"name": IRIS_TASK_TOKEN_ENV, "value": task_token},
+        ],
+        "volumeMounts": mounts,
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "securityContext": {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+            "seccompProfile": {"type": "RuntimeDefault"},
+        },
+        "resources": {
+            "requests": {"cpu": "100m", "memory": "64Mi"},
+            "limits": {"cpu": "500m", "memory": "128Mi"},
+        },
+    }
+
+
+def _storage_volume(pod_name: str, name: str, *files: str) -> dict:
+    """Mount a controller-owned AWS profile and its selected companion files."""
+    return {
+        "name": name,
+        "secret": {
+            "secretName": _task_secret_name(pod_name),
+            "defaultMode": SECRET_FILE_MODE,
+            "items": [
+                {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+                *({"key": filename, "path": filename} for filename in files),
+            ],
+        },
+    }
+
+
+def _build_task_secret_volumes(
+    pod_name: str,
+    run_req: job_pb2.RunTaskRequest,
+    *,
+    job_secrets: Mapping[str, str],
+    has_openbao: bool,
+    network: TaskNetwork,
+) -> tuple[list[dict], list[dict]]:
+    """Build secret volumes and main-container volumeMounts for a task pod."""
+    needs_policy_gate = _needs_task_policy(run_req, network)
+    if not has_openbao and not job_secrets and not needs_policy_gate:
+        return [], []
+
+    for name in job_secrets:
+        validate_secret_name(name)
+
+    if has_openbao:
+        # OpenBao secret payloads live strictly in memory-backed emptyDir (tmpfs)
+        # populated by fetch-secrets. No OpenBao JWT is ever stored in etcd;
+        # the Pod-owned Secret is only mounted when inline/broker secrets exist
+        # or when a required Secret volume is needed to gate pod startup on the
+        # Cilium egress policy.
+        secret_volumes: list[dict] = [
+            {
+                "name": _JOB_SECRET_VOLUME_NAME,
+                "emptyDir": {"medium": "Memory", "sizeLimit": _OPENBAO_SECRETS_TMPFS_SIZE_LIMIT},
+            }
+        ]
+        if job_secrets:
+            secret_volumes.append(
+                {
+                    "name": _OPENBAO_INLINE_SECRETS_VOLUME_NAME,
+                    "secret": {
+                        "secretName": _task_secret_name(pod_name),
+                        "defaultMode": SECRET_FILE_MODE,
+                        "items": [{"key": name, "path": name} for name in sorted(job_secrets)],
+                    },
+                }
+            )
+        elif needs_policy_gate:
+            secret_volumes.append(
+                {
+                    "name": _OPENBAO_INLINE_SECRETS_VOLUME_NAME,
+                    "secret": {"secretName": _task_secret_name(pod_name), "defaultMode": SECRET_FILE_MODE},
+                }
+            )
+        secret_mounts: list[dict] = [{"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR), "readOnly": True}]
+        return secret_volumes, secret_mounts
+
+    # The required volume also holds task startup until the pod's egress
+    # policy exists: the provider writes the Secret after the policy.
+    return (
+        [
+            {
+                "name": _JOB_SECRET_VOLUME_NAME,
+                "secret": {"secretName": _task_secret_name(pod_name), "defaultMode": SECRET_FILE_MODE},
+            }
+        ],
+        [{"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR), "readOnly": True}],
+    )
+
+
+def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: int, *, refresh_storage: bool) -> str:
     """Build a shell script that runs the setup steps then the run_command."""
     lines = ["set -e", "ulimit -c 0"]
+    if refresh_storage:
+        # Start before user setup. The container keeps its PID namespace until the task exits.
+        lines.extend(
+            [
+                f"python3 -I {STORAGE_SECRETS_DIR}/{AWS_TASK_HELPER} "
+                f"{STORAGE_SECRETS_DIR}/{AWS_CREDENTIAL_PROCESS_FILENAME} {_CURRENT_KEY} &",
+                "refresh_pid=$!",
+                f"until [ -s {_CURRENT_KEY} ]; do",
+                '  kill -0 "$refresh_pid" 2>/dev/null || { wait "$refresh_pid"; exit 1; }',
+                "  sleep 0.1",
+                "done",
+            ]
+        )
+    if run_req.environment.secret_refs:
+        lines.extend(
+            [
+                f'[ -f "{SECRETS_DIR}/HF_TOKEN" ] && [ -z "${{HF_TOKEN_PATH:-}}" ] && '
+                f'export HF_TOKEN_PATH="{SECRETS_DIR}/HF_TOKEN"',
+                f'[ -f "{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}" ] && [ -z "${{AWS_SHARED_CREDENTIALS_FILE:-}}" ] && '
+                f'export AWS_SHARED_CREDENTIALS_FILE="{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}"',
+                f'[ -f "{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}" ] && [ -z "${{AWS_CONFIG_FILE:-}}" ] && '
+                f'export AWS_CONFIG_FILE="{SECRETS_DIR}/{AWS_CREDENTIALS_FILENAME}"',
+            ]
+        )
     if privileged_gpu_count:
         lines.extend(
             [
@@ -792,7 +967,7 @@ def _build_logship_sidecar(
         {"name": "IRIS_POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
     ]
     if controller_address:
-        env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+        env.append({"name": IRIS_CONTROLLER_ADDRESS_ENV, "value": controller_address})
     if log_server_address:
         env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
@@ -802,7 +977,7 @@ def _build_logship_sidecar(
         "restartPolicy": "Always",
         # iris is installed in the image's .venv (resolved relative to the image
         # WORKDIR), so launch the same interpreter the controller container does.
-        "command": [".venv/bin/python", "-m", "iris.cluster.backends.k8s.logship"],
+        "command": [_CONTROLLER_IMAGE_PYTHON, "-m", "iris.cluster.backends.k8s.logship"],
         "env": env,
         "volumeMounts": [{"name": _LOGSHIP_VOLUME_NAME, "mountPath": _NODE_POD_LOG_DIR, "readOnly": True}],
         "resources": {"requests": {"cpu": LOGSHIP_CPU_REQUEST, "memory": "64Mi"}},
@@ -815,14 +990,13 @@ def _build_output_uploader(
     image: str,
     policy: TaskOutputPolicy,
     source_prefix: str | None,
-    storage_file: str | None,
     task_env: dict[str, str],
 ) -> dict:
-    container: dict[str, object] = {
+    return {
         "name": OUTPUT_CONTAINER_NAME,
         "image": image,
         "imagePullPolicy": "IfNotPresent",
-        "command": [".venv/bin/python", "-m", "iris.cluster.backends.k8s.outputship"],
+        "command": [_CONTROLLER_IMAGE_PYTHON, "-m", "iris.cluster.backends.k8s.outputship"],
         "env": [
             *[{"name": name, "value": value} for name, value in task_env.items()],
             *output_uploader_environment(task_id_wire, attempt_uid, policy, source_prefix),
@@ -834,12 +1008,6 @@ def _build_output_uploader(
         "resources": {"requests": {"cpu": OUTPUT_UPLOADER_CPU_REQUEST, "memory": "128Mi"}},
         "terminationMessagePolicy": "File",
     }
-    if storage_file:
-        container["volumeMounts"].append(
-            {"name": _JOB_STORAGE_VOLUME_NAME, "mountPath": STORAGE_SECRETS_DIR, "readOnly": True}
-        )
-        container["env"].append({"name": "AWS_SHARED_CREDENTIALS_FILE", "value": storage_file})
-    return container
 
 
 def _is_coordinator_task(run_req: job_pb2.RunTaskRequest) -> bool:
@@ -1019,6 +1187,17 @@ def _needs_task_policy(run_req: job_pb2.RunTaskRequest, network: TaskNetwork) ->
     return network is TaskNetwork.ALLOWLIST and bool(run_req.egress_allow)
 
 
+def _uses_storage_broker(run_req: job_pb2.RunTaskRequest, config: PodConfig) -> bool:
+    return bool(
+        config.storage_broker_enabled
+        and config.controller_address
+        and run_req.attempt_uid
+        and run_req.task_token
+        and has_coreweave_secret_pair(run_req.environment.secrets)
+        and task_isolation(run_req.container_profile, run_req.egress_policy).reaches_controller
+    )
+
+
 def _build_pod_manifest(
     run_req: job_pb2.RunTaskRequest,
     config: PodConfig,
@@ -1064,13 +1243,20 @@ def _build_pod_manifest(
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
+    has_openbao = bool(run_req.environment.secret_refs)
+    if has_openbao and not isolation.reaches_controller:
+        raise PodManifestError("OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress")
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
     combined.pop(IRIS_WORKER_REGION_ENV, None)
     if worker_region is not None:
         combined[IRIS_WORKER_REGION_ENV] = worker_region
-    if job_secrets:
+    use_broker = _uses_storage_broker(run_req, config)
+    if use_broker:
+        combined.setdefault(AWS_CONFIG_FILE_ENV, STORAGE_CREDENTIALS_FILE)
+        combined.setdefault(AWS_SHARED_CREDENTIALS_FILE_ENV, STORAGE_CREDENTIALS_FILE)
+    if job_secrets or has_openbao:
         combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
         for name, value in secret_file_environment(job_secrets).items():
             combined.setdefault(name, value)
@@ -1153,7 +1339,7 @@ def _build_pod_manifest(
         "env": env_list,
         "workingDir": WORKDIR_MOUNT.container_path,
         "volumeMounts": vol_mounts,
-        "command": ["bash", "-lc", _build_task_script(run_req, privileged_gpu_count)],
+        "command": ["bash", "-lc", _build_task_script(run_req, privileged_gpu_count, refresh_storage=use_broker)],
         # Without this, a non-zero exit leaves containerStatuses[].state.terminated
         # with an empty message and a bare "Error" reason, burying the actual
         # crash (JAX traceback, fatal-error banner, OOM abort, ...) in logs the
@@ -1161,19 +1347,24 @@ def _build_pod_manifest(
         # message with the container's own tail log output instead.
         "terminationMessagePolicy": "FallbackToLogsOnError",
     }
-    if job_secrets or _needs_task_policy(run_req, network):
-        # The required volume also holds task startup until the pod's egress
-        # policy exists: the provider writes the Secret after the policy.
-        for name in job_secrets:
-            validate_secret_name(name)
+    secret_volumes, secret_mounts = _build_task_secret_volumes(
+        pod_name,
+        run_req,
+        job_secrets=job_secrets,
+        has_openbao=has_openbao,
+        network=network,
+    )
+    volumes.extend(secret_volumes)
+    container["volumeMounts"].extend(secret_mounts)
+    if use_broker:
+        # OpenBao copies application secrets to tmpfs at startup. Mount the AWS profile separately.
         volumes.append(
-            {
-                "name": _JOB_SECRET_VOLUME_NAME,
-                "secret": {"secretName": _task_secret_name(pod_name), "defaultMode": SECRET_FILE_MODE},
-            }
+            _storage_volume(pod_name, _TASK_PROFILE_VOLUME_NAME, AWS_CREDENTIAL_PROCESS_FILENAME, AWS_TASK_HELPER)
         )
+        volumes.append({"name": _CURRENT_KEY_VOLUME, "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}})
+        container["volumeMounts"].append({"name": _CURRENT_KEY_VOLUME, "mountPath": str(_CURRENT_KEY_DIR)})
         container["volumeMounts"].append(
-            {"name": _JOB_SECRET_VOLUME_NAME, "mountPath": str(SECRETS_DIR), "readOnly": True}
+            {"name": _TASK_PROFILE_VOLUME_NAME, "mountPath": STORAGE_SECRETS_DIR, "readOnly": True}
         )
 
     # Raises for DOCKER_ACCESS, which this backend rejects (see _security_context).
@@ -1282,6 +1473,25 @@ def _build_pod_manifest(
     # Secret's object-store keys and a route to the object store.
     sidecars = isolation.network in (TaskNetwork.CLUSTER, TaskNetwork.ALLOWLIST)
     init_containers: list[dict] = []
+    if has_openbao:
+        if not config.logship_image:
+            raise PodManifestError(
+                "OpenBao secret_refs require kubernetes_provider.logship_image (the iris controller image) "
+                "to run the fetch-secrets init container"
+            )
+        if not config.controller_address:
+            raise PodManifestError("OpenBao secret_refs require controller_address to mint a task OpenBao JWT")
+        if not run_req.task_token:
+            raise PodManifestError("OpenBao secret_refs require a controller-minted task_token to call MintOpenBaoToken")
+        init_containers.append(
+            _build_openbao_fetch_init_container(
+                fetch_image=config.logship_image,
+                controller_address=config.controller_address,
+                task_token=run_req.task_token,
+                has_inline_secrets=bool(job_secrets),
+                mount_policy_secret=_needs_task_policy(run_req, network),
+            )
+        )
     if sidecars:
         init_containers.append(
             _build_logship_sidecar(
@@ -1301,41 +1511,35 @@ def _build_pod_manifest(
     containers = [container]
     if config.task_outputs is not None and sidecars:
         volumes.append({"name": OUTPUT_CONTROL_VOLUME_NAME, "emptyDir": {}})
-        storage_file = None
-        if all(job_secrets.get(name) for name in COREWEAVE_SECRET_NAMES):
-            # The uploader receives only the submitter's storage credentials.
-            volumes.append(
-                {
-                    "name": _JOB_STORAGE_VOLUME_NAME,
-                    "secret": {
-                        "secretName": _task_secret_name(pod_name),
-                        "defaultMode": SECRET_FILE_MODE,
-                        "items": [
-                            {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
-                            {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
-                        ],
-                    },
-                }
-            )
-            storage_file = str(Path(STORAGE_SECRETS_DIR) / AWS_CREDENTIALS_FILENAME)
-        containers.append(
-            _build_output_uploader(
-                iris_env["IRIS_TASK_ID"],
-                iris_env.get("IRIS_ATTEMPT_UID", ""),
-                config.logship_image,
-                config.task_outputs,
-                config.task_env.get("MARIN_PREFIX"),
-                storage_file,
-                config.task_env,
-            )
+        uploader = _build_output_uploader(
+            iris_env["IRIS_TASK_ID"],
+            iris_env.get("IRIS_ATTEMPT_UID", ""),
+            config.logship_image,
+            config.task_outputs,
+            config.task_env.get("MARIN_PREFIX"),
+            config.task_env,
         )
+        if has_coreweave_secret_pair(job_secrets):
+            # The task can replace the key, but it cannot change the command the uploader executes.
+            files = () if use_broker else (AWS_CREDENTIAL_PROCESS_FILENAME,)
+            volumes.append(_storage_volume(pod_name, _JOB_STORAGE_VOLUME_NAME, *files))
+            uploader["volumeMounts"].append(
+                {"name": _JOB_STORAGE_VOLUME_NAME, "mountPath": STORAGE_SECRETS_DIR, "readOnly": True}
+            )
+            uploader["env"].append({"name": AWS_SHARED_CREDENTIALS_FILE_ENV, "value": STORAGE_CREDENTIALS_FILE})
+            if use_broker:
+                uploader["volumeMounts"].append(
+                    {"name": _CURRENT_KEY_VOLUME, "mountPath": str(_CURRENT_KEY_DIR), "readOnly": True}
+                )
+                uploader["env"].append({"name": AWS_CONFIG_FILE_ENV, "value": STORAGE_CREDENTIALS_FILE})
+        containers.append(uploader)
 
     spec: dict = {
         "restartPolicy": "Never",
         "containers": containers,
         "initContainers": init_containers,
         "volumes": volumes,
-        **({"securityContext": {"fsGroup": SECRET_GROUP}} if job_secrets else {}),
+        **({"securityContext": {"fsGroup": SECRET_GROUP}} if (job_secrets or has_openbao) else {}),
     }
 
     # The RuntimeClass isolates the pod; the container keeps the DEFAULT
@@ -3123,7 +3327,12 @@ class K8sTaskProvider:
         self.kubectl.apply_json(manifest)
         job_secrets = task_secret_values(run_req.environment)
         if job_secrets or task_policy is not None:
-            self._apply_pod_owned_resources(pod_name, task_policy, job_secrets)
+            files = task_secret_files(
+                job_secrets,
+                storage_directory=Path(STORAGE_SECRETS_DIR),
+                current_key=_CURRENT_KEY if _uses_storage_broker(run_req, self.pods) else None,
+            )
+            self._apply_pod_owned_resources(pod_name, task_policy, files)
         logger.info(
             "Applied pod %s for task %s attempt %d",
             manifest["metadata"]["name"],
@@ -3131,7 +3340,12 @@ class K8sTaskProvider:
             run_req.attempt_id,
         )
 
-    def _apply_pod_owned_resources(self, pod_name: str, task_policy: dict | None, job_secrets: dict[str, str]) -> None:
+    def _apply_pod_owned_resources(
+        self,
+        pod_name: str,
+        task_policy: dict | None,
+        files: dict[str, str],
+    ) -> None:
         """Apply the Pod's egress policy, if any, and then its Secret, both owned by the Pod.
 
         Kubernetes deletes them with the Pod however it is removed. The Pod's
@@ -3156,12 +3370,7 @@ class K8sTaskProvider:
                     "ownerReferences": owner,
                 },
                 "type": "Opaque",
-                "data": {
-                    name: base64.b64encode(value.encode()).decode()
-                    for name, value in task_secret_files(
-                        job_secrets, storage_directory=Path(STORAGE_SECRETS_DIR)
-                    ).items()
-                },
+                "data": {name: base64.b64encode(value.encode()).decode() for name, value in files.items()},
             }
         )
 
@@ -3556,7 +3765,7 @@ class K8sTaskProvider:
                     # leaving no terminal status), WORKER_FAILED when the cause was
                     # never observed.
                     disruption_reason = self._disruption_reasons.get(entry)
-                    terminal_reason = disruption_reason or _POD_DELETED_TERMINAL_REASON
+                    terminal_reason = disruption_reason or POD_DELETED_TERMINAL_REASON
                     new_state = (
                         job_pb2.TASK_STATE_PREEMPTED
                         if disruption_reason is not None

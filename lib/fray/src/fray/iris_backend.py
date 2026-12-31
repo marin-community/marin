@@ -248,6 +248,7 @@ def convert_environment(env: EnvironmentConfig | None, device: DeviceConfig | No
         pip_packages=list(env.pip_packages) if env is not None else [],
         env_vars=env_vars,
         secrets=dict(env.secrets) if env is not None else {},
+        secret_refs=list(env.secret_refs) if env is not None else [],
         secret_behavior=env.secret_behavior if env is not None else SecretBehavior.INHERIT,
         extras=list(env.extras) if env is not None else [],
         setup_scripts=list(env.setup_scripts) if env is not None and env.setup_scripts is not None else None,
@@ -824,6 +825,8 @@ class FrayIrisClient:
         )
 
         retry_kwargs: dict[str, Any] = {}
+        if actor_config.max_restarts is not None:
+            retry_kwargs["max_retries_preemption"] = actor_config.max_restarts
         if actor_config.max_task_retries is not None:
             retry_kwargs["max_retries_failure"] = actor_config.max_task_retries
             # max_task_failures is a cumulative job-level budget: a job fails once the

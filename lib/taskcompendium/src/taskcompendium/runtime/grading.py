@@ -29,7 +29,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
-from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
+from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
@@ -119,11 +119,22 @@ def _verifyit_answer_bytes(submission: Submission) -> bytes:
     raise TypeError(f"A {type(submission).__name__} cannot be written as an answer file")
 
 
-def _script_answer_bytes(submission: Submission) -> bytes:
-    """The answer file a script grader reads: a verifyit answer file, or a native action's final message as JSON."""
+def _script_submission_bytes(submission: Submission) -> bytes:
+    """A submission as bytes for a script grader's answer file: text as text, JSON as JSON, a final message as JSON."""
     if isinstance(submission, ActionSubmission):
         return submission.message.model_dump_json().encode()
     return _verifyit_answer_bytes(submission)
+
+
+def _script_answer_bytes(task: TaskSpec, attempt: GradingAttempt, answer_path: str) -> bytes:
+    """The file a script grader reads at ``answer_path``.
+
+    A captured file the agent wrote is the graded artifact the task defines; the extracted
+    conversation answer is staged only when the attempt carries no captured file at that path.
+    """
+    if answer_path in attempt.files:
+        return attempt.files[answer_path]
+    return _script_submission_bytes(answer_submission(task, attempt))
 
 
 def _captured_files(task: TaskSpec, attempt: GradingAttempt, paths: tuple[str, ...]) -> list[StagedFile]:
@@ -636,7 +647,10 @@ def _answer_files(task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrad
                 return terminal
             return [StagedFile(answer_file, _verifyit_answer_bytes(submission))]
         if isinstance(grading.grader, ScriptGrader) and grading.grader.answer_path is not None:
-            return [StagedFile(grading.grader.answer_path, _script_answer_bytes(answer_submission(task, attempt)))]
+            # A verifyit grader grades the extracted conversation answer by declaration; only a script
+            # grader's own prompt can name a file as the artifact, so only that path prefers the file.
+            answer_path = grading.grader.answer_path
+            return [StagedFile(answer_path, _script_answer_bytes(task, attempt, answer_path))]
     except SubmissionFailure as error:
         if not gradeable_empty_text(task, attempt, grading.spec):
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, str(error))
@@ -906,6 +920,8 @@ async def _grade_on(
         )
     for command in setup_commands(environment, request, timeout=preparation_timeout, env=env):
         await _run_checked(machine, command, "Grading environment setup failed")
+    # A task whose network is only for setup grades offline, before any captured agent file arrives.
+    await finish_setup(machine, request)
     # Setup provisions the declared environment; candidate files must replace its initial fixtures afterward.
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)

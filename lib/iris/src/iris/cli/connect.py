@@ -26,6 +26,7 @@ from iris.cluster.composer import provider_bundle
 from iris.cluster.config import AuthConfig, CfAccessAuthConfig, IapAuthConfig, IrisClusterConfig, load_config
 from iris.cluster.local_cluster import LocalCluster
 from iris.cluster.platforms.factory import ProviderBundle
+from iris.cluster.secrets import DEFAULT_CLUSTER_FLAG
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync, EndpointServiceClientSync
 
@@ -114,6 +115,13 @@ def resolve_cluster_name(
     if controller_url:
         return cluster_name_from_url(controller_url)
     return "default"
+
+
+def format_cluster_flag(cluster_name: str | None) -> str:
+    """Format a ``--cluster=<name>`` CLI hint flag, using a placeholder when unset or default."""
+    if isinstance(cluster_name, str) and cluster_name and cluster_name != "default":
+        return f"--cluster={cluster_name}"
+    return DEFAULT_CLUSTER_FLAG
 
 
 def _cluster_auth_from_config(auth: AuthConfig) -> ClusterAuth:

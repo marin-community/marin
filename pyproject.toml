@@ -432,6 +432,9 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The NeMo source scorers match multilingual answer labels and punctuation by design;
 # their "ambiguous" Unicode characters are the very thing they recognize.
 "lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
+# The SWE-PolyBench verifier runs inside released images whose python3 predates 3.6, so
+# its report lines stay on `str.format` instead of f-strings.
+"experiments/post_training/task_curation/datasets/swe_polybench_grade.py" = ["UP032"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]
@@ -646,6 +649,7 @@ packages = ["experiments"]
 packages = ["experiments"]
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 # pytest-timeout uses SIGALRM on POSIX; the timeout guard hard-kills the process if a test suppresses that failure.
 timeout = 60
 filterwarnings = ["ignore::DeprecationWarning"]

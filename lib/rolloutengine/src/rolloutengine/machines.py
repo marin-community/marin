@@ -19,6 +19,7 @@ from shellbox.machine import (
     MachineCapability,
     MachineSpec,
     Result,
+    finish_setup,
 )
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from shellbox.users import with_user
@@ -108,6 +109,8 @@ async def _prepare_machine(
                 raise MachineSetupTimeout(command.argv[-1], result)
             if result.exit_code != 0:
                 raise MachineSetupError(command.argv[-1], result)
+        # A task that needs network only for setup goes offline here, before the harness's first turn.
+        await finish_setup(machine, spec)
         machine = with_user(machine, user)
         if user is not None:
             result = await machine.run(Command(("true",), timeout=runtime.startup_timeout))
@@ -126,6 +129,7 @@ async def prepare_machine(
     runtime: MachineRuntimeSpec,
     *,
     cleanup_timeout: float,
+    required_capabilities: MachineCapability = MachineCapability.NONE,
 ) -> AsyncIterator[Machine]:
     """Install resources and run setup on a machine, closing it when the context exits.
 
@@ -135,7 +139,15 @@ async def prepare_machine(
     cleanup = _Cleanup(cleanup_timeout)
     try:
         async with AsyncExitStack() as owned:
-            machine = await _prepare_machine(requirements, runtime, resources, machines, cleanup, owned)
+            machine = await _prepare_machine(
+                requirements,
+                runtime,
+                resources,
+                machines,
+                cleanup,
+                owned,
+                required_capabilities=required_capabilities,
+            )
             assert machine is not None
             yield machine
     except BaseException as error:

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
 from verifyit.spec import validate_judge_extra_body
@@ -202,6 +202,8 @@ class ModelServeConfig(BaseModel):
     limit_mm_per_prompt: str | None
     tool_call_parser: str | None
     reasoning_parser: str | None
+    # The launcher validates engine options. Retain newer options when reading records.
+    levanter_config: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_batch_invariant: bool | None = None
     vllm_use_flashinfer_sampler: bool | None = None
     # Omitted when unset so that adding this setting leaves earlier records' config digests unchanged.
@@ -407,6 +409,8 @@ class EvaluationOverrides(BaseModel):
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """A fixed item subset: the corpus source rows the run selects, in place of every row."""
     max_tokens: int | None = Field(default=None, gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_attempts: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     concurrency: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     """The most attempts that run at once; a model's ``evaluation_num_concurrent`` also bounds them.
 
@@ -490,6 +494,8 @@ class CuratedSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     max_tokens: int | None = Field(default=None, gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_attempts: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
@@ -629,6 +635,7 @@ class ServingParams(BaseModel):
 
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
+    expert_parallel_size: int | None = Field(default=None, exclude_if=lambda value: value is None)
     pipeline_parallel_size: int = 1
     task_count: int = 1
     effective: bool = False
@@ -734,6 +741,15 @@ class RepeatAggregate(BaseModel):
     source_coverage: TaskCoverage | None = None
 
 
+class CheckpointSamplingDefaults(BaseModel):
+    """Sampling defaults recorded in the evaluated checkpoint's generation configuration."""
+
+    model_config = ConfigDict(frozen=True)
+
+    temperature: float | None = None
+    top_p: float | None = None
+
+
 class RLAttemptRef(BaseModel):
     """The RL attempt that produced the evaluated model."""
 
@@ -741,6 +757,8 @@ class RLAttemptRef(BaseModel):
 
     run_id: str
     attempt_id: str
+    step: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    sampling_defaults: CheckpointSamplingDefaults | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class EvalRunRecord(BaseModel):

@@ -37,7 +37,7 @@ Own public documentation under `docs/evaluations/` for Marin evaluation policies
    - **Updating an existing card:** Inspect `git log` or the diff on the anchored YAML and plugin files, preserve existing accurate prose and `internal_evidence`, update only the sections whose facts changed (adding or removing `## Known Caveats` as appropriate), and verify every claim matches current code before refreshing anchors.
 5. **Render and verify.** Run:
    ```bash
-   uv run python -m experiments.evaluation.policy.cli docs --write --update-anchors
+   uv run python -m experiments.evaluation.cli policy docs --write --update-anchors
    uv run python -m experiments.evaluation.policy.doc_lint docs/evaluations
    uv run python infra/check_docs_source_links.py
    uv run --package marin-core --group dev mkdocs build --strict -d /tmp/marin-docs-check && rm -rf /tmp/marin-docs-check
@@ -59,7 +59,7 @@ Run this before `policy release --policy <version>`:
 
 1. **Surface all drift since the last release:**
    ```bash
-   uv run python -m experiments.evaluation.policy.cli docs \
+   uv run python -m experiments.evaluation.cli policy docs \
      --policy <version> --require-all-baselines --require-all-benchmarks --require-policy-doc
    ```
 2. **Review every reported item:**
@@ -68,13 +68,13 @@ Run this before `policy release --policy <version>`:
    - Create or update `docs/evaluations/policies/<version>.md` with `docs:policy-banner`, `policy:<version>:{summary,baselines,evaluations}`, differences from the prior policy, and the release health-check placeholder. Update `docs/evaluations/index.md` and `mkdocs.yml`.
 3. **Freeze tables, banners, and permalinks to the release tag:**
    ```bash
-   uv run python -m experiments.evaluation.policy.cli docs \
+   uv run python -m experiments.evaluation.cli policy docs \
      --policy <version> --write --update-anchors
    ```
    Passing `--policy <version>` defaults `--ref` to `eval-policy-<version>`, records `policy_snapshot` in `docs/evaluations/index.md`, freezes generated blocks and Marin `blob/` links in prose to `eval-policy-<version>`, and leaves earlier `policies/<older>.md` pages untouched.
 4. **Verify before merging the docs PR:**
    ```bash
-   uv run python -m experiments.evaluation.policy.cli docs \
+   uv run python -m experiments.evaluation.cli policy docs \
      --policy <version> --require-all-baselines --require-all-benchmarks --require-policy-doc
    uv run python -m experiments.evaluation.policy.doc_lint docs/evaluations
    uv run python infra/check_docs_source_links.py
