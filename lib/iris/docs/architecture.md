@@ -131,9 +131,9 @@ The controller owns the database and loop cadences. It builds a complete,
 single-use request for every phase. These include scheduling facts, exact
 desired attempts and worker addresses, status/capacity facts, residual demand,
 and recovery checkpoints. The controller also owns worker liveness and all Iris
-persistence. A backend receives no database, transaction, transition reader, or
-liveness tracker. It owns provider-specific decisions, observation, and
-actuation; the controller folds returned observations into Iris state.
+persistence. A backend receives no database, transaction, or liveness tracker.
+It owns provider-specific decisions, observation, and actuation. The controller
+folds returned observations into Iris state.
 Both backend implementations expose the same phase methods (plus on-demand
 `get_process_status`/`profile_task`/`exec_in_container`):
 
@@ -148,11 +148,17 @@ Both backend implementations expose the same phase methods (plus on-demand
 - `remove_capacity(RemoveCapacityRequest) -> RemoveCapacityResult` — remove
   controller-fenced capacity and report affected siblings.
 
-Each phase returns a frozen result record. Every reconcile result has the same
-shape: exact task-attempt updates plus optional worker-health events. The
-controller loads a fresh post-I/O snapshot, validates Attempt UIDs, applies one
-state-machine path, accounts for worker health, commits effects, and only then
-requests physical capacity removal. It never asks a backend to mutate Iris state.
+Each phase returns a frozen result record. The controller validates Attempt UIDs
+and projects reconcile effects against a snapshot taken after backend I/O. If
+another transaction commits before the write lock is acquired, the controller
+repeats the projection inside the write transaction. Worker health folds once
+from transport events and the accepted projection, and physical capacity removal
+follows the commit.
+
+When reconciliation finishes a job, the controller discards that tick's
+earlier scheduling decisions and timeouts for the job. This includes
+preemptions that would have freed capacity for it. A new job with the same
+name gets a fresh scheduling decision on the next tick.
 
 `BackendDescriptor.kind` is presentation metadata. Its capabilities declare one
 reconciliation mechanism: `WORKER_FLEET` or `DIRECT_DISPATCH`; `AUTOSCALER` is

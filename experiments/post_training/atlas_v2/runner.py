@@ -51,6 +51,7 @@ from experiments.post_training.atlas_v2.stages.decontaminate import (
     run_decontaminate,
 )
 from experiments.post_training.atlas_v2.stages.dedup import DEFAULT_DEDUP_VERSION, run_dedup
+from experiments.post_training.atlas_v2.stages.env_profiling import SandboxProbe
 from experiments.post_training.atlas_v2.stages.license_check import (
     LicenseFetcher,
     run_license_check,
@@ -80,6 +81,7 @@ class PerSourceDeps:
     storage_root: str
     git_ancestor_fn: GitAncestorFn = git_is_ancestor
     row_converter: RowConverter | None = None
+    sandbox_probe: SandboxProbe | None = None
     start_prober: BackendStartProber | None = None
     dedup_version: str = DEFAULT_DEDUP_VERSION
 
@@ -229,6 +231,7 @@ def _run_one_stage(
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
             row_converter=deps.row_converter,
+            sandbox_probe=deps.sandbox_probe,
             storage_root=ctx.storage_root,
         )
     if stage == StageName.DEDUP:
