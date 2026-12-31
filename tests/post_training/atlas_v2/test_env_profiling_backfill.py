@@ -128,6 +128,18 @@ def test_positive_controls_prefer_a_reference_solution_and_record_when_none_exis
     controls, source = _positive_controls("demo/unregistered-with-answer", [reference])
     assert source == "reference_solution"
     assert controls.golden is not None
+    spec = TaskCompendiumSpec(
+        id="with-answer",
+        source=Source(dataset="d", revision="r", row="1", importer_revision="v"),
+        context=ConversationInput(events=(TextMessage(role="user", content="q"),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=ScriptGrader(argv=("true",), placement=AgentMachine(), answer_path=None),
+    )
+    # The golden must be a submission (a Reply), never a Reply nested inside a grading attempt.
+    assert controls.golden(spec) is not None
+    assert type(controls.golden(spec)).__name__ == "Reply"
 
     controls, source = _positive_controls("demo/unregistered-no-answer", [without])
     assert source == "negative_only"

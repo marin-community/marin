@@ -197,7 +197,7 @@ def _positive_controls(source_id: str, tasks: Sequence[TaskSpec]) -> tuple[Any, 
     way, which is the dataset's own positive. A source with neither is sized negative-only.
     """
     from taskcompendium.pipeline.controls import answer_reply  # noqa: PLC0415
-    from taskcompendium.pipeline.models import Controls, Reply  # noqa: PLC0415
+    from taskcompendium.pipeline.models import Controls  # noqa: PLC0415
 
     controls = _controls(source_id)
     if controls is not None and controls.golden is not None:
@@ -214,7 +214,7 @@ def _positive_controls(source_id: str, tasks: Sequence[TaskSpec]) -> tuple[Any, 
 
     def golden(task: Any) -> Any:
         answer = answers.get(task.id)
-        return None if answer is None else Reply(answer_reply(task, answer))
+        return None if answer is None else answer_reply(task, answer)
 
     if controls is None:
         return Controls(golden=golden), "reference_solution"
