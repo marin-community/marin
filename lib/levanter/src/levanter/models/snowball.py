@@ -1186,8 +1186,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         kv_heads, head_size = Axis("kv_head", cfg.num_kv_heads), Axis("head_size", cfg.inferred_head_dim)
         num_layers = len(self.transformer.blocks)
         if window_cache_pages is not None:
-            if self._decode_mode is not _DecodeMode.SPLIT_CACHE or num_long_attention_layers(num_layers) == num_layers:
-                raise ValueError("A compact window cache requires split decode and sliding-window layers")
+            if num_long_attention_layers(num_layers) == num_layers:
+                raise ValueError("A compact window cache requires sliding-window layers")
             window_spec = dataclasses.replace(spec, num_pages=window_cache_pages)
             layer_sharding = P(*_STACKED_CACHE_SHARDING[1:])
             layers = []

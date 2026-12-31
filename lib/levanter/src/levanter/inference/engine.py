@@ -83,7 +83,7 @@ class InferenceEngineConfig:
     """Total number of KV pages available. If None, inferred from :attr:`hbm_utilization`."""
 
     window_cache_max_pages: int | None = None
-    """Optional separate page capacity for Snowball's sliding-window layers."""
+    """Page capacity for Snowball sliding-window layers. Setting it uses separate layer buffers."""
 
     compute_dtype: jnp.dtype = jnp.bfloat16
     """KV cache dtype. Default bfloat16 for performance/accuracy balance."""

@@ -523,7 +523,7 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
         pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, None, id="unroll"),
         pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, None, id="split_cache"),
         pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, None, id="split_cache-clone"),
-        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, 22, id="compact_window"),
+        pytest.param(1, None, 22, id="compact_window"),
     ],
 )
 def test_snowball_paged_generation_matches_full_forward(
