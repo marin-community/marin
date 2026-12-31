@@ -8,9 +8,16 @@ ground-truth solution and Python test cases. The task image stages every pinned 
 the MIT-licensed BIRD-Critic SQLite evaluator; the agent writes its repaired SQL statements to
 ``/workspace/solution.sql`` and a fresh grader machine runs the source's own test cases on a copy
 of the database template.
+
+The grader gives the prediction and the reference solution a fresh copy of the template database
+each, because the evaluator's own comparison runs both scripts on one mutable connection and every
+answer to a task whose reference creates schema or data would score 0. ``DROPPED_INSTANCES`` records
+the qc155-d task-level drops: 27 rows whose content is broken and 18 exact duplicates whose
+representative is kept.
 """
 
 import json
+from enum import StrEnum
 from pathlib import Path
 
 from finestore.rl.curation import source_identifier
@@ -48,8 +55,9 @@ DATASET = "six-gym-sqlite"
 REPO = "birdsql/six-gym-sqlite"
 REVISION = "d603cc8af5294bb75415b8137d362080dab01bfd"
 SOURCE_ID = source_identifier(SourceOrigin.BIRDSQL, DATASET, "train", None)
-VERSION = "2026.12.24.1"
+VERSION = "2026.12.31.1"
 GRADE_SCRIPT_PATH = Path(__file__).with_name("six_gym_sqlite_grade.py")
+EVAL_SCRIPT_PATH = Path(__file__).with_name("six_gym_sqlite_eval.py")
 README_SHA256 = "c335f13a83bdddd580794fa75a8d6fb6eafcf91351e8d8e542214520082214f1"
 WORKSPACE = "/workspace"
 SOLUTION_PATH = f"{WORKSPACE}/solution.sql"
@@ -111,6 +119,68 @@ TASK_BUILD = DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.
 """The image the agent and the fresh grader machine are each built from."""
 
 
+class TaskDefect(StrEnum):
+    """Why the qc155-d list drops a six-gym row instead of repairing it."""
+
+    REFERENCE_CONTRADICTS_PROMPT = "reference_contradicts_prompt"
+    AMBIGUOUS_OUTPUT_CONTRACT_TYPE_CAST = "ambiguous_output_contract_type_cast"
+    AMBIGUOUS_OUTPUT_CONTRACT_REFERENCE_ADDS_COLUMN = "ambiguous_output_contract_reference_adds_column"
+    PROMPT_CONTRADICTS_DATABASE_AND_REFERENCE = "prompt_contradicts_database_and_reference"
+    PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE = "preprocess_unsupported_postgres_sql_in_sqlite"
+    REFERENCE_INVALID_SQL_SYNTAX = "reference_invalid_sql_syntax"
+    EXACT_DUPLICATE_TASK_SPEC = "exact_duplicate_task_spec"
+
+
+DROPPED_INSTANCES: dict[str, TaskDefect] = {
+    "TRAIN_100": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_192": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_268": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_331": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_432": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_484": TaskDefect.PROMPT_CONTRADICTS_DATABASE_AND_REFERENCE,
+    "TRAIN_638": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_642": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_644": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_704": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_735": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_799": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_910": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_956": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_992": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1015": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1019": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1022": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_1024": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1028": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1052": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1055": TaskDefect.AMBIGUOUS_OUTPUT_CONTRACT_TYPE_CAST,
+    "TRAIN_1065": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1072": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_1091": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1108": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1131": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1173": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_1713": TaskDefect.REFERENCE_CONTRADICTS_PROMPT,
+    "TRAIN_1976": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_3256": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_3364": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_3575": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_3806": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_3905": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_3997": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_4106": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_4177": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_4187": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+    "TRAIN_4380": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_4457": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_4499": TaskDefect.REFERENCE_INVALID_SQL_SYNTAX,
+    "TRAIN_4766": TaskDefect.AMBIGUOUS_OUTPUT_CONTRACT_REFERENCE_ADDS_COLUMN,
+    "TRAIN_4851": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
+    "TRAIN_4959": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
+}
+"""Dropped task ids with the defect that retires them (qc155-d ``atlas_drop_ids.jsonl``)."""
+
+
 def license_receipt() -> LicenseReceipt:
     """The dataset card's CC BY-SA 4.0 data license at the pinned revision."""
     return LicenseReceipt(
@@ -166,6 +236,10 @@ def _prompt(data: dict) -> str:
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     data = row.data
+    instance_id = str(data.get("instance_id") or "")
+    defect = DROPPED_INSTANCES.get(instance_id)
+    if defect is not None:
+        return source_defect(defect.value, instance_id)
     db_id = str(data.get("db_id") or "")
     if db_id not in DATABASES:
         return source_defect("unsupported_database", db_id)
@@ -233,7 +307,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         grader=grader,
         resources=ResourceGroups(
             verifier=(
-                *grade_script(GRADE_SCRIPT_PATH),
+                *grade_script(GRADE_SCRIPT_PATH, inline_resource(EVAL_SCRIPT_PATH.name, EVAL_SCRIPT_PATH.read_bytes())),
                 inline_resource("meta.json", json.dumps(meta, allow_nan=False, sort_keys=True).encode()),
             )
         ),
@@ -259,7 +333,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 license_receipt=license_receipt(),
                 notes=(
                     "5,000 SQLite repair tasks from train.jsonl with the released test cases, run through the "
-                    "MIT-licensed BIRD-Critic SQLite evaluator on fresh copies of the pinned database templates."
+                    "MIT-licensed BIRD-Critic SQLite evaluator with the prediction and the reference solution "
+                    "graded on separate fresh copies of the pinned database templates. 45 qc155-d rows whose "
+                    "content is broken, or which duplicate a kept row, are rejected instead of graded."
                 ),
             ),
             config=CurationRecipe(
