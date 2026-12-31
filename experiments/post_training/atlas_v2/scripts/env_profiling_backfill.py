@@ -62,8 +62,13 @@ JUDGE_BASE_URL = os.environ.get("ATLAS_JUDGE_BASE_URL", "https://api.together.xy
 """The pinned judge relay for judge-graded controls; the model is the campaign's pinned judge."""
 JUDGE_MODEL = os.environ.get("ATLAS_JUDGE_MODEL", "zai-org/GLM-5.3-Flash")
 
-SNAPSHOT_QUOTA_GATE = 90
+SNAPSHOT_QUOTA_GATE = 85
 """Stop creating snapshots at this account total, counting every provider state, not just active ones."""
+LANE_SNAPSHOT_CAP = 8
+"""The most account snapshots one non-feeder lane may create in a wave, per the DATA account policy."""
+PROFILE_BACKENDS = ("local", "daytona")
+"""`local` runs the sandboxes on the worker host, so a bulk wave creates no Daytona snapshots at all."""
+LOCAL_BACKEND = "local"
 QUOTA_READ_ATTEMPTS = 3
 QUOTA_RETRY_SECONDS = 20.0
 
@@ -187,13 +192,21 @@ async def _daytona_limits() -> tuple[int, dict[str, Any]]:
     return -1, {"error": "quota read failed"}
 
 
-def _machines() -> Any:
-    """A Shellbox context over the Daytona data account, the only backend that boots these images."""
-    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+def _machines(backend: str = LOCAL_BACKEND) -> Any:
+    """A Shellbox context for the requested backend.
+
+    ``local`` boots the sandboxes on the worker host (nested bubblewrap under the userns pod profile),
+    so bulk profiling consumes no Daytona snapshot quota at all. ``daytona`` reaches the data account
+    and is reserved for images that only Daytona can run.
+    """
     from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
     from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
     from shellbox.context import ShellboxContext  # noqa: PLC0415
+
+    if backend == LOCAL_BACKEND:
+        return ShellboxContext((ShellSimMachineFactory(), LocalMachineFactory()))
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
 
     account = Account(DAYTONA_ACCOUNT)
     key = get_secret(ACCOUNT_KEY_ENVS[account])
@@ -461,6 +474,7 @@ def profile_source(
     *,
     sample_size: int,
     concurrency: int,
+    backend: str = LOCAL_BACKEND,
     preexisting_snapshots: set[str] | None = None,
 ) -> dict[str, Any]:
     """Profile one source's sandbox roles through its own controls or, failing that, its negatives."""
@@ -478,7 +492,7 @@ def profile_source(
     positive = controls_source != "negative_only"
     executor = TaskCompendiumControlExecutor(
         controls_by_source={source_id: controls} if controls is not None else None,
-        open_machines=_machines,
+        open_machines=lambda: _machines(backend),
         judge_connection=_judge_connection(),
     )
     probe = SnapshotRecordingProbe(
@@ -496,7 +510,7 @@ def profile_source(
         return {"source_id": source_id, "status": "failed", "error": f"{type(error).__name__}: {error}"[:500]}
     deleted: list[str] = []
     cleanup_error: str | None = None
-    if preexisting_snapshots is not None:
+    if backend != LOCAL_BACKEND and preexisting_snapshots is not None:
         try:
             deleted = _delete_snapshots(probe.names, keep=preexisting_snapshots)
         except (RuntimeError, OSError, ValueError) as error:
@@ -579,14 +593,19 @@ def main() -> None:
         if args.max_sources is not None:
             unsized = unsized[: args.max_sources]
         report["sources_profiled_target"] = len(unsized)
-        preexisting, inventory_error = _snapshot_inventory()
-        if inventory_error is not None:
-            report["snapshot_inventory_error"] = inventory_error
-        report["snapshots_preexisting"] = len(preexisting) if preexisting is not None else None
+        report["backend"] = args.backend
+        preexisting: set[str] | None = None
+        if args.backend != LOCAL_BACKEND:
+            preexisting, inventory_error = _snapshot_inventory()
+            if inventory_error is not None:
+                report["snapshot_inventory_error"] = inventory_error
+            report["snapshots_preexisting"] = len(preexisting) if preexisting is not None else None
         results = []
         paused_reason: str | None = None
         for item in unsized:
-            paused_reason = _snapshot_gate(preexisting)
+            # A local wave creates no Daytona snapshot, so only a Daytona wave is paced.
+            if args.backend != LOCAL_BACKEND:
+                paused_reason = _snapshot_gate(preexisting) or _lane_cap_reason(results, preexisting)
             if paused_reason is not None:
                 report["paused"] = paused_reason
                 break
@@ -596,6 +615,7 @@ def main() -> None:
                     sample_size=args.sample_size,
                     concurrency=concurrency,
                     profile_prefix=args.profile_prefix,
+                    backend=args.backend,
                     preexisting_snapshots=preexisting,
                 )
             )
@@ -642,6 +662,7 @@ def _profile_and_record(
     sample_size: int,
     concurrency: int,
     profile_prefix: str | None,
+    backend: str = LOCAL_BACKEND,
     preexisting_snapshots: set[str] | None = None,
 ) -> dict[str, Any]:
     """Profile one source and keep its verdict, skipping a source a previous wave already finished.
@@ -674,6 +695,7 @@ def _profile_and_record(
             source,
             sample_size=sample_size,
             concurrency=concurrency,
+            backend=backend,
             preexisting_snapshots=preexisting_snapshots,
         ),
         item,
@@ -753,6 +775,19 @@ def _summarize_population(manifest: Sequence[dict[str, Any]], *, profile_prefix:
         "profiled_sources": measured,
         "failures": dict(sorted(failures.items())),
     }
+
+
+def _lane_cap_reason(results: Sequence[dict[str, Any]], preexisting: set[str] | None) -> str | None:
+    """Stop a Daytona wave once it has created the per-lane snapshot allowance."""
+    created = {
+        name
+        for result in results
+        for name in result.get("snapshots_booted", ())
+        if preexisting is None or name not in preexisting
+    }
+    if len(created) < LANE_SNAPSHOT_CAP:
+        return None
+    return f"this lane created {len(created)} snapshots, at its {LANE_SNAPSHOT_CAP}-snapshot allowance"
 
 
 def _snapshot_gate(preexisting: set[str] | None) -> str | None:
