@@ -35,6 +35,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
+from taskforge.llm.policy import LLMPolicy
 from taskforge.lowering import lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
@@ -73,6 +74,7 @@ from taskforge.resources.ids import Ids
 from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout
 from taskforge.resources.web import FakeWeb
+from taskforge.stages.adversary import Claim, corroborate
 from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
@@ -81,6 +83,26 @@ from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
 from taskforge.wiring import build_config, install, submit_gate
+
+
+async def test_adversary_corroboration_preserves_provider_compatible_sampling() -> None:
+    ctx = Context(log=EventLog())
+    client = FakeInference((Completion('{"corroborated": false, "requirement": ""}'),))
+    bundle = replace(resources(ctx), role_inference={"adversary": client})
+    attempt = GradedRollout(Rollout("compare", (), "stop"), GradeResult(Outcome.GRADED, 1))
+    await corroborate(
+        ctx,
+        bundle,
+        rollout_spec(arithmetic_task()),
+        Claim("false_accept", 0, "wrong answer"),
+        "9",
+        attempt,
+        None,
+        LLMPolicy(top_p=1.0),
+    )
+    await ctx.drain()
+    assert client.requests[0].sampling.top_p == 1.0
+    assert client.requests[0].sampling.temperature == 0
 
 
 @pytest.fixture
