@@ -395,19 +395,23 @@ def available_key(token: str) -> str:
 
 
 def peer_availability_gate(resources: job_pb2.ResourceSpecProto, replicas: int) -> list[Constraint]:
-    """Require the chips and CPU millicores for all replicas of a concrete GPU variant."""
+    """Require enough GPUs for all replicas and prefer peers with enough CPU."""
     gpu = resources.device.gpu
     if not gpu.variant or gpu.variant == AUTO_DEVICE_VARIANT:
         return []
 
     replicas = max(1, replicas)
-    amounts = {gpu.variant.strip().lower(): replicas * (gpu.count or 1)}
+    gate = [Constraint.create(available_key(gpu.variant), ConstraintOp.GE, value=replicas * (gpu.count or 1))]
     if resources.cpu_millicores:
-        amounts[CPU_MILLICORES] = replicas * resources.cpu_millicores
-    return [
-        Constraint.create(key=available_key(token), op=ConstraintOp.GE, value=amount)
-        for token, amount in amounts.items()
-    ]
+        gate.append(
+            Constraint.create(
+                available_key(CPU_MILLICORES),
+                ConstraintOp.GE,
+                value=replicas * resources.cpu_millicores,
+                mode=job_pb2.CONSTRAINT_MODE_PREFERRED,
+            )
+        )
+    return gate
 
 
 def region_constraint(regions: list[str]) -> Constraint:

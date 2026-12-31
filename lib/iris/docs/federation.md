@@ -46,9 +46,10 @@ advertised free capacity meets the gate. This mirrors the `availability:<variant
 constraints the scheduler already uses for reservations, but the `available:<token>` metric is
 *numeric* (a count), not a boolean.
 
-When a peer reports CPU millicores on GPU nodes,
-the gate also checks the job's total CPU request. These totals can span nodes, so
-a single replica may still have to wait for a node with enough of both.
+Among peers with enough GPUs, Iris prefers one with enough free or reclaimable CPU
+on GPU nodes. CPU is a preference because [Kueue](coreweave.md) can reclaim CPU
+from ordinary CPU jobs in the same band. Totals span nodes, so a replica may still
+have to wait for a node with enough of both.
 
 A peer reports the resources available per band: alongside `amounts` it reports `held_by_band`,
 what its *admitted* work holds at each priority band. A candidate's effective capacity on a

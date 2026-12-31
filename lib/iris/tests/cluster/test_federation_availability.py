@@ -257,9 +257,20 @@ def test_a_job_never_reclaims_capacity_at_its_own_band_or_above():
     )
 
 
+def test_same_band_cpu_work_does_not_block_the_only_gpu_peer():
+    backend = _backend("a", free=8)
+    backend.amounts["cpu_millicores"] = 64_000
+    backend.held_by_band[_INTERACTIVE] = {"cpu_millicores": 64_000}
+    job = _candidate("train", band=_INTERACTIVE, cpu_millicores=96_000)
+    [promotion] = assign_queued([job], [_peer("a", [backend])], ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == "a"
+    assert promotion.reserved == {"h100": 8, "cpu_millicores": 96_000}
+
+
 def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity():
     idle = _backend("a", free=8)
     idle.amounts["cpu_millicores"] = 64_000
+    idle.held_by_band[_PRODUCTION] = {"cpu_millicores": 64_000}
     busy = _backend("b", free=0, held={_BATCH: 8})
     busy.amounts["cpu_millicores"] = 0
     busy.held_by_band[_BATCH]["cpu_millicores"] = 128_000
