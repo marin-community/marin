@@ -53,7 +53,7 @@ from levanter.layers.paged_attention import _tpu_v3_available
 from levanter.layers.attention import AttentionMask
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
-from levanter.metrics import ReductionType
+from levanter.metrics import ReductionType, fold
 from levanter.models.lm_model import LmConfig, LmExample
 from levanter.models.snowball import (
     GRUG_MOE_ARCHITECTURE,
@@ -75,7 +75,7 @@ from levanter.testing.devices import use_cpu_devices, use_test_devices
 from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
@@ -361,15 +361,28 @@ def test_snowball_training_reports_capacity_drops():
             )
             axes = (Axis("batch", 2), Axis("position", 8))
             tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
-            example = LmExample(tokens, hax.ones(axes))
+
+            def microbatch(length):
+                segments = hax.where(hax.arange(axes[1]) < length, 0, -1)
+                return LmExample(tokens, hax.ones(axes), AttentionMask.causal().with_segment_ids(segments))
+
+            example = microbatch(8)
             loss_kwargs = dict(reduction=None, logsumexp_weight=1e-4, logit_soft_cap=2.0)
-            loss, metrics = hax.named_jit(lambda m, e: m.next_token_loss_and_metrics(e, **loss_kwargs))(model, example)
+            measure = hax.named_jit(lambda m, e: m.next_token_loss_and_metrics(e, **loss_kwargs))
+            loss, metrics = measure(model, example)
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
             np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
             metric = metrics["moe/dropped_assignment_fraction"]
             assert metric.reduction is ReductionType.MEAN
             assert float(metric) == 0.5
+
+            # Each layer drops 8 of 16 assignments in the full batch and none of 4 in the short one.
+            _, short = measure(model, microbatch(2))
+            _, padding = measure(model, microbatch(0))
+            combined = fold(metric, short["moe/dropped_assignment_fraction"])
+            assert float(combined) == pytest.approx(8 / 20)
+            assert float(fold(combined, padding["moe/dropped_assignment_fraction"])) == pytest.approx(8 / 20)
 
 
 def test_snowball_drop_fraction_supports_large_batches():
@@ -502,13 +515,15 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
 
 
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
-@pytest.mark.parametrize("n_generations", [1, 2])
-def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations):
+@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
+def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations, unroll):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
         mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            if unroll:
+                model = model.with_unrolled_decode()
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
