@@ -40,6 +40,7 @@ PACKAGE = {
     "instruction.md": "Rebuild the binary's behavior from its documentation.\n",
     "task.toml": TASK_TOML,
     "environment/Dockerfile": f"FROM {BASE}\nWORKDIR /workspace\nRUN cargo --version\n",
+    "environment/executable": "binary\n",
     "environment/docker-compose.yaml": (
         """\
 services:
@@ -49,7 +50,7 @@ services:
         PROGRAMGYM_NPM_REGISTRY: ${PROGRAMGYM_NPM_REGISTRY:-https://registry.npmjs.org/}
 """
     ),
-    "tests/Dockerfile": f"FROM {BASE}\nCOPY test.sh /tests/test.sh\n",
+    "tests/Dockerfile": f"FROM {BASE}\nWORKDIR /workspace\nCOPY test.sh /tests/test.sh\n",
     "tests/test.sh": "#!/usr/bin/env bash\nmkdir -p /logs/verifier\necho 1 > /logs/verifier/reward.txt\n",
     "tests/programgym_task.json": '{"branches": {}}\n',
 }
@@ -72,20 +73,36 @@ def _row(files: dict[str, str] | None = None) -> RawRow:
     return RawRow(id="task_a", source=ROW_SOURCE, data={"name": "task_a", "archive": _archive(files or PACKAGE)})
 
 
-def test_convert_lowers_the_pinned_package_offline():
+def test_convert_lowers_the_pinned_package_offline_onto_its_base_image():
     task = programgym.convert(_row(), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     agent = task.environment_requirements
     assert agent.network == NetworkPolicy.DENY
-    assert agent.docker_build is not None and agent.docker_image is None
+    # The package's Dockerfile becomes its pinned base image plus a start-time overlay.
+    assert agent.docker_image == BASE
+    assert agent.docker_build is None
+    assert agent.setup_commands[0] == programgym.F_OVERLAY_SETUP
     assert (agent.cpus, agent.memory_mb, agent.storage_mb) == (8, 16384, 30720)
     assert agent.working_directory == "/workspace"
+    assert {resource.path for resource in task.resources.worker} >= {
+        f"setup_files/{programgym.OVERLAY_ARCHIVE}",
+        f"setup_files/{programgym.OVERLAY_SCRIPT}",
+    }
+
     grader = task.grader
     assert grader.argv == ("bash", "/tests/test.sh")
     placement = grader.placement
     assert isinstance(placement, GraderMachine)
     assert placement.environment.network == NetworkPolicy.DENY
+    assert placement.environment.docker_image == BASE
+    assert placement.environment.docker_build is None
+    assert placement.environment.setup_commands[0] == programgym.V_FOVERLAY_SETUP
+    assert (placement.environment.cpus, placement.environment.memory_mb) == (8, 16384)
+    assert {resource.path for resource in task.resources.verifier} >= {
+        f"tests/{programgym.VERIFIER_OVERLAY_ARCHIVE}",
+        f"tests/{programgym.VERIFIER_OVERLAY_SCRIPT}",
+    }
 
 
 def test_convert_defers_an_allowlist_that_names_a_host_the_task_needs():
