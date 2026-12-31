@@ -30,6 +30,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
+from shellbox.backends.daytona.snapshot import list_snapshots, snapshot_request_for_spec
 from shellbox.image import RegistryImage
 from shellbox.machine import Command, MachineCapability, MachineSpec, NetworkPolicy
 
@@ -42,6 +43,8 @@ LOCK = "experiments/post_training/task_curation/datasets/menvdata_swe_images.jso
 EVAL_TEMPLATE = "experiments/post_training/task_curation/datasets/menvdata_swe_eval.sh"
 
 ROWS_PER_LANGUAGE = 2
+ONLY_LANGUAGES: tuple[str, ...] = ()
+"""Languages this pass measures; the earlier pass measured the other six."""
 CONCURRENCY = 3
 SEED = 0
 PROBE_TIMEOUT = 7200.0
@@ -103,7 +106,7 @@ class Probe:
         )
 
 
-def rows() -> list[Row]:
+def rows(languages: tuple[str, ...] = ONLY_LANGUAGES) -> list[Row]:
     """Two retained rows per language, seeded, with everything a probe needs."""
     cohort = json.loads(Path(COHORT).read_text(encoding="utf-8"))
     images = json.loads(Path(LOCK).read_text(encoding="utf-8"))["images"]
@@ -124,6 +127,8 @@ def rows() -> list[Row]:
     generator = random.Random(SEED)
     selected: list[Row] = []
     for language, ids in sorted(cohort["candidate_instance_ids"].items()):
+        if languages and language not in languages:
+            continue
         retained = sorted(instance for instance in ids if instance not in excluded)
         for instance in generator.sample(retained, min(ROWS_PER_LANGUAGE, len(retained))):
             row = pinned[instance]
@@ -146,7 +151,24 @@ def rows() -> list[Row]:
     return selected
 
 
-async def probe(row: Row, point: tuple[int, int, int], factory: DaytonaMachineFactory) -> Probe:
+async def delete_own_snapshot(client, spec: MachineSpec, preexisting: set[str]) -> str | None:
+    """Delete the snapshot this probe created, and only a name our run introduced."""
+    name = snapshot_request_for_spec(spec).name
+    if name in preexisting:
+        return None
+    try:
+        snapshot = await client.snapshot.get(name)
+    except Exception as error:
+        print("SNAPSHOT_ABSENT", name, type(error).__name__, flush=True)
+        return None
+    await client.snapshot.delete(snapshot)
+    print("SNAPSHOT_DELETED", name, flush=True)
+    return name
+
+
+async def probe(
+    row: Row, point: tuple[int, int, int], factory: DaytonaMachineFactory, client, preexisting: set[str]
+) -> Probe:
     """Run the gold patch and an unrelated change in one sandbox at one grid point."""
     cpus, memory_mb, storage_mb = point
     started = time.monotonic()
@@ -170,7 +192,12 @@ async def probe(row: Row, point: tuple[int, int, int], factory: DaytonaMachineFa
                     "-lc",
                     f"cd {WORKDIR} || exit 1; "
                     f"git -c safe.directory={WORKDIR} checkout -f {row.base_commit} -- . "
-                    ">/dev/null 2>&1 || true",
+                    ">/dev/null 2>&1; "
+                    f"if ! git -c safe.directory={WORKDIR} diff --quiet {row.base_commit} -- . 2>/dev/null; then "
+                    "rm -rf /tmp/gitdir; cp -a .git /tmp/gitdir && chmod -R u+w /tmp/gitdir; "
+                    f"GIT_DIR=/tmp/gitdir GIT_WORK_TREE={WORKDIR} "
+                    f"git -c safe.directory={WORKDIR} -c core.logAllRefUpdates=false "
+                    f"reset --hard {row.base_commit} || exit 1; fi",
                 ),
                 cwd="/",
                 user=ROOT,
@@ -250,6 +277,7 @@ async def probe(row: Row, point: tuple[int, int, int], factory: DaytonaMachineFa
         )
     finally:
         await machine.close()
+        await delete_own_snapshot(client, spec, preexisting)
 
 
 async def profile(rows_: list[Row]) -> list[Probe]:
@@ -258,23 +286,26 @@ async def profile(rows_: list[Row]) -> list[Probe]:
     factory = DaytonaMachineFactory(connection.client_factory(), labels={"owner": "atlas-menvdata-sizing"})
     semaphore = asyncio.Semaphore(CONCURRENCY)
     probes: list[Probe] = []
+    async with connection.client_factory()() as client:
+        preexisting = {snapshot.name for snapshot in await list_snapshots(client)}
+        print("PREEXISTING_SNAPSHOTS", len(preexisting), flush=True)
 
-    async def walk(row: Row) -> None:
-        async with semaphore:
-            for point in GRID:
-                result = await probe(row, point, factory)
-                probes.append(result)
-                print(result.line(), flush=True)
-                if result.gold_exit == 0:
-                    return
+        async def walk(row: Row) -> None:
+            async with semaphore:
+                for point in GRID:
+                    result = await probe(row, point, factory, client, preexisting)
+                    probes.append(result)
+                    print(result.line(), flush=True)
+                    if result.gold_exit == 0:
+                        return
 
-    await asyncio.gather(*(walk(row) for row in rows_))
+        await asyncio.gather(*(walk(row) for row in rows_))
     return probes
 
 
 def main() -> None:
     configure_coreweave_s3()
-    selected = rows()
+    selected = rows(tuple(sys.argv[1:]))
     print("ROWS", len(selected), flush=True)
     probes = asyncio.run(profile(selected))
     measured = [probe for probe in probes if probe.gold_exit == 0]
