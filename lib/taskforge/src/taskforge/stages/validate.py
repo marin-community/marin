@@ -58,7 +58,7 @@ from taskforge.stages.quality import checked, task_quality
 from taskforge.stages.quality_contract import ENFORCE_QUALITY, QUALITY_PROFILE, grader_contract_findings
 from taskforge.stages.quality_cues import semantic_cues, split_semantic_checks
 from taskforge.stages.quality_replay import replay_grader
-from taskforge.stages.rules import measure_difficulty
+from taskforge.stages.rules import control_defects, measure_difficulty
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
@@ -444,13 +444,13 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(control_result(ctx, spec, index, control))
                 for index, control in enumerate(submission.controls)
             ]
-            # An invalid workspace verifier gives adversaries no meaningful reward to investigate.
+            # Return definitive workspace control failures to the author before additional trials.
             workspace = profile is QualityProfile.WORKSPACE_STATE
             if serial or workspace:
                 await asyncio.gather(*controls)
             solver: list[asyncio.Task[TrialResult]] = []
             adversary: list[asyncio.Task[AdversaryResult]] = []
-            if not (workspace and any(control.result().cause is Cause.INVALID_TASK for control in controls)):
+            if not (workspace and control_defects(tuple(control.result() for control in controls))):
                 solver = [
                     group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)
                 ]
