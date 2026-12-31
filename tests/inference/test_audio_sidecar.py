@@ -8,6 +8,7 @@ from collections.abc import Iterator
 
 import numpy as np
 import pytest
+import requests
 from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_arg_parser, build_audio_app
 from marin.inference.audio_sidecar import _subprocess_env_for_device, build_audio_sidecar_command
 from marin.inference.auxiliary import build_auxiliary_app, is_auxiliary_request
@@ -206,3 +207,42 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
 
     with pytest.raises(ValueError, match="Cannot infer TTS backend"):
         AudioSidecarConfig(tts_model="unknown/custom-tts")
+
+
+def test_streaming_pcm_client_abort_releases_synthesis_lock():
+    class _LongStreamTts(_FakeTtsEngine):
+        def synthesize_stream(
+            self, text: str, *, voice: str | None = None, speed: float = 1.0, instruct: str | None = None
+        ):
+            del speed, instruct
+            self.calls.append((text, voice))
+            chunk = b"\x00\x00" * 1024
+            # Emit far more chunks than the internal queue capacity (32) so an
+            # uncancelled producer would fill the queue and deadlock synth_lock.
+            for _ in range(128):
+                yield SpeechChunk(pcm16=chunk, sample_rate=self.sample_rate)
+
+    audio_app = build_audio_app(tts=_LongStreamTts(), stt=None, device="cpu")
+    with (
+        bind_serving_socket("127.0.0.1", 0) as sock,
+        serve_app_background(audio_app, sock, name="test-audio-abort", log_level="error"),
+    ):
+        base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        with requests.post(
+            f"{base}/v1/audio/speech",
+            json={"input": "Long utterance aborted on barge-in.", "response_format": "pcm"},
+            stream=True,
+            timeout=5.0,
+        ) as resp:
+            assert resp.status_code == 200
+            first = next(resp.iter_content(chunk_size=1024))
+            assert len(first) > 0
+
+        # A follow-up request must not hang waiting on synth_lock.
+        followup = requests.post(
+            f"{base}/v1/audio/speech",
+            json={"input": "Follow-up after barge-in.", "response_format": "wav"},
+            timeout=5.0,
+        )
+        assert followup.status_code == 200
+        assert followup.content[:4] == b"RIFF"

@@ -566,40 +566,63 @@ async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=32)
     first_chunk_ready = asyncio.Event()
+    cancelled = threading.Event()
     meta: dict[str, str] = {"sample_rate": str(tts.sample_rate)}
     started = time.perf_counter()
+
+    def _enqueue(item: bytes | Exception | None) -> bool:
+        while not cancelled.is_set():
+            try:
+                asyncio.run_coroutine_threadsafe(asyncio.wait_for(queue.put(item), timeout=0.1), loop).result()
+                return True
+            except TimeoutError:
+                continue
+            except RuntimeError:
+                return False
+        return False
 
     def _produce() -> None:
         got_first = False
         try:
             with synth_lock:
                 for chunk in tts.synthesize_stream(req.text, voice=req.voice, speed=req.speed, instruct=req.instruct):
+                    if cancelled.is_set():
+                        return
                     if not got_first:
                         got_first = True
                         meta["sample_rate"] = str(chunk.sample_rate)
                         meta["ttfa_ms"] = f"{(time.perf_counter() - started) * 1000:.1f}"
                         loop.call_soon_threadsafe(first_chunk_ready.set)
-                    asyncio.run_coroutine_threadsafe(queue.put(chunk.pcm16), loop).result()
+                    if not _enqueue(chunk.pcm16):
+                        return
         except Exception as exc:
             if not got_first:
                 loop.call_soon_threadsafe(first_chunk_ready.set)
-            asyncio.run_coroutine_threadsafe(queue.put(exc), loop).result()
+            _enqueue(exc)
         finally:
             if not got_first:
                 loop.call_soon_threadsafe(first_chunk_ready.set)
-            asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
+            _enqueue(None)
 
     threading.Thread(target=_produce, name="tts-stream-worker", daemon=True).start()
     await first_chunk_ready.wait()
 
     async def _iter_pcm():
-        while True:
-            item = await queue.get()
-            if item is None:
-                return
-            if isinstance(item, Exception):
-                raise item
-            yield item
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    return
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            cancelled.set()
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
 
     headers = {
         "X-Audio-Sample-Rate": meta["sample_rate"],
@@ -709,8 +732,12 @@ def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str
         language_raw = form.get("language")
         language = str(language_raw).strip() if language_raw else None
         t0 = time.perf_counter()
-        with synth_lock:
-            text = await asyncio.to_thread(stt.transcribe, audio_bytes, filename=filename, language=language)
+
+        def _transcribe_locked() -> str:
+            with synth_lock:
+                return stt.transcribe(audio_bytes, filename=filename, language=language)
+
+        text = await asyncio.to_thread(_transcribe_locked)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return JSONResponse({"text": text}, headers={"X-STT-Ms": f"{elapsed_ms:.1f}"})
 
