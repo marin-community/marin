@@ -120,10 +120,12 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
     assert environment.storage_mb == swebench_live_multilang.CONTROL_STORAGE_MB
     assert any("cmake --build build --parallel 2" in command for command in setup)
     assert any(command.endswith("|| true") for command in setup)
-    assert "  git -C /testbed reset --hard HEAD" in setup
-    assert "  git -C /testbed update-ref refs/taskcompendium/base HEAD" in setup
-    assert any("ls-files --others --exclude-standard" in command for command in setup)
-    assert any(command.startswith("if git -C /testbed rev-parse --git-dir") for command in setup)
+    bookkeeping = next(command for command in setup if command.startswith("if git -C /testbed rev-parse"))
+    assert "git -C /testbed reset --hard HEAD" in bookkeeping
+    assert "git -C /testbed update-ref refs/taskcompendium/base HEAD" in bookkeeping
+    assert "ls-files --others --exclude-standard" in bookkeeping
+    assert bookkeeping.endswith("else : > /tmp/taskcompendium/preexisting-untracked.txt; fi")
+    assert all("\n" not in command for command in setup)
 
 
 @pytest.mark.parametrize(

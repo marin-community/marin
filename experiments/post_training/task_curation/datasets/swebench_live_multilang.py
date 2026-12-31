@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.8"
+VERSION = "2026.12.30.9"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -250,20 +250,15 @@ def _setup_commands(rebuild: str) -> tuple[str, ...]:
         # tree; the images ship a prebuilt tree, so a failing replay is the exception.
         commands.append(f"bash -c {shlex.quote(rebuild)} || true")
     commands.append(f"mkdir -p {Path(PREEXISTING_UNTRACKED).parent}")
-    # Not every image ships a repository at the work directory. Bookkeeping that needs one is skipped
-    # there, so a missing repository becomes a graded attempt rather than a setup failure that hides
-    # whatever the row's own commands would have reported.
-    tracked = f"git -C {WORKDIR} rev-parse --git-dir >/dev/null 2>&1"
-    commands.extend(
-        (
-            f"if {tracked}; then",
-            f"  git -C {WORKDIR} reset --hard HEAD",
-            f"  git -C {WORKDIR} ls-files --others --exclude-standard > {PREEXISTING_UNTRACKED}",
-            f"  git -C {WORKDIR} update-ref {BASE_REF} HEAD",
-            "else",
-            f"  : > {PREEXISTING_UNTRACKED}",
-            "fi",
-        )
+    # Not every image ships a repository at the work directory, and setup treats a failed command as
+    # fatal, so the bookkeeping that needs one is one guarded line: without it a missing repository
+    # would hide whatever the row's own commands report.
+    commands.append(
+        f"if git -C {WORKDIR} rev-parse --git-dir >/dev/null 2>&1; then "
+        f"git -C {WORKDIR} reset --hard HEAD && "
+        f"git -C {WORKDIR} ls-files --others --exclude-standard > {PREEXISTING_UNTRACKED} && "
+        f"git -C {WORKDIR} update-ref {BASE_REF} HEAD; "
+        f"else : > {PREEXISTING_UNTRACKED}; fi"
     )
     return tuple(commands)
 
