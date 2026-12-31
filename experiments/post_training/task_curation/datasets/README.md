@@ -36,6 +36,52 @@ for declaration fields and artifact outputs.
 
 See [offline parquet counts](../README.md#declaring-a-dataset) for count regeneration.
 
+## Grader placement and prompt hygiene
+
+Place every task at the lowest-overhead tier that preserves the source's grading
+contract. Do not inherit a container or script grader from an upstream archive
+(for example, a Dockerfile that only writes `/app/answer.txt`) when the task is
+pure text or lightweight Python.
+
+1. **In-process `VerifyitGrader` (`placement=None`, no `grader=` on `CurationRecipe`).**
+   Use for any mode in `verifyit.candidate.IN_PROCESS_MODES` (see
+   [TaskCompendium graders](../../../../lib/taskcompendium/README.md#what-is-a-grader)),
+   including `McqExtraction.FINAL_CHOICE` and `IfevalAggregation.FRACTION`. Do not
+   wrap an in-process mode in a `ScriptGrader` or attach `GraderMachine` /
+   `GRADER_PACKAGES`. If a small, general option on a `verifyit` spec eliminates
+   a custom script cleanly, extend `lib/verifyit` instead.
+2. **Host-side `VerifyitGrader(mode="judge")` (`placement=None`, no `grader=` on `CurationRecipe`).**
+   `JudgeSpec` runs on the host through `JudgeConnection`, including deterministic
+   pre-checks (`exact_gate`, `constraints`). Never attach `GraderMachine` or
+   `GRADER_PACKAGES` to a pure `JudgeSpec` recipe.
+3. **ShellSim (`CommandSemantics.SHELL_SIMULATOR` + `PackageSpec`).**
+   Prefer over Docker or `packages_lock` when agent execution or grading needs
+   only POSIX shell builtins, Python stdlib, and ShellSim WASI catalog wheels
+   (and avoids WASI-unsupported primitives such as `fork`, `signal.alarm`,
+   `resource.setrlimit`, native compilers, and raw sockets).
+4. **Dedicated `GraderMachine` (`packages_lock` or built `Environment`).**
+   Use only when grading needs native Linux processes, compiled toolchains, or
+   packages outside ShellSim (see [task-curation environments](../images/README.md)).
+   Never attach `GRADER_PACKAGES` to a conversation task's agent environment.
+5. **`AgentMachine`.**
+   Reserve for stateful workspace or repository tasks whose verifier must run
+   inside the agent's mutated filesystem.
+
+When lowering tasks to direct replies:
+
+- Strip sandbox delivery artifacts (`/app/answer.txt`, `/app/response.txt`,
+  heredocs, terminal-agent footers) and record every rewrite with
+  `rewritten_task` / `NormalizationChange`.
+- Match `answer_format` to the prompt and grader (see
+  [Answer formats](../../../../lib/taskcompendium/README.md#answer-formats));
+  use `StatedFormat` when the prompt already dictates the output format so no
+  conflicting instruction is appended.
+- Fail closed with typed `source_defect(...)` / `unsupported(...)` rejections
+  instead of silent fallbacks, keep private answers and scripts in verifier or
+  oracle resources rather than `context.events`, and use static `Reply` controls
+  (`reference_reply`, `answer_reply`) for in-process graders instead of
+  `OracleCommand` scripts.
+
 ## Script graders
 
 If the grader needs a script, put it next to the module as `<name>_grade.py`;
