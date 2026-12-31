@@ -50,6 +50,9 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MRCR_REVISION = "f4c69fae7cf81f7ca26b9fee34b392a50f6b8a1d"
+# The windows past 64k that a 262K-served model can run: the bin's prompt plus room for an answer.
+MRCR_128K_CONTEXT = 135232
+MRCR_256K_CONTEXT = 262144
 LONG_CONTEXT_RESOURCE_BYTES = 64 * 1024 * 1024
 MRCR_FILES = (
     "2needle/2needle_0.parquet",
@@ -146,6 +149,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         mrcr_source(name="MRCR", max_context=73728),
         mrcr_source(name="MRCR-32k", max_context=32704),
         mrcr_source(name="MRCR-65k", max_context=65472),
+        mrcr_source(name="MRCR-128k", max_context=MRCR_128K_CONTEXT),
+        mrcr_source(name="MRCR-256k", max_context=MRCR_256K_CONTEXT),
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -213,4 +218,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
         *fixed_benchmarks([mrcr_source(name="MRCR", max_context=73728)], "evalchemy", {"MRCR": "mrcr"}),
         *fixed_benchmarks([mrcr_source(name="MRCR-32k", max_context=32704)], "32k", {"MRCR-32k": "mrcr"}),
         *fixed_benchmarks([mrcr_source(name="MRCR-65k", max_context=65472)], "65k", {"MRCR-65k": "mrcr"}),
+        *fixed_benchmarks([mrcr_source(name="MRCR-128k", max_context=MRCR_128K_CONTEXT)], "128k", {"MRCR-128k": "mrcr"}),
+        *fixed_benchmarks([mrcr_source(name="MRCR-256k", max_context=MRCR_256K_CONTEXT)], "256k", {"MRCR-256k": "mrcr"}),
     ]
