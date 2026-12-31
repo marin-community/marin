@@ -270,7 +270,13 @@ def archived_package(row: dict[str, Any], _context: ConversionContext) -> dict[s
     return {"name": row["path"], "archive": row["task_binary"]}
 
 
-def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings()) -> TaskSpec | ImportRejection:
+def lower_directory(
+    directory: Path,
+    row: RawRow,
+    job: JobSettings = JobSettings(),
+    *,
+    blobs: BlobPublisher | None = None,
+) -> TaskSpec | ImportRejection:
     """Lower the package at ``directory`` as an equivalent Harbor job runs it, graded by its own tests."""
     try:
         return lower_package(
@@ -280,6 +286,7 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
             rule=PackageTests(),
             image_digests={reference: image_digest(reference) for reference in image_references(directory)},
             job=job,
+            blobs=blobs,
         ).task
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
@@ -475,7 +482,7 @@ def _lower_directory_package(
         if prepare is not None:
             prepare(directory)
         with _stash_environment_context(directory / "environment"):
-            task = lower_directory(directory, row)
+            task = lower_directory(directory, row, blobs=blobs)
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
     if isinstance(task, ImportRejection):
@@ -501,7 +508,7 @@ def _lower_directory_package(
             EXTERNAL_IMAGE_COPY_SUPPORT,
             RAW_BUILD_REQUIRED,
         }:
-            raw = lower_directory(directory, row)
+            raw = lower_directory(directory, row, blobs=blobs)
             if isinstance(raw, ImportRejection):
                 return raw
             environment = _normalized_requirements(raw.environment_requirements)

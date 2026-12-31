@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from shellbox.image import ObjectFile
 from shellbox.machine import CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 from shellbox.requirements import EndpointRequirement, ReadinessRequirement, apply_machine_requirements
 
@@ -21,6 +22,7 @@ from taskcompendium.importers.harbor.package import (
     image_references,
     lower_package,
 )
+from taskcompendium.importers.harbor.sources import INLINE_RESOURCE_LIMIT, directory_resources
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
@@ -765,3 +767,22 @@ def test_agent_install_builds_after_the_package_image(tmp_path, files):
     assert agent.working_directory == original.working_directory
     # Harbor installs the agent for the agent alone, so a separate verifier's machine is unchanged.
     assert task.grader == package.grader
+
+
+def test_directory_resources_publishes_a_large_fixture_and_keeps_a_small_file_inline(tmp_path) -> None:
+    directory = tmp_path / "tests"
+    directory.mkdir()
+    (directory / "test.sh").write_bytes(b"#!/bin/sh\n")
+    (directory / "big.bin").write_bytes(b"x" * (INLINE_RESOURCE_LIMIT + 1))
+    published: list[int] = []
+
+    class _Publisher:
+        def publish(self, data: bytes) -> ObjectFile:
+            published.append(len(data))
+            return ObjectFile(uri="s3://bucket/blob", sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+
+    resources = {resource.path: resource for resource in directory_resources(directory, blobs=_Publisher())}
+
+    assert resources["test.sh"].source.kind == "inline_file"
+    assert resources["big.bin"].source.kind == "object_file"
+    assert published == [INLINE_RESOURCE_LIMIT + 1]
