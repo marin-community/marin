@@ -51,6 +51,7 @@ from taskforge.model.quality import (
 )
 from taskforge.model.review import ValidationResult
 from taskforge.model.workpiece import Repaired, Submission, Workpiece
+from taskforge.policy import GRADER_BASE_IMAGE
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
 from taskforge.stages.quality_contract import (
@@ -787,7 +788,7 @@ def test_short_answer_canonicalizes_an_alias_list_with_display_ids() -> None:
 
 def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None:
     spec = StdioSpec(command="python3 solution.py", submission_path="/app/solution.py")
-    placement = GraderMachine(environment=EnvironmentRequirements(docker_image="python:3.12"))
+    placement = GraderMachine(environment=EnvironmentRequirements(docker_image=GRADER_BASE_IMAGE))
     task = arithmetic_task(
         grader=verifyit_package(spec, placement=placement).grader,
         resources=ResourceGroups(
