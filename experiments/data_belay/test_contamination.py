@@ -14,80 +14,103 @@ from marin.datakit.decon_tables import parquet_files, read_table, write_table
 
 from experiments.data_belay import contamination
 from experiments.data_belay.contamination import (
-    ITEM_EVALS,
     Item,
     marked_items,
     report_marks,
     scored_items,
     write_documents,
 )
+from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 
 LEVANTER_TESTS = Path(__file__).resolve().parents[2] / "lib" / "levanter" / "tests"
 
-MATH500_ROWS = [{"problem": "What is $1 + 1$?"}]
-MMLU_PRO_ROWS = [{"question": "Which gas do plants absorb?", "options": ["Oxygen", "Carbon dioxide"]}]
+SCORED_ROWS = {
+    "math500": [
+        {"unique_id": "algebra/1", "problem": r"Find $\cos x$.", "level": 5},
+        {"unique_id": "algebra/2", "problem": "What is $1 + 1$?", "level": 1},
+    ],
+    "mmlu_pro": [
+        {"question_id": 7, "question": "Which gas?", "options": ["Oxygen", "Carbon\ndioxide"]},
+        {"question_id": 8, "question": "Which gas?", "options": ["Helium", "Nitrogen"]},
+    ],
+}
 
 
 def items() -> list[Item]:
-    """One item for every eval family that ITEM_EVALS names, the scored MATH-500 and MMLU-Pro records as lm-eval
-    renders them, and an eval outside the verdict."""
+    """The same scored rows in each lm-eval format, with two unscored rows."""
     return [
-        *(
-            Item(f"{family}-0", family, f"{family} record", ())
-            for families in ITEM_EVALS.values()
-            for family in families
-        ),
-        Item("hendrycks_math_algebra-test-1", "hendrycks_math_algebra", "Problem: What is $1 + 1$?\nAnswer:", ()),
+        *(Item(f"{name}-0", name, "") for name in ("piqa", "gsm8k", "humaneval")),
+        *(Item(f"uncheatable-{name}-0", f"uncheatable-{name}", "") for name in UNCHEATABLE_SUBSETS),
+        Item("h1", "hendrycks_math_algebra", "Problem: Find $\\cos x$.\nAnswer:"),
+        Item("h2", "hendrycks_math_algebra", "Problem: What is $1 + 1$?\nAnswer:"),
+        Item("outside", "hendrycks_math_algebra", "Problem: Find $\\tan x$.\nAnswer:"),
+        Item("m1", "minerva_math_algebra", "Problem:\nFind $\\cos x$.\n\nSolution:"),
+        Item("m2", "minerva_math_algebra", "Problem:\nWhat is $1 + 1$?\n\nSolution:"),
+        Item("hard", "leaderboard_math_algebra_hard", "Problem:\nFind $\\cos x$.\n\nSolution:"),
+        Item("lb7", "leaderboard_mmlu_pro", "Which gas?\nA. Oxygen\nB. Carbon dioxide\nAnswer:"),
+        Item("lb8", "leaderboard_mmlu_pro", "Which gas?\nA. Helium\nB. Nitrogen\nAnswer:"),
+        Item("lb9", "leaderboard_mmlu_pro", "Which gas?\nA. Helium\nB. Oxygen\nAnswer:"),
         Item(
-            "leaderboard_mmlu_pro-test-7",
-            "leaderboard_mmlu_pro",
-            "Which gas do plants absorb?\nA. Oxygen\nB. Carbon dioxide\nAnswer:",
-            (),
+            "bio7",
+            "mmlu_pro_biology",
+            "Question:\nWhich gas?\nOptions:\nA. Oxygen\nB. Carbon\ndioxide\nAnswer: Let's think step by step.",
         ),
-        Item("mmlu_pro_biology-test-3", "mmlu_pro_biology", "Which gas do plants absorb?", ("oxygen", "carbondioxide")),
-        Item("bbq-test-0", "bbq", "bbq record", ()),
+        Item(
+            "bio8",
+            "mmlu_pro_biology",
+            "Question:\nWhich gas?\nOptions:\nA. Helium\nB. Nitrogen\nAnswer: Let's think step by step.",
+        ),
     ]
 
 
 def test_groups_count_only_the_items_data_belay_scores():
-    scored = scored_items(items(), {"math500": MATH500_ROWS, "mmlu_pro": MMLU_PRO_ROWS})
+    scored = scored_items(items(), SCORED_ROWS)
+    assert {key for key, name in scored.items() if name == "math500"} == {"h1", "h2", "m1", "m2", "hard"}
+    assert {key for key, name in scored.items() if name == "mmlu_pro"} == {"bio7", "bio8", "lb7", "lb8"}
     matched = [
         [],
-        # A MATH problem outside MATH-500 and an MMLU-Pro question outside the sample.
-        ["hendrycks_math-0", "mmlu_pro-0"],
-        # The scored MMLU-Pro question in both lm-eval renderings, and an Uncheatable record.
-        ["mmlu_pro_biology-test-3", "leaderboard_mmlu_pro-test-7", "uncheatable-bbc_news-0"],
-        ["hendrycks_math_algebra-test-1", "piqa-0"],
-        # An eval that no verdict group reads.
+        ["outside", "lb9"],
+        ["bio7"],
+        ["lb8"],
+        ["bio8", "lb8", "uncheatable-bbc_news-0"],
+        ["h1", "piqa-0"],
+        ["m2"],
+        ["hard"],
         ["bbq-test-0"],
     ]
-    report = report_marks(matched, scored, documents=5, marks_dir="marks")
+    report = report_marks(matched, scored, documents=len(matched), marks_dir="marks")
     groups = {group.group: group for group in report.groups}
 
-    assert report.marked_documents == 4
+    assert report.marked_documents == 8
     assert {name: group.marked_documents for name, group in groups.items()} == {
         "paloma": None,
         "uncheatable": 1,
-        "knowledge": 1,
+        "knowledge": 3,
         "commonsense": 1,
-        "math": 1,
+        "math": 3,
         "code": 0,
     }
-    assert groups["knowledge"].marked_fraction == pytest.approx(0.2)
+    assert groups["knowledge"].marked_fraction == pytest.approx(1 / 3)
     assert groups["knowledge"].uncovered == ("trivia_qa", "truthful_qa")
     assert groups["paloma"].covered == ()
 
 
 def test_an_item_table_without_a_mapped_eval_fails_instead_of_reading_clean():
-    without_piqa = [item for item in items() if not item.eval.startswith("piqa")]
+    without_piqa = [item for item in items() if item.eval != "piqa"]
     with pytest.raises(ValueError, match="piqa"):
-        scored_items(without_piqa, {"math500": MATH500_ROWS, "mmlu_pro": MMLU_PRO_ROWS})
+        scored_items(without_piqa, SCORED_ROWS)
 
 
-def test_a_scored_row_that_matches_no_item_fails():
-    rows = [*MATH500_ROWS, {"problem": "A problem the item table lacks."}]
-    with pytest.raises(ValueError, match="1 scored math500 questions match no item"):
-        scored_items(items(), {"math500": rows, "mmlu_pro": MMLU_PRO_ROWS})
+@pytest.mark.parametrize("missing", ["h1", "m1", "hard", "lb7", "bio7"])
+def test_another_format_or_the_same_question_with_other_options_cannot_replace_a_row(missing):
+    with pytest.raises(ValueError):
+        scored_items([item for item in items() if item.id != missing], SCORED_ROWS)
+
+
+def test_ambiguous_catalog_prompt_cannot_mark_an_unscored_item():
+    other = Item("other", "leaderboard_mmlu_pro", "Which gas? A. Oxygen B. Carbon dioxide Answer:")
+    with pytest.raises(ValueError, match="leaderboard_mmlu_pro"):
+        scored_items([*items(), other], SCORED_ROWS)
 
 
 def test_the_scanned_documents_are_the_cache_documents_in_cache_order(tmp_path, monkeypatch):

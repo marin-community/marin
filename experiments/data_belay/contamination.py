@@ -5,14 +5,15 @@
 (:mod:`marin.datakit.decon`) over the decoded documents of its train cache, reported by verdict group."""
 
 import dataclasses
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from functools import cache
+from string import ascii_uppercase
 
 import numpy as np
 import pyarrow as pa
 from levanter.store.cache import TreeCache
 from levanter.tokenizers import load_tokenizer
 from marin.datakit.decon import DeconAttributes, DeconKeys
-from marin.datakit.decon_keys import text_stream
 from marin.datakit.decon_tables import parquet_files, read_table, write_table
 from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import read_artifact
@@ -27,6 +28,7 @@ from experiments.datakit.decontam.config import (
     require_decon_models,
 )
 from experiments.datakit.decontam.items import prepared_items_step
+from experiments.datakit.decontam.pair_text import text_normalize
 from experiments.datakit.reference_pipeline import (
     DEFAULT_SCALE,
     MarkStepNames,
@@ -48,22 +50,17 @@ VERDICT_SETS: dict[str, tuple[str, ...]] = {
         for group in TaskGroup
     },
 }
-# The item-table evals that hold each verdict set's records; an item eval belongs to a set when its name is one of
-# these or starts with one and an underscore (an lm-eval group's leaves). Sets missing here are not in the item table:
-# Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ and CRUXEval (the table holds only 10 Micro210 records of some).
+# Each verdict set maps to the lm-eval families that contain its records.
 ITEM_EVALS: dict[str, tuple[str, ...]] = {
     "mmlu_pro": ("mmlu_pro", "leaderboard_mmlu_pro"),
     "piqa": ("piqa",),
     "gsm8k": ("gsm8k",),
     # MATH-500 is drawn from the MATH test set.
-    "math500": ("hendrycks_math", "minerva_math"),
+    "math500": ("hendrycks_math", "minerva_math", "leaderboard_math_hard"),
     "humaneval_plus": ("humaneval",),
     **{subset: (f"uncheatable-{subset}",) for subset in UNCHEATABLE_SUBSETS},
 }
-# lm-eval renders an item's question with a short label before it and after it ("Question: ... Answer:").
-ITEM_PREFIXES = ("", "q", "question", "problem")
-ITEM_SUFFIXES = ("", "a", "answer")
-OPTION_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+SAMPLED_SETS = ("math500", "mmlu_pro")
 DOCUMENTS_PER_SHARD = 20_000
 DECON_DIR = "decon"
 
@@ -95,100 +92,80 @@ class Item:
     id: str
     eval: str
     question: str
-    choices: tuple[str, ...]
 
 
-def verdict_set(item_eval: str) -> str | None:
-    """The verdict set whose records the item-table eval ``item_eval`` holds."""
-    for name, families in ITEM_EVALS.items():
-        if any(item_eval == family or item_eval.startswith(f"{family}_") for family in families):
-            return name
+@cache
+def _item_family(item_eval: str) -> str | None:
+    # lm-eval puts the subject between "math" and "hard" in leaderboard_math_hard leaf names.
+    if item_eval.startswith("leaderboard_math_") and item_eval.endswith("_hard"):
+        return "leaderboard_math_hard"
+    for families in ITEM_EVALS.values():
+        for family in families:
+            if item_eval == family or item_eval.startswith(f"{family}_"):
+                return family
     return None
 
 
-def _cores(question: str) -> set[str]:
-    """The text streams of ``question`` without each of lm-eval's labels around it."""
-    stream = text_stream(question)
-    return {
-        stream[len(prefix) : len(stream) - len(suffix)]
-        for prefix in ITEM_PREFIXES
-        for suffix in ITEM_SUFFIXES
-        if stream.startswith(prefix) and stream.endswith(suffix) and len(stream) >= len(prefix) + len(suffix)
-    }
-
-
-def _options(options: Iterable[str]) -> tuple[str, ...]:
-    return tuple(text_stream(option) for option in options)
-
-
-def _scored_mmlu_pro(items: list[Item], rows: list[dict]) -> dict[str, str]:
-    """MMLU-Pro items of the scored questions, mapped to their questions' streams. A leaderboard item renders the
-    question and its lettered options; an lm-eval leaf item renders the question and keeps the options as choices."""
-    question_of: dict[str, str] = {}
-    questions_of: dict[tuple[str, ...], set[str]] = {}
+def _rendered_rows(family: str, rows: list[dict]) -> Iterator[tuple[str, str]]:
+    """Yield the scored row ID and full lm-eval prompt for one item family."""
     for row in rows:
-        question, options = text_stream(row["question"]), _options(row["options"])
-        question_of[question + "".join(OPTION_LETTERS[i] + o for i, o in enumerate(options))] = question
-        questions_of.setdefault(options, set()).add(question)
-    scored = {}
+        if family in ITEM_EVALS["math500"]:
+            if family == "leaderboard_math_hard" and row["level"] != 5:
+                continue
+            suffix = "Answer:" if family == "hendrycks_math" else "Solution:"
+            yield row["unique_id"], f"Problem: {row['problem']} {suffix}"
+            continue
+
+        # The item question retains the full prompt, including options that span multiple lines.
+        options = "\n".join(f"{ascii_uppercase[i]}. {text}" for i, text in enumerate(row["options"]))
+        if family == "leaderboard_mmlu_pro":
+            prompt = f"{row['question']}\n{options}\nAnswer:"
+        else:
+            prompt = f"Question:\n{row['question']}\nOptions:\n{options}\nAnswer: Let's think step by step."
+        yield str(row["question_id"]), prompt
+
+
+def _sampled_item_ids(family: str, items: list[Item], rows: list[dict]) -> set[str]:
+    expected: dict[str, str] = {}
+    for row_id, prompt in _rendered_rows(family, rows):
+        key = text_normalize(prompt)
+        if key in expected:
+            raise ValueError(f"{family} rows {expected[key]} and {row_id} have the same prompt")
+        expected[key] = row_id
+
+    matched = set()
+    missing = set(expected.values())
     for item in items:
-        for core in _cores(item.question):
-            if core in question_of:
-                scored[item.id] = question_of[core]
-            for question in questions_of.get(item.choices, ()):
-                if core.startswith(question):
-                    scored[item.id] = question
-    return scored
-
-
-def _scored_math500(items: list[Item], rows: list[dict]) -> dict[str, str]:
-    problems = {text_stream(row["problem"]) for row in rows}
-    return {item.id: core for item in items for core in _cores(item.question) & problems}
-
-
-# The answer tasks whose scored rows are a subset of their item evals' records, with the function that maps the items
-# of the scored rows to the rows' question streams: Data Belay samples 2,000 MMLU-Pro questions, and MATH-500 is 500
-# of MATH's 5,000. Data Belay scores the other covered sets whole: PIQA, GSM8K and HumanEval+ are under the sample cap
-# and lm-eval holds the same records, and the Uncheatable dumps are read at the item table's commit.
-SAMPLED_SETS: dict[str, Callable[[list[Item], list[dict]], dict[str, str]]] = {
-    "mmlu_pro": _scored_mmlu_pro,
-    "math500": _scored_math500,
-}
-_ROW_QUESTION = {"mmlu_pro": "question", "math500": "problem"}
+        row_id = expected.get(text_normalize(item.question))
+        if row_id is None:
+            continue
+        if row_id not in missing:
+            raise ValueError(f"multiple {family} items match row {row_id}")
+        missing.remove(row_id)
+        matched.add(item.id)
+    if missing:
+        raise ValueError(f"{family} has no match for scored row {min(missing)} ({len(missing)} missing)")
+    return matched
 
 
 def scored_items(items: Iterable[Item], scored_rows: Mapping[str, list[dict]]) -> dict[str, str]:
-    """The verdict set of each item whose record Data Belay scores, by item id.
-
-    ``scored_rows`` holds the rows Data Belay scores of each set in ``SAMPLED_SETS``. Raises when an eval family of
-    ``ITEM_EVALS`` matches no item, or a scored row of a sampled set matches no item: the item table has changed, and
-    those records would read as clean.
-    """
-    by_set: dict[str, list[Item]] = {}
+    """Map item IDs to verdict sets. Each prompt format must cover its own scored rows."""
+    by_family: dict[str, list[Item]] = {}
     for item in items:
-        name = verdict_set(item.eval)
-        if name is not None:
-            by_set.setdefault(name, []).append(item)
-    evals = {item.eval for set_items in by_set.values() for item in set_items}
-    absent = sorted(
-        family
-        for families in ITEM_EVALS.values()
-        for family in families
-        if not any(name == family or name.startswith(f"{family}_") for name in evals)
-    )
-    if absent:
-        raise ValueError(f"the item table holds no eval of {absent}; update ITEM_EVALS")
+        family = _item_family(item.eval)
+        if family is not None:
+            by_family.setdefault(family, []).append(item)
+
     scored = {}
-    for name, set_items in by_set.items():
-        if name not in SAMPLED_SETS:
-            scored.update(dict.fromkeys((item.id for item in set_items), name))
-            continue
-        question_of = SAMPLED_SETS[name](set_items, scored_rows[name])
-        questions = {text_stream(row[_ROW_QUESTION[name]]) for row in scored_rows[name]}
-        unmatched = questions - set(question_of.values())
-        if unmatched:
-            raise ValueError(f"{len(unmatched)} scored {name} questions match no item, e.g. {sorted(unmatched)[0][:80]}")
-        scored.update(dict.fromkeys(question_of, name))
+    for name, families in ITEM_EVALS.items():
+        for family in families:
+            if family not in by_family:
+                raise ValueError(f"the item table lacks {family}")
+            records = by_family[family]
+            if name in SAMPLED_SETS:
+                scored.update(dict.fromkeys(_sampled_item_ids(family, records, scored_rows[name]), name))
+            else:
+                scored.update(dict.fromkeys((item.id for item in records), name))
     return scored
 
 
@@ -298,9 +275,9 @@ def scan_cache(cache_path: str, train_cache: str, tokenizer: str, documents: int
     attributes = read_artifact(steps.marks.output_path, DeconAttributes)
     items_dir = read_artifact(keys.output_path, DeconKeys).items_dir
     items = (
-        Item(row["id"], row["eval"], row["question"], _options(row["choices"] or []))
+        Item(row["id"], row["eval"], row["question"])
         for path in parquet_files(items_dir)
-        for row in read_table(path, ["id", "eval", "question", "choices"]).to_pylist()
+        for row in read_table(path, ["id", "eval", "question"]).to_pylist()
     )
     scored_rows = {}
     for name in SAMPLED_SETS:
