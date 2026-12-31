@@ -5,6 +5,7 @@
 
 import re
 from collections.abc import Callable
+from copy import copy
 from typing import Any
 
 from jsonschema import Draft201909Validator, Draft202012Validator
@@ -30,13 +31,15 @@ _SCHEMA_VALUES = frozenset(
 )
 
 
-def rewrite_schema(
-    schema: Any,
+def rewrite_schema[
+    Schema: (dict[str, Any], bool)
+](
+    schema: Schema,
     rewrite: Callable[[dict], None],
     *,
     validator: type[Validator],
     exclude: frozenset[str] = frozenset(),
-) -> Any:
+) -> Schema:
     """Apply a keyword edit to a copy of each schema object, leaving literal data untouched.
 
     The callback replaces or deletes keys on the supplied shallow copy. Property names
@@ -49,10 +52,10 @@ def rewrite_schema(
         keywords |= frozenset(validator.VALIDATORS) | {"$defs", "contentSchema", "then", "else"}
     keywords -= exclude
 
-    def visit(value: Any) -> Any:
+    def visit[Value](value: Value) -> Value:
         if not isinstance(value, dict):
             return value
-        node = value.copy()
+        node = copy(value)
         for key, child in value.items():
             if key not in keywords:
                 continue

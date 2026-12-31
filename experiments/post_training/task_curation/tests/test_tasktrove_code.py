@@ -127,8 +127,7 @@ def structured_row(schema: dict, schema_type: str, instruction: str = STRUCTURED
     )
 
 
-def effective_json_schema(schema: dict) -> dict:
-    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+def effective_json_schema(task: TaskSpec) -> dict:
     return json.loads(resource_map(task.resources.verifier)["format/schema.json"])
 
 
@@ -384,7 +383,8 @@ def test_structured_outputs_draft4_keeps_integer_constraints():
         "properties": {"tag": {"type": "integer"}},
         "dependencies": {"tag": {"properties": {"count": {"type": "integer"}}}},
     }
-    effective = effective_json_schema(schema)
+    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    effective = effective_json_schema(task)
     assert grade_json_schema_candidate(effective, {"tag": "__MISSING__", "count": 2}).reward == 1
     assert grade_json_schema_candidate(effective, {"tag": 1, "count": "two"}).reward == 0
     assert grade_json_schema_candidate(effective, {"tag": "one"}).reward == 0
@@ -397,7 +397,8 @@ def test_structured_outputs_keep_references_into_dependencies():
         "properties": {"copy": {"$ref": "#/dependencies/tag/properties/details/properties/count"}},
         "dependencies": {"tag": {"properties": {"details": {"properties": {"count": {"type": "integer"}}}}}},
     }
-    effective = effective_json_schema(schema)
+    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    effective = effective_json_schema(task)
     assert grade_json_schema_candidate(effective, {"copy": 1}).reward == 1
     assert grade_json_schema_candidate(effective, {"copy": "one"}).reward == 0
 
@@ -410,7 +411,8 @@ def test_structured_outputs_draft7_preserves_extension_data():
         "unevaluatedItems": {"properties": [], "required": True},
         "contentSchema": {"minimum": None},
     }
-    assert effective_json_schema(schema) == schema
+    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    assert effective_json_schema(task) == schema
 
 
 @pytest.mark.parametrize("draft", ["2019-09", "2020-12"])
@@ -425,7 +427,7 @@ def test_structured_outputs_repair_content_schema_without_a_prompt_edit(draft):
     result = convert_row(RECIPES["tasktrove-structured_outputs"], row)
     assert isinstance(result, NormalizedTask)
     (repair,) = result.changes
-    effective = json.loads(resource_map(result.task.resources.verifier)["format/schema.json"])
+    effective = effective_json_schema(result.task)
     assert effective["contentSchema"] == {"required": ["x"], "examples": [{"required": "Ada"}]}
     assert json.loads(repair.replacement) == effective
 
