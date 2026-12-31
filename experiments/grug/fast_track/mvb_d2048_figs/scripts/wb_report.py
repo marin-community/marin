@@ -130,7 +130,6 @@ blocks += [
 
 R56 = ["mvb-d2048-5-simple", "mvb-d2048-6-sqrtd", "mvb-d2048-6b-pesafe"]
 r56 = wr.Runset(E, P, name="runs 5, 6, 6b", filters="Metric('Name') in [" + ", ".join(f"'{r}'" for r in R56) + "]")
-FIG = "https://raw.githubusercontent.com/marin-community/marin/e95f05e65f6accfb168acca3df8b9c4c86b3ac49/experiments/grug/fast_track/mvb_d2048_figs/final_query_r5_r6.png"
 blocks += [
     wr.H2(text="Final AttnRes query: run 5 vs run 6"),
     wr.MarkdownBlock(
@@ -149,7 +148,18 @@ blocks += [
         "run 6b puts 0.40 on block 6, 0.33 on block 7 and 0.22 on the partial block. Run 6's entropy is lower "
         "and its max weight is lower too (0.41 vs 0.43)."
     ),
-    wr.Image(url=FIG, caption="Final AttnRes readout query, run 5 vs run 6 (6b from step 14,600), run 6 converted to the effective query."),
+    # The figure is logged to the figures-only run mvb-d2048-figs; reports don't load images hosted on GitHub.
+    wr.PanelGrid(
+        runsets=[wr.Runset(E, P, name="figures", filters="Metric('Name') in ['mvb-d2048-figs']")],
+        panels=[
+            wr.MediaBrowser(
+                title="Final AttnRes query, run 5 vs run 6 (run 6 as effective query)",
+                media_keys=["figs/final_query_r5_r6"],
+                num_columns=1,
+                layout=wr.Layout(w=24, h=16),
+            )
+        ],
+    ),
     wr.PanelGrid(
         runsets=[r56],
         panels=[
