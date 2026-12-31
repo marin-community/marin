@@ -22,7 +22,13 @@
     "rsyslog/rsyslog": "GPL copyleft or source-available terms in COPYING",
     "xroche/httrack": "GPL copyleft or source-available terms in COPYING"
    },
-   "offline_unrunnable": {}
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
   },
   {
    "split": "cpp",
@@ -55,7 +61,13 @@
     "musescore/MuseScore": "GPL copyleft or source-available terms in LICENSE.txt",
     "root-project/root": "LGPL in LICENSE"
    },
-   "offline_unrunnable": {}
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 6,
+    "memory_mb": 24576,
+    "storage_mb": null,
+    "required_backend": "local"
+   }
   },
   {
    "split": "rust",
@@ -79,6 +91,12 @@
    },
    "offline_unrunnable": {
     "rust-lang__rust-analyzer-22855": "the golden control reported 'could not connect to server' while graded offline"
+   },
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
    }
   },
   {
@@ -107,7 +125,13 @@
     "portfolio-performance/portfolio": "EPL copyleft or source-available terms in LICENSE",
     "stleary/JSON-java": "unrecognised licence text in LICENSE at the pinned commit"
    },
-   "offline_unrunnable": {}
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
   },
   {
    "split": "cs",
@@ -124,7 +148,13 @@
     "Megabit/Blazorise": "unrecognised licence text in LICENSE.md at the pinned commit",
     "Ombi-app/Ombi": "GPL copyleft or source-available terms in LICENSE"
    },
-   "offline_unrunnable": {}
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
   },
   {
    "split": "go",
@@ -150,6 +180,12 @@
    },
    "offline_unrunnable": {
     "netbirdio__netbird-3970": "the graded go test produced no resolving result with the module cache the offline rebuild leaves"
+   },
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
    }
   },
   {
@@ -169,7 +205,14 @@
     "MultiQC/MultiQC": "GPL copyleft or source-available terms in LICENSE",
     "code-charity/youtube": "AGPL in LICENSE"
    },
-   "offline_unrunnable": {}
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
   }
- ]
+ ],
+ "environment_note": "The C++ split declares the Shellbox LOCAL shape COORD-0855-atlas requires for rows that need more than 8 GiB: 6 vCPU and 24 GiB of memory inside an Iris CPU pod, with storage left unset until #14048 lands. Every other split declares the Daytona sandbox ceiling of 4 vCPU / 8 GiB / 10 GiB."
 }

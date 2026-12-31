@@ -43,7 +43,7 @@ from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import TaskResource
-from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.machine import Backend, CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.models import (
@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.11"
+VERSION = "2026.12.30.12"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -106,6 +106,21 @@ budget would defer four rows before their golden control ran."""
 GRADER_TIMEOUT = 9000.0
 """One graded command may build and test a repository for up to 150 minutes, the source's own limit."""
 
+
+@dataclass(frozen=True)
+class SandboxShape:
+    """The machine one split's tasks run on.
+
+    ``required_backend`` names the backend the stage may place the task on, and ``storage_mb`` may be
+    left unset where the backend sizes its own disk.
+    """
+
+    cpus: int
+    memory_mb: int
+    storage_mb: int | None
+    required_backend: Backend | None
+
+
 DOCUMENT = json.loads(COHORT_FILE.read_text(encoding="utf-8"))
 
 if DOCUMENT["revision"] != REVISION:
@@ -136,6 +151,7 @@ class Language:
     language_rows: int
     retained_rows: int
     bans: tuple[tuple[str, str], ...]
+    environment: "SandboxShape" = None  # type: ignore[assignment]
     offline_unrunnable: tuple[tuple[str, str], ...] = ()
 
     @property
@@ -176,6 +192,18 @@ def _language(document: Mapping[str, Any]) -> Language:
         language_rows=int(document["language_rows"]),
         retained_rows=int(document["retained_rows"]),
         bans=tuple(sorted(dict(banned).items())),
+        environment=SandboxShape(
+            cpus=int(document["environment"]["cpus"]),
+            memory_mb=int(document["environment"]["memory_mb"]),
+            storage_mb=(
+                None if document["environment"]["storage_mb"] is None else int(document["environment"]["storage_mb"])
+            ),
+            required_backend=(
+                None
+                if document["environment"]["required_backend"] is None
+                else Backend(str(document["environment"]["required_backend"]))
+            ),
+        ),
         offline_unrunnable=tuple(sorted(dict(document.get("offline_unrunnable") or {}).items())),
     )
     if language.language_rows > language.raw_rows or language.retained_rows > language.language_rows:
@@ -228,7 +256,7 @@ def _in_language(patch: str, suffixes: tuple[str, ...]) -> bool:
     return any(path.endswith(suffixes) for path in _patch_paths(patch))
 
 
-def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> EnvironmentRequirements:
+def _pinned_environment(image: str, setup_commands: tuple[str, ...], shape: SandboxShape) -> EnvironmentRequirements:
     return EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=image,
@@ -236,9 +264,10 @@ def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> Environm
         working_directory=WORKDIR,
         network=NetworkPolicy.DENY,
         setup_commands=setup_commands,
-        cpus=COHORT_CPUS,
-        memory_mb=CONTROL_MEMORY_MB,
-        storage_mb=CONTROL_STORAGE_MB,
+        cpus=shape.cpus,
+        memory_mb=shape.memory_mb,
+        storage_mb=shape.storage_mb,
+        required_backend=shape.required_backend,
     )
 
 
@@ -468,7 +497,7 @@ def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> 
             # of writing a split that quietly lost every row behind the allowance.
             raise
         return source_defect("unresolvable_image", f"{instance_id}: {error}")
-    environment = _pinned_environment(image, _setup_commands(fields.rebuild))
+    environment = _pinned_environment(image, _setup_commands(fields.rebuild), language.environment)
     return TaskSpec(
         # The row's own instance id keeps the task's identity stable across re-conversions; the
         # pipeline's row id is the position in the pinned file.

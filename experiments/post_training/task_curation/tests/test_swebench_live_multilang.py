@@ -116,9 +116,11 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
     setup = environment.setup_commands
     assert environment.network == "deny"
     assert environment.offline_after_setup is not True
-    assert environment.cpus == swebench_live_multilang.COHORT_CPUS
-    assert environment.memory_mb == swebench_live_multilang.CONTROL_MEMORY_MB
-    assert environment.storage_mb == swebench_live_multilang.CONTROL_STORAGE_MB
+    assert environment.required_backend == "local"
+    assert environment.storage_mb is None
+    assert environment.cpus == LANGUAGES_BY_SPLIT["cpp"].environment.cpus
+    assert environment.memory_mb == LANGUAGES_BY_SPLIT["cpp"].environment.memory_mb
+    assert environment.storage_mb == LANGUAGES_BY_SPLIT["cpp"].environment.storage_mb
     assert any("cmake --build build --parallel 2" in command for command in setup)
     assert any(command.endswith("|| true") for command in setup)
     bookkeeping = next(command for command in setup if command.startswith("if git -C /testbed rev-parse"))
