@@ -3,6 +3,7 @@
 
 import pytest
 from verifyit.spec import (
+    CitationSpec,
     Compare,
     Constraint,
     EmptyOutputPolicy,
@@ -51,6 +52,7 @@ def test_round_trip_every_field_kind():
         NumericSpec(expected="42", tolerance_abs=0.1, tolerance_rel=0.01),
         ExactSpec(expected=("a", "b"), ordered=False, strip_outer_whitespace=False),
         IfevalSpec(constraints=(Constraint("last_word:last_word_answer", {"last_word": "contest"}),)),
+        CitationSpec(needles=("[ref:2]", "(Part 4)"), part_count=4),
         StdioSpec(command="python3 /app/main.py", compare=Compare.FLOAT, special_judge="judge.py", min_cases=3),
         PytestSpec(setup="uv init", setup_failure_is_infra=True),
         PytestSpec(batch_size=40, id_matching=IdMatching.UNIQUE_PREFIX),
@@ -84,6 +86,7 @@ def test_large_repository_test_id_lists_round_trip():
         ('mode = "exact"\nexpected = [1]\n', "expects strings"),
         ('mode = "mcq"\nexpected = "A"\noptions = true\n', "expects an integer"),
         ('mode = "predicted_action"\nexpected_calls = 1\n', "expects a list of function calls"),
+        ('mode = "citation"\n', r"requires \['needles'\]"),
     ],
 )
 def test_malformed_specs_are_rejected(text, message):
@@ -123,6 +126,7 @@ def test_reasoning_gym_params_roundtrip_and_legacy_default():
         ("xml-elements", {"required": ["answer"]}),
         ("csv-columns", {"required": ["answer"]}),
         ("ifeval", {"constraints": [{"name": "punctuation:no_comma"}]}),
+        ("citation", {"needles": ["[ref:2]"]}),
         ("reasoning-gym", {"dataset": "decimal_arithmetic"}),
         ("cascade", {}),
         ("litmus", {}),
