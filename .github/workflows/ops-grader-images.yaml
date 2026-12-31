@@ -12,6 +12,7 @@ on:
           - eval-mini-grader
           - cua-desktop-office
           - cua-desktop-full
+          - chip-synthesis
 
 permissions:
   contents: read

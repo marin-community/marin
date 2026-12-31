@@ -295,15 +295,21 @@ def test_a_source_without_a_golden_control_is_sized_negative_only_with_one_step_
     assert role_profile.attempts[0].outcome.to_dict()["passed"] is False
 
 
-def test_requiring_a_positive_control_rejects_a_negative_only_point() -> None:
+def test_a_declared_positive_control_that_yields_no_oracle_falls_back_to_negative_only() -> None:
+    """A golden callable that returns nothing for these tasks is a harness fact, not a source defect."""
     task = _agent_task()
 
     def probe(request: ProbeRequest) -> ProbeOutcome:
         _ = request
         return ProbeOutcome(golden_tested=0, negative_failed=1, negative_tested=1)
 
-    with pytest.raises(EnvironmentProfileFailedError):
-        profile_source_environments(source_id="demo/no-oracle", tasks=[task], probe=_CallableProbe(probe))
+    selection = profile_source_environments(source_id="demo/no-oracle", tasks=[task], probe=_CallableProbe(probe))
+
+    role_profile = selection.profile.roles[0]
+    assert role_profile.basis is SizingBasis.NEGATIVE_ONLY
+    assert role_profile.headroom_steps == 1
+    assert role_profile.controls_missing is True
+    assert selection.profile.selected(SandboxRole.AGENT) is not None
 
 
 def test_a_point_passes_only_with_golden_pass_and_negative_fail() -> None:
