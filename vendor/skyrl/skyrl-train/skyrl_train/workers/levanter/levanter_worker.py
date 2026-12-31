@@ -133,8 +133,7 @@ class LevanterHostWorker:
             for start in range(0, data.batch_size - mini_batch_size + 1, mini_batch_size):
                 batch = data.slice(start, start + mini_batch_size)
                 status = self.child.request("train", policy_payload(batch, self.cfg.trainer.algorithm).as_dict())
-                fingerprint = status.pop("frozen_batch_sha256")
-                logger.info("Native policy update: {} frozen_batch_sha256={}", status, fingerprint)
+                logger.info("Native policy update: {}", status)
                 updates.append(status)
         if not updates:
             raise ValueError("Training input contains no complete optimizer minibatch")
