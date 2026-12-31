@@ -106,10 +106,10 @@ class Claim:
 
 @dataclass(frozen=True)
 class CompletionReceipt:
-    """The durable record that one shard is finished.
+    """The durable disposition of a shard assignment.
 
-    ``owner`` and ``root`` describe the runner that finished it, and ``rollout_parquet`` is the resume
-    point the coordinator and owner check read independently.
+    Completed claims carry the rollout resume point. A superseded claim records the replacing
+    release and has an empty rollout path because transferring custody writes no rollout rows.
     """
 
     shard_id: str
@@ -527,6 +527,44 @@ class TeacherQueue:
             rows_written,
             state,
         )
+        return receipt
+
+    def supersede(self, claim: Claim, replacement: QueuePlan, *, region: str) -> CompletionReceipt:
+        """Retire a leased assignment after the replacement release is published.
+
+        Callers hold the original claim while publishing the replacement and preserve the original
+        attempt evidence. The receipt settles queue ownership without adding any graded coverage.
+        """
+        if claim.teacher != self.teacher or replacement not in self.appended_plans():
+            raise QueueConflict(f"Replacement {replacement.release} is not published for {self.teacher}")
+        original_keys = claim.row.get("task_keys")
+        if not isinstance(original_keys, (list, tuple)) or not any(
+            entry.plan_release == replacement.release
+            and isinstance(keys := entry.row.get("task_keys"), (list, tuple))
+            and set(original_keys).intersection(keys)
+            for entry in self.entries()
+        ):
+            raise QueueConflict(f"Replacement {replacement.release} has no keys from {claim.shard_id}")
+        claim.refresh()
+        receipt = CompletionReceipt(
+            shard_id=claim.shard_id,
+            teacher=self.teacher,
+            release=replacement.release,
+            source=replacement.source,
+            owner=claim.owner,
+            root=claim.root,
+            region=region,
+            rollout_parquet="",
+            rows_written=0,
+            state="superseded",
+            completed_at=_now(),
+        )
+        path = self._receipt_file(claim.shard_id)
+        path.parent.mkdirs()
+        conditional_object(str(path)).write(
+            (json.dumps(receipt.__dict__, sort_keys=True) + "\n").encode(), expected_version=None
+        )
+        claim.release()
         return receipt
 
     def report(

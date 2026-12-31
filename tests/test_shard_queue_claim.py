@@ -36,7 +36,7 @@ def make_queue(
     listings: list[str] = []
     queue.entries = lambda: entries
     queue.receipt_ids = lambda: listings.append("list") or {entry.shard_id for entry in entries[:finished]}
-    queue._completed_ids = lambda: set()
+    queue._completed_ids = lambda snapshots=None: set()
 
     queue._cursor = lambda total: cursor_at
     queue._claim_file = lambda shard_id: f"claims/{shard_id}.json"

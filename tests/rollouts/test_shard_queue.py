@@ -88,6 +88,33 @@ def test_continuous_claim_skips_keys_with_two_unfinished_assignments(tmp_path: P
     assert queue.claim_next(owner="/root/another", exclusive_pool_keys=True) is None
 
 
+def test_replacement_can_take_over_an_ungraded_key_after_original_custody_is_superseded(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    queue.publish(
+        [{"shard_id": "parent", "task_keys": ["already_graded", "retry"]}],
+        release="original",
+        source="manifest.parquet",
+    )
+    parent = queue.claim_next(owner="/root/transfer")
+    assert parent is not None
+    replacement = queue.append(
+        [{"shard_id": "child", "task_keys": ["retry"]}],
+        release="recovery",
+        source="manifest.parquet",
+    )
+
+    claimant = make_queue(tmp_path, worker_id="recovery")
+    assert claimant.claim_next(owner="/root/recovery", exclusive_pool_keys=True) is None
+    receipt = queue.supersede(parent, replacement, region="rno2a")
+
+    recovered = claimant.claim_next(owner="/root/recovery", exclusive_pool_keys=True)
+    assert recovered is not None and recovered.shard_id == "child"
+    assert recovered.row["task_keys"] == ["retry"]
+    assert receipt.state == "superseded" and receipt.release == "recovery"
+    assert receipt.rows_written == 0 and receipt.rollout_parquet == ""
+    assert queue.report().unclaimed == 0
+
+
 def test_claim_can_read_cursor_when_the_streaming_reader_would_expire(tmp_path: Path, monkeypatch) -> None:
     queue = make_queue(tmp_path)
     publish(queue, ["s1", "s2"])
