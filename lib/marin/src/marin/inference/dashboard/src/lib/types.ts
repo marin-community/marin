@@ -44,6 +44,8 @@ export interface ServingInfo {
   web_search: boolean
   /** The server saves model-feedback reports to Marin storage at /feedback. */
   feedback: boolean
+  /** Default system prompt configured by the server for new chats, or null. */
+  default_system_prompt?: string | null
   /** Hosted audio sidecar capabilities, or null when no audio sidecar is attached. */
   audio?: ServingAudioInfo | null
 }

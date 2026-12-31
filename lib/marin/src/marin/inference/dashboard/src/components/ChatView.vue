@@ -29,6 +29,7 @@ import type { VllmRequestDebug } from '../lib/vllm_debug'
 import {
   BROWSER_KOKORO_VOICES,
   defaultVoiceSelection,
+  hasSavedVoiceSettings,
   loadVoiceSettings,
   MicRecorder,
   saveVoiceSettings,
@@ -81,6 +82,7 @@ const scroller = ref<HTMLElement | null>(null)
 const composer = ref<HTMLTextAreaElement | null>(null)
 let abort: AbortController | null = null
 
+const hadSavedVoiceSettings = hasSavedVoiceSettings()
 const voiceSettings = reactive(loadVoiceSettings())
 watch(voiceSettings, () => saveVoiceSettings(voiceSettings))
 const speaking = ref(false)
@@ -123,6 +125,9 @@ watch(
     // When a hosted TTS voice appears and the user has not explicitly picked a voice, prefer hosted.
     if (audio?.tts && !voiceSettings.voiceId) {
       voiceSettings.voiceId = defaultVoiceSelection(audio)
+    }
+    if (audio?.tts && !hadSavedVoiceSettings) {
+      voiceSettings.speakReplies = true
     }
     if (!audio?.stt && voiceSettings.sttMode === 'hosted') {
       voiceSettings.sttMode = 'browser'

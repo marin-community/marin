@@ -4,6 +4,8 @@
 """Tests for the audio sidecar server, dashboard audio proxy, and auxiliary routing."""
 
 import struct
+import threading
+import time
 from collections.abc import Iterator
 
 import numpy as np
@@ -12,7 +14,7 @@ import requests
 from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_arg_parser, build_audio_app
 from marin.inference.audio_sidecar import _subprocess_env_for_device, build_audio_sidecar_command
 from marin.inference.auxiliary import build_auxiliary_app, is_auxiliary_request
-from marin.inference.config import AudioSidecarConfig, AudioTtsBackend
+from marin.inference.config import DEFAULT_TTS_MODEL, AudioSidecarConfig, resolve_audio_device
 from marin.inference.dashboard_server import ServingInfo, bind_serving_socket, build_dashboard_app, serve_app_background
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -177,17 +179,26 @@ def test_dashboard_and_auxiliary_proxy_audio_routes_to_sidecar():
 
 def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(monkeypatch):
     cfg = AudioSidecarConfig(
-        tts_model="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
         tts_voice="Aiden",
         stt_model="openai/whisper-large-v3-turbo",
         device="cuda:2",
     )
-    assert cfg.resolved_tts_backend() is AudioTtsBackend.QWEN3_TTS
+    assert cfg.tts_model == DEFAULT_TTS_MODEL
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5,6,7")
-    env, effective_device = _subprocess_env_for_device(cfg.device)
+    env, effective_device = _subprocess_env_for_device(cfg.device, cpu_threads=3)
     assert env["CUDA_VISIBLE_DEVICES"] == "6"
+    assert env["OMP_NUM_THREADS"] == "3"
+    assert env["MKL_NUM_THREADS"] == "3"
     assert effective_device == "cuda:0"
+
+    # auto selects the last visible GPU (off DP rank 0) on multi-GPU hosts.
+    auto_env, auto_device = _subprocess_env_for_device("auto")
+    assert auto_env["CUDA_VISIBLE_DEVICES"] == "7"
+    assert auto_device == "cuda:0"
+    assert resolve_audio_device("auto", gpus_per_task=4) == "cuda:3"
+    assert resolve_audio_device("auto", gpus_per_task=1) == "cuda:0"
+    assert resolve_audio_device("auto", gpus_per_task=0) == "cpu"
 
     cmd = build_audio_sidecar_command(cfg, host="127.0.0.1", port=9090, effective_device=effective_device)
     sep = cmd.index("--")
@@ -196,17 +207,16 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
     parsed = build_arg_parser().parse_args(cmd[sep + 4 :])
     assert parsed.host == "127.0.0.1"
     assert parsed.port == 9090
-    assert parsed.tts_model == "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
-    assert parsed.tts_backend == "qwen3_tts"
+    assert parsed.tts_model == DEFAULT_TTS_MODEL
     assert parsed.tts_voice == "Aiden"
     assert parsed.stt_model == "openai/whisper-large-v3-turbo"
     assert parsed.device == "cuda:0"
+    assert parsed.max_pending_tts == 2
+    assert parsed.tts_target_rtf == pytest.approx(0.85)
+    assert parsed.cpu_threads == 2
 
-    assert AudioSidecarConfig(tts_model="openbmb/VoxCPM2").resolved_tts_backend() is AudioTtsBackend.VOXCPM2
-    assert AudioSidecarConfig(tts_model="Zyphra/ZONOS3-Mini").resolved_tts_backend() is AudioTtsBackend.ZONOS3_MINI
-
-    with pytest.raises(ValueError, match="Cannot infer TTS backend"):
-        AudioSidecarConfig(tts_model="unknown/custom-tts")
+    with pytest.raises(ValueError, match="requires at least one"):
+        AudioSidecarConfig(tts_model=None, stt_model=None)
 
 
 def test_streaming_pcm_client_abort_releases_synthesis_lock():
@@ -246,3 +256,60 @@ def test_streaming_pcm_client_abort_releases_synthesis_lock():
         )
         assert followup.status_code == 200
         assert followup.content[:4] == b"RIFF"
+
+
+def test_tts_concurrency_cap_returns_429_and_steady_state_pacing_throttles():
+    gate = threading.Event()
+    entered = threading.Event()
+
+    class _BlockingTts(_FakeTtsEngine):
+        def synthesize_stream(
+            self, text: str, *, voice: str | None = None, speed: float = 1.0, instruct: str | None = None
+        ):
+            del speed, instruct
+            self.calls.append((text, voice))
+            entered.set()
+            gate.wait(timeout=5.0)
+            # Emit 1.5 s of audio across 6 chunks (0.25 s each) so pacing triggers past the 1.0 s burst.
+            chunk = b"\x00\x00" * int(self.sample_rate * 0.25)
+            for _ in range(6):
+                yield SpeechChunk(pcm16=chunk, sample_rate=self.sample_rate)
+
+    audio_app = build_audio_app(
+        tts=_BlockingTts(),
+        stt=None,
+        device="cpu",
+        max_pending_tts=1,
+        tts_target_rtf=0.5,
+    )
+    with (
+        bind_serving_socket("127.0.0.1", 0) as sock,
+        serve_app_background(audio_app, sock, name="test-audio-cap", log_level="error"),
+    ):
+        base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        first_result: dict[str, object] = {}
+
+        def _run_first() -> None:
+            t0 = time.perf_counter()
+            r = requests.post(f"{base}/v1/audio/speech", json={"input": "First.", "response_format": "wav"}, timeout=5.0)
+            first_result["status"] = r.status_code
+            first_result["elapsed"] = time.perf_counter() - t0
+
+        worker = threading.Thread(target=_run_first)
+        worker.start()
+        assert entered.wait(timeout=3.0)
+
+        # With max_pending_tts=1 and one request active, a second request gets HTTP 429 immediately.
+        busy = requests.post(f"{base}/v1/audio/speech", json={"input": "Second.", "response_format": "wav"}, timeout=5.0)
+        assert busy.status_code == 429
+        assert busy.headers.get("retry-after") == "1"
+
+        gate.set()
+        worker.join(timeout=5.0)
+        assert first_result["status"] == 200
+        # 0.5 s past the 1.0 s burst at target_rtf=0.5 paces by ~0.25 s.
+        assert float(first_result["elapsed"]) >= 0.20
+
+        # Once the slot is released, the next request succeeds.
+        after = requests.post(f"{base}/v1/audio/speech", json={"input": "Third.", "response_format": "wav"}, timeout=5.0)
+        assert after.status_code == 200

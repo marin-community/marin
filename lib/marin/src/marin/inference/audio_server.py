@@ -18,15 +18,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import importlib
-import json
 import logging
 import os
 import struct
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
@@ -297,199 +297,6 @@ class Qwen3TtsEngine:
         yield SpeechChunk(pcm16=_float_audio_to_pcm16(wavs[0]), sample_rate=self.sample_rate)
 
 
-_VOXCPM2_VOICE_PROMPTS: dict[str, tuple[str, str]] = {
-    "nova": ("Nova", "A clear, articulate young American woman with a warm, natural conversational tone"),
-    "atlas": ("Atlas", "A calm, confident American male voice with clear midrange and steady pacing"),
-    "echo": ("Echo", "A crisp British male voice with expressive, intelligent delivery"),
-    "sage": ("Sage", "A gentle, thoughtful female voice with studio-quality clarity"),
-    "ember": ("Ember", "An energetic, enthusiastic voice with bright natural inflection"),
-}
-
-
-class VoxCpm2Engine:
-    """OpenBMB VoxCPM2 (48 kHz native AudioVAE V2) with native streaming diffusion decode."""
-
-    backend_name = "voxcpm2"
-    supports_streaming = True
-
-    def __init__(self, model_id: str, *, device: str, default_voice: str | None) -> None:
-        voxcpm_mod = importlib.import_module("voxcpm")
-        self.model_id = model_id
-        self._device = _resolve_torch_device(device)
-        self.default_voice = default_voice or "nova"
-        self._model = voxcpm_mod.VoxCPM.from_pretrained(model_id, load_denoiser=False)
-        self.sample_rate = int(self._model.tts_model.sample_rate)
-        logger.info("Loaded VoxCPM2 (%s) on %s (sr=%d)", model_id, self._device, self.sample_rate)
-        # Warm up diffusion + VAE decode path once at boot.
-        for _ in self.synthesize_stream("Ready.", voice=self.default_voice):
-            break
-
-    def voices(self) -> list[VoiceDescriptor]:
-        return [
-            VoiceDescriptor(vid, label, "Multilingual", prompt)
-            for vid, (label, prompt) in _VOXCPM2_VOICE_PROMPTS.items()
-        ]
-
-    def synthesize_stream(
-        self,
-        text: str,
-        *,
-        voice: str | None = None,
-        speed: float = 1.0,
-        instruct: str | None = None,
-    ) -> Iterator[SpeechChunk]:
-        del speed
-        voice_key = (voice or self.default_voice).lower()
-        style = instruct or _VOXCPM2_VOICE_PROMPTS.get(voice_key, _VOXCPM2_VOICE_PROMPTS["nova"])[1]
-        prompted_text = f"({style}){text}"
-        for chunk in self._model.generate_streaming(
-            text=prompted_text,
-            cfg_value=2.0,
-            inference_timesteps=10,
-        ):
-            pcm = _float_audio_to_pcm16(chunk)
-            if pcm:
-                yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
-
-
-class Zonos3MiniEngine:
-    """Zyphra ZONOS3-Mini (100M active sparse MoE) with single-token speaker embeddings."""
-
-    backend_name = "zonos3_mini"
-    supports_streaming = False
-
-    def __init__(self, model_id: str, *, device: str, default_voice: str | None) -> None:
-        torch = _import_torch()
-        hub_mod = importlib.import_module("huggingface_hub")
-        st_mod = importlib.import_module("safetensors.torch")
-        tf_mod = importlib.import_module("transformers")
-
-        self.model_id = model_id
-        self._device = _resolve_torch_device(device)
-        dtype = torch.bfloat16 if self._device != "cpu" else torch.float32
-        self._processor = tf_mod.AutoProcessor.from_pretrained(model_id)
-        self._model = tf_mod.Zonos3MiniForConditionalGeneration.from_pretrained(model_id, torch_dtype=dtype).to(
-            self._device
-        )
-        self._model.eval()
-
-        voices_json_path = hub_mod.hf_hub_download(model_id, "voices/voices.json")
-        with open(voices_json_path, encoding="utf-8") as handle:
-            self._voice_catalog: dict[str, dict[str, Any]] = json.load(handle)
-        self._loaded_voices: dict[str, dict[str, Any]] = {}
-        self._load_file = st_mod.load_file
-        self._hf_hub_download = hub_mod.hf_hub_download
-        self.default_voice = default_voice or (
-            "Savannah" if "Savannah" in self._voice_catalog else next(iter(self._voice_catalog))
-        )
-        self.sample_rate = int(getattr(self._processor, "sampling_rate", 44100))
-        logger.info("Loaded ZONOS3-Mini (%s) on %s (%d voices)", model_id, self._device, len(self._voice_catalog))
-        for _ in self.synthesize_stream("Ready.", voice=self.default_voice):
-            break
-
-    def _voice_tensor(self, voice_id: str) -> dict[str, Any]:
-        if voice_id not in self._voice_catalog:
-            voice_id = self.default_voice
-        if voice_id not in self._loaded_voices:
-            path = self._hf_hub_download(self.model_id, f"voices/{voice_id}.safetensors")
-            self._loaded_voices[voice_id] = self._load_file(path)
-        return self._loaded_voices[voice_id]
-
-    def voices(self) -> list[VoiceDescriptor]:
-        result: list[VoiceDescriptor] = []
-        for vid, meta in self._voice_catalog.items():
-            lang = str(meta.get("language") or "English")
-            style = meta.get("style")
-            gender = meta.get("gender")
-            desc = " ".join(part for part in (style, gender, lang) if part)
-            result.append(VoiceDescriptor(vid, vid, lang, desc))
-        return result
-
-    def synthesize_stream(
-        self,
-        text: str,
-        *,
-        voice: str | None = None,
-        speed: float = 1.0,
-        instruct: str | None = None,
-    ) -> Iterator[SpeechChunk]:
-        torch = _import_torch()
-        del speed, instruct
-        vdata = self._voice_tensor(voice or self.default_voice)
-        conversation = [{"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": text}]}]
-        proc_kwargs: dict[str, Any] = {"language": "en"}
-        if "embedding" in vdata:
-            emb = vdata["embedding"]
-            proc_kwargs["speaker_embeddings"] = emb.unsqueeze(0) if emb.ndim == 1 else emb
-        else:
-            proc_kwargs["speaker_audio_codes"] = [vdata["codes"]]
-        inputs = self._processor.apply_chat_template(
-            conversation,
-            tokenize=True,
-            return_dict=True,
-            processor_kwargs=proc_kwargs,
-        ).to(self._device)
-        with torch.no_grad():
-            outputs = self._model.generate(**inputs, return_dict_in_generate=True)
-        audio = self._processor.decode(outputs.audio_sequences, outputs.sequences)
-        if isinstance(audio, (list, tuple)):
-            audio = audio[0]
-        if hasattr(audio, "detach"):
-            audio = audio.detach().cpu().float().numpy()
-        pcm = _float_audio_to_pcm16(np.asarray(audio))
-        yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
-
-
-_KOKORO_VOICES = [
-    VoiceDescriptor("af_heart", "Heart (US F)", "English (US)", "Warm expressive American female"),
-    VoiceDescriptor("af_bella", "Bella (US F)", "English (US)", "Clear conversational American female"),
-    VoiceDescriptor("af_nova", "Nova (US F)", "English (US)", "Bright articulate American female"),
-    VoiceDescriptor("am_adam", "Adam (US M)", "English (US)", "Calm natural American male"),
-    VoiceDescriptor("am_michael", "Michael (US M)", "English (US)", "Deep steady American male"),
-    VoiceDescriptor("bf_emma", "Emma (UK F)", "English (UK)", "Clear British female"),
-    VoiceDescriptor("bm_george", "George (UK M)", "English (UK)", "Warm British male"),
-]
-
-
-class KokoroEngine:
-    """Lightweight Kokoro-82M baseline TTS engine."""
-
-    backend_name = "kokoro"
-    supports_streaming = True
-    sample_rate = 24000
-
-    def __init__(self, model_id: str, *, device: str, default_voice: str | None) -> None:
-        kokoro_mod = importlib.import_module("kokoro")
-        self.model_id = model_id
-        self._device = _resolve_torch_device(device)
-        self.default_voice = default_voice or "af_heart"
-        self._pipeline = kokoro_mod.KPipeline(lang_code="a", device=self._device)
-        logger.info("Loaded Kokoro-82M (%s) on %s", model_id, self._device)
-        for _ in self.synthesize_stream("Ready.", voice=self.default_voice):
-            break
-
-    def voices(self) -> list[VoiceDescriptor]:
-        return list(_KOKORO_VOICES)
-
-    def synthesize_stream(
-        self,
-        text: str,
-        *,
-        voice: str | None = None,
-        speed: float = 1.0,
-        instruct: str | None = None,
-    ) -> Iterator[SpeechChunk]:
-        del instruct
-        selected = voice or self.default_voice
-        valid = {v.id for v in _KOKORO_VOICES}
-        if selected not in valid:
-            selected = self.default_voice
-        for _gs, _ps, audio in self._pipeline(text, voice=selected, speed=speed):
-            pcm = _float_audio_to_pcm16(audio.cpu().numpy() if hasattr(audio, "cpu") else np.asarray(audio))
-            if pcm:
-                yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
-
-
 class WhisperSttEngine:
     """Optional hosted Whisper transcription engine using transformers."""
 
@@ -517,18 +324,6 @@ class WhisperSttEngine:
             if isinstance(result, dict):
                 return str(result.get("text", "")).strip()
             return str(result).strip()
-
-
-def _create_tts_engine(backend: str, model_id: str, *, device: str, default_voice: str | None) -> TtsEngine:
-    if backend == "qwen3_tts":
-        return Qwen3TtsEngine(model_id, device=device, default_voice=default_voice)
-    if backend == "voxcpm2":
-        return VoxCpm2Engine(model_id, device=device, default_voice=default_voice)
-    if backend == "zonos3_mini":
-        return Zonos3MiniEngine(model_id, device=device, default_voice=default_voice)
-    if backend == "kokoro":
-        return KokoroEngine(model_id, device=device, default_voice=default_voice)
-    raise ValueError(f"Unsupported TTS backend: {backend!r}")
 
 
 async def _parse_speech_request(request: Request) -> SpeechRequest | Response:
@@ -562,13 +357,61 @@ async def _parse_speech_request(request: Request) -> SpeechRequest | Response:
     )
 
 
-async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: SpeechRequest) -> StreamingResponse:
+_BURST_AUDIO_SECONDS = 1.0
+
+
+def _pace_after_chunk(
+    *,
+    emitted_audio_s: float,
+    burst_wall_s: float | None,
+    started: float,
+    target_rtf: float | None,
+    cancel_event: threading.Event | None = None,
+) -> float | None:
+    """Pace steady-state TTS chunks after an initial full-speed burst.
+
+    The first ``_BURST_AUDIO_SECONDS`` of audio emit at full speed so TTFA stays
+    low and the client fills its playback buffer. Subsequent chunks yield to
+    keep GPU duty cycle bounded for the co-located LLM while staying ahead of
+    real-time playback.
+    """
+    if target_rtf is None or target_rtf <= 0:
+        return burst_wall_s
+    elapsed_s = time.perf_counter() - started
+    if emitted_audio_s <= _BURST_AUDIO_SECONDS:
+        return elapsed_s
+    base_wall_s = burst_wall_s if burst_wall_s is not None else elapsed_s
+    target_elapsed_s = base_wall_s + (emitted_audio_s - _BURST_AUDIO_SECONDS) * target_rtf
+    sleep_s = target_elapsed_s - elapsed_s
+    if sleep_s > 0.002:
+        if cancel_event is not None:
+            cancel_event.wait(timeout=sleep_s)
+        else:
+            time.sleep(sleep_s)
+    return base_wall_s
+
+
+async def _stream_pcm_response(
+    tts: TtsEngine,
+    synth_lock: threading.Lock,
+    req: SpeechRequest,
+    *,
+    target_rtf: float | None,
+    on_done: Callable[[], None],
+) -> StreamingResponse:
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=32)
     first_chunk_ready = asyncio.Event()
     cancelled = threading.Event()
     meta: dict[str, str] = {"sample_rate": str(tts.sample_rate)}
     started = time.perf_counter()
+    done_called = False
+
+    def _finish_once() -> None:
+        nonlocal done_called
+        if not done_called:
+            done_called = True
+            on_done()
 
     def _enqueue(item: bytes | Exception | None) -> bool:
         while not cancelled.is_set():
@@ -583,8 +426,11 @@ async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: 
 
     def _produce() -> None:
         got_first = False
+        emitted_audio_s = 0.0
+        burst_wall_s: float | None = None
         try:
             with synth_lock:
+                synth_started = time.perf_counter()
                 for chunk in tts.synthesize_stream(req.text, voice=req.voice, speed=req.speed, instruct=req.instruct):
                     if cancelled.is_set():
                         return
@@ -595,6 +441,15 @@ async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: 
                         loop.call_soon_threadsafe(first_chunk_ready.set)
                     if not _enqueue(chunk.pcm16):
                         return
+                    if chunk.sample_rate > 0:
+                        emitted_audio_s += len(chunk.pcm16) / (2.0 * chunk.sample_rate)
+                        burst_wall_s = _pace_after_chunk(
+                            emitted_audio_s=emitted_audio_s,
+                            burst_wall_s=burst_wall_s,
+                            started=synth_started,
+                            target_rtf=target_rtf,
+                            cancel_event=cancelled,
+                        )
         except Exception as exc:
             if not got_first:
                 loop.call_soon_threadsafe(first_chunk_ready.set)
@@ -603,6 +458,8 @@ async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: 
             if not got_first:
                 loop.call_soon_threadsafe(first_chunk_ready.set)
             _enqueue(None)
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_finish_once)
 
     threading.Thread(target=_produce, name="tts-stream-worker", daemon=True).start()
     await first_chunk_ready.wait()
@@ -635,17 +492,34 @@ async def _stream_pcm_response(tts: TtsEngine, synth_lock: threading.Lock, req: 
     return StreamingResponse(_iter_pcm(), media_type="audio/pcm", headers=headers)
 
 
-def _synthesize_wav(tts: TtsEngine, synth_lock: threading.Lock, req: SpeechRequest) -> SynthesizedWav:
+def _synthesize_wav(
+    tts: TtsEngine,
+    synth_lock: threading.Lock,
+    req: SpeechRequest,
+    *,
+    target_rtf: float | None,
+) -> SynthesizedWav:
     t0 = time.perf_counter()
     ttfa_ms = 0.0
     chunks: list[bytes] = []
     sr = tts.sample_rate
+    emitted_audio_s = 0.0
+    burst_wall_s: float | None = None
     with synth_lock:
+        synth_started = time.perf_counter()
         for chunk in tts.synthesize_stream(req.text, voice=req.voice, speed=req.speed, instruct=req.instruct):
             if not chunks:
                 ttfa_ms = (time.perf_counter() - t0) * 1000.0
             sr = chunk.sample_rate
             chunks.append(chunk.pcm16)
+            if sr > 0:
+                emitted_audio_s += len(chunk.pcm16) / (2.0 * sr)
+                burst_wall_s = _pace_after_chunk(
+                    emitted_audio_s=emitted_audio_s,
+                    burst_wall_s=burst_wall_s,
+                    started=synth_started,
+                    target_rtf=target_rtf,
+                )
     gen_ms = (time.perf_counter() - t0) * 1000.0
     pcm = b"".join(chunks)
     audio_ms = (len(pcm) / (2.0 * sr)) * 1000.0 if sr > 0 else 0.0
@@ -658,9 +532,21 @@ def _synthesize_wav(tts: TtsEngine, synth_lock: threading.Lock, req: SpeechReque
     )
 
 
-def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str) -> Starlette:
+def build_audio_app(
+    *,
+    tts: TtsEngine | None,
+    stt: SttEngine | None,
+    device: str,
+    max_pending_tts: int = 2,
+    tts_target_rtf: float | None = None,
+) -> Starlette:
     """Create the OpenAI-compatible Starlette application for hosted audio."""
     synth_lock = threading.Lock()
+    pending_tts = 0
+
+    def _release_tts_slot() -> None:
+        nonlocal pending_tts
+        pending_tts = max(0, pending_tts - 1)
 
     async def health(_request: Request) -> Response:
         return JSONResponse(
@@ -673,6 +559,9 @@ def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str
                     "sample_rate": tts.sample_rate if tts else None,
                     "default_voice": tts.default_voice if tts else None,
                     "streaming": tts.supports_streaming if tts else False,
+                    "max_pending": max_pending_tts,
+                    "pending": pending_tts,
+                    "target_rtf": tts_target_rtf,
                 },
                 "stt": {
                     "enabled": stt is not None,
@@ -698,14 +587,35 @@ def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str
         )
 
     async def speech(request: Request) -> Response:
+        nonlocal pending_tts
         if tts is None:
             return JSONResponse({"error": "TTS is not enabled"}, status_code=501)
         parsed = await _parse_speech_request(request)
         if isinstance(parsed, Response):
             return parsed
+        if pending_tts >= max_pending_tts:
+            return JSONResponse(
+                {"error": f"TTS sidecar busy ({pending_tts}/{max_pending_tts} pending); retry shortly"},
+                status_code=429,
+                headers={"Retry-After": "1"},
+            )
+        pending_tts += 1
         if parsed.response_format == "pcm":
-            return await _stream_pcm_response(tts, synth_lock, parsed)
-        result = await asyncio.to_thread(_synthesize_wav, tts, synth_lock, parsed)
+            try:
+                return await _stream_pcm_response(
+                    tts,
+                    synth_lock,
+                    parsed,
+                    target_rtf=tts_target_rtf,
+                    on_done=_release_tts_slot,
+                )
+            except Exception:
+                _release_tts_slot()
+                raise
+        try:
+            result = await asyncio.to_thread(_synthesize_wav, tts, synth_lock, parsed, target_rtf=tts_target_rtf)
+        finally:
+            _release_tts_slot()
         rtf = (result.gen_ms / result.audio_ms) if result.audio_ms > 0 else 0.0
         return Response(
             content=result.wav_bytes,
@@ -752,34 +662,45 @@ def build_audio_app(*, tts: TtsEngine | None, stt: SttEngine | None, device: str
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="OpenAI-compatible TTS/STT audio sidecar")
+    parser = argparse.ArgumentParser(description="OpenAI-compatible Qwen3-TTS / Whisper audio sidecar")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--tts-model", default=None)
-    parser.add_argument("--tts-backend", default=None)
     parser.add_argument("--tts-voice", default=None)
     parser.add_argument("--stt-model", default=None)
     parser.add_argument("--device", required=True)
+    parser.add_argument("--max-pending-tts", type=int, default=2)
+    parser.add_argument("--tts-target-rtf", type=float, default=None)
+    parser.add_argument("--cpu-threads", type=int, default=2)
     return parser
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="[marin-audio] %(asctime)s %(levelname)s %(message)s")
     args = build_arg_parser().parse_args()
+    if args.cpu_threads > 0:
+        try:
+            torch_mod = importlib.import_module("torch")
+            torch_mod.set_num_threads(args.cpu_threads)
+        except ImportError:
+            pass
 
     tts_engine: TtsEngine | None = None
     if args.tts_model:
-        if not args.tts_backend:
-            raise SystemExit("--tts-backend is required when --tts-model is set")
-        tts_engine = _create_tts_engine(
-            args.tts_backend, args.tts_model, device=args.device, default_voice=args.tts_voice
-        )
+        tts_engine = Qwen3TtsEngine(args.tts_model, device=args.device, default_voice=args.tts_voice)
 
     stt_engine: SttEngine | None = None
     if args.stt_model:
         stt_engine = WhisperSttEngine(args.stt_model, device=args.device)
 
-    app = build_audio_app(tts=tts_engine, stt=stt_engine, device=args.device)
+    target_rtf = args.tts_target_rtf if args.tts_target_rtf and args.tts_target_rtf > 0 else None
+    app = build_audio_app(
+        tts=tts_engine,
+        stt=stt_engine,
+        device=args.device,
+        max_pending_tts=max(1, args.max_pending_tts),
+        tts_target_rtf=target_rtf,
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 

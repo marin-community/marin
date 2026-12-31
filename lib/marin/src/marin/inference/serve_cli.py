@@ -126,11 +126,13 @@ def local(
     max_seqs: int,
     page_size: int,
     hbm_utilization: float,
+    tts: bool,
     tts_model: str | None,
-    tts_backend: str,
     tts_voice: str | None,
     stt_model: str | None,
     audio_device: str,
+    max_pending_tts: int,
+    tts_target_rtf: float,
     levanter_expert_parallel_size: int,
 ) -> None:
     """Start one inference server on the current host."""
@@ -187,11 +189,13 @@ def local(
             expert_parallel_size=levanter_expert_parallel_size,
         )
     audio_config = build_audio_sidecar_config(
+        tts=tts,
         tts_model=tts_model,
-        tts_backend=tts_backend,
         tts_voice=tts_voice,
         stt_model=stt_model,
         audio_device=audio_device,
+        max_pending_tts=max_pending_tts,
+        tts_target_rtf=tts_target_rtf,
     )
 
     if backend == "vllm" and launcher_type is VllmLauncherType.TPU:

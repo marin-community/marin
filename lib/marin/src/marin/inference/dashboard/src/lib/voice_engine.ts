@@ -23,6 +23,7 @@ export {
   BROWSER_KOKORO_VOICES,
   defaultVoiceSelection,
   encodeWavBlob,
+  hasSavedVoiceSettings,
   KOKORO_MODEL_ID,
   KOKORO_MODEL_REVISION,
   loadVoiceSettings,

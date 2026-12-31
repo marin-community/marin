@@ -75,12 +75,14 @@ from rigging.timing import Duration
 
 from marin.inference.config import (
     DEFAULT_AUDIO_DEVICE,
+    DEFAULT_AUDIO_MAX_PENDING_TTS,
+    DEFAULT_AUDIO_TTS_TARGET_RTF,
     DEFAULT_CUDA_VLLM_VERSION,
     DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
+    DEFAULT_TTS_MODEL,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     WORKER_PYTHON_VERSION,
     AudioSidecarConfig,
-    AudioTtsBackend,
     BrokerConfig,
     InferenceProxyConfig,
     InferenceWorkerConfig,
@@ -149,9 +151,27 @@ def audio_sidecar_options(command):
     """Attach the shared co-located TTS/STT sidecar options to a Click command."""
     options = (
         click.option(
+            "--tts-target-rtf",
+            type=float,
+            default=DEFAULT_AUDIO_TTS_TARGET_RTF,
+            help=(
+                "Steady-state real-time factor cap after the initial 1 s burst (0 disables pacing). "
+                "Reduces GPU contention with co-located LLM serving."
+            ),
+        ),
+        click.option(
+            "--max-pending-tts",
+            type=int,
+            default=DEFAULT_AUDIO_MAX_PENDING_TTS,
+            help="Maximum concurrent plus queued TTS requests before returning HTTP 429.",
+        ),
+        click.option(
             "--audio-device",
             default=DEFAULT_AUDIO_DEVICE,
-            help="Device for the co-located audio sidecar (e.g. cuda:0, cuda:3, cpu).",
+            help=(
+                "Device for the co-located audio sidecar ('auto' picks the last local GPU off DP rank 0, "
+                "or cuda:N/cpu)."
+            ),
         ),
         click.option(
             "--stt-model",
@@ -164,21 +184,21 @@ def audio_sidecar_options(command):
         click.option(
             "--tts-voice",
             default=None,
-            help="Default voice ID for /v1/audio/speech.",
-        ),
-        click.option(
-            "--tts-backend",
-            type=click.Choice([item.value for item in AudioTtsBackend]),
-            default=AudioTtsBackend.AUTO.value,
-            help="TTS backend engine (default: auto-inferred from --tts-model).",
+            help="Default voice ID for /v1/audio/speech (default: Ryan).",
         ),
         click.option(
             "--tts-model",
             default=None,
             help=(
-                "Co-located TTS model served at /v1/audio/speech on the leader's GPU headroom "
-                "(e.g. Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice or openbmb/VoxCPM2)."
+                "Co-located Qwen3-TTS model served at /v1/audio/speech on the leader's GPU headroom "
+                f"(default when --tts is set: {DEFAULT_TTS_MODEL})."
             ),
+        ),
+        click.option(
+            "--tts",
+            is_flag=True,
+            default=False,
+            help=f"Enable the co-located hosted TTS sidecar ({DEFAULT_TTS_MODEL}).",
         ),
     )
     for opt in options:
@@ -188,22 +208,27 @@ def audio_sidecar_options(command):
 
 def build_audio_sidecar_config(
     *,
-    tts_model: str | None,
-    tts_backend: str,
-    tts_voice: str | None,
-    stt_model: str | None,
-    audio_device: str,
+    tts: bool = False,
+    tts_model: str | None = None,
+    tts_voice: str | None = None,
+    stt_model: str | None = None,
+    audio_device: str = DEFAULT_AUDIO_DEVICE,
+    max_pending_tts: int = DEFAULT_AUDIO_MAX_PENDING_TTS,
+    tts_target_rtf: float | None = DEFAULT_AUDIO_TTS_TARGET_RTF,
 ) -> AudioSidecarConfig | None:
     """Validate CLI audio flags into an ``AudioSidecarConfig``, or None when audio is off."""
-    if not tts_model and not stt_model:
+    resolved_tts_model = tts_model or (DEFAULT_TTS_MODEL if tts else None)
+    if not resolved_tts_model and not stt_model:
         return None
+    normalized_rtf = tts_target_rtf if tts_target_rtf and tts_target_rtf > 0 else None
     try:
         return AudioSidecarConfig(
-            tts_model=tts_model,
-            tts_backend=AudioTtsBackend(tts_backend),
+            tts_model=resolved_tts_model,
             tts_voice=tts_voice,
             stt_model=stt_model,
             device=audio_device,
+            max_pending_tts=max_pending_tts,
+            tts_target_rtf=normalized_rtf,
         )
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -702,6 +727,11 @@ def _wait_and_report_endpoint(
     help="Deliver an OpenBao KV v2 secret ref to the serving job and workers "
     "(for example --secret-ref secret/tasks/users/me/hf). Can be repeated.",
 )
+@click.option(
+    "--system-prompt",
+    default=None,
+    help="Default system prompt pre-filled for new chats in the serve dashboard.",
+)
 @audio_sidecar_options
 @click.option("--dry-run", is_flag=True, help="Print resources, gang placement and named ports without submitting.")
 @click.option("--wait/--no-wait", default=True, help="Wait for readiness and mint a capability URL before blocking.")
@@ -760,11 +790,14 @@ def main(
     task_image: str | None,
     secret_sources: tuple[tuple[str, str], ...],
     secret_refs: tuple[str, ...],
+    system_prompt: str | None,
+    tts: bool,
     tts_model: str | None,
-    tts_backend: str,
     tts_voice: str | None,
     stt_model: str | None,
     audio_device: str,
+    max_pending_tts: int,
+    tts_target_rtf: float,
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
@@ -923,11 +956,13 @@ def main(
         priority=job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority),
     )
     audio_config = build_audio_sidecar_config(
+        tts=tts,
         tts_model=tts_model,
-        tts_backend=tts_backend,
         tts_voice=tts_voice,
         stt_model=stt_model,
         audio_device=audio_device,
+        max_pending_tts=max_pending_tts,
+        tts_target_rtf=tts_target_rtf,
     )
 
     service = IrisServiceConfig(
@@ -940,6 +975,7 @@ def main(
         timeout_hours=server_timeout_hours,
         controller_proxy_timeout_seconds=proxy_timeout,
         audio=audio_config,
+        default_system_prompt=system_prompt,
     )
 
     cluster_flag = format_cluster_flag(cluster if controller is None else None)

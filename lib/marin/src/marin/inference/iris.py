@@ -55,6 +55,7 @@ from marin.inference.config import (
     ServedModelConfig,
     VllmEngineConfig,
     levanter_data_parallel_size,
+    resolve_audio_device,
     uses_native_vllm_group,
 )
 from marin.inference.dashboard_server import (
@@ -247,6 +248,7 @@ class IrisServiceConfig:
     controller_proxy_timeout_seconds: float = 12 * 60 * 60
     port_name: str | None = "http"
     audio: AudioSidecarConfig | None = None
+    default_system_prompt: str | None = None
 
     def __post_init__(self) -> None:
         RemoteInferenceConfig(
@@ -489,16 +491,29 @@ def _model_tool_chat_template(model: ServedModelConfig) -> str | None:
     return read_tool_chat_template(model.tokenizer or model.weights, model.effective_tokenizer_revision)
 
 
+def _gpus_per_task_for_iris(iris: IrisConfig) -> int:
+    if iris.serving_geometry is not None:
+        return iris.serving_geometry.gpus_per_task
+    return iris.worker_resources.chip_count() if iris.worker_resources.device.kind == "gpu" else 0
+
+
 @contextlib.contextmanager
 def _audio_sidecar_context(
     audio: AudioSidecarConfig | None,
     check_alive: Callable[[], None],
+    *,
+    iris: IrisConfig | None = None,
 ) -> Iterator[tuple[str | None, Callable[[], None]]]:
     """Start the optional audio sidecar and compose its liveness check with ``check_alive``."""
     if audio is None:
         yield None, check_alive
         return
-    with run_audio_sidecar(audio) as sidecar:
+    resolved_audio = audio
+    if audio.device == "auto" and iris is not None:
+        resolved_audio = replace(
+            audio, device=resolve_audio_device(audio.device, gpus_per_task=_gpus_per_task_for_iris(iris))
+        )
+    with run_audio_sidecar(resolved_audio) as sidecar:
 
         def combined_check_alive() -> None:
             check_alive()
@@ -533,6 +548,7 @@ def _register_dashboard(
         has_chat_template=has_chat_template,
         endpoint=service.endpoint_name,
         streaming=streaming,
+        default_system_prompt=service.default_system_prompt,
         chat_template_protocol=protocol_for_chat_template(chat_template_content),
     )
     app = build_dashboard_app(
@@ -599,7 +615,10 @@ def run_iris_service(service: IrisServiceConfig) -> None:
         with _prepared_local_inference(service.model, service.engine, service.iris) as local_session:
             tensor_parallel_size = cast(int, local_session.tensor_parallel_size)
             # Start the co-located audio sidecar after vLLM/Levanter claims its GPU memory.
-            with _audio_sidecar_context(service.audio, local_session.check_alive) as (audio_base_url, check_alive):
+            with _audio_sidecar_context(service.audio, local_session.check_alive, iris=service.iris) as (
+                audio_base_url,
+                check_alive,
+            ):
                 with _register_dashboard(
                     service,
                     local_session.model,
@@ -661,7 +680,7 @@ def _ready_vllm_dashboard(
         tokenizer=model.tokenizer,
     )
     # Start the co-located audio sidecar only after vLLM finishes KV-cache and CUDA-graph setup.
-    with _audio_sidecar_context(service.audio, check_alive) as (audio_base_url, combined_check_alive):
+    with _audio_sidecar_context(service.audio, check_alive, iris=service.iris) as (audio_base_url, combined_check_alive):
         with _register_dashboard(
             service,
             running_model,
@@ -1011,7 +1030,7 @@ def _run_broker_worker(
     configure_logging()
     with (
         _prepared_local_inference(model, engine, iris) as local_session,
-        _audio_sidecar_context(audio, local_session.check_alive) as (audio_base_url, check_alive),
+        _audio_sidecar_context(audio, local_session.check_alive, iris=iris) as (audio_base_url, check_alive),
         _worker_auxiliary_endpoint(
             worker_id,
             local_session.model,

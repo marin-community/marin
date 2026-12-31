@@ -16,13 +16,13 @@ export function newId(): string {
   return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-export function newConversation(model: string): Conversation {
+export function newConversation(model: string, defaultSystem = ''): Conversation {
   const now = Date.now()
   return {
     id: newId(),
     title: '',
     model,
-    system: '',
+    system: defaultSystem,
     pythonTools: '',
     shellWorkspace: null,
     webSearch: false,

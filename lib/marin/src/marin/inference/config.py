@@ -277,51 +277,41 @@ class VllmCompilationCacheMode(StrEnum):
     CALLER_MANAGED = "caller_managed"
 
 
-class AudioTtsBackend(StrEnum):
-    """Supported TTS inference backends for the co-located audio sidecar."""
-
-    AUTO = "auto"
-    QWEN3_TTS = "qwen3_tts"
-    VOXCPM2 = "voxcpm2"
-    ZONOS3_MINI = "zonos3_mini"
-    KOKORO = "kokoro"
+DEFAULT_TTS_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+DEFAULT_AUDIO_DEVICE = "auto"
+DEFAULT_AUDIO_MAX_PENDING_TTS = 2
+DEFAULT_AUDIO_TTS_TARGET_RTF = 0.85
+DEFAULT_AUDIO_CPU_THREADS = 2
 
 
-DEFAULT_AUDIO_DEVICE = "cuda:0"
-
-
-def infer_tts_backend(model: str) -> AudioTtsBackend:
-    """Resolve the TTS backend from a Hugging Face repo ID or short name."""
-    lowered = model.lower()
-    if "qwen3-tts" in lowered or "qwen_tts" in lowered:
-        return AudioTtsBackend.QWEN3_TTS
-    if "voxcpm" in lowered:
-        return AudioTtsBackend.VOXCPM2
-    if "zonos3" in lowered or "zonos-3" in lowered:
-        return AudioTtsBackend.ZONOS3_MINI
-    if "kokoro" in lowered:
-        return AudioTtsBackend.KOKORO
-    raise ValueError(
-        f"Cannot infer TTS backend from model {model!r}; pass an explicit AudioTtsBackend "
-        f"({', '.join(b.value for b in AudioTtsBackend if b is not AudioTtsBackend.AUTO)})."
-    )
+def resolve_audio_device(device: str, *, gpus_per_task: int) -> str:
+    """Resolve ``auto`` to the last local GPU (off DP rank 0) when multiple GPUs are present."""
+    if device != "auto":
+        return device
+    if gpus_per_task > 1:
+        return f"cuda:{gpus_per_task - 1}"
+    if gpus_per_task == 1:
+        return "cuda:0"
+    return "cpu"
 
 
 @dataclass(frozen=True)
 class AudioSidecarConfig:
     """Configuration for the co-located OpenAI-compatible audio sidecar.
 
-    Runs inside the leader serving task (piggybacking on existing GPU headroom
-    or a spare GPU) so TTS and optional hosted STT share the dashboard origin
-    without requesting a separate GPU job.
+    Runs Qwen3-TTS CustomVoice (and optional hosted Whisper STT) inside the
+    leader serving task, piggybacking on existing GPU headroom so voice chat
+    shares the dashboard origin without requesting a separate GPU job.
     """
 
-    tts_model: str | None = None
-    tts_backend: AudioTtsBackend = AudioTtsBackend.AUTO
+    tts_model: str | None = DEFAULT_TTS_MODEL
     tts_voice: str | None = None
     stt_model: str | None = None
     device: str = DEFAULT_AUDIO_DEVICE
     startup_timeout_seconds: int = 600
+    max_pending_tts: int = DEFAULT_AUDIO_MAX_PENDING_TTS
+    tts_target_rtf: float | None = DEFAULT_AUDIO_TTS_TARGET_RTF
+    cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS
     extra_requirements: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -329,17 +319,12 @@ class AudioSidecarConfig:
             raise ValueError("AudioSidecarConfig requires at least one of tts_model or stt_model")
         if self.startup_timeout_seconds <= 0:
             raise ValueError("AudioSidecarConfig.startup_timeout_seconds must be positive")
-        if self.tts_model and self.tts_backend is AudioTtsBackend.AUTO:
-            # Fail fast on unrecognized models before submitting an Iris job.
-            infer_tts_backend(self.tts_model)
-
-    def resolved_tts_backend(self) -> AudioTtsBackend | None:
-        """Return the concrete TTS backend, or None when TTS is disabled."""
-        if not self.tts_model:
-            return None
-        if self.tts_backend is AudioTtsBackend.AUTO:
-            return infer_tts_backend(self.tts_model)
-        return self.tts_backend
+        if self.max_pending_tts < 1:
+            raise ValueError("AudioSidecarConfig.max_pending_tts must be at least 1")
+        if self.tts_target_rtf is not None and self.tts_target_rtf <= 0:
+            raise ValueError("AudioSidecarConfig.tts_target_rtf must be positive or None")
+        if self.cpu_threads < 1:
+            raise ValueError("AudioSidecarConfig.cpu_threads must be at least 1")
 
 
 @dataclass(frozen=True)

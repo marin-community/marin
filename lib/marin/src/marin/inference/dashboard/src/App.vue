@@ -91,8 +91,13 @@ onMounted(async () => {
 })
 
 // Base checkpoints without a chat template start in completion mode.
+// Apply a server-configured default system prompt to fresh empty conversations.
 watch(info, (loaded) => {
-  if (loaded && !userPickedMode.value) mode.value = loaded.has_chat_template ? 'chat' : 'completion'
+  if (!loaded) return
+  if (!userPickedMode.value) mode.value = loaded.has_chat_template ? 'chat' : 'completion'
+  if (loaded.default_system_prompt && !active.value.messages.length && !active.value.system) {
+    active.value.system = loaded.default_system_prompt
+  }
 })
 
 function pickMode(picked: 'chat' | 'compare' | 'completion') {
@@ -149,7 +154,7 @@ function persist() {
 
 function newConversation() {
   if (active.value.messages.length) persist()
-  active.value = createConversation(model.value)
+  active.value = createConversation(model.value, info.value?.default_system_prompt ?? '')
   showHistory.value = false
 }
 
@@ -162,13 +167,13 @@ function selectConversation(id: string) {
 function removeConversation(id: string) {
   conversations.value = conversations.value.filter((c) => c.id !== id)
   saveConversations(conversations.value)
-  if (active.value.id === id) active.value = createConversation(model.value)
+  if (active.value.id === id) active.value = createConversation(model.value, info.value?.default_system_prompt ?? '')
 }
 
 function clearHistory() {
   conversations.value = []
   saveConversations([])
-  active.value = createConversation(model.value)
+  active.value = createConversation(model.value, info.value?.default_system_prompt ?? '')
   showHistory.value = false
 }
 </script>

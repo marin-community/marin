@@ -31,6 +31,14 @@ export interface VoiceSettings {
   autoSendVoice: boolean
 }
 
+export function hasSavedVoiceSettings(): boolean {
+  try {
+    return localStorage.getItem(VOICE_SETTINGS_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
 export function loadVoiceSettings(): VoiceSettings {
   const defaults: VoiceSettings = {
     speakReplies: false,

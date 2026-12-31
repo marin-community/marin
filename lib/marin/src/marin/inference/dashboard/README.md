@@ -274,11 +274,17 @@ model can be used by voice.
   synthesized immediately so speech begins within the first sentence. Thinking
   blocks, tool calls, and fenced code blocks are skipped.
 - **Hosted TTS sidecar:** launch `marin-serve iris` (or `marin-serve local`)
-  with `--tts-model` (for example `openbmb/VoxCPM2` or
-  `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`) to run an isolated OpenAI-compatible
-  `/v1/audio/speech` sidecar on the leader task's existing GPU headroom (no
-  separate GPU job). The dashboard discovers hosted voices from `/info` and
-  routes requests at the same origin.
+  with `--tts` to run the default co-located Qwen3-TTS sidecar
+  (`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, Apache 2.0, CUDA-graph streaming via
+  `faster-qwen3-tts==0.3.2`) on the leader task's existing GPU headroom (no
+  separate GPU job). By default `--audio-device auto` places the sidecar on the
+  last local GPU (off DP rank 0), caps CPU threads to 2, limits pending requests
+  (`--max-pending-tts 2`), and paces steady-state chunks (`--tts-target-rtf 0.85`)
+  after a 1 s full-speed burst to limit contention with the served LLM. Evaluated
+  alternatives documented for future consideration: `openbmb/VoxCPM2` (Apache
+  2.0, 48 kHz native streaming, ~5-6 GiB VRAM) and `Zyphra/ZONOS3-Mini` (Apache
+  2.0, 44.1 kHz, 27 voices, non-streaming). The dashboard discovers hosted voices
+  from `/info` and routes requests at the same origin.
 - **Browser Kokoro fallback and barge-in:** when no hosted TTS sidecar is
   attached, the voice picker automatically falls back to browser-side
   Kokoro-82M (`onnx-community/Kokoro-82M-v1.0-ONNX`, pinned by commit SHA).

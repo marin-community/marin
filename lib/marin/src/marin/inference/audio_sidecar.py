@@ -25,7 +25,12 @@ from pathlib import Path
 import requests
 from rigging.timing import Deadline
 
-from marin.inference.config import WORKER_PYTHON_VERSION, AudioSidecarConfig, AudioTtsBackend
+from marin.inference.config import (
+    DEFAULT_AUDIO_CPU_THREADS,
+    WORKER_PYTHON_VERSION,
+    AudioSidecarConfig,
+    resolve_audio_device,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,21 +42,9 @@ _BASE_AUDIO_REQUIREMENTS: tuple[str, ...] = (
     "soundfile>=0.12",
 )
 
-_BACKEND_REQUIREMENTS: dict[AudioTtsBackend, tuple[str, ...]] = {
-    # Pin 0.3.2 (<0.4): 0.4+ requires transformers>=5.15 which breaks Qwen3TTSTokenizerV2Encoder.upsample.
-    AudioTtsBackend.QWEN3_TTS: ("faster-qwen3-tts==0.3.2", "torch"),
-    AudioTtsBackend.VOXCPM2: ("voxcpm", "torch"),
-    AudioTtsBackend.ZONOS3_MINI: (
-        "transformers @ git+https://github.com/huggingface/transformers.git",
-        "zyphra-textnorm",
-        "safetensors",
-        "accelerate",
-        "huggingface-hub",
-        "torch",
-        "torchaudio",
-    ),
-    AudioTtsBackend.KOKORO: ("kokoro>=0.9.4", "pip", "torch"),
-}
+# Pin faster-qwen3-tts==0.3.2 (<0.4): 0.4+ pulls transformers>=5.15, which breaks
+# Qwen3TTSTokenizerV2Encoder.upsample.
+_TTS_REQUIREMENTS: tuple[str, ...] = ("faster-qwen3-tts==0.3.2", "torch")
 
 _CUDA_PYTORCH_INDEX = "https://download.pytorch.org/whl/cu130"
 
@@ -89,9 +82,8 @@ def _pick_free_port(host: str) -> int:
 
 def _sidecar_requirements(config: AudioSidecarConfig) -> tuple[str, ...]:
     reqs: list[str] = list(_BASE_AUDIO_REQUIREMENTS)
-    backend = config.resolved_tts_backend()
-    if backend is not None:
-        reqs.extend(_BACKEND_REQUIREMENTS[backend])
+    if config.tts_model:
+        reqs.extend(_TTS_REQUIREMENTS)
     if config.stt_model:
         reqs.extend(_STT_REQUIREMENTS)
     reqs.extend(config.extra_requirements)
@@ -103,15 +95,37 @@ def _audio_server_script() -> Path:
     return Path(__file__).with_name("audio_server.py").resolve()
 
 
-def _subprocess_env_for_device(device: str) -> tuple[dict[str, str], str]:
-    """Pin CUDA_VISIBLE_DEVICES when a specific CUDA index is requested.
+def _detect_visible_gpu_count(env: dict[str, str]) -> int:
+    existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if existing:
+        return len([item.strip() for item in existing.split(",") if item.strip()])
+    try:
+        out = subprocess.check_output(["nvidia-smi", "--list-gpus"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        return len([line for line in out.splitlines() if line.strip()])
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return 0
+
+
+def _subprocess_env_for_device(
+    device: str,
+    *,
+    cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS,
+) -> tuple[dict[str, str], str]:
+    """Pin CUDA_VISIBLE_DEVICES and cap CPU threads for the co-located sidecar.
 
     Pinning at the process boundary guarantees the sidecar only ever touches
-    the single GPU assigned to it, remapped internally to ``cuda:0``.
+    the single GPU assigned to it (remapped internally to ``cuda:0``), and
+    capping OpenMP/BLAS threads keeps audio synthesis from contending with
+    vLLM workers and routers on the same host.
     """
     env = dict(os.environ)
-    if device.startswith("cuda:"):
-        index = device.split(":", 1)[1].strip()
+    thread_str = str(cpu_threads)
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env[var] = thread_str
+
+    resolved = resolve_audio_device(device, gpus_per_task=_detect_visible_gpu_count(env)) if device == "auto" else device
+    if resolved.startswith("cuda:"):
+        index = resolved.split(":", 1)[1].strip()
         if index.isdigit():
             existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
             if existing:
@@ -124,7 +138,7 @@ def _subprocess_env_for_device(device: str) -> tuple[dict[str, str], str]:
             else:
                 env["CUDA_VISIBLE_DEVICES"] = index
             return env, "cuda:0"
-    return env, device
+    return env, resolved
 
 
 def build_audio_sidecar_command(
@@ -145,10 +159,20 @@ def build_audio_sidecar_command(
     # -P prevents Python from prepending audio_server.py's directory (which contains
     # marin/inference/types.py) to sys.path and shadowing stdlib `types`.
     cmd.extend(["--", "python", "-P", str(_audio_server_script()), "--host", host, "--port", str(port)])
-    cmd.extend(["--device", effective_device])
-    backend = config.resolved_tts_backend()
-    if config.tts_model and backend is not None:
-        cmd.extend(["--tts-model", config.tts_model, "--tts-backend", backend.value])
+    cmd.extend(
+        [
+            "--device",
+            effective_device,
+            "--max-pending-tts",
+            str(config.max_pending_tts),
+            "--cpu-threads",
+            str(config.cpu_threads),
+        ]
+    )
+    if config.tts_target_rtf is not None:
+        cmd.extend(["--tts-target-rtf", str(config.tts_target_rtf)])
+    if config.tts_model:
+        cmd.extend(["--tts-model", config.tts_model])
     if config.tts_voice:
         cmd.extend(["--tts-voice", config.tts_voice])
     if config.stt_model:
@@ -180,16 +204,20 @@ def run_audio_sidecar(
 ) -> Iterator[RunningAudioSidecar]:
     """Start the co-located audio sidecar, wait until healthy, and clean up on exit."""
     listen_port = port if port is not None else _pick_free_port(host)
-    env, effective_device = _subprocess_env_for_device(config.device)
+    env, effective_device = _subprocess_env_for_device(config.device, cpu_threads=config.cpu_threads)
     cmd = build_audio_sidecar_command(config, host=host, port=listen_port, effective_device=effective_device)
     base_url = f"http://{host}:{listen_port}"
     logger.info(
-        "Starting audio sidecar on %s (tts=%s backend=%s stt=%s device=%s)",
+        "Starting audio sidecar on %s (tts=%s stt=%s device=%s cuda_visible=%s "
+        "max_pending=%d target_rtf=%s cpu_threads=%d)",
         base_url,
         config.tts_model,
-        config.resolved_tts_backend(),
         config.stt_model,
         config.device,
+        env.get("CUDA_VISIBLE_DEVICES", "unset"),
+        config.max_pending_tts,
+        config.tts_target_rtf,
+        config.cpu_threads,
     )
     process = subprocess.Popen(cmd, env=env, start_new_session=True)
     sidecar = RunningAudioSidecar(base_url=base_url, process=process, config=config)
