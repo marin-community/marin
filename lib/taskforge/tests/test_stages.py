@@ -769,7 +769,16 @@ def test_workspace_author_preflight_checks_manifest_against_private_resources(wo
     assert check_workspace_draft(good.task) == good.task
 
 
-async def test_workspace_invalid_control_revises_without_starting_a_grader_search(workpiece: Workpiece) -> None:
+@pytest.mark.parametrize(
+    ("control_grade", "feedback"),
+    [
+        (GradeResult(Outcome.INVALID_TASK, None, "invalid workspace manifest"), "invalid workspace manifest"),
+        (GradeResult(Outcome.GRADED, 0.0), "Control 0 violates its expected reward"),
+    ],
+)
+async def test_workspace_control_defect_revises_before_adversaries(
+    workpiece: Workpiece, control_grade: GradeResult, feedback: str
+) -> None:
     submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
     wp = workpiece.with_(submission=submission)
     setup = config()
@@ -779,20 +788,26 @@ async def test_workspace_invalid_control_revises_without_starting_a_grader_searc
     ctx = Context(log=EventLog())
     bundle = replace(resources(ctx), machines=ShellboxContext((IrisMachineFactory(),)))
 
-    async def bad_manifest(_: GradeCandidate) -> GradeResult:
-        return GradeResult(Outcome.INVALID_TASK, None, "invalid workspace manifest: missing private reference")
+    async def failed_control(_: GradeCandidate) -> GradeResult:
+        return control_grade
 
-    ctx.handle(GradeCandidate, bad_manifest)
+    ctx.handle(GradeCandidate, failed_control)
     result = (await validate(ctx, wp, setup, bundle)).result
     await ctx.drain()
 
     assert result.lowering_error is None, result.lowering_error
     assert len(result.controls) == len(submission.controls)
-    assert all(control.cause is Cause.INVALID_TASK for control in result.controls)
+    assert not result.controls[0].met
     assert not result.solver and not result.adversary
-    decision = default_review(wp.with_(evidence=(result,)), setup.band, setup.budget)
-    assert isinstance(decision, Modify)
-    assert any("missing private reference" in finding for finding in decision.findings)
+    incomplete_adversary = replace(
+        result,
+        solver=(TrialResult(0, GradeResult(Outcome.GRADED, 1.0)),),
+        adversary=(AdversaryResult("false_reject", AdversaryStatus.FAILED, (), ("Missing final claim",)),),
+    )
+    for evidence in (result, incomplete_adversary):
+        decision = default_review(wp.with_(evidence=(evidence,)), setup.band, setup.budget)
+        assert isinstance(decision, Modify)
+        assert feedback in decision.findings
 
 
 # Pilot 20261106d S/d34.strategy.segmentation/21: base64 resources exhausted the prompt.
