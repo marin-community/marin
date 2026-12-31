@@ -128,6 +128,39 @@ blocks += [
     ],
 ]
 
+R56 = ["mvb-d2048-5-simple", "mvb-d2048-6-sqrtd", "mvb-d2048-6b-pesafe"]
+r56 = wr.Runset(E, P, name="runs 5, 6, 6b", filters="Metric('Name') in [" + ", ".join(f"'{r}'" for r in R56) + "]")
+FIG = "https://raw.githubusercontent.com/marin-community/marin/e95f05e65f6accfb168acca3df8b9c4c86b3ac49/experiments/grug/fast_track/mvb_d2048_figs/final_query_r5_r6.png"
+blocks += [
+    wr.H2(text="Final AttnRes query: run 5 vs run 6"),
+    wr.MarkdownBlock(
+        text="Run 6 divides the AttnRes logits by sqrt(2048) = 45.25, so its effective query is the raw parameter / 45.25 "
+        "and the gradient with respect to the effective query is the logged gradient x 45.25. "
+        "`train/attn_res/query_norm_g64` already logs the effective norm in both runs, so the first panel below "
+        "compares them directly. The figure converts the parameter and gradient norms by hand.\n\n"
+        "- **Effective norm: nearly identical.** 0.213 vs 0.214 at step 14k, 0.239 vs 0.237 (6b) at step 18k. "
+        "Run 6 grew more slowly in the first 8k steps. Its raw parameter is about 45x larger "
+        "(9.8 vs 0.21 at step 14.6k).\n"
+        "- **Effective gradient: same order.** Run 6's is about 20% larger and noisier (median 0.73 vs 0.61 at step 14k).\n"
+        "- **The update speed is not the same.** Adam's update is scale-free, so a step of size LR on run 6's raw parameter moves "
+        "the effective query by LR / 45.25. With run 6's query LR at 1x vs run 5's 0.05x, run 6's effective query "
+        "moves 0.44x as fast as run 5's. Run 6 also has no weight decay on it.\n"
+        "- **The readouts differ.** At step 18.7k run 5 puts 0.39 on block 7 and 0.35 on the partial (current) block; "
+        "run 6b puts 0.40 on block 6, 0.33 on block 7 and 0.22 on the partial block. Run 6's entropy is lower "
+        "and its max weight is lower too (0.41 vs 0.43)."
+    ),
+    wr.Image(url=FIG, caption="Final AttnRes readout query, run 5 vs run 6 (6b from step 14,600), run 6 converted to the effective query."),
+    wr.PanelGrid(
+        runsets=[r56],
+        panels=[
+            wr.LinePlot(title="Effective final-query norm (logged)", y=["train/attn_res/query_norm_g64"], x="Step"),
+            wr.LinePlot(title="Final readout entropy", y=["train/attn_res/final_entropy"], x="Step"),
+            wr.LinePlot(title="Final readout max weight", y=["train/attn_res/final_max_weight"], x="Step"),
+        ],
+        custom_run_colors={"mvb-d2048-5-simple": "#2ca02c", "mvb-d2048-6-sqrtd": "#9467bd", "mvb-d2048-6b-pesafe": "#c5b0d5"},
+    ),
+]
+
 URL = "https://wandb.ai/marin-community/marin_moe/reports/mvb-d2048-Mochi-vs-Belay-runs-1-6--VmlldzoxODQ5MDU4Mw"
 report = wr.Report.from_url(URL)
 report.blocks = blocks
