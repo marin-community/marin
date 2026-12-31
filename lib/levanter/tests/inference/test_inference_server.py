@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
 from levanter.testing.helpers import skip_if_no_torch
 from levanter.testing.model_configs import llama_test_config
@@ -744,6 +745,37 @@ def test_vllm_unary_generation_returns_exact_token_ids_and_scores(grpc_channel):
     assert result.outputs.num_tokens == len(result.outputs.token_ids) == len(result.outputs.logprobs) == 2
     assert np.isfinite(result.outputs.logprobs).all()
     assert result.logprob_mode == pb.LOGPROB_MODE_BEHAVIOR
+
+
+def test_grpc_returns_unwarped_policy_scores(trainer_config, inference_server_config, generated_model_and_tokenizer):
+    model, tokenizer = generated_model_and_tokenizer
+    service = dataclasses.replace(inference_server_config.service, logprob_mode=LogprobMode.POLICY)
+    config = dataclasses.replace(inference_server_config, service=service)
+    with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
+        server = InferenceServer.create(config, jax.tree.map(jnp.zeros_like, model), tokenizer)
+    request = pb.GenerateRequest(
+        token_ids=pb.TokenIds(ids=[18, 7, 3, 18]),
+        temperature=0.7,
+        sampling=pb.RandomSampling(top_p=0.05, seed=17),
+        stopping=pb.StoppingCriteria(max_new_tokens=1),
+        response=pb.ResponseOptions(output_token_ids=True, output_logprobs=True),
+        expected_logprob_mode=pb.LOGPROB_MODE_POLICY,
+    )
+    with (
+        server.shutdown_on_exit(),
+        TestClient(server.app),
+        grpc.insecure_channel(f"{config.host}:{server.app.state.grpc_port}") as channel,
+    ):
+        stub = inference_pb2_grpc.InferenceStub(channel)
+        result = stub.Generate(request, timeout=30)
+        assert result.logprob_mode == pb.LOGPROB_MODE_POLICY
+        # Zero logits give a uniform policy over the entire vocabulary even after top-p narrows the sampler.
+        np.testing.assert_allclose(result.outputs.logprobs, [-np.log(model.Vocab.size)], atol=1e-5, rtol=0)
+
+        request.expected_logprob_mode = pb.LOGPROB_MODE_BEHAVIOR
+        with pytest.raises(grpc.RpcError) as mismatch:
+            stub.Generate(request, timeout=30)
+        assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
 
 def test_grpc_choices_keep_stop_sequences_and_indices(grpc_channel, test_client):
