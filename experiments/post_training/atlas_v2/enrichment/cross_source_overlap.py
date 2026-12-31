@@ -5,6 +5,7 @@
 
 from dataclasses import dataclass
 
+from taskcompendium.pipeline.fingerprints import normalized_prompt_text
 from taskcompendium.source_fingerprints import DuplicateLabel, PairVerdict
 
 from experiments.post_training.atlas_v2.db import AtlasDb
@@ -16,7 +17,6 @@ from experiments.post_training.atlas_v2.models import (
     sha256_bytes,
     slug,
 )
-from experiments.post_training.atlas_v2.stages.dedup import normalize_prompt
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 DEFAULT_EXACT_THRESHOLD = 0.5
@@ -90,7 +90,7 @@ def compute_cross_source_overlap(
             task_rows = store.read_parquet_verified(
                 dedup.output_ref["tasks_uri"], expected_sha256=dedup.output_ref["tasks_sha256"]
             )
-            hashes = {sha256_bytes(normalize_prompt(task["prompt"]).encode("utf-8")) for task in task_rows}
+            hashes = {sha256_bytes(normalized_prompt_text(task["prompt"]).encode("utf-8")) for task in task_rows}
         else:
             hashes = {r["normalized_prompt_sha256"] for r in fp_rows}
         prompt_sets[row.source_id] = hashes
