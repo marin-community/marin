@@ -147,7 +147,7 @@ CURRICULUM_EASY_TEST_IMPORTS = (
 CURRICULUM_EASY_GRADER_PACKAGES = replace(
     GRADER_PACKAGES,
     # The first PyArrow wheels with the Brotli fix shipped after the shared grader cutoff.
-    exclude_newer="2026-11-04",
+    exclude_newer_package={"pyarrow": "2026-11-04"},
     requirements=(
         *GRADER_PACKAGES.requirements,
         *CURRICULUM_EASY_TEST_IMPORTS,
