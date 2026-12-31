@@ -10,6 +10,7 @@ import logging
 import threading
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
 from types import MappingProxyType
 from typing import Any
@@ -1240,6 +1241,10 @@ def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
 
 
+TrialScope = Callable[[str], AbstractAsyncContextManager[None]]
+TrialWork = tuple[EvaluationCase, EvaluationProtocol, Selection, int, int, ModelTurn | None]
+
+
 async def run_evaluation(
     datasets: tuple[str, ...],
     output: str,
@@ -1256,6 +1261,7 @@ async def run_evaluation(
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
+    trial_scope: TrialScope | None = None,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
@@ -1269,6 +1275,7 @@ async def run_evaluation(
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     ``report_pending_trials`` receives the number of queued and running trials once selection is closed.
+    ``trial_scope`` holds a shared admission slot from attempt start through durable finish.
     """
     if not 0.0 <= max_infra_failure_fraction <= 1.0:
         raise ValueError(f"max_infra_failure_fraction must be in [0, 1], got {max_infra_failure_fraction}")
@@ -1345,9 +1352,7 @@ async def run_evaluation(
             lambda transaction: transaction.write_object(RUN_OBJECT, json.dumps(run, allow_nan=False).encode())
         )
 
-        queue: asyncio.Queue[tuple[EvaluationCase, EvaluationProtocol, Selection, int, int, ModelTurn | None] | None] = (
-            asyncio.Queue(maxsize=config.concurrency * 2)
-        )
+        queue: asyncio.Queue[TrialWork | None] = asyncio.Queue(maxsize=config.concurrency * 2)
         tally = _PassTally()
         pending_trials = 0
         selection_closed = False
@@ -1457,76 +1462,80 @@ async def run_evaluation(
             for _ in range(config.concurrency):
                 await queue.put(None)
 
+        async def consume_one(work: TrialWork) -> None:
+            case, protocol, selection, trial, retry, retry_turn = work
+            task = case.task
+            # Each lookup reads a source result blob; a worker thread lets the reads of concurrent attempts overlap.
+            stored = (
+                await asyncio.to_thread(responses.response, protocol.benchmark, case.item.source_row, trial)
+                if responses is not None
+                and retry_turn is None
+                and isinstance(case.item.operation, ChatGeneration | TextGeneration)
+                else None
+            )
+            seed = protocol.trials.seed_for(trial) if config.seed is None else config.seed + trial
+            attempt = Attempt(
+                dataset=selection.dataset,
+                task_id=task.id,
+                source_row=case.item.source_row,
+                trial=trial,
+                retry=retry,
+                phase=AttemptPhase.STARTED,
+                seed=seed,
+                outcome=None,
+                error=None,
+                result_blob=None,
+                prompt_tokens=None,
+                completion_tokens=None,
+            )
+            await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
+            # When partial sealing is enabled, do not let a small retry tail trip the repeated-error stop.
+            track_repeated = retry == 0 or max_infra_failure_fraction == 0.0
+            if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
+                assert likelihood is not None
+                tally.add(
+                    await _score_likelihood(
+                        case,
+                        protocol,
+                        likelihood,
+                        writer,
+                        attempt,
+                        config.limits.attempt_timeout,
+                        config.task_evidence,
+                        tokenizer,
+                        config.chat_template_kwargs,
+                        config.model.chat_template,
+                    ),
+                    track_repeated=track_repeated,
+                )
+                return
+            transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
+            assert transport is not None and selection.max_tokens is not None
+            scored = await _score_rollout(
+                case,
+                protocol,
+                config,
+                transport,
+                writer,
+                attempt,
+                selection.max_tokens,
+                machines=machines,
+                harnesses=harnesses,
+                task_secrets=task_secrets,
+                judge_connection=judge_connection,
+                retry_turn=retry_turn,
+                stored=stored,
+            )
+            tally.add(scored, track_repeated=track_repeated)
+            if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
+                tally.check_repeated()
+
         async def consume() -> None:
             while (work := await queue.get()) is not None:
-                case, protocol, selection, trial, retry, retry_turn = work
-                task = case.task
-                # Each lookup reads a source result blob; a worker thread lets the reads of concurrent attempts overlap.
-                stored = (
-                    await asyncio.to_thread(responses.response, protocol.benchmark, case.item.source_row, trial)
-                    if responses is not None
-                    and retry_turn is None
-                    and isinstance(case.item.operation, ChatGeneration | TextGeneration)
-                    else None
-                )
-                seed = protocol.trials.seed_for(trial) if config.seed is None else config.seed + trial
-                attempt = Attempt(
-                    dataset=selection.dataset,
-                    task_id=task.id,
-                    source_row=case.item.source_row,
-                    trial=trial,
-                    retry=retry,
-                    phase=AttemptPhase.STARTED,
-                    seed=seed,
-                    outcome=None,
-                    error=None,
-                    result_blob=None,
-                    prompt_tokens=None,
-                    completion_tokens=None,
-                )
-                await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
-                # When partial sealing is enabled, do not let a small retry tail trip the repeated-error stop.
-                track_repeated = retry == 0 or max_infra_failure_fraction == 0.0
-                if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
-                    assert likelihood is not None
-                    tally.add(
-                        await _score_likelihood(
-                            case,
-                            protocol,
-                            likelihood,
-                            writer,
-                            attempt,
-                            config.limits.attempt_timeout,
-                            config.task_evidence,
-                            tokenizer,
-                            config.chat_template_kwargs,
-                            config.model.chat_template,
-                        ),
-                        track_repeated=track_repeated,
-                    )
-                    await trial_finished()
-                    continue
-                transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
-                assert transport is not None and selection.max_tokens is not None
-                scored = await _score_rollout(
-                    case,
-                    protocol,
-                    config,
-                    transport,
-                    writer,
-                    attempt,
-                    selection.max_tokens,
-                    machines=machines,
-                    harnesses=harnesses,
-                    task_secrets=task_secrets,
-                    judge_connection=judge_connection,
-                    retry_turn=retry_turn,
-                    stored=stored,
-                )
-                tally.add(scored, track_repeated=track_repeated)
+                scope = trial_scope(work[0].task.id) if trial_scope is not None else nullcontext()
+                async with scope:
+                    await consume_one(work)
                 await trial_finished()
-                if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
-                    tally.check_repeated()
 
         async with asyncio.TaskGroup() as group:
             group.create_task(produce())

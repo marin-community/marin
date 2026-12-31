@@ -23,9 +23,11 @@ import os
 import re
 import shutil
 import threading
+from collections.abc import AsyncIterator, Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,7 +36,7 @@ from botocore.exceptions import ClientError
 from iris.client.client import iris_ctx
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts import shards
-from marin.rollouts.shard_queue import QueueEntry, TeacherQueue
+from marin.rollouts.shard_queue import Claim, QueueEntry, TeacherQueue
 from rigging import telemetry
 from rigging.filesystem.conditional_object import ConditionalObject, ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import default_worker_id
@@ -50,9 +52,10 @@ from experiments.seed_rollouts.agentic.runner import (
     QueueRow,
     resolve_endpoint,
     run_shard_row,
+    run_shard_row_async,
     sandbox_claimant_id,
 )
-from experiments.seed_rollouts.agentic.teachers import teachers
+from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.source_holds import (
     AGGREGATE_ONLY_SOURCES,
     SILICONGYM_ATLAS_POOL_REVISION,
@@ -172,11 +175,11 @@ def log_diagnostics(stop: threading.Event, state: dict) -> None:
         )
 
 
-def keep_claim_alive(claim, stop: threading.Event) -> None:
+def keep_claim_alive(claim: Claim, stop: threading.Event, refresh: Callable[[], None] | None = None) -> None:
     """Renew the claim's lease while its shard runs; the queue treats a stale claim as abandoned."""
     while not stop.wait(LEASE_REFRESH_SECONDS):
         try:
-            claim.refresh()
+            (refresh or claim.refresh)()
         except Exception as error:  # a lost lease ends the shard's completion, not the process
             logger.warning("Lost the lease on %s while refreshing: %s", claim.shard_id, error)
             return
@@ -265,34 +268,35 @@ def covered_queue_shards(queue: TeacherQueue, receipt: dict, region: str) -> fro
     return frozenset(coverage["covered_shards"])
 
 
-def run_worker(
-    arguments,
-    teacher,
-    queue,
-    endpoint,
-    shard_concurrency: int,
-    worker: int,
-    rounds: int,
-    state: dict,
+class TrialScheduling(StrEnum):
+    BATCHED = "batched"
+    CONTINUOUS = "continuous"
+
+
+def claim_next_shard(
+    arguments: argparse.Namespace,
+    queue: TeacherQueue,
+    claimant: str,
     covered_shards: frozenset[str],
     source_pins: dict[str, SourcePin],
     canonical_shards: dict[str, int],
-    sandbox_demand: SandboxDemand | None = None,
-) -> int:
-    """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
-    finished = 0
-    claimant = str(iris_ctx().job_id)
+    *,
+    skip: Collection[str] = (),
+    exclusive_pool_keys: bool = False,
+) -> Claim | None:
+    """Claim the next shard under the regional source holds and canonical ordering."""
     sources = frozenset(arguments.only_source)
     source_order = {source: index for index, source in enumerate(arguments.only_source)}
 
-    preferred_sources: frozenset[str] = frozenset()
-    held_sources: frozenset[str] = frozenset()
+    preferred_sources, held_sources = read_matrix_source_priority(arguments.out_root)
+    excluded = set(skip)
 
     def eligible(entry: QueueEntry) -> bool:
         source = str(entry.row.get("source") or "")
         pin = source_pins.get(source)
         return (
             entry.shard_id not in covered_shards
+            and entry.shard_id not in excluded
             and (not sources or source in sources)
             and (
                 not arguments.release_prefix
@@ -315,13 +319,8 @@ def run_worker(
             return int(entry.row.get("hublot_state") != "partial")
         return source_order.get(str(entry.row.get("source")), len(source_order))
 
-    skipped_shards = set()
-    while rounds <= 0 or finished < rounds:
-        if stop_requested(arguments):
-            logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
-            break
-        preferred_sources, held_sources = read_matrix_source_priority(arguments.out_root)
-        ordering = priority if arguments.prioritize_sources or arguments.release_prefix else None
+    ordering = priority if arguments.prioritize_sources or arguments.release_prefix else None
+    while True:
         claim = None
         if preferred_sources and (not sources or sources & preferred_sources):
             claim = queue.claim_next(
@@ -329,22 +328,51 @@ def run_worker(
                 eligible=lambda entry, preferred=preferred_sources: entry.row.get("source") in preferred
                 and eligible(entry),
                 priority=ordering,
+                exclusive_pool_keys=exclusive_pool_keys,
             )
         if claim is None:
-            filter_sources = sources or covered_shards or source_pins or arguments.release_prefix or held_sources
-            claim = queue.claim_next(owner=claimant, eligible=eligible if filter_sources else None, priority=ordering)
+            filter_sources = (
+                sources or covered_shards or source_pins or arguments.release_prefix or held_sources or excluded
+            )
+            claim = queue.claim_next(
+                owner=claimant,
+                eligible=eligible if filter_sources else None,
+                priority=ordering,
+                exclusive_pool_keys=exclusive_pool_keys,
+            )
+        if claim is None or not should_skip(
+            claim.row, allow_blocked=arguments.allow_blocked_source, region=arguments.region, held_sources=held_sources
+        ):
+            return claim
+        claim.release()
+        excluded.add(claim.shard_id)
+
+
+def run_worker(
+    arguments,
+    teacher,
+    queue,
+    endpoint,
+    shard_concurrency: int,
+    worker: int,
+    rounds: int,
+    state: dict,
+    covered_shards: frozenset[str],
+    source_pins: dict[str, SourcePin],
+    canonical_shards: dict[str, int],
+    sandbox_demand: SandboxDemand | None = None,
+) -> int:
+    """Keep claiming until the queue is empty, a stop marker appears, or this worker has had its rounds."""
+    finished = 0
+    claimant = str(iris_ctx().job_id)
+    while rounds <= 0 or finished < rounds:
+        if stop_requested(arguments):
+            logger.info("%s: worker %d saw the stop marker and stops claiming", arguments.teacher, worker)
+            break
+        claim = claim_next_shard(arguments, queue, claimant, covered_shards, source_pins, canonical_shards)
         if claim is None:
             break
         logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
-        if should_skip(
-            claim.row, allow_blocked=arguments.allow_blocked_source, region=arguments.region, held_sources=held_sources
-        ):
-            logger.warning("%s: worker %d skipped %s from a blocked source", arguments.teacher, worker, claim.shard_id)
-            claim.release()
-            if claim.shard_id in skipped_shards:
-                break
-            skipped_shards.add(claim.shard_id)
-            continue
         state["shards"].add(claim.shard_id)
         stop = threading.Event()
         refresher = threading.Thread(target=keep_claim_alive, args=(claim, stop), daemon=True)
@@ -394,6 +422,135 @@ def run_worker(
     if sandbox_demand is not None:
         sandbox_demand.release_unused(worker, 0)
     return finished
+
+
+async def run_continuous(
+    arguments: argparse.Namespace,
+    teacher: Teacher,
+    queue: TeacherQueue,
+    endpoint: str,
+    state: dict,
+    covered_shards: frozenset[str],
+    source_pins: dict[str, SourcePin],
+    canonical_shards: dict[str, int],
+    sandbox_demand: SandboxDemand | None,
+) -> int:
+    """Feed a shared pool of trial slots while completed shards pack independently."""
+    claimant = str(iris_ctx().job_id)
+    width = arguments.concurrency
+    slots = asyncio.BoundedSemaphore(width)
+    changed = asyncio.Event()
+    pending: dict[str, int | None] = {}
+    tried: set[str] = set()
+    failures: list[Exception] = []
+    accepting = True
+    completed = 0
+
+    async def run_claim(claim: Claim, worker: int) -> None:
+        nonlocal completed
+        shard_id = claim.shard_id
+        stop = threading.Event()
+        renewal = threading.Lock()
+
+        def verify() -> None:
+            with renewal:
+                claim.refresh()
+
+        @asynccontextmanager
+        async def trial_scope(_key: str) -> AsyncIterator[None]:
+            async with slots:
+                await asyncio.to_thread(verify)
+                yield
+
+        async def record_pending(count: int) -> None:
+            pending[shard_id] = count
+            changed.set()
+
+        fresher = threading.Thread(target=keep_claim_alive, args=(claim, stop, verify), daemon=True)
+        fresher.start()
+        try:
+            plan_row = dict(claim.row)
+            if arguments.sandbox_org:
+                plan_row["sandbox_org"] = arguments.sandbox_org
+            row = QueueRow(
+                shard=shards.ShardRow.model_validate(plan_row),
+                pass_number=int(plan_row.get("pass", 0)),
+                queue_position=int(plan_row.get("queue_position", 0)),
+            )
+            backend = str(plan_row.get("backend", arguments.backend))
+            entry = await run_shard_row_async(
+                row,
+                teacher=teacher,
+                concurrency=shard_concurrency_for(plan_row, width, backend),
+                endpoint_name=arguments.endpoint,
+                out_root=arguments.out_root,
+                endpoint=endpoint,
+                backend=backend,
+                claimant=claimant,
+                accept_observed_egress=arguments.accept_observed_egress,
+                report_pending_trials=record_pending,
+                trial_scope=trial_scope,
+                verify_claim=verify,
+            )
+            stop.set()
+            await asyncio.to_thread(fresher.join)
+            rows = int(entry.get("rows_written") or 0)
+            tasks = int(entry.get("tasks") or len(claim.row.get("task_keys") or ()))
+            status = "complete" if entry.get("state") == "complete" and not should_release(entry, tasks) else "partial"
+            await asyncio.to_thread(
+                queue.complete,
+                claim,
+                rollout_parquet=f"{arguments.out_root.rstrip('/')}/rollouts/{shard_id}.parquet",
+                rows_written=rows,
+                region=arguments.region,
+                state=status,
+            )
+            completed += 1
+        except Exception as error:
+            logger.exception("Continuous worker %d could not complete shard %s", worker, shard_id)
+            failures.append(error)
+        finally:
+            stop.set()
+            await asyncio.to_thread(fresher.join)
+            pending.pop(shard_id)
+            state["shards"].discard(shard_id)
+            changed.set()
+
+    async with asyncio.TaskGroup() as workers:
+        while accepting or pending:
+            changed.clear()
+            remaining = sum(width if count is None else count for count in pending.values())
+            if accepting and (failures or await asyncio.to_thread(stop_requested, arguments)):
+                accepting = False
+            if accepting and None not in pending.values() and remaining <= width * 2:
+                claim = await asyncio.to_thread(
+                    claim_next_shard,
+                    arguments,
+                    queue,
+                    claimant,
+                    covered_shards,
+                    source_pins,
+                    canonical_shards,
+                    skip=tried,
+                    exclusive_pool_keys=True,
+                )
+                if claim is None:
+                    accepting = False
+                else:
+                    worker = len(tried)
+                    tried.add(claim.shard_id)
+                    pending[claim.shard_id] = None
+                    state["shards"].add(claim.shard_id)
+                    logger.info("%s: worker %d claimed %s", arguments.teacher, worker, claim.shard_id)
+                    workers.create_task(run_claim(claim, worker))
+                    continue
+            if not accepting and sandbox_demand is not None:
+                await sandbox_demand.report(0, min(width, remaining))
+            if pending:
+                await changed.wait()
+    if failures:
+        raise ExceptionGroup("Continuous shard claims failed after draining live trials", failures)
+    return completed
 
 
 def pinned_bundle_digest(source: StoragePath, install_key: str, agent: str) -> str:
@@ -456,6 +613,7 @@ def main() -> None:
     parser.add_argument(
         "--opencode-bundle", help="Prebuilt OpenCode bundle URI ending in <install-key>/<sha256>.tar.gz."
     )
+    parser.add_argument("--trial-scheduling", type=TrialScheduling, default=TrialScheduling.BATCHED)
     parser.add_argument("--concurrency", type=int, required=True, help="Sandboxes in flight in this root.")
     parser.add_argument(
         "--shards-in-flight",
@@ -487,8 +645,16 @@ def main() -> None:
     parser.add_argument("--wait-endpoint", type=float, default=1800, help="Seconds to wait for the endpoint.")
 
     arguments = parser.parse_args()
-    if arguments.report_sandbox_demand and not (
-        1 <= arguments.shards_in_flight <= arguments.concurrency and arguments.max_shards == arguments.shards_in_flight
+    continuous = arguments.trial_scheduling is TrialScheduling.CONTINUOUS
+    if continuous and (arguments.shards_in_flight != 1 or arguments.max_shards is not None):
+        parser.error("Continuous scheduling uses one trial slot pool and drains at the canonical queue boundary")
+    if (
+        arguments.report_sandbox_demand
+        and not continuous
+        and not (
+            1 <= arguments.shards_in_flight <= arguments.concurrency
+            and arguments.max_shards == arguments.shards_in_flight
+        )
     ):
         parser.error("Sandbox demand reporting requires exactly one shard per worker within the reserved concurrency")
     source_pins = {source: SourcePin(source, revision, prefix) for source, revision, prefix in arguments.source_pin}
@@ -549,25 +715,40 @@ def main() -> None:
         if arguments.opencode_bundle:
             directory = resources.enter_context(TemporaryDirectory(prefix="seed155-opencode-"))
             configure_opencode_bundle(StoragePath(arguments.opencode_bundle), Path(directory))
-        outcomes = [
-            pool.submit(
-                run_worker,
-                arguments,
-                teacher,
-                queues[worker],
-                endpoint,
-                worker_widths[worker],
-                worker,
-                rounds,
-                diagnostics,
-                covered_shards,
-                source_pins,
-                canonical_shards,
-                sandbox_demand,
+        if continuous:
+            total = asyncio.run(
+                run_continuous(
+                    arguments,
+                    teacher,
+                    queues[0],
+                    endpoint,
+                    diagnostics,
+                    covered_shards,
+                    source_pins,
+                    canonical_shards,
+                    sandbox_demand,
+                )
             )
-            for worker in range(shards_in_flight)
-        ]
-        total = sum(outcome.result() for outcome in outcomes)
+        else:
+            outcomes = [
+                pool.submit(
+                    run_worker,
+                    arguments,
+                    teacher,
+                    queues[worker],
+                    endpoint,
+                    worker_widths[worker],
+                    worker,
+                    rounds,
+                    diagnostics,
+                    covered_shards,
+                    source_pins,
+                    canonical_shards,
+                    sandbox_demand,
+                )
+                for worker in range(shards_in_flight)
+            ]
+            total = sum(outcome.result() for outcome in outcomes)
     logger.info("%s: finished %d shards across %d workers", arguments.teacher, total, shards_in_flight)
 
 

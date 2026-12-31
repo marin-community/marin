@@ -349,7 +349,8 @@
         "endpoint": "/serve/teacher-mistral-rno-0205",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "trial_scheduling": "continuous"
       },
       {
         "name": "mistral-east",

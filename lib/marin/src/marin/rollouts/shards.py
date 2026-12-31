@@ -34,6 +34,7 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, Resourc
 from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from rigging.filesystem.conditional_object import ConditionalObject, conditional_object
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret, require_secret
 from rigging.timing import Duration
@@ -113,6 +114,7 @@ from marin.rollouts.evaluation import (
     EvaluationInfrastructureError,
     EvaluationRunConfig,
     HarnessFactory,
+    TrialScope,
     run_evaluation,
 )
 from marin.rollouts.task_modes import TaskMode, require_task_mode
@@ -939,6 +941,40 @@ def build_cases(
     return cases
 
 
+def recover_unpacked_shard(
+    pointer: ConditionalObject,
+    *,
+    archive_root: str,
+    shard: ShardRow,
+    seed_rows: Mapping[str, Mapping[str, Any]],
+    rollout_parquet: str,
+    training_exclusion: Callable[[Mapping[str, Any], Mapping[str, Any]], str | None] | None,
+) -> str | None:
+    """Carry committed keys forward when a restarted claimant uses a different run configuration."""
+    previous = pointer.read()
+    if previous is None:
+        return None
+    identity = previous.data.decode()
+    if re.fullmatch(r"[a-f0-9]{64}", identity) is None:
+        raise ValueError(f"Invalid archive identity for shard {shard.shard_id}")
+    archive = StoragePath(archive_root) / identity
+    if not archive.exists():
+        return previous.version
+    done = written_task_keys(rollout_parquet)
+    rows = [
+        row
+        for row in collect_rollout_rows(
+            str(archive), shard=shard, seed_rows=seed_rows, run_id=identity, training_exclusion=training_exclusion
+        )
+        if row["pool_task_key"] not in done and row["outcome"] not in RETRYABLE_OUTCOMES
+    ]
+    if rows:
+        write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
+        pack_shard_evidence(str(archive), archive_root=archive_root, shard=shard, seed_rows=seed_rows)
+        logger.info("Shard %s resumed %d committed keys", shard.shard_id, len(rows))
+    return previous.version
+
+
 async def run_shard(
     shard: ShardRow,
     *,
@@ -954,6 +990,8 @@ async def run_shard(
     judge_connection: JudgeConnection | None = None,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
     training_exclusion: Callable[[Mapping[str, Any], Mapping[str, Any]], str | None] | None = None,
+    trial_scope: TrialScope | None = None,
+    verify_claim: Callable[[], None] | None = None,
 ) -> None:
     """Run the shard's unwritten tasks and rewrite its parquet from the archive.
 
@@ -965,17 +1003,35 @@ async def run_shard(
             f"Shard {shard.shard_id} assigns teacher {shard.teacher} at {shard.teacher_revision}, "
             f"but the run config serves {config.model.name} at {config.model.revision}"
         )
-    seed_rows = read_seed_rows(shard.pool, shard.task_keys)
-    done = written_task_keys(rollout_parquet)
+    seed_rows = await asyncio.to_thread(read_seed_rows, shard.pool, shard.task_keys)
+    pointer = conditional_object(str(StoragePath(archive_root) / shard.shard_id / "unpacked-run.json"))
+    if verify_claim is not None:
+        await asyncio.to_thread(verify_claim)
+    pointer_version = await asyncio.to_thread(
+        recover_unpacked_shard,
+        pointer,
+        archive_root=archive_root,
+        shard=shard,
+        seed_rows=seed_rows,
+        rollout_parquet=rollout_parquet,
+        training_exclusion=training_exclusion,
+    )
+    done = await asyncio.to_thread(written_task_keys, rollout_parquet)
     pending = [task_key for task_key in shard.task_keys if task_key not in done]
     if not pending:
         logger.info("Shard %s is complete: %d tasks written", shard.shard_id, len(shard.task_keys))
         return
     protocol = shard_protocol(shard)
-    cases = build_cases(shard, seed_rows, config=config, task_keys=pending)
+    cases = await asyncio.to_thread(build_cases, shard, seed_rows, config=config, task_keys=pending)
     identity = shard_identity(shard, pending, protocol, config)
-    corpus = shard_corpus(str(StoragePath(corpus_root) / identity), cases, protocol, shard=shard)
+    corpus = await asyncio.to_thread(
+        shard_corpus, str(StoragePath(corpus_root) / identity), cases, protocol, shard=shard
+    )
     archive = str(StoragePath(archive_root) / identity)
+    if trial_scope is not None or pointer_version is not None:
+        if verify_claim is not None:
+            await asyncio.to_thread(verify_claim)
+        await asyncio.to_thread(pointer.write, identity.encode(), expected_version=pointer_version)
     failure: EvaluationInfrastructureError | None = None
     try:
         await run_evaluation(
@@ -991,28 +1047,35 @@ async def run_shard(
             final_pass=True,
             max_infra_failure_fraction=1.0,
             report_pending_trials=report_pending_trials,
+            trial_scope=trial_scope,
         )
     except EvaluationInfrastructureError as error:
         # A pass with failures still records what finished; the failed tasks stay pending for a later shard.
         failure = error
-    rows = collect_rollout_rows(
-        archive, shard=shard, seed_rows=seed_rows, run_id=identity, training_exclusion=training_exclusion
-    )
-    write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
-    attempts = 0
-    if StoragePath(archive).exists():
-        # The shard's packed object keeps every finished attempt, so the per-attempt archive is dropped
-        # once its rows are written and a shard's object count no longer grows with its rollouts.
-        attempts = pack_shard_evidence(archive, archive_root=archive_root, shard=shard, seed_rows=seed_rows)
-        StoragePath(archive).rmtree()
-    logger.info(
-        "Shard %s wrote %d of %d tasks and %d packed attempts: %s",
-        shard.shard_id,
-        len(rows),
-        len(pending),
-        attempts,
-        rollout_summary(rows),
-    )
+
+    def pack() -> None:
+        if verify_claim is not None:
+            verify_claim()
+        rows = collect_rollout_rows(
+            archive, shard=shard, seed_rows=seed_rows, run_id=identity, training_exclusion=training_exclusion
+        )
+        write_rollout_parquet(rollout_parquet, merge_rollout_rows(rollout_parquet, rows))
+        attempts = 0
+        if StoragePath(archive).exists():
+            # The shard's packed object keeps every finished attempt, so the per-attempt archive is dropped
+            # once its rows are written and a shard's object count no longer grows with its rollouts.
+            attempts = pack_shard_evidence(archive, archive_root=archive_root, shard=shard, seed_rows=seed_rows)
+            StoragePath(archive).rmtree()
+        logger.info(
+            "Shard %s wrote %d of %d tasks and %d packed attempts: %s",
+            shard.shard_id,
+            len(rows),
+            len(pending),
+            attempts,
+            rollout_summary(rows),
+        )
+
+    await asyncio.to_thread(pack)
     if failure is not None:
         raise failure
 

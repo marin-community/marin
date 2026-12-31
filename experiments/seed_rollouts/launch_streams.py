@@ -135,6 +135,7 @@ def queue_entrypoint(entry: dict) -> list[str]:
         str(int(entry.get("shards_in_flight", 2))),
         *(["--max-shards", str(int(max_shards))] if max_shards is not None else []),
         *(["--report-sandbox-demand"] if entry.get("report_sandbox_demand") else []),
+        *(["--trial-scheduling", entry["trial_scheduling"]] if entry.get("trial_scheduling") else []),
         *(["--discard-receipt-root", entry["discard_receipt_root"]] if entry.get("discard_receipt_root") else []),
         *(arg for source in entry.get("only_sources", ()) for arg in ("--only-source", source)),
         *(["--pi-bundle", entry["pi_bundle"]] if entry.get("pi_bundle") else []),

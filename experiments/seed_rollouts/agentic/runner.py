@@ -42,6 +42,7 @@ from marin.rollouts.evaluation import (
     HarnessFactory,
     JudgeIdentity,
     ModelIdentity,
+    TrialScope,
 )
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -346,7 +347,7 @@ def written_rows(rollout_parquet: str) -> list[dict[str, Any]]:
         return pq.read_table(handle).to_pylist()
 
 
-def run_one(
+async def run_one(
     queue_row: QueueRow,
     *,
     teacher: Teacher,
@@ -361,6 +362,8 @@ def run_one(
     accept_observed_egress: bool = False,
     claimant: str | None = None,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
+    trial_scope: TrialScope | None = None,
+    verify_claim: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Run one shard to its current end and report what it wrote."""
     shard = queue_row.shard
@@ -377,7 +380,8 @@ def run_one(
             max_tokens=max_tokens,
         )
     )
-    tokenizer = load_tokenizer(
+    tokenizer = await asyncio.to_thread(
+        load_tokenizer,
         config.model.tokenizer,
         revision=config.model.tokenizer_revision,
         trust_remote_code=teacher.trust_remote_code,
@@ -458,10 +462,12 @@ def run_one(
                 judge_connection=judge_conn,
                 report_pending_trials=report_pending_trials,
                 training_exclusion=pack_training_exclusion,
+                trial_scope=trial_scope,
+                verify_claim=verify_claim,
             )
 
     try:
-        asyncio.run(run())
+        await run()
     except EvaluationInfrastructureError as error:
         # A shard that finished some tasks keeps them; the rest retry in a later shard.
         failure = error
@@ -470,7 +476,7 @@ def run_one(
         # that cannot serve a harness at all must not take its whole queue down with it.
         logger.exception("Shard %s raised out of its pass", shard.shard_id)
         failure = error
-    rows = written_rows(rollout_parquet)
+    rows = await asyncio.to_thread(written_rows, rollout_parquet)
     completed_rows = sum(1 for row in rows if row.get("outcome") not in shards.RETRYABLE_OUTCOMES)
     complete = completed_rows == len(shard.task_keys) and failure is None
     return {
@@ -603,7 +609,7 @@ def main() -> None:
             return
 
 
-def run_shard_row(
+async def run_shard_row_async(
     queue_row: QueueRow,
     *,
     teacher: Teacher,
@@ -615,6 +621,8 @@ def run_shard_row(
     accept_observed_egress: bool = False,
     claimant: str | None = None,
     report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
+    trial_scope: TrialScope | None = None,
+    verify_claim: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Record a shard as running, run it, and record what it produced."""
     shard = queue_row.shard
@@ -623,7 +631,8 @@ def run_shard_row(
     owner = claimant or current_root()
     if shard.sandbox_org not in SANDBOX_ORG_KEYS:
         raise ValueError(f"Shard {shard.shard_id} names no sandbox account")
-    write_ledger(
+    await asyncio.to_thread(
+        write_ledger,
         out_root,
         {
             "shard_id": shard.shard_id,
@@ -636,7 +645,7 @@ def run_shard_row(
         },
     )
     root = out_root.rstrip("/")
-    entry = run_one(
+    entry = await run_one(
         queue_row,
         teacher=teacher,
         org=shard.sandbox_org,
@@ -650,11 +659,43 @@ def run_shard_row(
         accept_observed_egress=accept_observed_egress,
         claimant=claimant,
         report_pending_trials=report_pending_trials,
+        trial_scope=trial_scope,
+        verify_claim=verify_claim,
     )
     entry["root"] = owner
-    write_ledger(out_root, entry)
+    await asyncio.to_thread(write_ledger, out_root, entry)
     print(json.dumps(entry, sort_keys=True), flush=True)
     return entry
+
+
+def run_shard_row(
+    queue_row: QueueRow,
+    *,
+    teacher: Teacher,
+    concurrency: int,
+    endpoint_name: str,
+    out_root: str,
+    endpoint: str,
+    backend: str = "daytona",
+    accept_observed_egress: bool = False,
+    claimant: str | None = None,
+    report_pending_trials: Callable[[int], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    """Run a shard with its own trial slots."""
+    return asyncio.run(
+        run_shard_row_async(
+            queue_row,
+            teacher=teacher,
+            concurrency=concurrency,
+            endpoint_name=endpoint_name,
+            out_root=out_root,
+            endpoint=endpoint,
+            backend=backend,
+            accept_observed_egress=accept_observed_egress,
+            claimant=claimant,
+            report_pending_trials=report_pending_trials,
+        )
+    )
 
 
 if __name__ == "__main__":

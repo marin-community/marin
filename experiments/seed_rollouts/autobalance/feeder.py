@@ -55,6 +55,7 @@ from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 from experiments.seed_rollouts.agentic.daytona_discards import DISCARD_RUNNER, read_discards
 from experiments.seed_rollouts.agentic.queue_runner import (
     SourcePin,
+    TrialScheduling,
     covered_queue_shards,
     read_matrix_source_priority,
     sandbox_demand_path,
@@ -162,6 +163,7 @@ class Route:
     fallback_min_concurrency: int | None = None
     max_starts_per_pass: int = 1
     shards_per_claimant: int = 1
+    trial_scheduling: TrialScheduling = TrialScheduling.BATCHED
 
     def __post_init__(self) -> None:
         if self.max_starts_per_pass < 1:
@@ -909,8 +911,9 @@ def start_stream(
     sources: tuple[str, ...],
     handoff: str | None,
     *,
-    shard_count: int = 1,
+    shard_count: int | None = 1,
 ) -> str:
+    continuous = route.trial_scheduling == TrialScheduling.CONTINUOUS and shard_count is None
     command = queue_entrypoint(
         {
             **common,
@@ -925,7 +928,8 @@ def start_stream(
             "prioritize_sources": True,
             "route_stop_marker": handoff,
             "max_shards": shard_count,
-            "shards_in_flight": shard_count,
+            "shards_in_flight": 1 if continuous else shard_count,
+            "trial_scheduling": TrialScheduling.CONTINUOUS if continuous else TrialScheduling.BATCHED,
             "report_sandbox_demand": True,
         },
     )
@@ -1609,6 +1613,11 @@ def run_pass(
         shard_count = 1
         if shard_limit is None and runway.release_prefix is not None:
             shard_count = max(1, min(concurrency, route.shards_per_claimant, remaining_shards))
+        continuous = (
+            route.trial_scheduling == TrialScheduling.CONTINUOUS
+            and shard_limit is None
+            and runway.root == config["queue_root"]
+        )
         available[account] -= concurrency
         queue_starts[queue_id] += shard_count
         action = {
@@ -1621,7 +1630,8 @@ def run_pass(
             "account": account,
             "concurrency": concurrency,
             "pi_bundle": route.pi_bundle,
-            "shard_limit": shard_count,
+            "shard_limit": None if continuous else shard_count,
+            "trial_scheduling": TrialScheduling.CONTINUOUS if continuous else TrialScheduling.BATCHED,
             "leased_before_submit": runway.all_leases,
             "unclaimed_tasks": runway.unclaimed_tasks,
             "reason": decision.reason,
@@ -1653,7 +1663,7 @@ def run_pass(
                 },
                 runway.sources,
                 str(handoff_marker) if route.handoff else None,
-                shard_count=shard_count,
+                shard_count=None if continuous else shard_count,
             )
             action["root"] = root
             launched.append(root)

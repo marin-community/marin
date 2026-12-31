@@ -3,6 +3,7 @@
 
 """The seed-task shard driver keeps the pool's environment and resumes only unwritten task ids."""
 
+import asyncio
 import base64
 import json
 import sys
@@ -580,6 +581,79 @@ async def test_a_text_shard_writes_its_parquet_and_skips_written_ids(tmp_path):
         "fixture:c",
     ]
     assert [path.name for path in (tmp_path / "archive").iterdir()] == ["fixture-source-1"]
+
+
+@pytest.mark.asyncio
+async def test_continuous_shard_recovers_finished_key_after_claimant_width_changes(tmp_path):
+    grader = verifyit_package(ExactSpec(expected=("hello",))).grader.model_dump_json()
+    pool = write_pool(
+        tmp_path / "pool.parquet", [pool_row(key) | {"GRADER": grader} for key in ("fixture:a", "fixture:b")]
+    )
+    fixture = shard(pool, ("fixture:a", "fixture:b"))
+    output = str(tmp_path / "rollouts" / "fixture-source-1.parquet")
+    archive = str(tmp_path / "archive")
+    corpus = str(tmp_path / "corpus")
+    committed = asyncio.Event()
+    unfinished = asyncio.Event()
+
+    @asynccontextmanager
+    async def scope(_key):
+        yield
+
+    async def count(pending):
+        if pending == 1:
+            committed.set()
+
+    async def first_model(request):
+        if "fixture:b" in request.messages[-1]["content"]:
+            await unfinished.wait()
+        return await constant_reply(request)
+
+    async with ShellboxContext(()) as machines:
+        first = asyncio.create_task(
+            shards.run_shard(
+                fixture,
+                corpus_root=corpus,
+                archive_root=archive,
+                rollout_parquet=output,
+                config=run_config().model_copy(update={"concurrency": 1}),
+                model=first_model,
+                machines=machines,
+                completion_model=first_model,
+                trial_scope=scope,
+                report_pending_trials=count,
+            )
+        )
+        await committed.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    assert not Path(output).exists()
+    sent = []
+
+    async def replacement_model(request):
+        sent.append(request.messages[-1]["content"])
+        return await constant_reply(request)
+
+    async with ShellboxContext(()) as machines:
+        await shards.run_shard(
+            fixture,
+            corpus_root=corpus,
+            archive_root=archive,
+            rollout_parquet=output,
+            config=run_config().model_copy(update={"concurrency": 2}),
+            model=replacement_model,
+            machines=machines,
+            completion_model=replacement_model,
+            trial_scope=scope,
+        )
+    assert len(sent) == 1 and "fixture:b" in sent[0]
+    assert [(row["pool_task_key"], row["grade"]) for row in pq.read_table(output).to_pylist()] == [
+        ("fixture:a", 1.0),
+        ("fixture:b", 1.0),
+    ]
+    evidence = pq.read_table(shards.evidence_path(archive, fixture)).to_pylist()
+    assert sorted(row["pool_task_key"] for row in evidence) == ["fixture:a", "fixture:b"]
 
 
 @pytest.mark.asyncio

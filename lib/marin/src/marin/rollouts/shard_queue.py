@@ -401,13 +401,32 @@ class TeacherQueue:
         owner: str,
         eligible: Callable[[QueueEntry], bool] | None = None,
         priority: Callable[[QueueEntry], int] | None = None,
+        exclusive_pool_keys: bool = False,
     ) -> Claim | None:
-        """Claim an eligible shard, trying lower priority values first when supplied."""
+        """Claim an eligible shard, trying lower priority values first when supplied.
+
+        Continuous workers may keep several leases open. They take only shards
+        whose pool keys have a single unfinished canonical assignment.
+        """
         entries = self.entries()
         if not entries:
             return None
         partial = self._partial_state()
         done = self._done_ids(partial)
+        if exclusive_pool_keys:
+            by_key: dict[str, str] = {}
+            overlapping: set[str] = set()
+            for entry in entries:
+                if entry.shard_id in done:
+                    continue
+                task_keys = entry.row.get("task_keys")
+                if not isinstance(task_keys, (list, tuple)):
+                    continue
+                for key in task_keys:
+                    other = by_key.setdefault(key, entry.shard_id)
+                    if other != entry.shard_id:
+                        overlapping.update((other, entry.shard_id))
+            done = done | overlapping
         if priority is None:
             start = self._cursor(len(entries))
         else:

@@ -70,6 +70,24 @@ def test_one_runner_may_overlap_two_claims_with_independent_leases(tmp_path: Pat
     assert make_queue(tmp_path, worker_id="other").claim_next(owner="/root/b") is None
 
 
+def test_continuous_claim_skips_keys_with_two_unfinished_assignments(tmp_path: Path) -> None:
+    queue = make_queue(tmp_path)
+    queue.publish(
+        [
+            {"shard_id": "first", "task_keys": ["shared", "a"]},
+            {"shard_id": "overlap", "task_keys": ["shared", "b"]},
+            {"shard_id": "independent", "task_keys": ["c"]},
+        ],
+        release="fixture",
+        source="manifest.parquet",
+    )
+    live = make_queue(tmp_path, worker_id="legacy").claim_next(owner="/root/legacy")
+    assert live is not None and live.shard_id == "first"
+    continuous = queue.claim_next(owner="/root/continuous", exclusive_pool_keys=True)
+    assert continuous is not None and continuous.shard_id == "independent"
+    assert queue.claim_next(owner="/root/another", exclusive_pool_keys=True) is None
+
+
 def test_claim_can_read_cursor_when_the_streaming_reader_would_expire(tmp_path: Path, monkeypatch) -> None:
     queue = make_queue(tmp_path)
     publish(queue, ["s1", "s2"])
