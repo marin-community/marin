@@ -164,6 +164,15 @@ class TextMessage(BaseModel):
             raise ValueError("Image inputs require the user role")
         return self
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this turn as an OpenAI-compatible chat message, image inputs included."""
+        content: str | list[dict[str, Any]] = self.content
+        if self.image_inputs:
+            content = [{"type": "text", "text": self.content}] if self.content else []
+            for image in self.image_inputs:
+                content.append({"type": IMAGE_URL_BLOCK, "image_url": {"url": image.data_url()}})
+        return {"role": self.role, "content": content}
+
 
 class ConversationToolCall(BaseModel):
     """A recorded call, including JSON arguments rejected by the tool."""
@@ -190,6 +199,24 @@ class AssistantToolCalls(BaseModel):
     calls: tuple[ConversationToolCall, ...] = Field(min_length=1)
     content: str | None = None
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this call batch as an OpenAI-compatible assistant message."""
+        return {
+            "role": "assistant",
+            "content": self.content,
+            "tool_calls": [
+                {
+                    "id": call.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                    },
+                }
+                for call in self.calls
+            ],
+        }
+
 
 class ToolResult(BaseModel):
     """A historical result for a function call in the conversation prefix."""
@@ -200,6 +227,10 @@ class ToolResult(BaseModel):
     call_id: str
     content: str
     image_evidence: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda evidence: not evidence)
+
+    def chat_message(self) -> dict[str, Any]:
+        """Render this result as an OpenAI-compatible tool message."""
+        return {"role": "tool", "tool_call_id": self.call_id, "content": self.content}
 
 
 type AssistantMessage = TextMessage | AssistantToolCalls
@@ -896,6 +927,17 @@ class JsonValueAnswer(BaseAnswerFormat):
             raise SubmissionFailure("JSON value submission is malformed") from error
 
 
+class ConversationTranscript(BaseAnswerFormat):
+    """The complete conversation as JSON chat messages, for transcript-level LLM judges."""
+
+    kind: Literal["conversation_transcript"] = "conversation_transcript"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        messages = [event.chat_message() for event in attempt.conversation.events]
+        return TextSubmission(json.dumps(messages, ensure_ascii=False))
+
+
 class AnswerCall(BaseAnswerFormat):
     """The string ``answer`` argument of one ``submit_answer`` function call."""
 
@@ -971,7 +1013,15 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument | FinalAction,
+    PlainText
+    | Boxed
+    | StatedFormat
+    | JsonAnswer
+    | JsonValueAnswer
+    | AnswerCall
+    | ConversationTranscript
+    | ToolCallArgument
+    | FinalAction,
     Field(discriminator="kind"),
 ]
 
