@@ -312,7 +312,7 @@ def main(config: TrainLmConfig):
             example, key=key, batch_axis=config.trainer.batch_axis_name, logsumexp_weight=config.z_loss_weight
         )
         if config.token_weighted_accumulation:
-            return loss, LossAux(metrics, jnp.sum(example.loss_weight[..., :-1], dtype=loss.dtype))
+            return loss, LossAux(metrics, jnp.sum(example.next_token_weights(), dtype=loss.dtype))
         return loss, metrics
 
     # Using the trainer as a context manager does 3 things:

@@ -965,6 +965,7 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                     data=data,
                     model=model_cfg,
                     initialize_from_hf=str(hf_path),
+                    token_weighted_accumulation=True,
                     optimizer=AdamConfig(learning_rate=5e-5),
                     trainer=trainer_cfg,
                 )

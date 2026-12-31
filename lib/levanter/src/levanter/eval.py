@@ -215,8 +215,7 @@ def lm_eval_loss(
     # TaggedEvaluator applies the weights when aggregating each domain.
     unweighted = dataclasses.replace(batch, loss_weight=jnp.ones_like(batch.loss_weight))
     losses = model.compute_next_token_loss(unweighted, reduction=None, batch_axis=EvalBatch.name)
-    weights = jnp.where(LmExample.causal_loss_mask(batch.tokens.shape[-1]), batch.loss_weight, 0)
-    return losses, weights, next_token_ids(batch.tokens)
+    return losses, batch.next_token_weights(), next_token_ids(batch.tokens)
 
 
 def _default_labeled_lm_eval_loss_fn(
