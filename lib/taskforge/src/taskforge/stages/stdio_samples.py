@@ -8,8 +8,9 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskResource, TaskSpec, TextMessage, VerifyitGrader
+from taskcompendium.models import TaskResource, TaskSpec, VerifyitGrader
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from taskcompendium.submission import final_user_text
 from verifyit.spec import Compare, StdioSpec
 
 SAMPLE_HEADER = (
@@ -29,14 +30,7 @@ SAMPLE_REPLAY = "stdio_sample_oracle"
 
 
 def samples_in_prompt(task: TaskSpec) -> tuple[tuple[bytes, bytes], ...]:
-    prompt = next(
-        (
-            event.content
-            for event in reversed(task.context.events)
-            if isinstance(event, TextMessage) and event.role == "user"
-        ),
-        "",
-    )
+    prompt = final_user_text(task.context.events)
     matches = tuple(SAMPLES.finditer(prompt))
     if any(match["input_index"] != match["output_index"] for match in matches):
         return ()

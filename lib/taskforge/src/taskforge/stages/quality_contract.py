@@ -23,7 +23,7 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.runtime.resources import resource_bytes
-from taskcompendium.submission import visible_format
+from taskcompendium.submission import final_user_text, visible_format
 from verifyit.grade import numeric_tolerance
 from verifyit.modes.grade_math import canonical_math_members
 from verifyit.modes.ifeval import COUNTED_UNIT_DEFINITIONS
@@ -110,6 +110,7 @@ DATABASE_POINTER = re.compile(
     r"\b(?:wikidata|knowledge base|is (?:listed|recorded)|recorded as|credited as the author)\b",
     re.IGNORECASE,
 )
+SHORT_ANSWER_NEEDS_FACT = "short_answer_needs_single_factual_reply"
 FACTUAL_TABLE = re.compile(r"^\s*\|.*\|\s*$|^\s*```", re.MULTILINE)
 FACTUAL_TOKEN = re.compile(r"[^\W_]+")
 IMPRECISE_DATE_EVENT = re.compile(
@@ -226,14 +227,7 @@ def canonical_short_answer_spec(question: str, references: tuple[str, ...]) -> J
 
 
 def _short_answer_template(task: TaskSpec, judge: JudgeSpec) -> JudgeSpec | None:
-    question = next(
-        (
-            event.content
-            for event in reversed(task.context.events)
-            if isinstance(event, TextMessage) and event.role == "user"
-        ),
-        "",
-    )
+    question = final_user_text(task.context.events)
     references = judge.exact_gate_answers if judge.system_prompt == SHORT_ANSWER_JUDGE_INSTRUCTIONS else judge.references
     if not question.strip() or not short_answer_aliases(references):
         return None
@@ -257,11 +251,11 @@ def short_answer_findings(judge: JudgeSpec) -> tuple[QualityFinding, ...]:
     if FACTUAL_TABLE.search(judge.question) or re.search(
         r"\b(?:json object|respond in json|answer in json)\b", judge.question, re.I
     ):
-        return (QualityFinding("short_answer_needs_single_factual_reply", "context"),)
+        return (QualityFinding(SHORT_ANSWER_NEEDS_FACT, "context"),)
     if any(RAW_FACT_ID.search(alias) for alias in judge.exact_gate_answers):
         return (QualityFinding("short_answer_raw_reference_id", "grader.parameters.references"),)
     if any(alias.lstrip().startswith(("{", "[")) or "\n" in alias for alias in judge.exact_gate_answers):
-        return (QualityFinding("short_answer_needs_single_factual_reply", "grader.parameters.references"),)
+        return (QualityFinding(SHORT_ANSWER_NEEDS_FACT, "grader.parameters.references"),)
     tokens = words(judge.question)
     for alias in judge.exact_gate_answers:
         forms = {words(alias), factual_answer_tokens(alias)}
