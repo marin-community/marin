@@ -64,6 +64,8 @@ from zephyr.testing.coordinator import (
 from zephyr.worker import ZephyrWorker
 from zephyr.worker_context import CounterEntry, CounterKey, CounterSnapshot, zephyr_worker_ctx
 
+WORKER_SHUTDOWN_TIMEOUT = 2.0
+
 
 class _UnpicklableError(Exception):
     """Mimics rigging's old TransferBudgetExceeded: __init__ args don't match self.args."""
@@ -1714,10 +1716,10 @@ def test_heartbeat_failure_stops_worker_before_registration(monkeypatch, stalled
         _reset_current_actor(token)
 
     try:
-        assert host_shutdown.wait(timeout=2.0)
-        error, thread = failure.result(timeout=2.0)
+        error, thread = failure.result(timeout=WORKER_SHUTDOWN_TIMEOUT)
         assert isinstance(error, CoordinatorUnreachable)
-        thread.join(timeout=2.0)
+        assert host_shutdown.is_set()
+        thread.join(timeout=WORKER_SHUTDOWN_TIMEOUT)
         assert not thread.is_alive()
     finally:
         heartbeat.cancel()
