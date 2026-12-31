@@ -12,7 +12,7 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, R
 from experiments.post_training.task_curation.datasets import programgym
 
 BASE = "ubuntu:24.04@sha256:" + "b" * 64
-TASK_TOML = f"""\
+TASK_TOML = """\
 schema_version = "1.3"
 
 [verifier]
