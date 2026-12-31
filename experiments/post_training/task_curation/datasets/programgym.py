@@ -45,6 +45,7 @@ from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.environment_fidelity import (
+    CONTEXT_DIR,
     EnvironmentLoweringError,
     PackageOverlay,
     compile_package_environment,
@@ -124,15 +125,31 @@ def _fixtures_archive(overlay: PackageOverlay) -> bytes:
 
 
 def _overlay_resources(overlay: PackageOverlay, blobs: BlobPublisher | None) -> tuple[TaskResource, ...]:
-    """The setup archive and script a verifier machine replays before its tests run."""
+    """The setup context and script a verifier machine replays before its tests run."""
+    root = VERIFIER_SETUP_ROOT.lstrip("/")
+    if blobs is None:
+        context: tuple[TaskResource, ...] = (
+            TaskResource(
+                path=f"{root}/{VERIFIER_OVERLAY_ARCHIVE}",
+                source=resource_source(_fixtures_archive(overlay), None),
+                mode="0644",
+            ),
+        )
+    else:
+        context = tuple(
+            TaskResource(
+                path=f"{root}/{CONTEXT_DIR}/{name}",
+                source=resource_source(
+                    fixture.path.read_bytes() if fixture.path is not None else fixture.content, blobs
+                ),
+                mode=f"{fixture.mode:o}",
+            )
+            for name, fixture in sorted(overlay.fixture_files.items())
+        )
     return (
+        *context,
         TaskResource(
-            path=f"{VERIFIER_SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_ARCHIVE}",
-            source=resource_source(_fixtures_archive(overlay), blobs),
-            mode="0644",
-        ),
-        TaskResource(
-            path=f"{VERIFIER_SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_SCRIPT}",
+            path=f"{root}/{VERIFIER_OVERLAY_SCRIPT}",
             source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
             mode="0644",
         ),
@@ -210,6 +227,7 @@ def lower_package(directory: Path, row: RawRow, *, blobs: BlobPublisher | None =
             directory / TESTS_DIR,
             archive_name=VERIFIER_OVERLAY_ARCHIVE,
             script_name=VERIFIER_OVERLAY_SCRIPT,
+            context_dir=CONTEXT_DIR if blobs is not None else None,
         )
     except EnvironmentLoweringError as error:
         return unsupported("verifier_overlay", f"{row.id}: {error}")
