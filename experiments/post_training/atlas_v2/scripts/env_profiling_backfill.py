@@ -20,23 +20,29 @@ import json
 import os
 from collections.abc import Sequence
 from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
+from shellbox.machine import NetworkPolicy
 from taskcompendium.models import grades_with_judge
 
 from experiments.post_training.atlas_v2.models import TaskSpec, slug
 from experiments.post_training.atlas_v2.stages.env_profiling import (
     DEFAULT_PROFILE_SAMPLE_SIZE,
     ControlsSandboxProbe,
+    ProbeOutcome,
+    ProbeRequest,
     SandboxRole,
     embedded_taskcompendium_spec,
     profile_source_environments,
     sandbox_environment,
+    sandbox_snapshot_names,
     sizing_gaps,
+    stamp_sandbox_sizing,
 )
 
 MANIFEST_ENV = "ATLAS_SIZING_MANIFEST_JSON"
@@ -51,6 +57,8 @@ DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
 PER_SANDBOX = (4, 8, 10)
 """One sandbox's declared vCPU, GiB memory and GiB disk, for the headroom estimate."""
+SNAPSHOT_QUOTA_GATE = 90
+"""Stop creating snapshots at this account total, counting every provider state, not just active ones."""
 QUOTA_READ_ATTEMPTS = 3
 QUOTA_RETRY_SECONDS = 20.0
 
@@ -245,6 +253,135 @@ def _controls(source_id: str) -> Any:
     return raw.config.controls
 
 
+class SnapshotRecordingProbe:
+    """Record the Daytona snapshots each probe boots, so a wave can delete exactly those."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.names: set[str] = set()
+
+    def probe(self, request: ProbeRequest) -> ProbeOutcome:
+        self.names.update(sandbox_snapshot_names(request))
+        return self._inner.probe(request)
+
+
+def _snapshot_inventory() -> tuple[set[str] | None, str | None]:
+    """Every account snapshot name and the ones a live sandbox references, or an error message.
+
+    Snapshot bookkeeping never aborts a sizing wave: an unavailable inventory disables cleanup
+    for the wave, because deleting without pre-existing evidence is the unrecoverable mistake.
+    """
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.snapshot import list_snapshots, referenced_snapshots  # noqa: PLC0415
+
+    key = get_secret(ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)])
+    if not key:
+        return None, "missing Daytona credential"
+
+    async def observe() -> tuple[set[str], set[str]]:
+        client = DaytonaConnection(api_key=key).client_factory()()
+        async with client:
+            return (
+                {snapshot.name for snapshot in await list_snapshots(client)},
+                await referenced_snapshots(client),
+            )
+
+    try:
+        names, referenced = asyncio.run(observe())
+    except (RuntimeError, OSError, ValueError) as error:
+        return None, f"{type(error).__name__}: {error}"[:300]
+    return names - referenced, None
+
+
+ERROR_SNAPSHOT_STATE = "error"
+"""The provider state of a snapshot whose build failed; it stays unusable but counts against quota."""
+
+
+def _snapshot_state(snapshot: Any) -> str:
+    state = getattr(snapshot, "state", None)
+    return getattr(state, "value", str(state))
+
+
+def _snapshot_total() -> tuple[int | None, str | None]:
+    """Every account snapshot's count across all provider states, or an error message."""
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.snapshot import list_snapshots  # noqa: PLC0415
+
+    key = get_secret(ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)])
+    if not key:
+        return None, "missing Daytona credential"
+
+    async def observe() -> int:
+        client = DaytonaConnection(api_key=key).client_factory()()
+        async with client:
+            return len(await list_snapshots(client))
+
+    try:
+        return asyncio.run(observe()), None
+    except (RuntimeError, OSError, ValueError) as error:
+        return None, f"{type(error).__name__}: {error}"[:300]
+
+
+def _snapshots_used_since(names: set[str], *, since: Any) -> set[str]:
+    """The named snapshots whose provider last-use is at or after ``since`` (all of them without one)."""
+    if not names or since is None:
+        return set(names)
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.snapshot import list_snapshots, snapshot_last_used  # noqa: PLC0415
+
+    key = get_secret(ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)])
+    if not key:
+        raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)]}; pass the Daytona secret ref")
+
+    async def observe() -> set[str]:
+        client = DaytonaConnection(api_key=key).client_factory()()
+        async with client:
+            touched: set[str] = set()
+            for snapshot in await list_snapshots(client):
+                if snapshot.name not in names:
+                    continue
+                used = snapshot_last_used(snapshot)
+                if used is not None and used >= since:
+                    touched.add(snapshot.name)
+            return touched
+
+    return asyncio.run(observe())
+
+
+def _delete_snapshots(names: set[str], *, keep: set[str]) -> list[str]:
+    """Delete the named snapshots this wave created, and any failed build among them.
+
+    A name the wave booted is removed unless a pre-existing snapshot or a live sandbox protects
+    it. A failed build is removed even when it predates the wave: an ERROR snapshot is an
+    unusable build artifact that still counts against the account quota.
+    """
+    if not names:
+        return []
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.snapshot import list_snapshots, referenced_snapshots  # noqa: PLC0415
+
+    key = get_secret(ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)])
+    if not key:
+        raise SystemExit(f"Missing {ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)]}; pass the Daytona secret ref")
+
+    async def purge() -> list[str]:
+        client = DaytonaConnection(api_key=key).client_factory()()
+        async with client:
+            referenced = await referenced_snapshots(client)
+            deleted: list[str] = []
+            for snapshot in await list_snapshots(client):
+                if snapshot.name not in names or snapshot.name in referenced:
+                    continue
+                failed_build = _snapshot_state(snapshot) == ERROR_SNAPSHOT_STATE
+                if not failed_build and snapshot.name in keep:
+                    continue
+                await client.snapshot.delete(snapshot)
+                deleted.append(snapshot.name)
+            return deleted
+
+    return asyncio.run(purge())
+
+
 def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
     for task in tasks:
         spec = embedded_taskcompendium_spec(task)
@@ -253,7 +390,13 @@ def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
     return False
 
 
-def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) -> dict[str, Any]:
+def profile_source(
+    item: dict[str, Any],
+    *,
+    sample_size: int,
+    concurrency: int,
+    preexisting_snapshots: set[str] | None = None,
+) -> dict[str, Any]:
     """Profile one source's sandbox roles through its own controls or, failing that, its negatives."""
     from experiments.post_training.atlas_v2.adapters.main_converter import TaskCompendiumControlExecutor  # noqa: PLC0415
 
@@ -273,7 +416,9 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
         controls_by_source={source_id: controls} if controls is not None else None,
         open_machines=_machines,
     )
-    probe = ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=concurrency)
+    probe = SnapshotRecordingProbe(
+        ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=concurrency)
+    )
     try:
         selection = profile_source_environments(
             source_id=source_id,
@@ -284,9 +429,23 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
         )
     except Exception as error:
         return {"source_id": source_id, "status": "failed", "error": f"{type(error).__name__}: {error}"[:500]}
+    deleted: list[str] = []
+    cleanup_error: str | None = None
+    if preexisting_snapshots is not None:
+        try:
+            deleted = _delete_snapshots(probe.names, keep=preexisting_snapshots)
+        except (RuntimeError, OSError, ValueError) as error:
+            cleanup_error = f"{type(error).__name__}: {error}"[:300]
     profile = selection.profile
     if profile is None:
-        return {"source_id": source_id, "status": "already_sized", "rows_sampled": len(tasks)}
+        return {
+            "source_id": source_id,
+            "status": "already_sized",
+            "rows_sampled": len(tasks),
+            "snapshots_booted": sorted(probe.names),
+            "snapshots_deleted": deleted,
+            **({"snapshot_cleanup_error": cleanup_error} if cleanup_error else {}),
+        }
     return {
         "source_id": source_id,
         "status": "profiled",
@@ -298,18 +457,26 @@ def profile_source(item: dict[str, Any], *, sample_size: int, concurrency: int) 
             role.role.value: asdict(role.selected) if role.selected is not None else None for role in profile.roles
         },
         "roles": {role.role.value: role.to_dict() for role in profile.roles},
+        "snapshots_booted": sorted(probe.names),
+        "snapshots_deleted": deleted,
+        **({"snapshot_cleanup_error": cleanup_error} if cleanup_error else {}),
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("audit", "profile"), required=True)
+    parser.add_argument("--mode", choices=("audit", "profile", "purge"), required=True)
     parser.add_argument("--manifest-uri", default=None, help="Object-storage JSON of the source manifest.")
     parser.add_argument("--report-uri", required=True, help="Where to write this run's JSON report.")
     parser.add_argument("--sources", default=None, help="Comma-separated source ids to restrict the run to.")
     parser.add_argument("--max-sources", type=int, default=None)
     parser.add_argument("--sample-size", type=int, default=DEFAULT_PROFILE_SAMPLE_SIZE)
     parser.add_argument("--max-concurrent", type=int, default=8, help="Sandboxes one probe may open at once.")
+    parser.add_argument(
+        "--since",
+        default=None,
+        help="Purge mode: only delete evidence snapshots last used at or after this ISO timestamp.",
+    )
     parser.add_argument(
         "--profile-prefix",
         default=None,
@@ -322,7 +489,16 @@ def main() -> None:
         wanted = {source.strip() for source in args.sources.split(",") if source.strip()}
         manifest = [item for item in manifest if item["source_id"] in wanted]
     report: dict[str, Any] = {"mode": args.mode, "sources_in_manifest": len(manifest)}
-    if args.mode == "audit":
+    results: list[dict[str, Any]] = []
+    if args.mode == "purge":
+        names = _evidence_snapshot_names(manifest, profile_prefix=args.profile_prefix)
+        since = datetime.fromisoformat(args.since).astimezone(UTC) if args.since else None
+        touched = _snapshots_used_since(names, since=since)
+        deleted = _delete_snapshots(touched, keep=set())
+        report["evidence_snapshot_names"] = len(names)
+        report["touched_since"] = len(touched)
+        report["deleted"] = sorted(deleted)
+    elif args.mode == "audit":
         audited = manifest[: args.max_sources] if args.max_sources is not None else manifest
         results = [_logged(audit_source, item) for item in audited]
     else:
@@ -336,23 +512,40 @@ def main() -> None:
         if args.max_sources is not None:
             unsized = unsized[: args.max_sources]
         report["sources_profiled_target"] = len(unsized)
-        results = [
-            _profile_and_record(
-                item,
-                sample_size=args.sample_size,
-                concurrency=concurrency,
-                profile_prefix=args.profile_prefix,
+        preexisting, inventory_error = _snapshot_inventory()
+        if inventory_error is not None:
+            report["snapshot_inventory_error"] = inventory_error
+        report["snapshots_preexisting"] = len(preexisting) if preexisting is not None else None
+        results = []
+        paused_reason: str | None = None
+        for item in unsized:
+            paused_reason = _snapshot_gate(preexisting)
+            if paused_reason is not None:
+                report["paused"] = paused_reason
+                break
+            results.append(
+                _profile_and_record(
+                    item,
+                    sample_size=args.sample_size,
+                    concurrency=concurrency,
+                    profile_prefix=args.profile_prefix,
+                    preexisting_snapshots=preexisting,
+                )
             )
-            for item in unsized
-        ]
+        report["paused"] = paused_reason
         report["resumed"] = sum(1 for result in results if result.get("resumed"))
+        report["snapshots_deleted"] = sorted(
+            {name for result in results for name in result.get("snapshots_deleted", ())}
+        )
+        report["snapshots_booted"] = sorted({name for result in results for name in result.get("snapshots_booted", ())})
 
-    report["results"] = results
-    report["status_counts"] = dict(sorted(_count_statuses(results).items()))
-    report["unsized_ids"] = sorted(
-        str(result["source_id"]) for result in results if str(result["status"]).startswith("unsized")
-    )
-    report["audit_summary"] = _audit_summary(results)
+    if results:
+        report["results"] = results
+        report["status_counts"] = dict(sorted(_count_statuses(results).items()))
+        report["unsized_ids"] = sorted(
+            str(result["source_id"]) for result in results if str(result["status"]).startswith("unsized")
+        )
+        report["audit_summary"] = _audit_summary(results)
     uri, sha256 = _write_report(args.report_uri, report)
     print("ATLAS_ENV_PROFILING_REPORT " + json.dumps({"report_uri": uri, "sha256": sha256, **_summary(report)}))
     if "audit_summary" in report:
@@ -377,21 +570,146 @@ def _audit_summary(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _profile_and_record(
-    item: dict[str, Any], *, sample_size: int, concurrency: int, profile_prefix: str | None
+    item: dict[str, Any],
+    *,
+    sample_size: int,
+    concurrency: int,
+    profile_prefix: str | None,
+    preexisting_snapshots: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Profile one source and keep its verdict, skipping a source a previous wave already profiled."""
-    per_source_uri = f"{profile_prefix.rstrip('/')}/{slug(str(item['source_id']))}.json" if profile_prefix else None
-    if per_source_uri is not None and StoragePath(per_source_uri).exists():
-        stored = json.loads(StoragePath(per_source_uri).read_bytes().decode("utf-8"))
+    """Profile one source and keep its verdict, skipping a source a previous wave already finished.
+
+    A final verdict is resumed from the source's own record. A failure is retried and its retried
+    verdict lands under ``retry/``, so an infrastructure failure can be measured again without
+    overwriting a record.
+    """
+    prefix = profile_prefix.rstrip("/") if profile_prefix else None
+    name = f"{slug(str(item['source_id']))}.json"
+    per_source_uri = f"{prefix}/{name}" if prefix else None
+    retry_uri = f"{prefix}/retry/{name}" if prefix else None
+    for candidate in (retry_uri, per_source_uri):
+        if candidate is None or not StoragePath(candidate).exists():
+            continue
+        stored = json.loads(StoragePath(candidate).read_bytes().decode("utf-8"))
+        if candidate == per_source_uri and not final_verdict(stored):
+            break
         print(
             f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
             flush=True,
         )
         return {**stored, "resumed": True}
-    result = _logged(lambda source: profile_source(source, sample_size=sample_size, concurrency=concurrency), item)
-    if per_source_uri is not None:
-        _write_immutable_json(per_source_uri, result)
+    result = _logged(
+        lambda source: profile_source(
+            source,
+            sample_size=sample_size,
+            concurrency=concurrency,
+            preexisting_snapshots=preexisting_snapshots,
+        ),
+        item,
+    )
+    if prefix is not None and per_source_uri is not None and retry_uri is not None:
+        _write_immutable_json(_free_record_uri(prefix, name, result), result)
     return result
+
+
+def _snapshot_gate(preexisting: set[str] | None) -> str | None:
+    """Stop creating snapshots once the account holds too many, counting every state.
+
+    Failed builds are swept first because an ERROR snapshot is unusable yet counts against the
+    quota; if the account is still at the gate the wave pauses rather than risk the account.
+    """
+    total, _ = _snapshot_total()
+    if total is None or total < SNAPSHOT_QUOTA_GATE:
+        return None
+    if preexisting is not None:
+        # keep=preexisting protects every healthy snapshot; only failed builds are swept.
+        _delete_snapshots(set(preexisting), keep=preexisting)
+        total, _ = _snapshot_total()
+        if total is not None and total < SNAPSHOT_QUOTA_GATE:
+            return None
+    return f"account holds {total} snapshots at or above the {SNAPSHOT_QUOTA_GATE} gate"
+
+
+def _free_record_uri(prefix: str, name: str, result: dict[str, Any]) -> str:
+    """The first record key this verdict may occupy: a final verdict owns the source's own key."""
+    canonical = f"{prefix}/{name}"
+    if final_verdict(result) and not StoragePath(canonical).exists():
+        return canonical
+    stem = name.removesuffix(".json")
+    candidates = [f"{prefix}/retry/{name}"] + [f"{prefix}/retry/{stem}-{index}.json" for index in range(2, 10)]
+    for candidate in candidates:
+        if not StoragePath(candidate).exists():
+            return candidate
+    raise FileExistsError(f"No free record key left for {name} under {prefix}/retry")
+
+
+FINAL_VERDICTS = frozenset({"profiled", "already_sized", "skipped_judge", "oversized_row_group", "unreadable"})
+"""Verdicts a later wave does not repeat; every other verdict is retried under ``retry/``."""
+
+
+def final_verdict(result: dict[str, Any]) -> bool:
+    return str(result["status"]) in FINAL_VERDICTS
+
+
+def _evidence_snapshot_names(manifest: Sequence[dict[str, Any]], *, profile_prefix: str | None) -> set[str]:
+    """Snapshot names recomputable from a wave's own per-source evidence, and nothing else.
+
+    Each recorded attempt carries the sizing it probed, so re-stamping the source's task rows at
+    that sizing reproduces exactly the (image, cpus, memory, disk) pairs the wave booted.
+    """
+    if profile_prefix is None:
+        return set()
+    prefix = profile_prefix.rstrip("/")
+    names: set[str] = set()
+    for item in manifest:
+        source_id = str(item["source_id"])
+        name = f"{slug(source_id)}.json"
+        for candidate in (f"{prefix}/retry/{name}", f"{prefix}/{name}"):
+            path = StoragePath(candidate)
+            if not path.exists():
+                continue
+            stored = json.loads(path.read_bytes().decode("utf-8"))
+            names.update(_snapshot_names_from_record(stored, str(item["final_tasks_uri"])))
+    return names
+
+
+def _snapshot_names_from_record(stored: dict[str, Any], tasks_uri: str) -> set[str]:
+    """The snapshots one recorded source verdict booted, recomputed from its attempts."""
+    attempts = [
+        (role, attempt) for role, role_attempts in (stored.get("attempts") or {}).items() for attempt in role_attempts
+    ]
+    if not attempts:
+        return set()
+    try:
+        tasks = _tasks(tasks_uri, rows=PROFILE_SCAN_ROWS)
+    except (OversizedRowGroupError, OSError, ValueError, pa.ArrowInvalid):
+        return set()
+    names: set[str] = set()
+    for role, attempt in attempts:
+        sizing = _sizing_from_dict(attempt["sizing"])
+        sandbox_role = SandboxRole(role)
+        stamped = tuple(stamp_sandbox_sizing(task, {sandbox_role: sizing}) for task in tasks)
+        names.update(sandbox_snapshot_names(ProbeRequest(role=sandbox_role, tasks=stamped, sizing=sizing)))
+    return names
+
+
+def _sizing_from_dict(payload: dict[str, Any]) -> Any:
+    from experiments.post_training.atlas_v2.stages.env_profiling import (  # noqa: PLC0415
+        ResourcePoint,
+        SandboxSizing,
+    )
+
+    return SandboxSizing(
+        resources=ResourcePoint(
+            cpus=int(payload["cpus"]),
+            memory_mb=int(payload["memory_mb"]),
+            storage_mb=payload.get("storage_mb"),
+        ),
+        network=NetworkPolicy(payload["network"]),
+        offline_after_setup=bool(payload["offline_after_setup"]),
+        startup_timeout=float(payload["startup_timeout"]),
+        turn_timeout=float(payload["turn_timeout"]),
+    )
 
 
 def _write_immutable_json(uri: str, payload: Any) -> str:
@@ -425,7 +743,10 @@ def _summary(report: dict[str, Any]) -> dict[str, Any]:
     return {
         "mode": report["mode"],
         "sources": report["sources_in_manifest"],
-        "status_counts": report["status_counts"],
+        "status_counts": report.get("status_counts", {}),
+        **({"deleted_snapshots": len(report["deleted"])} if "deleted" in report else {}),
+        **({"evidence_names": report["evidence_snapshot_names"]} if "evidence_snapshot_names" in report else {}),
+        **({"touched_since": report["touched_since"]} if "touched_since" in report else {}),
         **({"sandbox_concurrency": report["sandbox_concurrency"]} if "sandbox_concurrency" in report else {}),
     }
 
