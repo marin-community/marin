@@ -24,17 +24,17 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import answer_task, source_defect
 from taskcompendium.convert.delivery import rewritten_task
-from taskcompendium.models import EnvironmentRequirements, ProviderRequirement, TaskSpec
-from taskcompendium.openresearcher import (
-    OPENRESEARCHER_ACTION_INTERFACE,
-    OpenResearcherState,
-    openresearcher_tools,
-)
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.pipeline.controls import Controls, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from verifyit.spec import McqExtraction, McqSpec
 
+from experiments.post_training.task_curation.datasets.openresearcher.contract import (
+    OpenResearcherState,
+    openresearcher_requirement,
+    openresearcher_tools,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -141,12 +141,7 @@ def research_environment() -> EnvironmentRequirements:
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=ACTOR_IMAGE,
         working_directory="/app",
-        tool_providers={
-            "retrieval": ProviderRequirement(
-                action_interface=OPENRESEARCHER_ACTION_INTERFACE,
-                initial_state=RETRIEVAL.model_dump(mode="json"),
-            )
-        },
+        tool_providers={"retrieval": openresearcher_requirement(RETRIEVAL)},
     )
 
 

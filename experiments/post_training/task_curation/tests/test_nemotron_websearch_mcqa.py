@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 from shellbox.machine import CommandSemantics
+from taskcompendium.machine_tools import MACHINE_TOOL_INTERFACE
 from taskcompendium.models import Source, TaskSpec, VerifyitGrader, verifyit_spec
-from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE, openresearcher_tools
 from taskcompendium.pipeline.controls import Controls, answer_reply, reference_reply, run_controls
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
@@ -24,6 +24,7 @@ from verifyit.modes.grade_mcq import grade_mcq_candidate
 from verifyit.spec import McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.datasets import nemotron_websearch_mcqa as declaration
+from experiments.post_training.task_curation.datasets.openresearcher.contract import openresearcher_tools
 from experiments.post_training.task_curation.scripts import nemotron_websearch_corpus as corpus
 from experiments.post_training.task_curation.source import TaskFormat
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
@@ -83,8 +84,8 @@ def test_every_fixture_row_converts_to_a_letter_task_on_the_pinned_corpus(index:
     assert requirements.docker_image == declaration.ACTOR_IMAGE
     assert requirements.working_directory == "/app"
     requirement = requirements.tool_providers["retrieval"]
-    assert requirement.action_interface == OPENRESEARCHER_ACTION_INTERFACE
-    assert requirement.initial_state == declaration.RETRIEVAL.model_dump(mode="json")
+    assert requirement.action_interface == MACHINE_TOOL_INTERFACE
+    assert requirement.initial_state["state"] == declaration.RETRIEVAL.model_dump(mode="json")
     assert task.interaction_tools == openresearcher_tools(declaration.RETRIEVAL)
     assert set(task.tags) >= {"qa", "mcq", "nemotron", "offline", "web-search"}
     assert task.labels == {
