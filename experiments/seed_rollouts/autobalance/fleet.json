@@ -353,38 +353,6 @@
         "trial_scheduling": "continuous"
       },
       {
-        "name": "mistral-east",
-        "teacher": "mistral",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-mistral",
-        "running_per_worker": 16,
-        "concurrency": 6
-      },
-      {
-        "name": "mistral-east-3",
-        "teacher": "mistral",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-mistral-02a-v96-3",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
-        "name": "mistral-east-4",
-        "teacher": "mistral",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-mistral-02a-v96-4",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
-        "name": "mistral-east-5",
-        "teacher": "mistral",
-        "cluster": "cw-us-east-02a",
-        "endpoint": "/serve/teacher-mistral-02a-v96-5",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
         "name": "mistral-east02a-glmret-1045",
         "shards_per_claimant": 4,
         "teacher": "mistral",
@@ -467,14 +435,6 @@
         "concurrency": 8
       },
       {
-        "name": "deepseek-west-0830-2",
-        "teacher": "deepseek",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-deepseek-west-0830-2",
-        "running_per_worker": 16,
-        "concurrency": 2
-      },
-      {
         "name": "deepseek-west-188",
         "shards_per_claimant": 4,
         "teacher": "deepseek",
@@ -495,31 +455,6 @@
         "concurrency": 8,
         "fallback_min_concurrency": 2,
         "max_starts_per_pass": 3
-      },
-      {
-        "name": "ergo-w1",
-        "teacher": "ergo",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-ergo-w1",
-        "running_per_worker": 35,
-        "concurrency": 8
-      },
-      {
-        "name": "ergo-w2",
-        "teacher": "ergo",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-ergo-w2",
-        "running_per_worker": 35,
-        "fallback_min_concurrency": 4,
-        "concurrency": 8
-      },
-      {
-        "name": "ergo-w3",
-        "teacher": "ergo",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-ergo-w3",
-        "running_per_worker": 35,
-        "concurrency": 8
       },
       {
         "name": "ergo-west-glmret-1045",
@@ -551,14 +486,6 @@
         "teacher": "inkling",
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-inkling-west",
-        "running_per_worker": 16,
-        "concurrency": 12
-      },
-      {
-        "name": "inkling-west-glmret-1045",
-        "teacher": "inkling",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-inkling-west-glmret-1045",
         "running_per_worker": 16,
         "concurrency": 12
       },
@@ -629,31 +556,6 @@
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-muse-02a-v96-3",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
-        "name": "muse-w1",
-        "teacher": "muse",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-muse-w1",
-        "running_per_worker": 16,
-        "concurrency": 8
-      },
-      {
-        "name": "muse-w2",
-        "teacher": "muse",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-muse-w2",
-        "running_per_worker": 16,
-        "concurrency": 8,
-        "fallback_min_concurrency": 2
-      },
-      {
-        "name": "muse-w3",
-        "teacher": "muse",
-        "cluster": "cw-us-west-01a",
-        "endpoint": "/serve/teacher-muse-w3",
         "running_per_worker": 16,
         "concurrency": 8
       },
