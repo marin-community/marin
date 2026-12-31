@@ -12,10 +12,11 @@ import optax
 import pytest
 from haliax.partitioning import ResourceAxis
 
-from levanter.grad_accum import microbatched
+from levanter.named_grad_accum import microbatched
 from levanter.grpo import grpo_advantages, grpo_objective_weights
 from levanter.policy import ClippedPolicyConfig, clipped_policy_loss
 from levanter.testing.helpers import skip_if_no_torch, use_test_mesh
+from levanter.utils.types import LossAux
 
 
 @dataclasses.dataclass(frozen=True)
@@ -130,7 +131,7 @@ def test_grpo_value_gradient_and_execution_partition_parity(rollout, kl_coef, mi
     # A shared scalar perturbation permits real microbatched parameter gradients;
     # per-token gradients are also checked below against Torch autograd.
     def loss(offset, current, old, reference, advantages, pw, kw):
-        return clipped_policy_loss(
+        value, metrics = clipped_policy_loss(
             current + offset,
             old,
             reference if kl_coef else None,
@@ -140,19 +141,21 @@ def test_grpo_value_gradient_and_execution_partition_parity(rollout, kl_coef, mi
             config=config,
             accumulation_steps=B.size // microbatch_size,
         )
+        return value, LossAux(metrics)
 
     mapping = {B.name: ResourceAxis.DATA}
     with use_test_mesh():
         fn = microbatched(
             eqx.filter_value_and_grad(loss, has_aux=True), B, microbatch_size, mapping, mapping, patch_in_rng_key=None
         )
-        (value, metrics), grad = eqx.filter_jit(fn)(
+        (value, aux), grad = eqx.filter_jit(fn)(
             jnp.array(0.0),
             hax.named(current, (B, P)),
             *inputs,
             policy_weights,
             kl_weights,
         )
+    metrics = aux.metrics
     np.testing.assert_allclose(value, expected.detach().numpy(), atol=1e-5, rtol=1e-5)
     np.testing.assert_allclose(grad, lp.grad.numpy().sum(), atol=1e-5, rtol=1e-5)
     np.testing.assert_allclose(metrics["loss"].value(), value, atol=1e-5, rtol=1e-5)
