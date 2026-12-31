@@ -36,7 +36,9 @@ from iris.cluster.federation.store import (
     HandoffSpec,
     HandoffState,
 )
-from iris.cluster.types import TERMINAL_JOB_STATES, JobName
+from iris.cluster.platforms.k8s.constants import NVIDIA_GPU_RESOURCE
+from iris.cluster.platforms.k8s.types import disk_quantity, parse_k8s_quantity
+from iris.cluster.types import TERMINAL_JOB_STATES, JobName, get_gpu_count
 from iris.rpc.proto_display import priority_band_rank
 from iris.time_proto import duration_from_proto, timestamp_from_proto
 
@@ -71,6 +73,13 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
         request = reconstruct_launch_job_request(job, workdir_files={})
         constraints = [Constraint.from_proto(c) for c in request.constraints]
         shape = routing_constraints(strip_cluster_constraints(constraints))
+        resources = request.resources
+        node_request = {
+            NVIDIA_GPU_RESOURCE: get_gpu_count(resources.device),
+            "cpu": resources.cpu_millicores,
+            "memory": resources.memory_bytes,
+            "ephemeral-storage": parse_k8s_quantity(disk_quantity(resources.disk_bytes, request.container_profile)),
+        }
         candidates.append(
             QueuedCandidate(
                 job_id=handle.job_id,
@@ -82,7 +91,9 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
                 ),
                 submitted_at_ms=job.submitted_at_ms.epoch_ms() if job.submitted_at_ms is not None else 0,
                 shape_constraints=shape,
-                availability_gate=peer_availability_gate(request.resources.device, request.replicas),
+                availability_gate=peer_availability_gate(resources.device, request.replicas),
+                replicas=max(1, request.replicas),
+                node_request={key: value for key, value in node_request.items() if value > 0},
             )
         )
     candidates.sort(key=lambda c: (priority_band_rank(c.priority_band), c.submitted_at_ms))

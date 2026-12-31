@@ -26,7 +26,7 @@ from iris.cluster.platforms.k8s.types import (
     KubectlError,
     KubectlLogLine,
     KubectlLogResult,
-    parse_k8s_quantity,
+    resource_requests,
 )
 from iris.cluster.service_mode import ServiceMode
 
@@ -97,7 +97,10 @@ class FakeNode:
             "apiVersion": "v1",
             "kind": "Node",
             "metadata": {"name": self.name, "labels": dict(self.labels)},
-            "status": {"allocatable": self.allocatable.to_allocatable()},
+            "status": {
+                "allocatable": self.allocatable.to_allocatable(),
+                "conditions": [{"type": "Ready", "status": "True"}],
+            },
         }
         if self.taints:
             result["spec"] = {"taints": list(self.taints)}
@@ -109,19 +112,6 @@ class FakeNode:
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
-
-
-def _extract_resource_requests(spec: dict) -> dict[str, int]:
-    """Sum resource requests across all containers in a pod spec."""
-    totals: dict[str, int] = {}
-    for container in spec.get("containers", []):
-        reqs = container.get("resources", {}).get("requests", {})
-        limits = container.get("resources", {}).get("limits", {})
-        for key in ("cpu", "memory", "nvidia.com/gpu", "ephemeral-storage"):
-            val = reqs.get(key) or limits.get(key)
-            if val:
-                totals[key] = totals.get(key, 0) + parse_k8s_quantity(val)
-    return totals
 
 
 def _node_selector_matches(node: FakeNode, selector: dict[str, str]) -> bool:
@@ -374,7 +364,7 @@ class InMemoryK8sService:
 
         node_selector = spec.get("nodeSelector", {})
         tolerations = spec.get("tolerations", [])
-        requests = _extract_resource_requests(spec)
+        requests = resource_requests(spec)
         pod_name = manifest["metadata"]["name"]
 
         # NOTE: pod affinity/anti-affinity rules are NOT evaluated here.

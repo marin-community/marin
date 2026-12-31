@@ -634,7 +634,7 @@ class Controller(_message.Message):
         quota: str
         def __init__(self, name: _Optional[str] = ..., instance_type: _Optional[str] = ..., scale_group: _Optional[str] = ..., target_nodes: _Optional[int] = ..., current_nodes: _Optional[int] = ..., queued_nodes: _Optional[int] = ..., in_progress_nodes: _Optional[int] = ..., autoscaling: _Optional[bool] = ..., min_nodes: _Optional[int] = ..., max_nodes: _Optional[int] = ..., capacity: _Optional[str] = ..., quota: _Optional[str] = ...) -> None: ...
     class NodeStatus(_message.Message):
-        __slots__ = ("name", "ready", "schedulable", "status_summary", "instance_type", "region", "gpu_count", "gpu_model", "cpu_millicores", "memory_bytes", "disk_bytes", "running_pods", "created")
+        __slots__ = ("name", "ready", "schedulable", "status_summary", "instance_type", "region", "gpu_count", "gpu_model", "cpu_millicores", "memory_bytes", "disk_bytes", "running_pods", "created", "availability")
         NAME_FIELD_NUMBER: _ClassVar[int]
         READY_FIELD_NUMBER: _ClassVar[int]
         SCHEDULABLE_FIELD_NUMBER: _ClassVar[int]
@@ -648,6 +648,7 @@ class Controller(_message.Message):
         DISK_BYTES_FIELD_NUMBER: _ClassVar[int]
         RUNNING_PODS_FIELD_NUMBER: _ClassVar[int]
         CREATED_FIELD_NUMBER: _ClassVar[int]
+        AVAILABILITY_FIELD_NUMBER: _ClassVar[int]
         name: str
         ready: bool
         schedulable: bool
@@ -661,7 +662,8 @@ class Controller(_message.Message):
         disk_bytes: int
         running_pods: int
         created: str
-        def __init__(self, name: _Optional[str] = ..., ready: _Optional[bool] = ..., schedulable: _Optional[bool] = ..., status_summary: _Optional[str] = ..., instance_type: _Optional[str] = ..., region: _Optional[str] = ..., gpu_count: _Optional[int] = ..., gpu_model: _Optional[str] = ..., cpu_millicores: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., running_pods: _Optional[int] = ..., created: _Optional[str] = ...) -> None: ...
+        availability: Controller.ResourceAvailability
+        def __init__(self, name: _Optional[str] = ..., ready: _Optional[bool] = ..., schedulable: _Optional[bool] = ..., status_summary: _Optional[str] = ..., instance_type: _Optional[str] = ..., region: _Optional[str] = ..., gpu_count: _Optional[int] = ..., gpu_model: _Optional[str] = ..., cpu_millicores: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., running_pods: _Optional[int] = ..., created: _Optional[str] = ..., availability: _Optional[_Union[Controller.ResourceAvailability, _Mapping]] = ...) -> None: ...
     class GetKubernetesClusterStatusResponse(_message.Message):
         __slots__ = ("namespace", "total_nodes", "schedulable_nodes", "allocatable_cpu", "allocatable_memory", "pod_statuses", "provider_version", "node_pools", "nodes")
         NAMESPACE_FIELD_NUMBER: _ClassVar[int]

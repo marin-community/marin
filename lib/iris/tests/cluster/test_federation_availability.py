@@ -4,6 +4,8 @@
 """Unit tests for federated availability: the job→gate translation, the
 generation-keyed reservation ledger, and the pure queued-assignment pass."""
 
+from dataclasses import replace
+
 import pytest
 from iris.cluster.constraints import (
     Constraint,
@@ -20,6 +22,7 @@ from iris.cluster.federation.availability import (
     Promotion,
     QueuedCandidate,
     ReservationLedger,
+    WorkingCapacity,
     assign_queued,
 )
 from iris.cluster.types import JobName
@@ -176,6 +179,22 @@ def test_across_ticks_the_ledger_bounds_assignment_against_one_stale_observation
     fresh = [_peer("cw", [_backend("b", free=8, generation=2000)])]
     [second] = assign_queued([_candidate("j2", count=8)], fresh, ledger, max_per_peer_per_cycle=8)
     assert second.peer_id == "cw"
+
+
+def test_only_one_replica_fits_despite_spare_cluster_capacity():
+    nodes = {
+        "large": WorkingCapacity({"nvidia.com/gpu": 8, "cpu": 128_000}, {}),
+        "small": WorkingCapacity({"nvidia.com/gpu": 8, "cpu": 64_000}, {}),
+    }
+    peers = [_peer("cw", [replace(_backend("b", free=16), nodes=nodes)])]
+    ledger = ReservationLedger()
+    request = {"nvidia.com/gpu": 8, "cpu": 96_000}
+    gang = replace(_candidate("gang", count=16), replicas=2, node_request=request)
+    first, second = [replace(_candidate(name), node_request=request) for name in ("first", "second")]
+    promotions = assign_queued([gang, first, second], peers, ledger, max_per_peer_per_cycle=8)
+    assert [p.job_id for p in promotions] == [first.job_id]
+    ledger.commit(promotions[0])
+    assert assign_queued([second], peers, ledger, max_per_peer_per_cycle=8) == []
 
 
 def test_pin_confines_a_candidate_to_its_peer():

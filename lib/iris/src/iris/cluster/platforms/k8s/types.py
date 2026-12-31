@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
+from iris.rpc import job_pb2
+
 # Default PriorityClass names Iris creates at controller startup and uses when
 # the cluster config does not override priority_class_names. Override via
 # kubernetes_provider.priority_classes.
@@ -215,6 +217,27 @@ def parse_k8s_cpu(value: str) -> int:
     if value.endswith("m"):
         return int(value[:-1])
     return int(float(value) * 1000)
+
+
+def disk_quantity(disk_bytes: int, profile: int) -> str:
+    """Kubernetes storage request shared by pod rendering and peer placement."""
+    if not disk_bytes or profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
+        return str(disk_bytes)
+    return f"{max(1, disk_bytes // (1024**3))}Gi"
+
+
+def resource_requests(spec: dict) -> dict[str, int]:
+    """Sum resource requests across all containers in a pod spec."""
+    totals: dict[str, int] = {}
+    for container in spec.get("containers", []):
+        reqs = container.get("resources", {}).get("requests", {})
+        limits = container.get("resources", {}).get("limits", {})
+        for key in ("cpu", "memory", "nvidia.com/gpu", "ephemeral-storage"):
+            val = reqs.get(key) or limits.get(key)
+            if val:
+                parse = parse_k8s_cpu if key == "cpu" else parse_k8s_quantity
+                totals[key] = totals.get(key, 0) + parse(str(val))
+    return totals
 
 
 def parse_k8s_timestamp(value: str) -> datetime:

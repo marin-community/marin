@@ -113,9 +113,11 @@ from iris.cluster.platforms.k8s.types import (
     IRIS_TASK_ID_ANNOTATION,
     K8sResource,
     KubectlError,
+    disk_quantity,
     parse_k8s_cpu,
     parse_k8s_quantity,
     parse_k8s_timestamp,
+    resource_requests,
 )
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
@@ -1299,13 +1301,9 @@ def _build_pod_manifest(
         if requests:
             resources.setdefault("requests", {}).update(requests)
         if res.disk_bytes:
-            disk_quantity = (
-                str(res.disk_bytes)
-                if run_req.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
-                else f"{max(1, res.disk_bytes // (1024**3))}Gi"
-            )
-            resources.setdefault("requests", {})["ephemeral-storage"] = disk_quantity
-            resources.setdefault("limits", {})["ephemeral-storage"] = disk_quantity
+            storage = disk_quantity(res.disk_bytes, run_req.container_profile)
+            resources.setdefault("requests", {})["ephemeral-storage"] = storage
+            resources.setdefault("limits", {})["ephemeral-storage"] = storage
 
     privileged_gpu_count = gpu_count if run_req.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED else 0
     if privileged_gpu_count:
@@ -1952,17 +1950,10 @@ _GC_MAX_AGE_SECONDS = 3600  # 1 hour
 _GANG_GC_MAX_AGE_SECONDS = 60
 
 
-def _pod_gpu_request(pod: dict) -> int:
-    """Total GPUs the pod requests, counting limits as implicit requests."""
-    total = 0
-    for container in pod.get("spec", {}).get("containers", []):
-        resources = container.get("resources", {})
-        value = resources.get("requests", {}).get(NVIDIA_GPU_RESOURCE) or resources.get("limits", {}).get(
-            NVIDIA_GPU_RESOURCE
-        )
-        if value:
-            total += parse_k8s_quantity(str(value))
-    return total
+def _admitted(pod: dict) -> bool:
+    return pod.get("status", {}).get("phase") not in ("Succeeded", "Failed") and not pod.get("spec", {}).get(
+        "schedulingGates"
+    )
 
 
 @dataclass(frozen=True)
@@ -2378,25 +2369,16 @@ def _node_gpu_count(node: dict) -> int:
     return int(parse_k8s_quantity(str(gpu))) if gpu else 0
 
 
-def _running_pods_by_node(pods: list[dict]) -> dict[str, int]:
-    """Count active managed pods per node from ``spec.nodeName``."""
-    counts: dict[str, int] = {}
-    for pod in pods:
-        node_name = pod.get("spec", {}).get("nodeName")
-        if node_name:
-            counts[node_name] = counts.get(node_name, 0) + 1
-    return counts
-
-
 def _node_status_proto(
     node: dict,
     *,
-    running_pods: int,
+    pods: list[dict],
+    band_by_class: dict[str, int],
     cpu_mc: int,
     mem_bytes: int,
 ) -> controller_pb2.Controller.NodeStatus:
     """Build a NodeStatus proto from Kubernetes identity and capacity."""
-    return controller_pb2.Controller.NodeStatus(
+    status = controller_pb2.Controller.NodeStatus(
         name=node.get("metadata", {}).get("name", ""),
         ready=_node_ready(node),
         schedulable=not node.get("spec", {}).get("unschedulable", False),
@@ -2408,9 +2390,32 @@ def _node_status_proto(
         cpu_millicores=cpu_mc,
         memory_bytes=mem_bytes,
         disk_bytes=_node_disk_bytes(node),
-        running_pods=running_pods,
+        running_pods=len(pods),
         created=node.get("metadata", {}).get("creationTimestamp", ""),
     )
+    free = status.availability.amounts
+    free.update(
+        {
+            "cpu": cpu_mc,
+            "memory": mem_bytes,
+            "ephemeral-storage": status.disk_bytes,
+            NVIDIA_GPU_RESOURCE: status.gpu_count,
+        }
+    )
+    held: dict[int, dict[str, int]] = {}
+    for pod in pods:
+        if not _admitted(pod):
+            continue
+        spec = pod["spec"]
+        band = band_by_class.get(spec.get("priorityClassName", ""))
+        for token, amount in resource_requests(spec).items():
+            free[token] = max(0, free[token] - amount)
+            if band is not None:
+                amounts = held.setdefault(band, {})
+                amounts[token] = amounts.get(token, 0) + amount
+    for band, amounts in held.items():
+        status.availability.held_by_band.add(band=band, amounts=amounts)
+    return status
 
 
 class ClusterState:
@@ -2476,19 +2481,13 @@ class ClusterState:
         with self._lock:
             nodes = self._nodes[:]
             pods = self._pods[:]
-        allocatable = 0
-        for node in nodes:
-            gpu = node.get("status", {}).get("allocatable", {}).get(NVIDIA_GPU_RESOURCE)
-            if gpu:
-                allocatable += int(parse_k8s_quantity(str(gpu)))
+        allocatable = sum(map(_node_gpu_count, nodes))
         held = 0
         held_by_band: dict[int, int] = {}
         for pod in pods:
-            if pod.get("status", {}).get("phase", "") in ("Succeeded", "Failed"):
+            if not _admitted(pod):
                 continue
-            if pod.get("spec", {}).get("schedulingGates"):  # not admitted: holds no capacity
-                continue
-            request = _pod_gpu_request(pod)
+            request = resource_requests(pod.get("spec", {})).get(NVIDIA_GPU_RESOURCE, 0)
             if request <= 0:
                 continue
             held += request
@@ -2497,7 +2496,9 @@ class ClusterState:
                 held_by_band[band] = held_by_band.get(band, 0) + request
         return DeviceCapacity(free=max(0, allocatable - held), total=allocatable, held_by_band=held_by_band)
 
-    def to_status_response(self, namespace: str) -> controller_pb2.Controller.GetKubernetesClusterStatusResponse:
+    def to_status_response(
+        self, namespace: str, priority_class_names: dict[int, str]
+    ) -> controller_pb2.Controller.GetKubernetesClusterStatusResponse:
         """Build the dashboard RPC response from current state. No kubectl calls."""
         with self._lock:
             pods = self._pods[:]
@@ -2509,7 +2510,11 @@ class ClusterState:
         schedulable_nodes = 0
         total_cpu_mc = 0
         total_memory_bytes = 0
-        running = _running_pods_by_node(pods)
+        band_by_class = {name: band for band, name in priority_class_names.items()}
+        running: dict[str, list[dict]] = {}
+        for pod in pods:
+            if name := pod.get("spec", {}).get("nodeName"):
+                running.setdefault(name, []).append(pod)
         node_statuses: list[controller_pb2.Controller.NodeStatus] = []
         for node in nodes:
             spec = node.get("spec", {})
@@ -2524,7 +2529,8 @@ class ClusterState:
             node_statuses.append(
                 _node_status_proto(
                     node,
-                    running_pods=running.get(name, 0),
+                    pods=running.get(name, []),
+                    band_by_class=band_by_class,
                     cpu_mc=cpu_mc,
                     mem_bytes=mem_bytes,
                 )
@@ -3244,7 +3250,7 @@ class K8sTaskProvider:
 
     def get_cluster_status(self) -> controller_pb2.Controller.GetKubernetesClusterStatusResponse:
         """Return cluster status from the latest sync() snapshot. No kubectl calls."""
-        return self._cluster_state.to_status_response(self.pods.namespace)
+        return self._cluster_state.to_status_response(self.pods.namespace, self.pods.priority_class_names)
 
     # -------------------------------------------------------------------------
     # Internal helpers

@@ -15,6 +15,7 @@ import pydantic
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from iris.cluster.backends.k8s.tasks import ClusterState
 from iris.cluster.backends.rpc.backend import EXEC_IN_CONTAINER_MAX_TIMEOUT
 from iris.cluster.config import (
     IrisClusterConfig,
@@ -39,6 +40,7 @@ from iris.cluster.federation.availability import AVAILABILITY_METRIC_VERSION, Qu
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.peer import FederationPeer, build_peers
 from iris.cluster.federation.router import PeerRouter, RoutingRequest, SubmitDisposition
+from iris.cluster.platforms.k8s.fake import FakeNode, FakeNodeResources
 from iris.cluster.types import AcceleratorType, CapacityType, JobName
 from iris.managed_thread import get_thread_container, thread_container_scope
 from iris.rpc import controller_pb2, job_pb2
@@ -215,6 +217,43 @@ def test_list_peers_hides_stale_capacity_when_peer_is_unreachable():
     connection.fail = False
     peer.probe()
     assert manager.peer_summaries()[0].backends[0].availability.amounts["h100"] == 8
+
+
+def test_federation_prefers_preemption_over_free_gpus_without_enough_cpu():
+    interactive = job_pb2.PRIORITY_BAND_INTERACTIVE
+    batch = job_pb2.PRIORITY_BAND_BATCH
+    classes = {interactive: "interactive", batch: "batch"}
+    hardware = FakeNodeResources(cpu_millicores=128_000, gpu_count=8)
+    node = FakeNode("n1", {}, [], hardware).to_k8s_dict()
+    peers = []
+    for name, band, cpu, gpus in [("a", interactive, "64", 0), ("b", batch, "128", 8)]:
+        resources = {"requests": {"cpu": cpu}, "limits": {"nvidia.com/gpu": str(gpus)}}
+        spec = {"nodeName": "n1", "priorityClassName": classes[band], "containers": [{"resources": resources}]}
+        state = ClusterState()
+        state.update(pods=[{"spec": spec}], nodes=[node], workloads=[], node_pools=[])
+        backend = _gpu_backend("gpu", "h100")
+        backend.detail.kubernetes.CopyFrom(state.to_status_response("iris", classes))
+        capacity = state.gpu_capacity(classes)
+        backend.availability.amounts["h100"] = capacity.free
+        for holder, amount in capacity.held_by_band.items():
+            backend.availability.held_by_band.add(band=holder, amounts={"h100": amount})
+        peer = _peer(name, _StubConnection((backend,)))
+        peer.probe()
+        peers.append(peer)
+
+    manager = FederationManager(peers, threads=get_thread_container())
+    candidate = QueuedCandidate(
+        job_id=JobName.from_string("/u/train"),
+        pinned_peer_id="",
+        priority_band=interactive,
+        submitted_at_ms=0,
+        shape_constraints=[_device_constraint("gpu")],
+        availability_gate=peer_availability_gate(
+            job_pb2.DeviceConfig(gpu=job_pb2.GpuDevice(variant="h100", count=8)), 1
+        ),
+        node_request={"cpu": 96_000, "nvidia.com/gpu": 8},
+    )
+    assert [p.peer_id for p in manager.plan_federation([candidate])] == ["b"]
 
 
 def test_availability_at_a_known_version_is_read_in_full():

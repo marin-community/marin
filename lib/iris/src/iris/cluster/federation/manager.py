@@ -39,6 +39,7 @@ from iris.cluster.federation.availability import (
     Promotion,
     QueuedCandidate,
     ReservationLedger,
+    WorkingCapacity,
     assign_queued,
 )
 from iris.cluster.federation.peer import FederationPeer
@@ -127,19 +128,30 @@ def _backend_availability(peer_id: str, backend: controller_pb2.Controller.Backe
             backend.backend_id,
             unknown_bands,
         )
+    nodes = [node for node in backend.detail.kubernetes.nodes if node.HasField("availability")]
     return BackendAvailability(
         backend_id=backend.backend_id,
         supplies_metric=understood,
         generation=backend.availability.observation_epoch_ms if understood else 0,
         amounts=dict(backend.availability.amounts) if understood else {},
-        held_by_band=(
+        held_by_band={
+            held.band: dict(held.amounts)
+            for held in backend.availability.held_by_band
+            if understood and held.band in PRIORITY_BAND_VALUES
+        },
+        nodes=(
             {
-                held.band: dict(held.amounts)
-                for held in backend.availability.held_by_band
-                if held.band in PRIORITY_BAND_VALUES
+                node.name: WorkingCapacity(
+                    free=dict(node.availability.amounts),
+                    held={
+                        h.band: dict(h.amounts) for h in node.availability.held_by_band if h.band in PRIORITY_BAND_VALUES
+                    },
+                )
+                for node in nodes
+                if node.ready and node.schedulable and node.gpu_count
             }
-            if understood
-            else {}
+            if nodes
+            else None
         ),
         advertised_shape={key: list(values.values) for key, values in backend.advertised_attributes.items()},
     )
@@ -596,6 +608,8 @@ class FederationManager:
                 stale_backend = controller_pb2.Controller.BackendSummary()
                 stale_backend.CopyFrom(backend)
                 stale_backend.ClearField("availability")
+                for node in stale_backend.detail.kubernetes.nodes:
+                    node.ClearField("availability")
                 stale_backends.append(stale_backend)
             backends = stale_backends
         return controller_pb2.Controller.PeerSummary(
