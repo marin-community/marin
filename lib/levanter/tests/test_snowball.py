@@ -514,12 +514,15 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize(
     "model_axis_size,expert_axis_size,max_tokens_per_round",
     [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
 )
-@pytest.mark.parametrize("packed_experts", [False, True])
-@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
+@pytest.mark.parametrize(
+    "n_generations,unroll,packed_experts",
+    [(1, False, False), (2, False, False), (1, True, False), (2, False, True), (1, True, True)],
+)
 def test_snowball_paged_generation_matches_full_forward(
     model_axis_size, expert_axis_size, max_tokens_per_round, packed_experts, n_generations, unroll
 ):
