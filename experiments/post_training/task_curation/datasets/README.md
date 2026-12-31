@@ -63,7 +63,7 @@ ones stay out of `final/`.
 | --- | --- |
 | [skyrl/math.py](skyrl/math.py) | MarinSkyRL math and numeric-answer sets, graded in process. |
 | [skyrl/code.py](skyrl/code.py) | APPS, Eurus-2 code, verifiable coding problems and Gretel text-to-SQL, graded by `apps_grade.py`, `lcb_grade.py` and `sql_grade.py`. |
-| [skyrl/ifeval.py](skyrl/ifeval.py) | Nemotron IF and RLVR IFEval, graded by `nemotron_if_grade.py` with verifyit; the only control is an empty reply, since the sources publish no passing replies. RLVR IFEval source version 5 declares `StatedFormat`, since each prompt states the constraint its grader checks; it counts the asked letter in either case, since its prompts name a letter, counts paragraphs between `* * *` or `***` dividers, since its prompts write `* * *`, expects a repeat-prompt reply to begin with the request alone, as the prompt's instruction sentence asks, and rejects response-language rows because its grader has no reliable language detector. |
+| [skyrl/ifeval.py](skyrl/ifeval.py) | Nemotron IF and RLVR IFEval, graded by `nemotron_if_grade.py` with verifyit; the only control is an empty reply, since the sources publish no passing replies. RLVR IFEval source version 6 declares `StatedFormat`, since each prompt states the constraint its grader checks; it counts the asked letter in either case, since its prompts name a letter, counts paragraphs between `* * *` or `***` dividers, since its prompts write `* * *`, expects a repeat-prompt reply to begin with the request alone, as the prompt's instruction sentence asks, rejects response-language rows because its grader has no reliable language detector, and rejects keyword-frequency and placeholder rows whose count is above the largest the IFBench training split ([ifbench.py](ifbench.py)) draws for the same instruction, since the easiest reply that passes a large count repeats the keyword or the placeholder. |
 | [skyrl/mcq.py](skyrl/mcq.py) | GPQA and OpenScience multiple choice. |
 | [skyrl/preference.py](skyrl/preference.py) | HH-RLHF and KTO preference components; no runnable grader. |
 | [nemotron_ultra/components.py](nemotron_ultra/components.py) | Nemotron RL Ultra blends: one `COMPONENTS` table over the mopd, rlvr1 and rlvr2 blends. [graders.py](nemotron_ultra/graders.py) converts the rows; a graded component ships a `*_grade.py` script with the vendored NeMo Gym scorer it calls, except the math components, which the verifyit math comparator grades in process. |
@@ -85,11 +85,12 @@ ones stay out of `final/`.
 | [tasktrove/python_tests.py](tasktrove/python_tests.py) | TaskTrove Python unit-test sources as one table, graded by pytest. |
 | [tasktrove/nl2bash.py](tasktrove/nl2bash.py) | TaskTrove shell tasks, graded by an output checker. |
 | [tasktrove/repositories.py](tasktrove/repositories.py) | TaskTrove SWE repositories; no agent image covers their per-task repositories. |
-| [tasktrove/structured_outputs.py](tasktrove/structured_outputs.py), [tasktrove/instruction_following.py](tasktrove/instruction_following.py) | Structured format and grounding checks; instruction-following constraints. |
+| [tasktrove/structured_outputs.py](tasktrove/structured_outputs.py), [tasktrove/instruction_following.py](tasktrove/instruction_following.py) | Structured format and grounding checks; instruction-following constraints; citation answers that must cite each required document part in an accepted marker form. |
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
-| [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
+| [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 | [ultradata_rl_2609.py](ultradata_rl_2609.py) | openbmb/UltraData-RL-2609 Math and Knowledge configs: the source prompt and its reference answer, with the verifyit math comparator grading Math and the standard reference judge returning the verdict for Knowledge. Both are private-always, because the card forbids reposting or re-hosting its artifacts without written permission. |
+| [lc_ordinality/tasks.py](lc_ordinality/tasks.py) | The cleared `marin-logbooks#195` long-context ordinal binding release as two populations: the 8,000-row training split and the 600-row held-out evaluation split. Each row's own accepted answers bind a verifyit `ExactSpec`, graded in process; the golden control is the row's answer and the empty reply scores zero. |
 
 ## Judge-graded sources
 
@@ -106,6 +107,8 @@ declares externally published campaign releases kept as data pointers: their adm
 split and qualification evidence lives in the pinned release itself, so a conversion
 recipe would invent a second provenance. Set `SourceInfo.independent_qc` so the
 Atlas presents the release's own verdict, method, counts and pinned evidence URL.
+A superseded upstream pin stays beside the family that owns its replacement release,
+as [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py) does.
 These entries remain visible in the
 Atlas and are omitted from campaign execution. Add a recipe when a source's
 conversion is implemented, retaining its stable source ID.

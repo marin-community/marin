@@ -138,6 +138,10 @@ class TextMessage(BaseModel):
             raise ValueError("Conversation messages require a supported role")
         return self
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this turn as an OpenAI-compatible chat message."""
+        return {"role": self.role, "content": self.content}
+
 
 class ConversationToolCall(BaseModel):
     """A recorded call, including JSON arguments rejected by the tool."""
@@ -164,6 +168,24 @@ class AssistantToolCalls(BaseModel):
     calls: tuple[ConversationToolCall, ...] = Field(min_length=1)
     content: str | None = None
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this call batch as an OpenAI-compatible assistant message."""
+        return {
+            "role": "assistant",
+            "content": self.content,
+            "tool_calls": [
+                {
+                    "id": call.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                    },
+                }
+                for call in self.calls
+            ],
+        }
+
 
 class ToolResult(BaseModel):
     """A historical result for a function call in the conversation prefix."""
@@ -173,6 +195,10 @@ class ToolResult(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     content: str
+
+    def chat_message(self) -> dict[str, Any]:
+        """Render this result as an OpenAI-compatible tool message."""
+        return {"role": "tool", "tool_call_id": self.call_id, "content": self.content}
 
 
 type AssistantMessage = TextMessage | AssistantToolCalls
@@ -814,37 +840,6 @@ class ToolCallArgument(BaseAnswerFormat):
         return TextSubmission(value)
 
 
-class ConversationTranscript(BaseAnswerFormat):
-    """The complete conversation as JSON chat messages, for transcript-level LLM judges."""
-
-    kind: Literal["conversation_transcript"] = "conversation_transcript"
-    submission_types = (TextSubmission,)
-
-    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
-        messages: list[dict[str, Any]] = []
-        for event in attempt.conversation.events:
-            if isinstance(event, TextMessage):
-                messages.append({"role": event.role, "content": event.content})
-            elif isinstance(event, AssistantToolCalls):
-                message: dict[str, Any] = {"role": "assistant", "content": event.content}
-                if event.calls:
-                    message["tool_calls"] = [
-                        {
-                            "id": call.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                            },
-                        }
-                        for call in event.calls
-                    ]
-                messages.append(message)
-            else:
-                messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
-        return TextSubmission(json.dumps(messages, ensure_ascii=False))
-
-
 class JsonAnswer(BaseAnswerFormat):
     """The string ``answer`` field of a JSON object, or a number for number tasks."""
 
@@ -886,6 +881,17 @@ class JsonValueAnswer(BaseAnswerFormat):
             )
         except ValueError as error:
             raise SubmissionFailure("JSON value submission is malformed") from error
+
+
+class ConversationTranscript(BaseAnswerFormat):
+    """The complete conversation as JSON chat messages, for transcript-level LLM judges."""
+
+    kind: Literal["conversation_transcript"] = "conversation_transcript"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        messages = [event.chat_message() for event in attempt.conversation.events]
+        return TextSubmission(json.dumps(messages, ensure_ascii=False))
 
 
 class AnswerCall(BaseAnswerFormat):
@@ -969,8 +975,8 @@ AnswerFormat = Annotated[
     | JsonAnswer
     | JsonValueAnswer
     | AnswerCall
-    | ToolCallArgument
     | ConversationTranscript
+    | ToolCallArgument
     | FinalAction,
     Field(discriminator="kind"),
 ]
