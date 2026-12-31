@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.9"
+VERSION = "2026.12.30.10"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -136,10 +136,21 @@ class Language:
     language_rows: int
     retained_rows: int
     bans: tuple[tuple[str, str], ...]
+    offline_unrunnable: tuple[tuple[str, str], ...] = ()
 
     @property
     def banned_repositories(self) -> Mapping[str, str]:
         return MappingProxyType(dict(self.bans))
+
+    @property
+    def offline_unrunnable_rows(self) -> Mapping[str, str]:
+        """Rows whose reference solution or tests need the network while they are graded.
+
+        Grading runs with the network cut, which is not negotiable, so such a row cannot be graded by
+        anyone here. They are named individually, with the measurement that showed it, rather than
+        dropped by a rule that would also hide a row that merely needed a warm cache.
+        """
+        return MappingProxyType(dict(self.offline_unrunnable))
 
     @property
     def name(self) -> str:
@@ -165,6 +176,7 @@ def _language(document: Mapping[str, Any]) -> Language:
         language_rows=int(document["language_rows"]),
         retained_rows=int(document["retained_rows"]),
         bans=tuple(sorted(dict(banned).items())),
+        offline_unrunnable=tuple(sorted(dict(document.get("offline_unrunnable") or {}).items())),
     )
     if language.language_rows > language.raw_rows or language.retained_rows > language.language_rows:
         raise ValueError(f"{language.split}: declared counts are not ordered raw >= language >= retained")
@@ -433,6 +445,11 @@ def convert(row: RawRow, _context: ConversionContext, *, language: Language) -> 
         fields = _row_fields(data)
     except _RowDefect as defect:
         return source_defect("malformed_swebench_live_row", f"{instance_id}: {defect}")
+    if instance_id in language.offline_unrunnable_rows:
+        return source_defect(
+            "requires_internet",
+            f"{instance_id}: {language.offline_unrunnable_rows[instance_id]}",
+        )
     if not _in_language(fields.gold_patch, language.suffixes):
         touched = ", ".join(sorted({Path(path).suffix or path for path in _patch_paths(fields.gold_patch)}))
         return unsupported(
@@ -555,7 +572,9 @@ def _notes(language: Language) -> str:
         "test patch, applying the collected workspace patch, rebuilding, running the row's test command and "
         "resolving its FAIL_TO_PASS/PASS_TO_PASS ids with the row's own log parser. Of the "
         f"{language.raw_rows} rows in the split, {language.language_rows} change a {language.split} source file "
-        f"and {language.banned_rows} of those are dropped with their repository. Excluded repositories: {banned}."
+        f"and {language.banned_rows} of those are dropped with their repository. Excluded repositories: {banned}. "
+        f"{len(language.offline_unrunnable)} further rows are dropped because their reference solution or tests "
+        "need the network while they are graded, which grading never allows."
     )
 
 

@@ -21,7 +21,8 @@
     "rizinorg/rizin": "GPL copyleft or source-available terms in COPYING",
     "rsyslog/rsyslog": "GPL copyleft or source-available terms in COPYING",
     "xroche/httrack": "GPL copyleft or source-available terms in COPYING"
-   }
+   },
+   "offline_unrunnable": {}
   },
   {
    "split": "cpp",
@@ -53,7 +54,8 @@
     "esphome/esphome": "GPL copyleft or source-available terms in LICENSE",
     "musescore/MuseScore": "GPL copyleft or source-available terms in LICENSE.txt",
     "root-project/root": "LGPL in LICENSE"
-   }
+   },
+   "offline_unrunnable": {}
   },
   {
    "split": "rust",
@@ -74,6 +76,9 @@
     "rust-lang/mdBook": "MPL-2.0 copyleft or source-available terms in LICENSE",
     "servo/servo": "MPL-2.0 copyleft or source-available terms in LICENSE",
     "sinelaw/fresh": "GPL copyleft or source-available terms in LICENSE"
+   },
+   "offline_unrunnable": {
+    "rust-lang__rust-analyzer-22855": "the golden control reported 'could not connect to server' while graded offline"
    }
   },
   {
@@ -101,7 +106,8 @@
     "openhab/openhab-addons": "EPL copyleft or source-available terms in LICENSE",
     "portfolio-performance/portfolio": "EPL copyleft or source-available terms in LICENSE",
     "stleary/JSON-java": "unrecognised licence text in LICENSE at the pinned commit"
-   }
+   },
+   "offline_unrunnable": {}
   },
   {
    "split": "cs",
@@ -117,7 +123,8 @@
     "Kareadita/Kavita": "GPL copyleft or source-available terms in LICENSE",
     "Megabit/Blazorise": "unrecognised licence text in LICENSE.md at the pinned commit",
     "Ombi-app/Ombi": "GPL copyleft or source-available terms in LICENSE"
-   }
+   },
+   "offline_unrunnable": {}
   },
   {
    "split": "go",
@@ -140,6 +147,9 @@
     "nextlevelbuilder/goclaw": "Creative Commons share-alike or non-commercial terms in LICENSE",
     "redpanda-data/connect": "no licence file at the pinned commit",
     "zitadel/zitadel": "AGPL-3.0 copyleft or source-available terms in LICENSE"
+   },
+   "offline_unrunnable": {
+    "netbirdio__netbird-3970": "the graded go test produced no resolving result with the module cache the offline rebuild leaves"
    }
   },
   {
@@ -158,7 +168,8 @@
    "banned_repositories": {
     "MultiQC/MultiQC": "GPL copyleft or source-available terms in LICENSE",
     "code-charity/youtube": "AGPL in LICENSE"
-   }
+   },
+   "offline_unrunnable": {}
   }
  ]
 }

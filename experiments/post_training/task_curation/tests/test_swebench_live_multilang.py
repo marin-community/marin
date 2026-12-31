@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -247,6 +248,17 @@ def test_a_busy_registry_fails_the_stage_rather_than_dropping_the_row(monkeypatc
     monkeypatch.setattr(swebench_live_multilang, "_image_digest", busy)
     with pytest.raises(RuntimeError, match="toomanyrequests"):
         _convert()
+
+
+def test_a_row_whose_tests_need_the_network_is_dropped_with_its_measurement():
+    language = dataclasses.replace(
+        LANGUAGES_BY_SPLIT["cpp"],
+        offline_unrunnable=(("fmtlib__fmt-4490", "the test connects to a server it starts"),),
+    )
+    rejection = convert(_row(), ConversionContext({}, None), language=language)
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "requires_internet"
+    assert "connects to a server" in rejection.detail
 
 
 @pytest.mark.parametrize(
