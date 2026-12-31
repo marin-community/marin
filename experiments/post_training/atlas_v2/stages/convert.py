@@ -38,6 +38,8 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 CONVERT_LEASE_TTL = 600
+CSV_BLOCK_BYTES = 1 << 25
+"""Releases quote whole patches in one CSV field, past pyarrow's 1 MiB default block boundary."""
 
 
 @dataclass(frozen=True)
@@ -118,7 +120,11 @@ def _parse_raw_records(
         return table.to_pylist()
 
     if source_format == SourceFormat.CSV:
-        table = pacsv.read_csv(io.BytesIO(data))
+        table = pacsv.read_csv(
+            io.BytesIO(data),
+            read_options=pacsv.ReadOptions(block_size=CSV_BLOCK_BYTES),
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+        )
         return table.to_pylist()
 
     if source_format == SourceFormat.GENERATED:
