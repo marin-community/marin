@@ -35,7 +35,6 @@ def query_grad_grid(run, title):
         y=[k for k, _ in QUERY_GRADS],
         legend_template="${metricName}",
         x="Step",
-        log_y=True,
         layout=wr.Layout(w=24, h=8),
     )
     return wr.PanelGrid(runsets=[one], panels=[panel])
@@ -114,7 +113,7 @@ blocks += [
     wr.MarkdownBlock(
         text="Pre-clip grad norm of each AttnRes query group: the final readout query, and the attn / MLP gate queries "
         "summed over the KDA layers and over the attention layers. Runs 5-6b clip the queries separately at 0.5 "
-        "(runs 3-4 clip them with the whole model at 1.0). Log scale."
+        "(runs 3-4 clip them with the whole model at 1.0)."
     ),
     *[
         query_grad_grid(run, title)
