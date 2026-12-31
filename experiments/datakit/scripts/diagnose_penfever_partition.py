@@ -27,15 +27,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--download", required=True, help="Download directory of the partition")
     parser.add_argument("--rows", type=int, default=50)
     args = parser.parse_args(argv)
-    files = sorted((StoragePath(args.download) / "**/*").glob(), key=str)
+    files = download_row_files(StoragePath(args.download))
     print(json.dumps({"files": [str(path) for path in files][:5]}), flush=True)
     dataset = next(rolling for rolling in PENFEVER_ROLLOUTS if rolling.marin_name.endswith("exp_rpt_multifile"))
     verdicts: Counter[str] = Counter()
     samples = []
     seen = 0
     for path in files:
-        if not str(path).endswith((".jsonl", ".parquet")):
-            continue
         for row in load_file(str(path)):
             seen += 1
             keys = sorted(row)
