@@ -3,8 +3,7 @@
 [Dataset declarations](datasets/README.md) feed TaskSpec conversion and the RL
 Data Atlas through [all_sources()](sources.py). See the
 [reference](../../../docs/references/task-curation.md) for source fields, grading,
-reviewed SAMPLE/FULL campaigns and artifact outputs. These docs are synced to
-Atlas revision r83 (2026-12-31).
+reviewed SAMPLE/FULL campaigns and artifact outputs.
 
 ## Task sets
 
