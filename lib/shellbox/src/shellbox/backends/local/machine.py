@@ -23,12 +23,13 @@ import signal
 import sys
 import tarfile
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import replace
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import cast
+from typing import BinaryIO, cast
 
 from shellbox.backends.local import launch, nix
 from shellbox.backends.local.cgroup import (
@@ -37,7 +38,14 @@ from shellbox.backends.local.cgroup import (
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
-from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.disk import LocalDisk, verified_local_disk_pool
+from shellbox.backends.local.disk_lifecycle import SHARED_MEMORY_DIRECTORY, STORAGE_EXHAUSTED_ERRNOS
+from shellbox.backends.local.images import (
+    ROOT_IMAGE_USERS,
+    PreparedLocalImage,
+    cached_local_image,
+    prepare_local_image,
+)
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
@@ -49,6 +57,7 @@ from shellbox.machine import (
     ExitReason,
     HostImage,
     MachineCapability,
+    MachineDiskFull,
     MachineSpec,
     MachineStartupRefused,
     MachineTerminated,
@@ -157,6 +166,12 @@ SHARED_MEMORY = "/dev/shm"
 """Python's multiprocessing creates its semaphores here."""
 SCRATCH = PurePosixPath("/tmp")
 HOME = PurePosixPath("/home/shellbox")
+QUOTA_ROOT_DIRECTORY = "root"
+"""A host-program machine's private root, inside its quota allocation."""
+QUOTA_LAYERS_DIRECTORY = "layers"
+"""A copy-on-write machine's per-directory layers, inside its quota allocation."""
+LOCAL_IMAGE_LOWERS = "local-lowers"
+"""The shared read-only OCI lowers that quota-mode guests overlay inside their allocation."""
 CONTROL_ENVIRONMENT = {"PATH": "/usr/bin:/bin", "HOME": str(HOME), "LANG": "C.UTF-8"}
 """The environment of the backend's own commands, such as transfers; ``MachineSpec.env`` does not reach them."""
 ROOT_MODE = 0o755
@@ -283,6 +298,18 @@ def _effective_capabilities(status: str) -> int:
     raise RuntimeError(f"CapEff not found in {PROC_SELF_STATUS}")
 
 
+def _shared_memory_argv(disk: LocalDisk | None) -> list[str]:
+    """Bind the guest's ``/dev/shm``, charged to the machine's quota disk when it has one.
+
+    A quota mode guest mounts a directory on its own allocation instead of a
+    tmpfs, so shared memory is accounted and bounded with every other write. The
+    guest's ``/dev`` is then remounted read-only so a write cannot land beside it.
+    """
+    if disk is None:
+        return ["--tmpfs", SHARED_MEMORY]
+    return ["--bind", str(disk.data / SHARED_MEMORY_DIRECTORY), SHARED_MEMORY, "--remount-ro", "/dev"]
+
+
 def _image_sandbox_argv(
     bwrap: Path,
     *,
@@ -293,6 +320,7 @@ def _image_sandbox_argv(
     gid: int,
     egid: int,
     effective_capabilities: int | None = None,
+    disk: LocalDisk | None = None,
 ) -> list[str]:
     """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
 
@@ -335,8 +363,7 @@ def _image_sandbox_argv(
         "/dev",
         "--proc",
         "/proc",
-        "--tmpfs",
-        SHARED_MEMORY,
+        *_shared_memory_argv(disk),
     ]
     if network is NetworkPolicy.DENY:
         argv.append("--unshare-net")
@@ -350,6 +377,7 @@ def _sandbox_argv(
     layers: Path | None,
     mounts: Iterable[Mount],
     network: NetworkPolicy,
+    disk: LocalDisk | None = None,
 ) -> list[str]:
     """The bwrap invocation that runs the machine's keeper program over ``root``.
 
@@ -384,7 +412,7 @@ def _sandbox_argv(
     # Overlays hide nested host mounts; preserve those inside shared program directories read-only.
     for point in read_only_system_mounts() if overlaid else ():
         argv += ["--ro-bind", point, point]
-    argv += ["--dev", "/dev", "--tmpfs", SHARED_MEMORY, "--proc", "/proc"]
+    argv += ["--dev", "/dev", *_shared_memory_argv(disk), "--proc", "/proc"]
     for mount in mounts:
         argv += ["--ro-bind", str(mount.host), str(mount.guest)]
     return argv
@@ -511,6 +539,55 @@ def _pin_init(pid: int, namespace: int) -> int:
         os.close(directory)
 
 
+@dataclass(frozen=True)
+class _CommandSpools:
+    """A command's anonymous input and output files."""
+
+    stdout: BinaryIO
+    stderr: BinaryIO
+    stdin: BinaryIO
+
+
+@contextmanager
+def _command_spools(disk: LocalDisk | None, stdin: bytes) -> Iterator[_CommandSpools]:
+    """Own bounded anonymous spools until supervision and output decoding finish.
+
+    On a quota disk the spools charge the machine's own storage, so a command's
+    output alone cannot exhaust the worker. A spool the kernel cannot allocate
+    is a full machine, as in the container backends.
+    """
+    with ExitStack() as resources:
+
+        def spool() -> BinaryIO:
+            if disk is None:
+                return resources.enter_context(tempfile.TemporaryFile())
+            return resources.enter_context(disk.spool())
+
+        spools = _CommandSpools(spool(), spool(), spool())
+        _stage_stdin(spools.stdin, stdin, disk)
+        spools.stdin.seek(0)
+        yield spools
+
+
+def _stage_stdin(stream: BinaryIO, payload: bytes, disk: LocalDisk | None) -> None:
+    """Write the command's stdin to its spool.
+
+    A quota'd spool that cannot hold the payload raises ``MachineDiskFull``, the
+    same refusal the container backends report, and leaves the machine usable.
+    """
+    view = memoryview(payload)
+    try:
+        while view:
+            written = stream.write(view)
+            if not written:
+                raise MachineDiskFull("LOCAL cannot allocate command stdin")
+            view = view[written:]
+    except OSError as error:
+        if disk is not None and error.errno in STORAGE_EXHAUSTED_ERRNOS:
+            raise MachineDiskFull("LOCAL cannot allocate command stdin") from error
+        raise
+
+
 class LocalProcessScope:
     """Agent command scope contained by a worker-owned cgroup."""
 
@@ -568,6 +645,7 @@ class LocalMachine(ProcessMachine):
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_pool: LocalCgroupPool | None = None,
+        disk: LocalDisk | None = None,
     ):
         self.spec = spec
         self.root = root
@@ -575,6 +653,7 @@ class LocalMachine(ProcessMachine):
         self.mounts = mounts
         self.image = image
         self._bundle = bundle
+        self._disk = disk
         self._cgroup_pool = cgroup_pool
         self._cgroup: MachineCgroup | None = None
         self._command_cgroups: set[MachineCgroup] = set()
@@ -623,6 +702,7 @@ class LocalMachine(ProcessMachine):
                 layers=self.layers,
                 mounts=self.mounts,
                 network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
+                disk=self._disk,
             )
             # A new user namespace is needed for each independent mount namespace,
             # including members that inherit a peer's network namespace.
@@ -637,6 +717,7 @@ class LocalMachine(ProcessMachine):
                 euid=os.geteuid(),
                 gid=os.getgid(),
                 egid=os.getegid(),
+                disk=self._disk,
             )
         block_read, block_write = os.pipe()
         allocation = asyncio.create_task(self._allocate_keeper(arguments, peer, block_read, block_write))
@@ -975,16 +1056,12 @@ class LocalMachine(ProcessMachine):
             os.fdopen(status_read, "rb", buffering=0) as status,
             os.fdopen(status_write, "wb", buffering=0) as status_writer,
             tempfile.TemporaryFile() as configuration,
-            tempfile.TemporaryFile() as stdout_file,
-            tempfile.TemporaryFile() as stderr_file,
-            tempfile.TemporaryFile() as stdin_file,
+            _command_spools(self._disk, command.stdin) as spools,
         ):
             config["status"] = status_write
             # Reports are written before the launcher exits. A nonblocking read
             # cannot be held open by a process that inherited another pipe end.
             os.set_blocking(status_read, False)
-            stdin_file.write(command.stdin)
-            stdin_file.seek(0)
             assert self._root_fd is not None
             group = scope.group.create_child() if scope is not None else self._new_command_cgroup()
             config["cgroup"] = None if group is None else str(group.path / "cgroup.procs")
@@ -1000,9 +1077,9 @@ class LocalMachine(ProcessMachine):
                     str(configuration.fileno()),
                     pass_fds=(configuration.fileno(), status_write, self._root_fd, *dict.fromkeys(self._namespaces)),
                     env=CONTROL_ENVIRONMENT,
-                    stdin=stdin_file,
-                    stdout=stdout_file,
-                    stderr=stderr_file,
+                    stdin=spools.stdin,
+                    stdout=spools.stdout,
+                    stderr=spools.stderr,
                     start_new_session=True,
                 )
             )
@@ -1065,10 +1142,10 @@ class LocalMachine(ProcessMachine):
                 raise RuntimeError(
                     f"Cannot start the command in the machine's sandbox: {error.decode(errors='replace')}"
                 )
-            stdout_file.seek(0)
-            stderr_file.seek(0)
-            stdout = stdout_file.read(command.output_limit_bytes + 1)
-            stderr = stderr_file.read(command.output_limit_bytes + 1)
+            spools.stdout.seek(0)
+            spools.stderr.seek(0)
+            stdout = spools.stdout.read(command.output_limit_bytes + 1)
+            stderr = spools.stderr.read(command.output_limit_bytes + 1)
         assert process.returncode is not None
         code = process.returncode
         return Result(
@@ -1174,6 +1251,11 @@ class LocalMachine(ProcessMachine):
             os.close(descriptor)
         if self._root_fd is not None:
             os.close(self._root_fd)
+        if self._disk is not None:
+            # The quota allocation owns the root, its layers and any overlay
+            # mount over the guest's filesystem.
+            await asyncio.to_thread(self._disk.close)
+            return
         await asyncio.to_thread(_remove, self._bundle or self.root)
         if self.layers is not None:
             await asyncio.to_thread(_remove, self.layers)
@@ -1196,14 +1278,19 @@ def _check_mounts(mounts: tuple[Mount, ...]) -> None:
             raise UnsupportedMachineSpec(f"The local backend's mount {mount.guest} lies inside another mount")
 
 
-def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | RegistryImage:
+def check_local_spec(
+    spec: MachineSpec, disk_root: Path | None = None
+) -> HostImage | PackageSpec | PreparedImage | RegistryImage:
+    """Reject a spec the local backend cannot honor, and return its image source."""
     if not isinstance(spec.source, (HostImage, PackageSpec, PreparedImage, RegistryImage)):
         raise UnsupportedMachineSpec(
             "The local backend requires HostImage, PackageSpec, or a prepared/pinned OCI image, "
             f"not {type(spec.source).__name__}"
         )
-    if spec.storage_mb is not None or spec.gpus:
-        raise UnsupportedMachineSpec("The local backend does not provide disk quotas or GPU allocations")
+    if spec.storage_mb is not None and disk_root is None:
+        raise UnsupportedMachineSpec("LOCAL storage_mb requires an explicitly configured, host-verified disk_root")
+    if spec.gpus:
+        raise UnsupportedMachineSpec("The local backend does not provide GPU allocations")
     if spec.memory_mb is not None and spec.memory_mb <= 0:
         raise ValueError("Local memory_mb must be positive")
     if isinstance(spec.source, PreparedImage | RegistryImage) and platform.machine().lower() not in {"amd64", "x86_64"}:
@@ -1216,10 +1303,10 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
     return spec.source
 
 
-def matches_local_environment(spec: MachineSpec) -> bool:
+def matches_local_environment(spec: MachineSpec, disk_root: Path | None = None) -> bool:
     """Check local execution support without acquiring a bubblewrap sandbox."""
     try:
-        source = _check_spec(spec)
+        source = check_local_spec(spec, disk_root)
         origin = source.source if isinstance(source, PreparedImage) else source
         reference = origin.reference if isinstance(origin, RegistryImage) else None
         capabilities = LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION
@@ -1290,7 +1377,9 @@ class LocalMachineFactory(MachineFactory):
     leaf group so the scope can enable controllers for children; sandbox groups become siblings of
     that leaf and never reach a parent above the container. Unavailable limits produce warnings.
     ``cgroup_parent`` overrides discovery. ``max_idle_cgroups`` bounds retained empty machine cgroups
-    per factory. Use zero for factories scoped to a single trial. Disk quotas remain unsupported.
+    per factory. Use zero for factories scoped to a single trial. ``disk_root`` enables host-verified
+    XFS project quotas for a declared ``storage_mb``; construction fails when the host cannot enforce
+    them. Without ``disk_root`` the factory rejects ``storage_mb``.
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that starts the requested sandbox.
@@ -1321,12 +1410,19 @@ class LocalMachineFactory(MachineFactory):
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
         image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI,
+        disk_root: Path | None = None,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
         if max_idle_cgroups < 0:
             raise ValueError("The idle cgroup limit must be nonnegative")
+        if disk_root is not None and not disk_root.is_absolute():
+            raise ValueError("LOCAL disk_root must be absolute")
         self.ttl = ttl
+        self.disk_root = disk_root
+        # Storage admission runs at construction: the pool probe is identity
+        # cached, so per-trial factories reuse the verified pool.
+        self._disk_pool = verified_local_disk_pool(disk_root) if disk_root is not None else None
         self._cgroup_parent = cgroup_parent
         self._max_idle_cgroups = max_idle_cgroups
         self._image_mode = image_mode
@@ -1365,7 +1461,7 @@ class LocalMachineFactory(MachineFactory):
     def matches(self, spec: MachineSpec) -> bool:
         if self._image_mode is LocalImageMode.HOST_ONLY and not isinstance(spec.source, HostImage | PackageSpec):
             return False
-        return matches_local_environment(spec)
+        return matches_local_environment(spec, self.disk_root)
 
     def matches_task(self, spec: TaskSpec) -> bool:
         if any(not self.matches(container.machine) for container in spec.containers):
@@ -1383,7 +1479,7 @@ class LocalMachineFactory(MachineFactory):
     async def create_task(self, spec: TaskSpec) -> Task:
         """Start named containers with private filesystems and one network."""
         for container in spec.containers:
-            _check_spec(container.machine)
+            check_local_spec(container.machine, self.disk_root)
         _check_task(spec)
         primary = spec.primary_container
         if self._cgroup_pool is None and any(
@@ -1469,7 +1565,7 @@ class LocalMachineFactory(MachineFactory):
         peer: LocalMachine | None = None,
         aliases: str | None = None,
     ) -> LocalMachine:
-        source = _check_spec(spec)
+        source = check_local_spec(spec, self.disk_root)
         if isinstance(source, (PreparedImage, RegistryImage)):
             return await self._create_image(spec, source, bwrap, peer, aliases)
 
@@ -1498,35 +1594,45 @@ class LocalMachineFactory(MachineFactory):
             workdir.is_relative_to(mount.guest) for mount in mounts
         ):
             raise UnsupportedMachineSpec(f"The local backend's workdir {spec.workdir} is a read-only host path")
-        # A workdir in an overlaid directory is made by a command once the machine runs, so it lands in the layer.
-        root, layers = _machine_directories(None if overlaid_workdir else workdir, copy_on_write=copy_on_write)
-        if aliases is not None:
-            # The copied host file can be read-only, as on NixOS.
-            (root / "etc/hosts").unlink(missing_ok=True)
-            (root / "etc/hosts").write_text(aliases)
-        environment = {
-            "PATH": os.pathsep.join(
-                [
-                    *(str(directory.absolute()) for directory in host.bin_dirs),
-                    *map(str, self.bin_dirs),
-                    DEFAULT_PATH,
-                    *map(str, self._system_programs[1]),
-                ]
-            ),
-            "HOME": str(HOME),
-            "LANG": "C.UTF-8",
-        }
-        if self.hash_seed is not None:
-            environment["PYTHONHASHSEED"] = self.hash_seed
-        machine = LocalMachine(
-            spec,
-            bwrap=bwrap,
-            root=root,
-            layers=layers,
-            mounts=mounts,
-            environment=environment,
-            cgroup_pool=self._cgroup_pool,
-        )
+        disk = await self._allocate_disk(spec)
+        try:
+            # A workdir in an overlaid directory is made by a command once the machine runs, so it lands in the layer.
+            root, layers = _machine_directories(
+                None if overlaid_workdir else workdir, copy_on_write=copy_on_write, disk=disk
+            )
+            if aliases is not None:
+                # The copied host file can be read-only, as on NixOS.
+                (root / "etc/hosts").unlink(missing_ok=True)
+                (root / "etc/hosts").write_text(aliases)
+            environment = {
+                "PATH": os.pathsep.join(
+                    [
+                        *(str(directory.absolute()) for directory in host.bin_dirs),
+                        *map(str, self.bin_dirs),
+                        DEFAULT_PATH,
+                        *map(str, self._system_programs[1]),
+                    ]
+                ),
+                "HOME": str(HOME),
+                "LANG": "C.UTF-8",
+            }
+            if self.hash_seed is not None:
+                environment["PYTHONHASHSEED"] = self.hash_seed
+            machine = LocalMachine(
+                spec,
+                bwrap=bwrap,
+                root=root,
+                layers=layers,
+                mounts=mounts,
+                environment=environment,
+                cgroup_pool=self._cgroup_pool,
+                disk=disk,
+            )
+        except BaseException:
+            # A quota allocation owns its root, so the disk reclaims a failed start.
+            if disk is not None:
+                await finish_owned(own_cleanup(asyncio.to_thread(disk.close)))
+            raise
         tools = source.tools if isinstance(source, PackageSpec) else ()
         try:
             await _start_and_enter(machine, peer)
@@ -1535,6 +1641,37 @@ class LocalMachineFactory(MachineFactory):
             await machine.close()
             raise
         return machine
+
+    async def _allocate_disk(self, spec: MachineSpec) -> LocalDisk | None:
+        """Allocate the machine's quota directory, or nothing when it declares no storage."""
+        if spec.storage_mb is None:
+            return None
+        assert self._disk_pool is not None
+        allocation = asyncio.create_task(asyncio.to_thread(self._disk_pool.create, spec.storage_mb))
+        try:
+            return await asyncio.shield(allocation)
+        except BaseException:
+
+            async def cleanup() -> None:
+                disk = await allocation
+                await asyncio.to_thread(disk.close)
+
+            await finish_owned(own_cleanup(cleanup()))
+            raise
+
+    async def _quota_image(self, prepared: PreparedImage, disk: LocalDisk) -> PreparedLocalImage:
+        """Overlay one shared read-only unpack inside the quota allocation.
+
+        Only the guest's copy-up and writes are charged; the unpack stays in the
+        image cache, outside every sandbox's limit.
+        """
+        lower = await asyncio.to_thread(
+            cached_local_image,
+            prepared,
+            self.image_cache.directory / LOCAL_IMAGE_LOWERS,
+            umoci=self.umoci,
+        )
+        return replace(lower, root=await asyncio.to_thread(disk.overlay, lower.root))
 
     async def _create_image(
         self,
@@ -1546,8 +1683,10 @@ class LocalMachineFactory(MachineFactory):
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
-        parent = Path(tempfile.mkdtemp(prefix="shellbox-image-"))
-        bundle = parent / "bundle"
+        disk = await self._allocate_disk(spec)
+        # A machine without storage unpacks its own private bundle; a quota
+        # machine overlays one shared read-only lower instead.
+        workspace = None if disk is not None else Path(tempfile.mkdtemp(prefix="shellbox-image-"))
         machine = None
 
         async def prepare() -> PreparedLocalImage:
@@ -1557,7 +1696,9 @@ class LocalMachineFactory(MachineFactory):
                     if isinstance(source, PreparedImage)
                     else await asyncio.to_thread(self.image_cache.prepare, source)
                 )
-                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+                if disk is not None:
+                    return await self._quota_image(prepared, disk)
+                return await asyncio.to_thread(prepare_local_image, prepared, workspace / "bundle", umoci=self.umoci)
             except UnsupportedImagePlatform as error:
                 raise UnsupportedMachineSpec(str(error)) from error
             except FileNotFoundError as error:
@@ -1577,8 +1718,9 @@ class LocalMachineFactory(MachineFactory):
                 mounts=(),
                 environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
                 image=image,
-                bundle=parent,
+                bundle=None if workspace is None else workspace / "bundle",
                 cgroup_pool=self._cgroup_pool,
+                disk=disk,
             )
             await _start_and_enter(machine, peer)
             await _prepare_image_guest(machine, aliases)
@@ -1592,8 +1734,10 @@ class LocalMachineFactory(MachineFactory):
                 finally:
                     if machine is not None:
                         await machine._close_local()
+                    elif disk is not None:
+                        await asyncio.to_thread(disk.close)
                     else:
-                        await asyncio.to_thread(_remove, parent)
+                        await asyncio.to_thread(_remove, workspace)
 
             try:
                 await finish_owned(own_cleanup(cleanup()))
@@ -1623,14 +1767,24 @@ def _companion_finished(task: Task, monitor: asyncio.Task[Result], closing_tasks
     reclaim.add_done_callback(_log_task_failure)
 
 
-def _machine_directories(workdir: PurePosixPath | None, *, copy_on_write: bool) -> tuple[Path, Path | None]:
-    """A new machine's root, with ``workdir`` made in it, and its layers when its system directories are overlaid."""
-    root = Path(tempfile.mkdtemp(prefix="shellbox-local-"))
-    layers = None
+def _machine_directories(
+    workdir: PurePosixPath | None, *, copy_on_write: bool, disk: LocalDisk | None = None
+) -> tuple[Path, Path | None]:
+    """A new machine's root, with ``workdir`` made in it, and its layers when its system directories are overlaid.
+
+    A quota machine keeps both inside its allocation, so every guest write
+    charges the sandbox's project.
+    """
+    if disk is None:
+        root = Path(tempfile.mkdtemp(prefix="shellbox-local-"))
+        layers = Path(tempfile.mkdtemp(prefix="shellbox-layers-")) if copy_on_write else None
+    else:
+        root = disk.data / QUOTA_ROOT_DIRECTORY
+        root.mkdir()
+        layers = disk.data / QUOTA_LAYERS_DIRECTORY if copy_on_write else None
     try:
         _prepare_root(root, workdir)
-        if copy_on_write:
-            layers = Path(tempfile.mkdtemp(prefix="shellbox-layers-"))
+        if layers is not None:
             _prepare_layers(layers)
     except BaseException:
         _remove(root)

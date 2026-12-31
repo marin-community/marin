@@ -362,7 +362,14 @@ url = "https://stable.repo.amd.com/rocm/core/whl-next/"
 explicit = true
 
 [tool.iris.bundle]
-include = ["vendor/harbor/src/**/*", "lib/rigging/src/**/*", "lib/finestore/src/**/*"]
+include = [
+    "vendor/harbor/src/**/*",
+    "lib/rigging/src/**/*",
+    "lib/finestore/src/**/*",
+    # The XFS quota suite runs on a privileged Iris worker, not in CI.
+    "lib/shellbox/tests/conftest.py",
+    "lib/shellbox/tests/test_local_disk_manual.py",
+]
 exclude = ["^vendor/harbor/tests(/|$)"]
 
 [tool.black]
