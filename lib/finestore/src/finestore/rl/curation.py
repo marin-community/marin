@@ -149,45 +149,133 @@ class SourceOrigin(StrEnum):
     """Upstream provider; internal campaigns belong in build_path."""
 
     AI_MO = "AI-MO"
+    AML_HUG = "AmL-hug"
     ASDIV = "ASDiv"
     ALLENAI = "AllenAI"
+    AMAZON_SCIENCE = "AmazonScience"
     ANTHROPIC = "Anthropic"
+    BAIDU_FRONTIER_RESEARCH = "baidu-frontier-research"
+    BINPREY = "BinPrey"
+    BIRDSQL = "birdsql"
     BYTEDTSINGHUA_SIA = "BytedTsinghua-SIA"
     CHILLED = "ChilleD"
     CODEPARROT = "CodeParrot"
     ELEUTHERAI = "EleutherAI"
     EVALCHEMY = "Evalchemy"
+    FACET_TERMINAL = "FACET-Terminal"
     FWEINDEL = "FWeindel"
+    GOEDEL_LM = "GoedelLM"
+    GOOGLE = "google"
+    GOOGLE_DEEPMIND = "google-deepmind"
     GPQA = "GPQA"
     GRETEL = "Gretel"
+    HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
+    HUGGINGFACEBIO = "HuggingFaceBio"
+    HARNESS_HUB = "harness-hub"
+    SILICON_EVOL = "silicon-evol"
+    YIL384 = "yil384"
+    YOSYSHQ = "YosysHQ"
+    QISKIT_COMMUNITY = "qiskit-community"
+    PENNYLANE_AI = "PennyLaneAI"
     HUGGINGFACEH4 = "HuggingFaceH4"
+    IMOBENCH = "IMOBench"
+    LEGO_X = "Lego-X"
+    LITE_CODER = "Lite-Coder"
+    LLM4BINARY = "LLM4Binary"
     LM_EVAL = "lm-eval"
+    LIVECODEBENCH = "LiveCodeBench"
+    LIVECODEBENCH_PRO = "LiveCodeBench-Pro"
+    LIBERCODERS = "LiberCoders"
+    LITEFOLD = "LiteFold"
+    LOWRISC = "lowRISC"
+    LSILS = "lsils"
     MARCUSM117 = "marcusm117"
     MARIN = "Marin"
+    MARIN_COMMUNITY = "marin-community"
     NEMOTRON = "Nemotron"
+    NUPRL = "nuprl"
+    NVIDIA = "Nvidia"
     OPEN_R1 = "Open-R1"
     OPENAI = "OpenAI"
     OPENATHENA = "OpenAthena"
+    OPENBMB = "OpenBMB"
     OPENRESEARCHER = "OpenResearcher"
     POLARIS_PROJECT = "POLARIS-Project"
     PRIME_RL = "PRIME-RL"
     PRIME_INTELLECT = "PrimeIntellect"
+    PROGRAMGYM = "ProgramGym"
+    PRINCETON_NLP = "princeton-nlp"
+    PRINCETON_PLI = "PrincetonPLI"
     PROJECT_NUMINA = "project-numina"
     REASONING_GYM = "Reasoning Gym"
     RST = "RST"
+    SCALE_AI = "ScaleAI"
+    SHUNZOU05 = "shunzou05"
+    SPREADSHEET_RL = "Spreadsheet-RL"
+    SWE_REBENCH = "SWE-rebench"
+    SYNTHLABS = "SynthLabs"
+    SYSUSELAB = "SYSUSELab"
+    TANKOHA = "Tankoha"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
+    TIMODONNELL = "timodonnell"
     TEVATRON = "Tevatron"
+    TRISHULLAB = "trishullab"
+    TERMINALWORLD = "TerminalWorld"
+    TIGER_LAB = "Tiger-lab"
+    NEWFACADE = "Newfacade"
     AGENTICA_ORG = "agentica-org"
+    AI_AND = "ai-and"
     CYBENCH = "CyBench"
     DI_ZHANG_FDU = "di-zhang-fdu"
+    ECONEVALS = "EconEvals"
     GPUMODE = "GPUMODE"
     HAL = "HAL"
     MAI_GYM = "MAI-Gym"
     MIROVERSE = "MiroVerse"
+    MULTILINGUAL_MULTIMODAL_NLP = "Multilingual-Multimodal-NLP"
     OPENGCUA = "OpenGCUA"
+    NYU_MLDA = "NYU-MLDA"
     PAFITIS = "pafitis"
+    DLAB_SPP = "dlab-spp"
+    SCIENCE_ONE = "ScienceOne"
+    YATIN = "Yatin"
+    ZHONGZHI1228 = "Zhongzhi1228"
+    MBZUAI = "MBZUAI"
+    DATAJUICER = "datajuicer"
+    EXTREME1228 = "extreme1228"
+    FINEENVS = "FineEnvs"
+    AI_INSTITUTE_BSC = "AI-Institute-BSC"
+    SAGAWA = "sagawa"
+    PRAHA_LABS = "Praha-Labs"
+    KYHE = "kyhe"
+    ALEA_INSTITUTE = "alea-institute"
+    CRAWLSHARK = "crawlshark"
+    CCORE = "ccore"
+    PIYUSHGUPTA53 = "piyushgupta53"
+    DATTASID = "dattasid"
+    VINOD_ANBALAGAN = "vinod-anbalagan"
+    BYTEDANCE_SEED = "ByteDance-Seed"
+    WANGLAB = "wanglab"
+    ABACHAA = "abachaa"
+    ALIBABA_NLP = "Alibaba-NLP"
+    ARTILLERYWU = "artillerywu"
+    CYBERAGENT = "cyberagent"
+    FACEBOOK = "facebook"
+    OPENSTELLARTEAM = "OpenStellarTeam"
+    RICDOMOLM = "ricdomolm"
+    CODA_TEAM = "CODA-Team"
+    GOOGLE_RESEARCH = "google-research"
+    OPENROAD_PROJECT = "The-OpenROAD-Project"
+    ENVCOMMONS = "EnvCommons"
+    ZHANLI_LI = "Zhanli-Li"
+    WEBUNIVERSE_NSL = "WebUniverse-NSL"
+
+
+def huggingface_dataset_url(repo: str, revision: str) -> str:
+    """The canonical tree URL of one pinned Hugging Face dataset revision."""
+    return f"https://huggingface.co/datasets/{repo}/tree/{revision}"
 
 
 class DatasetRelease(CatalogRecord):
@@ -203,7 +291,7 @@ class DatasetRelease(CatalogRecord):
         if host == "huggingface.co" or self.repo.startswith("open-athena/"):
             if re.fullmatch(r"[0-9a-f]{40}", self.revision) is None:
                 raise ValueError("Hugging Face current_release requires an immutable commit")
-            if self.url != f"https://huggingface.co/datasets/{self.repo}/tree/{self.revision}":
+            if self.url != huggingface_dataset_url(self.repo, self.revision):
                 raise ValueError("Hugging Face current_release URL must match its repository and revision")
         return self
 
@@ -858,7 +946,6 @@ class SourceDeclaration(CatalogRecord):
     origin: str
     family: str
     tags: list[str]
-    task_count: int | None
     notes: str
     dataset_id: str | None
     dataset_revision: str | None
@@ -868,6 +955,19 @@ class SourceDeclaration(CatalogRecord):
     is_benchmark: bool
     kind: str
     status: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_declared_count(cls, value: Any) -> Any:
+        """Rows published before the measured count carried a hand-written count on the declaration.
+
+        That value was never a measurement; dropping it on read keeps every legacy
+        row readable while it publishes as not measured.
+        """
+        if isinstance(value, dict):
+            value.pop("task_count", None)
+        return value
+
     pipeline: PipelineReference | None
     independent_qc: IndependentQC | None = None
     # Non-agentic sources never provision Daytona sandboxes; an agentic source stays
@@ -1168,6 +1268,14 @@ class SnapshotSource(CatalogRecord):
     latest_attempt_status: AssessmentStatus
     reason: str | None
     curation: CurationSummary | None = None
+    measured_task_count: int | None = None
+    """The raw population a COMPLETE attempt measured at this row's dataset pin.
+
+    Publication fills it only when the attempt's curation document names the
+    same dataset revision and recipe version the declaration publishes. Rows
+    published before the measured count carry ``None``: a legacy declaration's
+    hand-written count is not a measurement and never publishes as one.
+    """
     diagnostics: list[ArchivedFile] = Field(default_factory=list)
 
 

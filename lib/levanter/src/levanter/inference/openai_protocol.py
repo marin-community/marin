@@ -29,14 +29,15 @@ class ChatCompletionRequest(BaseModel):
     logprobs: bool = Field(default=False, description="Whether to include logprobs in the response")
     top_logprobs: int | None = None
     max_tokens: int = Field(default=1024, description="Maximum number of tokens to generate")
+    max_completion_tokens: int | None = Field(
+        default=None, description="Maximum number of tokens to generate, taking precedence over max_tokens"
+    )
     n: int | None = None
     presence_penalty: float | None = None
     response_format: dict[str, object] | None = None
     seed: int | None = None
     service_tier: str | None = None
     stop: str | list[str] | None = None
-    return_route_captures: bool = False
-    expected_policy_id: str | None = None
     stream: bool | None = None
     stream_options: dict[str, object] | None = None
     temperature: float = Field(default=1.0, description="Sampling temperature")

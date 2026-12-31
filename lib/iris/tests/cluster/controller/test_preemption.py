@@ -124,6 +124,8 @@ def _tpu_capacity(worker_id: WorkerId, *, attributes: dict[str, AttributeValue] 
         (job_pb2.PRIORITY_BAND_SYSTEM, job_pb2.PRIORITY_BAND_PRODUCTION),
         (job_pb2.PRIORITY_BAND_PRODUCTION, job_pb2.PRIORITY_BAND_BATCH),
         (job_pb2.PRIORITY_BAND_INTERACTIVE, job_pb2.PRIORITY_BAND_BATCH),
+        (job_pb2.PRIORITY_BAND_INTERACTIVE, job_pb2.PRIORITY_BAND_SCAVENGER),
+        (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_SCAVENGER),
     ],
 )
 def test_higher_band_preempts_lower_band(preemptor_band, victim_band):
@@ -184,8 +186,8 @@ def test_interactive_does_not_preempt_production():
     assert len(preemptions) == 0
 
 
-def test_batch_never_preempts():
-    """BATCH tasks never trigger preemption even when higher-priority victims exist."""
+def test_scavenger_does_not_preempt_batch():
+    """SCAVENGER, the lowest band, cannot preempt the band above it."""
     w1 = WorkerId("w1")
     cap = WorkerCapacity(
         worker_id=w1,
@@ -196,11 +198,10 @@ def test_batch_never_preempts():
     )
     ctx = _make_simple_context([cap])
 
-    # Even with a batch victim, batch preemptor should not preempt
     victim = RunningTaskInfo(
-        task_id=JobName.from_wire("/alice/interactive-job:0"),
+        task_id=JobName.from_wire("/alice/batch-job:0"),
         worker_id=w1,
-        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        priority_band=job_pb2.PRIORITY_BAND_BATCH,
         resource_value=1000,
         is_coscheduled=False,
         cpu_millicores=1000,
@@ -209,9 +210,9 @@ def test_batch_never_preempts():
         tpu_count=0,
     )
 
-    preemptor_id = JobName.from_wire("/bob/batch-job:0")
+    preemptor_id = JobName.from_wire("/bob/scavenger-job:0")
     unscheduled = [
-        PreemptionCandidate(preemptor_id, _cpu_requirements(1), job_pb2.PRIORITY_BAND_BATCH),
+        PreemptionCandidate(preemptor_id, _cpu_requirements(1), job_pb2.PRIORITY_BAND_SCAVENGER),
     ]
 
     preemptions = run_preemption_pass(unscheduled, [victim], ctx).evictions

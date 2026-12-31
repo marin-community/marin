@@ -50,7 +50,7 @@ def test_declared_control_passes_in_the_grader_image(name, control, machines):
     """The source's known solution scores 1, or an empty reply scores 0 where it has none."""
     pipeline = RECIPES[name]
     assert pipeline.controls is not None
-    report = run_controls(converted_task(pipeline, ROWS[name]), controls=pipeline.controls, machines=machines)
+    report = run_controls(converted_task(pipeline, ROWS[name]), controls=pipeline.controls, machines=machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {control: CheckStatus.PASS}, report.checks
 

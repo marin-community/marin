@@ -1,88 +1,81 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import tempfile
+from itertools import islice
 
+import numpy as np
 import pytest
-from datasets import load_dataset
-
-from levanter.tokenizers import load_tokenizer
-from levanter.testing.helpers import skip_if_hf_model_not_accessible, skip_if_no_soundlibs
-from transformers import AutoProcessor
+from datasets import Dataset
+from huggingface_hub import snapshot_download
+from transformers import WhisperProcessor
 
 from levanter.data.audio import AudioDatasetSourceConfig, AudioIODatasetConfig, BatchAudioProcessor
 from levanter.store.cache import SerialCacheWriter
+from levanter.testing.helpers import skip_if_no_soundlibs
+from levanter.tokenizers import load_tokenizer
 
 
 pytestmark = pytest.mark.torch
 
 
-@skip_if_no_soundlibs
-@skip_if_hf_model_not_accessible("openai/whisper-tiny")
-def test_whisper_batch_processor():
-    try:
-        processor = AutoProcessor.from_pretrained("openai/whisper-tiny")
-        tokenizer = load_tokenizer("openai/whisper-tiny")
-        ds = load_dataset("WillHeld/test_librispeech_parquet", split="validation").select_columns(["audio", "text"])
-        batch_processor = BatchAudioProcessor(processor, tokenizer)
-        inputs = [
-            (audio["array"], audio["sampling_rate"], text) for audio, text in zip(ds[:4]["audio"], ds[:4]["text"])
-        ]
-        batch_processor(inputs)
-    except FileNotFoundError:
-        pytest.skip("No whisper model found. Probably HF is being flaky.")
+@pytest.fixture(scope="module")
+def audio_dataset_path(tmp_path_factory):
+    path = tmp_path_factory.mktemp("speech")
+    waveform = np.sin(np.arange(1600, dtype=np.float32) * 0.1)
+    dataset = Dataset.from_dict(
+        {
+            "audio": [{"array": waveform, "sampling_rate": 16000} for _ in range(10)],
+            "text": [f"sample {i}" for i in range(10)],
+        }
+    )
+    dataset.to_parquet(path / "validation.parquet")
+    return str(path)
+
+
+@pytest.fixture(scope="module")
+def batch_processor():
+    path = snapshot_download(
+        "openai/whisper-tiny",
+        revision="169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
+        allow_patterns=["preprocessor_config.json", "tokenizer*.json", "special_tokens_map.json", "normalizer.json"],
+        token=False,
+    )
+    return BatchAudioProcessor(WhisperProcessor.from_pretrained(path), load_tokenizer(path), max_length=1024)
 
 
 @skip_if_no_soundlibs
-@skip_if_hf_model_not_accessible("openai/whisper-tiny")
-def test_hf_audio_loading():
-    # Use the Real Librispeech Valudation. Testing one doesn't support streaming.
-    ac = AudioDatasetSourceConfig(id="WillHeld/test_librispeech_parquet", text_key="text")
-    audio_iterator = ac.doc_iterator("validation")
-    for i in range(10):
-        audio, sample, text = next(audio_iterator)
+def test_whisper_batch_processor(batch_processor, audio_dataset_path):
+    config = AudioDatasetSourceConfig(id=audio_dataset_path, text_key="text")
+    result = batch_processor(list(islice(config.doc_iterator("validation"), 4)))
+    assert len(result) == 4
+    assert np.isfinite(result[0]["input_features"]).all()
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+@skip_if_no_soundlibs
+def test_hf_audio_loading(audio_dataset_path, sharded):
+    config = AudioDatasetSourceConfig(id=audio_dataset_path, text_key="text")
+    rows = config.get_shard_source("validation") if sharded else config.doc_iterator("validation")
+    examples = list(rows)
+    assert [text for _, _, text in examples] == [f"sample {i}" for i in range(10)]
+    for audio, sampling_rate, _ in examples:
+        assert len(audio) == 1600
+        assert sampling_rate == 16000
 
 
 @skip_if_no_soundlibs
-@skip_if_hf_model_not_accessible("openai/whisper-tiny")
-def test_hf_audio_loading_source():
-    # Use the Real Librispeech Valudation. Testing one doesn't support streaming.
-    ac = AudioDatasetSourceConfig(id="WillHeld/test_librispeech_parquet", text_key="text")
-    audio_iterator = iter(ac.get_shard_source("validation"))
-    for i in range(10):
-        audio, sample, text = next(audio_iterator)
+def test_hf_audio_serial_cache(audio_dataset_path, batch_processor, tmp_path):
+    config = AudioIODatasetConfig(id=audio_dataset_path, text_key="text")
+    with SerialCacheWriter(str(tmp_path), batch_processor.output_exemplar) as writer:
+        for example in config.get_shard_source("validation"):
+            writer.write_batch(batch_processor([example]))
+
+    for ex in writer.result().get_batch_sync(list(range(10))):
+        assert ex["input_features"].shape == (80, 3000)
+        assert ex["input_ids"].shape == (1024,)
+        assert ex["attention_mask"].shape == (1024,)
 
 
 @skip_if_no_soundlibs
-@skip_if_hf_model_not_accessible("openai/whisper-tiny")
-def test_hf_audio_serial_cache():
-    # Use the Real Librispeech Valudation. Testing one doesn't support streaming.
-    ac = AudioIODatasetConfig(id="WillHeld/test_librispeech_parquet", text_key="text")
-
-    processor = AutoProcessor.from_pretrained("openai/whisper-tiny")
-    tokenizer = load_tokenizer("openai/whisper-tiny")
-    batch_processor = BatchAudioProcessor(processor, tokenizer, max_length=1024)
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with SerialCacheWriter(tmpdir, batch_processor.output_exemplar) as writer:
-            for i, ex in enumerate(ac.get_shard_source("validation")):
-                writer.write_batch(batch_processor([ex]))
-                if i > 10:
-                    break
-
-        cache = writer.result()
-
-        for ex in cache.get_batch_sync(list(range(10))):
-            assert ex["input_features"].shape == (80, 3000), ex["input_features"].shape
-            assert ex["input_ids"].shape == (1024,), ex["input_ids"].shape
-            assert ex["attention_mask"].shape == (1024,), ex["attention_mask"].shape
-
-
-@skip_if_no_soundlibs
-@skip_if_hf_model_not_accessible("openai/whisper-tiny")
-def test_metadata_works():
-    processor = AutoProcessor.from_pretrained("openai/whisper-tiny")
-    tokenizer = load_tokenizer("openai/whisper-tiny")
-    batch_processor = BatchAudioProcessor(processor, tokenizer)
-    # test this doesn't throw
-    assert len(batch_processor.metadata)
+def test_metadata_works(batch_processor):
+    assert batch_processor.metadata["processor"]["sampling_rate"] == 16000

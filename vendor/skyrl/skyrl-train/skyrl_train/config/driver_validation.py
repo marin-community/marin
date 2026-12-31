@@ -2,10 +2,14 @@
 
 import math
 import os
+from collections.abc import Mapping
 
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.secrets import require_secret
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
 
 from marinskyrl.distillation import (
     compile_distillation_plan_from_config,
@@ -29,7 +33,13 @@ from skyrl_train.config.query_bias import resolve_grug_query_bias_update
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
-from skyrl_train.config.utils import generation_context_limit, model_expert_count, normalize_logging_backends
+from skyrl_train.config.utils import (
+    DATASET_ROLLOUT_OVERRIDES,
+    FAMILY_ROLLOUT_OVERRIDES,
+    generation_context_limit,
+    model_expert_count,
+    normalize_logging_backends,
+)
 from skyrl_train.config.validation import (
     validate_batch_invariant_config,
     validate_megatron_config,
@@ -42,7 +52,6 @@ from skyrl_train.group_admission import (
     NoGroupAdvantage,
     resolve_group_advantage_invariant,
 )
-from skyrl_train.trajectory_runners.trajectory_retention_config import parse_trajectory_retention_config
 
 
 def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
@@ -173,7 +182,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         algorithm.policy_loss_type == PolicyLossType.SFT and algorithm.advantage_estimator == AdvantageEstimator.UNIFORM
     )
     restrictions = [
-        ("DPO and reference-model objectives", reference_model_required(algorithm)),
+        ("reference-model objectives", reference_model_required(algorithm)),
         ("the configured loss and estimator", not supported_loss),
         ("colocated placement", cfg.trainer.placement.colocate_all),
         ("distillation", algorithm.get("distillation") is not None),
@@ -182,12 +191,38 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         ("advantage batch normalization", algorithm.advantage_batch_normalize),
         ("loop advantage credit", shaping.enabled and shaping.loop.advantage_penalty_per_token > 0),
         ("marker-target reasoning penalties", shaping.enabled and shaping.reasoning_span.charges_tokens),
+        ("closure compiler penalties", shaping.enabled and shaping.closure_compiler.charges_tokens),
         ("ETP greater than one", moe_etp),
         ("dense batch dumping", cfg.trainer.dump_data_batch),
     ]
     for reason, unsupported in restrictions:
         if unsupported:
             raise ValueError(f"trainer.batch_builder=worker does not support {reason}")
+
+
+def validate_loop_judge_config(cfg: DictConfig) -> None:
+    """Reject a masked-timeout judge policy whose companions are missing."""
+    judge = cfg.generator.get("loop_judge") or {}
+    if not bool(judge.get("judge_masked_timeouts", False)):
+        return
+    if not bool(judge.get("enabled", False)):
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires generator.loop_judge.enabled; "
+            "no verdict ever arrives for a masked timeout otherwise"
+        )
+    error_handling = ErrorHandlingConfig.from_mapping(OmegaConf.to_container(cfg.generator.error_handling))
+    timeout_treatment = effective_failure_treatment(AGENT_TIMEOUT_ERROR, error_handling)
+    if timeout_treatment is not ErrorTreatment.MASK:
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires AgentTimeoutError's effective "
+            f"training treatment to be mask; the error-handling overrides resolve it to "
+            f"{timeout_treatment.value}, so no judged timeout row is ever masked"
+        )
+    if bool(cfg.trainer.step_wise_training):
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires whole-trajectory projection; "
+            "step-wise training would un-mask only the deadline turn of a masked timeout"
+        )
 
 
 def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
@@ -202,6 +237,9 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     if uses_trajectory_selector:
         if cfg.trainer.step_wise_training:
             raise ValueError("best-of-N selection does not support step-wise training")
+    if cfg.trainer.step_wise_training and cfg.trainer.algorithm.advantage_estimator == AdvantageEstimator.REINFORCE_PP:
+        # Step-wise training gives every step its trajectory's single advantage; reinforce++ credits each token.
+        raise ValueError("step-wise training does not support the reinforce++ advantage estimator")
     resolve_dynamic_sampling_criteria(
         cfg.trainer.algorithm.dynamic_sampling.informative_on,
         float(cfg.trainer.algorithm.dynamic_sampling.min_reward_std),
@@ -225,6 +263,7 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     validate_objective(cfg, loss_spec=spec)
     resolve_weight_sync_pause_policy(cfg.generator)
     validate_generator_cfg(cfg, check_runtime_resources=check_runtime_resources)
+    validate_loop_judge_config(cfg)
     validate_batch_invariant_config(cfg)
     validate_hf_export_config(cfg)
     try:
@@ -251,6 +290,22 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     assert cfg.trainer.algorithm.advantage_estimator in available_advantage_estimators, (
         f"invalid advantage_estimator: {cfg.trainer.algorithm.advantage_estimator}. Must be one of {available_advantage_estimators}"
     )
+    if bool(cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage) and str(
+        cfg.trainer.algorithm.advantage_estimator
+    ) not in ("rloo_n", "rloo_n_pbs"):
+        raise ValueError(
+            "trainer.algorithm.rloo_clamp_all_fail_positive_advantage requires the rloo_n or rloo_n_pbs "
+            f"advantage estimator; got {cfg.trainer.algorithm.advantage_estimator}"
+        )
+    if bool(cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage):
+        shaping_enabled = bool(cfg.generator.get("trajectory_reward_shaping", {}).get("enabled", False))
+        judge_enabled = bool(cfg.generator.get("loop_judge", {}).get("enabled", False))
+        if not shaping_enabled and not judge_enabled:
+            raise ValueError(
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage does nothing without "
+                "generator.trajectory_reward_shaping.enabled or generator.loop_judge.enabled; "
+                "enable one of them or drop the clamp flag"
+            )
     contract = group_contract(cfg.trainer.algorithm.advantage_estimator)
     if uses_trajectory_selector and not isinstance(contract, NoGroupAdvantage):
         raise ValueError("best-of-N selection requires a no-group advantage estimator")
@@ -289,7 +344,27 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         raise ValueError(f"generator.backend must be 'vllm', got {cfg.generator.backend!r}")
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
-    parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
+    overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
+    if not isinstance(overrides, Mapping):
+        raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
+    context_limit = generation_context_limit(cfg.generator)
+    fields = {"max_turns": (int,), "max_tokens": (int,), "total_turn_timeout": (int, float), "attempt_timeout": (int, float)}
+    for dataset, limits in overrides.items():
+        path = f"{DATASET_ROLLOUT_OVERRIDES}[{dataset!r}]"
+        if not isinstance(dataset, str) or not dataset or not isinstance(limits, Mapping):
+            raise ValueError(f"{path} must name a dataset and map its rollout limits")
+        for field, value in limits.items():
+            if type(value) not in fields.get(field, ()) or not 0 < value < math.inf:
+                raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
+            if field == "max_tokens" and value >= context_limit:
+                raise ValueError(f"{path}.{field} must be below {context_limit}")
+    family_overrides = OmegaConf.select(cfg, FAMILY_ROLLOUT_OVERRIDES, default={})
+    for family, settings in family_overrides.items():
+        path = f"{FAMILY_ROLLOUT_OVERRIDES}[{family!r}]"
+        if not isinstance(family, str) or not family or not isinstance(settings, Mapping):
+            raise ValueError(f"{path} must name a selection family and map its settings")
+        if unknown := set(settings) - {"session", "task_machine"}:
+            raise ValueError(f"{path} sets unknown sections: {', '.join(sorted(unknown))}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (
@@ -300,22 +375,9 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
             "generator.max_input_length should be set greater than or equal to trainer.max_prompt_length for multi-turn generation"
         )
 
-    if not cfg.generator.run_engines_locally:
-        assert cfg.generator.num_inference_engines == len(cfg.generator.remote_inference_engine_urls), (
-            "num_inference_engines should be equal to the number of remote_inference_engine_urls"
-        )
-
     # W&B credentials are supplied by the launch environment.
     if check_runtime_resources and "wandb" in cfg.trainer.logger:
         require_secret("WANDB_API_KEY")
-
-    if cfg.generator.override_existing_update_group == "auto":
-        if cfg.generator.backend == "vllm" and not cfg.generator.run_engines_locally:
-            # remote engines can be launched separately so we `enable` by default
-            cfg.generator.override_existing_update_group = "enable"
-        else:
-            # Local engines manage their update group lifecycle.
-            cfg.generator.override_existing_update_group = "disable"
 
     validate_generation_logprobs(cfg)
 
@@ -442,12 +504,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
           vllm/config/vllm.py:1939-1944),
       (f) the arch is DCP-capable (GQA via FlashAttention, or MLA via FlashMLA).
 
-    Remote engines (`run_engines_locally == False`): SkyRL does not launch the inference
-    server, so the `-dcp N` flag must be set on the EXTERNAL `vllm serve` command. We run
-    the geometry checks (a)/(b)/(f) where the config is resolvable and emit a warning
-    reminding the operator to pass `-dcp` externally; we do not inject dcp into a server
-    SkyRL doesn't spawn.
-
     See notes/RL/skyrl/vllm_dcp_rollout_stages/.
     """
     gen = cfg.generator
@@ -502,14 +558,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
         # (f) arch must be DCP-capable (GQA via FlashAttention, or MLA).
         _assert_dcp_capable_arch(model_cfg, dcp)
 
-    # Remote path: SkyRL doesn't launch the server, so `-dcp` must be set externally.
-    if not bool(gen.get("run_engines_locally", True)):
-        logger.warning(
-            f"DCP enabled (dcp={dcp}) with run_engines_locally=False: SkyRL does NOT launch "
-            f"remote inference servers, so the external `vllm serve` command MUST be started "
-            f"with `-dcp {dcp}` (and matching `--tensor-parallel-size {tp}`). SkyRL only carries "
-            f"dcp as client metadata for geometry/GPU-accounting consistency."
-        )
     # (e) vLLM rejects DCP together with R3 router capture (enable_return_routed_experts).
     # R3 capture is configured at the generator level (direct flag or engine_init_kwargs),
     # Training-side replay is configured through the Megatron policy config.
@@ -567,10 +615,6 @@ def validate_driver_config(
 
     normalize_logging_backends(cfg)
     validate_rollout_launch(cfg, operation)
-    if cfg.get("terminal_bench_config") is not None:
-        from skyrl_train.rollouts.harbor_tasks import HarborTaskSettings
-
-        HarborTaskSettings.from_config(cfg.terminal_bench_config)
     validate_cfg(cfg, check_runtime_resources=check_runtime_resources)
     if check_runtime_resources:
         from skyrl_train.utils.progress import configure_progress

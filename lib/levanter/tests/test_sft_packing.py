@@ -23,7 +23,7 @@ from haliax.partitioning import ResourceAxis
 from jax.sharding import NamedSharding, PartitionSpec
 
 from levanter.data.text.datasets import ChatDataset
-from levanter.data.text.examples import named_lm_example_from_grug
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.data.text.formats import ChatProcessor
 from levanter.grug.attention import reference_attention
 from levanter.layers.attention import AttentionBackend, AttentionMask, dot_product_attention
@@ -34,8 +34,6 @@ from levanter.utils.tree_utils import inference_mode
 
 from levanter.testing.chat_templates import MULTI_TOOL_TEMPLATE
 from levanter.testing.helpers import use_test_mesh
-
-MODEL_NAME = "marin-community/marin-tokenizer"
 
 # Packed sequence length. Larger than the two documents combined (so both pack into
 # one example) and equal to the flash block size, so jax_flash/splash run in one block.
@@ -61,11 +59,8 @@ _FIXTURE_CONVS = [_CONV_TOOL, _CONV_CHAT]
 
 
 @pytest.fixture(scope="module")
-def tokenizer() -> MarinTokenizer:
-    try:
-        return load_tokenizer(MODEL_NAME)
-    except Exception as e:  # noqa: BLE001 - network/optional-dep failure should skip, not error
-        pytest.skip(f"Could not load tokenizer {MODEL_NAME}: {e}")
+def tokenizer(public_marin_tokenizer_path) -> MarinTokenizer:
+    return load_tokenizer(public_marin_tokenizer_path)
 
 
 def _chat_example(tokenizer: MarinTokenizer, cache_dir, conversations, *, max_segments: int, slice_strategy="raise"):

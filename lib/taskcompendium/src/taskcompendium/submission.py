@@ -33,6 +33,7 @@ from taskcompendium.models import (
     BaseAnswerFormat,
     Boxed,
     ConversationEvent,
+    ConversationTranscript,
     FinalAction,
     FunctionDefinition,
     GradingAttempt,
@@ -40,12 +41,14 @@ from taskcompendium.models import (
     JsonSubmission,
     JsonValueAnswer,
     PlainText,
+    StatedFormat,
     StateSubmission,
     Submission,
     SubmissionFailure,
     TaskSpec,
     TextMessage,
     TextSubmission,
+    ToolCallArgument,
     VerifyitGrader,
     format_conversation,
     verifyit_spec,
@@ -210,8 +213,12 @@ def require_submission_compatibility(task: TaskSpec) -> None:
 def submission_instruction(answer_format: BaseAnswerFormat) -> str:
     """Return the instruction added after a conversation prefix."""
     match visible_format(answer_format):
-        case PlainText():
-            return "Give your answer as plain text."
+        case PlainText(instruction=instruction):
+            return instruction or "Give your answer as plain text."
+        case StatedFormat():
+            return ""
+        case ConversationTranscript():
+            return ""
         case Boxed():
             return "Put your final answer within \\boxed{}."
         case JsonAnswer():
@@ -220,6 +227,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
             return "Give your final answer as one JSON value, without Markdown fences."
         case AnswerCall():
             return f'Call {ANSWER_CALL_NAME} with your final answer as the "{ANSWER_FIELD}" string.'
+        case ToolCallArgument():
+            return ""
         case FinalAction():
             return ""
         case _:
@@ -231,36 +240,16 @@ def render_instruction(task: TaskSpec) -> str:
     require_submission_compatibility(task)
     if isinstance(visible_format(task.answer_format), FinalAction):
         return format_conversation(task.context.events)
-    return f"{format_conversation(task.context.events)}\n\n{submission_instruction(task.answer_format)}\n"
+    instruction = submission_instruction(task.answer_format)
+    conversation = format_conversation(task.context.events)
+    if not instruction:
+        return f"{conversation}\n"
+    return f"{conversation}\n\n{instruction}\n"
 
 
 def conversation_messages(events: tuple[ConversationEvent, ...]) -> list[dict[str, Any]]:
     """Convert conversation events to OpenAI-compatible chat messages."""
-    messages: list[dict[str, Any]] = []
-    for event in events:
-        if isinstance(event, TextMessage):
-            messages.append({"role": event.role, "content": event.content})
-        elif isinstance(event, AssistantToolCalls):
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": event.content,
-                    "tool_calls": [
-                        {
-                            "id": call.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
-                            },
-                        }
-                        for call in event.calls
-                    ],
-                }
-            )
-        else:
-            messages.append({"role": "tool", "tool_call_id": event.call_id, "content": event.content})
-    return messages
+    return [event.chat_message() for event in events]
 
 
 def chat_request(task: TaskSpec) -> dict[str, Any]:

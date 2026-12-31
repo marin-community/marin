@@ -505,9 +505,9 @@ on `cw-rno2a` with two H100 nodes: one FSDP2 policy node and eight single-GPU vL
 Daytona sandbox (1 CPU, 2 GB, 64 concurrent trials, `auto_snapshot` keyed by Dockerfile hash, well under the
 40-snapshot org quota) and `tasktrove-verify` inside the image produces the reward.
 
-Submitted from a CPU coordinator on `cw-rno2a`; the Daytona key is read from Secret Manager on the submit host
-and forwarded with `-e DAYTONA_API_KEY` because coordinator pods carry no GCP credentials (the launcher then
-skips its snapshot purge, since the daytona SDK is absent there). The judge tasks in the sample score 0 in this
+This September run submitted from a CPU coordinator on `cw-rno2a`. The submitter read the Daytona key
+from Secret Manager and forwarded it in the job environment. Current launches use [named secret files](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+The launcher skipped its snapshot purge because the Daytona SDK was absent on the coordinator. The judge tasks in the sample score 0 in this
 run because no `TASKTROVE_JUDGE_*` endpoint is configured in the sandbox; a training run that wants judge
 rewards has to set those three variables.
 

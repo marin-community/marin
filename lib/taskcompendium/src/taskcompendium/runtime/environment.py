@@ -1,29 +1,69 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validate selected machines and prepare their required software without acquiring them."""
+"""Resolve host variables and lock files used by task environments."""
 
+import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 
 from shellbox.machine import (
-    Backend,
+    Command,
     HostImage,
-    MachineFactory,
     MachineSpec,
     UnsupportedMachineSpec,
 )
+from shellbox.users import setup_user
 
-from taskcompendium.models import EnvironmentRequirements, require_resolved_environment
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+# Task scripts are often written for Bash, but minimal images may provide only sh. The script is passed once,
+# as "$1", so that a long script does not appear twice in the remote argv.
+TASK_SHELL_PREFIX = (
+    "/bin/sh",
+    "-c",
+    'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi',
+    "task-command",
+)
+"""The argv before a task script that runs through Bash when the machine has it, else ``sh``."""
 
 
-def setup_user(backend: Backend) -> str | None:
-    """Use the host user for local writable roots and root for image-owned directories."""
-    return None if backend == Backend.LOCAL else "0"
+def task_shell(script: str) -> tuple[str, ...]:
+    return (*TASK_SHELL_PREFIX, script)
+
+
+def setup_commands(
+    requirements: EnvironmentRequirements,
+    spec: MachineSpec,
+    *,
+    timeout: float | None,
+    env: dict[str, str] | None = None,
+) -> Iterator[Command]:
+    """Build setup commands in the machine workspace with its setup identity."""
+    user = setup_user(spec)
+    for script in requirements.setup_commands:
+        yield Command(task_shell(script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+
+
+def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:
+    """Return the image identity and space-separated setup command digests.
+
+    Each is None when the task has no corresponding image or setup commands.
+    """
+    image = requirements.docker_image
+    if requirements.docker_build is not None:
+        image = "build:sha256:" + canonical_sha256(requirements.docker_build.model_dump(mode="json"))
+    setup = " ".join(hashlib.sha256(command.encode()).hexdigest() for command in requirements.setup_commands)
+    return image, setup or None
+
+
+def host_variables(environment: Mapping[str, str]) -> frozenset[str]:
+    """The host variables that whole-value ``${NAME}`` and ``${NAME:-default}`` references read."""
+    return frozenset(match[1] for value in environment.values() if (match := _TEMPLATE_PATTERN.fullmatch(value)))
 
 
 def resolve_env_vars(environment: Mapping[str, str], host_environment: Mapping[str, str]) -> dict[str, str]:
@@ -44,34 +84,16 @@ def resolve_env_vars(environment: Mapping[str, str], host_environment: Mapping[s
     return resolved
 
 
-def bound_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> MachineSpec:
-    """Bind package requirements and omit advisory local memory before feature checks."""
-    return replace(
-        spec,
-        source=requirements.package_spec if requirements.package_spec is not None else spec.source,
-        memory_mb=None if factory.backend == Backend.LOCAL else spec.memory_mb,
-    )
-
-
-def validate_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> None:
-    """Ask the selected factory to reject unsupported requirements before preparation."""
-    require_resolved_environment(requirements)
-    factory.check_environment(requirements, bound_machine_spec(requirements, factory, spec))
-
-
-def prepare_machine_spec(
+def resolve_host_environment(
     requirements: EnvironmentRequirements,
-    factory: MachineFactory,
     spec: MachineSpec,
     host_environment: Mapping[str, str],
 ) -> MachineSpec:
-    """Bind required software, working directory and variables to a selected machine.
+    """Resolve host variables and build the task's locked Python environment when required.
 
     Lock preparation performs I/O. Async callers run it off-thread under their startup deadline.
     Resource installation, setup commands, machine creation and cleanup remain with the caller.
     """
-    spec = bound_machine_spec(requirements, factory, spec)
-    validate_machine_spec(requirements, factory, spec)
     required_variables = resolve_env_vars(requirements.environment_variables, host_environment)
     variables: Mapping[str, str] = {}
     if requirements.packages_lock is not None:
