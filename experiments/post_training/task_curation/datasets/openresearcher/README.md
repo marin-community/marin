@@ -1,19 +1,20 @@
 # OpenResearcher offline BM25 environment
 
-The `openresearcher-bm25:v1` provider gives a research task offline `search` and `get_document`
-tools over the licensed `OpenResearcher/OpenResearcher-Corpus` release. The actor image carries the
-frozen Lucene index and this directory's runtime, so retrieval never leaves the task machine and no
-search credential exists at train or eval time.
+The retained research tasks declare the general `machine-tool:v1` provider, which gives them offline
+`search` and `get_document` tools over the licensed `OpenResearcher/OpenResearcher-Corpus` release. The
+actor image carries the frozen Lucene index and this directory's runtime, so retrieval never leaves the
+task machine and no search credential exists at train or eval time.
 
 | Input | Revision | License |
 | --- | --- | --- |
 | `OpenResearcher/OpenResearcher-Corpus` | `8367703babe6e080899a48782f365c284c32b668` | ODC-By |
 | `OpenResearcher/OpenResearcher-Dataset` | `1edca18c5d7c9c105762da4f3c5c2b83855b3c6e` | MIT |
 
-The contract, its state and its two tool definitions live in
-[`taskcompendium.openresearcher`](../../../../../lib/taskcompendium/src/taskcompendium/openresearcher.py);
-the rollout-side provider that runs this directory's `tool` module inside the actor machine lives in
-[`rolloutengine.harness.openresearcher`](../../../../../lib/rolloutengine/src/rolloutengine/harness/openresearcher.py).
+The pin, its two tool definitions and the requirement that serves them live in
+[`contract`](contract.py); the general provider that runs this directory's `tool` module inside the
+actor machine lives in
+[`rolloutengine.harness.machine_tools`](../../../../../lib/rolloutengine/src/rolloutengine/harness/machine_tools.py).
+`get_document` is a file-output tool, because one document can exceed the machine's stdout capture limit.
 
 ## Served index
 

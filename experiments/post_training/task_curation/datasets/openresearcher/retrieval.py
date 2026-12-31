@@ -4,9 +4,8 @@
 """Read the pinned BM25 index and answer one retrieval request.
 
 The index, the tokenizer and these modules travel in the actor image; nothing here reaches a network.
-``pyserini`` and ``transformers`` are image-only dependencies, imported inside the two openers so the
-request protocol, the argument contract and the snippet procedure stay importable and testable
-without a JVM.
+``pyserini`` and ``transformers`` are image-only dependencies, imported inside the two openers, so the
+searcher, the tokenizer and the snippet procedure stay importable and testable without a JVM.
 """
 
 import json

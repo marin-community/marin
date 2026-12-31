@@ -1,24 +1,24 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The pinned offline BM25 retrieval state of the licensed OpenResearcher data.
+"""The pinned retrieval contract of the licensed OpenResearcher data.
 
-A task declares ``openresearcher-bm25:v1`` and pins the implementation, corpus, tokenizer and index
-manifest of the corpus its actor image serves. The image contains the frozen Lucene index and the
-tool runtime; the requirement's initial state only names them, so every environment byte stays in
-the pinned image and no retrieval request leaves the task machine.
+A retained research task declares ``machine-tool:v1`` and pins the implementation, corpus, tokenizer
+and index manifest of the corpus its actor image serves. The image contains the frozen Lucene index and
+the ``tool`` entry point, so every environment byte stays in the pinned image and no retrieval request
+leaves the task machine.
 
 ``search`` returns ranked hits with a docid, a score and a snippet bounded by the state's snippet
-budget; ``get_document`` returns one complete document by docid.
+budget; ``get_document`` returns one complete document by docid, and transfers as a file because a
+document can exceed the machine's stdout capture limit.
 """
 
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-
+from taskcompendium.machine_tools import machine_tool_requirement
 from taskcompendium.models import FunctionDefinition, ProviderRequirement
 
-OPENRESEARCHER_ACTION_INTERFACE = "openresearcher-bm25:v1"
 OPENRESEARCHER_MODULE = "openresearcher.tool"
 """The image-local module that answers one retrieval request on stdin with one observation on stdout."""
 
@@ -37,10 +37,16 @@ class OpenResearcherState(BaseModel):
     include_get_document: Literal[True]
 
 
-def openresearcher_state(requirement: ProviderRequirement) -> OpenResearcherState:
-    if requirement.action_interface != OPENRESEARCHER_ACTION_INTERFACE:
-        raise ValueError(f"Unsupported OpenResearcher interface: {requirement.action_interface}")
-    return OpenResearcherState.model_validate(requirement.initial_state)
+OPENRESEARCHER_STATE = OpenResearcherState(
+    implementation_revision="036cceab31e06844720488fd29e504d479777f05",
+    corpus_revision="8367703babe6e080899a48782f365c284c32b668",
+    index_manifest_sha256="3203f0e6387c2e6a3e7509a5d4261cbce2c8e263abb0b72bf2eb580f1929f177",
+    tokenizer_revision="c1899de289a04d12100db370d81485cdf75e47ca",
+    top_k=5,
+    snippet_max_tokens=512,
+    include_get_document=True,
+)
+"""The pin the served cohort declares and the actor image's ``state.json`` repeats."""
 
 
 def openresearcher_tools(state: OpenResearcherState) -> tuple[FunctionDefinition, ...]:
@@ -70,4 +76,14 @@ def openresearcher_tools(state: OpenResearcherState) -> tuple[FunctionDefinition
                 "additionalProperties": False,
             },
         ),
+    )
+
+
+def openresearcher_requirement(state: OpenResearcherState) -> ProviderRequirement:
+    """The ``machine-tool:v1`` requirement that serves one pinned corpus from its actor image."""
+    return machine_tool_requirement(
+        argv=("python3", "-m", OPENRESEARCHER_MODULE),
+        tools=openresearcher_tools(state),
+        file_output_tools=("get_document",),
+        state=state.model_dump(mode="json"),
     )

@@ -86,7 +86,8 @@ def index_documents(collection: Path, index: Path, threads: int) -> None:
     )
 
 
-def documents(index: Path) -> int:
+def index_document_count(index: Path) -> int:
+    """The number of documents the built index holds."""
     from pyserini.search.lucene import LuceneSearcher  # noqa: PLC0415 - image-only dependency
 
     searcher = LuceneSearcher(str(index))
@@ -111,9 +112,14 @@ def inventory(directory: Path) -> list[dict[str, object]]:
     return files
 
 
+def manifest_bytes(files: list[dict[str, object]]) -> bytes:
+    """The published manifest bytes; the digest and the published file share one encoding."""
+    return (json.dumps(files, indent=2) + "\n").encode()
+
+
 def manifest_sha256(files: list[dict[str, object]]) -> str:
     """The digest over the file inventory, which is what a task's state pins."""
-    return hashlib.sha256((json.dumps(files, indent=2) + "\n").encode()).hexdigest()
+    return hashlib.sha256(manifest_bytes(files)).hexdigest()
 
 
 def build(corpus_root: str, output: str, workdir: Path, expected_documents: int, threads: int) -> dict[str, object]:
@@ -125,8 +131,8 @@ def build(corpus_root: str, output: str, workdir: Path, expected_documents: int,
     if count != expected_documents:
         raise ValueError(f"Corpus contains {count} documents; expected {expected_documents}")
     index_documents(collection, index, threads)
-    if documents(index) != expected_documents:
-        raise ValueError(f"Index contains {documents(index)} documents; corpus contains {expected_documents}")
+    if (count := index_document_count(index)) != expected_documents:
+        raise ValueError(f"Index contains {count} documents; corpus contains {expected_documents}")
     target = StoragePath(output)
     for path in sorted(index.rglob("*")):
         if not path.is_file():
@@ -137,8 +143,7 @@ def build(corpus_root: str, output: str, workdir: Path, expected_documents: int,
         if file_sha256(destination) != file_sha256(StoragePath(str(path))):
             raise ValueError(f"Published index file differs from the built one: {path.name}")
     files = inventory(index)
-    encoded = (json.dumps(files, indent=2) + "\n").encode()
-    (target / MANIFEST_NAME).write_bytes(encoded)
+    (target / MANIFEST_NAME).write_bytes(manifest_bytes(files))
     result = {
         "documents": expected_documents,
         "corpus_root": corpus_root,
@@ -156,7 +161,7 @@ def verify(index: Path, manifest: str, expected_documents: int) -> dict[str, obj
     ]
     if mismatched:
         raise ValueError(f"Index files differ from their manifest: {mismatched}")
-    count = documents(index)
+    count = index_document_count(index)
     if count != expected_documents:
         raise ValueError(f"Index contains {count} documents; its manifest records {expected_documents}")
     return {"documents": count, "index_manifest_sha256": manifest_sha256(files)}

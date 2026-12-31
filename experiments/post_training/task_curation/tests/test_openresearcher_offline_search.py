@@ -7,6 +7,7 @@ import json
 
 import pytest
 from shellbox.machine import CommandSemantics
+from taskcompendium.machine_tools import machine_tool_state
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -22,14 +23,15 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
-from taskcompendium.openresearcher import (
-    OPENRESEARCHER_ACTION_INTERFACE,
-    OpenResearcherState,
-    openresearcher_tools,
-)
 
 from experiments.post_training.task_curation.datasets import openresearcher_retained
 from experiments.post_training.task_curation.datasets.openresearcher import retrieval
+from experiments.post_training.task_curation.datasets.openresearcher.contract import (
+    OPENRESEARCHER_MODULE,
+    OpenResearcherState,
+    openresearcher_requirement,
+    openresearcher_tools,
+)
 
 ACTOR_IMAGE = "ghcr.io/marin-community/rl-data-openresearcher@sha256:" + "f" * 64
 """The published full-index actor, as a retained row names it."""
@@ -43,7 +45,7 @@ PUBLISHED_STATE = {
     "snippet_max_tokens": 512,
     "include_get_document": True,
 }
-"""The retrieval state a published row of the retained cohort carries."""
+"""The retrieval state a published row of the retained cohort carries, which the runtime pin repeats."""
 
 PUBLISHED_TOOLS = [
     {
@@ -75,10 +77,6 @@ PUBLISHED_TOOLS = [
 STATE = OpenResearcherState.model_validate(PUBLISHED_STATE)
 
 
-def requirement(state: dict = PUBLISHED_STATE | {"index_manifest_sha256": "a" * 64}) -> ProviderRequirement:
-    return ProviderRequirement(action_interface=OPENRESEARCHER_ACTION_INTERFACE, initial_state=state)
-
-
 def research_task(*, tools=None, providers: dict | None = None) -> TaskSpec:
     grader = ScriptGrader(
         argv=("true",),
@@ -96,7 +94,7 @@ def research_task(*, tools=None, providers: dict | None = None) -> TaskSpec:
             command_semantics=CommandSemantics.LINUX_PROCESS,
             docker_image=ACTOR_IMAGE,
             working_directory="/app",
-            tool_providers={"retrieval": requirement()} if providers is None else providers,
+            tool_providers=({"retrieval": openresearcher_requirement(STATE)} if providers is None else providers),
         ),
         interaction_tools=openresearcher_tools(STATE) if tools is None else tools,
         answer_type=AnswerType.TEXT,
@@ -111,6 +109,13 @@ def test_the_ported_contract_reproduces_the_published_tools():
     assert [tool.model_dump(exclude_none=True) for tool in tools] == PUBLISHED_TOOLS
 
 
+def test_the_requirement_serves_the_runtime_from_the_actor_image():
+    declared = machine_tool_state(openresearcher_requirement(STATE))
+    assert declared.argv == ("python3", "-m", OPENRESEARCHER_MODULE)
+    assert declared.file_output_tools == ("get_document",)
+    assert declared.state == PUBLISHED_STATE
+
+
 def test_a_published_row_whose_tools_match_its_state_is_admitted():
     task = research_task()
     assert openresearcher_retained.retrieval_task(task.model_dump_json()) == task
@@ -122,20 +127,17 @@ def test_a_row_without_a_retrieval_provider_is_rejected():
         openresearcher_retained.retrieval_task(task.model_dump_json())
 
 
-@pytest.mark.parametrize("drift", ["snippet", "budget"])
+@pytest.mark.parametrize("drift", ["pin", "provider", "tools"])
 def test_a_row_whose_state_or_tools_drifted_from_the_contract_is_rejected(drift):
-    if drift == "budget":
-        # A corpus pinned at a different search width cannot advertise this row's tools.
-        task = research_task()
-        drifted = task.model_copy(
-            update={
-                "environment_requirements": task.environment_requirements.model_copy(
-                    update={"tool_providers": {"retrieval": requirement(PUBLISHED_STATE | {"top_k": 3})}}
-                )
-            }
-        )
-    else:
+    if drift == "tools":
         drifted = research_task(tools=openresearcher_tools(STATE)[:1])
+    elif drift == "pin":
+        # A corpus pinned at another index cannot advertise this row's tools.
+        elsewhere = STATE.model_copy(update={"index_manifest_sha256": "a" * 64})
+        drifted = research_task(providers={"retrieval": openresearcher_requirement(elsewhere)})
+    else:
+        previous = ProviderRequirement(action_interface="openresearcher-bm25:v1", initial_state=PUBLISHED_STATE)
+        drifted = research_task(providers={"retrieval": previous})
     with pytest.raises((ValueError, TypeError)):
         openresearcher_retained.retrieval_task(drifted.model_dump_json())
 
@@ -197,7 +199,7 @@ def test_search_truncates_each_snippet_to_the_states_budget_and_closes_the_index
     assert index.queries == ["anything"] and index.closed
 
 
-def test_a_snippet_within_budget_is_the_document_body_unchanged(index, tmp_path):
+def test_a_snippet_within_budget_is_the_document_body_unchanged():
     text = "one two"
     assert retrieval.snippet(text, WordTokenizer(), 2) == text
 

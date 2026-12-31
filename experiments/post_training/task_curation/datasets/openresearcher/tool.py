@@ -21,7 +21,7 @@ ROOT = Path("/opt/openresearcher")
 
 
 @contextmanager
-def source_diagnostics() -> Iterator[None]:
+def diagnostics_to_stderr() -> Iterator[None]:
     """Keep native and Python dependency logs off the JSON response channel."""
     # JVM logging writes to the native descriptor and bypasses redirect_stdout.
     sys.stdout.flush()
@@ -39,7 +39,7 @@ def main() -> None:
     state = json.loads((ROOT / "state.json").read_text())
     if request["state"] != state:
         raise ValueError("Requested retrieval state differs from the immutable OpenResearcher image")
-    with source_diagnostics():
+    with diagnostics_to_stderr():
         # The image-only backend initializes Java while importing its dependencies.
         backend = import_module(".retrieval", __package__)
         result = backend.retrieve(request, state, ROOT)
