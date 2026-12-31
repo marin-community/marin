@@ -19,6 +19,7 @@ imported from ``levanter`` due to the dependency direction). A parity harness on
 guards against drift.
 """
 
+from contextlib import nullcontext
 import dataclasses
 from dataclasses import dataclass
 from functools import partial
@@ -300,8 +301,8 @@ class SnowballConfig(HFCompatConfig):
     def with_zero_kl_replay(self) -> "SnowballConfig":
         """Select shared TPUv4 arithmetic for the bounded four-slot replay fixture.
 
-        Use FP32 parameters and activations, BF16 serving KV, and highest native
-        matmul precision on both sides. Serving must return raw policy scores.
+        Use FP32 parameters and activations, BF16 serving KV and raw policy scores.
+        The model pins native matmul precision to highest in both layer scans.
         """
         _validate_fixed_shared_attention_config(self)
         return dataclasses.replace(
@@ -447,6 +448,12 @@ def silu_fp32(x: jax.Array) -> jax.Array:
 def sigmoid_fp32(x: jax.Array) -> jax.Array:
     """Sigmoid computed in FP32 and cast to the input dtype once."""
     return jax.nn.sigmoid(x.astype(jnp.float32)).astype(x.dtype)
+
+
+def _policy_matmul_precision(cfg: SnowballConfig):
+    if cfg.replay_precision == "zero_kl":
+        return jax.default_matmul_precision("highest")
+    return nullcontext()
 
 
 def _replay_norm(cfg: SnowballConfig) -> RmsNormImplementation | None:
@@ -1297,6 +1304,12 @@ class SnowballTransformer(eqx.Module):
     final_gated_norm: GatedNorm
     config: SnowballConfig = eqx.field(static=True)
 
+    def validate_zero_kl_replay(self) -> None:
+        """Check the shared replay requirements before executing either forward."""
+        FixedScheduleSpec().attention_mesh()
+        if any(x.dtype != jnp.float32 for x in jax.tree.leaves(self) if eqx.is_inexact_array(x)):
+            raise ValueError("The zero-KL replay profile requires FP32 parameters")
+
     @staticmethod
     def init(cfg: SnowballConfig, *, key: PRNGKeyArray) -> "SnowballTransformer":
         embed_key, out_key, embed_gn_key, final_gn_key, *block_keys = random.split(key, cfg.num_layers + 4)
@@ -1350,6 +1363,8 @@ class SnowballTransformer(eqx.Module):
         replay_experts: Array | None = None,
     ) -> MoeForwardOutput:
         cfg = self.config
+        if cfg.replay_precision == "zero_kl":
+            self.validate_zero_kl_replay()
         if mask is None:
             mask = AttentionMask.causal()
         if cfg.shared_attention_implementation == "fixed_schedule":
@@ -1392,9 +1407,10 @@ class SnowballTransformer(eqx.Module):
             return layer(carry, short_mask, long_mask, use_long), (None, None)
 
         # Bound routed-expert activation memory during the backward pass as well as forward.
-        hidden, (routes, counts) = jax.lax.scan(
-            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, replay_experts)
-        )
+        with _policy_matmul_precision(cfg):
+            hidden, (routes, counts) = jax.lax.scan(
+                jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, replay_experts)
+            )
         return MoeForwardOutput(self.final_gated_norm(self.final_norm(hidden)), routes, counts)
 
 
@@ -1413,6 +1429,11 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def with_batch_invariant_rmsnorm(self, implementation: RmsNormImplementation) -> "SnowballLMHeadModel":
         """Select the same weighted normalization for learner and paged decode."""
+        required = _replay_norm(self.config)
+        if required is not None:
+            if implementation != required:
+                raise ValueError(f"Zero-KL replay requires {required} RMSNorm for weighted and QK norms")
+            return self
         transformer = jax.tree.map(
             lambda layer: (
                 dataclasses.replace(layer, implementation=implementation) if isinstance(layer, RMSNorm) else layer
@@ -1639,10 +1660,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
         cfg = self.config
-        if cfg.replay_precision == "zero_kl" and (
-            dtype != jnp.bfloat16 or self.transformer.token_embed.dtype != jnp.float32
-        ):
-            raise ValueError("The zero-KL replay profile requires FP32 compute and BF16 serving KV")
+        if cfg.replay_precision == "zero_kl":
+            self.transformer.validate_zero_kl_replay()
+            if dtype != jnp.bfloat16:
+                raise ValueError("The zero-KL replay profile requires BF16 serving KV")
         kv_heads, head_size = Axis("kv_head", cfg.num_kv_heads), Axis("head_size", cfg.inferred_head_dim)
         caches = []
         for _ in self.transformer.blocks:
@@ -1718,7 +1739,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             routes = None if result.routes is None else result.routes[:, 0]
             return result.output, (cache.kv_pages.array, routes)
 
-        hidden, (cache_pages, expert_ids) = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
+        with _policy_matmul_precision(self.config):
+            hidden, (cache_pages, expert_ids) = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
         if sample_indices is None:
             if self.config.projection_implementation == "fixed_schedule":

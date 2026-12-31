@@ -16,14 +16,11 @@ from levanter.kernels.logsumexp import batch_invariant_selected_logprobs
 from levanter.layers.attention import AttentionMask
 from levanter.layers.sampler import LogprobMode
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
+from levanter.testing.devices import use_cpu_devices
 
 
-@pytest.mark.tpu
-@pytest.mark.timeout(300)
-def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
-    if jax.default_backend() != "tpu" or jax.device_count() != 4 or jax.devices()[0].device_kind != "TPU v4":
-        pytest.skip("The zero-KL fixture requires one four-chip TPUv4 host")
-    cfg = SnowballConfig(
+def _strict_config() -> SnowballConfig:
+    return SnowballConfig(
         vocab_size=23,
         hidden_dim=128,
         intermediate_dim=32,
@@ -36,6 +33,42 @@ def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
         max_seq_len=256,
         sliding_window=128,
     ).with_zero_kl_replay()
+
+
+def _engine_config() -> InferenceEngineConfig:
+    return InferenceEngineConfig(
+        max_seq_len=256,
+        max_seqs=4,
+        max_pages=8,
+        max_seqs_in_prefill=4,
+        max_prefill_size=1024,
+        max_queued_tokens=4,
+        max_tokens_per_round=4,
+        max_rounds=4,
+        page_size=128,
+        compute_dtype=jnp.bfloat16,
+        logprob_mode=LogprobMode.POLICY,
+    )
+
+
+def test_strict_replay_rejects_mixed_norms_and_an_undersized_mesh():
+    cfg = _strict_config()
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
+        with pytest.raises(ValueError, match="RMSNorm"):
+            model.with_batch_invariant_rmsnorm("reference")
+        with pytest.raises(ValueError, match="four-device explicit data mesh"):
+            InferenceEngine.from_model_with_config(model, tokenizer=None, config=_engine_config())
+        with pytest.raises(ValueError, match="four-device explicit data mesh"):
+            model.activations(hax.zeros((hax.Axis("position", 256),), dtype=jnp.int32), AttentionMask.causal())
+
+
+@pytest.mark.tpu
+@pytest.mark.timeout(300)
+def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
+    if jax.default_backend() != "tpu" or jax.device_count() != 4 or jax.devices()[0].device_kind != "TPU v4":
+        pytest.skip("The zero-KL fixture requires one four-chip TPUv4 host")
+    cfg = _strict_config()
     rng = np.random.default_rng(91)
     n_generated = 8
     prompts = [rng.integers(1, cfg.vocab_size, size=length).tolist() for length in (124, 128, 129, 131)]
@@ -55,24 +88,12 @@ def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
         )
         for index, prompt in enumerate(prompts)
     ]
-    with jax.set_mesh(compact_grug_mesh()), jax.default_matmul_precision("highest"):
+    with jax.set_mesh(compact_grug_mesh()), jax.default_matmul_precision("default"):
         model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
         engine = InferenceEngine.from_model_with_config(
             model,
             tokenizer=None,
-            config=InferenceEngineConfig(
-                max_seq_len=256,
-                max_seqs=4,
-                max_pages=8,
-                max_seqs_in_prefill=4,
-                max_prefill_size=1024,
-                max_queued_tokens=4,
-                max_tokens_per_round=4,
-                max_rounds=4,
-                page_size=128,
-                compute_dtype=jnp.bfloat16,
-                logprob_mode=LogprobMode.POLICY,
-            ),
+            config=_engine_config(),
         )
         result = engine.generate(requests, capture_routes=True)
         assert result.logprobs is not None and result.expert_routes is not None
