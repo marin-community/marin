@@ -172,8 +172,26 @@ def _run_shipped_enigma_grader(tmp_path, monkeypatch, meta: dict, submission: di
     return float(reward_path.read_text(encoding="utf-8").strip())
 
 
+def _enigma_gradable_fixture() -> dict:
+    """A row whose ciphertext the fixture key actually decrypts, so the meta payload is scoreable as shipped."""
+    return {
+        "id": "L1-0",
+        "task": {
+            "id": "L1-0",
+            "level": 1,
+            "seed": 0,
+            "plaintext": "AAAAAAAAAA",
+            "ciphertext": "BDZGOWCXLT",
+            "cribs": [],
+            "known": {"reflector": "UKW-B", "plugboard_pairs": 0, "rotor_order": ["I", "II", "III"]},
+            "kit": True,
+        },
+        "machine_spec": "spec",
+    }
+
+
 def test_enigma_grader_reads_the_meta_payload_its_converter_ships(tmp_path, monkeypatch):
-    task = seed155_envcommons.convert_enigma(_row(_enigma_fixture()), ConversionContext({}, None))
+    task = seed155_envcommons.convert_enigma(_row(_enigma_gradable_fixture()), ConversionContext({}, None))
     meta = json.loads({resource.path: resource_bytes(resource) for resource in task.resources.verifier}["meta.json"])
     key = {
         "rotor_order": "I II III",
@@ -182,7 +200,6 @@ def test_enigma_grader_reads_the_meta_payload_its_converter_ships(tmp_path, monk
         "initial_positions": [1, 1, 1],
         "plugboard": [],
     }
-    matching = {**meta, "plaintext": "AAAAAAAAAA", "ciphertext": "BDZGOWCXLT", "cribs": []}
-    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, matching, key) == 1.0
-    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, matching, None) == 0.0
-    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, matching, {**key, "initial_positions": [2, 3, 4]}) == 0.0
+    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, meta, key) == 1.0
+    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, meta, None) == 0.0
+    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, meta, {**key, "initial_positions": [2, 3, 4]}) == 0.0

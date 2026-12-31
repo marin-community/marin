@@ -9,7 +9,8 @@ from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
-from experiments.post_training.task_curation.datasets import harbor_cohorts, ultracyber
+from experiments.post_training.task_curation.datasets import ultracyber
+from experiments.post_training.task_curation.pipeline import download_hosts
 
 IMAGE = "docker.io/library/python@sha256:" + "a" * 64
 PACKAGE = {
@@ -107,6 +108,7 @@ def test_metadata_rows_without_a_shipped_archive_are_rejected(monkeypatch):
     assert rejection.reason == "missing_bundle_archive"
 
 
-def test_recipe_grants_the_registry_egress_its_conversion_reads():
+def test_conversion_job_reaches_the_registries_its_packages_build_from():
     (source,) = ultracyber.sources()
-    assert source.config.web_hosts == harbor_cohorts.REGISTRY_HOSTS
+    hosts = download_hosts(source.config)
+    assert {"auth.docker.io", "registry-1.docker.io", "ghcr.io"} <= set(hosts)
