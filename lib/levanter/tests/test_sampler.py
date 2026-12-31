@@ -5,9 +5,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from jax.sharding import AxisType, Mesh
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
 import haliax as hax
+from levanter.inference.engine import _sample_sharded_positions
+from levanter.testing.devices import use_cpu_devices
 from levanter.kernels.logsumexp import batch_invariant_log_softmax
 from levanter.layers.sampler import LogprobMode, Sampler
 
@@ -117,3 +119,27 @@ def test_sampling_positions_matches_seeded_distributions(second_cutoff, num_samp
     expected_logprobs = jax.nn.log_softmax(distributions)[jnp.arange(position.size), expected_tokens]
     np.testing.assert_array_equal(tokens.array, expected_tokens)
     np.testing.assert_allclose(logprobs.array, expected_logprobs, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("mode", [LogprobMode.POLICY, LogprobMode.BEHAVIOR])
+def test_expert_sampling_matches_replicated_with_padding(mode):
+    position, vocab = hax.Axis("position", 4), hax.Axis("vocab", 8)
+    with use_cpu_devices(2):
+        mesh = Mesh(np.array(jax.devices()[:2]), ("expert",), axis_types=(AxisType.Explicit,))
+        with jax.set_mesh(mesh):
+            sampler = Sampler(vocab, logprob_mode=mode)
+            rows = jax.random.normal(jax.random.key(11), (position.size, vocab.size))
+            layout = NamedSharding(mesh, PartitionSpec("expert", None))
+            temperatures = hax.full(position, 0.7)
+            # The second shard has one active full-distribution row and a stale cutoff in padding.
+            top_ps = hax.named(jnp.array([0.55, 1.0, 1.0, 0.01]), position)
+            keys = jax.random.split(jax.random.key(17), position.size)
+            expected = jax.jit(sampler.sample_positions)(
+                hax.named(rows, (position, vocab)), temperatures, top_ps=top_ps, num_samples=jnp.int32(3), key=keys
+            )
+            sharded = hax.named(jax.device_put(rows, layout), (position, vocab))
+            actual = jax.jit(_sample_sharded_positions, static_argnums=0)(
+                sampler, sharded, temperatures, top_ps, jnp.int32(3), keys
+            )
+            np.testing.assert_array_equal(actual[0].array, expected[0].array)
+            np.testing.assert_allclose(actual[1].array, expected[1].array, rtol=1e-6, atol=1e-7)
