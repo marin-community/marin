@@ -73,7 +73,7 @@ def copy(uri: str, path: Path, *, upload: bool) -> None:
         sink.write(source.read())
 
 
-def production_deps(raw: dict, storage_root: str, *, daytona_key: str) -> PerSourceDeps:
+def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_probe: bool) -> PerSourceDeps:
     """Wire the production boundaries for one source, as ``atlas_v2.iris_worker`` does."""
     chat_client = OpenAIChatClient(
         base_url=LLM_BASE_URL, token=require_secret("TOGETHER_API_KEY"), timeout=GLM_REQUEST_TIMEOUT
@@ -107,8 +107,10 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str) -> PerSou
             keys_artifact=DECON_KEYS, storage_root=storage_root, text_field="prompt"
         ),
         row_converter=MainRecipeRowConverter(raw),
-        sandbox_probe=ControlsSandboxProbe(
-            control_executor.run_controls, backend="daytona", max_concurrency=CONTROL_CONCURRENCY
+        sandbox_probe=(
+            ControlsSandboxProbe(control_executor.run_controls, backend="daytona", max_concurrency=CONTROL_CONCURRENCY)
+            if with_probe
+            else None
         ),
         storage_root=storage_root,
     )
@@ -120,7 +122,15 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str) -> PerSou
 @click.option("--results-prefix", required=True)
 @click.option("--spec-commit-sha", required=True)
 @click.option("--worker-commit-sha", required=True)
-def main(stop_after: str, storage_root: str, results_prefix: str, spec_commit_sha: str, worker_commit_sha: str) -> None:
+@click.option("--no-probe", is_flag=True, help="Refuse to profile instead of creating sandboxes.")
+def main(
+    stop_after: str,
+    storage_root: str,
+    results_prefix: str,
+    spec_commit_sha: str,
+    worker_commit_sha: str,
+    no_probe: bool,
+) -> None:
     """Run one phase and record the run catalog and its status under ``results_prefix``."""
     local_dir = Path(tempfile.mkdtemp(prefix="programgym-wave-"))
     local_db = local_dir / "atlas_v2.db"
@@ -132,7 +142,7 @@ def main(stop_after: str, storage_root: str, results_prefix: str, spec_commit_sh
 
     raw = {SOURCE_ID: all_sources()[SOURCE_ID]}
     spec = convert_rl_data_source(raw[SOURCE_ID], spec_commit_sha=spec_commit_sha)
-    deps = production_deps(raw, storage_root, daytona_key=require_secret(DAYTONA_KEY_ENV))
+    deps = production_deps(raw, storage_root, daytona_key=require_secret(DAYTONA_KEY_ENV), with_probe=not no_probe)
     db = LocalAtlasDb(str(local_db))
     state: dict = {
         "phase": stop_after,
