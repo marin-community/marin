@@ -72,6 +72,7 @@ SOURCE_ROOTS: tuple[SourceRoot, ...] = (
     SourceRoot("lib/taskcompendium/src/taskcompendium", "lib/taskcompendium/src"),
     SourceRoot("infra/deploy/src/marin_deploy", "infra/deploy/src"),
     SourceRoot("infra/pulumi/src/iac", "infra/pulumi/src"),
+    SourceRoot("infra/control-plane", "infra/control-plane"),
     SourceRoot("infra/loom", "."),
     SourceRoot("infra/shellsim", "."),
     SourceRoot(EXPERIMENTS_DIR, "."),
@@ -123,11 +124,6 @@ DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
     "iac": {
         "infra/control-plane/tests/test_control_plane.py": (
             "infra/control-plane/Pulumi.cw-us-east-02a.yaml",
-            "infra/control-plane/cert_issuers.py",
-            "infra/control-plane/cloudflare_access.py",
-            "infra/control-plane/iris_hub.py",
-            "infra/control-plane/openbao.py",
-            "infra/control-plane/substrate.py",
             "lib/iris/config/marin.yaml",
             _EAST_02A,
             _IAM_DATA,

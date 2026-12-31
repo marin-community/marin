@@ -407,6 +407,16 @@ def test_changed_helper_module_forces_full_scope(tmp_path: Path) -> None:
     assert result.direct_tests == {}
 
 
+def test_control_plane_tracks_transitive_iris_imports(tmp_path: Path) -> None:
+    service = "lib/iris/src/iris/cluster/platforms/k8s/service.py"
+    policy = "infra/control-plane/tests/test_control_plane.py"
+    write(tmp_path, service)
+    write(tmp_path, "infra/control-plane/iris_hub.py", "import iris.cluster.platforms.k8s.service\n")
+    write(tmp_path, policy, "from iris_hub import IrisHubStack\n")
+
+    assert select_matrix([service], tmp_path) == [matrix_leg("iac", [policy])]
+
+
 def test_hub_yaml_selects_both_config_readers(tmp_path: Path) -> None:
     hub = "lib/iris/tests/cluster/backends/test_config.py"
     policy = "infra/control-plane/tests/test_control_plane.py"
