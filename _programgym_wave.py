@@ -3,10 +3,11 @@
 
 """Run one ProgramGym Atlas v2 ingestion phase in region, resuming from a SQLite run catalog.
 
-The pipeline's production worker takes a Postgres DSN, while this lane records its stage receipts in a
-SQLite run catalog under the regional results prefix and applies the finished row to the live Atlas
-catalog afterwards. Every other boundary is the production wiring in ``atlas_v2.iris_worker``: Daytona
-image builds and sandboxes, the pinned Together judge, and the regional Datakit keys.
+The pipeline's production worker takes a Postgres DSN and its archive stage copies a source's declared
+upstream files verbatim. ProgramGym publishes package *directories* while ``HarborRepoSource`` declares
+the ``tasks/*.tar.gz`` archives the task-curation pipeline generates during acquisition, so this lane
+stages those archives itself and records its stage receipts in a SQLite run catalog under the regional
+results prefix. Every other boundary is the production wiring in ``atlas_v2.iris_worker``.
 """
 
 import json
@@ -14,10 +15,13 @@ import os
 import tempfile
 import time
 import traceback
+from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import click
 import fsspec
+from huggingface_hub import snapshot_download
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
@@ -33,7 +37,6 @@ from experiments.post_training.atlas_v2.adapters.daytona_env import (
     DaytonaSdkBuildBackend,
     DaytonaStartProber,
 )
-from experiments.post_training.atlas_v2.adapters.hf_archive import HuggingFaceUpstreamFetcher
 from experiments.post_training.atlas_v2.adapters.llm_judges import (
     OpenAICompatibleLlmClient,
     QcPanelJudge,
@@ -47,13 +50,17 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import DeclarationLicenseFetcher, convert_rl_data_source
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.iris_worker import run_iris_ingest_worker
-from experiments.post_training.atlas_v2.models import StageName
+from experiments.post_training.atlas_v2.models import StageName, UpstreamPin
 from experiments.post_training.atlas_v2.runner import PerSourceDeps
+from experiments.post_training.atlas_v2.stages.archive import RemoteFile
 from experiments.post_training.atlas_v2.stages.env_profiling import ControlsSandboxProbe
 from experiments.post_training.glm import GLM_REQUEST_TIMEOUT
+from experiments.post_training.task_curation.harbor_packages import package_archive
 from experiments.post_training.task_curation.sources import all_sources
 
 SOURCE_ID = "ProgramGym:programgym-1648"
+REPO = "ProgramGym/programgym-1648"
+REVISION = "f5316a06083461745124f8e12b290b4733356402"
 MODEL_ID = "zai-org/GLM-5.3-Flash"
 """The pinned Together judge and triage model."""
 LLM_BASE_URL = "https://api.together.ai/v1"
@@ -61,6 +68,44 @@ DECON_KEYS = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
 """The regional Datakit reference keys the decontamination stage reads."""
 CONTROL_CONCURRENCY = 8
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
+
+
+class RepositoryPackageFetcher:
+    """Stage a directory-shaped Harbor release as one archive per package.
+
+    ``HarborRepoSource`` declares ``tasks/*.tar.gz`` because the task-curation pipeline archives each
+    package directory during acquisition. Atlas v2's archive stage copies declared upstream files
+    verbatim, so a release that ships package *directories* has nothing to copy. This fetcher performs
+    the same acquisition step in region: it resolves the pinned snapshot (LFS content included) and
+    exposes each package directory as its reproducible ``tasks/<name>.tar.gz`` archive.
+    """
+
+    def __init__(self, repo: str, revision: str) -> None:
+        self._repo = repo
+        self._revision = revision
+        self._root: Path | None = None
+
+    def _packages(self) -> list[Path]:
+        if self._root is None:
+            self._root = Path(
+                snapshot_download(
+                    self._repo, repo_type="dataset", revision=self._revision, local_dir="/tmp/programgym-upstream"
+                )
+            )
+        return sorted(path.parent for path in self._root.glob("**/task.toml"))
+
+    def resolve_and_list(
+        self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
+    ) -> tuple[str, list[RemoteFile]]:
+        del files
+        if (upstream.repo, upstream.revision) != (self._repo, self._revision):
+            raise ValueError(f"RepositoryPackageFetcher serves {self._repo}@{self._revision}")
+        packages = self._packages()
+        print(f"[wave] packages {len(packages)}", flush=True)
+        return self._revision, [
+            RemoteFile(relpath=f"tasks/{package.name}.tar.gz", open=partial(package_archive, package))
+            for package in packages
+        ]
 
 
 def copy(uri: str, path: Path, *, upload: bool) -> None:
@@ -87,9 +132,7 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_prob
     daytona_machines = DaytonaMachineFactory(client_factory=factory)
     control_executor = TaskCompendiumControlExecutor(
         controls_by_source={
-            source_id: source.config.controls
-            for source_id, source in raw.items()
-            if source.config.controls is not None
+            source_id: source.config.controls for source_id, source in raw.items() if source.config.controls is not None
         },
         open_machines=lambda: ShellboxContext((ShellSimMachineFactory(), daytona_machines, LocalMachineFactory())),
         judge_connection=JudgeConnection(LLM_BASE_URL, require_secret("TOGETHER_API_KEY"), default_model=MODEL_ID),
@@ -97,7 +140,7 @@ def production_deps(raw: dict, storage_root: str, *, daytona_key: str, with_prob
     return PerSourceDeps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(raw),
-        upstream_fetcher=HuggingFaceUpstreamFetcher(),
+        upstream_fetcher=RepositoryPackageFetcher(REPO, REVISION),
         env_builder=DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=factory)),
         start_prober=DaytonaStartProber(daytona_machines),
         runtime_runner=control_executor,
