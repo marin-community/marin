@@ -142,11 +142,16 @@ def require_timezone_timestamp(value: str, what: str) -> str:
     return value
 
 
-def _registry_issue_url(value: str) -> str:
-    """Require a blocked-source registry issue link, optionally with an anchor."""
-    if value.split("#")[0] != LICENSE_REGISTRY_ISSUE:
-        raise ValueError("License decisions must link to the blocked-source registry")
+def require_issue_url(value: str, issue_url: str, message: str) -> str:
+    """Require a registry issue link, optionally anchored to one of its comments."""
+    if value.split("#")[0] != issue_url:
+        raise ValueError(message)
     return value
+
+
+def _require_registry_issue(value: str) -> str:
+    """Require a decision's blocked-source registry link, optionally anchored to a comment."""
+    return require_issue_url(value, LICENSE_REGISTRY_ISSUE, "License decisions must link to the blocked-source registry")
 
 
 class LicenseDecision(BaseModel):
@@ -174,7 +179,7 @@ class LicenseDecision(BaseModel):
     @field_validator("issue_url")
     @classmethod
     def validate_issue(cls, value: str) -> str:
-        return _registry_issue_url(value)
+        return _require_registry_issue(value)
 
 
 class LicenseSourcePin(BaseModel):
@@ -267,7 +272,7 @@ class LicenseBan(BaseModel):
     @field_validator("issue_url")
     @classmethod
     def validate_issue(cls, value: str) -> str:
-        return _registry_issue_url(value)
+        return _require_registry_issue(value)
 
 
 class LicenseCheckVerdict(StrEnum):
@@ -398,7 +403,12 @@ def require_license(
     decisions = {item.kind: item for item in scoped}
     if any(not item.approved or item.kind is LicenseDecisionKind.BAN for item in scoped):
         raise ValueError(f"License decision bans this source: {source_id}")
-    if license_check.verdict is not LicenseCheckVerdict.PASS and LicenseDecisionKind.EXCEPTION not in decisions:
+    # An exception is scoped to a dataset decision, so it cannot stand in for a model record:
+    # an unresolved generating model stays blocked until that model is resolved.
+    unresolved_model = license_check.rule_id is LicenseCheckRule.MODEL_UNRESOLVED
+    if license_check.verdict is not LicenseCheckVerdict.PASS and (
+        unresolved_model or LicenseDecisionKind.EXCEPTION not in decisions
+    ):
         raise ValueError(
             f"License check blocks ingest and admission: {source_id}; "
             f"{license_check.verdict.value} {license_check.rule_id.value}: {license_check.quote} "

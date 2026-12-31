@@ -13,7 +13,7 @@ from jaxtyping import PRNGKeyArray
 
 from levanter.data._prp import PermType, Permutation
 from levanter.utils import thread_utils
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 
 logger = logging.getLogger(__name__)
 

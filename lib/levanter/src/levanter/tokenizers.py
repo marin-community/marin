@@ -721,12 +721,9 @@ class HfMarinTokenizer:
     def as_hf_tokenizer(self) -> Any:
         from transformers import AutoTokenizer  # noqa: PLC0415  # guarded: avoid eager torch
 
-        if "://" in self._name_or_path:
-            # transformers only resolves Hub ids and local directories, so load the staged copy.
-            tokenizer = AutoTokenizer.from_pretrained(_stage_tokenizer(self._name_or_path), trust_remote_code=True)
-        else:
-            repo_id, _, revision = self._name_or_path.partition("@")
-            tokenizer = AutoTokenizer.from_pretrained(repo_id, revision=revision or None, trust_remote_code=True)
+        tokenizer = AutoTokenizer.from_pretrained(
+            _stage_tokenizer(self._name_or_path), local_files_only=True, trust_remote_code=False
+        )
         if self._chat_template is not None and getattr(tokenizer, "chat_template", None) != self._chat_template:
             tokenizer.chat_template = self._chat_template
         return tokenizer
@@ -747,7 +744,7 @@ def load_tokenizer(
     Files are staged once via mirror://tokenizers/ (GCS/S3) before falling back
     to HF Hub. Cached per (name_or_path, backend).
     """
-    local_dir = _stage_tokenizer(name_or_path) if not os.path.isdir(name_or_path) else name_or_path
+    local_dir = _stage_tokenizer(name_or_path)
     if backend == TokenizerBackend.HF:
         tok = _load_hf_tokenizer(local_dir)
         return dataclasses.replace(tok, _name_or_path=name_or_path)
@@ -919,6 +916,9 @@ def _stage_tokenizer(name_or_path: str) -> str:
 
     Returns the local directory path. ``lru_cache`` makes subsequent calls free.
     """
+    if os.path.isdir(name_or_path):
+        return name_or_path
+
     local_dir = os.path.join(
         tempfile.gettempdir(),
         "levanter_tokenizers",
