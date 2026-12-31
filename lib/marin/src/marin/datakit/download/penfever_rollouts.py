@@ -9,9 +9,10 @@ one transform renders all 142 repositories as role-tagged documents with
 outcome and provenance metadata.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
+from types import MappingProxyType
 
 import pyarrow as pa
 from fray.types import ResourceConfig
@@ -1141,14 +1142,31 @@ def _opencode_conversation(row: dict) -> tuple[list[dict], list[dict]] | None:
 def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
     """Build a row-to-structured-chat transform for one repository."""
 
+    counter_prefix = f"penfever_rollouts/{dataset.cohort_name}/{dataset.task_source}"
+
     def transform_row(row: dict) -> list[dict]:
         conversations = row.get("conversations")
         if not conversations:
             return []
-        if dataset.cohort_name == "qwen35-122b-131k-opencode":
+        recovered = None
+        if dataset.cohort_name == "qwen35-122b-131k-opencode" and not row.get("prompt_token_ids"):
+            # One export of this cohort carries no prompt_token_ids: it was written in the plain
+            # conversation shape its siblings use, so the row decides the conversion and a
+            # partition is not emptied by its cohort's name alone. The row still needs a prompt
+            # the conversion can render, which is what the recorded ids would have carried.
+            if not any(
+                message.get("role") == "user" and (message.get("content") or "").strip() for message in conversations
+            ):
+                counters.pipeline.update_counter(f"{counter_prefix}/no_rendered_prompt_filtered", 1)
+                return []
+        elif dataset.cohort_name == "qwen35-122b-131k-opencode":
             recovered = _opencode_conversation(row)
             if recovered is None:
+                # The row names prompt ids it cannot produce a prompt from, so it carries no
+                # prompt the conversion could render.
+                counters.pipeline.update_counter(f"{counter_prefix}/prompt_ids_unreadable", 1)
                 return []
+        if recovered is not None:
             conversations, tools = recovered
             converted = opencode_protocol_messages(conversations, tools)
             if converted is None:
@@ -1248,6 +1266,15 @@ def penfever_rollouts_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
     return {dataset.marin_name: _rollout_steps(dataset) for dataset in PENFEVER_ROLLOUTS}
 
 
+_PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
+    {
+        # This export carries no prompt_token_ids, so its conversion is chosen by row shape now
+        # and only this partition re-keys.
+        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.plain-conversations",
+    }
+)
+
+
 def _rollout_chat_steps(dataset: PenfeverRollout) -> tuple[StepSpec, StepSpec]:
     download = download_hf_step(
         f"raw/{dataset.marin_name}", hf_dataset_id=dataset.hf_dataset_id, revision=dataset.revision
@@ -1263,6 +1290,11 @@ def _rollout_chat_steps(dataset: PenfeverRollout) -> tuple[StepSpec, StepSpec]:
                     "qwen35-122b-32k": "2026.09.09.adjacent-users",
                     "minimax-m27-131k": "2026.09.09.quarantine",
                 }.get(dataset.cohort_name, "2026.09.05.4.explicit-tools")
+            ),
+            **(
+                {"partition_repair": _PARTITION_REPAIR_VERSIONS[(dataset.cohort_name, dataset.task_source)]}
+                if (dataset.cohort_name, dataset.task_source) in _PARTITION_REPAIR_VERSIONS
+                else {}
             ),
             "schema_tokenizer": (OPENCODE_TOKENIZER, OPENCODE_TOKENIZER_REVISION),
             "terminus_version": (
