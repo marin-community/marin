@@ -26,7 +26,7 @@ from taskcompendium.importers.imobench import answer_judge_spec, proof_judge_spe
 from taskcompendium.models import ConversationTrace, GradingAttempt, TextMessage
 from taskcompendium.submission import conversation_messages
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import JudgeCompletionPolicy, JudgeSpec
+from verifyit.spec import JudgeCompletionPolicy, JudgeLengthStopPolicy, JudgeSpec
 
 from experiments.evaluation.benchmarks.multichallenge import sources as multichallenge_sources
 from experiments.evaluation.benchmarks.simpleqa import simpleqa_source, simpleqa_verified_source
@@ -159,6 +159,7 @@ def test_stored_classifier_length_stops_are_unscored(judged_corpus, judge_http, 
         completion_policy=JudgeCompletionPolicy.CONTENT,
         label_scan="whole",
         max_completion_tokens=2048,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         incomplete_retry_tokens=0,
     )
     task = case.task.model_copy(update={"grader": verifyit_package(spec).grader})
@@ -198,6 +199,7 @@ def test_reasoning_judge_length_stops_cannot_score(judged_corpus, judge_http, be
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"CORRECT": 1.0, "INCORRECT": 0.0},
             max_completion_tokens=8192,
+            on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
             incomplete_retry_tokens=16384,
         )
         verdict = '{"verdict":"CORRECT"}'
@@ -278,8 +280,8 @@ def test_multichallenge_replays_history_and_passes_on_the_expected_verdict(
     ]
 
 
-def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_path, monkeypatch, judge_http):
-    row = {
+def _physics_verified_row():
+    return {
         "id": "Optics/1-1",
         "domain": "Optics",
         "questions": "(a) Find f. (b) Find n.",
@@ -289,6 +291,10 @@ def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_
         "answer_types": ["numeric", "numeric"],
         "figures": None,
     }
+
+
+def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_path, monkeypatch, judge_http):
+    row = _physics_verified_row()
     figure_row = {**row, "id": "Optics/1-2", "figures": [{"type": "image_url", "image_url": {"url": "data:,"}}]}
 
     def write_rows(file):
@@ -308,3 +314,22 @@ def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_
     assert result.detail["partial_credit"] == 0.5
     prompt = state["requests"][-1]["messages"][-1]["content"]
     assert "[reference_answers]:\n0. label (a): f = 10 \\text{ cm}\n1. label (b): n = 1.5\n" in prompt
+
+
+def test_published_physics_verified_benchmark_retries_length_stop_with_declared_budget(
+    tmp_path, monkeypatch, judge_http
+):
+    def write_rows(file):
+        file.write_text(json.dumps(_physics_verified_row()) + "\n")
+
+    [source] = evaluation_benchmarks()["physics-verified"].resolve()
+    (case,) = published_cases(source, write_rows, tmp_path, monkeypatch)
+    state, connection = judge_http
+    connection = replace(connection, default_model="fixture-judge")
+    verdicts = {"answers": [{"correct": "yes"}], "confidence": 70}
+    state["response"] = judge_response("PHYSICS-Verified", reply=json.dumps(verdicts), finish_reason="length")
+
+    result = grade_remote_judge_answer(case.task, judged_attempt(case.task, "Answers:\n(a) 10 cm"), connection)
+
+    assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
+    assert [request["max_completion_tokens"] for request in state["requests"]] == [32768, 65536]

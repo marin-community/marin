@@ -12,7 +12,7 @@ adds one rule that marks hedged answers incorrect. Each solver sees only the pro
 import re
 from typing import Any
 
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
@@ -162,6 +162,7 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
         exact_gate=False,
         label_scores={r"\boxed{Correct}": 1.0, r"\boxed{Incorrect}": 0.0},
         label_case="upper",
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
 
 
@@ -184,6 +185,7 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
         verdict_patterns=(PROOF_VERDICT_PATTERN,),
         # GLM used about 85K reasoning tokens on ProofBench, with some calls taking over 450 s.
         max_completion_tokens=131_072,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=900,
         transport_attempts=6,
         transport_budget=1200,

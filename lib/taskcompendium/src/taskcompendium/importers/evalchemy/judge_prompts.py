@@ -14,7 +14,7 @@ the judge, including empty and exact candidates.
 import json
 from dataclasses import replace
 
-from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -372,6 +372,7 @@ def financebench_spec(question: str, answer: str) -> JudgeSpec:
         judge=JudgeSpec(
             sampling=JudgeSamplingParams(),
             max_completion_tokens=32_768,
+            on_length_stop=JudgeLengthStopPolicy.UNSCORED,
             request_timeout=300,
             transport_attempts=3,
             transport_budget=900,
@@ -390,6 +391,7 @@ def simpleqa_spec(question: str, answer: str) -> JudgeSpec:
             model=DEFAULT_JUDGE_MODEL,
             sampling=JudgeSamplingParams(),
             max_completion_tokens=8192,
+            on_length_stop=JudgeLengthStopPolicy.UNSCORED,
             request_timeout=300,
             transport_attempts=3,
             transport_budget=900,
@@ -409,6 +411,7 @@ def simpleqa_verified_spec(question: str, answer: str) -> JudgeSpec:
         judge=JudgeSpec(
             sampling=JudgeSamplingParams(),
             max_completion_tokens=32_768,
+            on_length_stop=JudgeLengthStopPolicy.UNSCORED,
             request_timeout=300,
             transport_attempts=3,
             transport_budget=900,
@@ -462,4 +465,5 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         label_case="upper",
         label_scan="pattern",
         verdict_patterns=(FACTS_PARAMETRIC_OUTPUT_LINE,),
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )

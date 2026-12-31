@@ -6,7 +6,7 @@
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
 from verifyit.modes.grade_judge import judge_call_window
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
@@ -57,6 +57,7 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
         question=row.data["user_request"],
         references=(row.data["context_document"],),
         exact_gate=False,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
     environment = required_grader_environment(context)
     task = conversation_task(

@@ -6,7 +6,7 @@
 import json
 
 from verifyit.modes.grade_judge import judge_grading_time
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -120,6 +120,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
                 for label in ("correct", "incorrect", "not_attempted")
             },
             label_case="upper",
+            on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         )
         if judged
         else None

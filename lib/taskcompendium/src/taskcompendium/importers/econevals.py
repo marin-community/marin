@@ -20,7 +20,14 @@ from collections.abc import Iterator
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
+from verifyit.spec import (
+    RUBRIC_PAIRWISE,
+    EmptyOutputPolicy,
+    JudgeLengthStopPolicy,
+    JudgeSamplingParams,
+    JudgeSpec,
+    StripReasoningBlocks,
+)
 
 from taskcompendium.convert.answers import answer_task, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
@@ -78,6 +85,7 @@ def econevals_spec(question: str, baseline: str) -> JudgeSpec:
         verdict_patterns=VERDICT_PATTERNS,
         label_case="upper",
         candidate_steps=(StripReasoningBlocks(),),
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
 
 

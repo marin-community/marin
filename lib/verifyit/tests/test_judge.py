@@ -17,6 +17,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExtractGroup,
     JudgeCompletionPolicy,
+    JudgeLengthStopPolicy,
     JudgePromptFormat,
     JudgeSamplingParams,
     JudgeSpec,
@@ -281,6 +282,7 @@ def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path,
         references=(REFERENCE,),
         exact_gate=False,
         max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
         incomplete_retry_tokens=2048,
         reasoning_effort="low",
     )
@@ -303,7 +305,13 @@ def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reasons = ["length", "length"]
     fake_judge.usage_tokens = [1024, 2048]
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, max_completion_tokens=1024, incomplete_retry_tokens=2048)
+    spec = JudgeSpec(
+        references=(REFERENCE,),
+        exact_gate=False,
+        max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
+        incomplete_retry_tokens=2048,
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
 
@@ -360,6 +368,7 @@ def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
         rubric="checklist",
         criteria=CRITERIA[:2],
         max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
         incomplete_retry_tokens=2048,
     )
 
@@ -386,7 +395,13 @@ def test_checklist_truncated_criterion_keeps_partial_diagnostics_without_score(t
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reasons = ["stop", "length", "length"]
     fake_judge.usage_tokens = [10, 1024, 2048]
-    spec = JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], max_completion_tokens=1024, incomplete_retry_tokens=2048)
+    spec = JudgeSpec(
+        rubric="checklist",
+        criteria=CRITERIA[:2],
+        max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
+        incomplete_retry_tokens=2048,
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
 
@@ -448,7 +463,11 @@ def test_checklist_without_criteria_is_an_invalid_task(tmp_path, unconfigured_ju
     "budgets",
     [
         {"max_completion_tokens": 0},
-        {"max_completion_tokens": 1024, "incomplete_retry_tokens": 1024},
+        {
+            "max_completion_tokens": 1024,
+            "incomplete_retry_tokens": 1024,
+            "on_length_stop": JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
+        },
     ],
 )
 def test_score_rubrics_reject_invalid_budgets_before_judge_call(tmp_path, fake_judge, rubric, budgets):
@@ -662,7 +681,14 @@ def test_label_judge_reuses_completed_reply_budget_on_format_retry(
     fake_judge.finish_reasons = ["length", "stop", "stop"]
     _workspace(tmp_path, "candidate")
     spec_path = tmp_path / "verifier.toml"
-    spec_path.write_text(render_spec(_label_spec(incomplete_retry_tokens=16384)))
+    spec_path.write_text(
+        render_spec(
+            _label_spec(
+                on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
+                incomplete_retry_tokens=16384,
+            )
+        )
+    )
     result = run(spec_path, tmp_path)
     assert (result.status, result.reward) == (Status.SCORED, 0.0)
     assert [request["max_completion_tokens"] for request in fake_judge.requests] == expected_budgets
@@ -682,7 +708,7 @@ def test_label_judge_reuses_completed_reply_budget_on_format_retry(
         {"label_scores": {"": 1.0}},
         {"request_timeout": -1.0},
         {"request_timeout": float("inf")},
-        {"incomplete_retry_tokens": 8192},
+        {"max_completion_tokens": 1024, "incomplete_retry_tokens": 2048},
     ],
 )
 def test_configured_judge_invalid_contract_never_calls_model(tmp_path, fake_judge, overrides):
@@ -1615,6 +1641,23 @@ def test_judge_reply_rejects_the_content_policy_before_any_request(fake_judge):
     assert fake_judge.requests == []
 
 
+def test_judge_reply_retries_length_stop_with_declared_policy(fake_judge):
+    fake_judge.replies = ["partial", "final"]
+    fake_judge.finish_reasons = ["length", "stop"]
+    spec = JudgeSpec(
+        references=("document",),
+        exact_gate=False,
+        max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
+        incomplete_retry_tokens=2048,
+    )
+
+    reply = grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
+
+    assert reply.text == "final"
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [1024, 2048]
+
+
 @pytest.mark.parametrize("fault", [{"finish_reason": "length"}, {"refusal": "Cannot judge"}])
 def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fault):
     fake_judge.finish_reason = fault.get("finish_reason", "stop")
@@ -1632,6 +1675,7 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
 # Two completion budgets and a 45 s call window.
 SLOW_JUDGE = {
     "max_completion_tokens": 1024,
+    "on_length_stop": JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
     "incomplete_retry_tokens": 2048,
     "request_timeout": 30.0,
     "transport_budget": 45.0,

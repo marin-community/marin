@@ -15,7 +15,14 @@ from pathlib import Path
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.harbor.package import AnswerFile
-from verifyit.spec import EmptyOutputPolicy, ExtractGroup, JudgeSamplingParams, JudgeSpec, StripOuterWhitespace
+from verifyit.spec import (
+    EmptyOutputPolicy,
+    ExtractGroup,
+    JudgeLengthStopPolicy,
+    JudgeSamplingParams,
+    JudgeSpec,
+    StripOuterWhitespace,
+)
 
 SIMPLEQA_ANSWER = "/workspace/answer.txt"
 SIMPLEQA_JUDGE_MODEL = "openai/gpt-oss-120b"
@@ -185,6 +192,7 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
         candidate_steps=(StripOuterWhitespace(),),
         api="responses",
         parse_attempts=1,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         reasoning_effort="low",
     )
     return AnswerFile(SIMPLEQA_ANSWER, verifyit_package(judge).grader)
@@ -222,6 +230,7 @@ def financeagent_answer(directory: Path) -> AnswerFile:
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
         parse_attempts=1,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
     return AnswerFile(FINANCEAGENT_ANSWER, verifyit_package(judge).grader)
 
@@ -253,6 +262,7 @@ def bixbench_answer(directory: Path) -> AnswerFile:
         label_scan="json",
         label_field="binary_score",
         parse_attempts=1,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         empty_output=EmptyOutputPolicy.GRADE,
         candidate_steps=(ExtractGroup(r"<answer>(.*)</answer>"),),
         system_role="developer",

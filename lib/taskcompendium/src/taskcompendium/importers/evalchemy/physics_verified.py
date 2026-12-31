@@ -11,7 +11,7 @@ renamed ``{candidate}`` and its numeric tolerance is fixed at the harness's 1%.
 from collections.abc import Mapping
 from typing import Any
 
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
@@ -46,6 +46,8 @@ def physics_verified_judge(row: Mapping[str, Any]) -> JudgeSpec:
         ),
         prompt_template=PHYSICS_VERIFIED_JUDGE_TEMPLATE,
         exact_gate=False,
+        # A reply that exhausts the first budget is retried once with twice the room.
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
         # Use the judge deployment selected by the evaluation launcher.
         model="",
     )
