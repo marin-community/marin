@@ -254,7 +254,8 @@ class DaytonaStartProber:
                     status="start_failed",
                     startup_seconds=self._clock() - started,
                     failure_class=INFRA_FAILURE_CLASS,
-                    error=str(error) or f"{self._backend.value} never started the machine within the declared startup timeout",
+                    error=str(error)
+                    or f"{self._backend.value} never started the machine within the declared startup timeout",
                 )
             return replace(
                 result,

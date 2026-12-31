@@ -19,10 +19,10 @@ import functools
 import json
 import os
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -30,7 +30,7 @@ from typing import Any
 
 import click
 import fsspec
-from huggingface_hub import HfApi, RepoFile, hf_hub_download
+from huggingface_hub import snapshot_download
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
@@ -92,7 +92,8 @@ LLM_BASE_URL = "https://api.together.ai/v1"
 DECON_KEYS = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
 """The regional Datakit reference keys the decontamination stage reads."""
 CONTROL_CONCURRENCY = 8
-UPSTREAM_FETCH_WORKERS = 64
+UPSTREAM_FETCH_WORKERS = 32
+STAGING_REPORT_SECONDS = 60
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 
 PROGRAMGYM_CPUS = 8
@@ -135,31 +136,37 @@ class RepositoryPackageFetcher:
 
     def _download(self) -> Path:
         root = Path(tempfile.mkdtemp(prefix="programgym-upstream-"))
-        files = [
-            entry.path
-            for entry in HfApi().list_repo_tree(
-                self._repo, repo_type="dataset", revision=self._revision, recursive=True
-            )
-            if isinstance(entry, RepoFile)
-        ]
-        print(f"[wave] upstream files {len(files)}", flush=True)
+        # Each file is a separate HTTP request; the hub client's default timeout retries a slow one forever.
+        os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
         started = time.time()
-        staged = 0
-
-        def fetch(relpath: str) -> str:
-            return hf_hub_download(
-                self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
-            )
-
-        with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            for _ in pool.map(fetch, files, chunksize=16):
-                staged += 1
-                if staged % 1000 == 0:
-                    print(
-                        f"[wave] staged {staged}/{len(files)} files in {round(time.time() - started)}s", flush=True
-                    )
-        print(f"[wave] staged {staged}/{len(files)} files in {round(time.time() - started)}s", flush=True)
+        watcher = threading.Thread(target=self._report_staging, args=(root, started), daemon=True)
+        watcher.start()
+        snapshot_download(
+            self._repo,
+            repo_type="dataset",
+            revision=self._revision,
+            local_dir=str(root),
+            max_workers=self._workers,
+        )
+        files = sum(1 for path in root.rglob("*") if path.is_file())
+        print(
+            f"[wave] staged {files} files / {sum(path.stat().st_size for path in root.rglob('*') if path.is_file())} "
+            f"bytes in {round(time.time() - started)}s",
+            flush=True,
+        )
         return root
+
+    @staticmethod
+    def _report_staging(root: Path, started: float) -> None:
+        """Print how much of the release is on disk, because one opaque snapshot call shows no progress."""
+        while True:
+            time.sleep(STAGING_REPORT_SECONDS)
+            files = [path for path in root.rglob("*") if path.is_file()]
+            print(
+                f"[wave] staging {len(files)} files / {sum(path.stat().st_size for path in files)} bytes "
+                f"after {round(time.time() - started)}s",
+                flush=True,
+            )
 
     def _packages(self) -> list[Path]:
         if self._root is None:

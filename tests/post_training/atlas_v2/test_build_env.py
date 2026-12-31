@@ -12,10 +12,11 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from shellbox.machine import Backend, Command, ExitReason, Machine, MachineSpec, NetworkPolicy, Result
+from shellbox.machine import Backend, Command, ExitReason, Machine, MachineCapability, MachineSpec, NetworkPolicy, Result
 from shellbox.task import MachineFactory
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaStartProber
+from experiments.post_training.atlas_v2.adapters.local_env import LocalEnvBuilder, LocalStartProber
 from experiments.post_training.atlas_v2.clean_room import resolve_exclusion_stage
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -30,8 +31,10 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.stages.build_env import (
     INFRA_FAILURE_CLASS,
     INFRA_PROBE_MAX_ATTEMPTS,
+    LOCAL_ADMISSION_PROFILES,
     BackendStartProbeResult,
     BackendStartTarget,
+    UniqueEnvSpec,
     check_shellbox_admission,
     run_build_env,
 )
@@ -180,6 +183,36 @@ def test_admission_rejects_local_registry_image_on_arm64_and_admits_daytona() ->
     assert len(admitted.admitted_targets) == 1
     assert admitted.admitted_targets[0].backend == "daytona"
     assert admitted.admitted_targets[0].platforms == ("amd64", "arm64")
+
+
+def test_local_admission_profile_drops_the_disk_size_and_egress_cut_it_cannot_honor() -> None:
+    task = _task_with_spec(
+        task_id="programgym_lowered",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _SWE_IMAGE,
+            "working_directory": "/workspace",
+            "network": "allow",
+            "offline_after_setup": True,
+            "cpus": 8,
+            "memory_mb": 16384,
+            "storage_mb": 30720,
+        },
+    )
+
+    daytona = check_shellbox_admission([task])
+    assert daytona.passed is True
+    assert [target.backend for target in daytona.admitted_targets] == ["daytona"]
+
+    local = check_shellbox_admission([task], profiles=LOCAL_ADMISSION_PROFILES)
+    assert local.passed is True
+    assert local.platforms_checked == ("amd64",)
+    (target,) = local.admitted_targets
+    assert target.backend == Backend.LOCAL.value
+    assert target.machine_spec.storage_mb is None
+    assert MachineCapability.NETWORK_CUTOFF not in target.machine_spec.capabilities
+    assert target.machine_spec.cpus == 8
+    assert target.machine_spec.memory_mb == 16384
 
 
 def test_admission_rejects_local_registry_image_grader_machine_on_arm64() -> None:
@@ -616,6 +649,68 @@ def test_daytona_prober_runs_setup_in_admitted_environment(tmp_path: Path, setup
     assert report.status == ("ready" if setup_exit == 0 else "setup_failed")
     assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "setup ran"
     assert machine.closed
+
+
+def test_local_prober_starts_a_local_machine_and_runs_its_setup(tmp_path: Path) -> None:
+    class SetupMachine(Machine):
+        closed = False
+
+        async def run(self, command: Command) -> Result:
+            completed = subprocess.run(command.argv, cwd=command.cwd, env=command.env, capture_output=True)
+            return Result(completed.returncode, completed.stdout, completed.stderr, False, False, ExitReason.EXITED)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    machine = SetupMachine()
+
+    class SetupFactory(MachineFactory):
+        backend = Backend.LOCAL
+
+        async def create(self, spec: MachineSpec) -> Machine:
+            assert spec.storage_mb is None
+            return machine
+
+    admission = check_shellbox_admission(
+        [
+            _task_with_spec(
+                task_id="local-setup",
+                task_env={
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "command_semantics": "linux_process",
+                    "network": "allow",
+                    "offline_after_setup": True,
+                    "storage_mb": 30720,
+                    "working_directory": str(tmp_path),
+                    "environment_variables": {"PROBE_MESSAGE": "setup ran"},
+                    "setup_commands": ['set -euo pipefail\nprintf "%s" "$PROBE_MESSAGE" > receipt.txt'],
+                },
+            )
+        ],
+        profiles=LOCAL_ADMISSION_PROFILES,
+    )
+    (target,) = admission.admitted_targets
+    assert target.backend == Backend.LOCAL.value
+
+    report = LocalStartProber(SetupFactory()).probe_start(target)
+    assert report.status == "ready"
+    assert report.backend == Backend.LOCAL.value
+    assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "setup ran"
+    assert machine.closed
+
+
+def test_local_env_builder_reports_a_dockerfile_as_a_build_failure() -> None:
+    result = LocalEnvBuilder().build_and_time(
+        UniqueEnvSpec(
+            env_digest="abc123",
+            dockerfile="FROM ubuntu:22.04\nRUN true",
+            declared_startup_timeout=120.0,
+        )
+    )
+
+    assert result.env_digest == "abc123"
+    assert result.status == "build_failed"
+    assert "builds no Dockerfile" in str(result.error)
 
 
 def _daytona_target(
