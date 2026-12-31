@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import os
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -57,6 +58,10 @@ DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
 PER_SANDBOX = (4, 8, 10)
 """One sandbox's declared vCPU, GiB memory and GiB disk, for the headroom estimate."""
+JUDGE_BASE_URL = os.environ.get("ATLAS_JUDGE_BASE_URL", "https://api.together.xyz/v1")
+"""The pinned judge relay for judge-graded controls; the model is the campaign's pinned judge."""
+JUDGE_MODEL = os.environ.get("ATLAS_JUDGE_MODEL", "zai-org/GLM-5.3-Flash")
+
 SNAPSHOT_QUOTA_GATE = 90
 """Stop creating snapshots at this account total, counting every provider state, not just active ones."""
 QUOTA_READ_ATTEMPTS = 3
@@ -218,15 +223,49 @@ def _positive_controls(source_id: str, tasks: Sequence[TaskSpec]) -> tuple[Any, 
         answers[spec.id] = task.reference_solution
 
     if not answers:
-        return controls, "negative_only"
+        return _with_wrong_negative(controls, tasks), "negative_only"
 
     def golden(task: Any) -> Any:
         answer = answers.get(task.id)
         return None if answer is None else answer_reply(task, answer)
 
-    if controls is None:
+    with_negative = _with_wrong_negative(controls, tasks)
+    if with_negative is None:
         return Controls(golden=golden), "reference_solution"
-    return replace_controls(controls, golden=golden), "reference_solution"
+    return replace_controls(with_negative, golden=golden), "reference_solution"
+
+
+WRONG_REPLY = "This submission is deliberately incorrect and does not answer the task."
+"""A non-empty wrong submission, so a judge-graded negative reaches the model instead of a local gate."""
+
+
+def _with_wrong_negative(controls: Any, tasks: Sequence[TaskSpec]) -> Any:
+    """Give a judge-graded source a non-empty wrong negative control.
+
+    A judge-graded grader rejects an empty submission in a local gate, and a control decided
+    without a remote verdict is not evidence, so the negative has to carry text the model grades.
+    """
+    from taskcompendium.pipeline.models import Controls, Reply  # noqa: PLC0415
+    from taskcompendium.pipeline.verification import answer_event  # noqa: PLC0415
+
+    judge_graded = any(
+        (spec := embedded_taskcompendium_spec(task)) is not None and grades_with_judge(spec.grader) for task in tasks
+    )
+    if not judge_graded or (controls is not None and controls.negative is not None):
+        return controls
+
+    def negative(task: Any) -> Any:
+        return Reply(answer_event(task, WRONG_REPLY))
+
+    if controls is None:
+        return Controls(negative=negative)
+    return Controls(
+        golden=controls.golden,
+        negative=negative,
+        memory_mb=controls.memory_mb,
+        negative_reward=controls.negative_reward,
+        storage_mb=controls.storage_mb,
+    )
 
 
 def replace_controls(controls: Any, *, golden: Any) -> Any:
@@ -240,6 +279,41 @@ def replace_controls(controls: Any, *, golden: Any) -> Any:
         negative_reward=controls.negative_reward,
         storage_mb=controls.storage_mb,
     )
+
+
+def _judge_connection() -> Any:
+    """The pinned judge relay a judge-graded source needs, or None when this run has no credentials."""
+    from verifyit.modes.grade_judge import JudgeConnection  # noqa: PLC0415
+
+    key = get_secret("TOGETHER_API_KEY")
+    if not key or not JUDGE_BASE_URL:
+        return None
+    return JudgeConnection(JUDGE_BASE_URL, key, default_model=JUDGE_MODEL)
+
+
+def _materialize_package_locks(source_id: str) -> str | None:
+    """Rebuild a recipe grader's uv lock when the worker-local copy a source references is absent."""
+    from experiments.post_training.atlas_v2.adapters.main_converter import _ensure_lock_materialized  # noqa: PLC0415
+    from experiments.post_training.task_curation.pipeline import (  # noqa: PLC0415
+        CurationRecipe,
+        Placement,
+        placement,
+        planned_lock_url,
+    )
+    from experiments.post_training.task_curation.sources import all_sources  # noqa: PLC0415
+
+    raw = all_sources().get(source_id)
+    if raw is None or not isinstance(raw.config, CurationRecipe):
+        return None
+    grader = raw.config.grader
+    if grader is None or grader.image is not None or placement(grader) == Placement.BUILT_IMAGE:
+        return None
+    lock_url = planned_lock_url(grader)
+    try:
+        _ensure_lock_materialized(grader, lock_url)
+    except (OSError, RuntimeError, ValueError) as error:
+        return f"{type(error).__name__}: {error}"[:300]
+    return None
 
 
 def _controls(source_id: str) -> Any:
@@ -382,14 +456,6 @@ def _delete_snapshots(names: set[str], *, keep: set[str]) -> list[str]:
     return asyncio.run(purge())
 
 
-def _judge_graded(tasks: Sequence[TaskSpec]) -> bool:
-    for task in tasks:
-        spec = embedded_taskcompendium_spec(task)
-        if spec is not None and grades_with_judge(spec.grader):
-            return True
-    return False
-
-
 def profile_source(
     item: dict[str, Any],
     *,
@@ -407,14 +473,13 @@ def profile_source(
         return {"source_id": source_id, "status": "oversized_row_group", "error": str(error)}
     except (OSError, ValueError, pa.ArrowInvalid) as error:
         return {"source_id": source_id, "status": "unreadable", "error": f"{type(error).__name__}: {error}"[:300]}
-    if _judge_graded(tasks):
-        return {"source_id": source_id, "status": "skipped_judge"}
-
+    _materialize_package_locks(source_id)
     controls, controls_source = _positive_controls(source_id, tasks)
     positive = controls_source != "negative_only"
     executor = TaskCompendiumControlExecutor(
         controls_by_source={source_id: controls} if controls is not None else None,
         open_machines=_machines,
+        judge_connection=_judge_connection(),
     )
     probe = SnapshotRecordingProbe(
         ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=concurrency)
@@ -465,7 +530,7 @@ def profile_source(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("audit", "profile", "purge"), required=True)
+    parser.add_argument("--mode", choices=("audit", "profile", "purge", "summarize"), required=True)
     parser.add_argument("--manifest-uri", default=None, help="Object-storage JSON of the source manifest.")
     parser.add_argument("--report-uri", required=True, help="Where to write this run's JSON report.")
     parser.add_argument("--sources", default=None, help="Comma-separated source ids to restrict the run to.")
@@ -490,7 +555,9 @@ def main() -> None:
         manifest = [item for item in manifest if item["source_id"] in wanted]
     report: dict[str, Any] = {"mode": args.mode, "sources_in_manifest": len(manifest)}
     results: list[dict[str, Any]] = []
-    if args.mode == "purge":
+    if args.mode == "summarize":
+        report["population"] = _summarize_population(manifest, profile_prefix=args.profile_prefix)
+    elif args.mode == "purge":
         names = _evidence_snapshot_names(manifest, profile_prefix=args.profile_prefix)
         since = datetime.fromisoformat(args.since).astimezone(UTC) if args.since else None
         touched = _snapshots_used_since(names, since=since)
@@ -612,6 +679,78 @@ def _profile_and_record(
     return result
 
 
+def _source_verdict(manifest_item: dict[str, Any], *, prefix: str) -> dict[str, Any] | None:
+    """One source's best recorded verdict under one prefix."""
+    name = f"{slug(str(manifest_item['source_id']))}.json"
+    canonical = _read_record(f"{prefix}/{name}")
+    if canonical is not None and final_verdict(canonical):
+        return canonical
+    retries = [record for record in (_read_record(f"{prefix}/retry/{name}"),) if record is not None]
+    for index in range(2, 10):
+        record = _read_record(f"{prefix}/retry/{name.removesuffix('.json')}-{index}.json")
+        if record is not None:
+            retries.append(record)
+    for record in retries:
+        if final_verdict(record):
+            return record
+    return retries[-1] if retries else canonical
+
+
+def _best_verdict(candidates: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The one verdict that describes a source: a measured one beats an older skip, a skip beats a failure."""
+    if not candidates:
+        return None
+    rank = {"profiled": 0, "already_sized": 1, "skipped_no_controls": 3, "unreadable": 4}
+    return min(
+        candidates,
+        key=lambda verdict: rank.get(str(verdict["status"]), 5),
+    )
+
+
+def _read_record(uri: str) -> dict[str, Any] | None:
+    path = StoragePath(uri)
+    if not path.exists():
+        return None
+    return json.loads(path.read_bytes().decode("utf-8"))
+
+
+def _summarize_population(manifest: Sequence[dict[str, Any]], *, profile_prefix: str | None) -> dict[str, Any]:
+    """The final breakdown of a population from its recorded verdicts."""
+    if profile_prefix is None:
+        raise SystemExit("--mode summarize requires --profile-prefix")
+    prefixes = [candidate.strip().rstrip("/") for candidate in profile_prefix.split(",") if candidate.strip()]
+    statuses: Counter[str] = Counter()
+    native: Counter[str] = Counter()
+    bases: Counter[str] = Counter()
+    failures: dict[str, str] = {}
+    measured = 0
+    for item in manifest:
+        candidates = [
+            verdict for prefix in prefixes for verdict in (_source_verdict(item, prefix=prefix),) if verdict is not None
+        ]
+        verdict = _best_verdict(candidates)
+        if verdict is None:
+            statuses["unmeasured"] += 1
+            continue
+        status = str(verdict["status"])
+        statuses[status] += 1
+        native[str(verdict.get("positive_controls") or "unrecorded")] += 1
+        for role, role_evidence in (verdict.get("roles") or {}).items():
+            bases[f"{role}:{role_evidence.get('sizing_basis', 'unrecorded')}"] += 1
+        if status == "profiled":
+            measured += 1
+        elif status == "failed":
+            failures[str(verdict["source_id"])] = str(verdict.get("error", ""))[:200]
+    return {
+        "sources": len(manifest),
+        "status_counts": dict(sorted(statuses.items())),
+        "positive_controls": dict(sorted(native.items())),
+        "sizing_basis": dict(sorted(bases.items())),
+        "profiled_sources": measured,
+        "failures": dict(sorted(failures.items())),
+    }
+
+
 def _snapshot_gate(preexisting: set[str] | None) -> str | None:
     """Stop creating snapshots once the account holds too many, counting every state.
 
@@ -643,7 +782,7 @@ def _free_record_uri(prefix: str, name: str, result: dict[str, Any]) -> str:
     raise FileExistsError(f"No free record key left for {name} under {prefix}/retry")
 
 
-FINAL_VERDICTS = frozenset({"profiled", "already_sized", "skipped_judge", "oversized_row_group", "unreadable"})
+FINAL_VERDICTS = frozenset({"profiled", "already_sized", "oversized_row_group", "unreadable"})
 """Verdicts a later wave does not repeat; every other verdict is retried under ``retry/``."""
 
 
@@ -659,17 +798,18 @@ def _evidence_snapshot_names(manifest: Sequence[dict[str, Any]], *, profile_pref
     """
     if profile_prefix is None:
         return set()
-    prefix = profile_prefix.rstrip("/")
+    prefixes = [candidate.strip().rstrip("/") for candidate in profile_prefix.split(",") if candidate.strip()]
     names: set[str] = set()
     for item in manifest:
         source_id = str(item["source_id"])
         name = f"{slug(source_id)}.json"
-        for candidate in (f"{prefix}/retry/{name}", f"{prefix}/{name}"):
-            path = StoragePath(candidate)
-            if not path.exists():
-                continue
-            stored = json.loads(path.read_bytes().decode("utf-8"))
-            names.update(_snapshot_names_from_record(stored, str(item["final_tasks_uri"])))
+        for prefix in prefixes:
+            for candidate in (f"{prefix}/retry/{name}", f"{prefix}/{name}"):
+                path = StoragePath(candidate)
+                if not path.exists():
+                    continue
+                stored = json.loads(path.read_bytes().decode("utf-8"))
+                names.update(_snapshot_names_from_record(stored, str(item["final_tasks_uri"])))
     return names
 
 
@@ -747,6 +887,8 @@ def _summary(report: dict[str, Any]) -> dict[str, Any]:
         **({"deleted_snapshots": len(report["deleted"])} if "deleted" in report else {}),
         **({"evidence_names": report["evidence_snapshot_names"]} if "evidence_snapshot_names" in report else {}),
         **({"touched_since": report["touched_since"]} if "touched_since" in report else {}),
+        **({"population": report["population"]} if "population" in report else {}),
+        **({"paused": report["paused"]} if report.get("paused") else {}),
         **({"sandbox_concurrency": report["sandbox_concurrency"]} if "sandbox_concurrency" in report else {}),
     }
 
