@@ -586,11 +586,13 @@ def _probe_sizings(
     """The candidate sizing for the probed role and a non-limiting one for the paired role."""
     sizings = {role: sizing}
     if other_environment is not None:
+        # The paired role only has to boot for the trial, so it takes the smallest grid point:
+        # Daytona caches one snapshot per (image, size), and a larger baseline would mint another.
         sizings[_other_role(role)] = SandboxSizing(
             resources=ResourcePoint(
-                cpus=RESOURCE_GRID[-1].cpus,
-                memory_mb=RESOURCE_GRID[-1].memory_mb,
-                storage_mb=RESOURCE_GRID[-1].storage_mb if image_backed(other_environment) else None,
+                cpus=RESOURCE_GRID[0].cpus,
+                memory_mb=RESOURCE_GRID[0].memory_mb,
+                storage_mb=RESOURCE_GRID[0].storage_mb if image_backed(other_environment) else None,
             ),
             network=NetworkPolicy.DENY,
             offline_after_setup=False,
