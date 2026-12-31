@@ -2015,9 +2015,10 @@ class Transformer(eqx.Module):
             hidden, stacked_router_stats = jax.lax.scan(
                 _scan_layer, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
             )
-        if cfg.dense_mlp:
-            router_metrics: dict[str, jax.Array] = {}
-        else:
+        router_metrics: dict[str, jax.Array] = {
+            k: v for k, v in stacked_router_stats.items() if k.startswith(_OUTSTAT_PREFIX)
+        }
+        if not cfg.dense_mlp:
             # One cross-device reduction for the whole layer stack, not one per layer (see router_metrics).
             reduced_router_stats = reduce_router_stats(
                 stacked_router_stats,
@@ -2025,7 +2026,7 @@ class Transformer(eqx.Module):
                 num_experts_per_token=cfg.num_experts_per_token,
                 num_tokens=batch_size * seq_len,
             )
-            router_metrics = {
+            router_metrics |= {
                 "routing_entropy_per_layer": reduced_router_stats["routing_entropy"],
                 "routing_counts_per_layer": reduced_router_stats["routing_counts"],
                 "load_balancing_loss_per_layer": reduced_router_stats["load_balancing_loss"],
@@ -2037,7 +2038,6 @@ class Transformer(eqx.Module):
                 "margin_min_per_layer": stacked_router_stats["margin_min"],
                 "margin_max_per_layer": stacked_router_stats["margin_max"],
             }
-            router_metrics.update({k: v for k, v in stacked_router_stats.items() if k.startswith(_OUTSTAT_PREFIX)})
         router_metrics.update(final_gate_stats)
         if pre_norm_grad_probe is not None:
             rms = jnp.sqrt(jnp.mean(jnp.square(jax.lax.stop_gradient(hidden).astype(jnp.float32)), axis=-1))
@@ -2246,6 +2246,11 @@ class Transformer(eqx.Module):
         probe_metrics = {} if final_norm_rms is None else {FINAL_NORM_INPUT_RMS_KEY: final_norm_rms}
         entropy_pred = router_metrics.pop(_ENTROPY_PRED, None)
         outstats = {k: router_metrics.pop(k) for k in list(router_metrics) if k.startswith(_OUTSTAT_PREFIX)}
+        outstat_metrics = {
+            f"train/aux/{name}_L{i}": per_layer[i]
+            for name, per_layer in outstats.items()
+            for i in range(per_layer.shape[0])
+        }
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         loss_weight = loss_weight.astype(loss_dtype)
 
@@ -2300,15 +2305,14 @@ class Transformer(eqx.Module):
                 **probe_metrics,
                 **final_gate_metrics,
                 **entropy_metrics,
+                **outstat_metrics,
             }
         summarized_metrics = summarize_router_metrics(router_metrics)
         summarized_metrics.update(final_gate_metrics)
         summarized_metrics.update(entropy_metrics)
         summarized_metrics["train/cross_entropy_loss"] = cross_entropy_loss
         summarized_metrics.update(probe_metrics)
-        for name, per_layer in outstats.items():
-            for i in range(per_layer.shape[0]):
-                summarized_metrics[f"train/aux/{name}_L{i}"] = per_layer[i]
+        summarized_metrics.update(outstat_metrics)
         num_moe_layers = router_metrics["router_z_loss_per_layer"].shape[0]
         summarized_metrics["train/router/z_loss_logging_only"] = (
             jnp.sum(router_metrics["router_z_loss_per_layer"]) / num_moe_layers

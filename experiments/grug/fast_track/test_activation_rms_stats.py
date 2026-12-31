@@ -7,6 +7,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 import experiments.grug.fast_track.test_kda_local as t
 from experiments.grug.fast_track.model import _ACTIVATION_STAT_TOKEN_STRIDE
@@ -14,8 +15,9 @@ from experiments.grug.fast_track.model import _ACTIVATION_STAT_TOKEN_STRIDE
 _SITES = ("attn_in", "attn_out", "mlp_in", "mlp_out")
 
 
-def test_every_layer_logs_sublayer_input_and_output_rms():
-    mesh, model = t._model()
+@pytest.mark.parametrize("dense_mlp", [False, True])
+def test_every_layer_logs_sublayer_input_and_output_rms(dense_mlp: bool):
+    mesh, model = t._model(dense_mlp=dense_mlp)
     tokens = jax.random.randint(jax.random.PRNGKey(1), (2, t._SEQ), 0, t._VOCAB)
     with jax.set_mesh(mesh):
         _, metrics = eqx.filter_jit(
