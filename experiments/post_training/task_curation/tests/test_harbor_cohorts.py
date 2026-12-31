@@ -4,6 +4,7 @@
 """The Atlas Harbor cohort declarations lower packages through the Harbor importer."""
 
 import base64
+import hashlib
 import io
 import json
 import subprocess
@@ -15,6 +16,7 @@ import pytest
 from finestore.rl.curation import SourceUse
 from finestore.rl.licenses import LicenseCheckVerdict, check_license
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import ObjectFile, write_resource
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -475,3 +477,79 @@ def test_multistage_copy_expands_args_globs_and_user_on_the_shared_base(monkeypa
     run_overlay(task, tmp_path)
     assert (workdir / "result.sh").read_bytes() == b"#!/bin/sh\necho a\n"
     assert (build / "out-1" / "run-b.sh").is_file()
+
+
+class _LocalBlobs:
+    """A content-addressed publisher over one temporary directory."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def publish(self, data: bytes):
+        digest = hashlib.sha256(data).hexdigest()
+        target = self._root / digest
+        if not target.exists():
+            target.write_bytes(data)
+        return ObjectFile(uri=str(target), sha256=digest, size=len(data))
+
+
+def run_context_overlay(task: TaskSpec, tmp_path: Path) -> Path:
+    stage_root = tmp_path / "setup_files"
+    for resource in task.resources.worker:
+        target = stage_root / resource.path.removeprefix("setup_files/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_resource(resource, target)
+    script = (stage_root / OVERLAY_SCRIPT).read_text().replace(SETUP_ROOT, str(stage_root))
+    subprocess.run(["sh"], input=script, text=True, check=True)
+    return stage_root
+
+
+def test_an_overlay_staged_as_context_files_installs_the_same_tree(monkeypatch, tmp_path):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    blobs = _LocalBlobs(tmp_path / "blobs")
+    blobs._root.mkdir()
+    workdir = tmp_path / "task"
+    config_target = workdir / "config" / "config.sh"
+    dockerfile = (
+        "FROM ubuntu:22.04\n"
+        "ENV DEBIAN_FRONTEND=noninteractive\n"
+        f"WORKDIR {workdir}\n"
+        "RUN printf 'ran\\n' > run.txt\n"
+        f"COPY data/config.sh {config_target}\n"
+    )
+
+    task = convert_package_with_shared_bases(
+        package_without_image(dockerfile, {"data/config.sh": b"#!/bin/sh\necho fixture\n"}),
+        ConversionContext({}, None, blobs=blobs),
+        blobs=blobs,
+    )
+
+    assert isinstance(task, TaskSpec)
+    assert "setup_files/context/data/config.sh" in {resource.path for resource in task.resources.worker}
+    stage_root = run_context_overlay(task, tmp_path)
+    assert (workdir / "run.txt").read_text() == "ran\n"
+    assert config_target.read_bytes() == b"#!/bin/sh\necho fixture\n"
+    assert config_target.stat().st_mode & 0o111
+    assert not stage_root.exists()
+
+
+def test_a_context_staged_package_publishes_one_blob_per_distinct_fixture(tmp_path):
+    blobs = _LocalBlobs(tmp_path)
+    dockerfile = "FROM ubuntu:22.04\nCOPY data/config.sh /workspace/config.sh\n"
+
+    first = convert_package_with_shared_bases(
+        package_without_image(dockerfile, {"data/config.sh": b"fixture\n"}),
+        ConversionContext({}, None, blobs=blobs),
+        blobs=blobs,
+    )
+    second = convert_package_with_shared_bases(
+        package_without_image(dockerfile, {"data/config.sh": b"fixture\n"}),
+        ConversionContext({}, None, blobs=blobs),
+        blobs=blobs,
+    )
+
+    assert isinstance(first, TaskSpec) and isinstance(second, TaskSpec)
+    first_source = next(r.source for r in first.resources.worker if r.path.endswith("data/config.sh"))
+    second_source = next(r.source for r in second.resources.worker if r.path.endswith("data/config.sh"))
+    assert first_source == second_source
+    assert len(list(tmp_path.iterdir())) == 1

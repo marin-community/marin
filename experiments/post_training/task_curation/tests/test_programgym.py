@@ -1,17 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
 import io
 import tarfile
 
-from shellbox.image import ObjectFile
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import GraderMachine, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import programgym
+from experiments.post_training.task_curation.environment_fidelity import CONTEXT_DIR
+from experiments.post_training.task_curation.resource_blobs import ContentAddressedBlobs
 
 BASE = "ubuntu:24.04@sha256:" + "b" * 64
 TASK_TOML = """\
@@ -41,7 +41,9 @@ network_mode = "public"
 PACKAGE = {
     "instruction.md": "Rebuild the binary's behavior from its documentation.\n",
     "task.toml": TASK_TOML,
-    "environment/Dockerfile": f"FROM {BASE}\nWORKDIR /workspace\nRUN cargo --version\n",
+    "environment/Dockerfile": (
+        f"FROM {BASE}\nWORKDIR /workspace\nCOPY executable /workspace/executable\nRUN cargo --version\n"
+    ),
     "environment/executable": "binary\n",
     "environment/docker-compose.yaml": (
         """\
@@ -52,7 +54,10 @@ services:
         PROGRAMGYM_NPM_REGISTRY: ${PROGRAMGYM_NPM_REGISTRY:-https://registry.npmjs.org/}
 """
     ),
-    "tests/Dockerfile": f"FROM {BASE}\nWORKDIR /workspace\nCOPY test.sh /tests/test.sh\n",
+    "tests/Dockerfile": (
+        f"FROM {BASE}\nWORKDIR /workspace\nCOPY test.sh /tests/test.sh\nCOPY executable /workspace/executable\n"
+    ),
+    "tests/executable": "binary\n",
     "tests/test.sh": "#!/usr/bin/env bash\nmkdir -p /logs/verifier\necho 1 > /logs/verifier/reward.txt\n",
     "tests/programgym_task.json": '{"branches": {}}\n',
 }
@@ -120,27 +125,29 @@ def test_convert_defers_an_allowlist_that_names_a_host_the_task_needs():
     assert "pypi.org" in result.detail
 
 
-class _RecordingPublisher:
-    def __init__(self) -> None:
-        self.published: list[bytes] = []
+def test_convert_publishes_each_build_context_file_as_a_shared_blob(tmp_path):
+    blobs = ContentAddressedBlobs(str(tmp_path))
 
-    def publish(self, data: bytes) -> ObjectFile:
-        self.published.append(data)
-        return ObjectFile(uri=f"s3://bucket/blobs/{len(self.published)}", sha256=hashlib.sha256(data).hexdigest())
-
-
-def test_convert_references_the_overlay_archives_as_published_blobs():
-    publisher = _RecordingPublisher()
-
-    task = programgym.convert(_row(), ConversionContext({}, None, blobs=publisher))
+    task = programgym.convert(_row(), ConversionContext({}, None, blobs=blobs))
 
     assert isinstance(task, TaskSpec)
-    agent_archive = next(r for r in task.resources.worker if r.path.endswith(programgym.OVERLAY_ARCHIVE))
-    verifier_archive = next(r for r in task.resources.verifier if r.path.endswith(programgym.VERIFIER_OVERLAY_ARCHIVE))
-    assert agent_archive.source.kind == "object_file"
-    assert verifier_archive.source.kind == "object_file"
-    assert agent_archive.source.sha256 == hashlib.sha256(publisher.published[0]).hexdigest()
-    # The small setup scripts stay inline; only the build-context archives are published.
-    assert all(
-        resource.source.kind == "inline_file" for resource in task.resources.worker if resource.path.endswith(".sh")
-    )
+    worker = [r for r in task.resources.worker if r.path.startswith(f"setup_files/{CONTEXT_DIR}/")]
+    verifier = [r for r in task.resources.verifier if r.path.startswith(f"tests/{CONTEXT_DIR}/")]
+    assert [resource.path.rsplit("/", 1)[-1] for resource in worker] == ["executable"]
+    assert sorted(resource.path.rsplit("/", 1)[-1] for resource in verifier) == ["executable", "test.sh"]
+    assert all(resource.source.kind == "object_file" for resource in worker + verifier)
+
+    # A fixture the agent and verifier contexts share is one stored blob, not one copy per task side.
+    agent_executable = next(resource for resource in worker if resource.path.endswith("/executable"))
+    verifier_executable = next(resource for resource in verifier if resource.path.endswith("/executable"))
+    assert agent_executable.source == verifier_executable.source
+    assert len(list(tmp_path.iterdir())) == 2
+
+    # The setup scripts stay inline; only the build context is published.
+    scripts = [
+        resource
+        for resource in (*task.resources.worker, *task.resources.verifier)
+        if resource.path.endswith((programgym.OVERLAY_SCRIPT, programgym.VERIFIER_OVERLAY_SCRIPT))
+    ]
+    assert len(scripts) == 2
+    assert all(resource.source.kind == "inline_file" for resource in scripts)

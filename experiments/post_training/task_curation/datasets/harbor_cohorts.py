@@ -56,6 +56,7 @@ from experiments.post_training.task_curation.calibforge_fixtures import (
     write_tar_gz,
 )
 from experiments.post_training.task_curation.environment_fidelity import (
+    CONTEXT_DIR,
     EXTERNAL_IMAGE_COPY_SUPPORT,
     RAW_BUILD_REQUIRED,
     SETUP_NETWORK_RE,
@@ -350,6 +351,26 @@ def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
     return write_tar_gz(fill)
 
 
+def _setup_resources(overlay: PackageOverlay, blobs: BlobPublisher | None) -> tuple[TaskResource, ...]:
+    """The agent overlay's build context: one archive, or one published resource per fixture file."""
+    if blobs is None:
+        return (
+            TaskResource(
+                path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
+                source=resource_source(_fixture_archive(overlay.fixture_files), None),
+                mode="0644",
+            ),
+        )
+    return tuple(
+        TaskResource(
+            path=f"{SETUP_RESOURCE_PREFIX}/{CONTEXT_DIR}/{name}",
+            source=resource_source(fixture.path.read_bytes() if fixture.path is not None else fixture.content, blobs),
+            mode=f"{fixture.mode:o}",
+        )
+        for name, fixture in sorted(overlay.fixture_files.items())
+    )
+
+
 def _overlay_task(
     task: TaskSpec,
     overlay: PackageOverlay,
@@ -375,17 +396,15 @@ def _overlay_task(
     network_update: dict[str, Any] = {}
     if needs_network and requirements.network is NetworkPolicy.DENY:
         network_update = {"network": NetworkPolicy.ALLOW, "offline_after_setup": True}
-    archive_resource = TaskResource(
-        path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
-        source=resource_source(_fixture_archive(overlay.fixture_files), blobs),
-        mode="0644",
+    setup_resources = (
+        *_setup_resources(overlay, blobs),
+        TaskResource(
+            path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}",
+            source=InlineFile(content_base64=base64.b64encode(setup_script.encode()).decode("ascii")),
+            mode="0644",
+        ),
     )
-    script_resource = TaskResource(
-        path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}",
-        source=InlineFile(content_base64=base64.b64encode(setup_script.encode()).decode("ascii")),
-        mode="0644",
-    )
-    reserved = {archive_resource.path, script_resource.path}
+    reserved = {resource.path for resource in setup_resources}
     if any(resource.path in reserved for resource in task.resources.worker):
         raise EnvironmentLoweringError("requires_reserved_setup_path_support")
     environment = _normalized_requirements(requirements).model_copy(
@@ -404,7 +423,7 @@ def _overlay_task(
             **network_update,
         }
     )
-    resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})
+    resources = task.resources.model_copy(update={"worker": (*task.resources.worker, *setup_resources)})
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
@@ -469,6 +488,7 @@ def _lower_directory_package(
             directory / "environment",
             archive_name=OVERLAY_ARCHIVE,
             script_name=OVERLAY_SCRIPT,
+            context_dir=CONTEXT_DIR if blobs is not None else None,
         )
         result = _overlay_task(
             task,
