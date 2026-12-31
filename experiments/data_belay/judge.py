@@ -61,16 +61,15 @@ def _task_metric(task: AnswerTask) -> str:
     return f"eval/{task_component_name(task)}/bpb"
 
 
+VERDICT_TASKS = {
+    str(group): tuple(task for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS)
+    for group in TaskGroup
+}
 # Each group's metrics: W&B summary keys, and ``choice/<task>`` for the tasks in CHOICE_TASKS.
 GROUP_METRICS = {
     "paloma": ("eval/paloma/macro_bpb",),
     "uncheatable": ("eval/uncheatable_eval/macro_bpb",),
-    **{
-        str(group): tuple(
-            _task_metric(task) for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS
-        )
-        for group in TaskGroup
-    },
+    **{group: tuple(_task_metric(task) for task in tasks) for group, tasks in VERDICT_TASKS.items()},
 }
 # Groups whose metrics mix units: knowledge's choice loss is in bits per question, TriviaQA's answer BPB in bits per
 # byte. Their value averages each metric over its mean on the rung's control seeds; the other groups average BPB.
