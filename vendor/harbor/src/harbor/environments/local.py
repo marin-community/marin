@@ -29,7 +29,7 @@ from harbor.environments.model_relay import (
     verifier_model_access,
 )
 from harbor.environments.docker_translate import import_prepared_task
-from harbor.environments.resource_policies import validate_local_resources
+from harbor.environments.resource_policies import check_local_task_resources
 from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import EnvironmentPaths
@@ -57,6 +57,7 @@ class LocalEnvironment(BaseEnvironment):
         registry_authfile: str | None = None,
         signature_policy: str | None = None,
         cgroup_parent: str | None = None,
+        disk_root: str | None = None,
         ttl: float = 3600,
         model_endpoint: str | None = None,
         model_name: str | None = None,
@@ -66,6 +67,7 @@ class LocalEnvironment(BaseEnvironment):
         **kwargs,
     ):
         self.cgroup_parent = Path(cgroup_parent) if cgroup_parent is not None else None
+        self.disk_root = Path(disk_root) if disk_root is not None else None
         unknown = kwargs.keys() - BASE_ENVIRONMENT_ARGUMENTS
         if unknown:
             raise ValueError(
@@ -97,6 +99,7 @@ class LocalEnvironment(BaseEnvironment):
                     "authfile": Path(registry_authfile) if registry_authfile is not None else None,
                     "policy": Path(signature_policy) if signature_policy is not None else None,
                     "cgroup_parent": self.cgroup_parent,
+                    "disk_root": self.disk_root,
                     "max_idle_cgroups": 0,
                     "ttl": ttl,
                 }
@@ -133,10 +136,12 @@ class LocalEnvironment(BaseEnvironment):
         }
         if any(str(mount["target"]) not in log_targets for mount in self._mounts):
             raise ValueError("Prepared sandbox does not support custom mounts")
-        validate_local_resources(
+        check_local_task_resources(
             self.task_env_config,
+            self._prepared_task.task,
             cpu_enforcement_policy=self._cpu_resource_mode,
             memory_enforcement_policy=self._memory_resource_mode,
+            disk_root=self.disk_root,
         )
 
     def _command_user(self, user: str | int | None) -> str:
@@ -171,6 +176,7 @@ class LocalEnvironment(BaseEnvironment):
                         memory_mb=self._resource_limit_value(
                             "memory", auto_mode=ResourceMode.LIMIT
                         ),
+                        storage_mb=self.task_env_config.storage_mb,
                         capabilities=container.machine.capabilities
                         | MachineCapability.RETAINED_COMMAND_CANCELLATION,
                     ),
