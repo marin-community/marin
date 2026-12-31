@@ -4,8 +4,10 @@
 """The queue runner only offers a mostly-empty shard for retry, and skips a source that cannot start."""
 
 import hashlib
+from argparse import Namespace
 
 import pytest
+from marin.rollouts.shard_queue import TeacherQueue
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents import bundle as node_bundle
 from rolloutengine.agents.pi import install as pi_install
@@ -169,3 +171,36 @@ def test_a_tikz_row_is_skipped_until_its_pool_revision_is_accepted(monkeypatch):
     assert should_skip(row), "a row built from the broken pool stays out even when a repair exists"
     assert not should_skip({**row, "pool_revision": "repaired-digest"})
     assert not should_skip({"source": "Goedel v3", "pool_revision": "old-base-digest"})
+
+
+def test_canonical_claim_order_reaches_new_split_children_before_earlier_appends(tmp_path):
+    queue = TeacherQueue(str(tmp_path), "fixture-teacher", worker_id="claim-order-test")
+
+    def row(shard_id: str, state: str = "not_started") -> dict:
+        return {
+            "shard_id": shard_id,
+            "source": "fixture/source",
+            "task_keys": [shard_id],
+            "hublot_state": state,
+        }
+
+    queue.publish([row("legacy")], release="fixture", source="fixture.parquet")
+    queue.append(
+        [row("older"), row("off-snapshot-retry", "partial"), row("snapshot-retry", "partial")],
+        release="hublot-v97-old",
+        source="fixture.parquet",
+    )
+    queue.append([row("split-child")], release="hublot-v97-split", source="fixture.parquet")
+    order = queue_runner.canonical_claim_order(["snapshot-retry", "split-child", "older"], {"snapshot-retry"})
+    args = Namespace(
+        only_source=(),
+        prioritize_sources=False,
+        release_prefix="hublot-v",
+        allow_blocked_source=False,
+        region="cw-rno2a",
+        out_root=str(tmp_path),
+    )
+    for expected in ("snapshot-retry", "off-snapshot-retry", "split-child", "older"):
+        claim = queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, order)
+        assert claim is not None and claim.shard_id == expected
+        queue.complete(claim, rollout_parquet="fixture.parquet", rows_written=1, region="cw-rno2a")

@@ -276,6 +276,15 @@ class TrialScheduling(StrEnum):
     CONTINUOUS = "continuous"
 
 
+def canonical_claim_order(shard_ids: list[str], partial_shards: set[str]) -> dict[str, int]:
+    """Keep Hublot's order within the partial and unopened cohorts."""
+    unopened_offset = len(shard_ids) + 1
+    return {
+        shard_id: position + (0 if shard_id in partial_shards else unopened_offset)
+        for position, shard_id in enumerate(shard_ids)
+    }
+
+
 def claim_next_shard(
     arguments: argparse.Namespace,
     queue: TeacherQueue,
@@ -319,7 +328,8 @@ def claim_next_shard(
         if arguments.release_prefix:
             if entry.shard_id in canonical_shards:
                 return canonical_shards[entry.shard_id]
-            return int(entry.row.get("hublot_state") != "partial")
+            selected_count = len(canonical_shards)
+            return selected_count if entry.row.get("hublot_state") == "partial" else 2 * selected_count + 1
         return source_order.get(str(entry.row.get("source")), len(source_order))
 
     ordering = priority if arguments.prioritize_sources or arguments.release_prefix else None
@@ -677,7 +687,7 @@ def main() -> None:
         if snapshot["queue"] != queue.root or snapshot["teacher"] != queue.teacher or snapshot["digest"] != plan.digest:
             raise ValueError("Hublot snapshot and claimant queue differ")
         partial_shards = set(snapshot["partial_shards"])
-        canonical_shards = {shard: int(shard not in partial_shards) for shard in snapshot["shards"]}
+        canonical_shards = canonical_claim_order(snapshot["shards"], partial_shards)
     logger.info(
         "%s: queue plan release=%s source=%s shards=%d, %d shards in flight",
         arguments.teacher,
