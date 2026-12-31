@@ -34,6 +34,7 @@ from marin.inference.backend import ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    SNOWBALL_AGENTX_LIBTPU_INIT_ARGS,
     IrisConfig,
     LevanterEngineConfig,
     ObjectStoreLoadMode,
@@ -1026,6 +1027,49 @@ def _invoke_iris_serve(monkeypatch, *args: str):
 
     result = CliRunner().invoke(main, ["Qwen/Qwen3-0.6B", "--name", "serve-test", *args])
     return result, client, services, mint
+
+
+@pytest.mark.parametrize("brokered", [False, True])
+def test_agentx_tpu_flags_reach_only_the_serving_process(monkeypatch, brokered):
+    result, client, services, _ = _invoke_iris_serve(
+        monkeypatch,
+        "--backend",
+        "levanter",
+        "--tpu",
+        "v5p-8",
+        "--levanter-profile",
+        "snowball_agentx_v5p",
+        "--max-seqs",
+        "128",
+        "--no-wait",
+        *(["--broker"] if brokered else []),
+    )
+    assert result.exit_code == 0, result.output
+    outer = client.submit.call_args.kwargs["environment"].env_vars or {}
+    if brokered:
+        assert "LIBTPU_INIT_ARGS" not in outer
+        assert "JAX_PLATFORMS" not in outer
+    serving = services[0].iris.worker_environment.env_vars if brokered else outer
+    assert serving["JAX_PLATFORMS"] == "tpu"
+    assert serving["LIBTPU_INIT_ARGS"] == SNOWBALL_AGENTX_LIBTPU_INIT_ARGS
+
+
+def test_agentx_rejects_excess_concurrency_before_submission(monkeypatch):
+    result, client, _, _ = _invoke_iris_serve(
+        monkeypatch,
+        "--backend",
+        "levanter",
+        "--tpu",
+        "v5p-8",
+        "--levanter-profile",
+        "snowball_agentx_v5p",
+        "--max-seqs",
+        "256",
+        "--no-wait",
+    )
+    assert result.exit_code != 0
+    assert "128 concurrent sequences" in (result.output + str(result.exception))
+    client.submit.assert_not_called()
 
 
 def test_iris_serve_mints_capability(monkeypatch):

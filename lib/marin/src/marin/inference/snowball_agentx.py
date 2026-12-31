@@ -11,10 +11,9 @@ from levanter.inference.engine import InferenceEngineConfig
 from levanter.inference.snowball_loading import load_snowball_serving_model
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 
-from marin.inference.config import SNOWBALL_AGENTX_EXPERT_SHARDS
+from marin.inference.config import SNOWBALL_AGENTX_EXPERT_SHARDS, SNOWBALL_AGENTX_MAX_CONCURRENCY
 
 AGENTX_CONTEXT = 65536
-AGENTX_MAX_CONCURRENCY = 128
 AGENTX_BATCH_TIMEOUT = 0.001
 _PREFILL_BUCKETS = (256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 49152)
 _DECODE_BUCKETS = (4, 8, 16)
@@ -29,8 +28,8 @@ def require_agentx_devices() -> None:
 
 def agentx_engine_config(concurrency: int, *, max_rounds: int = 6) -> InferenceEngineConfig:
     """Build the 64K paged generation configuration for Snowball serving."""
-    if not 1 <= concurrency <= AGENTX_MAX_CONCURRENCY:
-        raise ValueError(f"AgentX supports 1 to {AGENTX_MAX_CONCURRENCY} concurrent sequences")
+    if not 1 <= concurrency <= SNOWBALL_AGENTX_MAX_CONCURRENCY:
+        raise ValueError(f"AgentX supports 1 to {SNOWBALL_AGENTX_MAX_CONCURRENCY} concurrent sequences")
     return InferenceEngineConfig(
         max_seq_len=AGENTX_CONTEXT,
         max_seqs=concurrency,

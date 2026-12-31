@@ -728,7 +728,12 @@ def main(
             secrets=secrets,
         )
     else:
-        environment = EnvironmentSpec(extras=() if brokered else plan.worker_extras, secrets=secrets)
+        # A direct job runs inference itself. A broker delegates TPU initialization to its workers.
+        environment = EnvironmentSpec(
+            extras=() if brokered else plan.worker_extras,
+            secrets=secrets,
+            env_vars=None if brokered else agentx_environment,
+        )
 
     # Broker workers carry their own device constraints. Leaving the lightweight broker job
     # region-free prevents Iris from implicitly pinning its child workers to a region that may not

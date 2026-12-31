@@ -217,6 +217,6 @@ uv run marin-serve iris open-athena/Marin-Snowball-67B-A2B-v0.1 \
 On an allocated v5p-8 host, use `marin-serve local` with the same backend,
 profile, and slot count. Set `LIBTPU_INIT_ARGS` to
 `--xla_tpu_scoped_vmem_limit_kib=50000 --xla_tpu_use_enhanced_launch_barrier=true`
-before launch. The direct Iris command above currently omits these flags.
+before local launch. Iris sets these flags on the TPU serving process for both direct and brokered jobs.
 The profile uses BF16 weights, four expert shards, and the standard serving
 log probabilities. See the [64K benchmark replay](https://github.com/marin-community/marin-logbooks/blob/9d54b043bb4e67221bc830c505551bcfd9ebc9e8/logbooks/113-snowball-64k-agentx/notebook.md) for benchmark commands and results.
