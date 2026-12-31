@@ -56,6 +56,7 @@ class _LocalOptions(BaseModel):
     bwrap: Path | None = None
     umoci: Path = Path("umoci")
     image_cache: Path | None = None
+    disk_root: Path | None = None
     authfile: Path | None = None
     policy: Path | None = None
     max_idle_cgroups: int = 0
