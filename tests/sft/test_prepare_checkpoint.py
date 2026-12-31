@@ -149,7 +149,7 @@ def test_hf_model_mirrors_hub_ref_on_cpu_before_training():
     assert train_config.pad_tokenizer_to_match_model
 
 
-def test_native_hf_model_keeps_tokenizer_ids():
+def test_native_hf_model_skips_tokenizer_padding():
     source = HFModel(_HF_REF, tokenizer_path="org/tokenizer", model=NativeLlamaLmConfig())
     step = sft_step(_spec(source), ResourceConfig.with_cpu())
     config = materialized_config(step, _PREFIX).train_config
