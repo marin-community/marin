@@ -36,7 +36,6 @@ from iris.cluster.federation.store import (
     HandoffSpec,
     HandoffState,
 )
-from iris.cluster.platforms.k8s.types import task_resource_requests
 from iris.cluster.types import TERMINAL_JOB_STATES, JobName
 from iris.rpc.proto_display import priority_band_rank
 from iris.time_proto import duration_from_proto, timestamp_from_proto
@@ -72,8 +71,6 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
         request = reconstruct_launch_job_request(job, workdir_files={})
         constraints = [Constraint.from_proto(c) for c in request.constraints]
         shape = routing_constraints(strip_cluster_constraints(constraints))
-        replicas = max(1, request.replicas)
-        gate = peer_availability_gate(request.resources.device, replicas)
         candidates.append(
             QueuedCandidate(
                 job_id=handle.job_id,
@@ -85,9 +82,7 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
                 ),
                 submitted_at_ms=job.submitted_at_ms.epoch_ms() if job.submitted_at_ms is not None else 0,
                 shape_constraints=shape,
-                availability_gate=gate,
-                replicas=replicas,
-                node_request=task_resource_requests(request.resources, request.container_profile) if gate else {},
+                availability_gate=peer_availability_gate(request.resources, request.replicas),
             )
         )
     candidates.sort(key=lambda c: (priority_band_rank(c.priority_band), c.submitted_at_ms))

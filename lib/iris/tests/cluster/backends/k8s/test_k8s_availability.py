@@ -57,6 +57,19 @@ def test_gpu_capacity_is_allocatable_minus_admitted_requests():
     assert (capacity.free, capacity.total) == (6, 16)  # 16 allocatable - 10 held
 
 
+def test_cpu_only_pods_reduce_available_cpu_only_on_gpu_nodes():
+    gpu, cpu = _node("n1", 8), _node("n2", 0)
+    gpu["status"]["allocatable"]["cpu"] = "128"
+    cpu["status"]["allocatable"]["cpu"] = "256"
+    pods = [_pod("a", 0), _pod("b", 0, node="n2")]
+    for pod in pods:
+        pod["spec"]["containers"][0]["resources"]["requests"]["cpu"] = "64"
+    capacity = _state([gpu, cpu], pods).gpu_capacity(_PRIORITY_CLASSES, "cpu")
+    assert capacity == DeviceCapacity(
+        free=64_000, total=128_000, held_by_band={job_pb2.PRIORITY_BAND_INTERACTIVE: 64_000}
+    )
+
+
 def test_gpu_capacity_ignores_terminal_pods():
     # Succeeded/Failed pods have released their GPUs even if still listed.
     state = _state(
@@ -136,7 +149,8 @@ def _resource_capacity(advertised: dict[str, set[str]]) -> dict[str, DeviceCapac
 
 def test_resource_capacity_attributes_gpus_to_the_sole_variant():
     assert _resource_capacity({WellKnownAttribute.DEVICE_VARIANT: {"H100"}}) == {  # lowercased, 8 - 2
-        "h100": DeviceCapacity(free=6, total=8, held_by_band={job_pb2.PRIORITY_BAND_INTERACTIVE: 2})
+        "h100": DeviceCapacity(free=6, total=8, held_by_band={job_pb2.PRIORITY_BAND_INTERACTIVE: 2}),
+        "cpu_millicores": DeviceCapacity(free=0, total=0),
     }
 
 

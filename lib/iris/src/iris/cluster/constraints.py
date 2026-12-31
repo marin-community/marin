@@ -387,6 +387,7 @@ def availability_constraint(variant: str) -> Constraint:
 # ---------------------------------------------------------------------------
 
 AVAILABLE_PREFIX = "available:"
+CPU_MILLICORES = "cpu_millicores"
 
 
 def available_key(token: str) -> str:
@@ -412,17 +413,14 @@ def required_resource_amounts(device: job_pb2.DeviceConfig, replicas: int) -> di
     return {variant.strip().lower(): max(1, replicas) * per_replica}
 
 
-def peer_availability_gate(device: job_pb2.DeviceConfig, replicas: int) -> list[Constraint]:
-    """The ``ge(available:<token>, amount)`` constraints a peer backend must satisfy to host the job.
-
-    One ``GE`` constraint per gated resource token, its threshold the whole job's
-    requirement (:func:`required_resource_amounts`). Empty for a job with no gated
-    resource (plain CPU/TPU). The threshold is evaluated against a backend's advertised
-    ``available:<token>`` amount like any other constraint (:func:`evaluate_constraint`).
-    """
+def peer_availability_gate(resources: job_pb2.ResourceSpecProto, replicas: int) -> list[Constraint]:
+    """Gate concrete GPU jobs on the chips and CPU millicores needed across all replicas."""
+    amounts = required_resource_amounts(resources.device, replicas)
+    if amounts and resources.cpu_millicores:
+        amounts[CPU_MILLICORES] = max(1, replicas) * resources.cpu_millicores
     return [
         Constraint.create(key=available_key(token), op=ConstraintOp.GE, value=amount)
-        for token, amount in required_resource_amounts(device, replicas).items()
+        for token, amount in amounts.items()
     ]
 
 

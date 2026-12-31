@@ -15,7 +15,6 @@ import pydantic
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from iris.cluster.backends.k8s.tasks import ClusterState
 from iris.cluster.backends.rpc.backend import EXEC_IN_CONTAINER_MAX_TIMEOUT
 from iris.cluster.config import (
     IrisClusterConfig,
@@ -35,23 +34,15 @@ from iris.cluster.constraints import (
     peer_availability_gate,
     preemptible_constraint,
 )
-from iris.cluster.controller.federation_store import ControllerFederationStore, build_queued_candidates
 from iris.cluster.federation import peer as peer_module
-from iris.cluster.federation.availability import AVAILABILITY_METRIC_VERSION, QueuedCandidate, WorkingCapacity
+from iris.cluster.federation.availability import AVAILABILITY_METRIC_VERSION, QueuedCandidate
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.peer import FederationPeer, build_peers
 from iris.cluster.federation.router import PeerRouter, RoutingRequest, SubmitDisposition
-from iris.cluster.platforms.k8s.fake import FakeNode, FakeNodeResources
 from iris.cluster.types import AcceleratorType, CapacityType, JobName
 from iris.managed_thread import get_thread_container, thread_container_scope
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_VALUES
-from iris.testing.controller import (
-    make_controller_service,
-    make_controller_state,
-    make_direct_job_request,
-    make_mock_controller,
-)
 from rigging.timing import Duration, ExponentialBackoff
 
 
@@ -226,54 +217,14 @@ def test_list_peers_hides_stale_capacity_when_peer_is_unreachable():
     assert manager.peer_summaries()[0].backends[0].availability.amounts["h100"] == 8
 
 
-@pytest.mark.parametrize(("cpu_millicores", "expected_peer"), [(96_000, "b"), (64_001, "b"), (64_000, "a")])
-def test_federation_checks_cpu_on_the_node_with_free_gpus(tmp_path, log_client, cpu_millicores, expected_peer):
-    interactive = job_pb2.PRIORITY_BAND_INTERACTIVE
-    batch = job_pb2.PRIORITY_BAND_BATCH
-    classes = {interactive: "interactive", batch: "batch"}
-    hardware = FakeNodeResources(cpu_millicores=128_000, gpu_count=8)
-    node = FakeNode("n1", {}, [], hardware).to_k8s_dict()
-    peers = []
-    for name, band, cpu, gpus in [("a", interactive, "63950m", 0), ("b", batch, "128", 8)]:
-        resources = {"requests": {"cpu": cpu}, "limits": {"nvidia.com/gpu": str(gpus)}}
-        spec = {"nodeName": "n1", "priorityClassName": classes[band], "containers": [{"resources": resources}]}
-        if band == interactive:
-            # The task and its log shipper hold 64 CPUs together.
-            spec["initContainers"] = [{"restartPolicy": "Always", "resources": {"requests": {"cpu": "50m"}}}]
-        state = ClusterState()
-        state.update(pods=[{"spec": spec}], nodes=[node], workloads=[], node_pools=[])
-        backend = _gpu_backend("gpu", "h100")
-        backend.detail.kubernetes.CopyFrom(state.to_status_response("iris", classes))
-        capacity = state.gpu_capacity(classes)
-        backend.availability.amounts["h100"] = capacity.free
-        for holder, amount in capacity.held_by_band.items():
-            backend.availability.held_by_band.add(band=holder, amounts={"h100": amount})
-        peer = _peer(name, _StubConnection((backend,)))
-        peer.probe()
-        peers.append(peer)
-
-    with make_controller_state() as parent:
-        controller = make_mock_controller()
-        controller.backend.job_feasibility.return_value = "no local GPU backend"
-        controller.federation = FederationManager(
-            peers, threads=get_thread_container(), store=ControllerFederationStore(parent._db)
-        )
-        service = make_controller_service(parent, log_client, controller, tmp_path)
-        request = make_direct_job_request("train", priority_band=interactive)
-        request.resources.cpu_millicores = cpu_millicores
-        request.resources.device.gpu.CopyFrom(job_pb2.GpuDevice(variant="h100", count=8))
-        service.launch_job(request, None)
-        with parent._db.read_snapshot() as tx:
-            promotions = controller.federation.plan_federation(build_queued_candidates(tx))
-        assert [p.peer_id for p in promotions] == [expected_peer]
-
-
 def test_availability_at_a_known_version_is_read_in_full():
     peer = _peer("cw", _StubConnection((_availability_backend("gpu", AVAILABILITY_METRIC_VERSION),)))
     manager = FederationManager([peer], threads=get_thread_container())
     peer.probe()
     ((backend,),) = [p.backends for p in manager.peer_availability()]
-    assert backend.capacity == WorkingCapacity({"h100": 8}, {job_pb2.PRIORITY_BAND_BATCH: {"h100": 16}})
+    assert backend.supplies_metric is True
+    assert backend.amounts == {"h100": 8}
+    assert backend.held_by_band == {job_pb2.PRIORITY_BAND_BATCH: {"h100": 16}}
 
 
 def test_availability_held_at_an_unknown_band_is_not_reclaimable():
@@ -286,7 +237,7 @@ def test_availability_held_at_an_unknown_band_is_not_reclaimable():
     manager = FederationManager([peer], threads=get_thread_container())
     peer.probe()
     ((projected,),) = [p.backends for p in manager.peer_availability()]
-    assert projected.capacity == WorkingCapacity({"h100": 8}, {job_pb2.PRIORITY_BAND_BATCH: {"h100": 16}})
+    assert projected.held_by_band == {job_pb2.PRIORITY_BAND_BATCH: {"h100": 16}}
 
 
 def test_availability_from_an_older_metric_version_is_still_read():
@@ -298,7 +249,9 @@ def test_availability_from_an_older_metric_version_is_still_read():
     manager = FederationManager([peer], threads=get_thread_container())
     peer.probe()
     ((projected,),) = [p.backends for p in manager.peer_availability()]
-    assert projected.capacity == WorkingCapacity({"h100": 8}, {})
+    assert projected.supplies_metric is True
+    assert projected.amounts == {"h100": 8}
+    assert projected.held_by_band == {}
 
 
 def test_availability_from_a_newer_metric_version_is_treated_as_unsupplied():
@@ -308,8 +261,8 @@ def test_availability_from_a_newer_metric_version_is_treated_as_unsupplied():
     manager = FederationManager([peer], threads=get_thread_container())
     peer.probe()
     ((backend,),) = [p.backends for p in manager.peer_availability()]
-    assert backend.capacity is None
-    assert backend.generation == 0
+    assert backend.supplies_metric is False
+    assert (backend.amounts, backend.held_by_band, backend.generation) == ({}, {}, 0)
 
 
 class _RecordingStub:
@@ -626,9 +579,7 @@ def test_cpu_reserve_routes_only_to_a_compatible_peer(variant, capacity_type, di
         priority_band=job_pb2.PRIORITY_BAND_BATCH,
         submitted_at_ms=0,
         shape_constraints=constraints,
-        availability_gate=peer_availability_gate(job_pb2.DeviceConfig(cpu=job_pb2.CpuDevice()), replicas=1),
-        replicas=1,
-        node_request={},
+        availability_gate=peer_availability_gate(job_pb2.ResourceSpecProto(cpu_millicores=1000), replicas=1),
     )
 
     with thread_container_scope() as threads:

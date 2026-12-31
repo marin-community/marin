@@ -40,11 +40,10 @@ job is still queued, not cancelled, and non-terminal — so a cancel or terminal
 tick can never be overtaken by a promotion. A confirmed promotion then delivers over the same
 handoff machinery as before.
 
-Placement translates a job's device request into an **availability gate**: N replicas of an
-8×`h100` job becomes `ge(available:h100, N*8)`, and a peer backend hosts the job only when its
-advertised free capacity meets the gate. This mirrors the `availability:<variant>` *EXISTS*
-constraints the scheduler already uses for reservations, but the `available:<token>` metric is
-*numeric* (a count), not a boolean.
+For a concrete GPU variant, the **availability gate** checks the whole job's GPU count
+and, when the peer reports it, CPU millicores on GPU nodes. An 8-H100 job requesting
+96 CPUs needs 8 `h100` and 96,000 `cpu_millicores` per replica. These totals can span
+nodes, so a single replica may still have to wait for a node with enough of both.
 
 A peer reports the resources available per band: alongside `amounts` it reports `held_by_band`,
 what its *admitted* work holds at each priority band. A candidate's effective capacity on a
@@ -54,11 +53,6 @@ reclaims from the lowest-priority band upward, and prefers a peer that needs no 
 all. A peer that reports no band split
 (a worker-daemon backend, or one predating the field) reclaims nothing and is gated on its free
 amount alone.
-
-For a specific GPU variant, Iris also checks each replica against the ready, schedulable
-nodes a Kubernetes peer reports. Its GPUs, CPU, memory and ephemeral storage must fit
-on one node. The parent reserves that capacity between heartbeats. Kueue makes the
-actual placement.
 
 A `--reserve H100` marker on a CPU job requires an H100 peer but carries no numeric capacity
 gate. When other placement scores tie, the job prefers the peer with the most effective `h100`

@@ -15,7 +15,6 @@ import re
 import shlex
 import threading
 import time
-from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -46,7 +45,7 @@ from iris.cluster.backends.k8s.output_contract import (
     output_uploader_environment,
 )
 from iris.cluster.config import EgressAllowlistConfig, NodeHealthConfig, TaskOutputPolicy
-from iris.cluster.constraints import AttributeValue, Constraint, evaluate_constraint
+from iris.cluster.constraints import CPU_MILLICORES, AttributeValue, Constraint, evaluate_constraint
 from iris.cluster.controller.backend import (
     AutoscaleRequest,
     AutoscaleResult,
@@ -114,11 +113,9 @@ from iris.cluster.platforms.k8s.types import (
     IRIS_TASK_ID_ANNOTATION,
     K8sResource,
     KubectlError,
-    disk_request_gib,
     parse_k8s_cpu,
     parse_k8s_quantity,
     parse_k8s_timestamp,
-    pod_resource_requests,
 )
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
@@ -1302,13 +1299,13 @@ def _build_pod_manifest(
         if requests:
             resources.setdefault("requests", {}).update(requests)
         if res.disk_bytes:
-            storage = (
+            disk_quantity = (
                 str(res.disk_bytes)
                 if run_req.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
-                else f"{disk_request_gib(res.disk_bytes)}Gi"
+                else f"{max(1, res.disk_bytes // (1024**3))}Gi"
             )
-            resources.setdefault("requests", {})["ephemeral-storage"] = storage
-            resources.setdefault("limits", {})["ephemeral-storage"] = storage
+            resources.setdefault("requests", {})["ephemeral-storage"] = disk_quantity
+            resources.setdefault("limits", {})["ephemeral-storage"] = disk_quantity
 
     privileged_gpu_count = gpu_count if run_req.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED else 0
     if privileged_gpu_count:
@@ -1955,9 +1952,18 @@ _GC_MAX_AGE_SECONDS = 3600  # 1 hour
 _GANG_GC_MAX_AGE_SECONDS = 60
 
 
-def _admitted(pod: dict) -> bool:
-    phase = pod.get("status", {}).get("phase")
-    return phase not in ("Succeeded", "Failed") and not pod.get("spec", {}).get("schedulingGates")
+def _pod_request(pod: dict, resource: str) -> int:
+    """Sum container requests, counting limits as implicit requests."""
+    parse = parse_k8s_cpu if resource == "cpu" else parse_k8s_quantity
+    spec = pod.get("spec", {})
+    sidecars = [c for c in spec.get("initContainers", []) if c.get("restartPolicy") == "Always"]
+    total = 0
+    for container in [*spec.get("containers", []), *sidecars]:
+        resources = container.get("resources", {})
+        value = resources.get("requests", {}).get(resource) or resources.get("limits", {}).get(resource)
+        if value:
+            total += parse(str(value))
+    return total
 
 
 @dataclass(frozen=True)
@@ -2373,16 +2379,25 @@ def _node_gpu_count(node: dict) -> int:
     return int(parse_k8s_quantity(str(gpu))) if gpu else 0
 
 
+def _running_pods_by_node(pods: list[dict]) -> dict[str, int]:
+    """Count active managed pods per node from ``spec.nodeName``."""
+    counts: dict[str, int] = {}
+    for pod in pods:
+        node_name = pod.get("spec", {}).get("nodeName")
+        if node_name:
+            counts[node_name] = counts.get(node_name, 0) + 1
+    return counts
+
+
 def _node_status_proto(
     node: dict,
     *,
-    pods: list[dict],
-    band_by_class: dict[str, int],
+    running_pods: int,
     cpu_mc: int,
     mem_bytes: int,
 ) -> controller_pb2.Controller.NodeStatus:
     """Build a NodeStatus proto from Kubernetes identity and capacity."""
-    status = controller_pb2.Controller.NodeStatus(
+    return controller_pb2.Controller.NodeStatus(
         name=node.get("metadata", {}).get("name", ""),
         ready=_node_ready(node),
         schedulable=not node.get("spec", {}).get("unschedulable", False),
@@ -2394,32 +2409,9 @@ def _node_status_proto(
         cpu_millicores=cpu_mc,
         memory_bytes=mem_bytes,
         disk_bytes=_node_disk_bytes(node),
-        running_pods=len(pods),
+        running_pods=running_pods,
         created=node.get("metadata", {}).get("creationTimestamp", ""),
     )
-    free = status.availability.amounts
-    free.update(
-        {
-            "cpu": cpu_mc,
-            "memory": mem_bytes,
-            "ephemeral-storage": status.disk_bytes,
-            NVIDIA_GPU_RESOURCE: status.gpu_count,
-        }
-    )
-    held: dict[int, Counter[str]] = {}
-    for pod in pods:
-        if not _admitted(pod):
-            continue
-        spec = pod["spec"]
-        band = band_by_class.get(spec.get("priorityClassName", ""))
-        requests = pod_resource_requests(spec)
-        for token, amount in requests.items():
-            free[token] = max(0, free[token] - amount)
-        if band is not None:
-            held.setdefault(band, Counter()).update(requests)
-    for band, amounts in held.items():
-        status.availability.held_by_band.add(band=band, amounts=amounts)
-    return status
 
 
 class ClusterState:
@@ -2458,40 +2450,31 @@ class ClusterState:
             self._workloads = new_workloads
             self._node_pools = list(node_pools)
 
-    def gpu_capacity(self, priority_class_names: dict[int, str]) -> DeviceCapacity:
-        """Approximate free vs. total GPUs across the cluster, split by holder priority.
+    def gpu_capacity(self, priority_class_names: dict[int, str], resource: str = NVIDIA_GPU_RESOURCE) -> DeviceCapacity:
+        """Free and reclaimable chips or CPU millicores on GPU nodes.
 
-        Best-effort federation availability hint inferred from the last periodic
-        kubectl sync (no extra kubectl call): total ``nvidia.com/gpu`` allocatable
-        across nodes, with the free count subtracting what *admitted* pods request.
-        Counts GPUs on all nodes (GPU nodes are commonly tainted, and a taint a GPU
-        pod tolerates does not make the GPU unavailable).
-
-        Admitted means Kueue released the pod's scheduling gate — it has reserved the
-        quota, whether or not the pod is bound to a node yet. A still-gated pod is
-        waiting in the peer's queue and holds nothing, so it neither reduces the free
-        count nor appears in the band split; counting it made a cluster with a long
-        queue advertise nothing free and kept federated work out of it.
-
-        ``held_by_band`` attributes each admitted pod's request to the ``PriorityBand``
-        whose configured PriorityClass it carries, so a parent can see which of the
-        held GPUs a higher-priority job would reclaim. A pod carrying no known class
-        is dropped from the split (still counted as held) — it cannot be preempted on
-        a band the parent can reason about.
-
-        The aggregate includes unbound pods. NodeStatus reports the bound requests
-        used for per-replica placement."""
+        Kueue reserves capacity when it releases the pod's scheduling gate.
+        Pods without a known PriorityClass count as held but cannot be reclaimed.
+        """
         band_by_class = {name: band for band, name in priority_class_names.items()}
         with self._lock:
             nodes = self._nodes[:]
             pods = self._pods[:]
-        allocatable = sum(map(_node_gpu_count, nodes))
+        gpu_nodes = {node["metadata"]["name"]: node for node in nodes if _node_gpu_count(node)}
+        amount = _node_cpu_millicores if resource == "cpu" else _node_gpu_count
+        allocatable = sum(map(amount, gpu_nodes.values()))
         held = 0
         held_by_band: dict[int, int] = {}
         for pod in pods:
-            if not _admitted(pod):
+            if pod.get("status", {}).get("phase", "") in ("Succeeded", "Failed"):
                 continue
-            request = pod_resource_requests(pod.get("spec", {})).get(NVIDIA_GPU_RESOURCE, 0)
+            if pod.get("spec", {}).get("schedulingGates"):  # not admitted: holds no capacity
+                continue
+            # An unbound GPU pod already holds quota. CPU-only pods count once bound to a GPU node.
+            if resource == "cpu" and pod.get("spec", {}).get("nodeName") not in gpu_nodes:
+                if not _pod_request(pod, NVIDIA_GPU_RESOURCE):
+                    continue
+            request = _pod_request(pod, resource)
             if request <= 0:
                 continue
             held += request
@@ -2500,9 +2483,7 @@ class ClusterState:
                 held_by_band[band] = held_by_band.get(band, 0) + request
         return DeviceCapacity(free=max(0, allocatable - held), total=allocatable, held_by_band=held_by_band)
 
-    def to_status_response(
-        self, namespace: str, priority_class_names: dict[int, str]
-    ) -> controller_pb2.Controller.GetKubernetesClusterStatusResponse:
+    def to_status_response(self, namespace: str) -> controller_pb2.Controller.GetKubernetesClusterStatusResponse:
         """Build the dashboard RPC response from current state. No kubectl calls."""
         with self._lock:
             pods = self._pods[:]
@@ -2514,11 +2495,7 @@ class ClusterState:
         schedulable_nodes = 0
         total_cpu_mc = 0
         total_memory_bytes = 0
-        band_by_class = {name: band for band, name in priority_class_names.items()}
-        running: dict[str, list[dict]] = {}
-        for pod in pods:
-            if name := pod.get("spec", {}).get("nodeName"):
-                running.setdefault(name, []).append(pod)
+        running = _running_pods_by_node(pods)
         node_statuses: list[controller_pb2.Controller.NodeStatus] = []
         for node in nodes:
             spec = node.get("spec", {})
@@ -2533,8 +2510,7 @@ class ClusterState:
             node_statuses.append(
                 _node_status_proto(
                     node,
-                    pods=running.get(name, []),
-                    band_by_class=band_by_class,
+                    running_pods=running.get(name, 0),
                     cpu_mc=cpu_mc,
                     mem_bytes=mem_bytes,
                 )
@@ -2939,20 +2915,16 @@ class K8sTaskProvider:
         return requested_image or self.pods.default_image
 
     def _resource_capacity(self) -> dict[str, DeviceCapacity] | None:
-        """Free and total GPUs inferred from the periodic kubectl cluster sync.
-
-        Kueue owns placement, so there is no per-worker Iris capacity view here; instead
-        we infer best-effort GPU counts from the cached node/pod state
-        (:meth:`ClusterState.gpu_capacity`) and attribute them to this backend's
-        advertised GPU ``device-variant`` so a parent's ``available:<variant>`` gate
-        lines up. Only when the backend advertises exactly one GPU variant can the
-        GPUs be attributed unambiguously; otherwise it returns ``None`` (unset —
-        shape-only federation)."""
+        """Attribute GPU-node capacity only when the backend advertises a single variant."""
         variants = self.descriptor.advertised_attributes.get(WellKnownAttribute.DEVICE_VARIANT)
         if not variants or len(variants) != 1:
             return None
         variant = next(iter(variants)).strip().lower()
-        return {variant: self._cluster_state.gpu_capacity(self.pods.priority_class_names)}
+        classes = self.pods.priority_class_names
+        return {
+            variant: self._cluster_state.gpu_capacity(classes),
+            CPU_MILLICORES: self._cluster_state.gpu_capacity(classes, "cpu"),
+        }
 
     def schedule(self, request: ScheduleRequest) -> ScheduleResult:
         """No-op: Kueue owns placement, so Iris makes no scheduling decisions."""
@@ -3254,7 +3226,7 @@ class K8sTaskProvider:
 
     def get_cluster_status(self) -> controller_pb2.Controller.GetKubernetesClusterStatusResponse:
         """Return cluster status from the latest sync() snapshot. No kubectl calls."""
-        return self._cluster_state.to_status_response(self.pods.namespace, self.pods.priority_class_names)
+        return self._cluster_state.to_status_response(self.pods.namespace)
 
     # -------------------------------------------------------------------------
     # Internal helpers

@@ -644,10 +644,6 @@ message Controller {
     int32 running_pods = 12;      // Iris-managed pods scheduled on this node
     string created = 13;          // node creationTimestamp (RFC3339)
 
-    // Free and reclaimable requests on this node, in Kubernetes resource keys
-    // (CPU in millicores, memory and ephemeral storage in bytes, GPUs in chips).
-    ResourceAvailability availability = 14;
-
     reserved 20 to 32;
   }
 
