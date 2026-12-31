@@ -51,6 +51,7 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Re
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.paged_attention import _tpu_v3_available
 from levanter.layers.attention import AttentionMask
+from levanter.layers.rms_norm import RmsNormImplementation
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
 from levanter.metrics import ReductionType, fold
@@ -61,7 +62,6 @@ from levanter.models.snowball import (
     DenseMLP,
     GatedNorm,
     GrugMoeHfConfig,
-    RmsNormImplementation,
     SnowballConfig,
     SnowballLMHeadModel,
     SnowballMoEMLP,
