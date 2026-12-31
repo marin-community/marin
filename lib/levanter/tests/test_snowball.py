@@ -1412,13 +1412,14 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     jax.default_backend() != "tpu" or "tpu v4" not in jax.devices()[0].device_kind.lower(),
     reason="fixed-schedule dense projections require TPUv4",
 )
-def test_snowball_fixed_projection_scores_and_differentiates():
+@pytest.mark.parametrize("weight_dtype", [jnp.bool_, jnp.bfloat16, jnp.float32])
+def test_snowball_fixed_projection_scores_and_differentiates(weight_dtype):
     cfg = _tiny_config(num_layers=2, projection_implementation="fixed_schedule")
     with jax.set_mesh(compact_grug_mesh()):
         inputs = _device_batched_ids(cfg.vocab_size, 8)
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(77))
         loss_weight = LmExample.causal_loss_mask(inputs.resolve_axis("position")).broadcast_to(inputs.axes)
-        example = LmExample(tokens=inputs, loss_weight=loss_weight.astype(jnp.float32))
+        example = LmExample(tokens=inputs, loss_weight=loss_weight.astype(weight_dtype))
 
         def score(m):
             hidden = m.activations(inputs, example.attn_mask)

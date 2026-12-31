@@ -1234,10 +1234,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                 logit_soft_cap=logit_soft_cap,
             )
         hidden, aux_loss = split_activations(activations)
-        loss_type = example.loss_weight.dtype if example.loss_weight is not None else loss_dtype
-        logits = self.project_logits(hidden)
-        if loss_type is not None:
-            logits = logits.astype(loss_type)
+        # Objective weights can be boolean masks. Policy scores always use FP32.
+        logits = self.project_logits(hidden).astype(jnp.float32)
         if logit_soft_cap is not None:
             logits = hax.tanh(logits / logit_soft_cap) * logit_soft_cap
         targets = next_token_ids(self.Pos.name, example.tokens)
