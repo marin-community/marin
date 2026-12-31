@@ -21,6 +21,14 @@ For a Snowball RL preset run through `rl`, including train-long, use `run-rl` in
   on an ambient checkpoint path or whatever happens to be on a worker.
 - Keep the generated `SkyRLLaunchConfig` YAML as the only Marin-to-MarinSkyRL boundary. Extend that
   config instead of adding request envelopes or internal per-field command-line flags.
+- Size GB200/GB300 NVL72 allocations for Kueue rack placement.
+  - When every role (policy and each inference engine) fits in `<= 16` nodes (`<= 64` GPUs), set
+    `role_topology=RoleTopologyMode.NVLINK_DOMAIN` so each role group binds to one NVLink domain.
+  - When any role exceeds `16` nodes, leave `role_topology=None` for `nvlink.domain.sliced` placement.
+    A total of `N` nodes must split evenly across `ceil(N / 16)` racks with 10–16 nodes per rack.
+    Valid totals are `20, 22, 24, 26, 28, 30, 32` for two racks, `33, 36, 39, 42, 45, 48`
+    for three, and `52, 56, 60, 64` for four. If the total is off-grid, add an inference engine
+    to reach a valid total, for example from `24 + 20 = 44` to `24 + 24 = 48`.
 
 ## Validate before launch
 
@@ -42,7 +50,9 @@ checkpoint root.
 
 Before a large launch, run a smoke through the same strategy, artifact handoffs, and role geometry.
 Confirm the runtime contains the required backend fixes and that host resources, credentials,
-context budget, checkpoint/export policy, and W&B identity are explicit.
+context budget, checkpoint/export policy, and W&B identity are explicit. On CoreWeave Iris, pass
+[`--secret-ref`](../../../lib/iris/docs/secrets.md#openbao-secret-references) directly to the RL launcher
+for each OpenBao entry. For a direct workstation launch, you can also use a local `RIGGING_SECRETS_DIR`.
 
 ## Submit and observe
 
@@ -54,6 +64,11 @@ uv run python -m experiments.<module> --version YYYY.MM.DD <selection-options> -
 
 Choose the terminal stage explicitly when a main offers one. For example, use `--stage rl` when the
 request is only to train; a default evaluation stage may add downstream GPU work.
+
+For a direct launch, add `--tracking-gh-issue marin-community/marin#<issue>` if the experiment has an issue.
+If you use `iris job run`, put `--tracking-category rl`, `--description`, and the optional issue flag before `--`.
+The inner RL command rejects these flags with `--run`. For OpenBao, also put
+`--secret-behavior isolate --secret-ref <path>` on the outer command.
 
 For a live submission or inspection, use `use-iris`. Record the coordinator ID, child job ID,
 artifact version, Marin provenance, and topology in the task's durable surface. Verify all expected

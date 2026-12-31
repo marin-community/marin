@@ -39,7 +39,6 @@ from iris.cluster.secrets import worker_secret_root
 from iris.cluster.stats.tables import TASK_STATS_NAMESPACE, WORKER_STATS_NAMESPACE, IrisTaskStat, IrisWorkerStat
 from iris.cluster.types import Entrypoint, JobName, WellKnownAttribute
 from iris.cluster.worker.egress_dns import EgressDnsFilters, HostResolver
-from iris.cluster.worker.port_allocator import PortAllocator
 from iris.cluster.worker.service import WorkerServiceImpl
 from iris.cluster.worker.worker import Worker, WorkerConfig
 from iris.cluster.worker.worker_types import LogLine
@@ -53,6 +52,7 @@ from iris.testing.worker import (
     create_run_task_request,
 )
 from rigging.filesystem.storage_path import StoragePath
+from rigging.port_lease import PortAllocator
 from rigging.timing import Duration
 
 pytestmark = pytest.mark.timeout(10)
@@ -64,7 +64,7 @@ pytestmark = pytest.mark.timeout(10)
 
 @pytest.fixture
 def allocator():
-    return PortAllocator(port_range=(40000, 40100))
+    return PortAllocator(range(40000, 40100))
 
 
 def test_allocated_ports_are_usable(allocator):

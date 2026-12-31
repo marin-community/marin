@@ -159,6 +159,7 @@ def mismatch_ratio_metrics(
     loss_mask: torch.Tensor,
     rollout_staleness: torch.Tensor,
     *,
+    response_mask: torch.Tensor,
     eps_clip_low: float = 0.2,
     eps_clip_high: float = 0.2,
     reduction: MetricReduction = LocalReduction(),
@@ -170,7 +171,7 @@ def mismatch_ratio_metrics(
     bucket = torch.zeros(mask.shape, dtype=torch.uint8)
     for index, (_, lower) in enumerate(MISMATCH_STALENESS_BUCKETS):
         bucket[staleness >= lower] = index
-    first, last = _position_masks(mask)
+    first, last = _position_masks(response_mask.detach().cpu())
     # A token's group is its staleness bucket times four plus its position class:
     # 1 in the first window, 2 in the last window, 3 in both and 0 in neither.
     groups = torch.masked_select(4 * bucket + first.to(torch.uint8) + 2 * last.to(torch.uint8), mask).long()
@@ -235,10 +236,11 @@ def mismatch_ratio_metrics(
     return result
 
 
-def _position_masks(mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Masks of the first and last POSITION_WINDOW response positions; they overlap on short responses."""
-    positions = torch.arange(mask.shape[1], device=mask.device).unsqueeze(0)
-    return (positions < POSITION_WINDOW).expand_as(mask), positions >= mask.sum(-1, keepdim=True) - POSITION_WINDOW
+def _position_masks(response_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Locate overlapping windows before filtering out tool tokens with the loss mask."""
+    positions = torch.arange(response_mask.shape[1], device=response_mask.device).unsqueeze(0)
+    lengths = response_mask.sum(-1, keepdim=True)
+    return (positions < POSITION_WINDOW).expand_as(response_mask), positions >= lengths - POSITION_WINDOW
 
 
 _RATIO_EXTRA_KEYS = (
@@ -290,11 +292,18 @@ class LogRatioMonitor:
         self._accumulator = _empty_log_ratio_accumulator(device)
         self._failed = False
 
-    def add(self, log_probs: torch.Tensor, old_log_probs: torch.Tensor, loss_mask: torch.Tensor) -> None:
+    def add(
+        self,
+        log_probs: torch.Tensor,
+        old_log_probs: torch.Tensor,
+        loss_mask: torch.Tensor,
+        *,
+        response_mask: torch.Tensor,
+    ) -> None:
         if self._failed:
             return
         try:
-            partial = compute_log_ratio_partial(log_probs, old_log_probs, loss_mask)
+            partial = compute_log_ratio_partial(log_probs, old_log_probs, loss_mask, response_mask=response_mask)
             merge_log_ratio_partial(self._accumulator, partial)
         except Exception as error:
             logger.warning(f"Log-ratio diagnostics skipped after accumulation failed: {error!r}")
@@ -417,6 +426,8 @@ def compute_log_ratio_partial(
     log_probs: torch.Tensor,
     old_log_probs: torch.Tensor,
     loss_mask: torch.Tensor,
+    *,
+    response_mask: torch.Tensor,
     n_position_buckets: int = 10,
 ) -> LogRatioAccumulator:
     """Compute mergeable log-ratio statistics for one policy micro-batch.
@@ -464,7 +475,7 @@ def compute_log_ratio_partial(
     values = delta[selected]
     maximum = values.max()
     weights = (values - maximum).exp()
-    first, last = _position_masks(selected)
+    first, last = _position_masks(response_mask)
     absolute_masks = torch.stack([first, last, ~first & ~last]) & selected.unsqueeze(0)
     clipped = values.clamp(-LOG_PROB_DELTA_CLIP, LOG_PROB_DELTA_CLIP)
     moments = torch.stack(

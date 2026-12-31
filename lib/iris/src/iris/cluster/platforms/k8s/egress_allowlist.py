@@ -57,17 +57,16 @@ def allowlist_policy_manifest(
     ``endpoints`` the pods outside ``namespace`` that tasks may reach.
     """
     rules = [*parse_egress_rules(BASE_EGRESS_ALLOWLIST), *parse_egress_rules(allow)]
-    selectors: list[dict] = [{}]
-    for target in endpoints:
-        labels = {_NAMESPACE_LABEL: target.namespace}
-        labels.update({f"k8s:{key}": value for key, value in target.labels.items()})
-        selectors.append({"matchLabels": labels})
     egress = [
         _dns_section([*_CLUSTER_DOMAIN_PATTERNS, *rule_domains(rules)]),
         *_destination_sections(rules),
-        {"toEndpoints": selectors},
+        {"toEndpoints": [{}]},
         {"toEntities": list(_NODE_ENTITIES)},
     ]
+    for target in endpoints:
+        labels = {_NAMESPACE_LABEL: target.namespace}
+        labels.update({f"k8s:{key}": value for key, value in target.labels.items()})
+        egress.append(_with_ports({"toEndpoints": [{"matchLabels": labels}]}, target.tcp_ports))
     return _policy(ALLOWLIST_POLICY_NAME, namespace, {EGRESS_LABEL: TaskNetwork.ALLOWLIST.value}, egress)
 
 
@@ -131,7 +130,7 @@ def _destination_sections(rules: Iterable[job_pb2.EgressRule]) -> list[dict]:
     return sections
 
 
-def _with_ports(section: dict, ports: tuple[int, ...]) -> dict:
+def _with_ports(section: dict, ports: Sequence[int]) -> dict:
     if ports:
         section["toPorts"] = [{"ports": [{"port": str(port), "protocol": "TCP"} for port in ports]}]
     return section

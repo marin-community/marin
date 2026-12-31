@@ -1,35 +1,29 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
 import dataclasses
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import equinox as eqx
 import haliax as hax
 import jax
 import jax.numpy as jnp
-import numpy as np
 import pytest
 
-from levanter.grug.sharding import compact_grug_mesh
-from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
-from levanter.models.lm_model import LmExample
-from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
-from levanter.testing.devices import use_cpu_devices
 from levanter.testing.helpers import skip_if_no_torch
 from levanter.testing.model_configs import llama_test_config
 from levanter.trainer import TrainerConfig
 
 try:
+    import uvicorn
     from fastapi import HTTPException
     from fastapi.testclient import TestClient
     from openai.types import Completion
 
-    from levanter.inference.binary import GENERATE_PATH, MEDIA_TYPE, choice_expert_routes, decode_frame, encode_frame
     from levanter.inference.engine import (
         InferenceEngineConfig,
         score_token_sequence_logprobs,
@@ -214,6 +208,74 @@ def test_endpoints_exist(test_client):
     assert "/v1/chat/completions" in routes
 
 
+@pytest.mark.parametrize(
+    ("times_out", "interrupts"),
+    [
+        pytest.param(False, False, id="drained"),
+        pytest.param(True, False, id="timeout"),
+        pytest.param(True, True, id="interrupted"),
+    ],
+)
+def test_shutdown_during_generation(
+    times_out, interrupts, monkeypatch, trainer_config, inference_server_config, generated_model_and_tokenizer
+):
+    model, tokenizer = generated_model_and_tokenizer
+    config = dataclasses.replace(inference_server_config, shutdown_timeout=1 if times_out else 30)
+    with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
+        server = InferenceServer.create(config, model, tokenizer)
+
+    ctx = server.inference_context
+    generation_started = threading.Event()
+    allow_generation = threading.Event()
+    original_execute = ctx._execute_batch
+    interruption = KeyboardInterrupt()
+
+    def run_server(_server):
+        if interrupts:
+            raise interruption
+
+    def blocked_execute(requests):
+        generation_started.set()
+        assert allow_generation.wait(timeout=20)
+        original_execute(requests)
+
+    payload = {
+        "model": TEST_MODEL_NAME,
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 2,
+        "seed": 483,
+    }
+    try:
+        with TestClient(server.app) as client, ThreadPoolExecutor(max_workers=2) as executor:
+            warmup = client.post("/v1/chat/completions", json=payload)
+            assert warmup.status_code == 200, warmup.text
+            monkeypatch.setattr(ctx, "_execute_batch", blocked_execute)
+            monkeypatch.setattr(uvicorn.Server, "run", run_server)
+            result = executor.submit(client.post, "/v1/chat/completions", json=payload)
+            try:
+                assert generation_started.wait(timeout=10)
+                stopping = executor.submit(server.serve)
+                assert ctx.shutdown_event.wait(timeout=5)
+                if times_out:
+                    error = stopping.exception(timeout=5)
+                    if interrupts:
+                        assert error is interruption
+                    else:
+                        assert isinstance(error, TimeoutError)
+                    assert not result.done()
+                else:
+                    with pytest.raises(TimeoutError):
+                        stopping.result(timeout=2)
+            finally:
+                allow_generation.set()
+
+            if not times_out:
+                stopping.result(timeout=10)
+            assert result.result(timeout=15).status_code == 200
+    finally:
+        server.shutdown()
+
+
 def test_models_endpoint_reports_the_configured_model(test_client):
     """A client discovering the server (OpenAI SDK, dashboards) reads the id it should send back."""
     client, server = test_client
@@ -227,31 +289,37 @@ def test_models_endpoint_reports_the_configured_model(test_client):
     assert payload["data"][0]["max_model_len"] == server.inference_context.engine.config.max_seq_len
 
 
-def test_chat_stream_matches_complete_text_for_each_choice(test_client):
-    client, _ = test_client
+def test_chat_max_completion_tokens_takes_precedence(test_client):
+    client, _server = test_client
+
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["ChatCompletionRequest"]
+    assert {"max_tokens", "max_completion_tokens"} <= schema["properties"].keys()
+
     payload = {
         "model": TEST_MODEL_NAME,
         "messages": [{"role": "user", "content": "Hello"}],
-        "max_tokens": 5,
-        "seed": 483,
         "n": 2,
+        "seed": 483,
+        "logprobs": True,
+        "max_completion_tokens": 5,
     }
     complete = client.post("/v1/chat/completions", json=payload)
     assert complete.status_code == 200, complete.text
-    streamed = client.post(
-        "/v1/chat/completions", json={**payload, "stream": True, "stream_options": {"include_usage": True}}
-    )
+    assert complete.json()["usage"]["completion_tokens"] == 10
+
+    streamed = client.post("/v1/chat/completions", json={**payload, "max_tokens": 2, "stream": True})
     assert streamed.status_code == 200, streamed.text
-    events = [line.removeprefix("data: ") for line in streamed.text.splitlines() if line.startswith("data: ")]
+    data_prefix = "data: "
+    events = [line.removeprefix(data_prefix) for line in streamed.text.splitlines() if line.startswith(data_prefix)]
     assert events[-1] == "[DONE]"
     chunks = [json.loads(event) for event in events[:-1]]
-    assert chunks[-1]["choices"] == []
-    assert chunks[-1]["usage"] == complete.json()["usage"]
-    for expected in complete.json()["choices"]:
-        deltas = [row for chunk in chunks for row in chunk["choices"] if row["index"] == expected["index"]]
-        assert "".join(row["delta"].get("content") or "" for row in deltas) == expected["message"]["content"]
-        assert deltas[0]["delta"]["role"] == "assistant"
-        assert deltas[-1]["finish_reason"] == expected["finish_reason"]
+    stream_scores = {
+        choice["index"]: choice["logprobs"]["content"]
+        for chunk in chunks
+        for choice in chunk["choices"]
+        if choice["logprobs"] is not None
+    }
+    assert stream_scores == {choice["index"]: choice["logprobs"]["content"] for choice in complete.json()["choices"]}
 
 
 def test_chat_completion_without_a_chat_template_is_rejected(test_client, monkeypatch, local_gpt2_tokenizer):
@@ -648,198 +716,3 @@ def test_tokens_endpoint(test_client):
         assert all(isinstance(t, int) for t in token_list["tokens"])
 
     print(f"Tokenization results: {result['results']}")
-
-
-def test_binary_generation_returns_exact_token_ids_and_scores(test_client):
-    client, _ = test_client
-    prompt = np.array([18, 7, 3, 18], dtype=np.int32)
-    body = encode_frame({"max_tokens": 2, "temperature": 0, "seed": 17}, {"prompt_token_ids": prompt})
-    response = client.post(GENERATE_PATH, content=body, headers={"content-type": MEDIA_TYPE})
-    assert response.status_code == 200, response.text
-    metadata, tensors = decode_frame(response.content)
-
-    np.testing.assert_array_equal(tensors["prompt_token_ids"], prompt)
-    assert metadata["choices"][0]["completion_tokens"] == 2
-    assert tensors["choice.0.token_ids"].shape == (2,)
-    assert tensors["choice.0.token_ids"].dtype == np.int32
-    assert tensors["choice.0.behavior_logprobs"].shape == (2,)
-    assert np.isfinite(tensors["choice.0.behavior_logprobs"]).all()
-
-    wrong_dtype = encode_frame({"max_tokens": 2}, {"prompt_token_ids": prompt.astype(np.float32)})
-    response = client.post(GENERATE_PATH, content=wrong_dtype, headers={"content-type": MEDIA_TYPE})
-    assert response.status_code == 400
-
-
-def test_binary_generation_returns_unwarped_policy_logprobs(inference_server_config, generated_model_and_tokenizer):
-    model, tokenizer = generated_model_and_tokenizer
-    config = dataclasses.replace(
-        inference_server_config,
-        service=dataclasses.replace(inference_server_config.service, logprob_mode=LogprobMode.POLICY),
-    )
-    model = jax.tree.map(jnp.zeros_like, model)
-    server = InferenceServer.create(config, model, tokenizer)
-    prompt = np.array([18, 7, 3, 18], dtype=np.int32)
-    fields = {"max_tokens": 1, "temperature": 0.7, "top_p": 0.05, "seed": 17}
-    try:
-        with TestClient(server.app) as client:
-            response = client.post(
-                GENERATE_PATH,
-                content=encode_frame(fields | {"expected_logprob_mode": "policy"}, {"prompt_token_ids": prompt}),
-                headers={"content-type": MEDIA_TYPE},
-            )
-            assert response.status_code == 200, response.text
-            metadata, tensors = decode_frame(response.content)
-            assert metadata["logprob_mode"] == "policy"
-            assert "choice.0.behavior_logprobs" not in tensors
-            expected = -np.log(model.Vocab.size)
-            np.testing.assert_allclose(tensors["choice.0.policy_logprobs"], [expected], atol=1e-5, rtol=0)
-
-            mismatch = client.post(
-                GENERATE_PATH,
-                content=encode_frame(fields | {"expected_logprob_mode": "behavior"}, {"prompt_token_ids": prompt}),
-                headers={"content-type": MEDIA_TYPE},
-            )
-            assert mismatch.status_code == 400
-    finally:
-        server.shutdown()
-
-
-def test_binary_generation_fences_rollouts_by_installed_policy(inference_server_config, generated_model_and_tokenizer):
-    model, tokenizer = generated_model_and_tokenizer
-    server = InferenceServer.create(inference_server_config, model, tokenizer)
-    try:
-        with TestClient(server.app) as client:
-            _assert_binary_policy_fence(client, server)
-    finally:
-        server.shutdown()
-
-
-def _assert_binary_policy_fence(client, server):
-    prompt = np.array([18, 7, 3], dtype=np.int32)
-
-    def generate(policy):
-        return client.post(
-            GENERATE_PATH,
-            content=encode_frame(
-                {"max_tokens": 2, "temperature": 0, "expected_policy_id": policy}, {"prompt_token_ids": prompt}
-            ),
-            headers={"content-type": MEDIA_TYPE},
-        )
-
-    engine = server.inference_context.engine
-    page_buffers = jax.tree.leaves(engine.gen_state.cache)
-    previous_storage = [buffer.addressable_data(0).unsafe_buffer_pointer() for buffer in page_buffers]
-    assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
-    new_buffers = jax.tree.leaves(server.inference_context.engine.gen_state.cache)
-    assert [buffer.addressable_data(0).unsafe_buffer_pointer() for buffer in new_buffers] == previous_storage
-    first_metadata, first_tensors = decode_frame(generate("policy-a").content)
-    assert first_metadata["choices"][0] == {"completion_tokens": 2, "model_version": 1, "policy_id": "policy-a"}
-
-    def fail_load(model):
-        raise RuntimeError("invalid replacement")
-
-    with pytest.raises(RuntimeError, match="invalid replacement"):
-        server.reload(fail_load, expected_version=1, policy_id="policy-b")
-    still_first, still_first_tensors = decode_frame(generate("policy-a").content)
-    assert still_first == first_metadata
-    np.testing.assert_array_equal(still_first_tensors["choice.0.token_ids"], first_tensors["choice.0.token_ids"])
-
-    assert server.reload(lambda model: model, expected_version=1, policy_id="policy-b") == 2
-    with pytest.raises(ValueError):
-        server.reload(lambda model: model, expected_version=1, policy_id="policy-c")
-    with pytest.raises(ValueError):
-        server.reload(lambda model: model, expected_version=2, policy_id="policy-a")
-    assert generate("policy-a").status_code == 409
-    second_metadata, _ = decode_frame(generate("policy-b").content)
-    assert second_metadata["choices"][0] == {"completion_tokens": 2, "model_version": 2, "policy_id": "policy-b"}
-
-
-def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer):
-    tokenizer = local_gpt2_tokenizer.with_chat_template(TEST_CHAT_TEMPLATE)
-    cfg = SnowballConfig(
-        vocab_size=len(tokenizer),
-        hidden_dim=16,
-        intermediate_dim=32,
-        shared_expert_intermediate_dim=24,
-        num_layers=2,
-        num_experts=4,
-        num_experts_per_token=2,
-        num_heads=2,
-        num_kv_heads=1,
-        head_dim=8,
-        max_seq_len=32,
-        sliding_window=4,
-        attention_implementation="reference",
-    )
-    server_config = InferenceServerConfig(
-        service=InferenceEngineConfig(
-            max_seq_len=32,
-            max_pages=16,
-            max_seqs=4,
-            max_seqs_in_prefill=4,
-            max_prefill_size=24,
-            max_queued_tokens=8,
-            max_rounds=2,
-            page_size=2,
-            compute_dtype=jnp.float32,
-        ),
-    )
-    prompt = np.array([2, 7, 4, 9, 6], dtype=np.int32)
-    with use_cpu_devices(1):
-        mesh = compact_grug_mesh()
-        with jax.set_mesh(mesh):
-            model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
-            server = InferenceServer.create(server_config, model, tokenizer, mesh=mesh)
-            try:
-                with TestClient(server.app) as client:
-                    body = encode_frame(
-                        {"max_tokens": 4, "temperature": 0, "return_route_captures": True},
-                        {"prompt_token_ids": prompt},
-                    )
-                    response = client.post(GENERATE_PATH, content=body, headers={"content-type": MEDIA_TYPE})
-                    assert response.status_code == 200, response.text
-                    _, tensors = decode_frame(response.content)
-                    messages = [{"role": "user", "content": "hi"}]
-                    chat = client.post(
-                        "/v1/chat/completions",
-                        json={
-                            "model": server.config.model_name,
-                            "messages": messages,
-                            "max_tokens": 2,
-                            "temperature": 0,
-                            "stream": True,
-                            "return_route_captures": True,
-                        },
-                    )
-                    assert chat.status_code == 200
-                    events = [json.loads(line[6:]) for line in chat.text.splitlines() if line.startswith("data: {")]
-                    (final,) = [event for event in events if "levanter_route_frame" in event]
-                    frame = base64.b64decode(final["levanter_route_frame"], validate=True)
-                    metadata, stream_tensors = decode_frame(frame)
-                    expected_prompt = _compute_tokens([ChatMessage(**messages[0])], tokenizer, None, None)
-                    np.testing.assert_array_equal(stream_tensors["prompt_token_ids"], expected_prompt)
-                    streamed_ids = stream_tensors["choice.0.token_ids"]
-                    assert streamed_ids.size == metadata["choices"][0]["completion_tokens"] == 2
-                    _, stream_valid = choice_expert_routes(
-                        stream_tensors, 0, np.concatenate((expected_prompt, streamed_ids))
-                    )
-                    assert stream_valid[:-1].all() and not stream_valid[-1]
-
-            finally:
-                server.inference_context.shutdown()
-
-            inputs = np.concatenate((prompt, tensors["choice.0.token_ids"]))
-            experts, valid = choice_expert_routes(tensors, 0, inputs)
-            tokens = hax.named(jnp.asarray(inputs[None]), ("batch", "position"))
-            replay = model.prepare_route_replay(jnp.asarray(experts[:, None]), hax.named(valid[None], tokens.axes))
-            learner_loss, _ = model.next_token_loss_and_metrics(
-                LmExample(tokens, hax.ones(tokens.axes)), route_replay=replay, reduction=None
-            )
-
-    np.testing.assert_allclose(
-        tensors["choice.0.behavior_logprobs"], -learner_loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
-    )
-    wrong_inputs = inputs.copy()
-    wrong_inputs[0] += 1
-    with pytest.raises(ValueError):
-        choice_expert_routes(tensors, 0, wrong_inputs)

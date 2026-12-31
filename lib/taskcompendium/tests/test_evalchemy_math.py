@@ -9,9 +9,12 @@ from pathlib import PurePosixPath
 
 import pytest
 from verifyit.grade import GradingInfraError
+from verifyit.modes.grade_judge import BASE_URL_ENV, MODEL_ENV
+from verifyit.spec import RUBRIC_LABELS, JudgeSpec
 
 from taskcompendium.importers.evalchemy.grader import DEPENDENCIES, scorer_files
 from taskcompendium.importers.evalchemy.scorers import minerva
+from taskcompendium.importers.evalchemy.scorers.amc import grade_amc
 from taskcompendium.importers.evalchemy.scorers.harness_generation import grade_harness_generation_candidate
 from taskcompendium.importers.evalchemy.scorers.main import score
 from taskcompendium.importers.evalchemy.scorers.math import grade_boxed_math
@@ -76,13 +79,57 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
     assert (metrics["exact_match,strict-match"], metrics["exact_match,flexible-extract"]) == (expected, expected)
 
 
+@pytest.mark.parametrize(
+    ("reference", "reply", "expected"),
+    [
+        ("Tyrus Raymond Cobb", "Tyrus Raymond  Cobb", 1),
+        ("Ferdinand %22Jelly Roll%22 Morton", 'Ferdinand "Jelly Roll" Morton', 1),
+        ("Dark Blood", 'Dark Blood"Answer: Dark Blood"', 1),
+        ("Dark Blood", 'Dark Blood"Answer: Other Movie"', 0),
+        ("Dark Blood", "Not Dark Blood", 0),
+    ],
+)
+def test_triviaqa_normalizes_formatting_while_comparing_complete_answers(reference, reply, expected):
+    verdict = grade_harness_generation_candidate("triviaqa", ((reference,),), f"Answer: {reply}", "What is the answer?")
+    assert verdict.detail["metrics"]["exact_match,extract_answer"] == expected
+
+
+# Under the antlr 4.11 pin, latex2sympy2_extended 1.11.0 from PyPI raises on every percent number, and
+# these scorers compared the raw text: \boxed{10\%} scored 0 against MATH500's reference 10.
+@pytest.mark.parametrize(
+    ("scorer", "config", "response", "reward"),
+    [
+        ("boxed_math", {"expected": "10"}, r"The area decreases by $\boxed{10\%}$.", 1),
+        ("boxed_math", {"expected": r"20\%"}, r"\boxed{0.2}", 1),
+        ("boxed_math", {"expected": r"20\%"}, r"\boxed{\frac{1}{5}}", 1),
+        ("boxed_math", {"expected": r"20\%"}, r"\boxed{0.21}", 0),
+        ("olympiad", {"expected": [r"20\%"], "judged": False}, r"\boxed{0.2}", 1),
+    ],
+)
+def test_source_math_scorers_read_percentages(scorer, config, response, reward):
+    assert score(scorer, config, response).reward == reward
+
+
+def test_minerva_math_verify_metric_reads_a_percent_solution():
+    document = {"solution": r"So the rate is $\boxed{7\%}$."}
+    response = "Final Answer: The final answer is $0.07$. I hope it is correct."
+    assert score("minerva_math", {"document": document}, response).detail["metrics"]["math_verify,none"] == 1
+
+
 @pytest.mark.parametrize("threaded", [False, True])
-def test_minerva_symbolic_timeout_is_a_nonmatch(threaded):
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        pytest.param(r"9^{9^{9}}", id="timeout"),
+        pytest.param(r"(2^{1100})!", id="recursion-limit"),
+    ],
+)
+def test_minerva_symbolic_limits_are_nonmatches(threaded, candidate):
     if threaded:
         with ThreadPoolExecutor(max_workers=1) as workers:
-            result = workers.submit(is_equiv, r"9^{9^{9}}", "2").result(timeout=45)
+            result = workers.submit(is_equiv, candidate, "2").result(timeout=45)
     else:
-        result = is_equiv(r"9^{9^{9}}", "2")
+        result = is_equiv(candidate, "2")
     assert result is False
 
 
@@ -141,6 +188,39 @@ def test_symbol_free_relation_reference_matches_only_its_own_relations(grade, re
     assert grade(reference, rf"The answer is \boxed{{{candidate}}}.").reward == float(correct)
 
 
+BOXED_GRADERS = {
+    **GRADERS,
+    "amc": grade_amc,
+}
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        # OlympiadBench's prompt ends with this instruction, which models quote while reasoning.
+        "The prompt says: Mark your solution with \\boxed\nAnswer:\nSo the value is 42.\n\\boxed{42}",
+        "I'll put the result in \\boxed{} at the end. 6 * 7 = 42, so \\boxed{42}",
+        "Maybe \\boxed{7}? No: 6 * 7 = 42.</think>The answer is \\boxed{42}.",
+        "Maybe \\boxed{7}? No: 6 * 7 = 42.<|end_think|>The answer is \\boxed{42}.",
+        "First guess: \\boxed 7$. Checking, 6 * 7 = 42, so \\boxed{42}",
+        "First guess: \\boxed{7}. Checking, 6 * 7 = 42, so $\\boxed 42$",
+    ],
+)
+@pytest.mark.parametrize("grade", BOXED_GRADERS.values(), ids=BOXED_GRADERS.keys())
+def test_boxed_answer_is_the_final_answers_last_box(grade, response):
+    assert grade("42", response).reward == 1
+
+
+@pytest.mark.parametrize("grade", BOXED_GRADERS.values(), ids=BOXED_GRADERS.keys())
+def test_earlier_box_is_not_the_answer(grade):
+    assert grade("42", "Maybe \\boxed 42$ is it. No: 6 * 7 = 42 is wrong, so \\boxed{7}").reward == 0
+
+
+@pytest.mark.parametrize("grade", BOXED_GRADERS.values(), ids=BOXED_GRADERS.keys())
+def test_box_inside_reasoning_is_not_an_answer(grade):
+    assert grade("42", "Maybe \\boxed{42}? No, 6 * 7 is not it.</think>The answer is 7.").reward == 0
+
+
 @pytest.mark.parametrize("scorer", sorted(DEPENDENCIES))
 def test_scorer_package_ships_every_module_its_files_import(scorer):
     # main.py imports each scorer's module only when that scorer runs, so it is not checked here.
@@ -153,3 +233,20 @@ def test_scorer_package_ships_every_module_its_files_import(scorer):
             if isinstance(node, ast.ImportFrom) and node.level == 1:
                 for name in [node.module] if node.module else [alias.name for alias in node.names]:
                     assert str(package / (name.replace(".", "/") + ".py")) in shipped, f"{path} imports {name}"
+
+
+def test_judged_olympiad_sends_an_unmatched_boxed_answer_to_the_supplied_judge(judge_server, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv(BASE_URL_ENV, f"http://127.0.0.1:{judge_server.server_port}/v1")
+    monkeypatch.setenv(MODEL_ENV, "fixture-judge")
+    judge = JudgeSpec(
+        references=("1/2",),
+        rubric=RUBRIC_LABELS,
+        exact_gate=False,
+        prompt_template="Reference: {reference}\nCandidate: {candidate}",
+        label_scores={"PASS": 1.0, "FAIL": 0.0},
+    )
+    verdict = score("olympiad", {"expected": ["1/2"], "judged": True}, r"The answer is \boxed{one half}", judge)
+    assert (verdict.reward, verdict.detail["method"], verdict.detail["extracted"]) == (1.0, "llm_judge", "one half")
+    [request] = judge_server.requests
+    assert request["messages"][-1]["content"] == "Reference: 1/2\nCandidate: one half"

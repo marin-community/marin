@@ -54,8 +54,9 @@ uv run python -m experiments.mlx_export.pipeline \
 
 The graph binds prompts, the bf16 golden reference, the converted model, the MLX logprob dump,
 and the parity report. The golden stage waits for the Iris job to succeed before downloading its
-small JSON output. The remote prefix must be in the GPU cluster's bucket; private models need
-`HF_TOKEN`, and the download needs CoreWeave S3 credentials. Size `--gpus` to fit the bf16 weights
+small JSON output. Use the GPU cluster's bucket for the remote prefix. For a private model,
+provide an `HF_TOKEN` file. To download the result locally, use
+[temporary CoreWeave S3 access](../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts). Size `--gpus` to fit the bf16 weights
 on one node. Conversion and scoring use this directory's frozen Mac environment.
 
 Use a new `--version` after changing the code, prompt fixture, dependency lock, or vLLM release.
