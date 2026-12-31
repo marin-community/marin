@@ -51,6 +51,12 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    defect_keys: frozenset[str] = frozenset()
+    """Published task ids this release cannot grade, pinned from an audit of their own reference.
+
+    ``expected_rows`` counts the gradeable rows. Every pinned key must still be in the published
+    cohort, so a moved pin fails here instead of silently admitting a defective task.
+    """
 
     @property
     def dataset(self) -> SourceReference:
@@ -71,20 +77,24 @@ ReadTask = Callable[[str], TaskSpec]
 
 
 def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.model_validate_json) -> str:
-    """Download a cohort published as canonical task specs, validating every row.
+    """Download a cohort published as canonical task specs, validating the rows it admits.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
     explicit nulls are dropped by the schema upgrade. A source whose published rows need more
     than that supplies its own ``read_task``; the recorded hash still covers the published
-    document. A cohort whose size differs from the recorded count fails here: admitting it would
-    put tasks into training the published cohort never held.
+    document. A pinned defect is read but not admitted or counted, and a cohort whose size differs
+    from the recorded count fails here: admitting it would put tasks into training the published
+    cohort never held.
     """
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
     )
     seen = set()
+    absent = set(config.defect_keys)
     for row in _table_rows(local):
         task = read_task(row[TASK_SPEC_COLUMN])
+        if pinned_defect(task.id, config, absent):
+            continue
         if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
             raise ValueError(f"Published task differs from its recorded hash: {task.id}")
         if task.id in seen:
@@ -93,9 +103,24 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.mode
         reason = missing_environment(task)
         if reason is not None:
             raise ValueError(f"{task.id}: {reason}")
+    require_defects_pinned(config, absent)
     if len(seen) != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {len(seen)} rows, expected {config.expected_rows}")
     return str(local)
+
+
+def pinned_defect(task_id: str, config: PrebuiltCohort, absent: set[str]) -> bool:
+    """Whether the task is one the cohort pins as defective, dropping it from the outstanding pins."""
+    if task_id not in config.defect_keys:
+        return False
+    absent.discard(task_id)
+    return True
+
+
+def require_defects_pinned(config: PrebuiltCohort, absent: set[str]) -> None:
+    """Fail when the cohort no longer holds a task this source pins as defective."""
+    if absent:
+        raise ValueError(f"{config.repo}@{config.revision} no longer holds the pinned defective tasks {sorted(absent)}")
 
 
 def import_cohort(config: PrebuiltCohort) -> str:
@@ -103,22 +128,27 @@ def import_cohort(config: PrebuiltCohort) -> str:
 
     A row without a usable environment, or a cohort whose size differs from the
     recorded count, fails here: admitting it would put tasks into training that the
-    published cohort never qualified.
+    published cohort never qualified. A pinned defective key is counted out of the population
+    before its runtime and environment checks, and must still be present in the cohort.
     """
     local = Path(
         hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
     )
     row_count = 0
+    absent = set(config.defect_keys)
     for row in _table_rows(local):
-        row_count += 1
         # A lowered row is the rollout envelope: the task spec plus its machine shapes.
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
+        if pinned_defect(lowered.task.id, config, absent):
+            continue
+        row_count += 1
         if not envelope.get("runtime"):
             raise ValueError(f"{row['path']}: envelope carries no runtime machines")
         reason = missing_environment(lowered.task)
         if reason is not None:
             raise ValueError(f"{row['path']}: {reason}")
+    require_defects_pinned(config, absent)
     if row_count != config.expected_rows:
         raise ValueError(f"{config.repo}@{config.revision} has {row_count} rows, expected {config.expected_rows}")
     return str(local)
@@ -142,19 +172,33 @@ def _qualified_name(function: Callable) -> str:
     return f"{function.__module__}.{function.__qualname__}"
 
 
-def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
-    """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
+def _lowered_task(row: dict) -> TaskSpec:
+    return LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task
+
+
+def _admitted_rows(
+    local: Path, config: PrebuiltCohort, decode: Callable[[dict], TaskSpec]
+) -> Iterator[tuple[TaskSpec, dict]]:
+    """The cohort's gradeable rows, each decoded to its task and without the pinned defects."""
+    absent = set(config.defect_keys)
     for row in _table_rows(local):
-        yield LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"]
+        task = decode(row)
+        if pinned_defect(task.id, config, absent):
+            continue
+        yield task, row
+    require_defects_pinned(config, absent)
 
 
-def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
-    """Each canonical task spec, with the package path it was published from if the cohort records one.
+def _lowered_rows(local: Path, config: PrebuiltCohort) -> Iterator[tuple[TaskSpec, str | None]]:
+    """The lowered envelopes' tasks, with the package path each was published from."""
+    for task, row in _admitted_rows(local, config, _lowered_task):
+        yield task, row["path"]
 
-    ``canonical_cohort`` already validated the rows under the admission predicates.
-    """
-    for row in _table_rows(local):
-        yield read_task(row[TASK_SPEC_COLUMN]), row.get("path")
+
+def _canonical_rows(local: Path, config: PrebuiltCohort, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
+    """Each canonical task spec, with the package path it was published from if the cohort records one."""
+    for task, row in _admitted_rows(local, config, lambda row: read_task(row[TASK_SPEC_COLUMN])):
+        yield task, row.get("path")
 
 
 def _table_rows(local: Path) -> Iterator[dict]:
@@ -186,10 +230,14 @@ def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
     import_cohort_rows: Callable[[PrebuiltCohort], str],
-    read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]],
+    read_rows: Callable[[Path, PrebuiltCohort], Iterator[tuple[TaskSpec, str | None]]],
     reader: str,
 ) -> ArtifactStep[CampaignArtifact]:
-    """Read the published cohort back and admit its tasks."""
+    """Read the published cohort back and admit its tasks.
+
+    The advertised ``tasks`` output is the published file, kept as the artifact's input; the
+    admitted rows, without the pinned defects, are the ``normalize`` and ``final`` parquet views.
+    """
     if EXCLUDED_TAG in source.info.tags:
         raise ValueError(f"Published cohort is excluded pending qualification: {source.name}")
     config = source.config
@@ -211,7 +259,7 @@ def _prebuilt_artifact(
         for path in (normalized, final):
             path.parent.mkdirs(exist_ok=True)
         with normalized.open("wb") as handle, pq.ParquetWriter(handle, NORMALIZED_SCHEMA) as writer:
-            for batch in itertools.batched(read_rows(local), ROW_BATCH):
+            for batch in itertools.batched(read_rows(local, invocation.cohort), ROW_BATCH):
                 rows = [normalization_columns(task.id, task.source, task, None, (), path) for task, path in batch]
                 writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
                 admitted += len(rows)
