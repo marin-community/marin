@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 from dataclasses import replace
 
 import equinox as eqx
@@ -114,6 +115,31 @@ def test_generate_decodes_through_short_context_limit(max_rounds):
         params = SeqDecodingParams.default()
         result = engine.generate([Request([1], request_id=0, decode_params=params, n_generations=1)])
     assert result.tokens == [[3] * 9]
+
+
+def test_trace_prefill_with_more_packed_tokens_than_one_sequence(tmp_path):
+    mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
+    with hax.partitioning.set_mesh(mesh):
+        engine = InferenceEngine.from_model_with_config(
+            model=DummyModel(vocab_size=10),  # type: ignore
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=8,
+                page_size=4,
+                max_pages=8,
+                max_seqs=4,
+                max_seqs_in_prefill=2,
+                max_prefill_size=12,
+                max_queued_tokens=8,
+            ),
+        )
+        engine.write_kernel_jaxprs(str(tmp_path), log_artifacts=False)
+
+    with gzip.open(tmp_path / "run_prefill.hlo.txt.gz", "rt") as stream:
+        signature = next(line for line in stream if "func.func public @main(" in line)
+    # Only the prompt buffer has one row per primary request and one column per sequence token.
+    inputs = signature.partition(") ->")[0]
+    assert inputs.count(": tensor<2x8xi32>") == 1
 
 
 def test_generate_admits_waiting_requests_with_reused_pages():

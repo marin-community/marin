@@ -421,6 +421,7 @@ class PrefillWork(eqx.Module):
     prompt_tokens: ht.i32[NamedArray, "seq position"]  # type: ignore[name-defined]
     prompt_lengths: ht.i32[NamedArray, "seq"]  # type: ignore[name-defined]
     seq_params: SeqDecodingParams
+    prompt_rows: ht.i32[NamedArray, "seq"]  # type: ignore[name-defined]
     cached_pages: NamedArray | None = None
 
 
@@ -643,9 +644,10 @@ def _apply_prefill_work(gen_state: GenState, work: PrefillWork) -> tuple[GenStat
                 decode_state = dataclasses.replace(
                     decode_state, page_table=dataclasses.replace(table, page_ref_counts=refs)
                 )
+            prompt_row = work.prompt_rows.array[i]
             decode_state = decode_state.assign_seq(
                 local_slot_id=slot,
-                tokens=work.prompt_tokens["seq", i],
+                tokens=work.prompt_tokens["seq", prompt_row],
                 seq_len=work.prompt_lengths.array[i].astype(jnp.int32),
                 kv_pages=pages,
                 page_indices=pages,
@@ -1300,6 +1302,10 @@ class InferenceEngine:
         self.gen_state, outputs = new_state
         return outputs
 
+    def _prompt_token_shape(self) -> tuple[int, int]:
+        state = self.gen_state.decode_state
+        return min(state.max_seqs, self.config.max_seqs_in_prefill), state.max_tokens
+
     def _prefill_prompts(
         self,
         requests: Sequence[Request],
@@ -1310,7 +1316,6 @@ class InferenceEngine:
         decode_state = self.gen_state.decode_state
         max_seqs_in_prefill = self.config.max_seqs_in_prefill
         max_prefill_size = self.config.max_prefill_size or self.model.Pos.size
-        max_seq_len = decode_state.tokens.axis_size("position")
         max_slots = decode_state.max_seqs
 
         queue_tokens = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)
@@ -1319,7 +1324,8 @@ class InferenceEngine:
 
         work_slot_ids = np.full((max_slots,), INVALID, dtype=np.int32)
         clone_targets = np.full((max_slots,), INVALID, dtype=np.int32)
-        prompt_tokens = np.full((max_slots, max_seq_len), INVALID, dtype=np.int32)
+        prompt_rows = np.full((max_slots,), INVALID, dtype=np.int32)
+        prompt_tokens = np.full(self._prompt_token_shape(), INVALID, dtype=np.int32)
         prompt_lengths = np.zeros((max_slots,), dtype=np.int32)
 
         prefix_pages = None
@@ -1403,7 +1409,8 @@ class InferenceEngine:
             work_slot_ids[prefill_idx] = slot_id
             clone_targets[prefill_idx] = INVALID
             prompt_lengths[prefill_idx] = len(seq_tokens)
-            prompt_tokens[prefill_idx, : len(seq_tokens)] = this_tokens
+            prompt_rows[prefill_idx] = num_primary
+            prompt_tokens[num_primary, : len(seq_tokens)] = this_tokens
 
             max_num_tokens[prefill_idx] = min(int(seq_params.max_num_tokens), self.config.max_seq_len)
             temperatures[prefill_idx] = np.asarray(seq_params.temperature, dtype=np.float32).item()
@@ -1477,6 +1484,7 @@ class InferenceEngine:
             clone_targets=hax.named(jnp.asarray(clone_targets, dtype=jnp.int32), axis="seq"),
             prompt_tokens=hax.named(jnp.asarray(prompt_tokens, dtype=jnp.int32), axis=("seq", "position")),
             prompt_lengths=hax.named(jnp.asarray(prompt_lengths, dtype=jnp.int32), axis="seq"),
+            prompt_rows=hax.named(jnp.asarray(prompt_rows), axis="seq"),
             cached_pages=None if prefix_pages is None else hax.named(jnp.asarray(prefix_pages), ("seq", "page")),
             seq_params=SeqDecodingParams(
                 max_num_tokens=jnp.asarray(max_num_tokens, dtype=jnp.int32),
@@ -1679,7 +1687,7 @@ class InferenceEngine:
             f.write(traced.lower().as_text())
 
         def _create_dummy_work():
-            max_slots = self.config.max_seqs_in_prefill
+            max_slots = self.gen_state.decode_state.max_seqs
             max_len = self.config.max_prefill_size
             prefill_queue = TokenQueue(
                 queued_tokens=hax.zeros({"position": max_len}, dtype=jnp.int32),
@@ -1693,8 +1701,9 @@ class InferenceEngine:
                 new_num_seqs=jnp.array(0, dtype=jnp.int32),
                 new_slot_ids=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
                 clone_targets=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
-                prompt_tokens=hax.zeros({"seq": max_slots, "position": max_len}, dtype=jnp.int32),
+                prompt_tokens=hax.named(jnp.zeros(self._prompt_token_shape(), dtype=jnp.int32), ("seq", "position")),
                 prompt_lengths=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
+                prompt_rows=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
                 seq_params=SeqDecodingParams(
                     max_num_tokens=jnp.zeros(max_slots, dtype=jnp.int32),
                     stop_tokens=None,
