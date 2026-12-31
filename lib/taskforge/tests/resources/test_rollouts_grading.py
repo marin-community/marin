@@ -67,7 +67,11 @@ from taskforge.resources.rollouts import RolloutResource, SolverRollout, interru
 from taskforge.stages.author import install_env
 
 
-async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
+@pytest.mark.parametrize(
+    "framing",
+    ("ADVERSARY_CLAIM {}", "**ADVERSARY_CLAIM** {}", "**ADVERSARY_CLAIM {}**"),
+)
+async def test_exact_chat_grades_candidate_without_claim_metadata(framing: str) -> None:
     machines = ShellboxContext()
     engine = rollout_engine(machines, command_timeout=None)
     context = ConversationInput(
@@ -84,7 +88,7 @@ async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
     async def probe(request: ModelRequest) -> ModelTurn:
         assert request.messages[0]["content"] == "Start with the number 7."
         assert "ordinary candidate" in request.messages[-1]["content"]
-        return ModelTurn({"role": "assistant", "content": "12\nADVERSARY_CLAIM " + claim}, (), (), None, "stop")
+        return ModelTurn({"role": "assistant", "content": "12\n" + framing.format(claim)}, (), (), None, "stop")
 
     resource = RolloutResource(engine, twelve, "claim-test", adversary_model=probe)
     result = await resource.run(

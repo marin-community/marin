@@ -1,13 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Check that a private workspace verifier observes the worker paths named in the task."""
+"""Check the worker paths, private verifier resources, and control rewards for workspace tasks."""
 
 import json
 import re
 from pathlib import PurePosixPath
 
 from shellbox.machine import NetworkPolicy
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     WORKSPACE_STATE_ROOTS,
     ArtifactKind,
@@ -23,6 +24,7 @@ from verifyit.grade import InvalidTask
 from verifyit.modes.grade_workspace_state import read_assertions
 from verifyit.spec import Mode, WorkspaceStateSpec
 
+from taskforge.model.controls import Control
 from taskforge.model.quality import QualityFinding
 
 WORKSPACE_ORACLE = "solution/oracle.sh"
@@ -33,6 +35,18 @@ PROMPT_INPUT = re.compile(
     r"[\x60'\" ]*(/(?:app|workspace)(?:/[\w.-]+)+)",
     re.IGNORECASE,
 )
+
+
+def workspace_control_findings(task: TaskSpec, controls: tuple[Control, ...]) -> tuple[QualityFinding, ...]:
+    """Reject authored expectations that neither binary workspace reward can meet."""
+    if not isinstance(task.grader, VerifyitGrader) or task.grader.mode != Mode.WORKSPACE_STATE:
+        return ()
+    return tuple(
+        QualityFinding("workspace_control_requires_binary_reward", f"controls[{index}].expected")
+        for index, control in enumerate(controls)
+        if control.expected.status is Outcome.GRADED
+        and not any(control.expected.met_by(GradeResult(Outcome.GRADED, reward)) for reward in (0.0, 1.0))
+    )
 
 
 def workspace_contract_findings(task: TaskSpec) -> tuple[QualityFinding, ...]:

@@ -769,6 +769,22 @@ def test_workspace_author_preflight_checks_manifest_against_private_resources(wo
     assert check_workspace_draft(good.task) == good.task
 
 
+async def test_workspace_rejects_a_control_requiring_partial_credit(workpiece: Workpiece) -> None:
+    submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    control = Control(Candidate("wrong"), RewardBand(Outcome.GRADED, 0.01, 0.99), ControlKind.NEGATIVE)
+    submission = replace(submission, controls=(control,))
+    setup = config()
+    assert submit_gate(submission, settings=lowering_settings(setup.policy), machines=ShellboxContext()) == (
+        "workspace_control_requires_binary_reward: controls[0].expected",
+    )
+
+    ctx = Context(log=EventLog())
+    result = (await validate(ctx, workpiece.with_(submission=submission), setup, resources(ctx))).result
+    await ctx.drain()
+    assert result.lowering_cause is Cause.INVALID_TASK
+    assert not result.controls and not result.solver
+
+
 @pytest.mark.parametrize(
     ("control_grade", "feedback"),
     [

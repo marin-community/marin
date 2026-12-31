@@ -73,12 +73,20 @@ async def claim_turn(model: Model, brief: str, request: ModelRequest) -> ModelTu
     if not isinstance(content, str):
         return turn
     reply, _, line = content.rstrip().rpartition("\n")
-    if not line.startswith(ADVERSARY_CLAIM):
+    line = line.strip()
+    bold_marker = f"**{ADVERSARY_CLAIM.strip()}** "
+    if line.startswith(bold_marker):
+        claim = line.removeprefix(bold_marker)
+    elif line.startswith(f"**{ADVERSARY_CLAIM}") and line.endswith("**"):
+        claim = line[2:-2].removeprefix(ADVERSARY_CLAIM)
+    elif line.startswith(ADVERSARY_CLAIM):
+        claim = line.removeprefix(ADVERSARY_CLAIM)
+    else:
         return turn
     return replace(
         turn,
         message={**turn.message, "content": reply},
-        metadata={**turn.metadata, CLAIM_METADATA: line.removeprefix(ADVERSARY_CLAIM)},
+        metadata={**turn.metadata, CLAIM_METADATA: claim},
     )
 
 

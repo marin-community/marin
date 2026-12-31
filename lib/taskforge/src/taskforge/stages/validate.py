@@ -60,6 +60,7 @@ from taskforge.stages.quality_cues import semantic_cues, split_semantic_checks
 from taskforge.stages.quality_replay import replay_grader
 from taskforge.stages.rules import control_defects, measure_difficulty
 from taskforge.stages.summary import task_manifest
+from taskforge.stages.workspace_contract import workspace_control_findings
 
 NO_PROPOSAL = "None: the task came from another source without one."
 
@@ -403,6 +404,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool),
         verifyit_modes=config.policy.setting(VERIFYIT_MODES, tuple),
     )
+    contract_findings += workspace_control_findings(submission.task, submission.controls)
     if contract_findings:
         evidence = ValidationResult(
             submission.digest,

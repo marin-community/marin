@@ -86,7 +86,7 @@ from taskforge.stages.quality_contract import (
     prepare_short_answer_draft,
 )
 from taskforge.stages.rules import default_review
-from taskforge.stages.workspace_contract import workspace_contract_findings
+from taskforge.stages.workspace_contract import workspace_contract_findings, workspace_control_findings
 
 HOSTED_JUDGE_URL = "judge.hosted_base_url"
 
@@ -318,6 +318,8 @@ def submit_gate(
 ) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
+    if findings := workspace_control_findings(submission.task, submission.controls):
+        return tuple(f"{finding.rule}: {finding.location}" for finding in findings)
     try:
         lower(submission.task, settings, machines, engine=engine)
     except InvalidTaskSpec as error:
