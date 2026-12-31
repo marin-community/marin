@@ -22,10 +22,18 @@ cd "$WORKDIR" || {
   exit 1
 }
 git config --global --add safe.directory "$WORKDIR" >/dev/null 2>&1 || true
+# Images built as root keep root-owned index and reflog files; the grading user only needs to read
+# the tree and write the patches this wrapper applies, so every call pins the safe-directory.
+GIT="git -c safe.directory=$WORKDIR -c core.logAllRefUpdates=false"
 
 if [ ! -s "$PATCH" ]; then
-  echo "the submitted patch is empty" >&2
-  exit 1
+  # A graded submission must change something. The environment-profiling control asks for an empty
+  # submission deliberately, to prove the row's tests fail without its fix, and sets this flag.
+  if [ "${MENV_ALLOW_EMPTY:-0}" != "1" ]; then
+    echo "the submitted patch is empty" >&2
+    exit 1
+  fi
+  echo "empty submission accepted for the profiling control"
 fi
 size=$(wc -c <"$PATCH")
 if [ "$size" -gt "$MAX_SUBMITTED_SIZE" ]; then
@@ -33,9 +41,9 @@ if [ "$size" -gt "$MAX_SUBMITTED_SIZE" ]; then
   exit 1
 fi
 
-git reset -q
-git update-index -q --refresh
-if ! git apply --verbose --whitespace=nowarn "$PATCH"; then
+$GIT reset -q
+$GIT update-index -q --refresh
+if ! $GIT apply --verbose --whitespace=nowarn "$PATCH"; then
   echo "FAILED: the submitted patch does not apply" >&2
   exit 1
 fi
