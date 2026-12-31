@@ -204,12 +204,13 @@ INCOMPLETE_TOOL_CALL = json.dumps(
     "stream",
     [
         {"content": "partial", "finish": "abort"},
+        {"content": "partial", "finish": "error"},
         {"content": "partial", "raw_payload": "{not json"},
         {"content": "partial", "raw_payload": '{"error": {"message": "engine died", "code": 500}}'},
         {"content": "partial", "raw_payload": ORPHAN_TOOL_DELTA},
         {"content": "partial", "raw_payload": INCOMPLETE_TOOL_CALL},
     ],
-    ids=["abort", "malformed", "error-event", "orphan-tool-delta", "incomplete-tool-call"],
+    ids=["abort", "error-finish", "malformed", "error-event", "orphan-tool-delta", "incomplete-tool-call"],
 )
 def test_aborted_malformed_or_errored_stream_is_retried(fake_glm: FakeGlm, run: Run, stream: dict[str, str]) -> None:
     fake_glm.stream(
