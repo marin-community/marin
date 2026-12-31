@@ -40,18 +40,9 @@ def compile_statement(key: str, source: str, lean: str, lean_path: str) -> Refer
 
 
 def compile_statements(statements: dict[str, str], lean: str, lean_path: str, jobs: int) -> list[ReferenceResult]:
-    """Every statement's result, ``jobs`` compiles at a time, in key order."""
+    """Every statement's result, ``jobs`` compiles at a time, in the order given."""
     with ThreadPoolExecutor(jobs) as pool:
         return list(pool.map(lambda item: compile_statement(item[0], item[1], lean, lean_path), statements.items()))
-
-
-def summarize(results: Sequence[ReferenceResult], sources: dict[str, str]) -> dict[str, dict[str, int]]:
-    """The number of statements in each outcome, by pool source."""
-    summary: dict[str, dict[str, int]] = {}
-    for result in results:
-        counts = summary.setdefault(sources[result.key], {})
-        counts[result.outcome] = counts.get(result.outcome, 0) + 1
-    return summary
 
 
 def identifiers(results: Sequence[ReferenceResult]) -> dict[str, int]:

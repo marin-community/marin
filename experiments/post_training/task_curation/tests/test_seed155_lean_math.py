@@ -10,6 +10,9 @@ from experiments.post_training.task_curation.datasets import seed155_lean_math
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.sources import all_sources
 
+PROOFNET_FUZZED_TASKS = 69
+"""Tasks the pinned ProofNet fuzzed release publishes, before the two compile-verified defects."""
+
 
 def test_lean_math_sources_bind_pinned_full_releases_and_license_receipts():
     declared = all_sources()

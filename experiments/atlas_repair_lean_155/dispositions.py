@@ -25,7 +25,7 @@ class Disposition(StrEnum):
     """What a key needs before the ``#155`` pool can grade it."""
 
     READY = "ready"
-    """The pool statement and the canonical reference both compile: the pool row needs a grader, nothing else."""
+    """The pool row carries a grader and its frozen statement compiles: it can be graded as it stands."""
     REBUILD = "rebuild"
     """The pool's frozen statement does not compile, but the canonical reference does: rebuild the pool row."""
     SOURCE_DEFECT = "source_defect"
@@ -118,7 +118,7 @@ def join(pool_document: dict, cohort_document: dict) -> list[KeyDisposition]:
 
 
 def manifest(joined: list[KeyDisposition], pool_document: dict, cohort_document: dict) -> dict:
-    """The handoff document: the counts, the four key lists and every row's evidence."""
+    """The handoff document: the counts, one key list per disposition, and every row's evidence."""
     counts = Counter(entry.disposition for entry in joined)
     by_source: dict[str, Counter] = {}
     for entry in joined:

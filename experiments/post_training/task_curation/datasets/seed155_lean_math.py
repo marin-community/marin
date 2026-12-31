@@ -192,7 +192,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 " open-athena/seed155-marcusm117-proofnet-verified-fuzzed@8d6acf38418b5ad6473fa09c41b5cb5e6af02213."
             ),
             "open-athena/seed155-marcusm117-proofnet-verified-fuzzed",
-            "8d6acf38418b5ad6473fa09c41b5cb5e6af02213",
+            proofnet_fuzzed_defects.REVISION,
             69 - len(proofnet_fuzzed_defects.DEFECTS),
             "aff1be81cf267db22309c56ddb082a3fd040ef0b35f8fb40073ddcb8df8813c2",
             ["apache-2.0"],

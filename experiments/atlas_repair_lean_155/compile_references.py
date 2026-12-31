@@ -139,7 +139,7 @@ def compile_reference(key: str, contract: dict, lean: str, lean_path: str) -> Re
 
 
 def compile_references(contracts: dict[str, dict], lean: str, lean_path: str, jobs: int) -> list[ReferenceResult]:
-    """Every contract's result, ``jobs`` compiles at a time, in key order."""
+    """Every contract's result, ``jobs`` compiles at a time, in the order given."""
     with ThreadPoolExecutor(jobs) as pool:
         return list(pool.map(lambda item: compile_reference(item[0], item[1], lean, lean_path), contracts.items()))
 

@@ -111,6 +111,8 @@ def pool_row(row: dict) -> PoolRow:
     """``row`` reduced to its audit facts. A row without a readable ``TaskSpec`` carries no contract."""
     task, error = _task(row.get("task_spec"))
     contract = contract_of(task) if task is not None else resources_contract(row)
+    if contract is None and str(row.get(VERIFIER_RESOURCES_COLUMN) or "").strip() and error is None:
+        error = "unreadable_verifier_resources"
     return PoolRow(
         task_id=str(row["TASK_ID"]),
         pool_task_key=str(row["POOL_TASK_KEY"]),

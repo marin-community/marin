@@ -22,11 +22,9 @@ DEFECTS_FILE = Path(__file__).resolve().parent / "proofnet_fuzzed_defects.json"
 
 DOCUMENT = json.loads(DEFECTS_FILE.read_text())
 
-RELEASE = DOCUMENT["checked"]["release"]
 REVISION = DOCUMENT["checked"]["revision"]
+"""The release revision these verdicts were taken at: the declaration pins the cohort to it, so a
+revision bump cannot keep a stale defect list."""
 
 DEFECTS: dict[str, str] = {entry["key"]: entry["reason"] for entry in DOCUMENT["defects"]}
 """Each defective task id, with the fault that keeps its frozen statement from compiling."""
-
-DETAILS: dict[str, str] = {entry["key"]: entry["detail"] for entry in DOCUMENT["defects"]}
-"""The compiler's own diagnostic per defective task, for the record rather than for the admission."""
