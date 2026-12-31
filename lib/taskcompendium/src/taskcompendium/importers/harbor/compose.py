@@ -176,7 +176,7 @@ def _build_recipe(build: str | BuildRecipe | None) -> BuildRecipe | None:
     literal = sorted(name for name, value in recipe.args.items() if _WHOLE_TEMPLATE.fullmatch(value) is None)
     if literal:
         raise UnsupportedHarborFeature(f"Compose build arguments {', '.join(literal)} set a literal value")
-    return recipe
+    return BuildRecipe(context=recipe.context, dockerfile=recipe.dockerfile)
 
 
 def _readiness(healthcheck: ComposeHealthcheck | None) -> ReadinessRequirement | None:
