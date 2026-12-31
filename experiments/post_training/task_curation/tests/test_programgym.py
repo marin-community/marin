@@ -19,6 +19,12 @@ schema_version = "1.3"
 timeout_sec = 900.0
 environment_mode = "separate"
 
+[verifier.environment]
+cpus = 8
+memory_mb = 16384
+storage_mb = 30720
+workdir = "/workspace"
+
 [agent]
 timeout_sec = 7200.0
 network_mode = "allowlist"

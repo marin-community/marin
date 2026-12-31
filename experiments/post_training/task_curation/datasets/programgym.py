@@ -17,9 +17,10 @@ fetches anything, and every package-manager instruction lives in the two Dockerf
 traffic stays at image build time. The packages' Compose ``build`` mappings pass only host-templated
 ProgramGym mirror settings, and the Dockerfiles declare the same values as their own ``ARG`` defaults.
 
-The converter therefore rewrites both declarations to ``no-network`` before lowering, which keeps the
-agent offline with the shipped binary and grades on a separate verifier that is offline too. A package
-that allowlists a host its own work needs is deferred instead, because that access cannot be lowered.
+The converter therefore rewrites every phase's network declaration to ``no-network`` before lowering,
+which keeps the agent offline with the shipped binary and grades on a separate verifier that is
+offline too. A package that allowlists a host its own work needs is deferred instead, because that
+access cannot be lowered.
 """
 
 import tomllib
@@ -44,18 +45,33 @@ ALLOWLIST_REASON = "agent_allowlist_hosts"
 """Why a package that allowlists task-relevant hosts is deferred: the machines cannot express it."""
 
 
-def _offline_network(config: dict[str, Any]) -> str | None:
-    """Rewrite the agent and environment network declarations to offline; return a rejection reason."""
-    agent = config.setdefault("agent", {})
-    hosts = {str(host) for host in agent.pop(ALLOWLIST_KEY, ())}
-    if agent.get("network_mode") == NetworkMode.ALLOWLIST:
-        if not hosts <= AGENT_API_HOSTS:
-            return f"agent allowlist names {', '.join(sorted(hosts - AGENT_API_HOSTS))}"
-        agent["network_mode"] = NetworkMode.NO_NETWORK.value
-    environment = config.setdefault("environment", {})
-    if environment.get("network_mode") in (NetworkMode.ALLOWLIST, NetworkMode.PUBLIC):
-        environment["network_mode"] = NetworkMode.NO_NETWORK.value
+def _offline_section(section: dict[str, Any] | None, name: str) -> str | None:
+    """Set one phase's network declaration to offline; return a rejection reason for an unusable allowlist."""
+    if section is None:
+        return None
+    hosts = {str(host) for host in section.pop(ALLOWLIST_KEY, ())}
+    if section.get("network_mode") == NetworkMode.ALLOWLIST and not hosts <= AGENT_API_HOSTS:
+        return f"{name} allowlist names {', '.join(sorted(hosts - AGENT_API_HOSTS))}"
+    section["network_mode"] = NetworkMode.NO_NETWORK.value
+    if "allow_internet" in section:
+        section["allow_internet"] = False
     return None
+
+
+def _offline_network(config: dict[str, Any]) -> str | None:
+    """Rewrite the agent, environment and verifier network declarations to offline.
+
+    Harbor's default policy is public, so a verifier environment that declares none is rewritten too;
+    only a table the package already has is touched, because declaring ``[verifier.environment]``
+    would turn a shared verifier into a separate machine.
+    """
+    reasons = (
+        _offline_section(config.get("agent"), "agent"),
+        _offline_section(config.get("environment"), "environment"),
+        _offline_section(config.get("verifier"), "verifier"),
+        _offline_section((config.get("verifier") or {}).get("environment"), "verifier.environment"),
+    )
+    return next((reason for reason in reasons if reason is not None), None)
 
 
 def lower_offline(directory: Path, row: RawRow) -> TaskSpec | ImportRejection:
