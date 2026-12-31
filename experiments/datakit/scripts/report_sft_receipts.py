@@ -36,6 +36,7 @@ DEFAULT_AUDIT = (
 )
 ROW_PREFIX = "SFT-RECEIPT "
 STALE_PREFIX = "SFT-RECEIPT-STALE "
+SUPERSEDED_PREFIX = "SFT-RECEIPT-SUPERSEDED "
 SUMMARY_PREFIX = "SFT-RECEIPT-SUMMARY "
 UNDER_WEIGHT_RATIO = 0.5
 """A receipt measuring less than this share of its source's rough token count is reported."""
@@ -79,18 +80,24 @@ def stored_receipts(prefix: str) -> dict[str, list[StoredReceipt]]:
     return found
 
 
-def live_receipts(prefix: str) -> tuple[dict[str, StoredReceipt], dict[str, list[str]]]:
+def live_receipts(
+    prefix: str, *, accepted_implementations: frozenset[str] = frozenset()
+) -> tuple[dict[str, StoredReceipt], dict[str, list[str]], dict[str, list[str]]]:
     """The receipt each source's current pipeline wrote, and the sources that only hold older ones.
 
     A registered source's receipt is the one its declaration pins. An unregistered source
-    is live only when exactly one receipt under *prefix* was written by the current
-    implementation; an earlier attempt's receipt is evidence for code the tree no longer
-    carries, so it is reported beside the source rather than served as its registration.
+    serves the newest receipt an eligible implementation wrote: a re-registration
+    supersedes the attempt before it, and an attempt from code the tree no longer carries
+    is reported beside the source rather than served as its registration.
+    ``accepted_implementations`` names an earlier implementation whose receipts this lane
+    has established measure the same evidence, which is what a change confined to code
+    that computes the same numbers for the source leaves behind.
     """
     registrations = all_sft_registrations()
-    current = qualification_implementation_sha256()
+    eligible = {qualification_implementation_sha256(), *accepted_implementations}
     live: dict[str, StoredReceipt] = {}
     stale: dict[str, list[str]] = {}
+    superseded_receipts: dict[str, list[str]] = {}
     for name, stored in stored_receipts(prefix).items():
         if name in registrations:
             declared = registrations[name].receipt_uri
@@ -99,12 +106,16 @@ def live_receipts(prefix: str) -> tuple[dict[str, StoredReceipt], dict[str, list
                 uri=declared, receipt=SftPreparationReceipt.model_validate_json(StoragePath(declared).read_bytes())
             )
             continue
-        newest = [candidate for candidate in stored if candidate.receipt.implementation_sha256 == current]
-        if len(newest) == 1:
-            live[name] = newest[0]
-        else:
+        candidates = [candidate for candidate in stored if candidate.receipt.implementation_sha256 in eligible]
+        if not candidates:
             stale[name] = sorted(candidate.uri for candidate in stored)
-    return live, stale
+            continue
+        newest = max(candidates, key=lambda candidate: candidate.receipt.completed_at)
+        live[name] = newest
+        superseded = [candidate.uri for candidate in candidates if candidate.uri != newest.uri]
+        if superseded:
+            superseded_receipts[name] = sorted(superseded)
+    return live, stale, superseded_receipts
 
 
 def receipt_row(name: str, stored: StoredReceipt, audit: dict[str, Any], registered: bool) -> dict[str, Any]:
@@ -132,6 +143,11 @@ def receipt_row(name: str, stored: StoredReceipt, audit: dict[str, Any], registe
         "duplicate_dropped_rows": receipt.duplicate_dropped_rows,
         "training_tokens": receipt.training_tokens,
         "supervised_tokens": receipt.supervised_tokens,
+        # The Atlas row an admitted source serves must state a content review, so a
+        # declaration cannot rest on a receipt that carries none.
+        "qc_verdict": str(receipt.qc.verdict) if receipt.qc is not None else None,
+        "qc_reviewed": receipt.qc.reviewed if receipt.qc is not None else None,
+        "qc_inconclusive": receipt.qc.inconclusive_count if receipt.qc is not None else None,
         "rough_token_count_b": source.rough_token_count_b,
         "share_of_rough_tokens": round(receipt.training_tokens / declared, 3) if declared else None,
     }
@@ -142,12 +158,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit", default=DEFAULT_AUDIT, help="Archive the pinned-card license audit wrote.")
     parser.add_argument("--receipt-prefix", default=SFT_RECEIPT_PREFIX)
     parser.add_argument("--sources", nargs="*", help="Registry sources to report; defaults to every receipt found.")
+    parser.add_argument(
+        "--accept-implementation",
+        nargs="*",
+        default=[],
+        help="Earlier implementation digests whose receipts measure the same evidence as this tree",
+    )
     args = parser.parse_args(argv)
 
     audit = audit_rows(args.audit)
-    stored, stale = live_receipts(args.receipt_prefix)
+    stored, stale, superseded = live_receipts(
+        args.receipt_prefix, accepted_implementations=frozenset(args.accept_implementation)
+    )
     for name, uris in sorted(stale.items()):
         print(STALE_PREFIX + json.dumps({"registry_source": name, "receipts": uris}, sort_keys=True), flush=True)
+    for name, uris in sorted(superseded.items()):
+        print(SUPERSEDED_PREFIX + json.dumps({"registry_source": name, "receipts": uris}, sort_keys=True), flush=True)
     names = args.sources or sorted(stored)
     missing = [name for name in names if name not in stored]
     if missing:
@@ -165,12 +191,15 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "sources": len(rows),
         "stale_receipts": sorted(stale),
+        "superseded_receipts": sorted(superseded),
+        "accepted_implementations": sorted(set(args.accept_implementation)),
         "registered": sum(row["registered"] for row in rows),
         "training_rows": sum(row["training_rows"] for row in rows),
         "training_tokens": sum(row["training_tokens"] for row in rows),
         "declared_licenses": dict(Counter(str(row["declared_license"]) for row in rows)),
         "license_verdicts": dict(Counter(str(row["license_verdict"]) for row in rows)),
         "under_weight": under_weight,
+        "without_content_review": [row["registry_source"] for row in rows if row["qc_verdict"] is None],
     }
     print(SUMMARY_PREFIX + json.dumps(summary, sort_keys=True), flush=True)
     return 0
