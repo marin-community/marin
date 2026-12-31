@@ -24,7 +24,7 @@ from levanter.checkpoint import save_checkpoint
 from levanter.compat.hf_checkpoints import RepoRef, load_tokenizer
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 
 logger = logging.getLogger(__name__)
 

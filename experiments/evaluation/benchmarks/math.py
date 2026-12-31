@@ -35,7 +35,7 @@ AIME25_SHA256 = "9affac318c4dd399482a67226936e229f954628567c7d7b7ee8f1360c15d6f7
 AMC23_SHA256 = "02ae54425741562778916b5fa8f6ff07749689cfcd7a53e65e1d88a89e5065f9"
 MATH_REVISION = "21a5633873b6a120296cce3e2df9d5550074f4a3"
 # Own corpus revision for OlympiadBench conversions; bump it with any conversion change.
-OLYMPIAD_VERSION = "2026.12.06"
+OLYMPIAD_VERSION = "2026.12.17"
 
 
 def fewshot_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:

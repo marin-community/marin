@@ -26,17 +26,19 @@ import jax.numpy as jnp
 import jax.random as jrandom
 from haliax import Axis, AxisSpec, NamedArray
 from haliax._src.state_dict import default_eqx_module_from_state_dict, default_eqx_module_to_state_dict, with_prefix
-from haliax.jax_utils import maybe_rng_split, named_call
+from haliax.jax_utils import maybe_rng_split
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
+from levanter.layers.rotary_named import RotaryEmbeddings
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.layers.attention import AttentionBackend, AttentionMask, dot_product_attention
 from levanter.layers.normalization import LayerNormConfig
-from levanter.layers.rotary import DefaultRotaryEmbeddingsConfig, RotaryEmbeddings
+from levanter.layers.rotary import DefaultRotaryEmbeddingsConfig
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 silence_transformer_nag()
 from transformers import ModernBertConfig as HfModernBertConfig  # noqa: E402
@@ -298,7 +300,7 @@ class ModernBertAttention(ModuleWithStateDictSerialization):
             use_bias=config.attention_bias,
             out_first=True,
         )
-        rot_embs = config.rope_for_layer(layer_idx).build(config.HeadSize)
+        rot_embs = RotaryEmbeddings(config.HeadSize, config.rope_for_layer(layer_idx))
         return ModernBertAttention(config, config.sliding_window_for_layer(layer_idx), Wqkv, Wo, rot_embs)
 
     @named_call

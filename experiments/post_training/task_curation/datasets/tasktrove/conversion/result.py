@@ -23,6 +23,8 @@ class ConvertStatus(StrEnum):
     NULL_GRADER = "null_grader"
     TOO_FEW_CASES = "too_few_cases"
     GOLD_IN_INSTRUCTION = "gold_in_instruction"
+    MULTI_ANSWER = "multi_answer"
+    SAMPLE_MISMATCH = "sample_mismatch"
     UNSUPPORTED_VARIANT = "unsupported_variant"
 
 
@@ -53,6 +55,9 @@ REJECTION_KINDS = {
     ConvertStatus.NULL_GRADER: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.TOO_FEW_CASES: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.GOLD_IN_INSTRUCTION: ImportFailureKind.SOURCE_DEFECT,
+    # Grading a prompt that accepts several outputs needs a special judge the source does not supply.
+    ConvertStatus.MULTI_ANSWER: ImportFailureKind.UNSUPPORTED,
+    ConvertStatus.SAMPLE_MISMATCH: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.UNSUPPORTED_VARIANT: ImportFailureKind.UNSUPPORTED,
 }
 """The curation failure kind each converter rejection represents."""

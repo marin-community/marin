@@ -25,7 +25,8 @@ from transformers import LlamaConfig as HfLlamaConfig
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.compat.hf_config import hf_rope_config
-from levanter.data.text.examples import grug_attention_mask_from_named
+from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionBackend, AttentionMask
@@ -39,6 +40,7 @@ from levanter.layers.rotary import (
     YarnRotaryEmbeddingsConfig,
 )
 from levanter.models.llama import LlamaConfig
+from levanter.sharding import partition_spec_of
 from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaModel, NativeLlamaSharding
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement
 from levanter.tokenizers import MarinTokenizer
@@ -591,6 +593,33 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         logits = self.native.unembed(hidden, sharding=layout)
         logits = logits.reshape(*(axis.size for axis in axes), self.Vocab.size)
         return hax.named(logits, (*axes, self.Vocab)), ListCache(tuple(caches))
+
+    def raw_loss(self, batch: GrugLmExample, *, key=None, logsumexp_weight: float | None = None) -> jax.Array:
+        """Compute the weighted mean for an explicit-layout training microbatch."""
+        return self.native.next_token_loss(
+            reshard(batch.tokens, P(self._batch_partition, None)),
+            batch.loss_weight,
+            mask=batch.attn_mask,
+            key=key,
+            logsumexp_weight=logsumexp_weight,
+        )
+
+    def raw_eval_loss(self, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """Return unweighted losses, scoring weights and targets for tagged evaluation."""
+        tokens = reshard(batch.tokens, P(self._batch_partition, None))
+        # TaggedEvaluator applies the example weights when it aggregates each domain.
+        losses = self.native.next_token_loss(
+            tokens, jnp.ones_like(batch.loss_weight), mask=batch.attn_mask, reduction="none"
+        )
+        # TaggedEvaluator combines these with tag and byte counts in the input layout.
+        spec = partition_spec_of(batch.tokens)
+        if spec is None:
+            spec = P(self._batch_partition, None)
+        return (
+            reshard(losses, spec),
+            reshard(batch.loss_weight.at[:, -1].set(0), spec),
+            reshard(jnp.roll(tokens, -1, axis=-1), spec),
+        )
 
     def compute_next_token_loss(
         self,

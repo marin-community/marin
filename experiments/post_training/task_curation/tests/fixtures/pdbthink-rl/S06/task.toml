@@ -1,0 +1,22 @@
+schema_version = "1.4"
+[task]
+name = "open-athena/pdbthink-s06-ad3f5fb6c97fd40b34fb"
+version = "1.5.0"
+description = "Interpretation of protein coordinates without tools: S06"
+authors = [{name = "Open Athena"}]
+keywords = ["protein", "coordinate-reasoning", "no-tools", "S06"]
+[metadata]
+family = "S06"
+task_track = "coordinate_reasoning"
+requires_tool_free_runner = true
+answer_path = "/app/answer.txt"
+reward = "exact_correct"
+[agent]
+timeout_sec = 7200
+[verifier]
+timeout_sec = 60
+[environment]
+cpus = 1
+memory_mb = 512
+storage_mb = 1024
+network_mode = "no-network"
