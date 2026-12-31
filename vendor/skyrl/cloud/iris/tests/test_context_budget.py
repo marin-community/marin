@@ -32,13 +32,11 @@ def context_config_path(tmp_path):
     config.write_text(
         yaml.safe_dump(
             {
-                "entrypoint": "terminal_bench",
                 "context_budget": {
                     "request_window_tokens": 131072,
                     "max_new_tokens_per_turn": 16384,
                     "max_turns": 90,
                 },
-                "terminal_bench": {"harbor": {}},
             }
         )
     )
@@ -54,9 +52,28 @@ def test_context_budget_derives_all_hydra_length_arguments(context_config_path):
     assert cfg.generator.max_turns == 90
     assert cfg.generator.sampling_params.max_generate_length == 16384
     assert cfg.generator.engine_init_kwargs.max_model_len == 131072
-    assert cfg.terminal_bench_config.harbor.max_turns == 90
+    assert cfg.environment.task_sessions.session.max_turns == 90
     assert cfg.generator.trajectory_reward_shaping.overlong.l_max == 65536
     assert cfg.generator.trajectory_reward_shaping.overlong.l_cache == 16384
+
+
+@pytest.mark.parametrize(
+    ("limits", "message"),
+    [
+        ({"max_tokens": 131_072}, "max_tokens must be below 131072"),
+        ({"max_turns": True}, "max_turns must be a supported positive rollout limit"),
+        ({"attempt_timeout": 0}, "attempt_timeout must be a supported positive rollout limit"),
+    ],
+)
+def test_invalid_dataset_rollout_limits_are_rejected(context_config_path, limits, message):
+    from skyrl_train.config.driver_validation import validate_generator_cfg
+
+    parsed = parse_rl_config(OmegaConf.load(context_config_path))
+    cfg = compose_skyrl_config(parsed, {"job_name": "context-test", "num_nodes": 4}, _HPCStub()).config
+    cfg.environment.task_sessions.task_spec.by_dataset = {"proofs": limits}
+
+    with pytest.raises(ValueError, match=message):
+        validate_generator_cfg(cfg, check_runtime_resources=False)
 
 
 @pytest.mark.parametrize(

@@ -5,9 +5,16 @@ import sys
 import ray
 from loguru import logger
 
+from marinskyrl.environment_contract import RAY_CLUSTER_OWNER_ENV
+
+
+def ray_cluster_owner() -> str | None:
+    """Return the external runtime responsible for reaping the Ray cluster."""
+    return os.environ.get(RAY_CLUSTER_OWNER_ENV) or None
+
 
 def shutdown_ray() -> None:
-    owner = os.environ.get("SKYRL_RAY_CLUSTER_OWNER")
+    owner = ray_cluster_owner()
     if not owner:
         ray.shutdown()
         return
@@ -17,7 +24,7 @@ def shutdown_ray() -> None:
 
 
 def exit_without_ray_destructors(exit_code: int = 0) -> None:
-    owner = os.environ.get("SKYRL_RAY_CLUSTER_OWNER")
+    owner = ray_cluster_owner()
     if not owner:
         return
 

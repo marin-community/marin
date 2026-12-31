@@ -148,8 +148,9 @@ def submission_contract(task: TaskSpec) -> SubmissionContract:
         answer_path = task.grader.answer_path
         conversation_path = task.grader.conversation_path
         handling = (
-            "The runtime extracts the answer from the conversation using answer_format and writes it to answer_path "
-            "before invoking the script. The solver need not write that file."
+            "The runtime stages the attempt's captured file at answer_path when the agent wrote one, and otherwise "
+            "writes the answer extracted from the conversation using answer_format there before invoking the script. "
+            "The solver need not write that file."
             if answer_path is not None
             else (
                 "The runtime captures workspace outputs and available state, "
@@ -159,7 +160,7 @@ def submission_contract(task: TaskSpec) -> SubmissionContract:
         if answer_path is not None:
             handling += " The runtime also stages the conversation at conversation_path."
     elif isinstance(task.grader, VerifyitGrader):
-        if task.grader.environment is None:
+        if task.grader.placement is None:
             handling = (
                 "In-process Verifyit receives the extracted submission directly; "
                 "answer_file does not require solver file delivery."

@@ -16,7 +16,7 @@ Kubernetes backend hands placement to Kueue and reconciles Pods directly.
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Protocol
@@ -206,8 +206,8 @@ class ScheduleResult:
 
     assignments: list[Assignment] = field(default_factory=list)
     """task→worker placements to commit (``ops.task.assign``)."""
-    preemptions: list[TerminalDecision] = field(default_factory=list)
-    """Victims to finalize PREEMPT (``ops.task.finalize``)."""
+    evictions: list[tuple[JobName, JobName]] = field(default_factory=list)
+    """Preemptor and victim task IDs from the preemption plan."""
     unschedulable: list[PendingTask] = field(default_factory=list)
     """Expired/deadline pending rows to mark UNSCHEDULABLE."""
     residual_demand: list[DemandEntry] = field(default_factory=list)
@@ -216,6 +216,35 @@ class ScheduleResult:
     """Per-job scheduling diagnostics surfaced on the dashboard."""
     scheduling_context: SchedulingContext | None = None
     """Post-placement scheduling context; ``None`` when no context was built."""
+
+    def without_finished_jobs(self, finished: set[JobName]) -> "ScheduleResult":
+        """Discard decisions for jobs that finished after the scheduler took its snapshot."""
+        finished_ids = {job.to_wire() for job in finished}
+        finished_tasks: set[str] = set()
+        if self.residual_demand:
+            assert self.scheduling_context is not None
+            finished_tasks = {
+                task.task_id.to_wire() for task in self.scheduling_context.pending_task_rows if task.job_id in finished
+            }
+        return replace(
+            self,
+            assignments=[a for a in self.assignments if a.task_id.parent not in finished],
+            evictions=[
+                (preemptor, victim)
+                for preemptor, victim in self.evictions
+                if preemptor.parent not in finished and victim.parent not in finished
+            ],
+            unschedulable=[task for task in self.unschedulable if task.job_id not in finished],
+            residual_demand=[entry for entry in self.residual_demand if finished_tasks.isdisjoint(entry.task_ids)],
+            diagnostics={job: reason for job, reason in self.diagnostics.items() if job not in finished_ids},
+        )
+
+    def preemption_decisions(self) -> list[TerminalDecision]:
+        """Build terminal decisions after reconciliation has removed obsolete evictions."""
+        return [
+            TerminalDecision(kind=TerminalKind.PREEMPT, task_id=victim, reason=f"Preempted by {preemptor}")
+            for preemptor, victim in self.evictions
+        ]
 
 
 @dataclass(frozen=True)
@@ -432,14 +461,7 @@ def run_scheduling_decision(
             Assignment(task_id=task_id, worker_id=worker_id, priority_band=order.task_band_map.get(task_id))
             for task_id, worker_id in assignments
         ],
-        preemptions=[
-            TerminalDecision(
-                kind=TerminalKind.PREEMPT,
-                task_id=victim_id,
-                reason=f"Preempted by {preemptor_name}",
-            )
-            for preemptor_name, victim_id in preemption_plan.evictions
-        ],
+        evictions=preemption_plan.evictions,
         unschedulable=list(gated.expired_tasks),
         diagnostics=diagnostics,
         scheduling_context=context,

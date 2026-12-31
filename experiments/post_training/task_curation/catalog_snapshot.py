@@ -33,9 +33,11 @@ from finestore.rl.curation import (
     CurrentCatalog,
     JudgmentStatus,
     SnapshotSource,
+    SourceDeclaration,
     register_catalog,
     validate_items,
 )
+from finestore.rl.source_identity import canonical_source_id
 from finestore.store import DataStore
 from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 from rigging.filesystem.storage_path import StoragePath
@@ -74,6 +76,42 @@ def curation_summary(manifest: dict[str, Any]) -> CurationSummary:
         admission_counts=AdmissionCounts.model_validate(manifest.get("admission_counts") or {}),
         verification=controls,
     )
+
+
+def measured_task_count(declaration: SourceDeclaration, summary: CurationSummary | None) -> int | None:
+    """Return the attempt's raw population at the declaration's pin and recipe."""
+    if summary is None or summary.raw_population_count is None or declaration.pipeline is None:
+        return None
+    if summary.source_revision != declaration.dataset_revision:
+        return None
+    if summary.recipe_revision != declaration.pipeline.version:
+        return None
+    return summary.raw_population_count
+
+
+def published_task_count(
+    declaration: SourceDeclaration,
+    summary: CurationSummary | None,
+    attempt: AssessmentAttempt | None,
+    prior: SnapshotSource | None,
+) -> int | None:
+    """Publish a COMPLETE attempt's measured count, or the prior row's measurement at the same pin and recipe.
+
+    A legacy prior row carries no measurement, so its hand-written count never
+    publishes as one.
+    """
+    if attempt is not None and attempt.status is AssessmentStatus.COMPLETE:
+        measured = measured_task_count(declaration, summary)
+        if measured is not None:
+            return measured
+    if prior is None:
+        return None
+    if (
+        prior.declaration.pipeline != declaration.pipeline
+        or prior.declaration.dataset_revision != declaration.dataset_revision
+    ):
+        return None
+    return prior.measured_task_count
 
 
 def archive_files(store: DataStore, root: str, prefix: str, patterns: tuple[str, ...]) -> list[ArchivedFile]:
@@ -191,17 +229,34 @@ def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> 
             attempts = list(catalog.attempts(run_id))
             if len(attempts) != run["source_count"]:
                 raise ValueError("Assessment attempts do not cover the terminal campaign")
-            selected = {row.source_id: row for row in attempts}
+            selected = {canonical_source_id(row.source_id): row for row in attempts}
             if len(selected) != len(attempts) or None in selected or not set(selected).issubset(by_id):
                 raise ValueError("Campaign sources must be unique members of the catalog inventory")
             pointer = catalog.view.point(CURRENT, name="latest")
-            previous = {row.id: row for row in catalog.sources(pointer["snapshot_id"])} if pointer else {}
+            # Persisted rows may carry historical IDs; the generated identity reconciles them,
+            # and a row already stored under its generated identity wins over its alias row.
+            previous: dict[str, SnapshotSource] = {}
+            for row in catalog.sources(pointer["snapshot_id"]) if pointer else []:
+                key = canonical_source_id(row.id)
+                if key not in previous or row.id == key:
+                    if row.id != key:
+                        # A row matched through its alias publishes under its generated identity,
+                        # so a renamed source keeps one row and its carried assessment joins by key.
+                        row = row.model_copy(
+                            update={"id": key, "declaration": row.declaration.model_copy(update={"id": key})}
+                        )
+                    previous[key] = row
             if run["started_at"] is None:
                 raise ValueError(f"Campaign {run_id} has no start time")
             started = datetime.fromisoformat(run["started_at"])
+            starts: dict[str, datetime] = {}
+            for source_id, prior_start in published_source_starts(catalog).items():
+                key = canonical_source_id(source_id)
+                if key not in starts or prior_start > starts[key]:
+                    starts[key] = prior_start
             superseded = {
                 source_id
-                for source_id, prior_start in published_source_starts(catalog).items()
+                for source_id, prior_start in starts.items()
                 if source_id in selected and source_id in previous and started < prior_start
             }
             declarations.extend(row.declaration for source_id, row in previous.items() if source_id not in by_id)
@@ -221,8 +276,6 @@ def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> 
                     if attempt is None and declaration.pipeline is None and prior.declaration.pipeline is None:
                         update["declaration"] = declaration
                     elif declaration.id in by_id:
-                        # The verdict and its measurement describe runtime cost, not what the pinned
-                        # assessment graded, so an unselected source picks up the current measurement.
                         update["declaration"] = prior.declaration.model_copy(
                             update={
                                 "daytona_safety": declaration.daytona_safety,
@@ -267,6 +320,7 @@ def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> 
                                 f"attempts/{run_id}/{attempt.name}",
                                 ("grades/*.parquet", "requests/*.jsonl", "responses/*.jsonl"),
                             )
+                measured = published_task_count(declaration, summary, attempt, prior)
                 rows.append(
                     SnapshotSource(
                         snapshot_id=run_id,
@@ -277,6 +331,8 @@ def publish_catalog(root: str, run_id: str, sources: Iterable[RlDataSource]) -> 
                         latest_attempt_status=status,
                         reason=reason,
                         curation=summary,
+                        # An unmeasured declaration publishes an empty count; see published_task_count.
+                        measured_task_count=measured,
                         diagnostics=diagnostics,
                     )
                 )

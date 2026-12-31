@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import jax
@@ -19,12 +19,11 @@ import levanter.config
 import levanter.tracker
 from levanter.compat.hf_checkpoints import RepoRef
 from levanter.data.loader import DataLoader
-from levanter.data.text.datasets import LmDataConfig
-from levanter.eval import LossFnOutput, TaggedEvaluator, eval_model
+from levanter.data.text.datasets import LmDataConfig, NamedLmDataset
+from levanter.eval import LmEvalExample, LossFnOutput, TaggedEvaluator, eval_model, lm_eval_loss
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
-from levanter.models.loss import next_token_ids
 from levanter.models.llama import LlamaConfig
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
+from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
 from levanter.trainer import TrainerConfig
 from levanter.utils.tree_utils import inference_mode
 
@@ -50,6 +49,15 @@ class EvalLmConfig:
 
 
 def main(config: EvalLmConfig):
+    explicit = config.model.owns_parameter_placement
+    if explicit:
+        if config.trainer.quantization is not None:
+            raise ValueError("llama_native evaluation does not yet support quantization")
+        if config.log_entropy or config.log_top2_gap:
+            raise ValueError("llama_native optional logits analyses are not yet supported")
+        config = replace(
+            config, trainer=replace(config.trainer, use_explicit_mesh_axes=config.model.requires_explicit_mesh_axes)
+        )
     levanter.trainer.initialize(config)
     tokenizer = config.data.the_tokenizer
 
@@ -59,9 +67,9 @@ def main(config: EvalLmConfig):
     if config.eval_on_train:
         datasets_dict = config.data.train_sets(Pos, key=jax.random.PRNGKey(0))
         # need tagged eval sets for the evaluator
-        datasets = [(ds, [name]) for name, ds in datasets_dict.items()]
+        datasets = [(ds if explicit else NamedLmDataset(ds, Pos), [name]) for name, ds in datasets_dict.items()]
     else:
-        datasets = config.data.tagged_eval_sets(Pos)
+        datasets = config.data.raw_tagged_eval_sets(Pos) if explicit else config.data.tagged_eval_sets(Pos)
 
     if not datasets:
         raise ValueError("no dataset found!")
@@ -74,6 +82,9 @@ def main(config: EvalLmConfig):
 
     compute_axis_mapping = config.trainer.compute_axis_mapping
     parameter_axis_mapping = config.trainer.parameter_axis_mapping
+    placement = ModelPlacement(parameter_axis_mapping, compute_axis_mapping, config.trainer.batch_axis_name)
+    if explicit:
+        compute_axis_mapping = placement.evaluation_mapping(config.trainer.device_mesh)
 
     if config.checkpoint_path is None and config.hf_checkpoint is None:
         raise ValueError("Must specify either checkpoint_path or hf_checkpoint")
@@ -84,19 +95,18 @@ def main(config: EvalLmConfig):
         key = jax.random.PRNGKey(0)
 
         vocab_size = len(tokenizer)
-        Vocab = round_axis_for_partitioning(Axis("vocab", vocab_size), compute_axis_mapping)
+        Vocab = Axis("vocab", vocab_size)
+        if explicit:
+            Vocab = config.model.vocab_axis_for_mesh(Vocab, placement)
+        else:
+            Vocab = round_axis_for_partitioning(Vocab, compute_axis_mapping)
         if vocab_size != Vocab.size:
             logger.info(f"Rounding vocab size from {vocab_size} to {Vocab.size} for partitioning")
 
         mp: jmp.Policy = config.trainer.mp
 
-        def eval_loss_fn(model: LmHeadModel, batch: LmExample) -> LossFnOutput:
-            model = inference_mode(model, True)
-            model = mp.cast_to_compute(model)
-            per_pos_loss = model.compute_next_token_loss(batch, reduction=None, reduction_axis=()).array
-            per_pos_weight = batch.loss_weight.array
-            per_pos_token_id = next_token_ids(model.Pos.name, batch.tokens).array
-            return per_pos_loss, per_pos_weight, per_pos_token_id
+        def eval_loss_fn(model: LmHeadModel, batch: LmEvalExample) -> LossFnOutput:
+            return lm_eval_loss(model, batch, EvalBatch=Batch, mp=mp)
 
         evaluator = TaggedEvaluator(
             EvalBatch=Batch,

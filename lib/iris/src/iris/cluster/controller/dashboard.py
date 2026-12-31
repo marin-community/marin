@@ -40,6 +40,7 @@ from urllib.parse import urlparse
 import httpx
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from rigging.auth import TokenProvider
 from rigging.credentials import ClientCredentials
 from rigging.server_auth import (
     PolicyAuthInterceptor,
@@ -56,7 +57,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp
 
-from iris.cluster.controller.auth import VERIFIED_IDENTITY_HEADER, JwtTokenManager
+from iris.cluster.controller.auth import JwtTokenManager
 from iris.cluster.controller.backend import dashboard_backend_descriptor
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.federation_proxy import FederatedEndpointHandoff
@@ -93,6 +94,8 @@ CONTROLLER_SHUTTING_DOWN = "Controller is shutting down"
 # independently of the controller's ordinary RPC handler pool.
 _EXEC_RPC_THREADS = 128
 _EXEC_RPC_PENDING = 1024
+# Tasks can renew together. A slow broker must leave threads free for other RPCs.
+_STORAGE_CREDS_RPC_THREADS = 16
 
 
 class _ControllerDrainingInterceptor:
@@ -201,6 +204,7 @@ class ControllerDashboard:
         jwt_manager: JwtTokenManager | None = None,
         federated_handoff: FederatedEndpointHandoff | None = None,
         federation_owner_check: FederationOwnerCheck | None = None,
+        log_server_token_provider: TokenProvider | None = None,
         proxy_decision_secret: str | None = None,
     ):
         self._service = service
@@ -209,7 +213,6 @@ class ControllerDashboard:
         self._endpoint_service = endpoint_service or service.endpoint_service
         self._auth_provider = auth_provider
         self._auth_policy = auth_policy
-        self._reports_native_identity = reported_auth_policy is not None
         self._auth_optional = (reported_auth_policy or auth_policy).allows_anonymous
         # The signing authority, for serving public keys at /.well-known/jwks.json
         # (None when the controller has no auth configured, so no signer exists).
@@ -220,12 +223,18 @@ class ControllerDashboard:
         # Authorizes an inbound federation-peer's /proxy by job ownership; set on a
         # cluster that receives federation, None otherwise.
         self._federation_owner_check = federation_owner_check
+        self._log_server_token_provider = log_server_token_provider
         self._proxy_decision_secret = proxy_decision_secret
         self._draining = threading.Event()
         self._exec_executor = BoundedThreadExecutor(
             max_workers=_EXEC_RPC_THREADS,
             max_pending=_EXEC_RPC_PENDING,
             thread_name_prefix="rpc-exec",
+        )
+        self._storage_creds_executor = BoundedThreadExecutor(
+            max_workers=_STORAGE_CREDS_RPC_THREADS,
+            max_pending=0,  # Tasks retry 429. Queued requests can outlive the caller.
+            thread_name_prefix="rpc-storage-creds",
         )
         self._app = self._create_app()
 
@@ -256,7 +265,13 @@ class ControllerDashboard:
         controller_interceptors = [_ControllerDrainingInterceptor(self._draining), auth_interceptor, controller_timing]
         # AsyncServiceAdapter dispatches each sync handler to a thread.
         rpc_asgi_app = ControllerServiceASGIApplication(
-            service=AsyncServiceAdapter(self._service, isolated_methods={"exec_in_container": self._exec_executor}),
+            service=AsyncServiceAdapter(
+                self._service,
+                isolated_methods={
+                    "exec_in_container": self._exec_executor,
+                    "mint_storage_credentials": self._storage_creds_executor,
+                },
+            ),
             interceptors=controller_interceptors,
             compressions=IRIS_RPC_COMPRESSIONS,
         )
@@ -318,6 +333,14 @@ class ControllerDashboard:
                 headers[UPSTREAM_URL_HEADER] = upstream
                 return Response(status_code=204, headers=headers)
 
+            if decision.direction == "log_server":
+                if decision.local_upstream is None:
+                    return JSONResponse({"error": "log server upstream unavailable"}, status_code=502)
+                headers[UPSTREAM_URL_HEADER] = decision.local_upstream
+                if self._log_server_token_provider is not None:
+                    headers[UPSTREAM_AUTHORIZATION_HEADER] = f"Bearer {self._log_server_token_provider.get_token()}"
+                return Response(status_code=204, headers=headers)
+
             if decision.direction != "outbound" or self._federated_handoff is None:
                 return JSONResponse({"error": "federation proxy unavailable"}, status_code=502)
             target = self._federated_handoff.target(
@@ -350,10 +373,11 @@ class ControllerDashboard:
         ]
         routes.append(static_files_mount())
 
-        async def shutdown_exec_executor() -> None:
+        async def shutdown_isolated_executors() -> None:
             self._exec_executor.shutdown()
+            self._storage_creds_executor.shutdown()
 
-        app = Starlette(routes=routes, lifespan=on_shutdown(shutdown_exec_executor))
+        app = Starlette(routes=routes, lifespan=on_shutdown(shutdown_isolated_executors))
         # Starlette's default trailing-slash redirect builds an absolute
         # Location from ``scope["server"]`` (or the request's Host header).
         # Behind GCP IAP / a load balancer whose backend Host is the internal
@@ -389,15 +413,10 @@ class ControllerDashboard:
         """Report whether auth is required and whether this request is authenticated.
 
         Public endpoint the frontend reads before rendering to decide whether to
-        show the login page. On the native listener, ``authenticated`` reflects
-        Rust's verified identity stamp. Standalone dashboards resolve the
-        request through the same policy as the RPC surface.
+        show the login page. Resolves the request through the same policy as the
+        RPC surface.
         """
-        authenticated = (
-            VERIFIED_IDENTITY_HEADER in request.headers
-            if self._reports_native_identity
-            else _request_is_authenticated(self._auth_policy, request)
-        )
+        authenticated = _request_is_authenticated(self._auth_policy, request)
         backend = self._service.backend
         descriptor = dashboard_backend_descriptor(backend)
         return JSONResponse(
