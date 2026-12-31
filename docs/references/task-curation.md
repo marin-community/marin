@@ -152,12 +152,22 @@ distinct private script and closure contracts. Each source-quota group, or famil
 when source quotas are omitted, is sampled without replacement in seeded task-ID
 order. Quotas must fit the eligible population;
 a shortfall fails before publishing the training files. These rules provide
-exact overlap checks, not semantic decontamination.
+exact overlap checks.
+
+A recipe with a `decontamination` block also removes training tasks that pose an evaluation question, before sampling:
+
+```json
+"decontamination": {"targets": []}
+```
+
+The evaluation side is the Datakit eval item table that the code pins (`ITEMS_VERSION` in `experiments/datakit/decontam/items.py`), the recipe's heldout panels, `held_out_sets`, and any extra `targets` panels, such as the converted corpora of an eval policy that the item table lacks. Training drop lists in `exclusions` are not treated as evaluation questions. A step at `rl-data/decontamination/<name>/<version>` writes `flagged.parquet` with each flagged task digest, source ID, overlap score, and matched evals and items, and selection drops those digests before sampling and counts them as `decontaminated`.
+
+The match uses normalized token-shingle containment over every user message (`experiments/post_training/task_curation/decon_shingles.py`). It folds Unicode, case, LaTeX layout and synonyms, numbers variable and point names inside each shingle so renamed restatements still match, drops repeated template text on both sides, and weights shingles inversely by source frequency so stock phrasing alone does not flag a task. Paraphrases and translations are not caught.
 
 The artifact contains `train.parquet`, the per-family evaluation sample in
 `validation.parquet`, and the complete exclusion set in `full_validation.parquet`.
 These files have a `task_spec` JSON column. `summary.json` records the recipe,
-source paths, eligible/overlap/duplicate/selected counts, evaluation IDs and
+source paths, eligible/overlap/decontaminated/duplicate/selected counts, evaluation IDs and
 grader-kind counts for each file.
 
 Every training row carries `family`, `aai_category`, `source`, `topic` and
@@ -228,6 +238,12 @@ the exact `current_release` and its `license_receipt`. Keep `PRIVATE_ALWAYS`
 data in its private store. An entry with no pipeline appears in Atlas as
 inventory and cannot supply admitted tasks.
 
+SFT-only sources — datasets with no verifiable RL reward or grader — are not
+`grader-missing` exclusions in Atlas. Register them in Datakit through the SFT
+registration workflow in the [chat dataset guide][chat-dataset] and the
+[Datakit README](https://github.com/marin-community/marin/blob/main/experiments/datakit/README.md),
+which tracks them in `marin.datakit.sft_sources.all_sft_sources`.
+
 New runnable agentic sources must ingest TaskCompendium or Harbor task
 directories. Selection accepts MarinSkyRL's internal blend format only for the
 grandfathered list in [`source.py`][source]. Follow the
@@ -291,6 +307,20 @@ across runs because the endpoint can change. The
 [tool-judge calibration script][tool-calibration] uses labeled tool-call cases;
 it reports aggregate accuracy only at 90% scored coverage or higher. Keep
 calibration and replay results in a linked artifact.
+
+## Published SWE-rebench cohorts
+
+A sealed SWE-rebench package carries its grading controller, so a repaired
+controller has to travel with the cohort rather than with the library. The
+[sealed declaration][sealed] replaces the published controller and re-binds the
+integrity contract's hashes on import, and `offline_oracle_wave.py` grades the
+official fix of every row with the network cut off. `--variant published` keeps
+the release's own controller, which attributes a failure to the `test_output.log`
+overwrite rather than to the test, and `--online` tells an internet-dependent
+test apart from a task that fails either way. `rebuild_release.py` writes a
+release that embeds the maintained grader and retains only the rows whose
+official fix passed offline, and it refuses to publish a wave that did not reach
+every row.
 
 ## Sources without oracle solutions
 
@@ -558,6 +588,7 @@ that does not qualify both machine slots for Daytona. CalibForge declares an
 image for its grader.
 
 [catalog]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/curation.py
+[chat-dataset]: https://github.com/marin-community/marin/blob/main/docs/tutorials/add-chat-dataset.md
 [config]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/config.py
 [datasets]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/README.md
 [daytona]: https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe
@@ -572,6 +603,7 @@ image for its grader.
 [pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
 [source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
+[sealed]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/swe_rebench_v2/sealed.py
 [sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py
 [tool-calibration]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/scripts/calibrate_tool_judge.py
 [verification]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md#verification-trials

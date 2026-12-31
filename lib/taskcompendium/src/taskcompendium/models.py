@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
-from typing import Annotated, Any, ClassVar, Literal, NoReturn
+from typing import Annotated, Any, ClassVar, Literal, NoReturn, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
@@ -138,6 +138,10 @@ class TextMessage(BaseModel):
             raise ValueError("Conversation messages require a supported role")
         return self
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this turn as an OpenAI-compatible chat message."""
+        return {"role": self.role, "content": self.content}
+
 
 class ConversationToolCall(BaseModel):
     """A recorded call, including JSON arguments rejected by the tool."""
@@ -164,6 +168,24 @@ class AssistantToolCalls(BaseModel):
     calls: tuple[ConversationToolCall, ...] = Field(min_length=1)
     content: str | None = None
 
+    def chat_message(self) -> dict[str, Any]:
+        """Render this call batch as an OpenAI-compatible assistant message."""
+        return {
+            "role": "assistant",
+            "content": self.content,
+            "tool_calls": [
+                {
+                    "id": call.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False),
+                    },
+                }
+                for call in self.calls
+            ],
+        }
+
 
 class ToolResult(BaseModel):
     """A historical result for a function call in the conversation prefix."""
@@ -173,6 +195,10 @@ class ToolResult(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     content: str
+
+    def chat_message(self) -> dict[str, Any]:
+        """Render this result as an OpenAI-compatible tool message."""
+        return {"role": "tool", "tool_call_id": self.call_id, "content": self.content}
 
 
 type AssistantMessage = TextMessage | AssistantToolCalls
@@ -556,9 +582,10 @@ class ScriptGrader(BaseModel):
 
     Before ``argv`` runs in ``cwd``, or in the machine's own working directory when ``cwd`` is ``None``
     (an image's ``WORKDIR``, for example), a grading machine collects its inputs from the agent's machine,
-    verifier resources are installed under ``/tests``, the extracted answer is written to
-    ``answer_path`` (``None`` when the agent's files are the result), and the conversation is
-    written to ``conversation_path`` as JSON chat messages.
+    verifier resources are installed under ``/tests``, the answer file is written to ``answer_path``
+    (``None`` when the agent's files are the result), and the conversation is written to
+    ``conversation_path`` as JSON chat messages. The answer file is the attempt's captured file at
+    ``answer_path`` when the agent wrote one, and otherwise the extracted conversation answer.
 
     ``judge`` declares a required service contract, staged as ``/tests/judge.toml``. The runtime
     supplies endpoint credentials only to the grading command's machine. ``empty_output`` permits scripts
@@ -786,6 +813,33 @@ ANSWER_CALL_NAME = "submit_answer"
 ANSWER_FIELD = "answer"
 
 
+class ToolCallArgument(BaseAnswerFormat):
+    """A string argument of the last terminal function call to a named tool.
+
+    A source that makes its own submission tool the answer contract, such as a finance agent
+    instructed to call ``submit_final_result`` with its answer, keeps that tool's name and
+    argument instead of the reserved answer call.
+    """
+
+    kind: Literal["tool_call_argument"] = "tool_call_argument"
+    tool_name: str = Field(min_length=1)
+    argument_name: str = Field(min_length=1)
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        response = attempt.conversation.events[-1]
+        if not isinstance(response, AssistantToolCalls):
+            raise SubmissionFailure(f"Tool-call answer requires a terminal {self.tool_name} call")
+        matching = [call for call in response.calls if call.name == self.tool_name]
+        if not matching:
+            raise SubmissionFailure(f"Terminal turn has no {self.tool_name} call")
+        arguments = matching[-1].object_arguments()
+        value = arguments.get(self.argument_name)
+        if not isinstance(value, str) or not value.strip():
+            raise SubmissionFailure(f"{self.tool_name} requires a nonempty string {self.argument_name} argument")
+        return TextSubmission(value)
+
+
 class JsonAnswer(BaseAnswerFormat):
     """The string ``answer`` field of a JSON object, or a number for number tasks."""
 
@@ -829,6 +883,17 @@ class JsonValueAnswer(BaseAnswerFormat):
             raise SubmissionFailure("JSON value submission is malformed") from error
 
 
+class ConversationTranscript(BaseAnswerFormat):
+    """The complete conversation as JSON chat messages, for transcript-level LLM judges."""
+
+    kind: Literal["conversation_transcript"] = "conversation_transcript"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        messages = [event.chat_message() for event in attempt.conversation.events]
+        return TextSubmission(json.dumps(messages, ensure_ascii=False))
+
+
 class AnswerCall(BaseAnswerFormat):
     """The string ``answer`` argument of one ``submit_answer`` function call."""
 
@@ -854,7 +919,8 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | ToolCallArgument,
+    Field(discriminator="kind"),
 ]
 
 
@@ -903,7 +969,15 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | StatedFormat | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    PlainText
+    | Boxed
+    | StatedFormat
+    | JsonAnswer
+    | JsonValueAnswer
+    | AnswerCall
+    | ConversationTranscript
+    | ToolCallArgument
+    | FinalAction,
     Field(discriminator="kind"),
 ]
 
@@ -928,8 +1002,26 @@ def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
     return grader
 
 
+_SCRIPT_GRADER_NULLABLE_FIELDS = frozenset(
+    name
+    for name, model_field in ScriptGrader.model_fields.items()
+    if type(None) in get_args(model_field.annotation) or model_field.annotation is Any
+)
+"""Script grader fields whose declared type admits null, so a serialized null is data for them."""
+
+
+_SCRIPT_GRADER_KIND: str = ScriptGrader.model_fields["kind"].default
+
+
+def _without_unrepresentable_grader_nulls(grader: dict[str, Any]) -> dict[str, Any]:
+    """Drop explicit nulls on non-nullable script-grader fields while keeping nullable nulls."""
+    if grader.get("kind", _SCRIPT_GRADER_KIND) != _SCRIPT_GRADER_KIND:
+        return grader
+    return {key: value for key, value in grader.items() if value is not None or key in _SCRIPT_GRADER_NULLABLE_FIELDS}
+
+
 def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema; return others unchanged.
+    """Upgrade a decoded schema 0.30 TaskSpec payload to the current schema.
 
     Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
     ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
@@ -941,16 +1033,23 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     Populations published from a sibling schema also serialize fields this schema never defined
     as explicit nulls. A null carries no data, so the upgrade drops it; a non-null unknown value
     is kept and fails validation rather than silently losing its meaning.
+
+    For every schema version, a script grader's explicit null on a field whose declared type
+    cannot hold null is dropped, so a field with a default takes it and a required field fails as
+    missing. Nullable fields keep their null.
     """
-    if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
-        return payload
-    payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+    if payload.get("schema_version") == UPGRADABLE_SCHEMA_VERSION:
+        payload = {key: value for key, value in payload.items() if key in TaskSpec.model_fields or value is not None}
+        grader = payload.get("grader")
+        payload = {
+            **payload,
+            "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
+            "schema_version": SCHEMA_VERSION,
+        }
     grader = payload.get("grader")
-    return {
-        **payload,
-        "grader": _upgraded_grader(grader) if isinstance(grader, dict) else grader,
-        "schema_version": SCHEMA_VERSION,
-    }
+    if isinstance(grader, dict):
+        payload = {**payload, "grader": _without_unrepresentable_grader_nulls(grader)}
+    return payload
 
 
 class TaskSpec(BaseModel):

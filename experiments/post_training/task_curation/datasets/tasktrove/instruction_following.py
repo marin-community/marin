@@ -4,7 +4,8 @@
 """TaskTrove instruction-following sources, graded in process by verifyit.
 
 The IFEval source's constraints map directly to verifyit's IFEval checks; the reward is 1 only when
-all of them pass. Structured tasks accept any schema-valid instance. Conversion excludes malformed,
+all of them pass. Structured tasks accept any schema-valid instance. Citation tasks require each
+document part the source names, in any documented marker form. Conversion excludes malformed,
 vacuous or contradictory schemas and conflicting public language requirements.
 """
 
@@ -14,15 +15,16 @@ import re
 from finestore.rl.status_taxonomy import DataRestriction
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
-from taskcompendium.convert.answers import ifeval_task, json_schema_task, source_defect, unsupported
+from taskcompendium.convert.answers import answer_task, ifeval_task, json_schema_task, source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.json_schema import required_object_conflicts
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.grade import InvalidTask
+from verifyit.modes.grade_citation import PART_MARKER, validate_citation
 from verifyit.modes.grade_ifeval import resolve_checks
-from verifyit.spec import Constraint, SchemaFormat
+from verifyit.spec import CitationSpec, Constraint, SchemaFormat
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.json_schemas import is_trivial
@@ -31,6 +33,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 IFEVAL_CONFIG = "laion__nemotron-gym-instruction-following-v3"
 STRUCTURED_CONFIG = "laion__nemotron-gym-instruction-following-structured-v3"
+CITATION_CONFIG = "laion__nemotron-gym-instruction-following-citation-v2"
 
 SHELL_PREAMBLE = "You are running in a shell-based sandbox."
 PREAMBLE_SEPARATOR = "\n---\n"
@@ -135,6 +138,50 @@ A schema-valid instance demonstrates structural feasibility only. The grader doe
 annotations; report a mismatch if the prompt requires checks the grader does not implement.
 """
 
+CITATION_RUBRIC = """
+The task supplies document parts labelled [Part N] and asks one question about them. Judge the question against the
+parts alone: a question that depends on an absent page, search results, or the reader's outside knowledge is not
+answerable from the supplied text.
+
+The grading contract is a citation check, not a fact check. Its needles name the parts the answer must cite, so compare
+them with the parts that actually support the answer. Flag a required part that does not carry the answer, a part that
+cites something unrelated, and a required set that misses the part the question turns on.
+
+The instruction must name one citation convention that the grader accepts, in the form the documents use, such as
+[ref:N] or [web:N]. Flag an instruction that demands a convention no accepted marker form expresses, contradicts the
+document's own [Part N] labels, or asks for a marker with a number the document does not offer.
+
+An answer that copies the required marker without answering the question is a defect of the source, not of the format.
+Flag parts that state the answer verbatim as an answer leak only when that makes the task trivial rather than a
+citation exercise.
+
+Do not invent a reference answer: the marker check certifies citation compliance alone. Use the highest confidence
+when the question, the required parts, and the markers agree; report uncertainty only for a specific defect.
+"""
+
+CITATION_REWRITE_REASON = "Remove the source's shell answer-file preamble and grade the reply's citations"
+INVALID_VERIFIER_DATA = "invalid_verifier_data"
+PART_HEADING = re.compile(rf"^[ \t]*{PART_MARKER.pattern}", re.MULTILINE)
+"""A supplied part's heading: a ``[Part N]`` label that opens its own line."""
+
+
+def missing_input() -> ImportRejection:
+    """The rejection for a row without the instruction or verifier data a conversion needs."""
+    return source_defect("missing_input", "Instruction and verifier_data are required")
+
+
+def shell_body(instruction: str) -> str | ImportRejection:
+    """The task body after a shell wrapper's separator, or the rejection when it has none.
+
+    An instruction that does not open with the wrapper is already a task body.
+    """
+    if not instruction.startswith(SHELL_PREAMBLE):
+        return instruction
+    _, separator, body = instruction.partition(PREAMBLE_SEPARATOR)
+    if not separator:
+        return unsupported("unknown_wrapper", "The shell preamble has no task separator")
+    return body
+
 
 def language_conflicts(prompt: str, constraints: tuple[Constraint, ...]) -> list[str]:
     """Mandatory Latin words that an explicitly exclusive non-Latin response language forbids.
@@ -162,12 +209,10 @@ def language_conflicts(prompt: str, constraints: tuple[Constraint, ...]) -> list
 def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
-        return source_defect("missing_input", "Instruction and verifier_data are required")
-    prompt = instruction
-    if prompt.startswith(SHELL_PREAMBLE):
-        _, separator, prompt = prompt.partition(PREAMBLE_SEPARATOR)
-        if not separator:
-            return unsupported("unknown_wrapper", "The shell preamble has no task separator")
+        return missing_input()
+    prompt = shell_body(instruction)
+    if isinstance(prompt, ImportRejection):
+        return prompt
     names, parameters = data.get("instruction_id_list"), data.get("kwargs")
     if not isinstance(names, list) or not isinstance(parameters, list) or len(names) != len(parameters):
         return unsupported("invalid_constraints", "Constraint names and parameters must align")
@@ -196,7 +241,7 @@ def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
 def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
-        return source_defect("missing_input", "Instruction and verifier_data are required")
+        return missing_input()
     schema = data.get("schema")
     if data.get("schema_type") != "json" or not isinstance(schema, dict):
         return unsupported("unsupported_schema", "Expected an explicit JSON Schema object")
@@ -219,6 +264,40 @@ def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | N
         return task
     task = task.model_copy(update={"tags": ("instruction-following", "structured-output", "json-schema", "nemotron")})
     return rewritten_task(task, original=instruction, reason=STRUCTURED_REWRITE_REASON)
+
+
+def part_count(prompt: str) -> int | None:
+    """The highest part number a prompt offers, from its ``[Part N]`` headings, or ``None`` when it offers none.
+
+    Only a label that opens a line heads a supplied part. The same marker quoted inside an example or
+    a question does not name a part the prompt supplies, so it cannot raise the count.
+    """
+    found = [int(match.group("part")) for match in PART_HEADING.finditer(prompt)]
+    return max(found) if found else None
+
+
+def convert_citation(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+    instruction, data = row.data["instruction"], row.data.get("verifier_data")
+    if not instruction.strip() or not isinstance(data, dict):
+        return missing_input()
+    prompt = shell_body(instruction)
+    if isinstance(prompt, ImportRejection):
+        return prompt
+    if data.get("mode") != "all_of" or data.get("case_sensitive") is not True:
+        return unsupported(
+            "unsupported_verifier", "Expected an all_of marker check that matches its markers case-sensitively"
+        )
+    needles = data.get("needles")
+    if not isinstance(needles, list):
+        return source_defect(INVALID_VERIFIER_DATA, "Needles must be a list of marker strings")
+    spec = CitationSpec(tuple(needles), part_count(prompt))
+    try:
+        validate_citation(spec)
+    except InvalidTask as error:
+        return source_defect(INVALID_VERIFIER_DATA, str(error))
+    task = answer_task(row, prompt=prompt.strip(), spec=spec)
+    task = task.model_copy(update={"tags": ("instruction-following", "citation", "nemotron")})
+    return rewritten_task(task, original=instruction, reason=CITATION_REWRITE_REASON)
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -270,6 +349,35 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 version="2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_RUBRIC,
+                controls=Controls(),
+            ),
+        ),
+        RlDataSource(
+            pipeline=process_rows,
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset=CITATION_CONFIG,
+                upstream_name=CITATION_CONFIG,
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
+                family="instruction-following",
+                tags=("agentic", "instruction-following"),
+                notes=(
+                    "Answers cite the document parts the source requires. verifyit's citation mode accepts "
+                    "every documented marker carrying the same part and fails closed on a required part no "
+                    "marker cites, a part the document does not offer, and a citation-shaped token outside "
+                    "the accepted set."
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+            ),
+            config=CurationRecipe(
+                name="tasktrove-citation",
+                source=tasktrove_source(CITATION_CONFIG),
+                convert=TaskTroveConverter(CITATION_CONFIG, convert_citation),
+                version="1",
+                intended_use=IntendedUse.TRAIN,
+                rubric=CITATION_RUBRIC,
                 controls=Controls(),
             ),
         ),
