@@ -35,6 +35,10 @@ class NetworkPolicy(StrEnum):
     ALLOW = "allow"
 
 
+CUTOFF_EGRESS_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("2606:4700:4700::1111", 443))
+"""Public endpoints a network-cutoff check tries to reach; a reachable one means egress is still open."""
+
+
 class Backend(StrEnum):
     DOCKER = "docker"
     GVISOR = "gvisor"
