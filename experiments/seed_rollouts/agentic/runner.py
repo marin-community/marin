@@ -380,12 +380,15 @@ async def run_one(
             max_tokens=max_tokens,
         )
     )
-    tokenizer = await asyncio.to_thread(
-        load_tokenizer,
-        config.model.tokenizer,
-        revision=config.model.tokenizer_revision,
-        trust_remote_code=teacher.trust_remote_code,
-    )
+    # Agent episodes render inside their harness, which uses the serving endpoint's tokenizer.
+    tokenizer = None
+    if trial_scope is None or not shard.agentic:
+        tokenizer = await asyncio.to_thread(
+            load_tokenizer,
+            config.model.tokenizer,
+            revision=config.model.tokenizer_revision,
+            trust_remote_code=teacher.trust_remote_code,
+        )
     failure: Exception | None = None
     started = time.monotonic()
 
