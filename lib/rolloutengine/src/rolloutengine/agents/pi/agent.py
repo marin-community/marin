@@ -69,6 +69,8 @@ deadline bounds Pi's requests instead."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_PI_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
 CONNECTION_FAILURE_MARKER = "HARBOR_PI_MODEL_CONNECTION_ERROR"
+AUTHENTICATION_PATTERN = "authentication required|authenticationerror"
+CONTEXT_LENGTH_PATTERN = "maximum context length|context_length_exceeded"
 OUTPUT_PREVIEW_CHARACTERS = 1000
 VALIDATE_OUTPUT_SCRIPT = (
     """
@@ -92,9 +94,9 @@ lines.on("line", (line) => {
 });
 lines.on("close", () => {
   if (lastAssistantStopReason !== "error") return;
-  if (/authentication required|authenticationerror/i.test(lastAssistantErrorMessage ?? "")) {
+  if (/__AUTHENTICATION_PATTERN__/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__AUTHENTICATION_FAILURE_MARKER__\\n");
-  } else if (/maximum context length|context_length_exceeded/i.test(lastAssistantErrorMessage ?? "")) {
+  } else if (/__CONTEXT_LENGTH_PATTERN__/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__CONTEXT_LENGTH_FAILURE_MARKER__\\n");
   } else if (["Connection error.", "Request timed out."].includes(lastAssistantErrorMessage)) {
     process.stderr.write("__CONNECTION_FAILURE_MARKER__\\n");
@@ -104,6 +106,8 @@ lines.on("close", () => {
 """.replace(
         "__AUTHENTICATION_FAILURE_MARKER__", AUTHENTICATION_FAILURE_MARKER
     )
+    .replace("__AUTHENTICATION_PATTERN__", AUTHENTICATION_PATTERN)
+    .replace("__CONTEXT_LENGTH_PATTERN__", CONTEXT_LENGTH_PATTERN)
     .replace("__CONTEXT_LENGTH_FAILURE_MARKER__", CONTEXT_LENGTH_FAILURE_MARKER)
     .replace("__CONNECTION_FAILURE_MARKER__", CONNECTION_FAILURE_MARKER)
     .strip()
@@ -360,6 +364,54 @@ class PiOptions:
     def api_base(self) -> str:
         return f"http://127.0.0.1:{self.relay_port}/v1"
 
+    def context_budget_extension(self, api_base: str) -> str:
+        """Render Pi's prompt budgeting extension for the selected model relay."""
+        return (
+            CONTEXT_BUDGET_EXTENSION.replace("__TOKENIZE_URL__", json.dumps(tokenize_url(api_base))).replace(
+                "__CONTEXT_WINDOW__", str(self.max_input_tokens)
+            )
+            + "\n"
+        )
+
+    def provider_document(self) -> dict[str, Any]:
+        return {
+            "providers": {
+                PROVIDER: {
+                    "baseUrl": "",
+                    "api": "openai-completions",
+                    "apiKey": API_KEY_ENV,
+                    "compat": {
+                        "supportsDeveloperRole": False,
+                        "supportsReasoningEffort": False,
+                        "requiresReasoningContentOnAssistantMessages": True,
+                        "thinkingFormat": self.thinking_format.value,
+                        "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
+                    },
+                    "models": [
+                        {
+                            "id": self.model,
+                            "name": self.model,
+                            "reasoning": True,
+                            "input": ["text"],
+                            "contextWindow": self.max_input_tokens,
+                            "maxTokens": self.max_output_tokens,
+                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                        }
+                    ],
+                }
+            }
+        }
+
+    def settings_document(self) -> dict[str, Any]:
+        return {
+            "compaction": {
+                "enabled": True,
+                "reserveTokens": self.reserve_tokens,
+                "keepRecentTokens": self.keep_recent_tokens,
+            },
+            "httpIdleTimeoutMs": HTTP_IDLE_TIMEOUT_MS,
+        }
+
 
 class NonZeroAgentExitCodeError(RuntimeError):
     """A Pi command exited with a non-zero exit code."""
@@ -600,34 +652,7 @@ class PiAgent:
 
     def register_provider_command(self) -> str:
         """A shell command that registers the relay as Pi's OpenAI-compatible provider of the model."""
-        provider_document = {
-            "providers": {
-                PROVIDER: {
-                    "baseUrl": "",
-                    "api": "openai-completions",
-                    "apiKey": API_KEY_ENV,
-                    "compat": {
-                        "supportsDeveloperRole": False,
-                        "supportsReasoningEffort": False,
-                        "requiresReasoningContentOnAssistantMessages": True,
-                        "thinkingFormat": self.options.thinking_format.value,
-                        "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}},
-                    },
-                    "models": [
-                        {
-                            "id": self.options.model,
-                            "name": self.options.model,
-                            "reasoning": True,
-                            "input": ["text"],
-                            "contextWindow": self.options.max_input_tokens,
-                            "maxTokens": self.options.max_output_tokens,
-                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-                        }
-                    ],
-                }
-            }
-        }
-        serialized = json.dumps(provider_document, separators=(",", ":"))
+        serialized = json.dumps(self.options.provider_document(), separators=(",", ":"))
         return (
             f"node -e {shlex.quote(REGISTER_PROVIDER_SCRIPT)} "
             f"{shlex.quote(serialized)} {shlex.quote(PROVIDER)} "
@@ -637,15 +662,7 @@ class PiAgent:
 
     def register_settings_command(self) -> str:
         """A shell command that sets Pi's compaction and disables its HTTP idle timeout."""
-        settings = {
-            "compaction": {
-                "enabled": True,
-                "reserveTokens": self.options.reserve_tokens,
-                "keepRecentTokens": self.options.keep_recent_tokens,
-            },
-            "httpIdleTimeoutMs": HTTP_IDLE_TIMEOUT_MS,
-        }
-        serialized = json.dumps(settings, separators=(",", ":"))
+        serialized = json.dumps(self.options.settings_document(), separators=(",", ":"))
         return (
             f"node -e {shlex.quote(REGISTER_SETTINGS_SCRIPT)} "
             f"{shlex.quote(serialized)} "
@@ -668,12 +685,7 @@ class PiAgent:
 
     async def _stage_context_budget_extension(self, target_path: PurePosixPath) -> None:
         """Stage exact vLLM request budgeting for the hosted Pi provider."""
-        extension = (
-            CONTEXT_BUDGET_EXTENSION.replace(
-                "__TOKENIZE_URL__", json.dumps(tokenize_url(self.options.api_base))
-            ).replace("__CONTEXT_WINDOW__", str(self.options.max_input_tokens))
-            + "\n"
-        )
+        extension = self.options.context_budget_extension(self.options.api_base)
         await self._upload_staged_text(extension, CONTEXT_BUDGET_EXTENSION_FILENAME, target_path)
 
     async def _upload_staged_text(self, contents: str, filename: str, target_path: PurePosixPath) -> None:

@@ -450,7 +450,7 @@ async def test_grug_moe_tagged_evaluator_shuffles_by_default():
     assert evaluator is not None
 
     loaded = await evaluator.loader.data_store.get_batch(list(range(len(examples))))
-    loaded_ids = [int(example.tokens.array[0].item()) for example, _ in loaded]
+    loaded_ids = [int(example.tokens[0].item()) for example, _ in loaded]
 
     assert loaded_ids != list(range(len(examples)))
     assert sorted(loaded_ids) == list(range(len(examples)))

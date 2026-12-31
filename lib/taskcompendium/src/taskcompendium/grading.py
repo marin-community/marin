@@ -41,6 +41,7 @@ from taskcompendium.models import (
     JsonSubmission,
     PlainText,
     ScriptGrader,
+    StatedFormat,
     StateSubmission,
     Submission,
     SubmissionFailure,
@@ -174,7 +175,9 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
 
 def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
     """Whether a blank final text is a candidate under the verifier's explicit policy."""
-    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
+    if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(
+        visible_format(task.answer_format), PlainText | StatedFormat | Boxed
+    ):
         return False
     if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
         return False

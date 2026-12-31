@@ -54,6 +54,7 @@ def test_proof_grader_without_a_points_line_is_not_scored(judge_server, connecti
 @pytest.mark.parametrize(
     ("reply", "expected_points"),
     [
+        ("I will use the <points> tag.\n\n  <points>6 out of 7</points></answer>", 6),
         ("Complete proof.\n<points>7 out of 7</points>\n</answer>", 7),
         ("Minor gap.\n<points>6 out of 7</points></reply>\n", 6),
         ("Partial progress.\n<answer><points>1 out of 7</points></answer>", 1),
@@ -73,7 +74,8 @@ def test_proof_grader_rejects_trailing_prose_after_points(judge_server, connecti
         grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)
 
 
-def test_proof_grader_rejects_multiple_points_blocks(judge_server, connection):
-    judge_server.reply = "Looks complete.\n<points>7 out of 7</points>\nWait, a gap.\n<points>1 out of 7</points>"
+@pytest.mark.parametrize("first_score", ["7 out of 7", "<b>7 out of 7</b>"])
+def test_proof_grader_rejects_multiple_points_blocks(judge_server, connection, first_score):
+    judge_server.reply = f"Looks complete.\n<points>{first_score}</points>\nWait, a gap.\n<points>1 out of 7</points>"
     with pytest.raises(GradingInfraError):
         grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)

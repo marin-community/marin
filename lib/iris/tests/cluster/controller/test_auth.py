@@ -22,6 +22,7 @@ from iris.cluster.controller.auth import (
     CONTROL_PLANE_AUDIENCES,
     FEDERATION_AUDIENCE,
     FEDERATION_PEER_ROLE,
+    FINELOG_AUDIENCE,
     SESSION_TOKEN_TTL_SECONDS,
     VERIFIED_IDENTITY_HEADER,
     WORKER_TOKEN_TTL_SECONDS,
@@ -403,6 +404,22 @@ def test_legacy_issuer_still_requires_this_controllers_key():
     named = _build_jwt_token_manager(cluster_name="named", signing_key_pem=_SIGNING_KEY, previous_public_keys=())
     with pytest.raises(ValueError, match="signature"):
         named.verify(forged)
+
+
+def test_unnamed_cluster_finelog_token_uses_legacy_issuer_subject():
+    """Unnamed clusters (cluster_name='') fall back to the signer's legacy issuer for Finelog JWTs."""
+    auth = create_controller_auth(None, cluster_name="", signing_key_pem=_SIGNING_KEY)
+    assert auth.finelog_token_provider is not None
+    token = auth.finelog_token_provider.get_token()
+    assert token is not None
+    claims = jwt.decode(
+        token,
+        _PUBLIC_KEY,
+        algorithms=["EdDSA"],
+        audience=FINELOG_AUDIENCE,
+        issuer=_LEGACY_ISSUER,
+    )
+    assert claims["sub"] == _LEGACY_ISSUER
 
 
 def test_composite_verifier_routes_each_plane_to_its_verifier():

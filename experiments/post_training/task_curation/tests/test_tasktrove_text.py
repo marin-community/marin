@@ -7,6 +7,7 @@ import io
 import json
 import tarfile
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -18,14 +19,17 @@ from taskcompendium.models import (
     GradingAttempt,
     JsonSubmission,
     ScriptGrader,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
     grader_environment,
     verifyit_spec,
 )
+from taskcompendium.pipeline.answer_contract import answer_contract_check
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.models import (
+    CheckStatus,
     ImportFailureKind,
     ImportRejection,
     NormalizedTask,
@@ -43,11 +47,13 @@ from experiments.post_training.task_curation.datasets.tasktrove import calendar 
 from experiments.post_training.task_curation.datasets.tasktrove import (
     instruction_following,
     judged,
-    multichallenge,
     puzzles,
     qa,
 )
 from experiments.post_training.task_curation.datasets.tasktrove import math as math_sources
+from experiments.post_training.task_curation.datasets.tasktrove.multichallenge import (
+    sources as multichallenge_sources,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
@@ -59,7 +65,7 @@ from experiments.post_training.task_curation.tests.conversion import (
 FIXTURES = Path(__file__).parent / "fixtures"
 RECIPES = {
     source.name: cast(CurationRecipe, source.config)
-    for module in (math_sources, judged, qa, calendar_sources, instruction_following, multichallenge, puzzles)
+    for module in (math_sources, judged, qa, calendar_sources, instruction_following, multichallenge_sources, puzzles)
     for source in module.sources()
 }
 
@@ -82,6 +88,7 @@ def fixture_files(name: str) -> dict[str, bytes]:
 MATH_GYM = fixture_files("math_gym")
 MATH_PRISM = fixture_files("math_prism")
 MULTICHALLENGE = fixture_files("multichallenge")
+CALENDAR_VERIFIER = fixture_files("calendar")["tests/verifier.py"]
 
 JUDGE_TOML = """[judge]
 judge = "openai/gpt-4o-mini"
@@ -185,7 +192,7 @@ def mcqa_row(
     )
 
 
-def calendar_row(expected_events: dict, *, witness: bytes | None = None) -> dict:
+def calendar_row(expected_events: dict, *, witness: bytes | None = None, verifier: bytes = CALENDAR_VERIFIER) -> dict:
     instruction = (
         "You are scheduling events on a calendar. Read the conversation below and write your final calendar as "
         "a JSON list to `/app/answer.txt`.\n\n---\n\n[user]\nPlan a 30 minute session and a one hour review."
@@ -194,7 +201,7 @@ def calendar_row(expected_events: dict, *, witness: bytes | None = None) -> dict
         "instruction.md": instruction.encode(),
         "task.toml": TASK_TOML,
         "tests/test.sh": b"#!/bin/bash\npython3 /tests/verifier.py\n",
-        "tests/verifier.py": b"print('scored')\n",
+        "tests/verifier.py": verifier,
         "tests/verifier_data.json": json.dumps({"expected_events": expected_events}).encode(),
     }
     if witness is not None:
@@ -472,6 +479,63 @@ def test_openqa_rejects_unusable_references(answers, reason):
     assert rejection_of("knowledge-openqa", openqa_row(answers)).reason == reason
 
 
+def test_openqa_drops_the_boxed_demand_so_the_judge_sees_plain_prose():
+    """The source's boxed-answer lines are removed; plain text is the only format rule."""
+    question = "Which planet is known as the red planet?"
+    instruction = (
+        "You are answering an open-ended question. Return your concise final answer in the assistant response."
+        " An LLM judge will compare your response to the reference answer(s).\n\n"
+        "---\n\n"
+        "Solve the following problem step by step. Put your answer inside \\boxed{}.\n\n"
+        f"{question}\n"
+        "Remember to put your answer inside \\boxed{}."
+    )
+    data = {"expected_answers": ["Mars"], "instruction": question}
+    row = tasktrove_row(
+        {
+            "instruction.md": instruction.encode(),
+            "tests/test.sh": b"#!/bin/bash\n",
+            "tests/verifier_data.json": json.dumps(data).encode(),
+        }
+    )
+    task = task_of("knowledge-openqa", row)
+    prompt = prompt_of(task)
+    assert "\\boxed" not in prompt
+    assert "Solve the following problem step by step." in prompt
+    assert question in prompt
+
+
+def test_openqa_declares_the_stated_format_when_the_row_keeps_its_own_contract():
+    """A row that states boxed, letter-marker, or tag demands keeps its text and declares it.
+
+    The science rows restate their answer contract in one-off phrasings no phrase table can
+    cover, so conversion must not append a plain-text instruction beside the row's own rule.
+    """
+    question = "Determine the net force on a hemisphere of a uniformly charged conducting sphere."
+    instruction = (
+        "You are answering an open-ended science question. Work through it and return your full answer in the "
+        "assistant response. Put your FINAL answer at the end of the response, enclosed in `\\boxed{...}` exactly "
+        "as the question instructs — a grader will extract the boxed answer and compare it for scientific "
+        "equivalence against a reference answer.\n\n"
+        "---\n\n"
+        "Solve the following problem step by step.\n\n"
+        f"{question}\n\n"
+        "Put your final answer in \\boxed{}."
+    )
+    data = {"reference_answer": "3Q²/64πε₀R²", "instruction": question}
+    row = tasktrove_row(
+        {
+            "instruction.md": instruction.encode(),
+            "tests/test.sh": b"#!/bin/bash\n",
+            "tests/verifier_data.json": json.dumps(data).encode(),
+        }
+    )
+    task = task_of("science-openqa", row)
+    assert isinstance(task.answer_format, StatedFormat)
+    assert answer_contract_check(task).status is CheckStatus.PASS
+    assert "Put your final answer in \\boxed{}." in prompt_of(task)
+
+
 @pytest.mark.parametrize(
     "wrapper,output_regex",
     [("{}", qa.MCQA_REGEX), ("\\boxed{{{}}}", qa.MCQA_BOXED_REGEX.replace("\\", "\\\\"))],
@@ -609,12 +673,41 @@ def test_calendar_runs_the_source_verifier_with_its_timeout_and_witness_golden()
     assert isinstance(grader, ScriptGrader)
     assert (grader.argv, grader.cwd, grader.answer_path) == (("bash", "/tests/test.sh"), "/", "/app/answer.txt")
     assert grader.timeout == tomllib.loads(TASK_TOML.decode())["verifier"]["timeout_sec"]
-    assert verifier_files(task)["verifier.py"] == b"print('scored')\n"
     assert "return your final calendar as a JSON list in the assistant response" in prompt_of(task)
     golden = calendar_sources.calendar_golden(task)
     assert golden is not None
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, golden.event)))
     assert task.answer_format.extract(attempt, task.answer_type) == JsonSubmission(CALENDAR_EVENTS)
+
+
+def shipped_calendar_check(task: TaskSpec) -> Callable[[dict, list], tuple[bool, list[str]]]:
+    namespace: dict = {"__name__": "calendar_verifier"}
+    exec(verifier_files(task)["verifier.py"].decode(), namespace)
+    return namespace["evaluate_calendar"]
+
+
+@pytest.mark.parametrize(
+    "answered, matches",
+    [
+        ("Animal-control\u2011review sync", True),
+        ("animal\u2011Control-Review sync", True),
+        ("Animal\u2014control\u2013review sync", True),
+        ("Animal control review sync", False),
+        ("Animal-control sync", False),
+    ],
+)
+def test_calendar_verifier_folds_dashes_and_case_in_event_names(answered, matches):
+    task = task_of("tasktrove-if_calendar", ROWS["tasktrove-if_calendar"])
+    spec = {"event_name": "Animal\u2011control-review Sync", "duration": 30, "min_time": "10:00", "max_time": "16:00"}
+    expected = {"0": {"event_id": 0, "constraint": None, **spec}}
+    events = [{"event_id": 0, "event_name": answered, "duration": 30, "start_time": "10:00"}]
+    ok, errors = shipped_calendar_check(task)(expected, events)
+    assert ok == matches, errors
+
+
+def test_calendar_rejects_an_unrecognized_verifier():
+    rejection = rejection_of("tasktrove-if_calendar", calendar_row({"0": {"duration": 30}}, verifier=b"print(1)\n"))
+    assert (rejection.kind, rejection.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_calendar_verifier")
 
 
 def test_calendar_without_a_witness_has_no_golden():
@@ -693,18 +786,66 @@ def test_puzzles_reject_unusable_keys(gold):
     assert rejection_of("tasktrove-puzzles", puzzle_row(gold)).reason == "invalid_puzzle_key"
 
 
+def test_math_gym_replaces_a_hand_verified_wrong_reference():
+    instruction = (
+        b"You are a careful mathematical reasoner.\n\n---\n\nSolve the following math problem. Make sure to put "
+        b"the answer (and only answer) inside \\boxed{}.\n\nLast Sunday at noon the date on the calendar was 15 "
+        b"(April 15, 2007).  What will be the date on the calendar one million minutes after that time?\n\n"
+        b"## Submitting the answer\nWrite your final answer at the path `/app/answer.txt`."
+    )
+    row = tasktrove_row({**MATH_GYM, "instruction.md": instruction}, path="Nemotron-RL-Math-v2-0332aa73dacb.tar.gz")
+    task = task_of("tasktrove-math_gym", row)
+    spec = verifyit_spec(task.grader)
+    assert spec.expected == "March 9, 2009"
+    resources = verifier_files(task)
+    shipped = json.loads(MATH_GYM["tests/verifier_data.json"])["expected_answer"]
+    patched = json.loads(resources["verifier_data.json"])
+    assert patched["shipped_expected_answer"] == shipped != patched["expected_answer"]
+    assert grade_candidate(spec, r"\boxed{March 9, 2009}", resources).reward == 1.0
+    assert grade_candidate(spec, r"\boxed{8}", resources).reward == 0.0
+
+
+def test_puzzles_regenerate_a_descending_sort_gold_the_archive_wrote_ascending():
+    row = tasktrove_row(
+        {
+            "instruction.md": (
+                b"# Alphabetical Sorting Puzzle\n\nSort these words in descending order "
+                b"(using ASCII/Unicode ordering) and return them as a comma-separated list: Salt, chair, Defect"
+            ),
+            "tests/gold.json": json.dumps({"gold": "Defect, Salt, chair", "answer_type": "ordered_list"}).encode(),
+        }
+    )
+    task = task_of("tasktrove-puzzles", row)
+    assert grade_reply(task, answer_reply(task, "chair, Salt, Defect")) == 1.0
+    assert grade_reply(task, answer_reply(task, "Defect, Salt, chair")) == 0.0
+
+
+def test_puzzles_keep_a_sort_gold_whose_words_do_not_match_the_instruction():
+    row = tasktrove_row(
+        {
+            "instruction.md": (
+                b"Sort these words in descending order (using ASCII/Unicode ordering) and return them as a "
+                b"comma-separated list: chair, Defect, river"
+            ),
+            "tests/gold.json": json.dumps({"gold": "chair, Defect, Salt", "answer_type": "ordered_list"}).encode(),
+        }
+    )
+    spec = verifyit_spec(task_of("tasktrove-puzzles", row).grader)
+    assert spec.expected == ("chair", "Defect", "Salt")
+
+
 def test_multichallenge_judges_each_source_requirement_against_the_conversation():
     task = task_of("tasktrove-multichallenge", ROWS["tasktrove-multichallenge"])
     assert isinstance(task.grader, VerifyitGrader)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
-    assert (spec.rubric, spec.context) == (RUBRIC_CHECKLIST, multichallenge.CONTEXT_FILE)
+    assert (spec.rubric, spec.context) == (RUBRIC_CHECKLIST, multichallenge_sources.CONTEXT_FILE)
     source = tomllib.loads(MULTICHALLENGE["tests/judge.toml"].decode())["criterion"]
     assert len(spec.criteria) == len(source) == 4
     assert spec.criteria[1] == "Does the response include exactly eight numbered preparation steps?"
     assert all(criterion["description"].endswith(text) for criterion, text in zip(source, spec.criteria, strict=True))
     verifier = verifier_files(task)
-    assert verifier[multichallenge.CONTEXT_FILE] == MULTICHALLENGE["tests/conversation.txt"]
+    assert verifier[multichallenge_sources.CONTEXT_FILE] == MULTICHALLENGE["tests/conversation.txt"]
     assert verifier["source/judge.toml"] == MULTICHALLENGE["tests/judge.toml"]
     prompt = prompt_of(task)
     assert "heredoc" not in prompt and "[system]" in prompt

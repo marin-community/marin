@@ -3,6 +3,7 @@
 
 """Project Finelog records onto the fields used by Hublot."""
 
+import hashlib
 import json
 import math
 import re
@@ -82,10 +83,39 @@ def run_facts(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def response_activity(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Expose only the last complete family summary or worker coverage."""
+    if not rows:
+        return None
+    row = rows[0]
+    body = _object(row["body_json"]) or {}
+    workers, reporting = body.get("workers"), body.get("reporting")
+    if not isinstance(workers, int) or not isinstance(reporting, int) or not 0 <= reporting <= workers or workers <= 0:
+        return None
+    sample = {"timestamp_ms": row["timestamp_ms"], "workers": workers, "reporting": reporting}
+    if reporting != workers:
+        return sample
+    encoded = body.get("families")
+    families = _object(encoded) if isinstance(encoded, str) and len(encoded) <= 4096 else None
+    if families is None or len(families) > 25:
+        return None
+    readings = []
+    for name, pair in families.items():
+        if not isinstance(pair, list) or len(pair) != 2 or any(type(n) is not int or n < 0 for n in pair) or not pair[0]:
+            return None
+        readings.append({"family": name, "count": pair[0], "oldest_ms": pair[1]})
+    return {**sample, "families": readings}
+
+
+def _series_id(key: tuple) -> str:
+    # A delta may encounter engines in a different order than the initial window.
+    return hashlib.blake2b(json.dumps(key).encode(), digest_size=12).hexdigest()
+
+
 def telemetry_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # Preserve the full source and engine-label distinctions without returning their raw metadata.
-    origins: dict[tuple, int] = {}
-    series_ids: dict[tuple, int] = {}
+    origins: dict[tuple, str] = {}
+    series_ids: dict[tuple, str] = {}
     output = []
     for row in rows:
         attributes = _object(row["attributes_json"]) or {}
@@ -94,7 +124,9 @@ def telemetry_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Keep unreadable resource labels distinct so their counters are not merged.
         resource = json.dumps(resource_data, sort_keys=True) if resource_data is not None else resource_text or "{}"
         origin = (*(row[key] for key in _SOURCE_FIELDS), resource)
-        source = origins.setdefault(origin, len(origins))
+        if origin not in origins:
+            origins[origin] = _series_id(origin)
+        source = origins[origin]
         name = row["name"]
         measurement = {
             "name": name,
@@ -109,7 +141,10 @@ def telemetry_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if name in SNAPSHOT_NAMES:
                 attributes.pop("step", None)
             labels = json.dumps(attributes, sort_keys=True)
-            measurement["engineSeries"] = series_ids.setdefault((source, labels), len(series_ids))
+            key = (source, labels)
+            if key not in series_ids:
+                series_ids[key] = _series_id(key)
+            measurement["engineSeries"] = series_ids[key]
         output.append(measurement)
     return output
 

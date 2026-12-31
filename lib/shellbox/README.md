@@ -373,13 +373,16 @@ The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
 `value`. When `MachineSpec.network` allows access, the factory uses the configured
 policy or allows unrestricted access by default. A deny request, or the `block_all`
-policy, blocks all guest access by creating the sandbox with
-`network_allow_list="192.0.2.0/24"`, an unroutable range: Daytona's own
-`network_block_all` setting does not stop outbound connections. Before returning such
+policy, creates the sandbox with `network_allow_list="192.0.2.0/24"`, an unroutable
+range. Daytona's own `network_block_all` setting does not stop outbound connections. Before returning such
 a machine, the factory checks from inside the sandbox, as root and for up to a minute
 of the startup deadline while the provider applies the policy, that TCP connections
-to public IPv4 and IPv6 addresses fail. If one connects, or the image lacks `bash` with `/dev/tcp` or
-`timeout` to run the check, it deletes the sandbox and raises. A policy that blocks
+to public IPv4 and IPv6 addresses fail. If the final probe still reports `OPEN`, the factory
+logs the runner ID, waits for the sandbox to be removed, and tries up to two fresh sandboxes
+within the original startup deadline. Declarative retries use a fresh build key so Daytona
+starts a new build. Sandbox cleanup can continue past the startup deadline, so `create()`
+may report an error after `startup_timeout` has elapsed. An inconclusive check, failed deletion,
+or exhausted retry budget stops startup. This check covers direct TCP connections only. A policy that blocks
 access cannot satisfy a required `NETWORK` bit.
 A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
@@ -565,7 +568,7 @@ see [umoci's rootless workflow](https://umo.ci/quick-start/rootless/).
 
 `build_python_environment(root, lock, python_version)` builds such a directory for Python. It installs a uv-managed CPython of the given full version under `root/python`, creates a venv at `root/venv` from it, and runs `uv pip sync --require-hashes` with the lock, a requirements file with hashes such as `uv pip compile --generate-hashes` writes. Every file and symlink of the environment lies under `root`, and the venv refers to its interpreter by absolute path, so the root must stay where it was built. It returns a `PythonEnvironment` whose `root` goes in `read_only` and whose `bin_dir` goes in `bin_dirs`. Concurrent builders of one root on a host take an exclusive `flock` on a file beside it, so the environment is built once. A completion marker records a finished build; a root without one is a failed or interrupted build and is removed and rebuilt. A finished root built from another lock or Python version raises `ValueError`, and a failed uv command raises `UvError` with uv's error output. The builder needs `uv` on `PATH` and network access to download the interpreter and packages.
 
-The factory checks once, when it is created, that `bwrap` can build a sandbox, and raises `SandboxUnavailable` with each candidate's error when it cannot. It tries the bundled binary, then any `bwrap` on `PATH`, or only the `bwrap` path it is given. For host-program machines run as root, `bwrap` creates namespaces without a user namespace, which needs `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`, no AppArmor confinement, and a seccomp filter that allows `pivot_root`. Container runtimes withhold all three by default. On Kubernetes, that mode needs `capabilities.add: [SYS_ADMIN, NET_ADMIN]` and `appArmorProfile: {type: Unconfined}`, and no `RuntimeDefault` seccomp profile. Prepared OCI roots always use a user namespace; host-program machines also use one when called by a non-root user. Ubuntu restricts unprivileged user namespaces to programs whose AppArmor profile allows them, including `/usr/bin/bwrap`, so there the factory uses the system binary. Commands drop all capabilities after setup in either mode.
+The factory checks once, when it is created, that `bwrap` can build a sandbox, and raises `SandboxUnavailable` with each candidate's error when it cannot. It tries the bundled binary, then any `bwrap` on `PATH`, or only the `bwrap` path it is given. For host-program machines run as root, `bwrap` creates namespaces without a user namespace, which needs `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`, no AppArmor confinement, and a seccomp filter that allows `pivot_root`. Container runtimes withhold all three by default. On Kubernetes, that mode needs `capabilities.add: [SYS_ADMIN, NET_ADMIN]` and `appArmorProfile: {type: Unconfined}`, and no `RuntimeDefault` seccomp profile. Prepared OCI roots also omit the user namespace when called as `0:0` with `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT`, `CAP_SETPCAP`, and (when external networking is denied) `CAP_NET_ADMIN`; non-root callers, nonzero primary GIDs, and root callers lacking those capabilities keep a user namespace. Host-program machines use a user namespace when called by a non-root user. Ubuntu restricts unprivileged user namespaces to programs whose AppArmor profile allows them, including `/usr/bin/bwrap`, so there the factory uses the system binary. Commands drop all capabilities after setup in either mode.
 
 ## ShellSim backend
 

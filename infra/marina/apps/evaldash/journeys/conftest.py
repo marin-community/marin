@@ -45,7 +45,6 @@ def seeded_records(marina_database: DatabaseSpec) -> Iterator[str]:
     with tempfile.TemporaryDirectory(prefix="evaldash-records-") as prefix, pytest.MonkeyPatch.context() as env:
         env.setenv(evaldash_app.PREFIXES_ENV, prefix)
         env.setenv(evaldash_app.STORE_ENV, evaldash_app.StoreMode.POSTGRES.value)
-        env.delenv(evaldash_app.INGEST_JOB_ENV, raising=False)
         fixtures.build_fixtures(prefix)
         record = read_record(record_path(prefix, "snowball-2026.07.20-mmlu"))
         write_record(
@@ -100,8 +99,7 @@ def _scale_records(base: EvalRunRecord, prefix: str) -> Iterator[EvalRunRecord]:
 
 def _reload_catalog(kernel: Kernel) -> None:
     response = httpx.post(f"{kernel.origin}/{APP}/api/refresh", timeout=CATALOG_RELOAD_TIMEOUT)
-    # The local endpoint reloads its serving snapshot without a scheduled ingestion job.
-    assert response.is_success or response.status_code == 503, response.text
+    assert response.is_success, response.text
 
 
 @pytest.fixture(scope="module")

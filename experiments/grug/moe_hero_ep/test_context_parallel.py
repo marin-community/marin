@@ -3,6 +3,7 @@
 
 import dataclasses
 import math
+from functools import partial
 
 import equinox as eqx
 import jax
@@ -11,9 +12,10 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
-from levanter.grug.attention import AttentionMask
+from levanter.grug.attention import AttentionMask, _fa4_cute
 from levanter.grug.grug_moe import MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC, MOE_VALID_ASSIGNMENTS_METRIC
 from levanter.testing.devices import use_test_devices
+from levanter.testing.fa4 import dense_fa4_forward
 
 from experiments.grug.moe_hero_ep import model
 from experiments.grug.moe_hero_ep.grugmuon_hero import (
@@ -104,6 +106,40 @@ def test_log_scaling_context_parallel_logits_match_unsharded_sequence():
 
     np.testing.assert_allclose(cp4, cp1, rtol=1e-5, atol=1e-5)
     assert np.max(np.abs(cp4 - off)) > 1e-3
+
+
+@pytest.mark.multidevice
+def test_context_halo_matches_full_exchange_through_hero_scan(monkeypatch):
+    # Exercise both scanned layers and the real collectives on CPU, substituting
+    # dense attention for the GPU kernel and bypassing its hardware check.
+    monkeypatch.setattr(_fa4_cute, "fa4_cute_attention_forward", dense_fa4_forward)
+    monkeypatch.setattr(
+        _fa4_cute,
+        "gpu_fa4_cute_attention",
+        partial(_fa4_cute._gpu_fa4_cute_attention, kernel_config=_fa4_cute.sm100_flash4_cute_kernel_config()),
+    )
+    with use_test_devices(4) as devices, jax.set_mesh(_mesh(devices, context=4, expert=1)):
+        config = _tiny_config(max_seq_len=16, attention_implementation="gpu_fa4_cute")
+        transformer = model.Transformer.init(config, key=jax.random.key(0))
+        tokens = jax.random.randint(jax.random.key(1), (2, 16), 0, config.vocab_size)
+        weights = jax.random.normal(jax.random.key(2), (2, 16, config.vocab_size))
+
+        @eqx.filter_jit
+        @eqx.filter_value_and_grad(has_aux=True)
+        def project(network, mask):
+            logits = network.logits(tokens, mask)
+            return jnp.mean(logits * weights), logits
+
+        # Six-token documents cross shard boundaries. One longer document
+        # forces the whole batch to gather for the global layer only.
+        packed = jnp.arange(16) // 6
+        for row in (packed, jnp.zeros_like(packed)):
+            mask = AttentionMask.causal().with_segment_ids(jnp.stack([packed, row]))
+            (_, expected), expected_grad = project(transformer, mask)
+            (_, actual), actual_grad = project(transformer, mask.with_context_halo(6))
+            np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-5)
+            for got, want in zip(jax.tree.leaves(actual_grad), jax.tree.leaves(expected_grad), strict=True):
+                np.testing.assert_allclose(got, want, atol=1e-5, rtol=1e-5)
 
 
 @pytest.mark.multidevice

@@ -6,7 +6,7 @@
 from pathlib import Path
 
 from experiments.evaluation.curated import load_evaluations
-from experiments.evaluation.policy.schema import Policy
+from experiments.evaluation.policy.schema import ComplianceThresholds, Policy
 
 POLICY = Policy(
     version="marin-2026-12-10",
@@ -27,6 +27,10 @@ POLICY = Policy(
         "deepseek-v4.1-flash-1017",
     ),
     evaluations=load_evaluations(Path(__file__).with_name("evaluations.yaml")),
+    thresholds=ComplianceThresholds(
+        max_chat_infra_failure_fraction=0.02,
+        max_agent_infra_failure_fraction=0.02,
+    ),
     evaluations_per_server=4,
     smoke_limit=20,
 )

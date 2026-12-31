@@ -92,6 +92,125 @@ coverage. The leading curriculum domain links directly to that source's coverage
 within the domain. On small screens, the table keeps name, count and quality
 visible; source details contain the remaining fields.
 
+A source another source already covers folds under its parent and is not counted as a
+separate Available source. [Collapsed duplicate sources](#collapsed-duplicate-sources)
+describes the rule, the data it reads and the commands that apply it.
+
+## Collapsed duplicate sources
+
+Atlas lists one top-level row per source. When one source already holds another's tasks,
+the covered source folds under the canonical parent and stops counting as a separate
+top-level entry. The folded row remains in the catalog for provenance.
+
+### When a source folds
+
+A source folds when its parent already holds at least
+`taskcompendium.source_fingerprints.CONTAINMENT_COLLAPSE_THRESHOLD` (0.95) of its tasks.
+The fold reads the cross-source duplicate map, which attributes every duplicate task to
+the canonical source that holds it:
+
+- `collapse_contained_sources` gives each source its dominant owner by duplicate-task
+  count, folds the source when that owner holds at least the threshold share, and elects
+  the largest source of a connected containment component as the group's single canonical
+  parent. A containment chain therefore renders as one level of nesting.
+- Each fold records the share and the rule, `containment_share>=0.95` for a direct fold or
+  `containment_share>=0.95-chain` for a member that attaches through one.
+- Group ids are `overlap:` beside the canonical source id reduced to lower-case letters,
+  digits, dots, dashes and underscores. Every member row carries `parent_source_id`, so a
+  folded source is one row in `atlas_v2_duplicate_groups` with the canonical
+  `canonical_parent` row beside it.
+
+Measured overlap below the threshold is not a fold. Pairs the fingerprint survey measured
+in the partial-overlap band stay recorded as overlap notes, and their existing groups
+survive a map-based refresh unless the map re-parents one of their members.
+
+### Where the fold comes from
+
+The rule reads one verified cross-source dedup snapshot under
+`s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/<load_id>/`:
+
+- `duplicate_map.parquet`: one row per cluster member with its elected canonical copy, the
+  canonical task and the match type (`exact_dedup_key` or `subset_content_hash`).
+- `source_stats.parquet`: raw, unique and duplicate task counts per source. It supplies each
+  source's corpus size to the collapse rule.
+- `pair_overlaps.parquet`: shared tasks per source pair.
+- `manifest.json`: the totals and the duplicate map's SHA-256. Later commands must be given
+  that digest; each verifies it against both the manifest and the map bytes.
+
+The Atlas v2 `cross_source_dedup` workflow rebuilds the map for a frozen load by
+fingerprinting each source's published payload and writing the prefix above through
+`build_duplicate_map` and `write_duplicate_map_artifacts` in
+`experiments/post_training/task_curation/cross_source_dedup.py`. That module owns the map
+format; the [task curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#source-collapse)
+owns its selection consumer.
+
+### Code path
+
+- `taskcompendium.source_fingerprints.collapse_contained_sources` applies the containment
+  threshold; `duplicate_group_id` builds the group id for a canonical parent.
+- `infra/marina/apps/rl_data_catalog/sync_dedup.py` verifies a snapshot, computes the fold
+  and, through `server/collapse.py`, writes `atlas_v2_duplicate_groups` with
+  `collapse_members` and `load_collapse_groups`. `collapse_report.py` prints the same rows
+  without writing.
+- `experiments/post_training/atlas_v2/enrichment/subset_collapse.py` folds the map through
+  the Atlas v2 pipeline. `merge_collapse_members` re-parents the sources the map folds and
+  keeps the catalog's other overlap groups.
+- `server/collapse.py::collapse_groups` and `server/atlas_v2_bridge.py::_v2_duplicate_groups`
+  build the group objects the API serves; `server/duplicate_folding.py::canonical_duplicate_group`
+  normalizes stored groups onto canonical source ids.
+
+### API and interface
+
+`GET /api/sources` adds `duplicate_group` to every source in a group. Its Available count
+covers top-level rows only, and `collapsed` and `groups` report the fold. `GET /status`
+reports the same fold as `collapsed_sources` and `duplicate_groups`. A frozen Atlas v2 load
+records `available_sources` and `total_tasks` over top-level Available rows
+(`top_level_source_counts` in `experiments/post_training/atlas_v2/db.py`).
+
+The source table nests folded members behind the parent's toggle and states how many rows
+are folded. A folded source keeps its own page at `source.html#source_id=<source id>`,
+which shows its group id, canonical source and partial-overlap notes, so provenance stays
+reachable after the fold.
+
+### Downstream consumers
+
+- Curriculum selection reads the map through `SelectionConfig.duplicate_map_path`:
+  `DuplicateMapIndex.from_parquet(path).dropped_members_for_sources(sources)` returns the
+  non-canonical `(source, task)` pairs to drop. `task_selection_step(curated, recipe, duplicate_map=step)`
+  binds the map to a selection.
+- Spec drift reports folded members in `SpecDriftReport.collapsed_sources` and excludes
+  them from `undeclared_sources`, because their canonical parent covers them.
+
+### Operations
+
+Record the digest before running these commands; each verifies it and refuses a mismatch.
+
+```bash
+# Print the folds a snapshot produces without writing anything.
+uv run python -m infra.marina.apps.rl_data_catalog.collapse_report \
+  --prefix "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/$LOAD_ID" \
+  --expected-sha256 "$DUPLICATE_MAP_SHA256"
+
+# Verify the snapshot, then replace atlas_v2_duplicate_groups in one transaction.
+uv run python -m infra.marina.apps.rl_data_catalog.sync_dedup \
+  --dsn "$ATLAS_DSN" --load-id "$LOAD_ID" \
+  --prefix "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/$LOAD_ID" \
+  --expected-sha256 "$DUPLICATE_MAP_SHA256" --dry-run
+
+# Fold the same map through the Atlas v2 pipeline, keeping the other overlap groups.
+uv run python -m experiments.post_training.atlas_v2.cli enrich-collapse \
+  --dsn "$ATLAS_DSN" \
+  --prefix "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/$LOAD_ID" \
+  --duplicate-map-sha256 "$DUPLICATE_MAP_SHA256"
+```
+
+Rerun `sync_dedup` without `--dry-run` to apply the verified fold; `--dry-run` applies and
+then rolls back. Apply the fold before the Atlas v2 release pipeline freezes a load, because
+`snapshot_db` records the top-level counts the fold produces and `compat_probe` and
+`flip_live` then publish that load. Publish changed reader code with the `marina release`
+procedure in [Updating Atlas](#updating-atlas); code release and catalog data remain
+separate operations.
+
 ## Updating Atlas
 
 Source code lives in `infra/marina/apps/rl_data_catalog/`. Its migration

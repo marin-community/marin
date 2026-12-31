@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from http import HTTPStatus
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.trajectory_runners.routed_experts import decode_routed_experts
+from skyrl_train.weight_sync.expert_block.publication import ExpertBlockPublication, gather_rank_transfers
 import base64
 import io
 import numpy as np
@@ -105,6 +106,9 @@ class InferenceEngineClient(InferenceEngineInterface):
         self.generation_paused_event = threading.Event()
         self._generation_transition = asyncio.Lock()
         self._pause_ready = False
+        self.expert_block_publication = ExpertBlockPublication(
+            verify=(full_config.generator.get("expert_block_sync") or {}).get("verify", False)
+        )
         # One wake-up event per event loop that has passed the pause barrier since the last
         # release: the trainer's loop and, with the HTTP endpoint, the server thread's loop.
         self._resume_events: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
@@ -254,6 +258,8 @@ class InferenceEngineClient(InferenceEngineInterface):
             raise RuntimeError("All inference engines have died")
 
         awaitables = [getattr(engine, method_name)(*args, **kwargs) for engine in live_engines]
+        if method_name == "expert_block_rpc" and args[0] in ("receive_weights", "verify"):
+            return await gather_rank_transfers(args[0], *awaitables)
         return await asyncio.gather(*awaitables)
 
     async def _run_on_all_engines_before_deadline(self, method_name: str, *args):
@@ -1165,14 +1171,16 @@ class InferenceEngineClient(InferenceEngineInterface):
         async with self._generation_transition:
             if not self.generation_paused_event.is_set():
                 await self._pause_schedulers()
-            self._require_ready_pause()
+            self.require_ready_pause()
+            self.expert_block_publication.require_idle()
             # A failed gather can leave sibling RPCs running. Restore permission
             # to resume only when the entire operation returns successfully.
             self._pause_ready = False
             yield
             self._pause_ready = True
 
-    def _require_ready_pause(self) -> None:
+    def require_ready_pause(self) -> None:
+        """Require all scheduler acknowledgments before using the paused engines."""
         if not self._pause_ready:
             raise RuntimeError("Cannot continue after a failed generation transition or shutdown")
 
@@ -1186,10 +1194,11 @@ class InferenceEngineClient(InferenceEngineInterface):
         async with self._generation_transition:
             if not self.generation_paused_event.is_set():
                 raise RuntimeError("Generation is not paused, cannot resume.")
-            self._require_ready_pause()
-            self._pause_ready = False
-            await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
-            self._release_generation_waiters()
+            self.require_ready_pause()
+            with self.expert_block_publication.resuming():
+                self._pause_ready = False
+                await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
+                self._release_generation_waiters()
 
     # ----------------------------
     # HTTP endpoint related methods

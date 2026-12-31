@@ -174,14 +174,14 @@
 }
 .rollout-failure { padding: 14px 16px; background: #fff6ea; border-color: #efc69f; color: #713813; }
 .rollout-failure p, .rollout-failure details { margin-top: 7px; font-size: .9rem; }
-.rollout-chat h3 { padding: 12px 16px; background: #f6f9fc; font-size: .94rem; }
+.rollout-chat > h3 { padding: 12px 16px; background: #f6f9fc; font-size: .94rem; }
 .rollout-message { padding: 14px 16px; scroll-margin-top: 10px; }
 .rollout-message + .rollout-message { border-top: 1px solid var(--line); }
 .rollout-message[aria-current] { background: #fff9e6; box-shadow: inset 4px 0 #d49425; }
 .rollout-message header { color: var(--muted); }
 .rollout-message header strong { text-transform: capitalize; color: var(--navy); }
-.rollout-message[data-role="assistant"] strong { color: var(--blue); }
-.rollout-message[data-role="tool"] strong { color: #215c42; }
+.rollout-message[data-role="assistant"] header strong { color: var(--blue); }
+.rollout-message[data-role="tool"] header strong { color: #215c42; }
 .rollout-message details { margin-top: 8px; font-size: .9rem; line-height: 1.5; }
 .rollout-message pre, .rollout-failure pre {
   margin: 8px 0 0;
@@ -190,5 +190,28 @@
   max-height: 60vh;
   overflow: auto;
 }
+.rollout-message header button {
+  margin-left: auto;
+  padding: 4px 9px;
+  color: var(--blue);
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 5px;
+}
+.rollout-message header button:hover { background: #f1f7fc; }
+.rollout-thinking { background: #f4f6f9; padding: 6px 10px; border-radius: 4px; }
+.rollout-thinking summary, .rollout-preview small { color: var(--muted); font-weight: 600; }
+.rollout-note, .rollout-preview { margin-top: 10px; font-size: .92rem; }
+.rollout-note { color: #844513; }
+.rollout-markdown { margin-top: 10px; line-height: 1.55; font-size: .95rem; overflow: auto; }
+.rollout-markdown > * + * { margin-top: .7em; }
+.rollout-markdown :is(h1,h2,h3,h4,h5,h6) { font-size: 1.1em; color: var(--navy); }
+.rollout-markdown :is(ul,ol) { padding-left: 1.6em; margin-bottom: 0; }
+.rollout-markdown :is(pre,code) { background: #f0f4f8; border-radius: 4px; }
+.rollout-markdown pre { padding: 10px 12px; white-space: pre; }
+.rollout-markdown :not(pre) > code { padding: 1px 4px; }
+.rollout-markdown table { border-collapse: collapse; font-size: .92em; }
+.rollout-markdown th { background: #f0f4f8; }
+.rollout-markdown :is(th,td) { padding: 5px 12px; border: 1px solid var(--line); }
 .rollout-tool { background: #eff5fa; padding: 6px 10px; border-radius: 4px; }
 .rollout-tool code { font-size: .76rem; color: var(--muted); }
