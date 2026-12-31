@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.12"
+VERSION = "2026.12.30.13"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 

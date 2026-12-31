@@ -24,10 +24,10 @@
    },
    "offline_unrunnable": {},
    "environment": {
-    "cpus": 4,
-    "memory_mb": 8192,
-    "storage_mb": 10240,
-    "required_backend": null
+    "cpus": 6,
+    "memory_mb": 24576,
+    "storage_mb": null,
+    "required_backend": "local"
    }
   },
   {
@@ -214,5 +214,5 @@
    }
   }
  ],
- "environment_note": "The C++ split declares the Shellbox LOCAL shape COORD-0855-atlas requires for rows that need more than 8 GiB: 6 vCPU and 24 GiB of memory inside an Iris CPU pod, with storage left unset until #14048 lands. Every other split declares the Daytona sandbox ceiling of 4 vCPU / 8 GiB / 10 GiB."
+ "environment_note": "The C++ split declares the Shellbox LOCAL shape COORD-0855-atlas requires for rows that need more than 8 GiB: 6 vCPU and 24 GiB of memory inside an Iris CPU pod, with storage left unset until #14048 lands. Every other split declares the Daytona sandbox ceiling of 4 vCPU / 8 GiB / 10 GiB. The C split moves to the same LOCAL shape because its control evidence is capacity-shaped \u2014 a full 10 GiB disk and truncated build logs \u2014 rather than a parser or source defect."
 }
