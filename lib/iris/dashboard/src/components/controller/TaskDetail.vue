@@ -73,6 +73,10 @@ const isActive = computed(() => {
   return s === 'running' || s === 'building' || s === 'assigned'
 })
 
+// Pending tasks cannot be profiled yet, but the page still polls until the task
+// transitions into execution and eventually reaches a terminal state.
+const shouldAutoRefresh = computed(() => isActive.value || normalizedState.value === 'pending')
+
 // The attempt the page is focused on. Defaults to the task's current attempt;
 // clicking a row in the Attempts table (selectAttempt) points it elsewhere.
 // Drives the Events panel so it follows the same attempt as the log viewer.
@@ -284,26 +288,31 @@ const { start: startEndpointsRefresh, stop: stopEndpointsRefresh } = useAutoRefr
   false,
 )
 
+function startAllRefreshes() {
+  startRefresh()
+  startStatsRefresh()
+  startStatusTextRefresh()
+  startEventsRefresh()
+  startEndpointsRefresh()
+}
+
+function stopAllRefreshes() {
+  stopRefresh()
+  stopStatsRefresh()
+  stopStatusTextRefresh()
+  stopEventsRefresh()
+  stopEndpointsRefresh()
+}
+
 // Re-query events as soon as the focused attempt changes so a manual attempt
 // pick (or a new attempt appearing) reflects immediately, not on the next poll.
 watch(effectiveAttemptUid, () => {
   fetchTaskEvents()
 })
 
-watch(isActive, (active) => {
-  if (active) {
-    startRefresh()
-    startStatsRefresh()
-    startStatusTextRefresh()
-    startEventsRefresh()
-    startEndpointsRefresh()
-  } else {
-    stopRefresh()
-    stopStatsRefresh()
-    stopStatusTextRefresh()
-    stopEventsRefresh()
-    stopEndpointsRefresh()
-  }
+watch(shouldAutoRefresh, (poll) => {
+  if (poll) startAllRefreshes()
+  else stopAllRefreshes()
 })
 
 onMounted(async () => {
@@ -312,13 +321,7 @@ onMounted(async () => {
   fetchStatusText()
   fetchTaskEvents()
   fetchEndpoints()
-  if (isActive.value) {
-    startRefresh()
-    startStatsRefresh()
-    startStatusTextRefresh()
-    startEventsRefresh()
-    startEndpointsRefresh()
-  }
+  if (shouldAutoRefresh.value) startAllRefreshes()
 })
 
 const router = useRouter()
@@ -352,20 +355,13 @@ watch(() => props.taskId, async () => {
   endpointsResponse.value = null
   // Re-follow the new task's current attempt rather than the previous pick.
   selectedAttemptId.value = undefined
-  stopRefresh()
-  stopStatsRefresh()
-  stopEventsRefresh()
-  stopEndpointsRefresh()
+  stopAllRefreshes()
   await fetchTask()
   fetchTaskStats()
+  fetchStatusText()
   fetchTaskEvents()
   fetchEndpoints()
-  if (isActive.value) {
-    startRefresh()
-    startStatsRefresh()
-    startEventsRefresh()
-    startEndpointsRefresh()
-  }
+  if (shouldAutoRefresh.value) startAllRefreshes()
 })
 </script>
 
@@ -434,7 +430,7 @@ watch(() => props.taskId, async () => {
           <InfoRow label="Duration">
             <span class="font-mono">{{ duration }}</span>
           </InfoRow>
-          <InfoRow v-if="task.currentAttemptId" label="Attempt">
+          <InfoRow v-if="task.currentAttemptId !== undefined && task.currentAttemptId >= 0" label="Attempt">
             <span class="font-mono">{{ task.currentAttemptId }}</span>
           </InfoRow>
           <InfoRow v-if="task.exitCode !== undefined" label="Exit Code">

@@ -20,23 +20,17 @@ Subcommands:
   canonical per-run ``record.json``.
 - ``pool-stats``: print per-bin row counts and grades for one built pool
   version.
-- ``trajectories``: aggregate retained-trajectory statistics (truncation,
-  think-token usage, answer-line compliance) for one arm.
 
-``evals``, ``pool-stats``, and ``trajectories`` read the experiment bucket, so
+``evals`` and ``pool-stats`` read the experiment bucket, so
 run them as an Iris CPU job on the training cluster (cw-us-east-02a). The
 plotting stack is imported module-wide, so every invocation needs the
 ``--with seaborn`` overlay.
 """
 
-import gzip
-import io as std_io
 import itertools
 import json
 import logging
 import math
-import re
-import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,9 +45,7 @@ import pyarrow.parquet as pq
 import seaborn as sns
 import wandb
 from evalrecords.records import CW_RECORDS_PREFIX, RunStatus, list_records
-from marin.rl.skyrl import SKYRL_TEMPORARY_STORAGE_TTL_DAYS, skyrl_temporary_run_path
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from rigging.provenance import username_segment
 
 from experiments.post_training.curriculum_rl.launch import EXPERIMENT_NAME, SCALES
 from experiments.post_training.curriculum_rl.pool import TRAIN_FILENAME, VALIDATION_FILENAME
@@ -65,14 +57,6 @@ WANDB_PROJECT = "marin-community/marin-curriculum-rl"
 STORAGE_ROOT = "s3://marin-us-east-02a/marin"
 POOL_ROOT = f"{STORAGE_ROOT}/documents/{EXPERIMENT_NAME}-pool"
 
-# Trajectory aggregation (the ``trajectories`` subcommand).
-MAX_ARCHIVES = 80
-STEP_BUCKET = 20
-# Graded answer lines and \boxed{} both live at the very end of a response.
-TAIL_CHARS = 400
-THINK_TOKENS = ("<|start_think|>", "<|end_think|>", "<think>", "</think>")
-ANSWER_LINE = re.compile(r"(####\s*\S+|Answer:\s*\S+)")
-BIN_TOKENS = ("gsm8k", "svamp", "asdiv", "math", "numina", "omni", "aime", "theoremqa", "hardmath", "rg-sum")
 VERSION_TAG = "2026.08.31"
 # Snowball arms were relaunched at micro_train_batch_size_per_gpu=4 under a
 # bumped version; the cancelled micro=1 probe lives at plain 2026.08.31 and
@@ -605,115 +589,6 @@ def pool_stats(version: str) -> None:
         print(f"== {filename}")
         for (grade, source), n in sorted(counts.items()):
             print(json.dumps({"grade": grade, "bin": source, "rows": n}))
-
-
-@dataclass(frozen=True)
-class TrajectoryRecord:
-    step: int
-    bin: str
-    # Failures and truncations are retained mandatorily, so the non-mandatory
-    # remainder is a hash sample of successful terminating rollouts only.
-    # None when the record id is missing from the ledger.
-    sampled: bool | None
-    truncated: bool
-    think: bool
-    answer_line: bool
-    boxed: bool
-    chars: int
-
-
-def trajectory_record(record: dict, reasons: tuple[str, ...]) -> TrajectoryRecord:
-    response = record.get("response", {})
-    text = response.get("text") or ""
-    extras = json.dumps(record.get("trajectory", {}).get("environment_extras"))
-    return TrajectoryRecord(
-        step=record.get("global_step") or 0,
-        bin=next((t for t in BIN_TOKENS if t in extras), "other"),
-        sampled=None if not reasons else "mandatory" not in reasons,
-        truncated=response.get("stop_reason") == "length",
-        think=any(t in text for t in THINK_TOKENS),
-        answer_line=bool(ANSWER_LINE.search(text[-TAIL_CHARS:])),
-        boxed="\\boxed{" in text[-TAIL_CHARS:],
-        chars=len(text),
-    )
-
-
-def read_trajectory_records(traj_root: str) -> list[TrajectoryRecord]:
-    """Read retained-trajectory archives, stride-sampled down to MAX_ARCHIVES."""
-    ledger = json.loads(StoragePath(prefix_join(traj_root, "_retention_ledger.json")).read_text())
-    reasons_by_id = {rid: tuple(entry.get("reasons", ())) for rid, entry in ledger.get("records", {}).items()}
-    archives = sorted(ledger.get("archives", {}))
-    if len(archives) > MAX_ARCHIVES:
-        stride = len(archives) / MAX_ARCHIVES
-        sampled = [archives[int(i * stride)] for i in range(MAX_ARCHIVES)]
-        print(f"sampling {MAX_ARCHIVES} of {len(archives)} archives (even stride)")
-    else:
-        sampled = archives
-        print(f"reading all {len(archives)} archives")
-
-    rows = []
-    for apath in sampled:
-        payload = StoragePath(prefix_join(traj_root, apath)).read_bytes()
-        try:
-            zf = zipfile.ZipFile(std_io.BytesIO(payload))
-        except zipfile.BadZipFile as exc:
-            print("archive", apath, "unreadable:", exc)
-            continue
-        for name in zf.namelist():
-            if not name.endswith(".json.gz"):
-                continue
-            record_id = name.rsplit("/", 1)[-1].removesuffix(".json.gz")
-            reasons = reasons_by_id.get(record_id, ())
-            rows.append(trajectory_record(json.loads(gzip.decompress(zf.read(name))), reasons))
-    matched = sum(1 for r in rows if r.sampled is not None)
-    print(f"records: {len(rows)} (ledger reason matched for {matched})")
-    return rows
-
-
-@main.command()
-@click.argument("arm")
-@click.argument("version")
-def trajectories(arm: str, version: str) -> None:
-    """Aggregate retained-trajectory statistics for one arm.
-
-    Reports, per 20-step bucket and per bin: truncation rate
-    (stop_reason=length), canonical think-token usage, graded answer-line
-    compliance, and \\boxed{} usage.
-    """
-    out = prefix_join(STORAGE_ROOT, f"users/{username_segment()}/checkpoints/{EXPERIMENT_NAME}/{arm}/{version}")
-    root = skyrl_temporary_run_path(out, ttl_days=SKYRL_TEMPORARY_STORAGE_TTL_DAYS)
-    traj_root = prefix_join(prefix_join(root, "attempts"), "trajectories")
-    rows = read_trajectory_records(traj_root)
-
-    def bucket(rows_subset: list[TrajectoryRecord], label: str) -> None:
-        n = len(rows_subset)
-        if not n:
-            return
-        trunc = sum(r.truncated for r in rows_subset) / n
-        think = sum(r.think for r in rows_subset) / n
-        ans = sum(r.answer_line for r in rows_subset) / n
-        boxed = sum(r.boxed for r in rows_subset) / n
-        chars = sum(r.chars for r in rows_subset) / n
-        print(
-            f"{label:>16} n={n:<6} trunc={trunc:.3f} think={think:.3f} "
-            f"answer_line={ans:.3f} boxed={boxed:.3f} avg_chars={chars:,.0f}"
-        )
-
-    for label, subset in (
-        ("success stream (hash-sampled)", [r for r in rows if r.sampled is True]),
-        ("failure/trunc stream (mandatory)", [r for r in rows if r.sampled is False]),
-    ):
-        print(f"\n==== {label} ====")
-        by_step = defaultdict(list)
-        for r in subset:
-            by_step[r.step // STEP_BUCKET * STEP_BUCKET].append(r)
-        for k in sorted(by_step):
-            bucket(by_step[k], f"steps {k}-{k + STEP_BUCKET - 1}")
-        by_bin = defaultdict(list)
-        for r in subset:
-            by_bin[r.bin].append(r)
-        for k in sorted(by_bin):
-            bucket(by_bin[k], k)
 
 
 if __name__ == "__main__":

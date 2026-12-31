@@ -17,13 +17,8 @@ from jax._src import config as jax_config
 from levanter.callbacks import ProgressEvent
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.passthrough_tokenizer import PassthroughTokenizer
-from levanter.data.text.examples import (
-    GrugLmExample,
-    LabeledLmExample,
-    LossLabelSpan,
-    loss_labels_from_spans,
-    named_lm_example_from_grug,
-)
+from levanter.data.text.examples import GrugLmExample, LabeledLmExample, LossLabelSpan, loss_labels_from_spans
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.eval import (
     EvalResult,
     LabeledEvaluator,
@@ -86,14 +81,16 @@ async def test_tagged_evaluator_shuffle_reorders_combined_dataset_and_preserves_
         assert tags.tolist() == expected_tags
 
 
-def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs():
+@pytest.mark.parametrize("compute_bpb", [False, True])
+def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs(compute_bpb):
     EvalBatch = Axis("batch", len(jax.devices()))
     first = ListAsyncDataset([jnp.array([0, 0], dtype=jnp.int32)] * EvalBatch.size)
     second = ListAsyncDataset([jnp.array([4, 4], dtype=jnp.int32)] * (2 * EvalBatch.size))
     empty = ListAsyncDataset([])
+    masked = ListAsyncDataset([jnp.array([8, 8], dtype=jnp.int32)] * EvalBatch.size)
 
     def loss_fn(_model, batch) -> LossFnOutput:
-        return batch.astype(jnp.float32), jnp.ones_like(batch, dtype=jnp.float32), batch
+        return batch.astype(jnp.float32), (batch != 8).astype(jnp.float32), batch
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
         evaluator = TaggedEvaluator(
@@ -102,20 +99,27 @@ def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs():
                 (first, ["paloma/first"]),
                 (second, ["paloma/second"]),
                 (empty, ["paloma/empty"]),
+                (masked, ["paloma/masked"]),
                 (empty, ["other/empty"]),  # a parent with no scored child
             ],
             loss_fn=loss_fn,
-            tokenizer=PassthroughTokenizer(10),
+            tokenizer=PassthroughTokenizer(10) if compute_bpb else None,
             device_mesh=mesh,
             axis_mapping={EvalBatch.name: ResourceAxis.DATA},
         )
         log_dict = construct_log_dict(evaluator, evaluator.evaluate(jnp.zeros(())), 0.0, prefix="eval")
 
-    # The unequal corpus sizes separate the macro, 2.0, from the micro, 8/3. Averaging in the empty tags would give 1.0.
+    # The unequal corpus sizes separate the macro, 2.0, from the micro, 8/3. Unscored tags have no loss.
     assert log_dict["eval/macro_loss"] == pytest.approx(2.0)
-    assert log_dict["eval/macro_bpb"] == pytest.approx(2.0 / np.log(2))
+    assert log_dict["eval/paloma/macro_loss"] == pytest.approx(2.0)
+    assert log_dict["eval/loss"] == pytest.approx(8 / 3)
+    if compute_bpb:
+        assert log_dict["eval/macro_bpb"] == pytest.approx(2.0 / np.log(2))
+        assert log_dict["eval/paloma/macro_bpb"] == pytest.approx(2.0 / np.log(2))
+    else:
+        assert "eval/macro_bpb" not in log_dict
     assert "eval/paloma/first/loss" in log_dict
-    assert not [key for key in log_dict if "empty" in key or "eval/other" in key]
+    assert not [key for key in log_dict if "empty" in key or "masked" in key or "eval/other" in key]
 
 
 def test_tagged_evaluator_accepts_grug_lm_examples():
@@ -159,7 +163,8 @@ def test_tagged_evaluator_accepts_grug_lm_examples():
     assert "grug" in result.tag_micro_losses
 
 
-def test_tagged_evaluator_accepts_mixed_lm_example_types():
+@pytest.mark.parametrize("first_type", [LmExample, GrugLmExample])
+def test_tagged_evaluator_accepts_mixed_lm_example_types(first_type):
     cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
     Vocab = Axis("vocab", 32)
     model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
@@ -178,8 +183,10 @@ def test_tagged_evaluator_accepts_mixed_lm_example_types():
         grug_tokens = jnp.mod(jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + (batch_size + i), Vocab.size)
         grug_examples.append(GrugLmExample.causal(grug_tokens))
 
-    named_dataset = ListAsyncDataset(named_examples)
-    grug_dataset = ListAsyncDataset(grug_examples)
+    domains = [(named_examples, ["named"]), (grug_examples, ["grug"])]
+    if first_type is GrugLmExample:
+        domains.reverse()
+    (first_examples, first_tags), (last_examples, last_tags) = domains
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
 
@@ -195,12 +202,20 @@ def test_tagged_evaluator_accepts_mixed_lm_example_types():
 
         evaluator = TaggedEvaluator(
             EvalBatch=EvalBatch,
-            tagged_eval_sets=[(named_dataset, ["named"]), (grug_dataset, ["grug"])],
+            tagged_eval_sets=[
+                (ListAsyncDataset(first_examples), first_tags),
+                (ListAsyncDataset(last_examples[:-1]), last_tags),
+            ],
             loss_fn=loss_fn,
             tokenizer=None,
             device_mesh=mesh,
             axis_mapping={EvalBatch.name: ResourceAxis.DATA},
         )
+        (first, _), (last, _) = evaluator.loader
+        assert isinstance(first, first_type)
+        assert isinstance(last, type(last_examples[0]))
+        weights = last.loss_weight.array if isinstance(last, LmExample) else last.loss_weight
+        np.testing.assert_array_equal(weights[-1], 0)
         result = evaluator.evaluate(model)
 
     assert np.isfinite(result.micro_avg_loss)

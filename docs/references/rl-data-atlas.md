@@ -5,32 +5,27 @@ reads a Postgres copy of the published [curation catalog](task-curation.md#run-c
 Curation owns source declarations, admission decisions, executed controls and
 sampled GLM judgments. Atlas displays those records and their task packets.
 
+```mermaid
+flowchart LR
+  S[Source tasks] --> C[TaskCompendium runs and scores controls]
+  C --> R[Verification report and curation catalog]
+  R --> P[Atlas loader and Postgres]
+  P --> A[Atlas UI]
+  C --> T[Admitted TaskSpec Parquet]
+  T --> W[RL and evaluation workers]
+  C -->|Requirements and curation context| B[Shellbox matches and allocates a machine]
+  W -->|Requirements and worker context| B
+```
+
+TaskSpecs carry agent and verifier requirements. Control results stay in the
+verification report, where Atlas can display them with the curation decision.
+
 The checked-in app also reads immutable curriculum-matching releases. The
 curriculum pane shows task coverage by subject, group, capability and source.
 Its loader and selected release are independent of the sampled grading catalog.
 
-The 95% control pass threshold permits curation to skip validation of unsampled
-tasks. Below that threshold, curation validates each task and retains individual
-passes. The 80% Good threshold below grades a sample of the retained output.
-Curation supplies the tasks and evidence; the grade does not change admission.
-
-```mermaid
-flowchart LR
-  C[Curated TaskSpec parquet and stage evidence] --> P[Zephyr: sample and prepare packets]
-  P --> G[GLM: one judgment per packet]
-  G --> K[Typed FineStore catalog and archived packets]
-  K --> L[Explicit loader: stage and check]
-  L --> D[Select Postgres load]
-  D --> A[Atlas: SQL reads]
-  T[Public TaskSpec instructions and contracts] --> E[Zephyr: bounded public text and cached CPU Harrier embeddings]
-  H[Curriculum anchor embeddings] --> M[Zephyr: exact matches and scores]
-  E --> M
-  M --> R[Count source outcomes and publish release manifest]
-  R --> CS[Zephyr: coverage statistics and review samples]
-  CS --> CL[Compact curriculum loader]
-  CL --> CA[Postgres: compact statistics, curriculum and samples]
-  CA --> A
-```
+Curation admission and Atlas's sampled quality grades are separate. For the
+curation pipeline and its verification rules, see [task curation](task-curation.md).
 
 ## Reading grades
 
@@ -97,6 +92,125 @@ coverage. The leading curriculum domain links directly to that source's coverage
 within the domain. On small screens, the table keeps name, count and quality
 visible; source details contain the remaining fields.
 
+A source another source already covers folds under its parent and is not counted as a
+separate Available source. [Collapsed duplicate sources](#collapsed-duplicate-sources)
+describes the rule, the data it reads and the commands that apply it.
+
+## Collapsed duplicate sources
+
+Atlas lists one top-level row per source. When one source already holds another's tasks,
+the covered source folds under the canonical parent and stops counting as a separate
+top-level entry. The folded row remains in the catalog for provenance.
+
+### When a source folds
+
+A source folds when its parent already holds at least
+`taskcompendium.source_fingerprints.CONTAINMENT_COLLAPSE_THRESHOLD` (0.95) of its tasks.
+The fold reads the cross-source duplicate map, which attributes every duplicate task to
+the canonical source that holds it:
+
+- `collapse_contained_sources` gives each source its dominant owner by duplicate-task
+  count, folds the source when that owner holds at least the threshold share, and elects
+  the largest source of a connected containment component as the group's single canonical
+  parent. A containment chain therefore renders as one level of nesting.
+- Each fold records the share and the rule, `containment_share>=0.95` for a direct fold or
+  `containment_share>=0.95-chain` for a member that attaches through one.
+- Group ids are `overlap:` beside the canonical source id reduced to lower-case letters,
+  digits, dots, dashes and underscores. Every member row carries `parent_source_id`, so a
+  folded source is one row in `atlas_v2_duplicate_groups` with the canonical
+  `canonical_parent` row beside it.
+
+Measured overlap below the threshold is not a fold. Pairs the fingerprint survey measured
+in the partial-overlap band stay recorded as overlap notes, and their existing groups
+survive a map-based refresh unless the map re-parents one of their members.
+
+### Where the fold comes from
+
+The rule reads one verified cross-source dedup snapshot under
+`s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/<load_id>/`:
+
+- `duplicate_map.parquet`: one row per cluster member with its elected canonical copy, the
+  canonical task and the match type (`exact_dedup_key` or `subset_content_hash`).
+- `source_stats.parquet`: raw, unique and duplicate task counts per source. It supplies each
+  source's corpus size to the collapse rule.
+- `pair_overlaps.parquet`: shared tasks per source pair.
+- `manifest.json`: the totals and the duplicate map's SHA-256. Later commands must be given
+  that digest; each verifies it against both the manifest and the map bytes.
+
+The Atlas v2 `cross_source_dedup` workflow rebuilds the map for a frozen load by
+fingerprinting each source's published payload and writing the prefix above through
+`build_duplicate_map` and `write_duplicate_map_artifacts` in
+`experiments/post_training/task_curation/cross_source_dedup.py`. That module owns the map
+format; the [task curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#source-collapse)
+owns its selection consumer.
+
+### Code path
+
+- `taskcompendium.source_fingerprints.collapse_contained_sources` applies the containment
+  threshold; `duplicate_group_id` builds the group id for a canonical parent.
+- `infra/marina/apps/rl_data_catalog/sync_dedup.py` verifies a snapshot, computes the fold
+  and, through `server/collapse.py`, writes `atlas_v2_duplicate_groups` with
+  `collapse_members` and `load_collapse_groups`. `collapse_report.py` prints the same rows
+  without writing.
+- `experiments/post_training/atlas_v2/enrichment/subset_collapse.py` folds the map through
+  the Atlas v2 pipeline. `merge_collapse_members` re-parents the sources the map folds and
+  keeps the catalog's other overlap groups.
+- `server/collapse.py::collapse_groups` and `server/atlas_v2_bridge.py::_v2_duplicate_groups`
+  build the group objects the API serves; `server/duplicate_folding.py::canonical_duplicate_group`
+  normalizes stored groups onto canonical source ids.
+
+### API and interface
+
+`GET /api/sources` adds `duplicate_group` to every source in a group. Its Available count
+covers top-level rows only, and `collapsed` and `groups` report the fold. `GET /status`
+reports the same fold as `collapsed_sources` and `duplicate_groups`. A frozen Atlas v2 load
+records `available_sources` and `total_tasks` over top-level Available rows
+(`top_level_source_counts` in `experiments/post_training/atlas_v2/db.py`).
+
+The source table nests folded members behind the parent's toggle and states how many rows
+are folded. A folded source keeps its own page at `source.html#source_id=<source id>`,
+which shows its group id, canonical source and partial-overlap notes, so provenance stays
+reachable after the fold.
+
+### Downstream consumers
+
+- Curriculum selection reads the map through `SelectionConfig.duplicate_map_path`:
+  `DuplicateMapIndex.from_parquet(path).dropped_members_for_sources(sources)` returns the
+  non-canonical `(source, task)` pairs to drop. `task_selection_step(curated, recipe, duplicate_map=step)`
+  binds the map to a selection.
+- Spec drift reports folded members in `SpecDriftReport.collapsed_sources` and excludes
+  them from `undeclared_sources`, because their canonical parent covers them.
+
+### Operations
+
+Record the digest before running these commands; each verifies it and refuses a mismatch.
+
+```bash
+# Print the folds a snapshot produces without writing anything.
+uv run python -m infra.marina.apps.rl_data_catalog.collapse_report \
+  --prefix "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/$LOAD_ID" \
+  --expected-sha256 "$DUPLICATE_MAP_SHA256"
+
+# Verify the snapshot, then replace atlas_v2_duplicate_groups in one transaction.
+uv run python -m infra.marina.apps.rl_data_catalog.sync_dedup \
+  --dsn "$ATLAS_DSN" --load-id "$LOAD_ID" \
+  --prefix "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/$LOAD_ID" \
+  --expected-sha256 "$DUPLICATE_MAP_SHA256" --dry-run
+
+# Fold the same map through the Atlas v2 pipeline, keeping the other overlap groups.
+uv run python -m experiments.post_training.atlas_v2.cli enrich-collapse \
+  --dsn "$ATLAS_DSN" \
+  --prefix "s3://marin-us-east-02a/marin/rl-data/atlas/cross_source_dedup/$LOAD_ID" \
+  --duplicate-map-sha256 "$DUPLICATE_MAP_SHA256"
+```
+
+Rerun `sync_dedup` without `--dry-run` to apply the verified fold; `--dry-run` applies and
+then rolls back. Apply the fold before the Atlas v2 release pipeline freezes a load, because
+`snapshot_db` records the top-level counts the fold produces and `compat_probe` and
+`flip_live` then publish that load. Publish changed reader code with the `marina release`
+procedure in [Updating Atlas](#updating-atlas); code release and catalog data remain
+separate operations.
+
 ## Updating Atlas
 
 Source code lives in `infra/marina/apps/rl_data_catalog/`. Its migration
@@ -118,75 +232,37 @@ Marina user can release an update. By default, source must be a clean
 checkout at the current remote main. A Marina image deployment does not publish Atlas. A
 default release records its source commit and subtree hash in the immutable package;
 `release-status` reports whether that tree matches this checkout.
-Use `--allow-dirty` to explicitly release branch or uncommitted source without
-verified Git provenance; `release-status` then reports `unrecorded` from a clean checkout.
+
+Atlas cuts from an integration branch, so its releases pass
+`--release-branch <integration-branch>`: the guard verifies a clean checkout whose
+commit the remote branch already contains (its tip or any merged commit) and the
+release records the branch beside the source commit. `--allow-dirty` releases
+branch or uncommitted source without verified Git provenance and must not be used
+for Atlas releases; `release-status` then reports `unrecorded` from a clean checkout.
 
 The loader defaults to the published catalog in CoreWeave's `us-east-02a` bucket at
 `s3://marin-us-east-02a/marin/rl-data/catalog/production`.
 Use `--catalog-root` to explicitly select another catalog, such as a local preview.
 The default keeps production updates independent of an operator's local curation cache.
 
-Production FULL campaigns add `--publish-catalog
-s3://marin-us-east-02a/marin/rl-data/catalog/production` to the
-[campaign command](task-curation.md#run-a-campaign) with assessment enabled.
-`--cache-dir` selects local execution and a local artifact root, so production
-publication rejects it. Production uses the shared artifact cache under
-`--artifact-root` (default `s3://marin-us-east-02a/marin`) and an explicit
-`--review-cache` for model requests. Reuse the existing cache locations, pinned
-inputs, recipe versions, rubric and model revisions to reuse completed work.
-Assessment can use cached results; enabling it does not force regrading.
-A new report directory does not invalidate the caches. Switching a local or GCP
-artifact root to S3 does not move its cached work. Verify retained artifacts and
-model-request caches are available before running a campaign from the new root.
-The publication destination is independent: a GCP campaign can keep its existing
-`--artifact-root` and `--review-cache` while publishing to the S3 catalog. Run
-beside those caches. The default S3 artifact root will not reuse work present
-only at a different GCP root.
-Run history, assessments and evidence accumulate in the shared catalog.
-Without this option, SAMPLE/FULL publish beside their report. QUICK does not publish
-a grading snapshot. Adding a dataset declaration alone does not execute its pipeline.
-
-Publication updates selected sources and preserves all other production entries,
-including their pinned declarations. Use `--source` to grade only new or changed
-sources; the other sources' assessments carry forward without executing their
-pipelines. Metadata-only edits to names, tags or URLs
-therefore reach production when that source is selected. Inventory-only sources
-have no pipeline to select, so every publication takes their declarations,
-including `independent_qc`, from the current code. Removing a declaration
-from code does not retire its production entry. Older attempts are ignored per
-source, so an out-of-order campaign can still publish its other sources. Failed
-attempts under a changed assessment key clear the old grade; exact-key retries
-can reuse completed evidence. The key includes rubric, model and pipeline identity.
+Use a production FULL [curation campaign](task-curation.md#storage-and-publication)
+to update the shared catalog. Select changed sources with `--source`; publishing a
+declaration alone does not execute its pipeline. The curation reference describes
+cache reuse, publication and how unselected or removed sources are handled.
 
 After the campaign publishes, run the loader above to refresh Postgres. The shared
 catalog updates during production runs; Atlas refresh remains an explicit operation
 and can be retried without inference or a Marina restart. Curriculum publication
 and import are separate; grading a new source does not generate its heatmap coverage.
 
-Coordinate the code release and data load: the new API returns 503 until a
-catalog has been selected. The loader reads through `CurationCatalog`, sends byte-bounded
-SQL batches, checks sample and packet coverage, then selects the load with one
-conditional UPDATE. An unchanged snapshot skips loading. If the catalog or serving
-selection changes during an import, that import fails and can be retried. Cleanup
-after successful selection removes only older loads observed before staging; it
-preserves imports that started later. Schema changes may require downtime. FineStore's snapshot reader caches
-requested Parquet byte ranges under a shared memory budget. The loader needs no
-separate metadata cache and keeps evidence packet reads batched. A bounded import
-can run from a workstation; prefer the catalog's storage region for large transfers.
+Coordinate the code release and data load: the API returns 503 until a catalog
+has been selected. Schema changes may require downtime. A failed or concurrent
+catalog import can be retried; run large imports in the catalog's storage region.
 
-The production catalog was seeded from the relocated October 12 snapshot. Its initial
-manifest retains immutable shards in
+The production catalog references immutable shards in
 `s3://marin-us-east-02a/marin/rl-data/migrations/2026-10-15/`.
-That verified archive remains part of production storage and must be retained.
-Schemas were copied into the production root so writers can extend the catalog.
-New writes use that root. The legacy catalog remains historical evidence.
-This catalog bootstrap preserves published grades and evidence; it does not
-relocate the original GCP execution artifacts or model-request cache.
-
-Packets are stored separately as JSON text, preserving escaped null characters.
-Inventory queries scan structured metadata and verdict rows. Atlas performs no
-cloud reads, background refresh or inference. Request/response traces remain
-archival references in the assessment record.
+Retain this archive: it remains part of production storage. The original GCP
+execution artifacts and model-request cache remain in their original locations.
 
 For a local preview, start disposable Marina and Postgres, then run the same
 loader against a local curation cache using the printed app ID and origin:

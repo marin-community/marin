@@ -235,6 +235,37 @@ No issues found. Checked for bugs and AGENTS.md compliance.
     assert wait_for.classify_significance(body, author) is wait_for.Significance.CLEAN
 
 
+@pytest.mark.parametrize(
+    ("security", "result", "expected"),
+    [
+        ("clear", "clean", wait_for.Significance.CLEAN),
+        ("clear", "incomplete", wait_for.Significance.CONCERN),
+        ("clear", "findings", wait_for.Significance.CONCERN),
+        ("incomplete", "incomplete", wait_for.Significance.CONCERN),
+        ("blocked", "findings", wait_for.Significance.CONCERN),
+    ],
+)
+def test_loom_overview_does_not_clear_unfinished_or_actionable_reviews(
+    security: str, result: str, expected: wait_for.Significance
+) -> None:
+    body = f"""🤖 Holistic review
+
+No correctness issues found.
+SECURITY: {security.upper()}
+
+<!-- marin-review-result:{result} -->
+<!-- marin-security-verdict:{security} -->
+<!-- marin-holistic-review:{'a' * 40} -->"""
+
+    assert wait_for.classify_significance(body, wait_for.LOOM_BOT) is expected
+
+
+def test_unmarked_incomplete_review_wakes_monitor() -> None:
+    body = "No findings. SECURITY: INCOMPLETE. Unable to verify role bindings."
+
+    assert wait_for.classify_significance(body, wait_for.LOOM_BOT) is wait_for.Significance.CONCERN
+
+
 def test_authenticated_author_uses_loom_bot_for_installation_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         wait_for.subprocess,

@@ -1,0 +1,197 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--verdigris);
+  /* A mint: verdigris walls, bottle-green ink, brass coin, copper for limits. */
+  --verdigris: #e3ece6;
+  --paper: #fbfcf8;
+  --ink: #0f2f27;
+  --muted: #4b6258;
+  --line: #c3d3c9;
+  --green: #175a44;
+  --brass: #c0891c;
+  --gold: #f4cc55;
+  --brass-dark: #7b5410;
+  --copper: #9c3f24;
+  --copper-wash: #fbeee9;
+  --display: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", P052, Georgia, serif;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+button, input, textarea { font: inherit; }
+button {
+  padding: .45rem .85rem;
+  background: var(--paper);
+  color: var(--green);
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+button:hover { background: #eef5f0; }
+button:disabled { opacity: .55; cursor: default; }
+:is(button, a, summary, input, textarea):focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+a { color: var(--green); }
+.primary { background: var(--ink); border-color: var(--ink); color: var(--gold); }
+.primary:hover { background: #1b4539; }
+
+.shell { width: min(100% - 2rem, 66rem); margin: auto; }
+.topbar { background: var(--paper); border-bottom: 1px solid var(--line); }
+.topbar-content { display: flex; gap: .85rem; align-items: center; min-height: 3.4rem; font-size: .9rem; }
+.brand { text-decoration: none; font-weight: 750; }
+.divider, #viewer { color: var(--muted); }
+#viewer { margin-left: auto; overflow-wrap: anywhere; text-align: right; }
+
+/* Coins. One face-on coin is the "o" in the title and the size marker on each job. */
+.coin, .coin-letter {
+  display: inline-block;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fff3c4 0 9%, var(--gold) 28%, var(--brass) 72%, var(--brass-dark));
+  box-shadow: inset 0 0 0 .09em var(--brass-dark), inset 0 0 0 .17em var(--gold), inset 0 0 0 .2em #a87512;
+}
+.coin-letter {
+  width: .62em;
+  height: .62em;
+  margin: 0 .03em;
+  animation: mint 1.1s cubic-bezier(.2, .8, .3, 1) both;
+}
+@keyframes mint {
+  from { transform: translateY(-.9em) rotateY(540deg); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.coins { display: inline-flex; flex: none; }
+.coins .coin { width: 1.05rem; height: 1.05rem; margin-right: -.3rem; }
+.coins .slot { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+
+.hero { display: flex; justify-content: space-between; align-items: flex-end; gap: 2rem; padding: 2.8rem 0 2rem; }
+.hero h1 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 500;
+  font-size: clamp(2.5rem, 7vw, 4.3rem);
+  line-height: 1.05;
+  letter-spacing: -.02em;
+}
+.hero p { max-width: 34rem; margin: .9rem 0 1.3rem; color: var(--muted); font-size: 1.06rem; }
+
+/* The till: side-on coin piles, one coin per job up to the pile's height limit. */
+.till { display: flex; align-items: flex-end; gap: 1.4rem; margin: 0; }
+.pile { display: grid; justify-items: center; min-width: 4.6rem; }
+.pile dd { margin: 0; }
+.stack { display: flex; flex-direction: column-reverse; align-items: center; min-width: 4rem; min-height: .5rem; border-bottom: 2px solid var(--ink); padding: 0 .5rem; }
+.stack i {
+  width: 3rem;
+  height: .46rem;
+  margin-top: -1px;
+  border: 1px solid var(--brass-dark);
+  border-radius: .2rem;
+  background: linear-gradient(90deg, var(--brass), var(--gold) 30%, #fff0b8 42%, var(--gold) 55%, var(--brass));
+  transform: translateX(var(--shift));
+}
+.stack .drop { animation: drop .5s cubic-bezier(.3, 1.4, .5, 1) both; }
+@keyframes drop {
+  from { transform: translate(var(--shift), -5rem); opacity: 0; }
+  to { transform: translateX(var(--shift)); opacity: 1; }
+}
+.count { font-family: var(--display); font-size: 1.7rem; line-height: 1.3; }
+.pile dt { color: var(--muted); font-size: .85rem; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: .7rem; }
+.filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-right: auto; }
+.filters button, .view-toggle button { background: transparent; border-color: transparent; }
+.filters button:hover, .view-toggle button:hover { background: #d6e4dc; }
+:is(.filters, .view-toggle) [aria-pressed="true"], :is(.filters, .view-toggle) [aria-pressed="true"]:hover { background: var(--ink); color: var(--paper); }
+.badge { margin-left: .45rem; font-weight: 400; font-variant-numeric: tabular-nums; opacity: .75; }
+.badge:empty { display: none; }
+.view-toggle { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: .5rem; background: var(--paper); }
+.view-toggle button { padding: .28rem .65rem; font-size: .9rem; }
+#search { width: 12rem; padding: .42rem .6rem; }
+
+#notice { margin: 1rem 0 0; color: var(--muted); }
+#notice.error, .form-error { color: var(--copper); }
+#jobs { display: grid; gap: .7rem; padding: 1rem 0 2rem; }
+.job, .empty { margin: 0; border: 1px solid var(--line); border-radius: .6rem; background: var(--paper); }
+.empty { padding: 2.5rem 1rem; text-align: center; color: var(--muted); }
+.job[open] { border-color: var(--brass); }
+.job summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "coins title tags" "coins meta meta";
+  gap: .2rem 1rem;
+  align-items: center;
+  padding: 1rem 1.2rem;
+  cursor: pointer;
+  list-style: none;
+}
+.job summary::-webkit-details-marker { display: none; }
+.job .coins { grid-area: coins; padding-right: .3rem; }
+.job-title { grid-area: title; font-family: var(--display); font-size: 1.25rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.tags { grid-area: tags; display: flex; gap: .35rem; justify-content: flex-end; }
+.tag { padding: .08rem .5rem; border: 1px solid var(--line); border-radius: 1rem; font-size: .8rem; white-space: nowrap; text-decoration: none; }
+.tag.issue:hover { background: #eef5f0; }
+.tag.limits { border-color: #dcb3a6; background: var(--copper-wash); color: var(--copper); }
+.meta { grid-area: meta; display: flex; flex-wrap: wrap; gap: .1rem .9rem; color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
+.job-body { padding: 0 1.2rem 1.2rem; border-top: 1px dashed var(--line); }
+.job h3 { margin: 1rem 0 .35rem; font-size: .9rem; }
+.job-text { max-width: 46rem; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .25rem 1rem; margin: 1rem 0 0; font-size: .92rem; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.actions, .pagination { display: flex; flex-wrap: wrap; gap: .5rem; }
+.actions { margin-top: 1.2rem; }
+.pagination { justify-content: flex-end; padding-bottom: 2rem; }
+
+/* Compact layout: one line per job on a wide screen, like a ledger. */
+[data-view="compact"] { gap: 0 !important; }
+[data-view="compact"] .job { border-width: 0 0 1px; border-radius: 0; }
+[data-view="compact"] .job:first-child { border-top-width: 1px; }
+[data-view="compact"] .job[open] { border-color: var(--line); background: #fffdf2; }
+[data-view="compact"] .job summary {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "coins title tags meta";
+  padding: .4rem .8rem;
+}
+[data-view="compact"] .job-title { font: 600 .95rem/1.4 system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-view="compact"] .meta { flex-wrap: nowrap; white-space: nowrap; font-size: .82rem; }
+[data-view="compact"] .claimant { display: none; }
+[data-view="compact"] .coins .coin { width: .8rem; height: .8rem; }
+
+dialog { width: min(36rem, 100% - 2rem); padding: 1.5rem; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: .7rem; }
+dialog::backdrop { background: #0f2f2799; }
+dialog h2 { margin: 0 0 .6rem; font-family: var(--display); font-weight: 600; }
+dialog p { overflow-wrap: anywhere; }
+dialog .actions { justify-content: flex-end; }
+label, legend { font-weight: 620; }
+label { display: block; margin-top: .9rem; }
+label > :is(input, textarea, small) { display: block; margin-top: .35rem; }
+fieldset { min-width: 0; margin: .9rem 0 0; padding: 0; border: 0; }
+legend { padding: 0; margin-bottom: .35rem; }
+label small, .optional { color: var(--muted); font-weight: 400; font-size: .85rem; }
+input:not([type=radio], [type=checkbox]), textarea { width: 100%; padding: .5rem .65rem; border: 1px solid #9eafa6; border-radius: .35rem; color: inherit; background: white; font-weight: 400; }
+textarea { resize: vertical; }
+#size-options { display: grid; grid-template-columns: repeat(4, 1fr); gap: .4rem; }
+.size-option { position: relative; display: grid; gap: .1rem; margin: 0; padding: .55rem .6rem; border: 1px solid var(--line); border-radius: .45rem; cursor: pointer; }
+.size-option input { position: absolute; opacity: 0; }
+.size-option:has(:checked) { border-color: var(--brass); background: #fff8dc; box-shadow: inset 0 0 0 1px var(--brass); }
+.size-option:has(:focus-visible) { outline: 2px solid var(--brass); outline-offset: 2px; }
+.checks { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin-bottom: .5rem; }
+.check { display: flex; gap: .35rem; align-items: center; margin: 0; font-weight: 400; }
+.exclusion-note { padding: .6rem .8rem; border-left: 3px solid var(--copper); background: var(--copper-wash); color: var(--copper); }
+
+@media (max-width: 44rem) {
+  .hero { align-items: flex-start; flex-direction: column; padding-top: 2rem; }
+  .filters { width: 100%; }
+  #search { flex: 1; }
+  .job summary, [data-view="compact"] .job summary {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "coins title" "coins tags" "coins meta";
+  }
+  .tags { justify-content: flex-start; }
+  [data-view="compact"] .job-title { white-space: normal; }
+  #size-options { grid-template-columns: repeat(2, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .coin-letter, .stack .drop { animation: none; }
+}

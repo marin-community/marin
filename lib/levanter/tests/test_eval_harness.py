@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import datasets
 import pytest
 from levanter.testing.helpers import skip_if_module_missing
 from transformers import AutoTokenizer
@@ -11,12 +12,11 @@ from levanter.eval_harness_config import TaskConfig
 
 
 @skip_if_module_missing("lm_eval")
-def test_iterate_tokenized_requests_with_chat_template():
+def test_iterate_tokenized_requests_with_chat_template(public_marin_tokenizer_path):
     """Test the chat template functionality in _iterate_tokenized_requests"""
     from lm_eval.api.instance import Instance  # noqa: PLC0415  # optional dep: lm_eval
 
-    # Load a tokenizer with chat template - Llama 3 has one
-    hf_tokenizer = AutoTokenizer.from_pretrained("marin-community/marin-tokenizer")
+    hf_tokenizer = AutoTokenizer.from_pretrained(public_marin_tokenizer_path)
     if hf_tokenizer.pad_token is None:
         hf_tokenizer.pad_token = hf_tokenizer.eos_token
 
@@ -97,10 +97,10 @@ def test_iterate_tokenized_requests_with_chat_template():
 
 
 @skip_if_module_missing("lm_eval")
-def test_iterate_tokenized_requests():
+def test_iterate_tokenized_requests(public_marin_tokenizer_path):
     from lm_eval.api.instance import Instance  # noqa: PLC0415  # optional dep: lm_eval
 
-    hf_tokenizer = AutoTokenizer.from_pretrained("marin-community/marin-tokenizer")
+    hf_tokenizer = AutoTokenizer.from_pretrained(public_marin_tokenizer_path)
     if hf_tokenizer.pad_token is None:
         hf_tokenizer.pad_token = hf_tokenizer.eos_token
 
@@ -163,7 +163,25 @@ def test_iterate_tokenized_requests():
 
 
 @skip_if_module_missing("lm_eval")
-def test_task_config():
+def test_task_config(monkeypatch):
+    hellaswag = datasets.Dataset.from_list(
+        [
+            {
+                "ctx_a": "A cook",
+                "ctx_b": "opens a pot",
+                "activity_label": "Cooking",
+                "endings": ["stirs", "sleeps"],
+                "label": "0",
+            }
+        ]
+    )
+    local_datasets = {
+        "Rowan/hellaswag": datasets.DatasetDict(train=hellaswag, validation=hellaswag),
+        "EleutherAI/lambada_openai": datasets.DatasetDict(
+            test=datasets.Dataset.from_list([{"text": "The cook stirs"}])
+        ),
+    }
+    monkeypatch.setattr(datasets, "load_dataset", lambda path, **kwargs: local_datasets[path])
     task_spec = [
         TaskConfig(
             task="hellaswag",
@@ -184,7 +202,7 @@ def test_task_config():
 
     q = config.to_task_dict()
 
-    assert len(q) == 3
+    assert set(q) == {"hellaswag_10shot", "hellaswag_5shot", "lambada_openai"}
 
 
 def test_call_with_retry_does_not_sleep_after_the_last_attempt(monkeypatch):

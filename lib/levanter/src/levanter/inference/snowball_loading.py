@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from haliax import Axis
 from haliax.partitioning import ResourceMapping
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.models.snowball import (
     SnowballBlock,
     SnowballConfig,
@@ -26,7 +26,7 @@ _LOCAL_LAYER_INDEX = 0
 
 
 def load_snowball_serving_model(
-    converter: HFCheckpointConverter,
+    converter: HfLmCheckpointConverter,
     ref: RepoRef,
     config: SnowballConfig,
     *,

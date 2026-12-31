@@ -12,11 +12,12 @@ multiple-choice source grades the option letter in process.
 import re
 from dataclasses import replace
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import mcq_task, source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -26,7 +27,7 @@ from experiments.post_training.task_curation.datasets.environments import GRADER
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_resources
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, TaskFormat
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 MCQA_CONFIG = "laion__nemotron-gym-knowledge-mcqa-v2"
 
@@ -48,6 +49,14 @@ OPENQA_DELIVERY = (
         "    EOF\n"
         "Verify with `cat /app/response.txt` before completing. An empty or missing file scores 0.",
         "An empty response scores 0.",
+    ),
+    (
+        "Solve the following problem step by step. Put your answer inside \\boxed{}.",
+        "Solve the following problem step by step.",
+    ),
+    (
+        "Remember to put your answer inside \\boxed{}.",
+        "",
     ),
 )
 
@@ -126,12 +135,20 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
             resource.model_copy(update={"path": "source/" + resource.path})
             for resource in archive_resources(row.data).verifier
         ),
-        environment=required_grader_environment(context),
+        placement=GraderMachine(environment=required_grader_environment(context)),
     )
     prompt = TextMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
     task = conversation_task(row, events=(prompt,), package=package)
     subject = "knowledge" if isinstance(data.get("expected_answers"), list) else "science"
-    task = task.model_copy(update={"tags": ("qa", "openqa", "judge", "reference", "nemotron", subject)})
+    # The source rows state their own answer contract in many one-off phrasings (boxed,
+    # letter markers, XML tags); the semantic judge reads the whole reply, so the row's
+    # own text owns the format and no instruction is appended beside it.
+    task = task.model_copy(
+        update={
+            "answer_format": StatedFormat(),
+            "tags": ("qa", "openqa", "judge", "reference", "nemotron", subject),
+        }
+    )
     return rewritten_task(task, original=instruction, reason=OPENQA_REWRITE_REASON)
 
 
@@ -235,12 +252,14 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "knowledge-openqa",
             "laion__nemotron-gym-knowledge-openqa-v4",
             SourceInfo(
-                id="Task Trove:laion__nemotron-gym-knowledge-openqa-v4",
-                title="laion/nemotron-gym-knowledge-openqa-v4",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-knowledge-openqa-v4",
+                upstream_name="laion/nemotron-gym-knowledge-openqa-v4",
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
                 family="qa-short-answer",
                 tags=("agentic", "multi-turn"),
-                count=122357,
                 notes=(
                     "Exact gate then reference-based judge. Reference answers are real; needs the judge "
                     "in the new grader."
@@ -251,12 +270,14 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "science-openqa",
             "laion__nemotron-gym-science-so-openq-v3",
             SourceInfo(
-                id="Task Trove:laion__nemotron-gym-science-so-openq-v3",
-                title="laion/nemotron-gym-science-so-openq-v3",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="laion__nemotron-gym-science-so-openq-v3",
+                upstream_name="laion/nemotron-gym-science-so-openq-v3",
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
                 family="llm-judge-freeform",
                 tags=("agentic", "multi-turn"),
-                count=150644,
                 notes=(
                     "Reference answer plus judge. Move the reference out of the criterion text into a "
                     "data field at conversion."
@@ -273,7 +294,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     name=name,
                     source=tasktrove_source(config),
                     convert=TaskTroveConverter(config, convert_openqa),
-                    version="4",
+                    # The rows state their own answer contract (boxed, letter markers, XML
+                    # tags in one-off phrasings); StatedFormat appends no instruction beside
+                    # it. The delivery table still moves file delivery into the reply.
+                    version="7",
                     intended_use=IntendedUse.TRAIN,
                     rubric=OPENQA_RUBRIC,
                     grader=GRADER_PACKAGES,
@@ -284,12 +308,14 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
         RlDataSource(
             pipeline=process_rows,
             info=SourceInfo(
-                id=f"Task Trove:{MCQA_CONFIG}",
-                title="laion/nemotron-gym-knowledge-mcqa-v2",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset=MCQA_CONFIG,
+                upstream_name=MCQA_CONFIG,
+                subset=None,
+                build_path="Task Trove",
+                origin=SourceOrigin.TASKTROVE,
                 family="qa-short-answer",
                 tags=("agentic", "multi-turn"),
-                count=616888,
                 notes=(
                     "Held-out MCQA with regex extraction. Drop the trailing-letter fallback at conversion "
                     "and subsample hard: 617k rows is a third of the corpus."
