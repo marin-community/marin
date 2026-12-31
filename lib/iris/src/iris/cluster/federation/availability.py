@@ -47,7 +47,6 @@ variant without spending it.
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from typing import NamedTuple
 
 from iris.cluster.constraints import (
     AVAILABILITY_PREFIX,
@@ -209,12 +208,6 @@ class _WorkingCapacity:
     free: dict[str, int]
     held: dict[int, dict[str, int]]
 
-    def gate_for(self, candidate: QueuedCandidate) -> list[Constraint]:
-        """Apply the CPU constraint only to peers reporting CPU capacity."""
-        if CPU_MILLICORES in self.free:
-            return candidate.availability_gate
-        return [c for c in candidate.availability_gate if _token(c) != CPU_MILLICORES]
-
     def available(self, token: str, band: int) -> int:
         """Idle capacity plus everything held below ``band``."""
         return self.free.get(token, 0) + sum(
@@ -318,39 +311,27 @@ def assign_queued(
     promotions: list[Promotion] = []
 
     for candidate in candidates:
-        best: tuple[bool, bool, float, float, str, str, str] | None = None
+        best: _Placement | None = None
         for peer in reachable_peers:
             if candidate.pinned_peer_id and candidate.pinned_peer_id != peer.peer_id:
                 continue
             if promoted_per_peer.get(peer.peer_id, 0) >= max_per_peer_per_cycle:
                 continue
             placement = _place_on_peer(candidate, peer, working)
-            if placement is None:
-                continue
-            ranked = (
-                placement.shape_only,
-                placement.preempts,
-                placement.remaining,
-                placement.marker_capacity_key,
-                _spread_key(candidate.job_id, peer.peer_id),
-                peer.peer_id,
-                placement.backend_id,
-            )
-            if best is None or ranked < best:
-                best = ranked
+            if placement is not None and (best is None or placement < best):
+                best = placement
 
         if best is None:
             continue
 
-        *_, peer_id, backend_id = best
+        peer_id, backend_id = best.peer_id, best.backend_id
         reserved: dict[str, int] = {}
         key = (peer_id, backend_id)
-        if key in working:  # a metric backend was chosen: charge and decrement its capacity
-            for constraint in working[key].gate_for(candidate):
-                token = _token(constraint)
-                need = int(constraint.values[0].value)
-                working[key].spend(token, need, candidate.priority_band)
-                reserved[token] = reserved.get(token, 0) + need
+        for constraint in best.gate:
+            token = _token(constraint)
+            need = int(constraint.values[0].value)
+            working[key].spend(token, need, candidate.priority_band)
+            reserved[token] = reserved.get(token, 0) + need
         promoted_per_peer[peer_id] = promoted_per_peer.get(peer_id, 0) + 1
         promotions.append(
             Promotion(
@@ -365,18 +346,18 @@ def assign_queued(
     return promotions
 
 
-class _Placement(NamedTuple):
-    """Sort key for a candidate on one backend, in preference order."""
+@dataclass(frozen=True, order=True, kw_only=True)
+class _Placement:
+    """Rank a placement by preference and retain the gate it satisfied for reservation."""
 
-    shape_only: bool  # True for a backend matched on shape alone: no capacity metric
-    preempts: bool  # True when the job fits only by reclaiming held work
-    remaining: float  # capacity left across the gated tokens after placement
-    marker_capacity_key: float  # negated capacity of availability marker variants
+    shape_only: bool = True
+    preempts: bool = False
+    remaining: float = 0.0  # GPU chips left after placement
+    marker_capacity_key: float = 0.0
+    spread_key: str
+    peer_id: str
     backend_id: str  # "" for a force-routed candidate (shapeless or pinned)
-
-
-def _shape_only_placement(backend_id: str) -> _Placement:
-    return _Placement(shape_only=True, preempts=False, remaining=0.0, marker_capacity_key=0.0, backend_id=backend_id)
+    gate: list[Constraint] = field(default_factory=list, compare=False)
 
 
 def _place_on_peer(
@@ -394,27 +375,33 @@ def _place_on_peer(
     backend that is merely full — that waits for the next heartbeat.
     """
     shape_matching = [b for b in peer.backends if _shape_ok(b, candidate.shape_constraints)]
+    spread_key = _spread_key(candidate.job_id, peer.peer_id)
+    gpu_gate = [c for c in candidate.availability_gate if _token(c) != CPU_MILLICORES]
     best: _Placement | None = None
     for backend in shape_matching:
         capacity = working.get((peer.peer_id, backend.backend_id))
         if capacity is None:  # legacy backend: no metric, matched on shape alone
-            option = _shape_only_placement(backend.backend_id)
-        elif _availability_ok(capacity, gate := capacity.gate_for(candidate), candidate.priority_band):
+            option = _Placement(spread_key=spread_key, peer_id=peer.peer_id, backend_id=backend.backend_id)
+        else:
+            gate = candidate.availability_gate if CPU_MILLICORES in capacity.free else gpu_gate
+            if not _availability_ok(capacity, gate, candidate.priority_band):
+                continue
             option = _Placement(
                 shape_only=False,
                 preempts=_preempts(capacity, gate),
-                remaining=_remaining_after(capacity, gate, candidate.priority_band),
+                remaining=_remaining_after(capacity, gpu_gate, candidate.priority_band),
                 marker_capacity_key=_marker_capacity_key(capacity, candidate.shape_constraints, candidate.priority_band),
+                spread_key=spread_key,
+                peer_id=peer.peer_id,
                 backend_id=backend.backend_id,
+                gate=gate,
             )
-        else:  # metric backend that cannot fit the job even by preemption
-            continue
         if best is None or option < best:
             best = option
     if best is not None:
         return best
     if not shape_matching and (not candidate.shape_constraints or candidate.pinned_peer_id == peer.peer_id):
-        return _shape_only_placement("")
+        return _Placement(spread_key=spread_key, peer_id=peer.peer_id, backend_id="")
     return None
 
 
@@ -436,8 +423,6 @@ def _remaining_after(capacity: _WorkingCapacity, gate: list[Constraint], band: i
     """
     total = 0
     for constraint in gate:
-        if _token(constraint) == CPU_MILLICORES:
-            continue
         need = int(constraint.values[0].value)
         total += max(0, capacity.available(_token(constraint), band) - need)
     return float(total)

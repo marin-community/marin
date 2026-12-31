@@ -132,10 +132,12 @@ def test_ledger_holds_reservations_within_a_generation_and_resets_on_a_newer_one
 # --- assignment pass -------------------------------------------------------
 
 
-def test_places_a_job_on_a_peer_with_enough_capacity():
-    peers = [_peer("cw", [_backend("b", free=8)])]
+def test_only_unreported_cpu_is_excluded_from_the_gate_and_reservation():
+    full = _backend("a", free=8)
+    full.amounts["cpu_millicores"] = 0
+    peers = [_peer("cw", [_backend("b", free=8), full])]
     [promotion] = assign_queued([_candidate("j", count=8)], peers, ReservationLedger(), max_per_peer_per_cycle=8)
-    assert promotion.peer_id == "cw"
+    assert promotion.backend_id == "b"
     assert promotion.reserved == {"h100": 8}
 
 
