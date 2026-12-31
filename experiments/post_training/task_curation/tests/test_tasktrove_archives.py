@@ -254,7 +254,7 @@ def test_a_conversion_lowers_the_archive_environment():
         ),
     ],
 )
-def test_taco_rejects_prompts_its_token_compare_cannot_grade(prompt, count, kind, reason):
+def test_taco_classifies_unsupported_answers_and_defective_cases(prompt, count, kind, reason):
     files = {INSTRUCTION: prompt, **taco_cases(count), "solution/solution.py": SUM_SOLUTION}
 
     rejection = archive_conversion(archive_data(files), convert_taco)

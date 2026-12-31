@@ -13,10 +13,14 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio
     multi_answer_rejection,
     sample_mismatches,
 )
-from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import StdioCase, cases_from_lists
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
+    SOLUTION_COMMAND,
+    StdioCase,
+    cases_from_lists,
+)
 
-TOKENS = StdioSpec(command="python3 /app/solution.py", compare=Compare.TOKENS)
-FLOAT = StdioSpec(command="python3 /app/solution.py", compare=Compare.FLOAT, float_tolerance=1e-6)
+TOKENS = StdioSpec(command=SOLUTION_COMMAND, compare=Compare.TOKENS)
+FLOAT = StdioSpec(command=SOLUTION_COMMAND, compare=Compare.FLOAT, float_tolerance=1e-6)
 
 # Example sections and hidden tests from taco rows in
 # open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1@64af5b59.
@@ -136,7 +140,7 @@ ZERO_PROBABILITY = """**Input:**
 
 
 def cases(*pairs: tuple[str, str]) -> list[StdioCase]:
-    return [StdioCase(str(i), stdin.encode(), stdout.encode()) for i, (stdin, stdout) in enumerate(pairs)]
+    return cases_from_lists([stdin for stdin, _ in pairs], [stdout for _, stdout in pairs])
 
 
 def test_example_output_that_differs_from_its_hidden_copy_is_flagged():
@@ -185,45 +189,19 @@ def test_line_length_examples_preserve_significant_spaces():
     assert sample_mismatches(example("  cat", "5"), hidden, TOKENS) == []
 
 
-def test_single_block_example_matches_its_hidden_copy():
-    prompt = """### Example
-```text
-Input
-2 2
-1 99
-100 0
-
-Output
-NO
-```
-"""
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "```text\nInput\n2 2\n1 99\n100 0\n\nOutput\nNO\n```",
+        "```markdown\n### Sample Input 1\n```\n2 2\n1 99\n100 0\n```\n**Output for Sample Input 1**\n```\nNO\n```\n```",
+        indent(example("2 2\n1 99\n100 0", "NO"), "   "),
+    ],
+    ids=["one-block", "markdown-wrapper", "indented"],
+)
+def test_example_formats_expose_the_same_mismatch(prompt):
     hidden = cases(("2 2\n1 99\n100 0\n", "YES"))
 
     assert sample_mismatches(prompt, hidden, TOKENS) == [SampleMismatch("2 2\n1 99\n100 0", "NO", ("YES",))]
-
-
-def test_output_label_can_refer_to_the_sample_input_inside_a_markdown_fence():
-    prompt = """```markdown
-### Sample Input 1
-```
-1 1 5
-3
-```
-**Output for Sample Input 1**
-```
-3
-```
-```
-"""
-    hidden = cases(("1 1 5\n3\n", "4"))
-
-    assert sample_mismatches(prompt, hidden, TOKENS) == [SampleMismatch("1 1 5\n3", "3", ("4",))]
-
-
-def test_indented_example_still_matches_its_hidden_input():
-    hidden = cases(("10\n", "-1\n"))
-
-    assert sample_mismatches(indent(example("10", "3"), "   "), hidden, TOKENS) == [SampleMismatch("10", "3", ("-1",))]
 
 
 def test_example_is_flagged_when_any_hidden_copy_of_its_input_disagrees():

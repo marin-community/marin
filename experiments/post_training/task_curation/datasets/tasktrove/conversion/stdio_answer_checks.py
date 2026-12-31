@@ -1,18 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Checks that a stdio task compared against one stored output per case can grade its prompt soundly.
+"""Check Taco prompts against the output comparison for each hidden case.
 
-A ``stdio`` grader without a special judge accepts only the stored output of each hidden case. Three
-kinds of task break that contract:
-
-- multi-answer: the prompt accepts more than one correct output ("print any", "in any order"), so a
-  correct program that prints a different valid answer scores 0.
-- sample mismatch: a prompt example's output fails the grader against the hidden case with the same
-  input, so a program that reproduces the prompt's example fails that case.
-- too few cases: with fewer than ``MIN_HIDDEN_CASES`` hidden cases, a wrong program can pass them all.
-
-The checks read the prompt the agent sees, so they run on the final, rewritten instruction.
+The grader compares each submission with one reference output. It can allow numeric error.
+A prompt that permits other answers, letter cases or output orders can require a special judge.
+The converter checks examples against matching hidden inputs and requires at least five cases.
 """
 
 import re
@@ -33,6 +26,9 @@ LABEL_WINDOW = 120
 # Characters of each input and output quoted in a sample-mismatch detail.
 DETAIL_WIDTH = 80
 
+# Limit the gap between an output verb and its qualifier, or between words in a shorter clause.
+_OUTPUT_SPAN = r"{0,80}"
+_CLAUSE_GAP = r".{0,40}"
 _OUTPUT_VERB = r"\b(?:print|output|return|display|write|report|give|list)\b"
 # A negation applies to the verb in its own clause ("cannot find any", "do not print any").
 _NEGATED = re.compile(r"\b(?:not|never|cannot|impossible|\w+n't)\s+(?:\w+\s+){0,2}$", re.I)
@@ -41,11 +37,12 @@ _OUTPUT_CHOICE = re.compile(
     r"\s+(?:out\s+)?(?:any\b(?!\s+(?:number (?:of|in the form of)|extra|empty|leading|trailing)\b)"
     r"|one (?:valid|possible)\b)"
     r"|\b(?:choose|select) any (?:one )?of them\b"
-    rf"|{_OUTPUT_VERB}.{{0,80}}\bone of the (?:possible|valid)\b",
+    rf"|{_OUTPUT_VERB}.{_OUTPUT_SPAN}\bone of the (?:possible|valid)\b",
     re.I,
 )
 _LETTER_CASE = re.compile(
-    rf"(?:{_OUTPUT_VERB}|\b(?:outputs|answers?|response|printed|outputted|produce)\b)(?:(?!\b(?:until|input)\b).){{0,80}}"
+    rf"(?:{_OUTPUT_VERB}|\b(?:outputs|answers?|response|printed|outputted|produce)\b)"
+    rf"(?:(?!\b(?:until|input)\b).){_OUTPUT_SPAN}"
     r"\b(?:any (?:letter )?cas(?:e|ing)|case[- ]insensitive|uppercase or lowercase|lowercase or uppercase|"
     r"any combination of uppercase and lowercase)\b"
     r"|\b(?:can|may) use (?:any (?:letter )?case|either upper or lower case for the (?:output|response))\b"
@@ -77,20 +74,21 @@ _CANONICAL_ANSWER = re.compile(
     re.I,
 )
 _OUTPUT_ORDER = re.compile(
-    rf"(?:{_OUTPUT_VERB}|\b(?:printed|listed|returned|answers?|results)\b).{{0,80}}\b(?:any|arbitrary) order\b"
-    r"|\border\b.{0,40}\b(?:can|may) be arbitrary\b"
-    r"|\b(?:output order|order\b.{0,40}\b(?:output|printed|answers?))\b.{0,20}(?:is arbitrary|does not matter)\b",
+    rf"(?:{_OUTPUT_VERB}|\b(?:printed|listed|returned|answers?|results)\b).{_OUTPUT_SPAN}\b(?:any|arbitrary) order\b"
+    rf"|\border\b{_CLAUSE_GAP}\b(?:can|may) be arbitrary\b"
+    rf"|\b(?:output order|order\b{_CLAUSE_GAP}\b(?:output|printed|answers?))\b"
+    r".{0,20}(?:is arbitrary|does not matter)\b",
     re.I,
 )
 _INPUT_ORDER = re.compile(
     r"\b(?:provided|appears?|input|read|arrang\w*|rearrang\w*|permut\w*|publish\w*|shuffl\w*|consists? of)\b"
-    r".{0,40}\b(?:any|arbitrary) order\b",
+    rf"{_CLAUSE_GAP}\b(?:any|arbitrary) order\b",
     re.I,
 )
 _ACCEPTED = re.compile(
     r"\bany\b[^(),;.]{0,60}\b(?:(?:will|would|should) suffice|(?:may|can) be (?:printed|returned|output|given|reported)"
     r"|(?:is|are|will be) (?:an? )?(?:acceptable|accepted))\b"
-    r"|\bany (?:valid |correct )?(?:answer|solution|output)\b.{0,40}\bconsidered correct\b",
+    rf"|\bany (?:valid |correct )?(?:answer|solution|output)\b{_CLAUSE_GAP}\bconsidered correct\b",
     re.I,
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
