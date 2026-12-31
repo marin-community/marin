@@ -1077,7 +1077,7 @@ def _strict_math_claims(text: str, boxes: tuple[str, ...], displays: tuple[re.Ma
             continue
         # Read through a counted display as its scalar value for the adjacent bare-claim check.
         if display and (match := _DISPLAY_MATH.fullmatch(line.rstrip(".,"))):
-            value = (match[1] if match[1] is not None else match[2]).strip()
+            value = _display_body(match)
             if value in display:
                 line = value
         lines.append(line)
