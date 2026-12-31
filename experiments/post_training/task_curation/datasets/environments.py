@@ -164,9 +164,10 @@ CHIP_PDK_ROOT = "/opt/pdk"
 """Where the layout family installs the sky130 kit; the declaration's env exports it to the fragment."""
 
 NETLIST_APT = (
-    # Netlist simulation and synthesis, plus z3 and Boolector for SBY: what both chip families
+    # Netlist simulation and synthesis, plus the SMT and word-level solvers: what both chip families
     # share, so an equivalence check of a placed netlist runs in the image that produced it. Debian
-    # trixie packages no yices2, so SBY's engines are smtbmc over z3 and Boolector.
+    # trixie, the pinned base image's distribution, has no `yices2` package; Boolector and Z3 cover the
+    # SMT engines SBY drives.
     "boolector",
     "build-essential",
     "ca-certificates",
@@ -190,18 +191,25 @@ CHIP_SYNTHESIS_ENVIRONMENT = Environment(
 """Chip-design tiers (a) and (b): prove a formal property or an equivalence with SBY over Yosys."""
 
 LAYOUT_APT = (
-    # OpenROAD's build, the kit's layout, extraction and LVS steps, and the analog simulator.
+    # OpenROAD's build, the kit's layout, extraction and LVS steps, and the analog simulator. Debian
+    # trixie, the pinned base image's distribution, has no `magic` package and open_pdks requires Magic
+    # to generate the sky130 cell views, so the fragment builds Magic from source; these are the
+    # libraries that build needs.
     "bison",
     "flex",
     "klayout",
     "libboost-all-dev",
+    "libcairo2-dev",
     "libeigen3-dev",
+    "libncurses-dev",
     "libreadline-dev",
-    "magic",
+    "libx11-dev",
     "netgen-lvs",
     "ngspice",
     "swig",
     "tcl-dev",
+    "tk-dev",
+    "unzip",
     "zlib1g-dev",
 )
 CHIP_LAYOUT_ENVIRONMENT = Environment(

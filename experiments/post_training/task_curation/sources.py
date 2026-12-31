@@ -71,11 +71,14 @@ from experiments.post_training.task_curation.datasets import (
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.chip_sim.analoggym_amp_ldo import tasks as analoggym_amp_ldo
+from experiments.post_training.task_curation.datasets.chip_sim.circuit_training import tasks as circuit_training
 from experiments.post_training.task_curation.datasets.chip_sim.epfl_combinational import tasks as epfl_combinational
 from experiments.post_training.task_curation.datasets.chip_sim.ibex_sva import tasks as ibex_sva
 from experiments.post_training.task_curation.datasets.chip_sim.mujoco_control import tasks as mujoco_control
 from experiments.post_training.task_curation.datasets.chip_sim.openabc_d import tasks as openabc_d
 from experiments.post_training.task_curation.datasets.chip_sim.openmm_md import tasks as openmm_md
+from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import tasks as orfs_ibex_sky130
 from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry import tasks as pyscf_chemistry
 from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import tasks as riscv_formal
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
@@ -233,6 +236,9 @@ def all_sources() -> dict[str, RlDataSource]:
         *mujoco_control.sources(),
         *pyscf_chemistry.sources(),
         *openmm_md.sources(),
+        *orfs_ibex_sky130.sources(),
+        *circuit_training.sources(),
+        *analoggym_amp_ldo.sources(),
         *ultradata_rl_2609.sources(),
         *unconverted.sources(),
     ]
