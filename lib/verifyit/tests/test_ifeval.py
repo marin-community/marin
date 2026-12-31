@@ -9,7 +9,7 @@ from verifyit.execution.worker import call_bounded
 from verifyit.grade import InvalidTask, Status
 from verifyit.modes import grade_ifeval
 from verifyit.modes.ifeval import CONSTRAINTS
-from verifyit.spec import Constraint, EmptyOutputPolicy, IfevalSpec
+from verifyit.spec import Constraint, EmptyOutputPolicy, IfevalAggregation, IfevalSpec, spec_from_table, spec_to_table
 
 # The options that every IFBench training prompt with detectable_format:constrained_response lists.
 IFBENCH_RESPONSE_OPTIONS = [
@@ -1323,16 +1323,32 @@ def test_malformed_keyword_members_cannot_silently_disappear(name, key, valid):
         assert grade_ifeval.grade_ifeval_candidate(spec, "candidate").reward == 1
 
 
-def test_partial_credit_scores_fraction_of_satisfied_constraints(tmp_path):
-    constraints = (
-        Constraint("punctuation:no_comma"),
-        Constraint("change_case:english_lowercase"),
+def _frequency_constraints(*frequencies):
+    return tuple(
+        Constraint("keywords:frequency", {"keyword": "cat", "frequency": n, "relation": "at least"}) for n in frequencies
     )
-    partial = IfevalSpec(constraints, partial_credit=True)
-    strict = IfevalSpec(constraints)
-    candidate = "No commas but Mixed Case."
-    (tmp_path / "answer.txt").write_text(candidate)
-    assert grade_ifeval.grade_ifeval_candidate(strict, candidate).reward == 0.0
-    assert grade_ifeval.grade_ifeval_candidate(partial, candidate).reward == 0.5
-    assert grade_ifeval.grade(partial, tmp_path, tmp_path).reward == 0.5
-    assert grade_ifeval.grade_ifeval_candidate(partial, "").reward == 0.0
+
+
+def test_fraction_aggregation_scores_the_share_of_satisfied_constraints():
+    spec = IfevalSpec(_frequency_constraints(1, 2, 3, 4), aggregation=IfevalAggregation.FRACTION)
+
+    for reply, reward in (("cat", 0.25), ("cat cat", 0.5), ("cat cat cat", 0.75), ("cat cat cat cat", 1.0)):
+        verdict = grade_ifeval.grade_ifeval_candidate(spec, reply)
+        assert (verdict.status, verdict.reward) == (Status.SCORED, reward)
+        assert verdict.detail["passed"] is (reward == 1.0)
+
+
+def test_all_or_nothing_stays_the_default():
+    spec = IfevalSpec(_frequency_constraints(1, 2, 3, 4))
+
+    assert spec.aggregation is IfevalAggregation.ALL
+    assert grade_ifeval.grade_ifeval_candidate(spec, "cat cat cat").reward == 0.0
+    assert grade_ifeval.grade_ifeval_candidate(spec, "cat cat cat cat").reward == 1.0
+
+
+def test_fraction_aggregation_round_trips_through_the_spec_table():
+    spec = IfevalSpec(_frequency_constraints(1, 2), aggregation=IfevalAggregation.FRACTION)
+
+    table = spec_to_table(spec)
+    assert table["aggregation"] == "fraction"
+    assert spec_from_table(table) == spec

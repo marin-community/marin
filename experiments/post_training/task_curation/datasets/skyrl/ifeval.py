@@ -18,7 +18,7 @@ from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUs
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
 from verifyit.grade import InvalidTask
 from verifyit.modes.grade_ifeval import resolve_checks
-from verifyit.spec import Constraint, IfevalSpec
+from verifyit.spec import Constraint, IfevalAggregation, IfevalSpec
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -82,6 +82,14 @@ NEMOTRON_ARGUMENTS: dict[str, tuple[str, ...]] = {
 MISSING_ARGUMENT_VALUES = (None, "", [])
 """An empty keyword list would make the check pass on any reply."""
 
+# RLVR-IFeval adds these instructions to unrelated prompts with a count drawn from 1 to 39, and the easiest reply
+# that passes a large count repeats the keyword or the placeholder. The limits are the largest counts the IFBench
+# training split (allenai/IF_multi_constraints_upto5, the ifbench-train source) draws for the same instructions.
+RLVR_COUNT_LIMITS: dict[str, int] = {
+    "verify_keyword_frequency": 6,
+    "validate_placeholders": 8,
+}
+
 
 def nemotron_constraint(instruction_id: str, arguments: Mapping[str, Any]) -> Constraint:
     """The verifyit constraint for one Nemotron instruction, without the arguments the row leaves null."""
@@ -110,7 +118,7 @@ def partial_credit_task(
     answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
     """Build a conversation task whose reward is the fraction of IFEval constraints satisfied."""
-    package = verifyit_package(IfevalSpec(tuple(constraints), partial_credit=True))
+    package = verifyit_package(IfevalSpec(tuple(constraints), aggregation=IfevalAggregation.FRACTION))
     return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=answer_format)
 
 
@@ -127,7 +135,15 @@ def ifeval_task(
         return unsupported("unsupported_ifeval_constraint", str(error))
     if any(constraint.name == "language:response_language" for constraint in converted):
         return unsupported("unsupported_ifeval_constraint", "Response language requires a detector")
-    # The prompt itself specifies the required format, such as a JSON wrapper or Markdown bullets.
+    for descriptor in normalized:
+        limit = RLVR_COUNT_LIMITS.get(descriptor["func_name"])
+        if limit is not None and descriptor["N"] > limit:
+            return unsupported(
+                "count_above_ifbench_train_range",
+                f"{descriptor['func_name']} asks for {descriptor['N']}, above the IFBench training maximum of {limit}",
+            )
+    # The prompt states the constraint the grader checks, such as a JSON wrapper or Markdown
+    # bullets, so StatedFormat appends no plain-text instruction beside it.
     return partial_credit_task(row, events, converted, evidence, answer_format=StatedFormat())
 
 
@@ -211,7 +227,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_rlvr_ifeval,
-                version="6",
+                version="7",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=CONTROLS,

@@ -13,7 +13,7 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask
-from verifyit.spec import Constraint, IfevalSpec
+from verifyit.spec import Constraint, IfevalAggregation, IfevalSpec
 
 from experiments.post_training.task_curation.datasets import dolci_precise_if, ifbench, structeval, structeval_grade
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
@@ -67,7 +67,7 @@ def test_ifbench_ships_the_verifyit_checks_for_the_row_bundle():
     task = converted_task(ifbench.sources()[0].config, IFBENCH_ROW)
     assert isinstance(task.grader, VerifyitGrader)
     assert verifyit_spec(task.grader) == IfevalSpec(
-        (Constraint("change_case:english_lowercase", {}),), partial_credit=True
+        (Constraint("change_case:english_lowercase", {}),), aggregation=IfevalAggregation.FRACTION
     )
     assert isinstance(task.answer_format, StatedFormat)
 

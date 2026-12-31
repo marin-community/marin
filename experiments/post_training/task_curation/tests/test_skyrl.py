@@ -36,9 +36,9 @@ from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.submission import submission_instruction
-from verifyit.spec import Constraint, IfevalSpec
+from verifyit.spec import Constraint, IfevalAggregation, IfevalSpec
 
-from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
+from experiments.post_training.task_curation.datasets.skyrl import code, hardmath, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
@@ -49,7 +49,7 @@ from experiments.post_training.task_curation.tests.conversion import (
 
 RECIPES = {
     source.name: cast(CurationRecipe, source.config)
-    for module in (math, code, ifeval, mcq, preference)
+    for module in (math, hardmath, code, ifeval, mcq, preference)
     for source in module.sources()
 }
 
@@ -110,9 +110,13 @@ ROWS: dict[str, dict] = {
         "answer": "In May she sold 48/2 = 24 clips.\nAltogether she sold 48+24 = 72 clips.\n#### 72",
     },
     "hardmath": {
-        "question": "Find the limit of $x/(2x+1)$ as $x \\to \\infty$.",
-        "solution": "Divide numerator and denominator by $x$.",
-        "ground_truths": "\\frac{1}{2}",
+        "question": (
+            r"Consider the integral $I(\epsilon) = \int_0^{96.00} \frac{1}{\epsilon + 7.0 x^{8.0}} dx$. "
+            r"Develop analytical formulas that approximate $I(\epsilon)$ for different regimes of $\epsilon$."
+        ),
+        "solution": "Small epsilon comes from x = epsilon^(1/8) u; large epsilon from the bounded integrand.",
+        "ground_truths": r"$\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}$",
+        "question_type": "integral",
     },
     "hendrycks_math": {
         "problem": "What is $2+3$?",
@@ -229,7 +233,11 @@ ANSWERS = {
     "dapo_math": ("\\boxed{7}", "\\boxed{6}"),
     "deepscaler": ("\\boxed{4}", "\\boxed{5}"),
     "gsm8k": ("\\boxed{72}", "\\boxed{24}"),
-    "hardmath": ("\\boxed{\\frac{1}{2}}", "\\boxed{2}"),
+    "hardmath": (
+        r"\boxed{[\frac{\pi}{8\sin\left(\frac{\pi}{8}\right)}7^{-\frac{1}{8}}\epsilon^{-\frac{7}{8}}"
+        r", \frac{96}{\epsilon}]}",
+        r"\boxed{[\frac{0.78}{\epsilon^{0.88}}, \frac{0.78}{\epsilon^{0.88}}]}",
+    ),
     "hendrycks_math": ("\\boxed{5}", "\\boxed{6}"),
     "math500": ("\\boxed{7}", "\\boxed{13}"),
     "numina_math": ("\\boxed{5}", "\\boxed{10}"),
@@ -358,7 +366,9 @@ def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
 def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():
     task = converted_task(RECIPES["rlvr_ifeval"], ROWS["rlvr_ifeval"])
     assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
-    assert verifyit_spec(task.grader) == IfevalSpec((Constraint("punctuation:no_comma", {}),), partial_credit=True)
+    assert verifyit_spec(task.grader) == IfevalSpec(
+        (Constraint("punctuation:no_comma", {}),), aggregation=IfevalAggregation.FRACTION
+    )
 
 
 def test_rlvr_ifeval_sends_a_json_prompt_without_a_plain_text_instruction():
@@ -391,6 +401,26 @@ def test_rlvr_ifeval_converter_rejects_response_language(as_list):
     assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_ifeval_constraint")
 
 
+@pytest.mark.parametrize(
+    ("descriptor", "constraint"),
+    [
+        (
+            {"func_name": "verify_keyword_frequency", "N": 6, "word": "unpunctually"},
+            Constraint("keywords:frequency", {"relation": "exactly", "keyword": "unpunctually", "frequency": 6}),
+        ),
+        (
+            {"func_name": "validate_placeholders", "N": 8},
+            Constraint("detectable_content:number_placeholders", {"num_placeholders": 8}),
+        ),
+    ],
+)
+def test_rlvr_ifeval_converter_converts_rows_at_the_count_limit(descriptor, constraint):
+    row = {**ROWS["rlvr_ifeval"], "ground_truth": json.dumps(descriptor)}
+    task = converted_task(RECIPES["rlvr_ifeval"], row)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
+    assert verifyit_spec(task.grader) == IfevalSpec((constraint,), aggregation=IfevalAggregation.FRACTION)
+
+
 def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_arguments():
     row = {
         **ROWS["nemotron_if"],
@@ -409,7 +439,7 @@ def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_argum
             Constraint("length_constraints:number_paragraphs", {"num_paragraphs": 2}),
             Constraint("keywords:letter_frequency", {"letter": "q", "let_frequency": 3, "let_relation": "at least"}),
         ),
-        partial_credit=True,
+        aggregation=IfevalAggregation.FRACTION,
     )
 
 
@@ -583,6 +613,19 @@ REJECTIONS = [
             ("unknown:instruction", {}),
             ("length_constraints:number_words", {"num_words": None, "relation": "at least"}),
             ("keywords:forbidden_words", {"forbidden_words": []}),
+        )
+    ),
+    *(
+        (
+            "rlvr_ifeval",
+            {"ground_truth": json.dumps(descriptor)},
+            ImportFailureKind.UNSUPPORTED,
+            "count_above_ifbench_train_range",
+        )
+        for descriptor in (
+            # Row 12885's constraint, whose keyword-only reply the Tulu 3 paper shows as over-optimized (Appendix B.4).
+            {"func_name": "verify_keyword_frequency", "N": 25, "word": "craspedodromous"},
+            {"func_name": "validate_placeholders", "N": 39},
         )
     ),
     (

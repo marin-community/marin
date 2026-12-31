@@ -18,6 +18,7 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version
 from experiments.post_training.task_curation.campaign import error_chain
+from experiments.post_training.task_curation.decontamination import DECONTAMINATION_VERSION, selection_step
 from experiments.post_training.task_curation.driver import corpus_sources, source_key
 from experiments.post_training.task_curation.local import artifact_prefix
 from experiments.post_training.task_curation.selection import (
@@ -35,7 +36,6 @@ from experiments.post_training.task_curation.selection import (
     canonical_recipe,
     canonical_source_id,
     eval_lite_step,
-    task_selection_step,
 )
 from experiments.post_training.task_curation.task_health import SKIP_FILENAME, SKIP_PREFIX, published_skip_lists
 from experiments.post_training.task_sets import (
@@ -185,8 +185,15 @@ def _selection(request: LockRequest) -> Resolved:
             )
             for child, manifest in published_skip_lists(root / SKIP_PREFIX / name)
         )
+        decontamination_version = DECONTAMINATION_VERSION if recipe.decontamination is not None else None
     else:
         summary, stored = _stored(root, recipe, adopt, (*_FILES, TRAIN_FILENAME))
+        if recipe.decontamination is not None:
+            decontamination_version = summary.get("decontamination_version")
+            if not isinstance(decontamination_version, str) or not decontamination_version:
+                raise ValueError(f"Stored selection {name}@{adopt} has no decontamination_version")
+        else:
+            decontamination_version = None
         pins = {
             canonical_source_id(source["source_id"]): {"root": source["root"], "source_key": source_key(source["root"])}
             for source in summary["sources"]
@@ -221,10 +228,15 @@ def _selection(request: LockRequest) -> Resolved:
             for held, pinned in sorted(held_out.items())
             for panel in (root / SELECTION_PREFIX / held / pinned,)
         )
-        update = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
+        update: dict[str, object] = {"version": version, "exclusions": (*recipe.exclusions, *evaluation, *skips)}
+        if recipe.decontamination is not None:
+            extra = tuple(panel for panel in evaluation if panel not in recipe.decontamination.targets)
+            update["decontamination"] = recipe.decontamination.model_copy(
+                update={"targets": (*recipe.decontamination.targets, *extra)}
+            )
         resolved = recipe.model_copy(update=update)
         if adopt is None:
-            built = _build(task_selection_step(_curated(name, version, pins), resolved), resolved, root)
+            built = _build(selection_step(_curated(name, version, pins), resolved), resolved, root)
         else:
             _same_recipe(resolved, stored)
             built = summary
@@ -234,7 +246,10 @@ def _selection(request: LockRequest) -> Resolved:
         rows = {"train": built["training_rows"], "skipped": len(skipped)}
         return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
-    return {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}, build, {}
+    inputs = {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}
+    if decontamination_version is not None:
+        inputs["decontamination"] = decontamination_version
+    return inputs, build, {}
 
 
 def _eval_lite(request: LockRequest) -> Resolved:

@@ -23,7 +23,7 @@ from optax import tree_utils as otu
 from levanter.optim.config import OptimizerConfig
 from levanter.optim.muon import MuonConfig, ScaleByMuonState
 from levanter.optim.util import NEWTON_SCHULZ_COEFFICIENTS, CoefficientType
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 VMAP_REPLICATED = "vmap_replicated"
 STACK_BATCH_SHARDED = "stack_batch_sharded"

@@ -10,6 +10,8 @@ import sys
 import tempfile
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import fsspec
@@ -227,6 +229,106 @@ def test_write_parquet_file_captures_fields_appearing_after_first_row(tmp_path, 
 
     table = pq.read_table(output_path)
     assert table.to_pylist() == [{"x": "a", "z": None}] * intro_index + [{"x": "b", "z": 42}]
+
+
+@pytest.mark.parametrize(
+    ("early", "late"),
+    [
+        ({"x": 1}, {"x": 0.5}),
+        ({"x": Decimal("10000000000000000.5")}, {"x": 0.5}),
+        ({"meta": {"x": Decimal("10000000000000000.5")}}, {"meta": {"x": 0.5}}),
+        ({"x": "text"}, {"x": b"bytes"}),
+    ],
+)
+def test_write_parquet_file_rejects_cross_batch_type_coercions(tmp_path, early, late):
+    """Cross-batch type mismatches raise instead of silently truncating, rounding, or retyping."""
+    output_path = str(tmp_path / "test.parquet")
+    with pytest.raises(pa.ArrowTypeError):
+        write_parquet_file([early] * 8 + [late], output_path)
+
+
+@pytest.mark.parametrize(
+    ("early", "late", "early_read_back"),
+    [
+        (
+            {"meta": {"source": "a"}},
+            {"meta": {"source": "b", "license": "cc-by"}},
+            {"meta": {"source": "a", "license": None}},
+        ),
+        (
+            {"spans": [{"start": 0}]},
+            {"spans": [{"start": 1, "label": "x"}]},
+            {"spans": [{"start": 0, "label": None}]},
+        ),
+    ],
+)
+def test_write_parquet_file_captures_nested_fields_appearing_after_first_batch(tmp_path, early, late, early_read_back):
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file([early] * 8 + [late], output_path)
+
+    assert pq.read_table(output_path).to_pylist() == [early_read_back] * 8 + [late]
+
+
+@pytest.mark.parametrize(
+    ("early_tz", "late_tz"),
+    [
+        (UTC, timezone(timedelta(hours=1))),
+        (timezone(timedelta(hours=1)), UTC),
+    ],
+)
+def test_write_parquet_file_keeps_instants_when_a_later_batch_has_another_utc_offset(tmp_path, early_tz, late_tz):
+    records = [{"t": datetime(2026, 1, 1, hour, tzinfo=early_tz)} for hour in range(8)]
+    records.append({"t": datetime(2026, 1, 1, 12, tzinfo=late_tz)})
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file(records, output_path)
+
+    table = pq.read_table(output_path)
+    assert table.schema.field("t").type.tz == "UTC"
+    assert table.column("t").to_pylist() == [record["t"] for record in records]
+
+
+@pytest.mark.parametrize(
+    ("writer_fn", "ext", "exc_type"),
+    [
+        (write_parquet_file, ".parquet", pa.ArrowInvalid),
+        (write_vortex_file, ".vortex", RuntimeError),
+    ],
+)
+@pytest.mark.parametrize(
+    "records",
+    [
+        [{"x": 1}] * 8 + [{"x": 0.5}],
+        [{"meta": {"a": 1}}] * 8 + [{"meta": {"a": 2, "b": "late"}}],
+    ],
+)
+def test_writers_raise_on_widening_after_file_schema_is_fixed(tmp_path, writer_fn, ext, exc_type, records):
+    """Once the first table is written the file schema is fixed; a later widening or type mismatch raises."""
+    with pytest.raises(exc_type, match="after first flush"):
+        writer_fn(records, str(tmp_path / f"test{ext}"), target_buffer_bytes=1)
+
+
+def test_write_parquet_file_fills_missing_optional_fields_after_first_flush(tmp_path):
+    """Post-flush rows missing optional top-level or nested fields still conform to the locked schema."""
+    records = [{"id": i, "meta": {"a": i, "b": "x"}} for i in range(8)]
+    records.extend([{"id": 8, "meta": {"a": 8}}, {"id": 9}])
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file(records, output_path, target_buffer_bytes=1)
+
+    table = pq.read_table(output_path)
+    assert table.schema.names == ["id", "meta"]
+    assert table.to_pylist() == [
+        *[{"id": i, "meta": {"a": i, "b": "x"}} for i in range(8)],
+        {"id": 8, "meta": {"a": 8, "b": None}},
+        {"id": 9, "meta": None},
+    ]
+
+
+def test_write_parquet_file_preserves_first_seen_column_order(tmp_path):
+    records = [{"z": 1, "a": 2}, {"a": 3, "m": 4, "z": 5}]
+    output_path = str(tmp_path / "ordered.parquet")
+    write_parquet_file(records, output_path)
+
+    assert pq.read_table(output_path).schema.names == ["z", "a", "m"]
 
 
 def test_write_parquet_file_raises_on_incompatible_type_conflict():
