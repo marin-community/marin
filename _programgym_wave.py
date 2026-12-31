@@ -259,16 +259,19 @@ def declared_profile(
 
 
 def _relax_for_local(environment: Any) -> Any:
-    """The environment as the LOCAL backend can honor it: no disk quota and no egress cut."""
-    return environment.model_copy(update={"storage_mb": None, "offline_after_setup": False})
+    """The environment as the LOCAL backend can honor: no disk quota, no egress cut, root only."""
+    return environment.model_copy(
+        update={"storage_mb": None, "offline_after_setup": False, "execution_user": None}
+    )
 
 
 def local_trial_task(task: TaskSpec) -> TaskSpec:
-    """The trial copy of a row: the same image and commands, without a disk size or egress cut.
+    """The trial copy of a row: the same image and commands, without what LOCAL cannot enforce.
 
-    LOCAL enforces no disk quota (#14048 is still open) and cannot cut a running machine's network,
-    so the trial that starts inside this pod carries the environment the backend can actually run.
-    The catalog row keeps the declared offline-at-grade shape that a Daytona grader receives.
+    LOCAL enforces no disk quota (#14048 is still open), cannot cut a running machine's network, and
+    runs an OCI image as root only, so the trial that starts inside this pod carries the environment
+    the backend can actually run. The catalog row keeps the declared offline-at-grade shape, user and
+    disk size that a Daytona grader receives.
     """
     raw = task.grader_config[TASKCOMPENDIUM_SPEC_KEY]
     spec = TaskCompendiumSpec.model_validate(raw)

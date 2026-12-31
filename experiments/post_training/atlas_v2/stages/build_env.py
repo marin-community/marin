@@ -134,6 +134,14 @@ class EgressCutoff(StrEnum):
     """Admit an environment whose backend cannot cut egress, when the pod's own egress rule is the boundary."""
 
 
+class UserAdmission(StrEnum):
+    """How an admission profile treats a declared execution user in an image."""
+
+    HONOR = "honor"
+    IGNORE = "ignore"
+    """Drop the declared user, for the LOCAL backend, which runs OCI images as root only."""
+
+
 @dataclass(frozen=True)
 class ShellboxAdmissionProfile:
     """Configured Shellbox backend order and default runtime shapes for one worker architecture."""
@@ -151,6 +159,7 @@ class ShellboxAdmissionProfile:
     )
     disk: DiskAdmission = DiskAdmission.HONOR
     egress_cutoff: EgressCutoff = EgressCutoff.HONOR
+    user: UserAdmission = UserAdmission.HONOR
 
 
 DEFAULT_ADMISSION_PROFILES: tuple[ShellboxAdmissionProfile, ...] = (
@@ -167,13 +176,15 @@ LOCAL_ADMISSION_PROFILES: tuple[ShellboxAdmissionProfile, ...] = (
         runtime_by_backend={Backend.LOCAL: DEFAULT_LOCAL_HOST_RUNTIME},
         disk=DiskAdmission.IGNORE,
         egress_cutoff=EgressCutoff.TOLERATE,
+        user=UserAdmission.IGNORE,
     ),
 )
 """The profiles a wave that runs its machines on the LOCAL backend admits against.
 
-LOCAL enforces no disk quota and cannot cut a running machine's egress, so a declared disk size or
-``offline_after_setup`` is dropped here rather than failing admission. The wave that uses these
-profiles runs its trials inside one pod whose own egress rule bounds what a machine reaches.
+LOCAL enforces no disk quota, cannot cut a running machine's egress, and runs an OCI image as root
+only, so a declared disk size, ``offline_after_setup`` or execution user is dropped here rather than
+failing admission. The wave that uses these profiles runs its trials inside one pod whose own egress
+rule bounds what a machine reaches.
 """
 
 
@@ -592,12 +603,14 @@ class _AdmittedEnvironment:
 
 
 def _admission_environment(env_dict: Mapping[str, Any], profile: ShellboxAdmissionProfile) -> Mapping[str, Any]:
-    """Drop a declared disk size or egress cutoff the profile's backend cannot honor."""
+    """Drop a declared disk size, egress cutoff or execution user the profile's backend cannot honor."""
     normalized = dict(env_dict)
     if profile.disk is DiskAdmission.IGNORE:
         normalized.pop("storage_mb", None)
     if profile.egress_cutoff is EgressCutoff.TOLERATE:
         normalized.pop("offline_after_setup", None)
+    if profile.user is UserAdmission.IGNORE:
+        normalized.pop("execution_user", None)
     return normalized
 
 

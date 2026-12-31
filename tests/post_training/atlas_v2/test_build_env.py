@@ -197,6 +197,7 @@ def test_local_admission_profile_drops_the_disk_size_and_egress_cut_it_cannot_ho
             "cpus": 8,
             "memory_mb": 16384,
             "storage_mb": 30720,
+            "execution_user": "agent",
         },
     )
 
@@ -210,6 +211,7 @@ def test_local_admission_profile_drops_the_disk_size_and_egress_cut_it_cannot_ho
     (target,) = local.admitted_targets
     assert target.backend == Backend.LOCAL.value
     assert target.machine_spec.storage_mb is None
+    assert target.machine_spec.required_command_user is None
     assert MachineCapability.NETWORK_CUTOFF not in target.machine_spec.capabilities
     assert target.machine_spec.cpus == 8
     assert target.machine_spec.memory_mb == 16384
