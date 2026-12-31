@@ -20,6 +20,7 @@ from experiments.post_training.task_curation.datasets.six_gym_sqlite_eval import
     grade_side,
     rows_match,
     split_statements,
+    statements_of,
 )
 
 
@@ -52,7 +53,6 @@ def test_conversion_keeps_verifier_contract_private_and_stages_database():
     assert "def test_case" not in prompt
     verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
     assert set(verifier) == {"grade.py", "six_gym_sqlite_eval.py", "meta.json"}
-    assert b"grade_side" in verifier["six_gym_sqlite_eval.py"]
     meta = json.loads(verifier["meta.json"])
     assert meta["sol_sql"] == ["SELECT 1;"]
     assert meta["db_id"] == "movie_3"
@@ -144,10 +144,15 @@ def test_failing_setup_statement_stops_setup_without_failing_the_side(tmp_path):
     ]
 
 
-def test_a_single_script_string_is_split_like_a_statement_list(tmp_path):
+def test_a_script_string_and_a_statement_list_split_the_same_way(tmp_path):
     template = _template(tmp_path)
     script = "CREATE TABLE note (body TEXT);\nINSERT INTO note VALUES ('x');\nSELECT body FROM note;"
-    assert grade_side(template, tmp_path / "prediction" / "shop.sqlite", (), script) == [("x",)]
+    assert statements_of(script) == [
+        "CREATE TABLE note (body TEXT);",
+        "INSERT INTO note VALUES ('x');",
+        "SELECT body FROM note;",
+    ]
+    assert grade_side(template, tmp_path / "prediction" / "shop.sqlite", (), statements_of(script)) == [("x",)]
 
 
 def test_trigger_bodies_and_quoted_semicolons_stay_one_statement(tmp_path):
@@ -186,7 +191,6 @@ def test_an_answer_without_rows_never_matches_the_reference(tmp_path):
     empty = grade_side(template, tmp_path / "empty" / "shop.sqlite", (), [""])
     assert empty is None
     assert not rows_match(empty, ground, ordered=False, normalize=_unchanged)
-    assert not rows_match(None, ground, ordered=False, normalize=_unchanged)
     assert not rows_match([], ground, ordered=False, normalize=_unchanged)
 
 

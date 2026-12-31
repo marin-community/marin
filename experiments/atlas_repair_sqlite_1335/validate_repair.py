@@ -36,14 +36,17 @@ from types import SimpleNamespace
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation.datasets.six_gym_sqlite import (
+    EVALUATOR_COMMIT,
+    REPO,
+    REVISION,
+    verifier_meta,
+)
 from experiments.post_training.task_curation.datasets.six_gym_sqlite_eval import (
     fresh_copy,
     statements_of,
 )
 
-REPO = "birdsql/six-gym-sqlite"
-REVISION = "d603cc8af5294bb75415b8137d362080dab01bfd"
-EVALUATOR_COMMIT = "2dd89b629c3849fb1eb549dabebca127445a208a"
 EVALUATOR_FILES = (
     "logger.py",
     "single_instance_eval_sqlite.py",
@@ -52,8 +55,8 @@ EVALUATOR_FILES = (
     "utils.py",
 )
 QC_ROOT = "s3://marin-rno2a/marin/users/benfeuer/seedtasks/agree155/20261231/allfail-qc/sqlite"
-DROP_IDS_URL = f"{QC_ROOT}/atlas_drop_ids.jsonl"
-REPAIR_IDS_URL = f"{QC_ROOT}/atlas_repair_ids.jsonl"
+DROP_IDS_URL = f"{QC_ROOT.rstrip('/')}/atlas_drop_ids.jsonl"
+REPAIR_IDS_URL = f"{QC_ROOT.rstrip('/')}/atlas_repair_ids.jsonl"
 DATASET_DIR = Path(__file__).resolve().parents[1] / "post_training/task_curation/datasets"
 SAMPLE_SEED = 20261231
 DOWNLOAD_CHUNK_BYTES = 1024 * 1024
@@ -111,19 +114,17 @@ def read_s3_jsonl(url: str) -> list[dict]:
     return [json.loads(line) for line in StoragePath(url).read_text().splitlines() if line.strip()]
 
 
-def _hf_headers() -> dict[str, str]:
-    token_path = Path(os.environ.get("HF_TOKEN_PATH", "/run/rigging/secrets/HF_TOKEN"))
-    token = os.environ.get("HF_TOKEN") or (token_path.read_text().strip() if token_path.is_file() else "")
-    return {"Authorization": f"Bearer {token}"} if token else {}
+HEADERS = {"User-Agent": "marin-six-gym-sqlite-validation"}
+"""The pinned Hugging Face repository and the BIRD-Critic sources are public."""
 
 
 def download(url: str, destination: Path) -> Path:
-    """Fetch ``url`` to ``destination`` once, streaming to keep the transfer off the heap."""
+    """Fetch ``url`` to ``destination`` unless it is already staged."""
     if destination.is_file() and destination.stat().st_size > 0:
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(f"{destination.name}.partial")
-    with urllib.request.urlopen(urllib.request.Request(url, headers=_hf_headers()), timeout=300) as response:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=300) as response:
         with partial.open("wb") as stream:
             shutil.copyfileobj(response, stream, DOWNLOAD_CHUNK_BYTES)
     partial.replace(destination)
@@ -165,20 +166,6 @@ def stage_template(cache: Path, db_id: str) -> Path:
     """The pinned template database."""
     url = f"https://huggingface.co/datasets/{REPO}/resolve/{REVISION}/database/{db_id}/{db_id}_template.sqlite"
     return download(url, cache / "databases" / f"{db_id}_template.sqlite")
-
-
-def meta_for(row: dict) -> dict:
-    """The verifier's ``meta.json`` for one source row, as the converter records it."""
-    return {
-        "instance_id": str(row["instance_id"]),
-        "db_id": str(row["db_id"]),
-        "issue_sql": list(row.get("issue_sql") or []),
-        "preprocess_sql": list(row.get("preprocess_sql") or []),
-        "clean_up_sql": list(row.get("clean_up_sql") or []),
-        "sol_sql": list(row["sol_sql"]),
-        "test_cases": list(row["test_cases"]),
-        "conditions": dict(row.get("conditions") or {}),
-    }
 
 
 def reference_script(meta: dict) -> str:
@@ -254,10 +241,10 @@ def sample_ids(repair_ids: list[str], size: int, rows: dict[str, dict]) -> list[
 
 
 def grade_answer(grader_name: str, cache: Path, task: str, answer_name: str, workspace: Path) -> tuple[Outcome, dict]:
-    """Grade one answer in this process, returning its reward (or ``None``) and the evaluator result."""
+    """Grade one answer in this process, returning its outcome and the evaluator result behind it."""
     databases = cache / "databases"
     rows = staged_rows(cache, {task})
-    meta = meta_for(rows[task])
+    meta = verifier_meta(rows[task])
     stage_template(cache, meta["db_id"])
     answer = reference_script(meta) if answer_name == "reference" else ""
     workspace.mkdir(parents=True, exist_ok=True)
@@ -269,42 +256,50 @@ def grade_answer(grader_name: str, cache: Path, task: str, answer_name: str, wor
     return Outcome(task, answer_name, graded.reward), graded.result
 
 
-def probe(
-    grader_name: str, cache: Path, rows: dict[str, dict], tasks: list[str], workspace_root: Path
-) -> dict:
-    """Grade the reference and an empty answer for every sampled task, one fresh process per answer."""
+def grade_answer_in_subprocess(
+    grader_name: str, cache: Path, instance_id: str, answer_name: str, workspace_root: Path
+) -> tuple[Outcome, dict, int]:
+    """Grade one answer in a fresh process, so a task's memory or crash cannot affect the sample."""
+    command = [
+        sys.executable,
+        "-m",
+        MODULE,
+        "--grader",
+        grader_name,
+        "--cache",
+        str(cache),
+        "--workspace",
+        str(workspace_root),
+        "--single",
+        instance_id,
+        "--single-answer",
+        answer_name,
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=GRADE_TIMEOUT)
+    reward = None
+    detail: dict = {}
+    for line in reversed(completed.stdout.splitlines()):
+        if line.startswith("{"):
+            payload = json.loads(line)
+            reward = payload["reward"]
+            detail = payload.get("result") or {}
+            break
+    shutil.rmtree(workspace_root / grader_name / instance_id / answer_name, ignore_errors=True)
+    return Outcome(instance_id, answer_name, reward), detail, completed.returncode
+
+
+def probe(grader_name: str, cache: Path, tasks: list[str], workspace_root: Path) -> dict:
+    """Grade the reference and an empty answer for every sampled task."""
     outcomes: list[Outcome] = []
     for instance_id in tasks:
         for answer_name in ("reference", "empty"):
-            command = [
-                sys.executable,
-                "-m",
-                MODULE,
-                "--grader",
-                grader_name,
-                "--cache",
-                str(cache),
-                "--workspace",
-                str(workspace_root),
-                "--single",
-                instance_id,
-                "--single-answer",
-                answer_name,
-            ]
-            completed = subprocess.run(command, capture_output=True, text=True, timeout=GRADE_TIMEOUT)
-            reward = None
-            detail: dict = {}
-            for line in reversed(completed.stdout.splitlines()):
-                if line.startswith("{"):
-                    payload = json.loads(line)
-                    reward = payload["reward"]
-                    detail = payload.get("result") or {}
-                    break
-            outcomes.append(Outcome(instance_id, answer_name, reward))
+            outcome, detail, returncode = grade_answer_in_subprocess(
+                grader_name, cache, instance_id, answer_name, workspace_root
+            )
+            outcomes.append(outcome)
             message = str(detail.get("error_message") or "").replace("\n", " ")[:160]
-            shutil.rmtree(workspace_root / grader_name / instance_id / answer_name, ignore_errors=True)
             print(
-                f"graded {instance_id} {answer_name}: {reward} (exit {completed.returncode}) "
+                f"graded {instance_id} {answer_name}: {outcome.reward} (exit {returncode}) "
                 f"{json.dumps({key: detail.get(key) for key in DETAIL_KEYS if detail.get(key)})} {message}",
                 flush=True,
             )
@@ -316,7 +311,8 @@ def probe(
         "reference_passed": sum(1 for outcome in reference if outcome.reward == 1.0),
         "reference_failed": [outcome.task for outcome in reference if outcome.reward != 1.0],
         "empty_scored_zero": sum(1 for outcome in empty if outcome.reward == 0.0),
-        "empty_scored_nonzero": [outcome.task for outcome in empty if outcome.reward != 0.0],
+        "empty_not_zero": [outcome.task for outcome in empty if outcome.reward != 0.0],
+        "grading_errors": [outcome.task for outcome in outcomes if outcome.reward is None],
     }
 
 
@@ -344,6 +340,70 @@ def describe(drop_rows: list[dict], repair_ids: list[str], rows: dict[str, dict]
     }
 
 
+def print_statements(cache: Path, instance_ids: list[str]) -> None:
+    """Print each setup and reference statement's result, with the error a statement raised."""
+    for instance_id in instance_ids:
+        row = staged_rows(cache, {instance_id})[instance_id]
+        meta = verifier_meta(row)
+        template = stage_template(cache, meta["db_id"])
+        database = cache / "statements" / f"{instance_id}.sqlite"
+        fresh_copy(template, database)
+        statements = [*statements_of(meta["preprocess_sql"]), *statements_of(meta["sol_sql"])]
+        with closing(sqlite3.connect(database)) as connection:
+            for statement in statements:
+                try:
+                    cursor = connection.execute(statement)
+                except sqlite3.Error as error:
+                    print(f"{instance_id} error {error} on {statement[:120]!r}", flush=True)
+                    continue
+                if cursor.description is None:
+                    print(f"{instance_id} ran {statement.split()[:4]!r}", flush=True)
+                else:
+                    print(f"{instance_id} rows={cursor.fetchall()[:3]!r}", flush=True)
+
+
+def print_tasks(cache: Path, instance_ids: list[str]) -> None:
+    """Print a task's setup SQL, reference solution, test case, and prompt."""
+    wanted = set(instance_ids)
+    for instance_id, row in staged_rows(cache, wanted).items():
+        record = {"instance_id": instance_id, **verifier_meta(row), "query": row.get("query")}
+        print(json.dumps(record, indent=2), flush=True)
+
+
+def print_single(arguments: argparse.Namespace) -> None:
+    """Grade one answer and print its reward with the evaluator result."""
+    outcome, result = grade_answer(
+        arguments.grader,
+        arguments.cache,
+        arguments.single,
+        arguments.single_answer,
+        arguments.workspace / arguments.grader / arguments.single / arguments.single_answer,
+    )
+    payload = {"task": outcome.task, "answer": outcome.answer, "reward": outcome.reward, "result": result}
+    print(json.dumps(payload), flush=True)
+
+
+def report(arguments: argparse.Namespace) -> None:
+    """Read the QC lists in region and print the sample's before/after grading report."""
+    drop_rows = read_s3_jsonl(arguments.drop_ids)
+    repair_ids = [instance_of(row["task_id"]) for row in read_s3_jsonl(arguments.repair_ids)]
+    print(f"read {len(drop_rows)} drop ids and {len(repair_ids)} repair ids", flush=True)
+    rows = staged_rows(arguments.cache, set(repair_ids))
+    print(f"staged {len(rows)} pinned rows", flush=True)
+    sampled = arguments.tasks.split(",") if arguments.tasks else sample_ids(repair_ids, arguments.sample_size, rows)
+    payload = {
+        "drop": describe(drop_rows, repair_ids, rows),
+        "probe": probe(arguments.grader, arguments.cache, sampled, arguments.workspace),
+    }
+    if arguments.dump_drops:
+        payload["drop_rows"] = drop_rows
+    rendered = json.dumps(payload, indent=2, sort_keys=True)
+    output_dir = os.environ.get("IRIS_OUTPUT_DIR")
+    if output_dir:
+        (Path(output_dir) / f"sqlite-repair-{arguments.grader}.json").write_text(rendered + "\n", encoding="utf-8")
+    print(rendered, flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--grader", choices=tuple(GRADERS), required=True)
@@ -358,69 +418,21 @@ def main() -> None:
     parser.add_argument("--single-answer", choices=("reference", "empty"), default="reference")
     parser.add_argument("--tasks", help="comma-separated instance ids to probe instead of sampling")
     parser.add_argument("--inspect", help="print these comma-separated instance ids' SQL and test cases and stop")
-    parser.add_argument("--debug-sides", help="print both graded sides' rows for these instance ids and stop")
+    parser.add_argument(
+        "--print-statements", help="print each setup and reference statement's result for these ids and stop"
+    )
     arguments = parser.parse_args()
 
-    if arguments.debug_sides:
-        for instance_id in arguments.debug_sides.split(","):
-            row = staged_rows(arguments.cache, {instance_id})[instance_id]
-            meta = meta_for(row)
-            template = stage_template(arguments.cache, meta["db_id"])
-            database = arguments.cache / "sides" / f"{instance_id}.sqlite"
-            fresh_copy(template, database)
-            statements = [*statements_of(meta["preprocess_sql"]), *statements_of(meta["sol_sql"])]
-            with closing(sqlite3.connect(database)) as connection:
-                for statement in statements:
-                    try:
-                        cursor = connection.execute(statement)
-                        if cursor.description is not None:
-                            print(f"{instance_id} rows={cursor.fetchall()[:3]!r}", flush=True)
-                        else:
-                            print(f"{instance_id} ran {statement.split()[:4]!r}", flush=True)
-                    except sqlite3.Error as error:
-                        print(f"{instance_id} error {error} on {statement[:120]!r}", flush=True)
-        return
-
-    if arguments.inspect:
-        wanted = set(arguments.inspect.split(","))
-        for instance_id, row in staged_rows(arguments.cache, wanted).items():
-            record = {"instance_id": instance_id, **meta_for(row), "query": row.get("query")}
-            print(json.dumps(record, indent=2), flush=True)
-        return
-
-    if arguments.single is not None:
-        outcome, result = grade_answer(
-            arguments.grader,
-            arguments.cache,
-            arguments.single,
-            arguments.single_answer,
-            arguments.workspace / arguments.grader / arguments.single / arguments.single_answer,
-        )
-        print(
-            json.dumps({"task": outcome.task, "answer": outcome.answer, "reward": outcome.reward, "result": result}),
-            flush=True,
-        )
-        return
-    drop_rows = read_s3_jsonl(arguments.drop_ids)
-    if arguments.drops_only:
-        print(json.dumps(drop_rows, indent=2, sort_keys=True), flush=True)
-        return
-    repair_ids = [instance_of(row["task_id"]) for row in read_s3_jsonl(arguments.repair_ids)]
-    print(f"read {len(drop_rows)} drop ids and {len(repair_ids)} repair ids", flush=True)
-    rows = staged_rows(arguments.cache, set(repair_ids))
-    print(f"staged {len(rows)} pinned rows", flush=True)
-    sampled = arguments.tasks.split(",") if arguments.tasks else sample_ids(repair_ids, arguments.sample_size, rows)
-    report = {
-        "drop": describe(drop_rows, repair_ids, rows),
-        "probe": probe(arguments.grader, arguments.cache, rows, sampled, arguments.workspace),
-    }
-    if arguments.dump_drops:
-        report["drop_rows"] = drop_rows
-    rendered = json.dumps(report, indent=2, sort_keys=True)
-    output_dir = os.environ.get("IRIS_OUTPUT_DIR")
-    if output_dir:
-        (Path(output_dir) / f"sqlite-repair-{arguments.grader}.json").write_text(rendered + "\n", encoding="utf-8")
-    print(rendered, flush=True)
+    if arguments.print_statements:
+        print_statements(arguments.cache, arguments.print_statements.split(","))
+    elif arguments.inspect:
+        print_tasks(arguments.cache, arguments.inspect.split(","))
+    elif arguments.single is not None:
+        print_single(arguments)
+    elif arguments.drops_only:
+        print(json.dumps(read_s3_jsonl(arguments.drop_ids), indent=2, sort_keys=True), flush=True)
+    else:
+        report(arguments)
 
 
 if __name__ == "__main__":

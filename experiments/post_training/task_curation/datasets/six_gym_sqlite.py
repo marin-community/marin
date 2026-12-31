@@ -12,8 +12,8 @@ of the database template.
 The grader gives the prediction and the reference solution a fresh copy of the template database
 each, because the evaluator's own comparison runs both scripts on one mutable connection and every
 answer to a task whose reference creates schema or data would score 0. ``DROPPED_INSTANCES`` records
-the qc155-d task-level drops: 27 rows whose content is broken and 18 exact duplicates whose
-representative is kept.
+the 45 rows the #155 all-fail QC drop list retires: 27 whose content is broken and 18 exact duplicates
+whose representative is kept.
 """
 
 import json
@@ -120,7 +120,7 @@ TASK_BUILD = DockerBuildContext(files=(inline_resource("Dockerfile", DOCKERFILE.
 
 
 class TaskDefect(StrEnum):
-    """Why the qc155-d list drops a six-gym row instead of repairing it."""
+    """Why the all-fail QC drop list retires a six-gym row instead of repairing it."""
 
     REFERENCE_CONTRADICTS_PROMPT = "reference_contradicts_prompt"
     AMBIGUOUS_OUTPUT_CONTRACT_TYPE_CAST = "ambiguous_output_contract_type_cast"
@@ -178,7 +178,7 @@ DROPPED_INSTANCES: dict[str, TaskDefect] = {
     "TRAIN_4851": TaskDefect.EXACT_DUPLICATE_TASK_SPEC,
     "TRAIN_4959": TaskDefect.PREPROCESS_UNSUPPORTED_POSTGRES_SQL_IN_SQLITE,
 }
-"""Dropped task ids with the defect that retires them (qc155-d ``atlas_drop_ids.jsonl``)."""
+"""Dropped task ids with the defect that retires them (``allfail-qc/sqlite/atlas_drop_ids.jsonl``)."""
 
 
 def license_receipt() -> LicenseReceipt:
@@ -234,6 +234,20 @@ def _prompt(data: dict) -> str:
     return "\n".join(parts)
 
 
+def verifier_meta(data: dict) -> dict:
+    """The grader's ``meta.json`` for one source row."""
+    return {
+        "instance_id": str(data["instance_id"]),
+        "db_id": str(data["db_id"]),
+        "issue_sql": list(data.get("issue_sql") or []),
+        "preprocess_sql": list(data.get("preprocess_sql") or []),
+        "clean_up_sql": list(data.get("clean_up_sql") or []),
+        "sol_sql": list(data["sol_sql"]),
+        "test_cases": list(data["test_cases"]),
+        "conditions": dict(data.get("conditions") or {}),
+    }
+
+
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     data = row.data
     instance_id = str(data.get("instance_id") or "")
@@ -246,16 +260,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     if str(data.get("dialect") or "SQLite").lower() != "sqlite":
         return source_defect("unsupported_dialect", str(data.get("dialect")))
     try:
-        meta = {
-            "instance_id": str(data["instance_id"]),
-            "db_id": db_id,
-            "issue_sql": list(data.get("issue_sql") or []),
-            "preprocess_sql": list(data.get("preprocess_sql") or []),
-            "clean_up_sql": list(data.get("clean_up_sql") or []),
-            "sol_sql": list(data["sol_sql"]),
-            "test_cases": list(data["test_cases"]),
-            "conditions": dict(data.get("conditions") or {}),
-        }
+        meta = verifier_meta({**data, "db_id": db_id})
         instruction = _prompt(data)
     except (KeyError, TypeError, ValueError) as error:
         return source_defect("malformed_six_gym_row", str(error))
@@ -334,8 +339,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 notes=(
                     "5,000 SQLite repair tasks from train.jsonl with the released test cases, run through the "
                     "MIT-licensed BIRD-Critic SQLite evaluator with the prediction and the reference solution "
-                    "graded on separate fresh copies of the pinned database templates. 45 qc155-d rows whose "
-                    "content is broken, or which duplicate a kept row, are rejected instead of graded."
+                    "graded on separate fresh copies of the pinned database templates. 45 rows whose content is "
+                    "broken, or which duplicate a kept row, are rejected instead of graded."
                 ),
             ),
             config=CurationRecipe(

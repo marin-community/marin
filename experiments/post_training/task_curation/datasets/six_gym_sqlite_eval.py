@@ -16,6 +16,9 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+BUSY_TIMEOUT_MS = 30000
+"""How long a statement waits for another connection's lock."""
+
 MAX_RESULT_ROWS = 10000
 """Result rows kept per side, matching the pinned evaluator's cap."""
 
@@ -33,7 +36,12 @@ def _has_sql(text: str) -> bool:
 
 
 def split_statements(script: str) -> list[str]:
-    """Split ``script`` into complete statements, keeping trigger bodies and quoted semicolons whole."""
+    """Split ``script`` at statement boundaries.
+
+    A statement ends at a semicolon only where :func:`sqlite3.complete_statement` sees a whole
+    statement, so a trigger body or a quoted semicolon stays inside its statement. A trailing
+    statement without a terminating semicolon is kept as the script's last statement.
+    """
     statements = []
     start = 0
     for delimiter in re.finditer(";", script):
@@ -49,7 +57,11 @@ def split_statements(script: str) -> list[str]:
 
 
 def statements_of(scripts: Sequence[str] | str) -> list[str]:
-    """Every complete statement in ``scripts``, splitting multi-statement scripts."""
+    """Every complete statement in ``scripts``, splitting multi-statement scripts.
+
+    The evaluator hands a test case either the statement list it split from the incoming text or the
+    text itself, so both shapes normalize here rather than at every caller.
+    """
     if isinstance(scripts, str):
         return split_statements(scripts)
     return [statement for script in scripts for statement in split_statements(str(script))]
@@ -70,11 +82,11 @@ def _apply(connection: sqlite3.Connection, setup: Sequence[str]) -> None:
             break
 
 
-def apply_setup(database: Path, setup: Sequence[str] | str) -> Path:
+def apply_setup(database: Path, setup: Sequence[str]) -> Path:
     """Apply a task's setup SQL to ``database`` and return it."""
     connection = sqlite3.connect(database)
     try:
-        connection.execute("PRAGMA busy_timeout = 30000")
+        connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         _apply(connection, statements_of(setup))
     finally:
         connection.close()
@@ -86,16 +98,16 @@ def execute_script(database: Path, setup: Sequence[str], statements: Sequence[st
 
     Setup is the task's own SQL applied to the database before grading; like the pinned evaluator,
     a failing setup statement stops setup and leaves grading to run against the database as far as
-    setup got. Returns the rows of the last result-producing statement, or ``None`` when the script
-    produces no rows or fails to execute. ``None`` scores the answer 0, so a failure on one side
-    never raises into the test case.
+    setup got. Returns the rows of the script's last result-producing statement, or ``None`` when no
+    statement produced a result set or the script failed. A failure returns ``None`` rather than
+    raising, so one side's error never escapes into the test case.
     """
     rows: Rows | None = None
     connection = sqlite3.connect(database)
     try:
-        connection.execute("PRAGMA busy_timeout = 30000")
-        _apply(connection, setup)
-        for statement in statements:
+        connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        _apply(connection, statements_of(setup))
+        for statement in statements_of(statements):
             produced = _fetch_result(connection, statement)
             if produced is not None:
                 rows = produced
@@ -123,18 +135,22 @@ def fresh_copy(template: Path, database: Path) -> Path:
     return database
 
 
-def grade_side(template: Path, database: Path, setup: Sequence[str] | str, scripts: Sequence[str] | str) -> Rows | None:
+def grade_side(template: Path, database: Path, setup: Sequence[str], scripts: Sequence[str]) -> Rows | None:
     """Grade one side on its own fresh copy of ``template`` after re-applying ``setup``."""
-    return execute_script(fresh_copy(template, database), statements_of(setup), statements_of(scripts))
+    return execute_script(fresh_copy(template, database), setup, scripts)
 
 
-def fresh_setup_copy(template: Path, database: Path, setup: Sequence[str] | str) -> Path:
+def fresh_setup_copy(template: Path, database: Path, setup: Sequence[str]) -> Path:
     """A fresh copy of ``template`` at ``database`` with the task's setup SQL applied."""
     return apply_setup(fresh_copy(template, database), setup)
 
 
 def rows_match(predicted: Rows | None, ground: Rows | None, *, ordered: bool, normalize: Normalizer) -> bool:
-    """Whether the prediction's rows equal the reference's, ordered when the task requires it."""
+    """Whether the prediction's rows equal the reference's, ordered when the task requires it.
+
+    An answer with no rows, or one that failed to execute, never matches: two empty result sets do
+    not make a task pass.
+    """
     if not predicted or not ground:
         return False
     normalized_predicted = normalize(predicted)

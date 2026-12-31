@@ -28,7 +28,7 @@ import single_instance_eval_sqlite
 import sqlite_test_utils
 from logger import NullLogger
 from single_instance_eval_sqlite import evaluate_instance
-from six_gym_sqlite_eval import fresh_setup_copy, grade_side, rows_match
+from six_gym_sqlite_eval import fresh_setup_copy, grade_side, rows_match, statements_of
 from sqlite_test_utils import preprocess_results
 
 REWARD_PATH = Path("/logs/verifier/reward.txt")
@@ -43,8 +43,8 @@ def isolated_ex_base(template: Path, setup: Sequence[str]):
 
     def ex_base(pred_sqls, sol_sqls, _db_path, _conn, conditions=None):
         ordered = bool((conditions or {}).get("order", False))
-        predicted = grade_side(template, GRADE_ROOT / "prediction" / template.name, setup, pred_sqls)
-        ground = grade_side(template, GRADE_ROOT / "reference" / template.name, setup, sol_sqls)
+        predicted = grade_side(template, GRADE_ROOT / "prediction" / template.name, setup, statements_of(pred_sqls))
+        ground = grade_side(template, GRADE_ROOT / "reference" / template.name, setup, statements_of(sol_sqls))
         return 1 if rows_match(predicted, ground, ordered=ordered, normalize=preprocess_results) else 0
 
     return ex_base
@@ -61,7 +61,9 @@ def isolated_evaluation_phase(template: Path, setup: Sequence[str]):
     touched.
     """
 
-    def run_evaluation_phase(pred_sqls, sol_sqls, db_path, test_cases, logger, conn, efficiency, kwargs):
+    # The pinned evaluator's phase signature; ``_db_path``, ``_conn``, and ``_efficiency`` belong to
+    # the database it mutates, which this phase does not read.
+    def run_evaluation_phase(pred_sqls, sol_sqls, _db_path, test_cases, logger, _conn, _efficiency, kwargs):
         scratch = fresh_setup_copy(template, GRADE_ROOT / "phase" / template.name, setup)
         result, execution_error, timeout_error, error_message = single_instance_eval_sqlite.execute_queries(
             pred_sqls, str(scratch), None, logger, section_title="LLM Generated SQL", return_error=True
@@ -71,6 +73,7 @@ def isolated_evaluation_phase(template: Path, setup: Sequence[str]):
         failed_tests: list[str] = []
 
         def attempt(database: Path) -> tuple[int, list[str], str]:
+            """Passed count, failed test names, and errors, as ``execute_test_cases`` returns them."""
             connection = sqlite3.connect(database)
             try:
                 return single_instance_eval_sqlite.execute_test_cases(
@@ -87,6 +90,7 @@ def isolated_evaluation_phase(template: Path, setup: Sequence[str]):
             if test_errors:
                 error_message += f"\nTest case errors: {test_errors}\n"
             assertion_error = bool(failed_tests)
+        # The pinned phase returns this same six-field tuple.
         return execution_error, timeout_error, assertion_error, passed_count, failed_tests, error_message
 
     return run_evaluation_phase
