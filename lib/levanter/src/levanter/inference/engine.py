@@ -147,6 +147,8 @@ class InferenceEngineConfig:
             raise ValueError("Prompts must leave room for generation within max_seq_len")
         if not 1 <= n_generations <= self.max_seqs:
             raise ValueError("Requested choices exceed the configured capacity")
+        if self.window_cache_max_pages is not None and n_generations != 1:
+            raise ValueError("A compact window cache requires one generation per request")
 
     @property
     def imputed_max_tokens_per_round(self) -> int:
@@ -1291,8 +1293,6 @@ class InferenceEngine:
                 or stops.axis_size(_STOP_TOKEN_AXIS) > self.config.max_stop_tokens
             ):
                 raise ValueError("Requested stop-token configuration exceeds service capacity")
-            if self.gen_state.window_pages is not None and request.n_generations != 1:
-                raise ValueError("A compact window cache requires one generation per request")
 
     def generate(
         self, requests: Sequence[Request], step_callback=None, *, capture_routes: bool = False
