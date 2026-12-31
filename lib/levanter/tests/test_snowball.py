@@ -61,6 +61,7 @@ from levanter.models.snowball import (
     DenseMLP,
     GatedNorm,
     GrugMoeHfConfig,
+    RmsNormImplementation,
     SnowballConfig,
     SnowballLMHeadModel,
     SnowballMoEMLP,
@@ -1407,16 +1408,20 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
 
 
-@pytest.mark.tpu
-def test_snowball_tpu_rmsnorm_matches_shared_reference():
-    if jax.default_backend() != "tpu":
+@pytest.mark.parametrize(
+    "implementation",
+    ["reference", pytest.param("batch_invariant_pallas_tpu", marks=pytest.mark.tpu)],
+)
+def test_snowball_rmsnorm_matches_batch_invariant_reference(implementation: RmsNormImplementation):
+    if implementation == "batch_invariant_pallas_tpu" and jax.default_backend() != "tpu":
         pytest.skip("requires TPU RMSNorm")
     cfg = _tiny_config(hidden_dim=128, num_layers=2)
     with jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
         tokens = _device_batched_ids(cfg.vocab_size, 8)
         forward = eqx.filter_jit(lambda model, tokens: model(tokens))
-        reference = forward(model.with_batch_invariant_rmsnorm("reference"), tokens)
-        actual = forward(model.with_batch_invariant_rmsnorm("pallas_tpu"), tokens)
+        invariant = model.with_rmsnorm("batch_invariant_reference")
+        reference = forward(invariant, tokens)
+        actual = forward(invariant.with_rmsnorm(implementation), tokens)
 
     np.testing.assert_allclose(actual.array, reference.array, atol=2e-6, rtol=2e-6)

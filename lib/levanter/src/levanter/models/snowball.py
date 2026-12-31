@@ -61,7 +61,6 @@ from levanter.grug.sharding import (
 )
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
-from levanter.kernels.pallas.rms_norm import Implementation as RmsNormImplementation
 from levanter.kernels.pallas.rms_norm import batch_invariant_rms_norm
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, StackedKvPageCache
@@ -408,12 +407,15 @@ def sigmoid_fp32(x: jax.Array) -> jax.Array:
     return jax.nn.sigmoid(x.astype(jnp.float32)).astype(x.dtype)
 
 
+RmsNormImplementation = Literal["reference", "batch_invariant_reference", "batch_invariant_pallas_tpu"]
+
+
 class RMSNorm(eqx.Module):
     """Parametric RMS norm (eps = layer_norm_eps = 1e-5)."""
 
     weight: jax.Array
     eps: float = eqx.field(static=True)
-    implementation: RmsNormImplementation | None = eqx.field(static=True, default=None)
+    implementation: RmsNormImplementation = eqx.field(static=True, default="reference")
 
     @staticmethod
     def init(dim: int, eps: float) -> "RMSNorm":
@@ -422,17 +424,20 @@ class RMSNorm(eqx.Module):
     @named_call
     def __call__(self, x: Float[Array, "... D"]) -> Float[Array, "... D"]:
         weight = unshard(self.weight)
-        if self.implementation is not None:
-            if self.implementation == "pallas_tpu" and _context_axis() is not None:
-                raise ValueError("Batch-invariant TPU RMSNorm requires an unsharded context axis")
-            output = batch_invariant_rms_norm(x, weight, self.eps, self.implementation)
-            sharding = named_sharding_of(x)
-            return reshard(output, sharding) if sharding is not None and not sharding.mesh.empty else output
-        dtype = x.dtype
-        x = x.astype(jnp.float32)
-        variance = jnp.mean(jnp.square(x), axis=-1, keepdims=True)
-        normed = x * jax.lax.rsqrt(variance + self.eps)
-        return (normed * weight).astype(dtype)
+        match self.implementation:
+            case "reference":
+                normed = rms_norm(x.astype(jnp.float32), self.eps)
+                return (normed * weight).astype(x.dtype)
+            case "batch_invariant_reference":
+                output = batch_invariant_rms_norm(x, weight, self.eps, "reference")
+            case "batch_invariant_pallas_tpu":
+                if _context_axis() is not None:
+                    raise ValueError("Batch-invariant TPU RMSNorm requires an unsharded context axis")
+                output = batch_invariant_rms_norm(x, weight, self.eps, "pallas_tpu")
+            case _:
+                raise ValueError(f"Unsupported RMSNorm implementation: {self.implementation!r}")
+        sharding = named_sharding_of(x)
+        return reshard(output, sharding) if sharding is not None and not sharding.mesh.empty else output
 
 
 class GatedNorm(eqx.Module):
@@ -1007,8 +1012,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         """Select the attention backend for cache-based generation."""
         return dataclasses.replace(self, _paged_attention=implementation)
 
-    def with_batch_invariant_rmsnorm(self, implementation: RmsNormImplementation) -> "SnowballLMHeadModel":
-        """Select the same weighted normalization for learner and paged decode."""
+    def with_rmsnorm(self, implementation: RmsNormImplementation) -> "SnowballLMHeadModel":
+        """Select weighted RMSNorm for both the learner and paged decode.
+
+        The default ``reference`` uses JAX. Both batch-invariant implementations
+        require a hidden width divisible by 128. The Pallas TPU implementation
+        also requires an unsharded context axis.
+        """
         transformer = jax.tree.map(
             lambda layer: (
                 dataclasses.replace(layer, implementation=implementation) if isinstance(layer, RMSNorm) else layer
