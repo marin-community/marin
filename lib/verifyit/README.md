@@ -35,7 +35,7 @@ process exit after a verdict has been written.
 | `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
 | `citation` | every required document part cited in an accepted marker form |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
-| `stdio` | program stdout over hidden cases |
+| `stdio` | a shell command's stdout, or a submitted Python program, over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
 | `junit` | JUnit XML report |
 | `gotest` | `go test -json` events |
@@ -63,6 +63,14 @@ when the finish reason is `stop`. SkyRL's
 `trajectory_reward_shaping.closure_compiler` charges failed trajectories through
 `loop_advantages`, with per-layer weights and one cap per trajectory. A response that passes
 after the production parser repairs it receives zero compiler penalty.
+
+The `stdio` mode's `PYTHON_CASES` runner grades the Python program in the answer file against a
+LiveCodeBench case document whose cases are stdin/stdout pairs or function calls with JSON arguments.
+It requires the `livecodebench` extra, removes the case document before the program runs, and runs the
+program in a spawned child that receives only each case's input, so expected outputs stay out of its
+reach. The evaluator in `modes/livecodebench.py` is the patched copy of
+[MarinSkyRL's `skyrl_gym/envs/lcb/livecodebench.py`](https://github.com/marin-community/MarinSkyRL/blob/544d5d6f14116a06bde0209352585903133bd618/skyrl-gym/skyrl_gym/envs/lcb/livecodebench.py)
+at the SkyRL pin.
 
 The `pytest` mode scores startup and collection errors attributed to editable candidate code as failed attempts.
 `PytestSpec.candidate_modules` names modules the task asks the candidate to implement.
