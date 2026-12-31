@@ -2168,10 +2168,12 @@ schema = [
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", marker = "extra == 'schema'", specifier = ">=4.20" },
-    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
+    { name = "marin-verifyit", extras = ["math", "schema", "judge", "reasoning-gym", "livecodebench"], marker = "extra == 'all'", editable = "../../lib/verifyit" },
     { name = "math-verify", marker = "extra == 'math'", specifier = ">=0.9" },
+    { name = "numpy", marker = "extra == 'livecodebench'", specifier = ">=1.26" },
     { name = "openai", marker = "extra == 'judge'", specifier = ">=1.59.9" },
     { name = "openapi-schema-validator", marker = "extra == 'schema'", specifier = ">=0.6" },
+    { name = "pandas", marker = "extra == 'livecodebench'", specifier = ">=2.1" },
     { name = "pyyaml", marker = "extra == 'schema'", specifier = ">=6.0" },
     { name = "reasoning-gym", marker = "extra == 'reasoning-gym'", specifier = ">=0.1.25" },
     { name = "sympy", marker = "extra == 'math'", specifier = ">=1.12" },
@@ -2179,7 +2181,7 @@ requires-dist = [
     { name = "tomli-w", specifier = ">=1.2" },
     { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
 ]
-provides-extras = ["math", "schema", "judge", "reasoning-gym", "all"]
+provides-extras = ["math", "schema", "judge", "reasoning-gym", "livecodebench", "all"]
 
 [package.metadata.requires-dev]
 test = [

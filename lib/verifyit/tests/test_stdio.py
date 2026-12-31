@@ -1,13 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import pytest
 from verifyit.grade import InvalidTask, Status, grade
 from verifyit.modes import grade_stdio
-from verifyit.spec import Compare, StdioSpec
+from verifyit.spec import DEFAULT_OUTPUT, Compare, ProgramRunner, StdioSpec
 
 DOUBLE = "import sys\nfor line in sys.stdin:\n    print(int(line.strip()) * 2)\n"
 OFF_BY_ONE = "import sys\nfor line in sys.stdin:\n    print(int(line.strip()) * 2 + 1)\n"
@@ -215,3 +217,119 @@ def test_invalid_comparison_policy_cannot_award_stdout_credit(tmp_path, options)
         grade_stdio.grade_stdio_candidate(spec, "0", "0")
     verdict = grade(spec, tests_dir, workspace)
     assert (verdict.reward, verdict.status) == (0.0, Status.INVALID_TASK)
+
+
+CASES = [
+    {"input": "1 2\n", "output": "3\n", "testtype": "stdin"},
+    {"input": "40 2\n", "output": "42\n", "testtype": "stdin"},
+]
+FUNCTIONAL_CASES = [
+    {"input": [1, 2], "output": 3, "testtype": "functional", "fn_name": "add"},
+    {"input": [40, 2], "output": 42, "testtype": "functional", "fn_name": "add"},
+]
+PYTHON_ADD = "```python\nimport sys\nprint(sum(int(value) for value in sys.stdin.read().split()))\n```"
+PYTHON_FUNCTION_ADD = "```python\nclass Solution:\n    def add(self, a, b):\n        return a + b\n```"
+SLEEPS = "```python\nimport time\ntime.sleep(30)\n```"
+
+LIVECODEBENCH_REQUIRES = ("numpy", "pandas")
+
+
+def _python_runner_available() -> bool:
+    return all(importlib.util.find_spec(module) is not None for module in LIVECODEBENCH_REQUIRES)
+
+
+def _python_case_task(tmp_path, answer: str | None, cases=None):
+    tests = tmp_path / "tests"
+    tests.mkdir(parents=True)
+    (tests / "cases.json").write_text(json.dumps(CASES if cases is None else cases))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    if answer is not None:
+        (workspace / "answer.txt").write_text(answer)
+    return tests, workspace
+
+
+def _python_spec(**overrides) -> StdioSpec:
+    return StdioSpec(runner=ProgramRunner.PYTHON_CASES, cases="cases.json", output=DEFAULT_OUTPUT, **overrides)
+
+
+def test_python_cases_runner_requires_a_case_document(tmp_path):
+    tests, workspace = _python_case_task(tmp_path, "```python\nprint(0)\n```")
+    (tests / "cases.json").unlink()
+    with pytest.raises(InvalidTask):
+        grade_stdio.grade(_python_spec(), tests, workspace)
+
+
+def test_shell_runner_without_a_command_is_an_invalid_task(tmp_path):
+    tests_dir, workspace = _task(tmp_path, DOUBLE, cases=1)
+    verdict = grade(StdioSpec(), tests_dir, workspace)
+    assert (verdict.reward, verdict.status) == (0.0, Status.INVALID_TASK)
+
+
+@pytest.mark.skipif(not _python_runner_available(), reason="the python-case runner needs numpy and pandas")
+@pytest.mark.parametrize(
+    "document",
+    [
+        [123],
+        {"testtype": "stdin", "input": 1, "output": "1"},
+        {"testtype": "functional", "fn_name": "add", "input": "1 2", "output": 3},
+        {"inputs": "1 2", "outputs": "3"},
+    ],
+)
+def test_python_cases_runner_rejects_a_case_document_it_cannot_read(tmp_path, document):
+    tests, workspace = _python_case_task(tmp_path, "```python\nprint(0)\n```")
+    (tests / "cases.json").write_text(json.dumps(document))
+    with pytest.raises(InvalidTask):
+        grade_stdio.grade(_python_spec(), tests, workspace)
+
+
+@pytest.mark.parametrize("per_case_timeout", [float("nan"), 0.5])
+def test_python_cases_runner_fails_closed_on_an_unusable_timeout(tmp_path, per_case_timeout):
+    tests, workspace = _python_case_task(tmp_path, "```python\nprint(0)\n```")
+    verdict = grade(_python_spec(per_case_timeout=per_case_timeout), tests, workspace)
+    assert (verdict.reward, verdict.status) == (0.0, Status.INVALID_TASK)
+
+
+@pytest.mark.skipif(not _python_runner_available(), reason="the python-case runner needs numpy and pandas")
+@pytest.mark.parametrize(
+    ("cases", "answer", "reward", "reason"),
+    [
+        (CASES, PYTHON_ADD, 1.0, "pass"),
+        (FUNCTIONAL_CASES, PYTHON_FUNCTION_ADD, 1.0, "pass"),
+        (CASES, "```python\nprint(0)\n```", 0.0, "failed_tests"),
+        (CASES, "```python\nprint(undefined_name)\n```", 0.0, "failed_tests"),
+        (CASES, "I cannot write that program.", 0.0, "missing_code"),
+        (CASES, None, 0.0, "no_output"),
+    ],
+    ids=["stdin_pass", "functional_pass", "wrong_answer", "runtime_error", "missing_code", "no_output"],
+)
+def test_python_cases_runner_scores_the_answer_program(tmp_path, cases, answer, reward, reason):
+    tests, workspace = _python_case_task(tmp_path, answer, cases)
+    verdict = grade_stdio.grade(_python_spec(per_case_timeout=6), tests, workspace)
+    assert (verdict.reward, verdict.status) == (reward, Status.SCORED)
+    assert verdict.detail["reason"] == reason
+
+
+@pytest.mark.skipif(not _python_runner_available(), reason="the python-case runner needs numpy and pandas")
+def test_python_cases_runner_times_out_a_program_that_never_finishes(tmp_path):
+    tests, workspace = _python_case_task(tmp_path, SLEEPS)
+    verdict = grade_stdio.grade(_python_spec(per_case_timeout=1), tests, workspace)
+    assert (verdict.reward, verdict.status) == (0.0, Status.SCORED)
+    assert verdict.detail["reason"] == "failed_tests"
+
+
+@pytest.mark.skipif(not _python_runner_available(), reason="the python-case runner needs numpy and pandas")
+def test_python_cases_runner_hides_the_case_document_before_running_the_program(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    cases_path = tests / "cases.json"
+    cases_path.write_text(json.dumps(CASES))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    reads_cases = f"```python\nimport pathlib\nprint(pathlib.Path({str(cases_path)!r}).read_text())\n```"
+    (workspace / "answer.txt").write_text(reads_cases)
+
+    graded = grade_stdio.grade(_python_spec(), tests, workspace)
+
+    assert graded.reward == 0.0
+    assert not cases_path.exists()

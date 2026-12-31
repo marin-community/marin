@@ -14,6 +14,9 @@ from verifyit.spec import Spec, spec_to_table
 from taskcompendium.models import Grader, GraderPlacement, NoGrader, TaskSpec, VerifyitGrader
 from taskcompendium.runtime.resources import resource_bytes
 
+CONFIG_RESOURCE_PATH = "config.json"
+"""The path of a source contract's verifier resource below ``/tests``."""
+
 
 @dataclass(frozen=True)
 class GraderPackage:
@@ -36,7 +39,7 @@ def grader_config(task: TaskSpec) -> dict[str, Any]:
     """Read a NoGrader's source contract or the ``config.json`` verifier resource."""
     if isinstance(task.grader, NoGrader):
         return copy.deepcopy(task.grader.contract)
-    resource = next(resource for resource in task.resources.verifier if resource.path == "config.json")
+    resource = next(resource for resource in task.resources.verifier if resource.path == CONFIG_RESOURCE_PATH)
     value = json.loads(resource_bytes(resource))
     if not isinstance(value, dict):
         raise ValueError("Grader configuration must be a JSON object")

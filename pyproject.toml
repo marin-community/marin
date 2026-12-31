@@ -432,6 +432,9 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The NeMo source scorers match multilingual answer labels and punctuation by design;
 # their "ambiguous" Unicode characters are the very thing they recognize.
 "lib/verifyit/src/verifyit/modes/cascade_scorers/*.py" = ["RUF001"]
+# The LiveCodeBench evaluator keeps the vendored source runner's layout rather than restyling
+# its imports, line lengths and zip calls.
+"lib/verifyit/src/verifyit/modes/livecodebench.py" = ["B007", "B905", "E501", "ICN001", "PLC0415"]
 # The SWE-PolyBench verifier runs inside released images whose python3 predates 3.6, so
 # its report lines stay on `str.format` instead of f-strings.
 "experiments/post_training/task_curation/datasets/swe_polybench_grade.py" = ["UP032"]
@@ -574,6 +577,9 @@ ignore-missing-imports = [
 project-excludes = [
     # Vendored IFBench instruction checkers; wrappers remain checked.
     "lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/ifbench/**",
+    # The LiveCodeBench evaluator is vendored from its source runner and keeps upstream's
+    # dynamic execution code; the wrapper that calls it remains checked.
+    "lib/verifyit/src/verifyit/modes/livecodebench.py",
     "vendor/skyrl/**",
     "vendor/harbor/**",
     "scripts/debug/**",

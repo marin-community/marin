@@ -1,14 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SkyRL code and text-to-SQL sources, graded by their vendored source scorers.
+"""SkyRL code and text-to-SQL sources, graded by verifyit's LiveCodeBench mode and vendored scorers.
 
-Each task ships a grade script from beside this module with the scorer it imports from
-``scorers/``: the APPS evaluator for APPS, the SkyRL LiveCodeBench evaluator for Eurus-2 and
-verifiable-coding problems, and the SkyRL text-to-SQL comparator for Gretel. Conversion prepares
-LiveCodeBench cases and the text-to-SQL ground truth with the scorer's own preparation functions,
-as SkyRL's dataset builders do, so a row the scorer cannot grade is rejected here rather than
-failing at grading. ``config.json`` also keeps the source's known solution, which the golden
+The APPS and Gretel sources ship a grade script from beside this module with the scorer it imports
+from ``scorers/``: the APPS evaluator for APPS, and the SkyRL text-to-SQL comparator for Gretel. The
+Eurus-2 and verifiable-coding sources instead grade in verifyit's LiveCodeBench stdio mode. Conversion
+prepares LiveCodeBench cases and the text-to-SQL ground truth with the scorer's own preparation
+functions, as SkyRL's dataset builders do, so a row the scorer cannot grade is rejected here rather
+than failing at grading. ``config.json`` also keeps the source's known solution, which the golden
 control replays.
 """
 
@@ -21,26 +21,39 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import TaskResource
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, THREAD_ENVIRONMENT, python_reply
-from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
+from taskcompendium.convert.script_grader import (
+    config_resource,
+    grade_script,
+    script_package,
+    shipped_files,
+)
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.grader import grader_config
-from taskcompendium.models import BaseAnswerFormat, StatedFormat, TaskSpec, TextMessage
+from taskcompendium.grader import CONFIG_RESOURCE_PATH, GraderPackage, grader_config, verifyit_package
+from taskcompendium.models import BaseAnswerFormat, GraderMachine, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
-from verifyit.spec import DEFAULT_OUTPUT
+from verifyit.modes import livecodebench
+from verifyit.spec import DEFAULT_OUTPUT, ProgramRunner, StdioSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
-from experiments.post_training.task_curation.datasets.skyrl.scorers import livecodebench, text_to_sql_scoring
+from experiments.post_training.task_curation.datasets.skyrl.scorers import text_to_sql_scoring
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
 APPS_GRADE = grade_script(HERE / "apps_grade.py", *shipped_files(SCORERS, "apps_testing_util.py"))
-LCB_GRADE = grade_script(HERE / "lcb_grade.py", *shipped_files(SCORERS, "livecodebench.py"))
 SQL_GRADE = grade_script(HERE / "sql_grade.py", *shipped_files(SCORERS, "text_to_sql_scoring.py"))
 GRADER_TIMEOUT = 330.0
+LCB_CASE_TIMEOUT = 6.0
+"""Seconds one LiveCodeBench case may run, the evaluator's own default."""
+LCB_SPEC = StdioSpec(
+    runner=ProgramRunner.PYTHON_CASES,
+    cases=CONFIG_RESOURCE_PATH,
+    output=DEFAULT_OUTPUT,
+    per_case_timeout=LCB_CASE_TIMEOUT,
+)
 CODE_INSTRUCTION = "\nReturn the complete Python solution in this format:\n```python\n# solution\n```"
 SQL_INSTRUCTION = (
     "\nTarget dialect is SQLite. Write exactly one SELECT statement (a leading WITH is allowed) that "
@@ -101,17 +114,28 @@ def _with_instruction(events: Sequence[TextMessage], instruction: str) -> tuple[
 
 def scored_task(
     row: RawRow,
-    context: ConversionContext,
     *,
     events: Sequence[TextMessage],
     instruction: str,
-    grade: tuple[TaskResource, ...],
-    config: Mapping[str, Any],
+    package: GraderPackage,
     evidence: Mapping[str, Any],
     answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
-    """A conversation task whose reply the ``grade`` script scores with its vendored scorer."""
-    package = script_package(
+    """A conversation task whose reply ``package``'s grader scores."""
+    return conversation_task(
+        row,
+        events=_with_instruction(events, instruction),
+        package=package,
+        evidence=evidence,
+        answer_format=answer_format,
+    )
+
+
+def script_package_for(
+    grade: tuple[TaskResource, ...], config: Mapping[str, Any], context: ConversionContext
+) -> GraderPackage:
+    """The source's own grade script over ``config``, in the grader image."""
+    return script_package(
         grade,
         config,
         environment=required_grader_environment(context),
@@ -119,12 +143,17 @@ def scored_task(
         answer_path=DEFAULT_OUTPUT,
         env=THREAD_ENVIRONMENT,
     )
-    return conversation_task(
-        row,
-        events=_with_instruction(events, instruction),
-        package=package,
-        evidence=evidence,
-        answer_format=answer_format,
+
+
+def lcb_package(config: Mapping[str, Any], context: ConversionContext) -> GraderPackage:
+    """The verifyit LiveCodeBench grader over ``config``'s canonical cases and golden reply.
+
+    The case document is a verifier resource: the mode removes it before the submitted program runs.
+    """
+    return verifyit_package(
+        LCB_SPEC,
+        (config_resource(config),),
+        placement=GraderMachine(environment=required_grader_environment(context)),
     )
 
 
@@ -156,16 +185,15 @@ def convert_apps(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRe
         return source_defect("invalid_solutions", "solutions must be a JSON list")
     starter = row.data.get("starter_code")
     prompt = question + (f"\n\nStarter code:\n{starter}" if starter else "")
+    config = {
+        "input_output": tests,
+        "reference_reply": next((reply for reply in map(python_reply, solutions) if reply is not None), None),
+    }
     return scored_task(
         row,
-        context,
         events=(TextMessage(role="user", content=prompt),),
         instruction=CODE_INSTRUCTION,
-        grade=APPS_GRADE,
-        config={
-            "input_output": tests,
-            "reference_reply": next((reply for reply in map(python_reply, solutions) if reply is not None), None),
-        },
+        package=script_package_for(APPS_GRADE, config, context),
         evidence={
             key: row.data[key] for key in ("solutions", "difficulty", "url", "id", "problem_id") if key in row.data
         },
@@ -204,11 +232,9 @@ def _lcb_task(
         return unsupported("unsupported_test_cases", str(error))
     return scored_task(
         row,
-        context,
         events=events,
         instruction=CODE_INSTRUCTION,
-        grade=LCB_GRADE,
-        config={"test_cases": cases, "reference_reply": reference},
+        package=lcb_package({"test_cases": cases, "reference_reply": reference}, context),
         evidence=evidence,
     )
 
@@ -297,11 +323,11 @@ def convert_gretel_text_to_sql(row: RawRow, context: ConversionContext) -> TaskS
         return unsupported("unsupported_sql_context", str(error))
     return scored_task(
         row,
-        context,
         events=(TextMessage(role="user", content=f"{question}\n\nDatabase context:\n{sql_context}"),),
         instruction=SQL_INSTRUCTION,
-        grade=SQL_GRADE,
-        config={"ground_truth": ground_truth, "reference_reply": f"<solution>{reference}</solution>"},
+        package=script_package_for(
+            SQL_GRADE, {"ground_truth": ground_truth, "reference_reply": f"<solution>{reference}</solution>"}, context
+        ),
         # SQL_INSTRUCTION asks for the query inside <solution></solution>, so the source text owns
         # the answer contract and the runtime must not append a competing plain-text instruction.
         answer_format=StatedFormat(),

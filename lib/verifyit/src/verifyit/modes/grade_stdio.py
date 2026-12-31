@@ -6,8 +6,13 @@
 The cases directory holds numbered pairs, either flat or split into ``inputs``/``outputs``
 subdirectories. Every case must pass; the reward is all or nothing, as it is for the competitive
 programming graders this mode replaces.
+
+A ``PYTHON_CASES`` task instead reads one LiveCodeBench case document and grades the program in the
+answer file, whose functional cases call a named function with decoded JSON arguments. The document
+is removed before the program runs, so it cannot read the answers it is graded against.
 """
 
+import json
 import math
 import re
 import tempfile
@@ -17,16 +22,24 @@ from typing import NamedTuple
 
 from verifyit.execution.command import Completed, run_command
 from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, scored
+from verifyit.grade import GradingInfraError, InvalidTask, Reward, read_output, scored
 from verifyit.modes.extract import last_line
 from verifyit.modes.run import STDERR_TAIL, split_command, workdir
-from verifyit.spec import Compare, StdioSpec
+from verifyit.spec import DEFAULT_FLOAT_TOLERANCE, Compare, ProgramRunner, StdioSpec
 
 INPUT_PATTERN = re.compile(r"^input_(.+)\.txt$")
 JUDGE_ACCEPT = "1"
 
 
 def grade(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
+    if spec.runner is ProgramRunner.PYTHON_CASES:
+        return _grade_python_cases(spec, tests_dir, workspace)
+    if spec.runner is not ProgramRunner.SHELL:
+        raise InvalidTask(f"unknown stdio runner {spec.runner!r}")
+    if not spec.command.strip():
+        raise InvalidTask("a shell stdio task requires a command")
+    if spec.output is not None:
+        raise InvalidTask("a shell stdio task reads no answer file")
     _validate_comparison(spec)
     cases = _cases(tests_dir / spec.cases)
     if len(cases) < spec.min_cases:
@@ -72,6 +85,79 @@ def grade(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
             if not accepted:
                 return scored(0.0, passed=index, total=len(cases), first_failure=number)
     return scored(1.0, passed=len(cases), total=len(cases))
+
+
+def _grade_python_cases(spec: StdioSpec, tests_dir: Path, workspace: Path) -> Reward:
+    """Run the answer's program over a LiveCodeBench case document."""
+    cases, timeout = _python_cases(spec, tests_dir)
+    hide_cases(tests_dir / spec.cases)
+    text = read_output(spec, workspace)
+    if text is None:
+        return scored(0.0, reason="no_output")
+    code, reward = _livecodebench().compute_score(text, cases, timeout=timeout)
+    if code is None:
+        return scored(0.0, reason="missing_code")
+    return scored(reward, reason="pass" if reward == 1.0 else "failed_tests", total=len(cases))
+
+
+def _python_cases(spec: StdioSpec, tests_dir: Path) -> tuple[list[dict], int]:
+    """The canonical cases the spec declares and its whole-second per-case timeout."""
+    if spec.output is None:
+        raise InvalidTask("python-case grading requires an answer file")
+    if (
+        spec.command
+        or spec.build
+        or spec.special_judge
+        or spec.compare is not Compare.TOKENS
+        or spec.float_tolerance != DEFAULT_FLOAT_TOLERANCE
+    ):
+        raise InvalidTask("python-case grading takes no command, build, special judge or shell comparison")
+    per_case_timeout = spec.per_case_timeout
+    if (
+        isinstance(per_case_timeout, bool)
+        or not isinstance(per_case_timeout, int | float)
+        or not math.isfinite(per_case_timeout)
+        or not float(per_case_timeout).is_integer()
+        or per_case_timeout < 1
+    ):
+        raise InvalidTask("the python-case runner takes a whole number of seconds per case")
+    cases_path = tests_dir / spec.cases
+    if not cases_path.is_file():
+        raise InvalidTask(f"case document not found: {cases_path}")
+    try:
+        source = json.loads(read_text(cases_path))
+        cases = json.loads(_livecodebench().normalize_lcb_ground_truth(source))
+    except (TypeError, ValueError) as error:
+        # The evaluator reports a layout it cannot read as TypeError or ValueError, depending on the
+        # field; both describe the task's document, not a failure of the grader.
+        raise InvalidTask(f"case document is not a valid LiveCodeBench layout: {error}") from error
+    if len(cases) < spec.min_cases:
+        raise InvalidTask(f"python-case grading needs at least {spec.min_cases} cases, found {len(cases)}")
+    return cases, int(per_case_timeout)
+
+
+def hide_cases(path: Path) -> None:
+    """Remove a hidden case document from disk so the program being graded cannot read it.
+
+    A submitted program runs on the same filesystem as its grader, so a case document left under
+    ``/tests`` is readable by it, and it could echo an accepted output without solving the task.
+    A grader that cannot hide its cases refuses to grade rather than report a forged verdict.
+    """
+    try:
+        path.unlink()
+    except OSError:
+        try:
+            path.write_text("", encoding="utf-8")
+        except OSError as error:
+            raise GradingInfraError(f"cannot hide the hidden cases at {path}: {error}") from error
+
+
+def _livecodebench():
+    # The evaluator needs numpy and pandas, which the livecodebench extra provides; the shell runner
+    # stays importable without them.
+    from verifyit.modes import livecodebench  # noqa: PLC0415
+
+    return livecodebench
 
 
 class Case(NamedTuple):
