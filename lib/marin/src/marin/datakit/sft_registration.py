@@ -491,6 +491,19 @@ def _validate_evals(plan: SftRegistrationPlan, records: dict[SftStage, ArtifactR
     return ValidatedSftEvals(coverage, policy_sha256, keys_evidence.locators_path, covered)
 
 
+def verify_download_files(files: tuple[SftEvidenceReference, ...]) -> None:
+    """Check the download still holds the bytes its manifest pinned.
+
+    The filter stage counted the rows of those bytes when it measured the population and the
+    manifest carries that count, so qualification re-reads each file once to prove the bytes
+    are unchanged instead of decoding it a second time to count rows again. A large source's
+    raw file is hundreds of gigabytes, and the second read added hours without adding
+    evidence.
+    """
+    for reference in files:
+        _verify_file(reference)
+
+
 def count_download_rows(
     download: StoragePath, files: tuple[SftEvidenceReference, ...], *, repository: str, revision: str
 ) -> int:
@@ -525,11 +538,7 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
             raise ValueError("SFT input file has an ambiguous storage path")
         if not location.relative_to(download_path):
             raise ValueError("SFT input files are outside the pinned download")
-    if (
-        count_download_rows(download_path, inputs.files, repository=plan.input.repository, revision=plan.input.revision)
-        != inputs.rows
-    ):
-        raise ValueError("SFT input manifest row count differs from its files")
+    verify_download_files(inputs.files)
     if plan.stage_files.keys() != SFT_FILE_STAGES:
         raise ValueError("SFT preparation requires content-pinned stage manifests")
     stage_dirs = {stage: _stage_dir(plan, stage) for stage in SftStage}
