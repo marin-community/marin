@@ -12,11 +12,20 @@ scoring one. ``Boxed`` also appends the user turn "Put your final answer within 
 row's own prompt; it repeats the prompt's own contract, so the extra turn is accepted. The golden
 control replies with the accepted answer, and an empty reply scores zero by the spec's
 ``EmptyOutputPolicy.ZERO``.
+
+The splits are document-disjoint by ``source_doc_id``, but train rows can still carry a large block of
+text from the same document family as an eval row. A one-pass shared-segment filter freezes that
+decision: ``overlap_filter`` drops every train task that covers at least 5% of any single eval task's
+distinct >=50-character segments, and its report is pinned here by URI and SHA-256. Conversion rejects
+exactly the pinned ids, so the Stage 3 receipt carries the filter and its counts.
 """
 
+import hashlib
 import json
+from functools import lru_cache
 from typing import Any
 
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
@@ -35,6 +44,10 @@ BUILDER = "marin-community/marin-logbooks"
 BUILDER_COMMIT = "48f94a37b21"
 ISSUE_URL = "https://github.com/marin-community/marin-logbooks/issues/195"
 VERSION = "2026.12.28.1"
+OVERLAP_FILTER_URI = "s3://marin-us-east-02a/marin/scratch/atlas-manager/reingest-lcord/overlap/filter-20261231.json"
+OVERLAP_FILTER_SHA256 = "16c18620be4b32afee09d7583348947d6929d86d93084fabdeedb9a1ccb0c1f3"
+OVERLAP_REJECTION_REASON = "eval_shared_segment_overlap"
+"""Rejection reason for a train row the release's shared-segment overlap filter drops."""
 TRAIN_SPLIT = "train"
 EVAL_SPLIT = "eval"
 SPLITS = (TRAIN_SPLIT, EVAL_SPLIT)
@@ -135,6 +148,8 @@ def convert_row(row: RawRow, *, split: str) -> TaskSpec | ImportRejection:
         return source_defect("missing_task_id", "row carries no task_id")
     if str(data.get("split") or "").strip() != split:
         return source_defect("wrong_split", f"{task_id}: row declares split {data.get('split')!r}")
+    if split == TRAIN_SPLIT and task_id in excluded_train_task_ids():
+        return source_defect(OVERLAP_REJECTION_REASON, task_id)
     if not str(data.get("gold_answer") or "").strip():
         return source_defect("missing_gold_answer", task_id)
     try:
@@ -153,6 +168,22 @@ def convert_row(row: RawRow, *, split: str) -> TaskSpec | ImportRejection:
             "labels": _labels(data),
         }
     )
+
+
+@lru_cache(maxsize=1)
+def excluded_train_task_ids() -> frozenset[str]:
+    """The train task ids the pinned one-pass 5% shared-segment filter drops.
+
+    The list is a curation artifact rather than a row property: it was computed by
+    ``overlap_filter.write_report`` from the two pinned split files and is pinned here by URI and
+    SHA-256 so conversion, and the Stage 3 receipt it produces, stay reproducible.
+    """
+    with StoragePath(OVERLAP_FILTER_URI).open("rb") as handle:
+        payload = handle.read()
+    actual = hashlib.sha256(payload).hexdigest()
+    if actual != OVERLAP_FILTER_SHA256:
+        raise ValueError(f"{OVERLAP_FILTER_URI}: sha256 {actual} does not match the declared pin")
+    return frozenset(json.loads(payload)["dropped_train_task_ids"])
 
 
 def convert_train(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
