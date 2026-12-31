@@ -12,6 +12,7 @@ from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 from levanter.grug.attention import ragged_paged_attention
 from levanter.grug.attention._paged import _tpu_v3_available, ragged_paged_attention_append
+from levanter.inference.utils import INVALID
 from levanter.testing.devices import use_test_devices
 
 
@@ -239,3 +240,34 @@ def test_grug_tpu_fused_append_updates_only_addressed_tokens(window, width, quer
     np.testing.assert_allclose(
         np.asarray(actual, np.float32), np.asarray(expected, np.float32), rtol=_BF16_RTOL, atol=_BF16_ATOL
     )
+
+
+@pytest.mark.parametrize(
+    "implementation",
+    [
+        "reference",
+        pytest.param(
+            "tpu_v3",
+            marks=[pytest.mark.tpu, pytest.mark.skipif(not _tpu_v3_available(), reason="v5p or v6e")],
+        ),
+    ],
+)
+def test_grug_paged_attention_skips_evicted_prefix_in_small_window_decode(implementation):
+    # The first two logical pages have been evicted. Uniform attention sees
+    # 64 ones from page 1 and 128 fours from page 0 through the 192-token window.
+    pages = jnp.zeros((2, 128, 2, 128), dtype=jnp.bfloat16)
+    pages = pages.at[0, :, 1].set(4).at[1, :, 1].set(1)
+    q = jnp.zeros((64, 1, 4, 128), dtype=jnp.bfloat16)
+    attend = jax.jit(
+        partial(ragged_paged_attention, sm_scale=128**-0.5, sliding_window=192, implementation=implementation)
+    )
+    result = attend(
+        q,
+        pages,
+        jnp.array([512], jnp.int32),
+        jnp.array([[INVALID, INVALID, 1, 0]], jnp.int32),
+        jnp.array([0, 1], jnp.int32),
+        jnp.int32(1),
+    )
+    np.testing.assert_array_equal(result[0], jnp.full_like(result[0], 3))
+    np.testing.assert_array_equal(result[1:], jnp.zeros_like(result[1:]))
