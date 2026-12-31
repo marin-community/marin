@@ -158,7 +158,7 @@ class RepositoryPackageFetcher:
     ) -> None:
         self._repo = repo
         self._revision = revision
-        self._packages = packages
+        self._package_limit = packages
         self._context_limit_mb = context_limit_mb
         self._workers = workers
         self._root: Path | None = None
@@ -176,11 +176,11 @@ class RepositoryPackageFetcher:
         if self._context_limit_mb > 0:
             limit = self._context_limit_mb * 1024 * 1024
             names = [name for name in names if max((entry.size or 0) for entry in groups[name]) <= limit]
-        if self._packages > 0:
-            names = names[: self._packages]
+        if self._package_limit > 0:
+            names = names[: self._package_limit]
         print(
             f"[wave] selected {len(names)} of {len(groups)} packages "
-            f"(context_limit_mb={self._context_limit_mb}, packages={self._packages})",
+            f"(context_limit_mb={self._context_limit_mb}, packages={self._package_limit})",
             flush=True,
         )
         return [entry.path for name in names for entry in groups[name]]
