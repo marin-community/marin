@@ -33,6 +33,7 @@ process exit after a verdict has been written.
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
 | `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
+| `citation` | every required document part cited in an accepted marker form |
 | `calendar` | JSON event schedule against a tests-directory contract of durations, windows and constraints |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
@@ -47,6 +48,14 @@ process exit after a verdict has been written.
 `structure_closure` scores zero when output follows the first completed region; `trailing_content` and
 `success` in the details still report the region on its own.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
+
+A `citation` answer passes only when a marker cites every part number its needles require and
+nothing else fires. The accepted markers are `[ref:N]`, `[web:N]`, `[source:N]`, `[N]`, `{ref:N}`,
+`<ref:N>`, `<<N>>`, `(ref N)`, `(Part N)` and `[Part N]`: each is case-sensitive and each carries
+its part number. A citation-shaped token outside that set is a malformed marker, a marker past
+`part_count` — the last part the prompt offers — cites an invented part, and an unaccepted
+parenthesised number or bracketed prose is not a marker at all. A needle that is not an accepted
+marker, or one past `part_count`, is an invalid task rather than a zero.
 
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
 violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
@@ -187,8 +196,8 @@ markers, and decides when a completed attempt can be scored.
 `candidate_spec(mode, parameters)` builds and validates the specification of an in-process mode
 from a JSON table. `grade_candidate(spec, candidate, resources)` scores an answer the caller
 already extracted, with no filesystem or harness operations. `IN_PROCESS_MODES` lists the modes it
-accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`,
-`structured_exact`, `structure_closure`, `reasoning_markup` and `predicted_action`. Text modes take a string, `structured_exact` takes a
+accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `citation`, `json-schema`, `xml-elements`,
+`csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup` and `predicted_action`. Text modes take a string, `structured_exact` takes a
 decoded JSON value, `predicted_action` takes a tuple of `FunctionCall`, and `reasoning_markup`
 takes a `ReasoningReply` of the reply text and its stop reason. A file the specification
 names, such as the `json-schema` schema, comes from `resources`, keyed by its path relative to the
