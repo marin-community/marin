@@ -112,8 +112,7 @@ async def _completion(
     body: bytes,
     turn: Turn,
 ) -> float | None:
-    """Return elapsed seconds to the first text chunk, if the stream emitted text."""
-    started = time.monotonic()
+    """Return the monotonic timestamp of the first text chunk, if any."""
     first_token = None
     usage = None
     done = False
@@ -140,7 +139,7 @@ async def _completion(
                 if event.get("usage"):
                     usage = event["usage"]
                 if first_token is None and any(choice.get("text") for choice in event.get("choices", ())):
-                    first_token = time.monotonic() - started
+                    first_token = time.monotonic()
     except httpx.TransportError as exc:
         retryable = first_token is None and isinstance(exc, _RETRYABLE_TRANSPORT)
         raise RequestFailure(f"{type(exc).__name__}: {exc}", retryable=retryable) from exc
@@ -216,9 +215,9 @@ async def replay(
             if turn.delay_ms:
                 await asyncio.sleep(turn.delay_ms / 1000)
             request_headers = headers | {"X-Request-ID": f"mochi-{session.name}-{step}"}
-            sent = time.monotonic() - started
+            sent = time.monotonic()
             try:
-                ttft, errors = await _completion_with_retries(client, url, request_headers, body, turn)
+                first_token, errors = await _completion_with_retries(client, url, request_headers, body, turn)
             except RequestFailure as exc:
                 result.failed_requests.append(FailedRequest(session.name, step, str(exc), exc.retried))
                 logger.error("Mochi request %s/%d failed: %s", session.name, step, exc)
@@ -229,9 +228,9 @@ async def replay(
                     step,
                     replica,
                     rank,
-                    sent,
+                    sent - started,
                     time.monotonic() - started,
-                    ttft,
+                    first_token - sent if first_token is not None else None,
                     len(turn.ids),
                     turn.output_tokens,
                     errors,
