@@ -1320,7 +1320,7 @@ class InferenceEngine:
                     request_id, GenerationResult(tokens, logprobs, sum(map(len, tokens)), finish_reasons, routes)
                 )
 
-        def abort_requested() -> bool:
+        def apply_cancellations() -> bool:
             if should_abort is None:
                 return False
             cancelled = {request_id for request_id in outstanding if should_abort(request_id)}
@@ -1343,7 +1343,7 @@ class InferenceEngine:
                     if sum(request.n_generations for request in incoming) > available:
                         raise ValueError("The request poll returned more choices than available slots")
                     admit(incoming)
-            abort_requested()
+            apply_cancellations()
             if not outstanding:
                 break
             prefill_outputs = None
@@ -1358,7 +1358,7 @@ class InferenceEngine:
 
             if step_callback is not None:
                 step_callback(decode_iteration)
-            if (prefill_outputs is not None or step_callback is not None) and abort_requested():
+            if (prefill_outputs is not None or step_callback is not None) and apply_cancellations():
                 continue
             started = time.monotonic()
             self.gen_state, outputs = _run_generation_loop(
