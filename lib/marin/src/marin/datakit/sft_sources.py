@@ -748,6 +748,12 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/swe_v2/openhands_swe_26fd5dbd/receipt.json",
             ),
             # 66 declarations
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_v3/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_v3/train_7d54887e/receipt.json",
+            ),
+            # 1 declarations
         )
     }
 )
