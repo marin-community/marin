@@ -32,7 +32,9 @@ from harbor.environments.model_relay import (  # pyrefly: ignore[missing-import]
     JudgeAccess,
     task_model_relays,
 )
-from harbor.environments.resource_policies import validate_local_resources  # pyrefly: ignore[missing-import]
+from harbor.environments.resource_policies import (  # pyrefly: ignore[missing-import]
+    check_local_task_resources,
+)
 from harbor.host_capabilities import (  # pyrefly: ignore[missing-import]
     CANDIDATE_MODEL_RELAY_PORT,
     HostCapabilities,
@@ -243,10 +245,13 @@ def _validate_job_tasks(job: Job) -> None:
                 protected_values=job.host_capabilities.protected_values,
             )
             runtime_environments = tuple(container.machine.env for container in prepared.task.containers)
-            validate_local_resources(
+            disk_root = environment.kwargs.get("disk_root")
+            check_local_task_resources(
                 task_environment_config,
+                prepared.task,
                 cpu_enforcement_policy=environment.cpu_enforcement_policy,
                 memory_enforcement_policy=environment.memory_enforcement_policy,
+                disk_root=None if disk_root is None else Path(disk_root),
             )
             if task.config.steps:
                 raise ValueError("Prepared Shellbox environments do not yet support multi-step tasks")

@@ -1,9 +1,41 @@
+from dataclasses import replace
+from pathlib import Path
+
 from harbor.environments.capabilities import EnvironmentResourceCapabilities
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.config import ResourceMode
+from shellbox.backends.local.machine import check_local_spec
+from shellbox.task import TaskSpec
 
 
-def validate_local_resources(
+def check_local_task_resources(
+    task: EnvironmentConfig,
+    task_spec: TaskSpec,
+    *,
+    cpu_enforcement_policy: ResourceMode,
+    memory_enforcement_policy: ResourceMode,
+    disk_root: Path | None,
+) -> None:
+    """Validate local task resources before a sandbox is allocated.
+
+    An ignore enforcement policy, a GPU or TPU request, or declared storage
+    without a configured quota disk root is refused here, so a trial fails
+    before any image is prepared or an agent runs.
+    """
+    _validate_resource_modes(
+        task,
+        cpu_enforcement_policy=cpu_enforcement_policy,
+        memory_enforcement_policy=memory_enforcement_policy,
+    )
+    if task.storage_mb is None:
+        return
+    for container in task_spec.containers:
+        check_local_spec(
+            replace(container.machine, storage_mb=task.storage_mb), disk_root
+        )
+
+
+def _validate_resource_modes(
     task: EnvironmentConfig,
     *,
     cpu_enforcement_policy: ResourceMode,
@@ -22,14 +54,9 @@ def validate_local_resources(
         cpu_enforcement_policy=cpu_enforcement_policy,
         memory_enforcement_policy=memory_enforcement_policy,
     )
-    if (
-        task.storage_mb is not None
-        or task.gpus
-        or task.gpu_types
-        or task.tpu is not None
-    ):
+    if task.gpus or task.gpu_types or task.tpu is not None:
         raise ValueError(
-            "Local prepared sandboxes do not enforce storage, GPU, or TPU allocations"
+            "Local prepared sandboxes do not enforce GPU or TPU allocations"
         )
 
 

@@ -6,6 +6,7 @@
 import asyncio
 import json
 import os
+import platform
 import shutil
 import sys
 from dataclasses import replace
@@ -167,6 +168,62 @@ def test_local_unsupported_resources_fail_without_allocating_a_sandbox(
                 await adapter.start(service_tasks=service_tasks, force_build=False)
 
     asyncio.run(run())
+
+
+def test_local_storage_without_a_disk_root_is_refused_before_a_sandbox_starts(
+    tmp_path, monkeypatch
+):
+    def acquire(cache, source):
+        pytest.fail("A storage request without a disk root reached image acquisition")
+
+    monkeypatch.setattr(ImageCache, "prepare", acquire)
+    with pytest.raises(ValueError, match="disk_root"):
+        local_environment(
+            tmp_path,
+            task_env_config=EnvironmentConfig(
+                docker_image="offline.test/task@sha256:" + "a" * 64,
+                allow_internet=False,
+                workdir="/app",
+                storage_mb=1024,
+            ),
+        )
+
+
+def test_local_declared_storage_reaches_the_machine_and_its_root_the_factory(
+    tmp_path, monkeypatch
+):
+    if platform.machine().lower() not in {"amd64", "x86_64"}:
+        pytest.skip("The local backend runs OCI images on amd64 hosts")
+    factory = ProcessTaskFactory(tmp_path / "guest")
+    options = {}
+
+    def build(**kwargs):
+        options.update(kwargs)
+        return factory
+
+    monkeypatch.setattr("shellbox.deployment.LocalMachineFactory", build)
+    disk_root = tmp_path / "disks"
+    adapter = local_environment(
+        tmp_path,
+        task_env_config=EnvironmentConfig(
+            docker_image="offline.test/task@sha256:" + "a" * 64,
+            allow_internet=False,
+            workdir="/app",
+            storage_mb=1024,
+        ),
+        disk_root=str(disk_root),
+    )
+
+    async def run():
+        async with asyncio.TaskGroup() as service_tasks:
+            await adapter.start(service_tasks=service_tasks, force_build=False)
+            try:
+                assert factory.machine.spec.storage_mb == 1024
+            finally:
+                await adapter.stop(delete=True)
+
+    asyncio.run(run())
+    assert options["disk_root"] == disk_root
 
 
 @pytest.mark.parametrize("resource", ["cpu", "memory"])
