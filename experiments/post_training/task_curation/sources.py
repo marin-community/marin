@@ -76,7 +76,9 @@ from experiments.post_training.task_curation.datasets.chip_sim.circuit_training 
 from experiments.post_training.task_curation.datasets.chip_sim.mujoco_control import tasks as mujoco_control
 from experiments.post_training.task_curation.datasets.chip_sim.openmm_md import tasks as openmm_md
 from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import tasks as orfs_ibex_sky130
+from experiments.post_training.task_curation.datasets.chip_sim.pennylane_demos import tasks as pennylane_demos
 from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry import tasks as pyscf_chemistry
+from experiments.post_training.task_curation.datasets.chip_sim.qiskit_textbook import tasks as qiskit_textbook
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
 from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
@@ -231,6 +233,8 @@ def all_sources() -> dict[str, RlDataSource]:
         *orfs_ibex_sky130.sources(),
         *circuit_training.sources(),
         *analoggym_amp_ldo.sources(),
+        *qiskit_textbook.sources(),
+        *pennylane_demos.sources(),
         *ultradata_rl_2609.sources(),
         *unconverted.sources(),
     ]

@@ -175,6 +175,8 @@ class SourceOrigin(StrEnum):
     HARNESS_HUB = "harness-hub"
     SILICON_EVOL = "silicon-evol"
     YIL384 = "yil384"
+    QISKIT_COMMUNITY = "qiskit-community"
+    PENNYLANE_AI = "PennyLaneAI"
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
