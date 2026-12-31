@@ -57,6 +57,8 @@ DAYTONA_ACCOUNT = "data"
 """The Daytona account Atlas ingests against."""
 PER_SANDBOX = (4, 8, 10)
 """One sandbox's declared vCPU, GiB memory and GiB disk, for the headroom estimate."""
+SNAPSHOT_QUOTA_GATE = 90
+"""Stop creating snapshots at this account total, counting every provider state, not just active ones."""
 QUOTA_READ_ATTEMPTS = 3
 QUOTA_RETRY_SECONDS = 20.0
 
@@ -291,6 +293,35 @@ def _snapshot_inventory() -> tuple[set[str] | None, str | None]:
     return names - referenced, None
 
 
+ERROR_SNAPSHOT_STATE = "error"
+"""The provider state of a snapshot whose build failed; it stays unusable but counts against quota."""
+
+
+def _snapshot_state(snapshot: Any) -> str:
+    state = getattr(snapshot, "state", None)
+    return getattr(state, "value", str(state))
+
+
+def _snapshot_total() -> tuple[int | None, str | None]:
+    """Every account snapshot's count across all provider states, or an error message."""
+    from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
+    from shellbox.backends.daytona.snapshot import list_snapshots  # noqa: PLC0415
+
+    key = get_secret(ACCOUNT_KEY_ENVS[Account(DAYTONA_ACCOUNT)])
+    if not key:
+        return None, "missing Daytona credential"
+
+    async def observe() -> int:
+        client = DaytonaConnection(api_key=key).client_factory()()
+        async with client:
+            return len(await list_snapshots(client))
+
+    try:
+        return asyncio.run(observe()), None
+    except (RuntimeError, OSError, ValueError) as error:
+        return None, f"{type(error).__name__}: {error}"[:300]
+
+
 def _snapshots_used_since(names: set[str], *, since: Any) -> set[str]:
     """The named snapshots whose provider last-use is at or after ``since`` (all of them without one)."""
     if not names or since is None:
@@ -318,7 +349,12 @@ def _snapshots_used_since(names: set[str], *, since: Any) -> set[str]:
 
 
 def _delete_snapshots(names: set[str], *, keep: set[str]) -> list[str]:
-    """Delete only the named snapshots that no pre-existing snapshot or live sandbox protects."""
+    """Delete the named snapshots this wave created, and any failed build among them.
+
+    A name the wave booted is removed unless a pre-existing snapshot or a live sandbox protects
+    it. A failed build is removed even when it predates the wave: an ERROR snapshot is an
+    unusable build artifact that still counts against the account quota.
+    """
     if not names:
         return []
     from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection  # noqa: PLC0415
@@ -334,7 +370,10 @@ def _delete_snapshots(names: set[str], *, keep: set[str]) -> list[str]:
             referenced = await referenced_snapshots(client)
             deleted: list[str] = []
             for snapshot in await list_snapshots(client):
-                if snapshot.name not in names or snapshot.name in keep or snapshot.name in referenced:
+                if snapshot.name not in names or snapshot.name in referenced:
+                    continue
+                failed_build = _snapshot_state(snapshot) == ERROR_SNAPSHOT_STATE
+                if not failed_build and snapshot.name in keep:
                     continue
                 await client.snapshot.delete(snapshot)
                 deleted.append(snapshot.name)
@@ -477,16 +516,23 @@ def main() -> None:
         if inventory_error is not None:
             report["snapshot_inventory_error"] = inventory_error
         report["snapshots_preexisting"] = len(preexisting) if preexisting is not None else None
-        results = [
-            _profile_and_record(
-                item,
-                sample_size=args.sample_size,
-                concurrency=concurrency,
-                profile_prefix=args.profile_prefix,
-                preexisting_snapshots=preexisting,
+        results = []
+        paused_reason: str | None = None
+        for item in unsized:
+            paused_reason = _snapshot_gate(preexisting)
+            if paused_reason is not None:
+                report["paused"] = paused_reason
+                break
+            results.append(
+                _profile_and_record(
+                    item,
+                    sample_size=args.sample_size,
+                    concurrency=concurrency,
+                    profile_prefix=args.profile_prefix,
+                    preexisting_snapshots=preexisting,
+                )
             )
-            for item in unsized
-        ]
+        report["paused"] = paused_reason
         report["resumed"] = sum(1 for result in results if result.get("resumed"))
         report["snapshots_deleted"] = sorted(
             {name for result in results for name in result.get("snapshots_deleted", ())}
@@ -564,6 +610,24 @@ def _profile_and_record(
     if prefix is not None and per_source_uri is not None and retry_uri is not None:
         _write_immutable_json(_free_record_uri(prefix, name, result), result)
     return result
+
+
+def _snapshot_gate(preexisting: set[str] | None) -> str | None:
+    """Stop creating snapshots once the account holds too many, counting every state.
+
+    Failed builds are swept first because an ERROR snapshot is unusable yet counts against the
+    quota; if the account is still at the gate the wave pauses rather than risk the account.
+    """
+    total, _ = _snapshot_total()
+    if total is None or total < SNAPSHOT_QUOTA_GATE:
+        return None
+    if preexisting is not None:
+        # keep=preexisting protects every healthy snapshot; only failed builds are swept.
+        _delete_snapshots(set(preexisting), keep=preexisting)
+        total, _ = _snapshot_total()
+        if total is not None and total < SNAPSHOT_QUOTA_GATE:
+            return None
+    return f"account holds {total} snapshots at or above the {SNAPSHOT_QUOTA_GATE} gate"
 
 
 def _free_record_uri(prefix: str, name: str, result: dict[str, Any]) -> str:
