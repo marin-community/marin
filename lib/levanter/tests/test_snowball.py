@@ -521,6 +521,13 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+def _teacher_forced_logits(model: SnowballLMHeadModel, rows: list[list[int]]) -> jax.Array:
+    # Right padding keeps causal logits intact and lets all prompt lengths share one compiled forward.
+    width = max(map(len, rows))
+    tokens = jnp.asarray([row + [0] * (width - len(row)) for row in rows])
+    return hax.named_jit(lambda m, x: m(x))(model, hax.named(tokens, ("batch", "position"))).array
+
+
 def test_snowball_single_request_uses_compatible_buckets_on_two_expert_shards():
     cfg = _tiny_config(num_layers=2)
     with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
@@ -541,8 +548,8 @@ def test_snowball_single_request_uses_compatible_buckets_on_two_expert_shards():
         engine = InferenceEngine.from_model_with_config(model, None, config)
         request = Request([2], 0, replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(4)), 1)
         result = engine.generate([request])
-        tokens = jnp.asarray([[2] + result.tokens[0]] * 2)
-        logits = model(hax.named(tokens, ("batch", "position"))).array
+        # The full forward needs one row per expert shard, even for a single request.
+        logits = _teacher_forced_logits(model, [[2] + result.tokens[0]] * 2)
         np.testing.assert_array_equal(result.tokens[0], jnp.argmax(logits[0, :-1], axis=-1))
         assert len(result.tokens[0]) == 3
 
@@ -598,18 +605,15 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                 assert layers[1].kv_pages.array.shape[0] == 32
             result = engine.generate(requests)
             assert result.logprobs is not None
-            for prompt, generated, scores in zip(
-                [prompt for prompt in prompts for _ in range(n_generations)],
-                result.tokens,
-                result.logprobs,
-                strict=True,
+            expanded_prompts = [prompt for prompt in prompts for _ in range(n_generations)]
+            rows = [prompt + generated for prompt, generated in zip(expanded_prompts, result.tokens, strict=True)]
+            logits = _teacher_forced_logits(model, rows)
+            for prompt, generated, scores, row_logits in zip(
+                expanded_prompts, result.tokens, result.logprobs, logits, strict=True
             ):
                 assert len(generated) == num_new_tokens
-                full_tokens = prompt + generated
-                # The teacher-forced forward uses one copy per batch shard.
-                token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
-                logits = model(hax.named(token_rows, ("batch", "position"))).array
-                next_logits = logits[0, len(prompt) - 1 : -1]
+                start = len(prompt) - 1
+                next_logits = row_logits[start : start + num_new_tokens]
                 expected = jnp.argmax(next_logits, axis=-1)
                 np.testing.assert_array_equal(generated, expected)
                 logprobs = jax.nn.log_softmax(next_logits, axis=-1)
