@@ -429,17 +429,26 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(control_result(ctx, spec, index, control))
                 for index, control in enumerate(submission.controls)
             ]
-            if serial:
+            # An invalid workspace verifier gives adversaries no meaningful reward to investigate.
+            workspace = profile is QualityProfile.WORKSPACE_STATE
+            if serial or workspace:
                 await asyncio.gather(*controls)
-            solver = [group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)]
-            if serial:
-                await asyncio.gather(*solver)
-            adversary = [
-                group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
-                for index, name in enumerate(
-                    name for name in config.policy.setting("adversary.roster", tuple) for _ in range(attempts_per_brief)
-                )
-            ]
+            solver: list[asyncio.Task[TrialResult]] = []
+            adversary: list[asyncio.Task[AdversaryResult]] = []
+            if not (workspace and any(control.result().cause is Cause.INVALID_TASK for control in controls)):
+                solver = [
+                    group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)
+                ]
+                if serial:
+                    await asyncio.gather(*solver)
+                adversary = [
+                    group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
+                    for index, name in enumerate(
+                        name
+                        for name in config.policy.setting("adversary.roster", tuple)
+                        for _ in range(attempts_per_brief)
+                    )
+                ]
     trials = tuple(trial.result() for trial in solver)
     evidence = ValidationResult(
         submission.digest,
@@ -454,7 +463,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         evidence,
         config.policy,
         resources,
-        spec,
+        spec if trials else None,
         contract_findings=contract_findings,
         hardening_baseline=workpiece.too_easy_baseline,
     )

@@ -32,7 +32,7 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
 from shellbox.machine import Backend
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import transitions
@@ -86,6 +86,7 @@ from taskforge.stages.quality_contract import (
     prepare_short_answer_draft,
 )
 from taskforge.stages.rules import default_review
+from taskforge.stages.workspace_contract import workspace_contract_findings
 
 HOSTED_JUDGE_URL = "judge.hosted_base_url"
 
@@ -331,6 +332,13 @@ def prompt_limit(policy: Policy, role: str = "author") -> int:
     return policy.setting(f"{role}.context_tokens", int)
 
 
+def check_workspace_draft(task: TaskSpec) -> TaskSpec:
+    """Give the author staging and oracle errors while the draft is still editable."""
+    if findings := workspace_contract_findings(task):
+        raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
+    return task
+
+
 def build_config(
     policy: Policy, arm: str, machines: ShellboxContext, *, engine: RolloutEngine | None = None
 ) -> TaskforgeConfig:
@@ -345,6 +353,7 @@ def build_config(
         QualityProfile.PHYSICS: prepare_numeric_fields_draft,
         QualityProfile.IFBENCH: prepare_ifbench_draft,
         QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
+        QualityProfile.WORKSPACE_STATE: check_workspace_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),
