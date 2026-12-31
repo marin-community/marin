@@ -157,17 +157,17 @@ class Promotion:
 class ReservationLedger:
     """Capacity promoted against each peer backend since its last heartbeat.
 
-    Keyed ``(peer_id, backend_id) -> (generation, {node: {token: reserved}})``. Reset for a
-    backend when a strictly newer generation arrives. In-memory only: a controller
+    Each backend tracks reservations by node, with None for the aggregate gate.
+    A newer heartbeat resets the backend's reservations. In-memory only: a controller
     restart forgets it, at worst a burst of re-assignment bounded by the next
     heartbeat — an acceptable one-off, since placement need not be exact and the
     peer's scheduler is the backstop.
     """
 
     def __init__(self) -> None:
-        self._reserved: dict[tuple[str, str], tuple[int, dict[str, Counter[str]]]] = {}
+        self._reserved: dict[tuple[str, str], tuple[int, dict[str | None, Counter[str]]]] = {}
 
-    def reserved_for(self, peer_id: str, backend_id: str, generation: int, node: str = "") -> dict[str, int]:
+    def reserved_for(self, peer_id: str, backend_id: str, generation: int, node: str | None = None) -> dict[str, int]:
         """Reservations still in force for ``(peer, backend)`` at ``generation``.
 
         A stored reservation from an older generation is stale — the newer heartbeat
@@ -184,7 +184,7 @@ class ReservationLedger:
         stored_generation, amounts = self._reserved.get(key, (0, {}))
         if stored_generation != promotion.generation:
             amounts = {}
-        for node, requests in {"": promotion.reserved, **promotion.node_reserved}.items():
+        for node, requests in {None: promotion.reserved, **promotion.node_reserved}.items():
             amounts.setdefault(node, Counter()).update(requests)
         self._reserved[key] = (promotion.generation, amounts)
 
@@ -267,7 +267,7 @@ def _token(constraint: Constraint) -> str:
 def _working_capacity(backend: BackendAvailability, peer_id: str, ledger: ReservationLedger) -> WorkingCapacity:
     """Spend this generation's reservations on the backend and its nodes."""
     working = WorkingCapacity(dict(backend.amounts), deepcopy(backend.held_by_band), deepcopy(backend.nodes or {}))
-    for name, capacity in {"": working, **working.nodes}.items():
+    for name, capacity in {None: working, **working.nodes}.items():
         for token, amount in ledger.reserved_for(peer_id, backend.backend_id, backend.generation, name).items():
             capacity.spend(token, amount, ANY_BAND)
     return working
@@ -404,33 +404,10 @@ def _place_on_peer(
         capacity = working.get((peer.peer_id, backend.backend_id))
         if capacity is None:  # legacy backend: no metric, matched on shape alone
             option = _shape_only_placement(backend.backend_id)
-        elif _availability_ok(capacity, candidate.availability_gate, candidate.priority_band):
-            nodes: list[str] = []
-            preempts = _preempts(capacity, candidate.availability_gate)
-            if backend.nodes is not None and candidate.availability_gate and candidate.node_request:
-                reclaimable: list[str] = []
-                request = candidate.node_request.items()
-                for name, node in capacity.nodes.items():
-                    idle = min(node.free.get(token, 0) // need for token, need in request)
-                    total = min(node.available(token, candidate.priority_band) // need for token, need in request)
-                    nodes.extend([name] * idle)
-                    reclaimable.extend([name] * (total - idle))
-                    if len(nodes) >= candidate.replicas:
-                        break
-                if len(nodes) + len(reclaimable) < candidate.replicas:
-                    continue
-                preempts = preempts or len(nodes) < candidate.replicas
-                nodes.extend(reclaimable)
-            option = _Placement(
-                shape_only=False,
-                preempts=preempts,
-                nodes=tuple(nodes[: candidate.replicas]),
-                remaining=_remaining_after(capacity, candidate.availability_gate, candidate.priority_band),
-                marker_capacity_key=_marker_capacity_key(capacity, candidate.shape_constraints, candidate.priority_band),
-                backend_id=backend.backend_id,
-            )
-        else:  # metric backend that cannot fit the job even by preemption
-            continue
+        else:
+            option = _place_on_backend(candidate, backend, capacity)
+            if option is None:
+                continue
         if best is None or option < best:
             best = option
     if best is not None:
@@ -440,13 +417,41 @@ def _place_on_peer(
     return None
 
 
-def _preempts(capacity: WorkingCapacity, gate: list[Constraint]) -> bool:
-    """Whether placing the job has to reclaim held capacity for some gated token.
+def _place_on_backend(
+    candidate: QueuedCandidate, backend: BackendAvailability, capacity: WorkingCapacity
+) -> _Placement | None:
+    """Check aggregate quota, then fit whole replicas on idle nodes before reclaiming capacity."""
+    gate, band = candidate.availability_gate, candidate.priority_band
+    if not _availability_ok(capacity, gate, band):
+        return None
 
-    Ranked ahead of best fit, so an idle peer always beats one that would have to
-    evict work — the parent preempts only where nothing idle fits.
-    """
-    return any(capacity.would_preempt(_token(c), int(c.values[0].value)) for c in gate)
+    preempts = any(capacity.would_preempt(_token(c), int(c.values[0].value)) for c in gate)
+    nodes: tuple[str, ...] = ()
+    if backend.nodes is not None and gate and candidate.node_request:
+        idle_slots: list[str] = []
+        reclaimable_slots: list[str] = []
+        request = candidate.node_request.items()
+        for name, node in capacity.nodes.items():
+            idle = min(node.free.get(token, 0) // need for token, need in request)
+            total = min(node.available(token, band) // need for token, need in request)
+            idle_slots.extend([name] * idle)
+            reclaimable_slots.extend([name] * (total - idle))
+            if len(idle_slots) >= candidate.replicas:
+                break
+
+        nodes = tuple((idle_slots + reclaimable_slots)[: candidate.replicas])
+        if len(nodes) < candidate.replicas:
+            return None
+        preempts = preempts or len(idle_slots) < candidate.replicas
+
+    return _Placement(
+        shape_only=False,
+        preempts=preempts,
+        remaining=_remaining_after(capacity, gate, band),
+        marker_capacity_key=_marker_capacity_key(capacity, candidate.shape_constraints, band),
+        backend_id=backend.backend_id,
+        nodes=nodes,
+    )
 
 
 def _remaining_after(capacity: WorkingCapacity, gate: list[Constraint], band: int) -> float:
