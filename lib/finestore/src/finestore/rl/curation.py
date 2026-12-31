@@ -259,6 +259,7 @@ class SourceOrigin(StrEnum):
     FACEBOOK = "facebook"
     OPENSTELLARTEAM = "OpenStellarTeam"
     RICDOMOLM = "ricdomolm"
+    NTU_NLP = "NTU-NLP-sg"
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
