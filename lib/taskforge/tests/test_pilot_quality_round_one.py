@@ -11,7 +11,6 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
     Boxed,
-    EnvironmentRequirements,
     GraderMachine,
     PlainText,
     ResourceGroups,
@@ -39,7 +38,7 @@ from verifyit.spec import (
 from taskforge.cohort_quality import summarize_quality
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
-from taskforge.lowering import SCRIPT_JUSTIFICATION, verifyit_mode_findings
+from taskforge.lowering import SCRIPT_JUSTIFICATION, requirements, verifyit_mode_findings
 from taskforge.model.quality import (
     QualityCheck,
     QualityFinding,
@@ -788,7 +787,7 @@ def test_short_answer_canonicalizes_an_alias_list_with_display_ids() -> None:
 
 def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None:
     spec = StdioSpec(command="python3 solution.py", submission_path="/app/solution.py")
-    placement = GraderMachine(environment=EnvironmentRequirements(docker_image=GRADER_BASE_IMAGE))
+    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE))
     task = arithmetic_task(
         grader=verifyit_package(spec, placement=placement).grader,
         resources=ResourceGroups(
