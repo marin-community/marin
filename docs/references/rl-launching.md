@@ -49,13 +49,14 @@ Iris delivers the bundle as read-only files to ordinary jobs and their children.
 The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
-The command takes `--tracking-category`, `--tracking-gh-issue` and `--description`, which set the
-coordinator's Iris tags and description. The category defaults to `rl`, or to the one the launcher
-declares with `rl_build_options(tracking_category=...)`. The issue is a URL or
-`<owner>/<repo>#<number>`, and the description is at most 1,000 characters. The SkyRL job inherits
-the coordinator's tags. A launcher built with `rl_build_options` refuses these flags when it is
-started inside another Iris job: there it runs the graph in place and submits no coordinator to
-carry them.
+For a direct launch, `--tracking-category` overrides the coordinator category from
+`rl_build_options(tracking_category=...)`. The default is `rl`. Pass a GitHub issue URL or
+`<owner>/<repo>#<number>` to `--tracking-gh-issue`. The SkyRL job inherits these two tags.
+Use `--description` for a coordinator note of up to 1,000 characters. Finelog keeps the tags
+and description permanently. Do not include sensitive information.
+
+If you start the launcher through `iris job run`, put all three options before `--`.
+Inside that job, `--run` executes the graph in place and rejects these options because it submits no coordinator.
 
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
 Both stages run on the RL layout's cluster and use its storage prefix, so the RL preset chooses the

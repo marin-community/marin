@@ -52,27 +52,33 @@ ORDER BY bucket_start_utc
 
 ### Job counts by category
 
-`iris.controller_db__job_config.tags` stores `category` and `gh_issue` as JSON. Untagged jobs have `NULL` tags.
-Count jobs by their own category and their root job's category. For example, an `evaluation` root can have model
-servers tagged `inference`.
+Count jobs submitted in the last seven days by root category and job category. For example, an
+`evaluation` root can have `inference` children. The `tags` column stores `category` and `gh_issue` as JSON.
+Use the full job key to count each submission once, even if Finelog has duplicate config rows.
 
 ```sql
-SELECT json_get(r.tags, 'category') AS root_category,
-       json_get(c.tags, 'category') AS job_category,
-       count(*) AS jobs
-FROM "iris.controller_db__job_config" c
-LEFT JOIN "iris.controller_db__job_config" r
-  ON r.cluster = c.cluster AND r.root_job_id = c.root_job_id
- AND r.root_submitted_at_ms = c.root_submitted_at_ms
- AND r.job_id = c.root_job_id AND r.submitted_at_ms = c.root_submitted_at_ms
- AND r.ts >= now() - INTERVAL '37 days'
-WHERE c.ts >= now() - INTERVAL '7 days'
+WITH submissions AS (
+  SELECT DISTINCT c.cluster, c.root_job_id, c.root_submitted_at_ms, c.job_id, c.submitted_at_ms,
+         NULLIF(json_get(r.tags, 'category'), '') AS root_category,
+         NULLIF(json_get(c.tags, 'category'), '') AS job_category
+  FROM "iris.controller_db__job_config" c
+  LEFT JOIN "iris.controller_db__job_config" r
+    ON r.cluster = c.cluster AND r.root_job_id = c.root_job_id
+   AND r.root_submitted_at_ms = c.root_submitted_at_ms
+   AND r.job_id = c.root_job_id AND r.submitted_at_ms = c.root_submitted_at_ms
+   AND r.ts >= now() - INTERVAL '37 days'
+  WHERE c.ts >= now() - INTERVAL '7 days'
+)
+SELECT root_category, job_category, count(*) AS jobs
+FROM submissions
 GROUP BY root_category, job_category
 ORDER BY jobs DESC
 ```
 
-The root's window is longer because a root may have been submitted weeks before its children. To measure compute by
-purpose, group accelerator-hours by root category using the attempts join in
+An empty or missing category gives `NULL`. If the root row is missing or older than 37 days, the query
+still counts the job with a `NULL` root category.
+
+To measure compute by purpose, group accelerator-hours by root category as in
 [Iris observability rows](../../../lib/iris/docs/observability-rows.md).
 
 ### Missing federated logs
