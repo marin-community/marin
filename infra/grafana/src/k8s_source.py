@@ -118,14 +118,16 @@ BACKOFF_REASONS = ("CrashLoopBackOff", "ImagePullBackOff")
 # an amd64 image on an arm64 node under both policies: File left message empty, the
 # fallback policy recorded "exec /bin/echo: exec format error".
 #
-# So the scan takes the message when it is there (EVIDENCE_MESSAGE — unambiguous) and
-# otherwise falls back to the runtime signature of exit 255, reason Error, and a
-# sub-second runtime (EVIDENCE_SIGNATURE). The fallback is indirect: any program exiting
-# 255 immediately matches, so such a row means "a container died the way an arch mismatch
-# dies", not proof about the image. Measured against cw-us-east-08a the signature matched
-# 0 of 11182 container statuses across all 208 nodes, and it matches the 2026-07-29
-# incident record. Iris sets the fallback policy on stage-workdir and task, so new
-# failures there carry the message; other workloads keep the default and the signature.
+# So a recorded message decides the match (EVIDENCE_MESSAGE — unambiguous): other exec
+# failures, such as "argument list too long", share the exit code and runtime but name
+# their own cause. Without a message the scan falls back to the runtime signature of exit
+# 255, reason Error, and a sub-second runtime (EVIDENCE_SIGNATURE). The fallback is
+# indirect: any program exiting 255 immediately matches, so such a row means "a container
+# died the way an arch mismatch dies", not proof about the image. Measured against
+# cw-us-east-08a the signature matched 0 of 11182 container statuses across all 208 nodes,
+# and it matches the 2026-07-29 incident record. Iris sets the fallback policy on
+# stage-workdir and task, so new failures there carry the message; other workloads keep
+# the default and the signature.
 EXEC_FORMAT_EXIT_CODE = 255
 EXEC_FORMAT_MAX_RUNTIME_SECONDS = 1
 _EXEC_FORMAT_REASON = "Error"
@@ -985,8 +987,11 @@ def _exec_format_termination(status: dict) -> tuple[dict, str] | None:
         terminated = (status.get(state_key) or {}).get("terminated") or {}
         if not terminated:
             continue
-        if _EXEC_FORMAT_MESSAGE in (terminated.get("message") or "").lower():
+        message = terminated.get("message") or ""
+        if _EXEC_FORMAT_MESSAGE in message.lower():
             return terminated, EVIDENCE_MESSAGE
+        if message:
+            continue
         if terminated.get("exitCode") != EXEC_FORMAT_EXIT_CODE:
             continue
         if terminated.get("reason") != _EXEC_FORMAT_REASON:

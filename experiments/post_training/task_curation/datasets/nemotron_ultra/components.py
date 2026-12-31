@@ -75,6 +75,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.convert imp
     convert_ungraded_agent,
 )
 from experiments.post_training.task_curation.datasets.nemotron_ultra.repairs import repair_blend_row
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.sealed import SUPERSESSION_NOTE
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
@@ -83,7 +84,13 @@ from experiments.post_training.task_curation.pipeline import (
     process_rows,
 )
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+    TaskFormat,
+)
 
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
 ULTRA_REVISION = "482392c14c6418e26804ea2e5d10359df9877df4"
@@ -601,7 +608,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "swe_pivot_len40k/SWE-Gym/SWE-Gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -621,7 +629,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "ultra_sft_step3200_abstention": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -841,7 +850,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
     },
     "rlvr1": {
@@ -1029,7 +1039,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "ultra_sft_step3200_tau_pivot": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1231,7 +1242,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "ultra_sft_step3200_tau_pivot": SourceInfo(
             data_restriction=DataRestriction.OPEN,

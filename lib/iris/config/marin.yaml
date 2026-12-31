@@ -42,6 +42,7 @@ auth:
     "principal:human-080": user
     "principal:human-079": user
     "principal:human-054": user
+    "principal:human-046": user
   openbao_api_addr: https://openbao.oa.dev
   secret_group_members:
     research:
@@ -152,6 +153,7 @@ user_budgets:
     max_band: PRIORITY_BAND_INTERACTIVE
   # Collaborator Scavenger ceiling.
   - user_ids:
+      - principal:human-046
       - principal:human-079
       - principal:human-080
       - principal:human-088
