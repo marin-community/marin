@@ -267,8 +267,11 @@ for local acquisition.
 
 Record repairs in `NormalizedTask.changes` in application order. Use
 `field_change` from `taskcompendium.pipeline.models` to omit unchanged values.
-Canonical prebuilt readers return `NormalizedTask`. Both the normalized and
-admitted views retain repairs while the downloaded file keeps its published checksum.
+Canonical prebuilt readers return `NormalizedTask`. The importer checks the
+original document against its published checksum and applies `reject_task` to
+the repaired task. The `normalize` view keeps all repairs and rejection reasons.
+The `final` view keeps admitted tasks and their repairs. The importer writes
+both views to local temporary files until it validates the full cohort.
 
 ## Environments
 
