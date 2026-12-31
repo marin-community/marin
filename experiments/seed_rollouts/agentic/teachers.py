@@ -15,13 +15,17 @@ from pathlib import Path
 from types import MappingProxyType
 
 TEACHER_DIRECTORY = Path(__file__).parent / "teachers"
-RETIRED_TEACHERS = frozenset({"glm-5.3-awq-int4", "hy4-nvfp4-h100"})
+RETIRED_TEACHERS = frozenset({"glm-5.3-awq-int4", "hy4-nvfp4-h100", "kimi-k3.1-pro-reap50-h100"})
 
 
 def is_retired_teacher(label: str) -> bool:
     """Recognize retired teacher labels and their named slots."""
     label = label.removeprefix("teacher-")
-    return any(label == retired or label.startswith(f"{retired}-") for retired in RETIRED_TEACHERS)
+    return (
+        label == "kimi"
+        or label.startswith("kimi-")
+        or any(label == retired or label.startswith(f"{retired}-") for retired in RETIRED_TEACHERS)
+    )
 
 
 @dataclass(frozen=True)

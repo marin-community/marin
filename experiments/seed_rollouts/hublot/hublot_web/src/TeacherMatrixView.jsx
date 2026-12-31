@@ -284,7 +284,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
                 checked={showRetired}
                 onChange={(e) => setShowRetired(e.target.checked)}
               />
-              <span>Show retired (Hy4)</span>
+              <span>Show retired teachers</span>
             </label>
           )}
         </div>
