@@ -138,9 +138,7 @@ def manifest(joined: list[KeyDisposition], pool_document: dict, cohort_document:
         "counts": dict(counts),
         "by_source": {source: dict(counts) for source, counts in by_source.items()},
         "keys": keys,
-        "distinct_keys": {
-            disposition.value: len(set(disposition_keys)) for disposition, disposition_keys in keys.items()
-        },
+        "distinct_keys": {disposition: len(set(disposition_keys)) for disposition, disposition_keys in keys.items()},
         "rows": [entry.document() for entry in joined],
     }
 
