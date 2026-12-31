@@ -9,6 +9,7 @@ the grouped ReLU² epilogue. The output cotangent still uses nearest rounding.
 """
 
 import functools
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -19,6 +20,33 @@ from levanter.grug._moe import quack_mxfp8 as mx
 from levanter.grug.mxfp8 import MX_BLOCK, mx_quantize_cols
 from levanter.grug.mxfp8_sr import Operand, _validate_seed
 from levanter.grug.mxfp8_sr_pallas import quantize_pair, reorient_local
+
+
+class _LinearResiduals(NamedTuple):
+    x: jax.Array
+    w: jax.Array
+    x_tokens: Operand
+    weight: Operand
+    # None when the pair kernel already produced the dX operand.
+    reorient_seed: jax.Array | None
+
+
+class _ExpertResiduals(NamedTuple):
+    x_tokens: Operand
+    post_tokens: Operand
+    up: Operand
+    pre: jax.Array
+    down: Operand
+    cu: jax.Array
+    weight_seed: jax.Array
+
+
+class _WeightGradientArgs(NamedTuple):
+    x_tokens: Operand
+    d_up_tokens: Operand
+    act_tokens: Operand
+    dy_tokens: Operand
+    cu: jax.Array
 
 
 @functools.partial(jax.custom_vjp, nondiff_argnums=(4,))
@@ -77,18 +105,15 @@ def _forward(x, w, activation_seed, weight_seed, out_sharding):
     )
     if out_sharding is not None:
         y = reshard(y, out_sharding)
-    saved_w = (forward_w, weight_seed) if backward_w is None else (backward_w, None)
-    return y, (x, w, x_cols, saved_w)
+    if backward_w is None:
+        return y, _LinearResiduals(x, w, x_cols, forward_w, weight_seed)
+    return y, _LinearResiduals(x, w, x_cols, backward_w, None)
 
 
 def _backward(out_sharding, residuals, g):
     del out_sharding
-    x, w, x_cols, (weight, seed) = residuals
-    original = jax.typeof(x).sharding.spec
-    x_spec = mx._token_spec(original, x.ndim)
-    w_spec = jax.typeof(w).sharding.spec
-    axes = tuple(axis for entry in x_spec for axis in mx._axes(entry))
-    dw_spec = mx._token_axes_only(w_spec, axes)
+    x, w = residuals.x, residuals.w
+    original, x_spec, w_spec, axes, dw_spec = mx._linear_sharding(x, w)
     k, n = w.shape
 
     def local(x_t, grad, w_pair, key):
@@ -100,19 +125,19 @@ def _backward(out_sharding, residuals, g):
 
     dx, dw = jax.shard_map(
         local, in_specs=(x_spec, x_spec, P(None, None), P()), out_specs=(x_spec, dw_spec), check_vma=False
-    )(x_cols, reshard(g, x_spec), weight, seed)
+    )(residuals.x_tokens, reshard(g, x_spec), residuals.weight, residuals.reorient_seed)
     return reshard(dx, original).astype(x.dtype), reshard(dw, w_spec).astype(w.dtype), None, None
 
 
 mx_linear_sr.defvjp(_forward, _backward, optimize_remat=True)
 
 
-def _weight_rows(weight: Operand) -> Operand:
+def _forward_weight(weight: Operand) -> Operand:
     values, scales = weight
     return values, mx.blocked_scales(scales.swapaxes(1, 2))
 
 
-def _weight_cols(weight: Operand, seed: jax.Array) -> Operand:
+def _dgrad_weight(weight: Operand, seed: jax.Array) -> Operand:
     values, scales = reorient_local(*weight, seed, weight=True)
     return values, mx.blocked_scales(scales)
 
@@ -134,10 +159,10 @@ def relu2_expert_mlp_sr_fwd(x, w_up, w_down, cu, activation_seed, weight_seed):
     else:
         (values, grid), x_tokens = quantize_pair(x, activation_seed, blocks=blocks)
     up, down = mx_quantize_cols(w_up), mx_quantize_cols(w_down)
-    pre, post, post_scales = mx.mxfp8_relu2_grouped_gemm(values, grid, *_weight_rows(up), cu, b_major="n")
-    y = mx.mxfp8_grouped_gemm(post, post_scales, *_weight_rows(down), cu, b_major="n")
+    pre, post, post_scales = mx.mxfp8_relu2_grouped_gemm(values, grid, *_forward_weight(up), cu, b_major="n")
+    y = mx.mxfp8_grouped_gemm(post, post_scales, *_forward_weight(down), cu, b_major="n")
     post_tokens = reorient_local(post, post_scales, activation_seed + 1, blocks=blocks)
-    return y, (x_tokens, post_tokens, up, pre, down, cu, weight_seed)
+    return y, _ExpertResiduals(x_tokens, post_tokens, up, pre, down, cu, weight_seed)
 
 
 def relu2_expert_mlp_sr_backward_parts(residuals, dy):
@@ -146,8 +171,8 @@ def relu2_expert_mlp_sr_backward_parts(residuals, dy):
     blocks = mx.token_scale_blocks(cu, dy.shape[0])
     (g, gs), dy_tokens = quantize_pair(dy, None, blocks=blocks)
     _, dpre, ds, output_dot = mx.mxfp8_drelu2_grouped_gemm(
-        g, gs, *_weight_cols(down, weight_seed), pre, cu, store_post=False
+        g, gs, *_dgrad_weight(down, weight_seed), pre, cu, store_post=False
     )
-    dx = mx.mxfp8_grouped_gemm(dpre, ds, *_weight_cols(up, weight_seed + 1), cu, b_major="k")
+    dx = mx.mxfp8_grouped_gemm(dpre, ds, *_dgrad_weight(up, weight_seed + 1), cu, b_major="k")
     dpre_tokens = reorient_local(dpre, ds, None, blocks=blocks)
-    return dx, output_dot, (x_tokens, dpre_tokens, post_tokens, dy_tokens, cu)
+    return dx, output_dot, _WeightGradientArgs(x_tokens, dpre_tokens, post_tokens, dy_tokens, cu)

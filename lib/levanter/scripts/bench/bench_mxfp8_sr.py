@@ -24,6 +24,7 @@ import numpy as np
 
 from levanter.grug._moe import quack_mxfp8 as mx
 from levanter.grug._moe import quack_mxfp8_sr as sr
+from levanter.grug.mxfp8 import MX_BLOCK
 from levanter.grug.mxfp8_sr_pallas import quantize_pair
 
 
@@ -84,7 +85,7 @@ def _measure(fn, args, iters, metadata):
         elapsed = statistics.median(timings[method])
         row.update(steady_state_time=elapsed, samples=iters)
         if fn is _pack:
-            row["useful_tb_per_second"] = args[0].size * (2 + 2 + 2 / 32) / elapsed / 1e12
+            row["useful_tb_per_second"] = args[0].size * (2 + 2 + 2 / MX_BLOCK) / elapsed / 1e12
         print(json.dumps(row), flush=True)
 
 
@@ -105,7 +106,7 @@ def main():
         backend=device.platform,
         device_type=device.device_kind,
         device_count=1,
-        block_sizes={"mx": 32},
+        block_sizes={"mx": MX_BLOCK},
         git_sha=revision.stdout.strip() or None,
         xla_flags=os.getenv("XLA_FLAGS", ""),
         backend_env={"jax": jax.__version__},

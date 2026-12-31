@@ -17,6 +17,7 @@ buffer, ``L = 1``, where group ``e``'s rows start at tile ``cu[e] // 128 + e``, 
 
 import functools
 import math
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -44,7 +45,15 @@ from levanter.grug.mxfp8_pallas import (
     quantize_rows_cols,
     requantize_row_blocks,
 )
-from levanter.grug.mxfp8 import MX_BLOCK, mx_dequantize_rows, mx_quantize_cols, mx_quantize_rows, mx_unpack_rows
+from levanter.grug.mxfp8 import (
+    MX_BLOCK,
+    SCALE_TILE_ROWS,
+    SCALE_ATOM_COLS as _SCALE_ATOM_COLS,
+    mx_dequantize_rows,
+    mx_quantize_cols,
+    mx_quantize_rows,
+    mx_unpack_rows,
+)
 from levanter.grug._moe.common import _swiglu_gate_up_backward, _unpack_pairs_u32
 from levanter.grug._moe.quack_moe_cute import _ACC, _QUACK_USE_PDL, _max_active_clusters, _mint_epilogue_gemm
 from levanter.grug._moe.quack_mxfp8_schedule import (
@@ -55,9 +64,6 @@ from levanter.grug._moe.quack_mxfp8_schedule import (
     GemmSchedule,
     gemm_schedule,
 )
-
-SCALE_TILE_ROWS = 128
-_SCALE_ATOM_COLS = 4
 
 
 def _launch_config(schedule: GemmSchedule, default: GemmSchedule = DEFAULT_SCHEDULE) -> dict:
@@ -892,14 +898,26 @@ def _mx_linear_fwd(x, w, out_sharding, fused_grad_quant):
     return y, (x, w)
 
 
-def _mx_linear_bwd(out_sharding, fused_grad_quant, res, g):
-    del out_sharding
-    x, w = res
+class _LinearSharding(NamedTuple):
+    original: P
+    tokens: P
+    weight: P
+    batch_axes: tuple[str, ...]
+    partial_grad: P
+
+
+def _linear_sharding(x, w) -> _LinearSharding:
     x_orig_spec = jax.typeof(x).sharding.spec
     x_spec = _token_spec(x_orig_spec, x.ndim)
     w_spec = jax.typeof(w).sharding.spec
     batch_axes = tuple(axis for entry in x_spec for axis in _axes(entry))
-    dw_spec = _token_axes_only(w_spec, batch_axes)
+    return _LinearSharding(x_orig_spec, x_spec, w_spec, batch_axes, _token_axes_only(w_spec, batch_axes))
+
+
+def _mx_linear_bwd(out_sharding, fused_grad_quant, res, g):
+    del out_sharding
+    x, w = res
+    x_orig_spec, x_spec, w_spec, batch_axes, dw_spec = _linear_sharding(x, w)
     k, n = w.shape
     g = reshard(g, x_spec)
 

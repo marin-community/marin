@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from levanter.grug.mxfp8 import mx_pack_rows, mx_quantize_cols, mx_quantize_rows
+from levanter.grug.mxfp8 import MX_BLOCK, mx_pack_rows, mx_quantize_cols, mx_quantize_rows
 from levanter.grug.mxfp8_sr import _round_block, _words, reorient
 
 _SEED = 0xC001BEEF
@@ -111,6 +111,27 @@ def test_reorient_uses_quantized_source():
     np.testing.assert_array_equal(np.asarray(y[:, 0]).view(np.uint8), 126)
 
 
+def test_reorient_backend_selection(monkeypatch):
+    monkeypatch.setattr("levanter.grug.mxfp8_sr._supports_triton", lambda: False)
+    values, scales = mx_quantize_rows(jnp.ones((32, 32), jnp.bfloat16))
+    args = values, scales, jnp.uint32(_SEED)
+    expected = reorient(*args, implementation="jax")
+    with pytest.warns(UserWarning, match="trying jax"):
+        got = reorient(*args, implementation=("triton", "jax"))
+    for a, b in zip(got, expected, strict=True):
+        _exact(a, b)
+    with pytest.raises(ValueError, match="SM100"):
+        reorient(*args, implementation="triton")
+    with pytest.raises(ValueError, match="expected one or more"):
+        reorient(*args, implementation=())
+    with pytest.raises(ValueError, match="scales"):
+        reorient(values, scales.T, args[-1])
+    with pytest.raises(ValueError, match="uint32"):
+        reorient(values, scales, jnp.int32(1))
+    monkeypatch.setattr("levanter.grug.mxfp8_sr._supports_triton", lambda: True)
+    _exact(reorient(*args, implementation=("jax", "triton"))[0], expected[0])
+
+
 def _sm100_modules():
     if jax.default_backend() != "gpu" or float(jax.devices()[0].compute_capability) < 10:
         pytest.skip("QuACK MXFP8 kernels require SM100")
@@ -118,6 +139,27 @@ def _sm100_modules():
     return importlib.import_module("levanter.grug._moe.quack_mxfp8"), importlib.import_module(
         "levanter.grug._moe.quack_mxfp8_sr"
     )
+
+
+@pytest.mark.parametrize("weight", [False, True])
+def test_quantize_pair_finite_bf16(weight):
+    _, sr = _sm100_modules()
+    # Every finite BF16 value sets the maximum of a block. This includes
+    # both signs of zero, all subnormals and every power-of-two boundary.
+    raw = np.arange(1 << 16, dtype=np.uint16)
+    values = raw[(raw & 0x7F80) != 0x7F80].view(np.dtype(jnp.bfloat16))
+    x = np.broadcast_to(values[:, None], (len(values), MX_BLOCK))
+    x = jnp.asarray(x.T if weight else x)
+    seed = jnp.uint32(_SEED)
+
+    def reference(a, key):
+        forward = mx_quantize_cols(a) if weight else mx_quantize_rows(a)
+        return forward, reorient(*forward, key, weight=weight, implementation="jax")
+
+    expected = jax.jit(reference)(x, seed)
+    actual = jax.jit(lambda a, key: sr.quantize_pair(a, key, weight=weight))(x, seed)
+    for result, target in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+        _exact(result, target)
 
 
 @pytest.mark.parametrize("weight_dtype", [jnp.bfloat16, jnp.float32])
@@ -182,15 +224,15 @@ def test_grouped_sr_uses_saved_epilogue(packed):
         pe = mx.unpadded_scale_rows(ps, cu, rows, n // 32)
         pt = reorient(post, pe, key + 1, blocks=blocks, implementation="jax")
 
-        def transpose(w, seed):
+        def dgrad_weight(w, seed):
             v, e = reorient(*mx_quantize_cols(w), seed, weight=True, implementation="jax")
             return v, mx.blocked_scales(e)
 
         (gv, ge), gt = mx.quantize_rows_and_row_blocks(g, *blocks)
         _, dv, ds, dot = mx.mxfp8_drelu2_grouped_gemm(
-            gv, mx.padded_scale_rows(ge, cu), *transpose(down, key + 2), pre, cu
+            gv, mx.padded_scale_rows(ge, cu), *dgrad_weight(down, key + 2), pre, cu
         )
-        dx = mx.mxfp8_grouped_gemm(dv, ds, *transpose(up, key + 3), cu, b_major="k")
+        dx = mx.mxfp8_grouped_gemm(dv, ds, *dgrad_weight(up, key + 3), cu, b_major="k")
         de = mx.unpadded_scale_rows(ds, cu, rows, n // 32)
         dt = mx.requantize_row_blocks(dv, de, *blocks)
         dw = mx.expert_mlp_mxfp8_token_wgrads(xt, dt, pt, gt, cu, out_dtype=g.dtype)
