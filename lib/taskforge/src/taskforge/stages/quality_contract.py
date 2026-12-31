@@ -434,13 +434,16 @@ def prepare_ifbench_draft(task: TaskSpec) -> TaskSpec:
     grader = task.grader
     if not isinstance(grader, VerifyitGrader) or not isinstance(spec := verifyit_spec(grader), IfevalSpec):
         return task
-    prompt = final_user_text(task.context.events).casefold()
+    prompt = final_user_text(task.context.events).casefold().replace("*", "")
     constraints = []
     for constraint in spec.constraints:
         if constraint.name == "count:count_unique":
             constraint = replace(constraint, params={**constraint.params, "preserve_possessives": True})
-        if constraint.name == "detectable_format:number_highlighted_sections" and "single asterisks" in prompt:
-            constraint = replace(constraint, params={**constraint.params, "single_asterisks": True})
+        if constraint.name == "detectable_format:number_highlighted_sections":
+            if "single asterisks" in prompt:
+                constraint = replace(constraint, params={**constraint.params, "single_asterisks": True})
+            elif "double asterisks" in prompt:
+                constraint = replace(constraint, params={**constraint.params, "double_asterisks": True})
         constraints.append(constraint)
     if tuple(constraints) == spec.constraints:
         return task

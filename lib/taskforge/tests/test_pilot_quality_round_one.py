@@ -835,7 +835,8 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
     }
 
 
-def test_ifbench_judge_options_track_literal_word_and_markup_instructions() -> None:
+@pytest.mark.parametrize(("markup", "flag"), [("single", "single_asterisks"), ("**double**", "double_asterisks")])
+def test_ifbench_judge_options_track_literal_word_and_markup_instructions(markup: str, flag: str) -> None:
     spec = IfevalSpec(
         (
             Constraint("count:count_unique", {}),
@@ -844,7 +845,8 @@ def test_ifbench_judge_options_track_literal_word_and_markup_instructions() -> N
     )
     task = arithmetic_task(grader=verifyit_package(spec).grader)
     event = TextMessage(
-        role="user", content="Internal apostrophes join words. Use each word once. Use single asterisks for highlights."
+        role="user",
+        content=f"Internal apostrophes join words. Use each word once. Use {markup} asterisks for highlights.",
     )
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": (event,)})})
     prepared = prepare_ifbench_draft(task)
@@ -852,5 +854,5 @@ def test_ifbench_judge_options_track_literal_word_and_markup_instructions() -> N
     actual = verifyit_spec(prepared.grader)
     assert isinstance(actual, IfevalSpec)
     assert actual.constraints[0].params == {"preserve_possessives": True}
-    assert actual.constraints[1].params == {"num_highlights": 1, "single_asterisks": True}
+    assert actual.constraints[1].params == {"num_highlights": 1, flag: True}
     assert prepare_ifbench_draft(prepared) == prepared

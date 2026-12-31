@@ -1359,6 +1359,8 @@ def test_unique_words_can_keep_the_prompted_possessive_distinction():
     assert not check("tomorrow tomorrow's", {})[0]
     assert check("tomorrow tomorrow's", {"preserve_possessives": True})[0]
     assert not check("tomorrow Tomorrow", {"preserve_possessives": True})[0]
+    assert not check("it's fine and it\u2019s done", {"preserve_possessives": True})[0]
+    assert check("tomorrow tomorrow\u2019s", {"preserve_possessives": True})[0]
 
 
 def test_single_asterisk_highlights_only_count_the_requested_markup():
@@ -1368,3 +1370,11 @@ def test_single_asterisk_highlights_only_count_the_requested_markup():
     assert not check("**first**", strict)[0]
     assert not check("***first***", strict)[0]
     assert check("**first**", {"num_highlights": 1})[0]
+
+
+def test_double_asterisk_highlights_only_count_the_requested_markup():
+    check = CONSTRAINTS["detectable_format:number_highlighted_sections"]
+    strict = {"num_highlights": 4, "double_asterisks": True}
+    assert check("**first** **second** **third phrase** **fourth**", strict)[0]
+    assert not check("*first* **second** **third phrase** **fourth**", strict)[0]
+    assert not check("**first** **second** ***third phrase*** **fourth**", strict)[0]
