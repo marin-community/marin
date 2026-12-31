@@ -1364,6 +1364,29 @@ def test_snowball_paged_routes_replay_into_learner():
     np.testing.assert_allclose(logits.array[:5], replayed.array[:5], atol=2e-5, rtol=2e-5)
 
 
+def test_retained_prompt_can_fill_the_last_page_before_terminal_sample():
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(21))
+        config = InferenceEngineConfig(
+            max_seq_len=8,
+            max_pages=1,
+            page_size=4,
+            max_seqs=1,
+            max_seqs_in_prefill=1,
+            max_queued_tokens=4,
+            max_prefill_size=4,
+            max_retained_prompts=1,
+            compute_dtype=jnp.float32,
+        )
+        engine = InferenceEngine.from_model_with_config(model, None, config)
+        params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(5))
+        result = engine.generate([Request([2, 7, 4, 9], 0, params, 1)])
+        assert result.total_generated == 1
+        with pytest.raises(ValueError, match="full KV page budget"):
+            engine.generate([Request([2, 7, 4, 9], 1, replace(params, max_num_tokens=jnp.asarray(6)), 1)])
+
+
 @pytest.mark.parametrize("compact_window, retain_prompts", [(False, False), (True, False), (True, True)])
 def test_snowball_engine_capture_preserves_samples_and_predictor_routes(compact_window, retain_prompts, monkeypatch):
     cfg = _tiny_config(num_layers=2)
