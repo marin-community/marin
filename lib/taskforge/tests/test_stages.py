@@ -15,7 +15,18 @@ from lib.taskforge.tests.fake_resources import resources
 from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, RecordingHarness, SolverEngine, solver_model
 from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.machines import MachineSetupError
-from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
+from rolloutengine.models import (
+    ConversationRecord,
+    GradedRollout,
+    Model,
+    ModelTurn,
+    Rollout,
+    RolloutInterrupted,
+    RolloutOperation,
+    RolloutStep,
+    TaskRolloutSpec,
+    Transition,
+)
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.context import ShellboxContext
@@ -82,7 +93,7 @@ from taskforge.resources.env import FakeEnv
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.ids import Ids
 from taskforge.resources.inference import FakeInference
-from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout
+from taskforge.resources.rollouts import CLAIM_METADATA, Engine, RolloutResource, SolverRollout
 from taskforge.resources.web import FakeWeb
 from taskforge.stages.adversary import Claim, corroborate
 from taskforge.stages.author import author
@@ -465,6 +476,39 @@ async def test_validate_restart_joins_adversary_before_replay(
     assert isinstance(bundle.envs, Environments) and bundle.envs.created[0].closed
     await ctx.drain()
     assert isinstance(bundle.rollouts.engine, SolverEngine) and len(bundle.rollouts.engine.started) == 3
+
+
+async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    setup = config()
+    setup = replace(
+        setup, policy=setup.policy.overlaid({"sandbox.agent_harness": "tools", "adversary.execution": "rollout"})
+    )
+    spec = rollout_spec(workpiece.submission.task, harness="tools")
+    context = Context(log=EventLog())
+    bundle = resources(context)
+    turn = ModelTurn(
+        {"content": "9"},
+        (),
+        (),
+        None,
+        "stop",
+        metadata={CLAIM_METADATA: '{"defect":"false_accept","deserved_reward":0,"why":"The sum is wrong."}'},
+    )
+    record = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(done=True), 0, 0),))
+
+    async def final_candidate(event: SolverRollout) -> GradedRollout:
+        assert event.spec == spec and event.trial == -1
+        assert "false_accept" in (event.adversary_brief or "")
+        return GradedRollout(Rollout("claim", (record,), "stop"), GradeResult(Outcome.GRADED, 0))
+
+    context.handle(SolverRollout, final_candidate)
+    result = await adversary_result(context, workpiece, setup, bundle, spec, "false_accept", -1)
+    await context.drain()
+
+    assert result.status is AdversaryStatus.REPORTED
+    (finding,) = result.findings
+    assert finding.candidate.reply == "9" and not finding.met
 
 
 @pytest.mark.parametrize("reply,confirmed", [("9", False), ("12", True)])

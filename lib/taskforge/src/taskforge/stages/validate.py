@@ -7,6 +7,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
+from enum import StrEnum
 from pathlib import PurePosixPath
 
 from rolloutengine.models import GradedRollout, TaskRolloutSpec, TraceMode
@@ -61,6 +62,20 @@ from taskforge.stages.rules import measure_difficulty
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
+
+
+class AdversaryExecution(StrEnum):
+    HARNESS_DEFAULT = "harness_default"
+    ROLLOUT = "rollout"
+
+
+def uses_adversary_rollouts(policy: Policy) -> bool:
+    """Select the final-candidate rollout independently of the solver harness name."""
+    execution = AdversaryExecution(policy.setting("adversary.execution", str))
+    return (
+        execution is AdversaryExecution.ROLLOUT
+        or policy.setting("sandbox.agent_harness", str) != CANDIDATE_REPLAY_HARNESS
+    )
 
 
 def setup_failure(error: BaseExceptionGroup[EnvironmentSetupFailed]) -> GradeResult:
@@ -150,11 +165,11 @@ async def adversary_result(
     for retry in range(2):
         result = None
         try:
-            if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
-                result = await run_adversary(ctx, workpiece, config, resources, spec, name)
-            else:
+            if uses_adversary_rollouts(config.policy):
                 async with ctx.scope(f"adversary:{name}:{trial}"):
                     result = await run_claim(ctx, resources, spec, name, trial, sampling(config.policy))
+            else:
+                result = await run_adversary(ctx, workpiece, config, resources, spec, name)
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:
@@ -298,7 +313,7 @@ async def run_adversary(
 
 def adversary_attempts(policy: Policy) -> int:
     """Return the attempt count for each brief. Legacy role sessions already search within one invocation."""
-    if policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+    if not uses_adversary_rollouts(policy):
         return 1
     count = policy.setting("adversary.attempts", int)
     if count < 1:
