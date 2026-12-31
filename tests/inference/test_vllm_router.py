@@ -27,15 +27,17 @@ from marin.inference.config import (
     ServedModelConfig,
     ServingGeometry,
     VllmEngineConfig,
+    VllmLauncherType,
     VllmRouterConfig,
 )
 from marin.inference.dashboard_server import bind_serving_socket, serve_app_background
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.serve import local_inference
-from marin.inference.vllm_router import available_port, vllm_router
+from marin.inference.vllm_router import vllm_router
 from marin.inference.vllm_server import VllmEnvironment
 from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from rigging.filesystem.storage_path import StoragePath
+from rigging.port_lease import allocate_tcp_port
 from rigging.timing import Duration, ExponentialBackoff
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
@@ -125,7 +127,7 @@ def _assert_native_rank_affinity(url, rank_count):
 
 
 def test_router_later_turns_reach_the_same_dp_rank(router_worker):
-    port = available_port("127.0.0.1")
+    port = allocate_tcp_port()
     with vllm_router(
         VllmRouterConfig(), router_worker.url, data_parallel_size=4, port=port, startup_timeout_seconds=30
     ) as router:
@@ -155,7 +157,7 @@ def test_router_forced_shutdown_reaps_the_process_and_preserves_caller_errors(
     router_worker, monkeypatch, workload_error
 ):
     monkeypatch.setattr("marin.inference.vllm_router._ROUTER_SHUTDOWN_TIMEOUT", 1)
-    port = available_port("127.0.0.1")
+    port = allocate_tcp_port()
     expected = pytest.raises(RuntimeError, match="workload failed") if workload_error else nullcontext()
     with expected:
         with vllm_router(
@@ -183,8 +185,9 @@ def test_router_client_disconnect_cancels_the_worker_stream(router_worker):
 
 
 def test_router_never_publishes_an_endpoint_with_an_unavailable_worker():
-    missing = f"http://127.0.0.1:{available_port('127.0.0.1')}"
-    port = available_port("127.0.0.1")
+    worker_port = allocate_tcp_port()
+    missing = f"http://127.0.0.1:{worker_port}"
+    port = allocate_tcp_port()
     with pytest.raises((RuntimeError, TimeoutError)):
         with vllm_router(VllmRouterConfig(), missing, data_parallel_size=1, port=port, startup_timeout_seconds=2):
             pytest.fail("published an endpoint with an unavailable worker")
@@ -216,7 +219,7 @@ def test_local_inference_owns_router_and_worker_lifetimes_with_separate_metrics(
     # The real router must not inherit the serving runtime's dependency constraints.
     monkeypatch.setenv("UV_CONSTRAINT", str(tmp_path / "vllm-only-constraints.txt"))
     monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _: FakeVllmLauncher("serve"))
-    port = available_port("127.0.0.1")
+    port = allocate_tcp_port()
     with local_inference(
         ServedModelConfig(weights="fake", chat_template_content="{{ messages }}"),
         VllmEngineConfig(router=VllmRouterConfig(), extra_args=native_args),
@@ -271,16 +274,17 @@ def test_managed_router_rejects_native_load_balancers_that_cannot_dispatch_globa
 
 
 @pytest.mark.parametrize(
-    "with_geometry,native_args,routed,rank_count",
+    "launcher,with_geometry,native_args,routed,rank_count",
     [
-        (False, ("-dp", "4"), True, 4),
-        (True, (), True, 4),
-        (True, (), False, 4),
-        (True, ("-dp", "2"), False, 2),
+        (VllmLauncherType.PREINSTALLED, False, ("-dp", "4"), True, 4),
+        (VllmLauncherType.TPU, False, ("--data-parallel-size", "4"), True, 4),
+        (VllmLauncherType.PREINSTALLED, True, (), True, 4),
+        (VllmLauncherType.PREINSTALLED, True, (), False, 4),
+        (VllmLauncherType.PREINSTALLED, True, ("-dp", "2"), False, 2),
     ],
 )
 def test_iris_serving_preserves_staged_weights_and_rank_routing(
-    monkeypatch, tmp_path, with_geometry, native_args, routed, rank_count
+    monkeypatch, tmp_path, launcher, with_geometry, native_args, routed, rank_count
 ):
     argv_path = tmp_path / "argv.json"
     monkeypatch.setattr(
@@ -319,6 +323,11 @@ def test_iris_serving_preserves_staged_weights_and_rank_routing(
         if with_geometry
         else None
     )
+    worker_resources = (
+        ResourceConfig.with_tpu("v6e-4")
+        if launcher is VllmLauncherType.TPU
+        else ResourceConfig.with_gpu("H100", count=4)
+    )
     service = IrisServiceConfig(
         model=ServedModelConfig(
             weights=str(weights),
@@ -326,9 +335,11 @@ def test_iris_serving_preserves_staged_weights_and_rank_routing(
             chat_template_content="{{ messages }}",
             object_store_load_mode=ObjectStoreLoadMode.STAGE_LOCAL,
         ),
-        engine=VllmEngineConfig(router=VllmRouterConfig() if routed else None, extra_args=native_args),
+        engine=VllmEngineConfig(
+            launcher=launcher, router=VllmRouterConfig() if routed else None, extra_args=native_args
+        ),
         iris=IrisConfig(
-            worker_resources=ResourceConfig.with_gpu("H100", count=4),
+            worker_resources=worker_resources,
             worker_environment=create_environment(docker_image="test"),
             serving_geometry=geometry,
             cache_ttl_days=0,
@@ -346,18 +357,3 @@ def test_iris_serving_preserves_staged_weights_and_rank_routing(
         reset_context(context_token)
     assert int(registered_metadata["data_parallel_size"]) == rank_count
     assert not Path(json.loads(argv_path.read_text())[1]).exists()
-
-
-def test_multitask_router_rejects_local_staging_before_submission():
-    with pytest.raises(ValueError, match="stream loading"):
-        RemoteInferenceConfig(
-            model=ServedModelConfig(weights="s3://models/large", object_store_load_mode=ObjectStoreLoadMode.STAGE_LOCAL),
-            engine=VllmEngineConfig(router=VllmRouterConfig()),
-            iris=IrisConfig(
-                worker_resources=ResourceConfig.with_gpu("H100", count=4, replicas=2),
-                worker_environment=create_environment(docker_image="test"),
-                serving_geometry=ServingGeometry(
-                    tensor_parallel_size=1, data_parallel_size=8, pipeline_parallel_size=1, gpus_per_task=4
-                ),
-            ),
-        )

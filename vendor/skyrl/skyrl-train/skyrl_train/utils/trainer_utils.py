@@ -4,9 +4,7 @@ from enum import Enum
 import ray
 from skyrl_train.workers.worker import PPORayActorGroup
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
-import os
 from loguru import logger
-import json
 import torch
 from torch.utils.data import Dataset, Subset
 from skyrl_train.trajectory_runners.trajectory_processing import (
@@ -16,29 +14,12 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 )
 from skyrl_train.trajectory_runners.base import TrajectoryBatch
 from skyrl_train.config.reward_shaping import DEFAULT_ACCEPTED_STOP_REASONS
-from transformers import AutoTokenizer
-from skyrl_train.io import io
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
-from marinskyrl.resource_locator import join_resource_path
-from skyrl_train.checkpoint_listing import extract_step_from_path, list_checkpoint_dirs
-from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX
 from skyrl_train.dataset import PromptDataset
 from torchdata.stateful_dataloader import StatefulDataLoader
 from skyrl_train.batch_metrics import consumed_stop_metrics
 
 BasicType = Union[int, float, str, bool, type(None)]
-EVAL_DIAGNOSTIC_FIELDS = frozenset(
-    {
-        "exception_type",
-        "cause_error_type",
-        "operation",
-        "timed_out",
-        "machine_operation",
-        "provider_status_code",
-        "provider_sdk_call",
-        "provider_rate_limits",
-    }
-)
 
 
 class ResumeMode(Enum):
@@ -93,29 +74,6 @@ def run_on_each_node(node_ids: List[str], fn: Callable, *args, **kwargs):
         refs.append(node_task.remote(*args, **kwargs))
 
     return ray.get(refs)
-
-
-def validate_consistency_for_latest_checkpoint(
-    root_ckpt_folder: str, ckpt_iteration: int, checkpoint_path: str, latest_checkpoint_file: str, save_interval: int
-):
-    """Validate that the checkpoint folder is consistent with the latest checkpoint file.
-
-    Asserts that the folder with the highest global step is the latest checkpoint tracked by `latest_checkpoint_file`.
-    Otherwise, the folder state is inconsistent and the user should delete other checkpoints.
-    """
-    if io.exists(root_ckpt_folder):
-        checkpoint_dirs = list_checkpoint_dirs(root_ckpt_folder)
-        if checkpoint_dirs:
-            global_step_values = [extract_step_from_path(d) for d in checkpoint_dirs]
-            max_global_step_in_folder = max(global_step_values)
-            # NOTE (sumanthrh): We allow a checkpoint folder to be `save_interval` steps ahead of the latest checkpoint in `latest_checkpoint_file`. This is because the last checkpoint can be an incomplete checkpoint.
-            if max_global_step_in_folder - ckpt_iteration > save_interval:
-                max_global_step_in_folder_path = os.path.join(
-                    root_ckpt_folder, f"{GLOBAL_STEP_PREFIX}{max_global_step_in_folder}"
-                )
-                raise ValueError(
-                    f"Inconsistent checkpoint folder. Latest checkpoint file {latest_checkpoint_file} points to {ckpt_iteration}, but the folder has checkpoints with higher global step - Found global steps {max_global_step_in_folder_path}. This is likely because checkpoint {max_global_step_in_folder_path} was created in a previous run while the latest run is at {checkpoint_path}. Please delete/move checkpoints from older runs and try again."
-                )
 
 
 def sanitize_data_source(data_source: str) -> str:
@@ -257,93 +215,6 @@ def calculate_per_dataset_metrics(
         )
 
     return eval_metrics
-
-
-def dump_per_dataset_eval_results(
-    dump_dir_path: str,
-    tokenizer: AutoTokenizer,
-    trajectory_batch: TrajectoryBatch,
-    concat_data_sources: List[str],
-    concat_all_envs: List[str],
-    eval_metrics: Dict[str, float],
-    uids: List[str],
-    *,
-    attempt_id: str,
-    step: int,
-    ordinals: List[int],
-):
-    """Dump evaluation results per dataset and overall aggregated results."""
-
-    # Prepare common data
-    input_prompts = [tokenizer.decode(prompt) for prompt in trajectory_batch["prompt_token_ids"]]
-    output_responses = [tokenizer.decode(response) for response in trajectory_batch["response_ids"]]
-
-    # Group indices by data source
-    data_source_indices = {}
-    for i, data_source in enumerate(concat_data_sources):
-        if data_source is None:
-            data_source = "unknown"
-        if data_source not in data_source_indices:
-            data_source_indices[data_source] = []
-        data_source_indices[data_source].append(i)
-
-    # Dump per-dataset files
-    for data_source, indices in data_source_indices.items():
-        sanitized_data_source = sanitize_data_source(data_source)
-        filename = join_resource_path(dump_dir_path, f"{sanitized_data_source}.jsonl")
-
-        with io.open_file(filename, "w") as f:
-            for i in indices:
-                verification = (trajectory_batch.get("verification_results") or [None] * len(input_prompts))[i]
-                entry = {
-                    "uid": uids[i],
-                    "attempt_id": attempt_id,
-                    "step": step,
-                    "ordinal": ordinals[i],
-                    "is_last_step": (trajectory_batch.get("is_last_step") or [True] * len(input_prompts))[i],
-                    "identity_disposition": "task_spec" if trajectory_batch.get("task_ids") else "preference_input",
-                    "task_id": (trajectory_batch.get("task_ids") or [None] * len(input_prompts))[i],
-                    "prompt_token_ids": trajectory_batch["prompt_token_ids"][i],
-                    "response_token_ids": trajectory_batch["response_ids"][i],
-                    "input_prompt": input_prompts[i],
-                    "output_response": output_responses[i],
-                    # The parsed conversation the grader read: tool calls, observations and the final answer.
-                    "messages": (trajectory_batch.get("evidence_messages") or [None] * len(input_prompts))[i],
-                    "score": trajectory_batch["rewards"][i],
-                    "stop_reason": trajectory_batch.get("stop_reasons", [None] * len(input_prompts))[i],
-                    "exception_type": (trajectory_batch.get("exception_types") or [None] * len(input_prompts))[i],
-                    "error_treatment": (trajectory_batch.get("error_treatments") or [None] * len(input_prompts))[i],
-                    "server_error": (trajectory_batch.get("server_errors") or [None] * len(input_prompts))[i],
-                    "env_class": concat_all_envs[i],
-                    "data_source": data_source,
-                    "env_metrics": (trajectory_batch.get("env_metrics") or [{}] * len(input_prompts))[i],
-                    # Keep operational categories, not arbitrary verifier references or credentials.
-                    "verification": None
-                    if verification is None
-                    else {
-                        "status": verification.status.value,
-                        "reason": verification.reason,
-                        "score": verification.score,
-                        "passed": verification.passed,
-                        "score_min": verification.score_min,
-                        "score_max": verification.score_max,
-                        "diagnostics": {
-                            key: value
-                            for key, value in verification.diagnostics.items()
-                            if key in EVAL_DIAGNOSTIC_FIELDS
-                        },
-                    },
-                }
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-        logger.info(f"Dumped eval data for {data_source} to {filename}")
-
-    # Dump aggregated results file
-    aggregated_filename = join_resource_path(dump_dir_path, "aggregated_results.jsonl")
-    with io.open_file(aggregated_filename, "w") as f:
-        f.write(json.dumps(eval_metrics, ensure_ascii=False) + "\n")
-
-    logger.info(f"Dumped aggregated eval metrics to {aggregated_filename}")
 
 
 def _evaluation_dataset(dataset: PromptDataset, num_prompts: int | None, seed: int) -> Dataset:

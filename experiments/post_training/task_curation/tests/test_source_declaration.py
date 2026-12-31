@@ -13,20 +13,138 @@ from finestore.rl.curation import (
     CurationSummary,
     DaytonaSafety,
 )
+from finestore.rl.status_taxonomy import DataRestriction
 
-from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataSource, SourceInfo
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.sealed import SOURCE_ID as SEALED_SWE_REBENCH_SOURCE
+from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
+    EXCLUDED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+)
+from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
 MEASURED = {"daytona_snapshot_count": 5, "daytona_count_basis": "shellbox-identity over pinned payloads"}
 
+RESOLVED_TASK_TROVE_POINTERS = {
+    # Pointer -> (terminal status, release whose id its notes name)
+    "TaskTrove:AweAI-Team__CalibForge": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:smartie-calibforge-admitted": ("Deprecated", "TaskTrove:smartie-calibforge-rebuilt-v1"),
+    "TaskTrove:smartie-swesmith-staged-v1": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:smartie-swesmith-staged-v2": ("Deprecated", "TaskTrove:laion__swesmith-oracle-filtered-v2"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__code": ("Excluded", "FWeindel:validated-tasks/mimo_v1"),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__cyber": ("Excluded", None),
+    "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__webdev": ("Excluded", None),
+}
+"""The seven TaskTrove pointers this branch resolves, and the release that replaces each population."""
+
+SUPERSEDED_SWE_REBENCH_SOURCES = {
+    "TaskTrove:DCAgent__swe_rebench_v2_patched_oracle-v2",
+    "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+}
+"""The TaskTrove and Nemotron SWE-rebench-V2 declarations the sealed cohort supersedes."""
+
+SWE_GYM_COMPONENTS = {
+    "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_mopd/swe_pivot_len40k/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+}
+"""The blends' SWE-Gym components, which the SWE-rebench-V2 deprecation leaves alone."""
+
+
+def test_the_sealed_cohort_supersedes_every_task_trove_and_nemotron_swe_rebench_source():
+    """Each SWE-rebench-V2 declaration is Deprecated and never selected, while the sealed cohort stays selectable."""
+    sources = all_sources()
+    runnable = runnable_sources()
+    runnable_ids = {source.info.id for source in runnable.values()}
+    replacement = sources[SEALED_SWE_REBENCH_SOURCE]
+    assert replacement.declaration.status == "Available"
+    assert replacement.name in runnable
+    deprecated = {
+        source_id
+        for source_id in SUPERSEDED_SWE_REBENCH_SOURCES
+        if sources[source_id].declaration.status == "Deprecated"
+    }
+    assert deprecated == SUPERSEDED_SWE_REBENCH_SOURCES
+    assert not SUPERSEDED_SWE_REBENCH_SOURCES & runnable_ids
+
+
+def test_the_swe_gym_components_stay_available():
+    """The SWE-rebench-V2 deprecation covers one split; each blend's SWE-Gym component still converts."""
+    sources = all_sources()
+    runnable = runnable_sources()
+    for source_id in SWE_GYM_COMPONENTS:
+        declaration = sources[source_id].declaration
+        assert declaration.status == "Available", source_id
+        assert declaration.name in runnable, source_id
+
+
+SUPERSEDED_MULTICHALLENGE_PINS = (
+    "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4",
+    "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
+)
+"""The upstream MultiChallenge pins, which the repaired-20261227 variant supersedes."""
+
+
+def test_the_superseded_multichallenge_pins_stay_declared_and_unselectable():
+    """Each upstream pin stays on the Atlas and out of selection after moving beside its repaired family."""
+    sources = all_sources()
+    runnable_ids = {source.info.id for source in runnable_sources().values()}
+    for source_id in SUPERSEDED_MULTICHALLENGE_PINS:
+        assert sources[source_id].declaration.status == "Deprecated", source_id
+        assert source_id not in runnable_ids, source_id
+
+
+def test_a_resolved_task_trove_pointer_is_non_runnable_and_names_a_runnable_replacement():
+    """Each resolved pointer is terminal, never selected, and names a declared, runnable replacement when one exists."""
+    sources = all_sources()
+    runnable = runnable_sources()
+    runnable_ids = {source.info.id for source in runnable.values()}
+    for source_id, (status, replacement) in RESOLVED_TASK_TROVE_POINTERS.items():
+        declaration = sources[source_id].declaration
+        assert declaration.pipeline is None, source_id
+        assert declaration.status == status, source_id
+        assert source_id not in runnable_ids, source_id
+        if replacement is None:
+            continue
+        # The declaration carries the supersession only in its notes, so the note must name the replacement.
+        assert replacement in declaration.notes, source_id
+        replacement_source = sources[replacement]
+        assert replacement_source.declaration.status == "Available", replacement
+        assert replacement_source.name in runnable, replacement
+
 
 def test_non_agentic_sources_are_daytona_safe_without_an_authored_value():
-    source = RlDataSource(info=SourceInfo(id="trove:math", title="Math", origin="fixture", tags=("rlvr", "single-turn")))
+    source = RlDataSource(
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="math",
+            upstream_name="math",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            tags=("rlvr", "single-turn"),
+        )
+    )
     assert source.declaration.daytona_safety is DaytonaSafety.SAFE
 
 
 def test_an_agentic_verdict_comes_from_the_measured_count():
     """The verdict is derived from the count, so no field on the source can set it."""
-    agent = SourceInfo(id="trove:agent", title="Agent", origin="fixture", tags=("agentic",))
+    agent = SourceInfo(
+        data_restriction=DataRestriction.OPEN,
+        upstream_dataset="agent",
+        upstream_name="agent",
+        build_path="test",
+        origin=SourceOrigin.MARIN,
+        tags=("agentic",),
+    )
     inferred = RlDataSource(info=replace(agent, **MEASURED))
     assert inferred.declaration.daytona_safety is DaytonaSafety.SAFE
     assert inferred.declaration.daytona_snapshot_count == 5
@@ -40,7 +158,14 @@ def test_an_agentic_verdict_comes_from_the_measured_count():
 
 
 def test_an_unmeasured_agentic_source_is_unassessed_whatever_it_declares():
-    agent = SourceInfo(id="trove:agent", title="Agent", origin="fixture", tags=("agentic",))
+    agent = SourceInfo(
+        data_restriction=DataRestriction.OPEN,
+        upstream_dataset="agent",
+        upstream_name="agent",
+        build_path="test",
+        origin=SourceOrigin.MARIN,
+        tags=("agentic",),
+    )
     assert RlDataSource(info=agent).declaration.daytona_safety is DaytonaSafety.UNASSESSED
     assert (
         RlDataSource(info=replace(agent, daytona_count_basis="x")).declaration.daytona_safety is DaytonaSafety.UNASSESSED
@@ -48,16 +173,48 @@ def test_an_unmeasured_agentic_source_is_unassessed_whatever_it_declares():
 
 
 def test_status_prefers_deprecated_then_excluded_then_inventory():
-    deprecated = RlDataSource(info=SourceInfo(id="trove:old", title="Old", origin="fixture", tags=("deprecated",)))
-    excluded = RlDataSource(
-        info=SourceInfo(id="trove:gone", title="Gone", origin="fixture", tags=("deprecated", EXCLUDED_TAG))
+    deprecated = RlDataSource(
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="old",
+            upstream_name="old",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            tags=(DEPRECATED_TAG,),
+        )
     )
-    pointer = RlDataSource(info=SourceInfo(id="trove:new", title="New", origin="fixture", tags=("rlvr",)))
+    excluded = RlDataSource(
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="gone",
+            upstream_name="gone",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            tags=(DEPRECATED_TAG, EXCLUDED_TAG),
+        )
+    )
+    pointer = RlDataSource(
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="new",
+            upstream_name="new",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            tags=("rlvr",),
+        )
+    )
     assert deprecated.declaration.status == "Deprecated"
     assert excluded.declaration.status == "Deprecated"
     assert pointer.declaration.status == "Inventory"  # no pipeline: visible, never admitted
     runnable = RlDataSource(
-        info=SourceInfo(id="trove:run", title="Run", origin="fixture", tags=("rlvr",)),
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="run",
+            upstream_name="run",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+            tags=("rlvr",),
+        ),
         pipeline=lambda source, options: None,
     )
     assert runnable.declaration.status == "Available"

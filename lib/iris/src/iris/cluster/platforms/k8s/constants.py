@@ -44,6 +44,7 @@ EGRESS_NETWORK_POLICY_PREFIX = "iris-egress-"
 # Secret volumes are readable by the pod's supplemental group.
 SECRET_GROUP = 2000
 SECRET_FILE_MODE = 0o440
+CONTROLLER_APP = "iris-controller"
 CONTROLLER_SECRET_NAME = "iris-controller-secrets"
 CONTROLLER_SECRETS_DIR = "/run/rigging/controller-secrets"
 STORAGE_SECRET_NAME = "iris-storage-secrets"

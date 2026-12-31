@@ -14,16 +14,17 @@ import haliax as hax
 import haliax.jax_utils
 import haliax.nn as hnn
 from haliax import Axis, NamedArray
-from haliax.jax_utils import named_call, shaped_rng_split
+from haliax.jax_utils import shaped_rng_split
 from haliax.nn.scan import Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization
 
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig, ModelWithHfSerializationMixin
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig, ModelWithHfSerializationMixin
 from levanter.layers.attention import AttentionBackend, AttentionMask, dot_product_attention
 from levanter.models.asr_model import ASRConfig, ASRMixin
 from levanter.models.lm_model import LmConfig
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -75,8 +76,8 @@ class WhisperConfig(HFCompatConfig, ASRConfig):
 
     def hf_checkpoint_converter(
         self, ref_checkpoint: str = "openai/whisper-base"
-    ) -> HFCheckpointConverter["WhisperModel"]:  # type: ignore
-        return HFCheckpointConverter(self, reference_checkpoint=ref_checkpoint, ignore_prefix="model")
+    ) -> HfLmCheckpointConverter["WhisperModel"]:  # type: ignore
+        return HfLmCheckpointConverter(self, reference_checkpoint=ref_checkpoint, ignore_prefix="model")
 
     # Axis
     MelPos = property(lambda self: Axis(name="position", size=self.max_source_positions * 2))

@@ -9,6 +9,7 @@ use crate::proto::finelog::stats::{
     CatalogDelta, CatalogSegment, CatalogSegmentAddition, CatalogSegmentKey, NamespaceCatalog,
     ObjectRef, ReleasedObject, TableVersionSegments,
 };
+use crate::store::object_store::ObjectId;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct SegmentKey {
@@ -158,6 +159,9 @@ pub(crate) fn apply(
     Ok(canonical_catalog(result))
 }
 
+/// The object-table objects that `previous` references and `next` does not,
+/// to delete after `delete_after_ms`. A version-0 archive key is not released:
+/// it names a flat archive file that the table never deletes.
 pub(crate) fn released_objects(
     previous: &NamespaceCatalog,
     next: &NamespaceCatalog,
@@ -172,8 +176,8 @@ pub(crate) fn released_objects(
         .filter(|object| {
             object
                 .object_id
-                .as_ref()
-                .is_some_and(|id| !next_ids.contains(id))
+                .as_deref()
+                .is_some_and(|id| ObjectId::is_table_key(id) && !next_ids.contains(id))
         })
         .map(|object| ReleasedObject {
             object: MessageField::some(logical_reference(&object)),
@@ -366,12 +370,18 @@ mod tests {
     }
 
     #[test]
-    fn release_sidecar_contains_only_objects_that_left_the_state() {
+    fn release_sidecar_contains_only_table_objects_that_left_the_state() {
+        let a = "_finelog/tables/logs/objects/a.parquet";
+        let b = "_finelog/tables/logs/objects/b.parquet";
         let previous = catalog(
             7,
-            vec![segment("a", "a.parquet"), segment("b", "b.parquet")],
+            vec![
+                segment("a", a),
+                segment("b", b),
+                segment("archived", "seg_L1_0000000000000000001.parquet"),
+            ],
         );
-        let next = catalog(8, vec![segment("b", "b.parquet")]);
+        let next = catalog(8, vec![segment("b", b)]);
 
         let released = released_objects(&previous, &next, 1234);
         assert_eq!(released.len(), 1);
@@ -380,7 +390,7 @@ mod tests {
                 .object
                 .as_option()
                 .and_then(|object| object.object_id.as_deref()),
-            Some("a.parquet")
+            Some(a)
         );
         assert_eq!(released[0].delete_after_ms, Some(1234));
     }

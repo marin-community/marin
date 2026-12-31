@@ -12,9 +12,9 @@ layer spec cannot express through configuration alone:
 * the router selects the top-(k+1) experts on biased logits, drops the last
   one, and renormalizes sigmoid weights of the survivors;
 * Hero adds latent expert projections, separate shared experts, causal ShortConv,
-  and different key/value head counts on local and long-attention layers.
+  different key/value head counts and an optional bounded sliding-window exchange.
 
-Everything else (sliding window on local layers, RoPE skipped on long layers,
+Everything else (RoPE skipped on long layers,
 half-RoPE, grouped-GEMM experts, GQA) maps onto stock
 Megatron-Core settings chosen by ``GrugModelProvider`` in
 ``grug_megatron_bridge``.
@@ -53,6 +53,7 @@ from torch import nn
 from skyrl_train.models.grug_log_scaling import grug_log_scaling_factor, thd_visible_keys
 from skyrl_train.models.megatron_router_replay import RouterScoreType
 from skyrl_train.models.grug_shortconv import causal_short_conv
+from skyrl_train.models.grug_sliding_attention import bounded_sliding_attention
 from skyrl_train.models.grug_moe import (
     GRUG_ATTN_GATE_SCALE,
     GRUG_GATED_NORM_RANK,
@@ -125,6 +126,7 @@ class GrugSelfAttention(SelfAttention):
             tp_group=self.pg_collection.tp,
         )
         is_long = grug_long_layer_flags(config.num_layers, config.grug_global_every)[layer_number - 1]
+        self.bounded_sliding = config.grug_bounded_sliding_attention and not is_long
         self.query_scale = config.grug_qk_mult * (config.grug_qk_mult_long_scale if is_long else 1.0)
         self.log_scaling = is_long and config.grug_log_scaling_n_floor is not None
         self.skip_rope = bool(config.no_rope_freq[layer_number - 1])
@@ -239,6 +241,48 @@ class GrugSelfAttention(SelfAttention):
         if self.sconv_attn is not None:
             output = self.sconv_attn(output, packed_seq_params)
         return output, bias
+
+    def _run_core_attention(
+        self,
+        query,
+        key,
+        value,
+        attention_mask,
+        attn_mask_type=None,
+        attention_bias=None,
+        packed_seq_params=None,
+        **kwargs,
+    ):
+        # Both selective checkpointing and ordinary forwards enter here. Each
+        # document restarts CP. Keep chunk boundaries aligned to whole windows
+        # so FA4 sees the same key tiles as the full sequence.
+        if (
+            self.bounded_sliding
+            and packed_seq_params is not None
+            and packed_seq_params.qkv_format == "thd"
+            and packed_seq_params.cu_seqlens_q.numel() == 2
+            and packed_seq_params.cu_seqlens_kv.numel() == 2
+            and packed_seq_params.cp_group is None
+            and packed_seq_params.local_cp_size is None
+            and query.shape[0] > 0
+            and query.shape[0] % (2 * (self.config.window_size[0] + 1)) == 0
+            and attn_mask_type == AttnMaskType.causal
+            and attention_bias is None
+            and attention_mask is None
+            and not kwargs
+        ):
+            return bounded_sliding_attention(
+                query,
+                key,
+                value,
+                group=self.pg_collection.cp,
+                history=self.config.window_size[0],
+                softmax_scale=self.core_attention.softmax_scale,
+                deterministic=self.core_attention.deterministic,
+            )
+        return super()._run_core_attention(
+            query, key, value, attention_mask, attn_mask_type, attention_bias, packed_seq_params, **kwargs
+        )
 
     def _log_scaling_factor(self, query, packed_seq_params, is_thd: bool) -> torch.Tensor:
         """Return each query's log-scaling factor, broadcastable over its heads and channels.

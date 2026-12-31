@@ -12,9 +12,12 @@ from iris.cluster.config import (
     ControllerVmConfig,
     CoreweaveControllerConfig,
     CoreweavePlatformConfig,
+    CoreweaveSyncedSecrets,
     GcpControllerConfig,
     IrisClusterConfig,
+    PeerConfig,
     PlatformConfig,
+    ScaleGroupConfig,
     StorageConfig,
 )
 from iris.rpc import controller_pb2
@@ -32,6 +35,8 @@ from scripts.iris.rollout_controllers import (
     check_requirements,
     compare,
     deploy_candidates,
+    is_coreweave_spoke,
+    is_federation_hub,
     parse_ahead_behind,
     parse_dirty_files,
     read_tree_state,
@@ -42,7 +47,12 @@ from scripts.iris.rollout_controllers import (
 )
 
 
-def coreweave_config(*, state_dir: str = "s3://bucket/state", signing_key: list[str] | None = None):
+def coreweave_config(
+    *,
+    state_dir: str = "s3://bucket/state",
+    signing_key: list[str] | None = None,
+    hub: bool = False,
+):
     return IrisClusterConfig(
         platform=PlatformConfig(
             coreweave=CoreweavePlatformConfig(
@@ -53,6 +63,8 @@ def coreweave_config(*, state_dir: str = "s3://bucket/state", signing_key: list[
         controller=ControllerVmConfig(coreweave=CoreweaveControllerConfig(port=10000)),
         storage=StorageConfig(remote_state_dir=state_dir),
         auth=AuthConfig(signing_key=signing_key) if signing_key else None,
+        peers={"cw-rno2a": PeerConfig(controller_address="https://iris-cw-rno2a.oa.dev")} if hub else {},
+        scale_groups={} if hub else {"cpu": ScaleGroupConfig(max_slices=2)},
     )
 
 
@@ -126,11 +138,19 @@ def test_backend_health_uses_worker_daemon_liveness():
     )
 
 
-def test_rollout_order_leads_with_dev_then_production_then_smallest_first():
+def test_rollout_order_sorts_spokes_smallest_first():
     # A bad deploy must land on the least hardware first.
-    order = rollout_order({"cw-big": 216, "marin": 20_000, "cw-small": 2, "cw-mid": 32, "marin-dev": 18_000})
-    assert order == ("marin-dev", "marin", "cw-small", "cw-mid", "cw-big")
-    assert rollout_order({"cw-b": 2, "cw-a": 2, "marin": 1}) == ("marin", "cw-a", "cw-b")
+    order = rollout_order({"cw-big": 216, "cw-small": 2, "cw-mid": 32})
+    assert order == ("cw-small", "cw-mid", "cw-big")
+    assert rollout_order({"cw-b": 2, "cw-a": 2}) == ("cw-a", "cw-b")
+
+
+def test_coreweave_spoke_classification_excludes_hub_and_gcp():
+    assert is_coreweave_spoke(coreweave_config())
+    assert not is_federation_hub(coreweave_config())
+    assert is_federation_hub(coreweave_config(hub=True))
+    assert not is_coreweave_spoke(coreweave_config(hub=True))
+    assert not is_coreweave_spoke(gcp_config())
 
 
 def test_deploy_candidates_drop_ci_owned_configs():
@@ -138,35 +158,57 @@ def test_deploy_candidates_drop_ci_owned_configs():
     assert set(deploy_candidates(configs)) == {"marin"}
 
 
-def test_kubernetes_requirements_cover_s3_keys_kubeconfig_and_signing_key():
-    config = coreweave_config(signing_key="gcp-secret://p/secrets/k/versions/1")
-    needs = requirements(config, s3_env=["CW_KEY_ID", "CW_KEY_SECRET"])
+def test_kubernetes_requirements_cover_s3_keys_kubeconfig_and_signing_key(tmp_path, monkeypatch):
+    signing_file = tmp_path / "signing.pem"
+    signing_file.write_text("key-material")
+    config = coreweave_config(signing_key=[f"file:{signing_file}"])
+    needs = requirements(config)
 
-    assert {n.target for n in needs if n.kind is Need.ENV} == {"CW_KEY_ID", "CW_KEY_SECRET"}
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "CW_KEY_ID").write_text("file-key")
+    monkeypatch.setenv("CW_KEY_SECRET", "deploy-secret")
+    storage = [n for n in needs if n.kind is Need.STORAGE_SECRET]
+    (result,) = check_requirements(storage, environ={})
+    assert result.ok
     context_needs = [n for n in needs if n.kind is Need.KUBE_CONTEXT]
     assert [(n.target, n.source) for n in context_needs] == [("marin-gpu_US-EAST-02A", "~/.kube/coreweave-iris")]
     # The operator resolves the source; the rendered config points at its mounted file.
-    assert [n.target for n in needs if n.kind is Need.SECRET] == ["gcp-secret://p/secrets/k/versions/1"]
+    assert [n.target for n in needs if n.kind is Need.SECRET] == [f"file:{signing_file}"]
     assert "kubectl" in {n.target for n in needs if n.kind is Need.COMMAND}
+
+
+def test_requirements_rejects_gcp_secret_manager_references():
+    with pytest.raises(ValueError, match="GCP Secret Manager"):
+        requirements(coreweave_config(signing_key=["gcp-secret://p/secrets/k/versions/1"]))
 
 
 def test_env_only_signing_key_becomes_an_operator_env_requirement():
     # With no persistent source behind it, the deploy reads the key from this shell.
-    needs = requirements(coreweave_config(signing_key=["env:IRIS_SIGNING_KEY"]), s3_env=[])
+    needs = requirements(coreweave_config(signing_key=["env:IRIS_SIGNING_KEY"]))
     assert [n.target for n in needs if n.kind is Need.ENV] == ["IRIS_SIGNING_KEY"]
     assert not [n for n in needs if n.kind is Need.SECRET]
 
 
+def test_synced_secrets_need_no_operator_side_credentials():
+    config = coreweave_config()
+    config.controller.coreweave.synced_secrets = CoreweaveSyncedSecrets(
+        signing_key="iris-test-signing-key",
+        principal_directory="iris-test-principal-directory",
+        storage_credentials="iris-test-storage-credentials",
+    )
+    needs = requirements(config)
+    assert not [n for n in needs if n.kind in (Need.STORAGE_SECRET, Need.SECRET, Need.ENV)]
+
+
 def test_gcs_backed_kubernetes_cluster_needs_no_s3_keys():
-    needs = requirements(coreweave_config(state_dir="gs://bucket/state"), s3_env=["CW_KEY_ID", "CW_KEY_SECRET"])
-    assert not [n for n in needs if n.kind is Need.ENV]
+    needs = requirements(coreweave_config(state_dir="gs://bucket/state"))
+    assert not [n for n in needs if n.kind is Need.STORAGE_SECRET]
 
 
-def test_every_cluster_probes_a_working_docker_build_toolchain():
+def test_coreweave_cluster_probes_a_working_docker_build_toolchain():
     # `docker` on PATH passes while the daemon is down, failing after the gate.
-    for config in (coreweave_config(), gcp_config()):
-        probes = {n.target for n in requirements(config, s3_env=[]) if n.kind is Need.COMMAND_RUNS}
-        assert probes == {"docker info", "docker buildx version"}
+    probes = {n.target for n in requirements(coreweave_config()) if n.kind is Need.COMMAND_RUNS}
+    assert probes == {"docker info", "docker buildx version"}
 
 
 def test_probe_fails_on_a_nonzero_exit_and_reports_the_exit_code():
@@ -181,11 +223,11 @@ def test_probe_fails_when_the_command_is_absent():
     assert "not on PATH" in result.detail
 
 
-def test_gcp_cluster_needs_gcloud_without_application_credentials():
-    needs = requirements(gcp_config())
-    assert [n.target for n in needs if n.kind is Need.ENV] == []
-    assert "gcloud" in {n.target for n in needs if n.kind is Need.COMMAND}
-    assert "kubectl" not in {n.target for n in needs if n.kind is Need.COMMAND}
+def test_requirements_rejects_gcp_and_federation_hub_controllers():
+    with pytest.raises(ValueError, match="CoreWeave"):
+        requirements(gcp_config())
+    with pytest.raises(ValueError, match="federation hub"):
+        requirements(coreweave_config(hub=True))
 
 
 def test_env_requirement_fails_when_unset_or_empty():
@@ -264,9 +306,17 @@ def test_a_context_without_a_pinned_path_resolves_against_the_default_kubeconfig
     assert check_requirement(kube_context_need("marin_US-WEST-04A", ""), environ={}).ok
 
 
-def test_unresolvable_secret_becomes_a_failed_check_not_an_exception():
-    results = check_requirements([Requirement(Need.SECRET, "gcp-secret://nope", "why")], environ={})
-    assert [r.ok for r in results] == [False]
+def test_unresolvable_secret_becomes_a_failed_check_not_an_exception(tmp_path):
+    missing = tmp_path / "does-not-exist.pem"
+    results = check_requirements(
+        [
+            Requirement(Need.SECRET, f"file:{missing}", "why"),
+            Requirement(Need.SECRET, "gcp-secret://nope", "why"),
+        ],
+        environ={},
+    )
+    assert [r.ok for r in results] == [False, False]
+    assert "disabled" in results[1].detail
 
 
 def test_verify_flags_a_controller_running_the_wrong_tree():

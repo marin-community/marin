@@ -12,6 +12,7 @@ import jaxtyping
 from haliax import NamedArray
 from haliax import haxtyping as ht
 from jax import numpy as jnp
+from jax.sharding import PartitionSpec
 
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.utils import (
@@ -576,7 +577,7 @@ class DecodeState(eqx.Module):
     # Page table for KV page allocation and per-sequence lengths/usage
     page_table: PageTable
 
-    pad_token_id: int
+    pad_token_id: int = eqx.field(static=True)
     generation_stop_ids: tuple[int, ...] = eqx.field(static=True)
 
     # Per sequence sampling parameters
@@ -633,6 +634,10 @@ class DecodeState(eqx.Module):
 
         sequence_table = SequenceTable.init(max_seqs, pages_per_seq, page_size)
 
+        key = jax.random.PRNGKey(0)
+        # Explicitly replicate the key buffer so a jitted reset retains the same
+        # argument sharding as sequence assignment and sampling.
+        key_sharding = None if jax.sharding.get_abstract_mesh().empty else PartitionSpec(None, None)
         return DecodeState(
             sequences=sequence_table,
             page_size=page_size,
@@ -653,7 +658,7 @@ class DecodeState(eqx.Module):
             ),
             temperature=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
             top_p=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
-            prng_keys=jax.vmap(jax.random.PRNGKey, axis_size=max_seqs, in_axes=None)(0),
+            prng_keys=jnp.broadcast_to(key, (max_seqs, *key.shape), out_sharding=key_sharding),
             tqueue=TokenQueue.init(max_queued_tokens),
             finish_reasons=hax.zeros({"seq": max_seqs}, dtype=jnp.int32),
         )
@@ -873,91 +878,70 @@ class DecodeState(eqx.Module):
 
     def update_tokens(
         self,
-        new_tokens: ht.i32[NamedArray, " position"],  # type: ignore
-        local_slot_ids: ht.i32[NamedArray, " position"],  # type: ignore
-        new_log_probs: ht.Float[NamedArray, " position"],  # type: ignore
+        new_tokens: NamedArray,
+        local_slot_ids: NamedArray,
+        new_log_probs: NamedArray,
         num_new_tokens: jnp.ndarray | int,
-    ) -> "DecodeState":  # type: ignore
-        """
-        Update the tokens and (optional) log probabilities for the given local slot IDs,
-        and enqueue these tokens onto the pending TokenQueue.
-        """
-        tokens = self.tokens
+    ) -> "DecodeState":
+        """Commit a batch of sampled tokens with at most one valid row per sequence slot."""
+        slots = local_slot_ids.array
+        valid = (jnp.arange(slots.size) < num_new_tokens) & is_valid(slots) & (slots < self.max_seqs)
+        safe_slots = jnp.where(valid, slots, 0)
+        write_slots = jnp.where(valid, slots, self.max_seqs)
+        positions = self.seq_lens.array[safe_slots]
+        values = new_tokens.array
+        at_limit = positions + 1 >= self.max_num_tokens.array[safe_slots]
+        stopped = jnp.zeros_like(valid)
+        if self.generation_stop_ids:
+            stopped = jnp.any(values[:, None] == jnp.asarray(self.generation_stop_ids, dtype=jnp.int32), axis=1)
+        if self.stop_tokens is not None:
+            width = self.stop_tokens.axis_size("position")
+            offsets = positions[:, None] + 1 - width + jnp.arange(width)
+            previous = self.tokens.array.at[safe_slots[:, None], offsets].get(
+                mode="fill", fill_value=INVALID, wrap_negative_indices=False
+            )
+            tail = previous.at[:, -1].set(values)
+
+            def matches_stop(tail_row, stop_rows):
+                return is_stop_signal(
+                    hax.named(tail_row, "position"), hax.named(stop_rows, ("stop_seq", "position"))
+                ).array
+
+            stopped |= jax.vmap(matches_stop)(tail, self.stop_tokens.array[safe_slots])
+        reasons = jnp.where(stopped, FinishReason.STOP, jnp.where(at_limit, FinishReason.LENGTH, FinishReason.RUNNING))
+
+        tokens = self.tokens.array.at[write_slots, positions].set(values, mode="drop")
         logprobs = self.logprobs
-        sequences = self.sequences
-        counts = sequences.seq_lens
-        reasons = self.finish_reasons
-
-        # We'll also compute per-token absolute position ids to feed into the TokenQueue.
-        pos_ids = hax.full_like(new_tokens, INVALID)
-        should_purge = hax.full_like(new_tokens, True, dtype=bool)
-
-        def body(i, state):
-            sid = local_slot_ids["position", i].scalar()
-
-            def update(state):
-                tkns, lps, cnts, pids, f, should_purge = state
-                pos = cnts["seq", sid].scalar()
-                tkns = tkns.at["seq", sid, "position", pos].set(new_tokens["position", i])
-                if lps is not None:
-                    lps = lps.at["seq", sid, "position", pos].set(new_log_probs["position", i])
-                cnts = cnts.at["seq", sid].add(1)
-                # completion checks
-                max_allowed = self.max_num_tokens["seq", sid].scalar()
-                len_done = (pos + 1) >= max_allowed
-                stop_done = (
-                    jnp.any(
-                        new_tokens["position", i].scalar() == jnp.asarray(self.generation_stop_ids, dtype=jnp.int32)
-                    )
-                    if self.generation_stop_ids
-                    else False
-                )
-                if self.stop_tokens is not None:
-                    stop_len = self.stop_tokens.axis_size("position")
-                    row = tkns["seq", sid].array
-                    padded = jnp.concatenate([jnp.full((stop_len,), INVALID, dtype=jnp.int32), row])
-                    tail = jax.lax.dynamic_slice(padded, (pos + 1,), (stop_len,))
-                    stop_done = (
-                        stop_done
-                        | is_stop_signal(hax.named(tail, axis=("position",)), self.stop_tokens["seq", sid]).array
-                    )
-                reason = jnp.where(
-                    stop_done, FinishReason.STOP, jnp.where(len_done, FinishReason.LENGTH, FinishReason.RUNNING)
-                )
-                f = f.at["seq", sid].set(reason)
-                should_purge = should_purge.at["position", i].set(len_done | stop_done)
-
-                # record position id for this token in the outgoing queue payload
-                # pos here is the absolute position of this token in the sequence buffer
-                pids = pids.at["position", i].set(pos)
-                return tkns, lps, cnts, pids, f, should_purge
-
-            return jax.lax.cond(is_valid(sid), update, lambda s: s, state)
-
-        tokens, logprobs, counts, pos_ids, reasons, should_purge = jax.lax.fori_loop(
-            0, num_new_tokens, body, (tokens, logprobs, counts, pos_ids, reasons, should_purge)
+        if logprobs is not None:
+            scores = logprobs.array.at[write_slots, positions].set(new_log_probs.array, mode="drop")
+            logprobs = hax.named(scores, logprobs.axes)
+        lengths = self.seq_lens.array.at[write_slots].set(positions + 1, mode="drop")
+        flags = self.finish_reasons.array.at[write_slots].set(reasons, mode="drop")
+        should_purge = hax.named(~valid | (reasons != FinishReason.RUNNING), "position")
+        queue = self.tqueue.enqueue_tokens(
+            purge(new_tokens, should_purge),
+            purge(local_slot_ids, should_purge),
+            purge(hax.named(positions, "position"), should_purge),
+            hax.sum((~should_purge).astype(jnp.int32)).scalar(),
         )
-
-        # TODO: we want to purge new_tokens of any sequences that have finished, to avoid re-processing them
-        # easiest is to set the purge mask inside the loop above (based on fins)
-        # jax.debug.print("should_purge: {}", should_purge)
-        # jax.debug.print("before {} {} {} {}", local_slot_ids, new_tokens, pos_ids, num_new_tokens)
-        local_slot_ids = purge(local_slot_ids, should_purge)
-        new_tokens = purge(new_tokens, should_purge)
-        pos_ids = purge(pos_ids, should_purge)
-        num_new_tokens_to_queue = hax.sum((~should_purge).astype(jnp.int32)).scalar()
-
-        # Enqueue tokens and their corresponding position ids into the queue
-        new_tqueue = self.tqueue.enqueue_tokens(new_tokens, local_slot_ids, pos_ids, num_new_tokens_to_queue)
-
-        new_sequences = dataclasses.replace(sequences, seq_lens=counts)
-
         return dataclasses.replace(
-            self, tokens=tokens, logprobs=logprobs, sequences=new_sequences, tqueue=new_tqueue, finish_reasons=reasons
+            self,
+            tokens=hax.named(tokens, self.tokens.axes),
+            logprobs=logprobs,
+            sequences=dataclasses.replace(self.sequences, seq_lens=hax.named(lengths, self.seq_lens.axes)),
+            tqueue=queue,
+            finish_reasons=hax.named(flags, self.finish_reasons.axes),
         )
 
     def is_finished(self, slot_id: jnp.ndarray) -> jnp.ndarray:
-        """Return whether each slot ended by token limit, EOS, or a stop sequence."""
+        """
+        Check if the sequence or sequences with the given local ID is finished.
+        A sequence is finished if it has reached its maximum number of tokens or hit its stop sequence.
+
+        See is_stop_signal for stop sequence checking.
+
+        Returns jnp.ndarray with the same shape as slot_id, where each entry is True if the sequence is finished.
+        """
 
         if slot_id.ndim == 0:
             slot_id = jnp.expand_dims(slot_id, axis=0)
