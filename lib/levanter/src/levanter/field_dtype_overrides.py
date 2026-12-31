@@ -102,7 +102,7 @@ def with_field_dtype_overrides(mp: jmp.Policy, overrides: Mapping[str, jnp.dtype
 
 
 def hf_load_dtype(mp: jmp.Policy) -> jnp.dtype | None:
-    """Load HF training weights at parameter precision.
+    """Return the HF load dtype for training parameters.
 
     With per-field overrides, preserve stored dtypes until the policy casts each field.
     """
