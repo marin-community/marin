@@ -120,6 +120,23 @@ def test_read_view_costs_two_requests(simulated_bucket):
     assert delta.total() <= 2, dict(delta.requests)
 
 
+def test_shard_batches_fetch_small_shards_once_and_skip_large_unselected_payloads(simulated_bucket):
+    payload = hashlib.shake_256(b"payload").digest(512 * 1024)
+    with DataStore.open(ROOT) as store:
+        store.table("samples", primary_key=("id",)).append({"id": 7, "score": 42, "payload": payload})
+
+    def score_read_cost(view: ReadView):
+        [shard] = view.shard_batches("samples", columns=["score"], batch_size=1)
+        before = simulated_bucket.log.snapshot()
+        [batch] = shard
+        assert batch.rows.to_pylist() == [{"score": 42}]
+        assert batch.identity["id"].to_pylist() == [7]
+        return simulated_bucket.log.delta(before)
+
+    assert score_read_cost(ReadView(ROOT)).requests[Request.GET] == 1
+    assert score_read_cost(ReadView(ROOT, cache_bytes=128 * 1024)).bytes_read < len(payload)
+
+
 @pytest.mark.parametrize("payload_bytes", [0, 16 * 1024])
 def test_small_compaction_fetches_shards_concurrently_once_and_preserves_latest_rows(
     simulated_bucket, monkeypatch, payload_bytes

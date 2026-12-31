@@ -1,0 +1,311 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Single-writer environments with replayable command and binary-file effects."""
+
+import errno
+import os
+import time
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from typing import Protocol, override
+
+from rolloutengine.machines import MachineSetupError, prepare_machine
+from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
+from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
+    Command,
+    CommandOutcomeUnknown,
+    ExecSetupFailed,
+    ExitReason,
+    GuestHelperFailed,
+    GuestPathError,
+    Machine,
+    MachineCancelled,
+    MachineOutputLimitExceeded,
+    MachineResourceExhausted,
+    MachineTerminated,
+)
+from shellbox.requirements import MachineRuntimeSpec
+from taskcompendium.models import EnvironmentRequirements
+
+from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, digest
+from taskforge.effects.issues import (
+    EnvironmentSetupFailed,
+    Hold,
+    OutputBudgetExhausted,
+    Restart,
+    Transient,
+    describe_exception,
+)
+from taskforge.resources.execution import Notify, retry_effect
+
+
+@dataclass(frozen=True, slots=True)
+class CommandResult:
+    exit_code: int
+    stdout: str
+    stderr: str
+    wall: float
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RunCommand(Event[CommandResult]):
+    cmd: str
+    timeout: float
+
+
+@dataclass(frozen=True, slots=True)
+class WriteFile(Event[None]):
+    path: PurePosixPath
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class WriteFiles(Event[None]):
+    files: tuple[tuple[PurePosixPath, bytes], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ReadFile(Event[bytes]):
+    path: PurePosixPath
+    offset: int = 0
+    limit: int | None = None
+
+
+class Env(Protocol):
+    def fingerprint(self) -> Fingerprint: ...
+    async def run(self, cmd: str, *, timeout: float) -> CommandResult: ...
+    async def read(self, path: PurePosixPath, *, offset: int = 0, limit: int | None = None) -> bytes: ...
+    async def write(self, path: PurePosixPath, data: bytes) -> None: ...
+    async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None: ...
+    async def close(self) -> None: ...
+
+
+class EnvFactory(Protocol):
+    """Start an environment; ``resources`` are installed before its setup commands run, as RolloutEngine does."""
+
+    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env: ...
+
+
+def _stable(result: CommandResult) -> tuple[str, ...]:
+    return str(result.exit_code), result.stdout, result.stderr
+
+
+class _RecordedEnv(Env):
+    def __init__(self, image: str, notify: Notify) -> None:
+        self.digest = digest((image,))
+        self.notify = notify
+        self.closed = False
+
+    @override
+    def fingerprint(self) -> Fingerprint:
+        return Fingerprint("env", self.digest, ReplayPolicy.REEXECUTE)
+
+    def _record_command(self, cmd: str, timeout: float, result: CommandResult) -> None:
+        self.digest = digest((self.digest, "command", cmd, float(timeout), *_stable(result)))
+
+    def _record_write(self, path: PurePosixPath, data: bytes) -> None:
+        self.digest = digest((self.digest, "write", str(path), digest(data)))
+
+    @override
+    async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
+        for path, data in files:
+            await self.write(path, data)
+
+    def _check_open(self) -> None:
+        if self.closed:
+            raise Restart("Environment is closed")
+
+    @override
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
+    if isinstance(error, MachineOutputLimitExceeded):
+        return OutputBudgetExhausted("output budget exhausted")
+    if isinstance(error, MachineTerminated):
+        kind = Hold if isinstance(error, MachineResourceExhausted) else Restart
+        return kind(f"environment terminated: {error}")
+    return Transient(str(error))
+
+
+class ShellboxEnv(_RecordedEnv):
+    """An owned Shellbox machine; nonzero command exits remain ordinary results."""
+
+    def __init__(
+        self, machine: Machine, image: str, notify: Notify, owned: AsyncExitStack, workdir: str = DEFAULT_MACHINE_WORKDIR
+    ) -> None:
+        self.machine, self.owned = machine, owned
+        self.workdir = PurePosixPath(workdir)
+        super().__init__(image, notify)
+
+    @asynccontextmanager
+    async def _operation(self, path: PurePosixPath | None = None) -> AsyncIterator[None]:
+        self._check_open()
+        try:
+            yield
+        except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
+            raise _machine_issue(error) from error
+        except CommandOutcomeUnknown as error:
+            # Retrying in place could run the command twice; a stage replay issues it once on a fresh machine.
+            # That is safe only for roles without network: one that can mutate an external service needs a
+            # durable command identity, or a hold on an unknown outcome.
+            raise Restart(f"command outcome unknown: {error}") from error
+        except GuestHelperFailed as error:
+            raise Hold(f"environment helper failed: {describe_exception(error)}") from error
+        except (TimeoutError, ConnectionError) as error:
+            raise Transient("Environment operation did not resolve") from error
+        except GuestPathError as error:
+            # Report the guest's errno against the path the caller asked for.
+            if error.errno is None:
+                raise
+            raise OSError(error.errno, os.strerror(error.errno), str(path or error.filename)) from error
+        except OSError as error:
+            # Any other OS error is the host's own I/O, such as staging a transfer, never the caller's path.
+            raise Hold(f"environment host I/O failed: {describe_exception(error)}") from error
+
+    @override
+    async def run(self, cmd: str, *, timeout: float) -> CommandResult:
+        started = time.monotonic()
+        command = Command(("sh", "-c", cmd), timeout=timeout)
+        async with self._operation():
+            result = await self.machine.run(command)
+        elapsed = time.monotonic() - started
+        code = 124 if result.reason == ExitReason.TIMED_OUT else result.exit_code
+        if code is None:
+            raise Hold("environment terminated: command ended without an exit status")
+        value = CommandResult(
+            code,
+            result.stdout.decode(errors="replace"),
+            result.stderr.decode(errors="replace"),
+            elapsed,
+            result.stdout_truncated or result.stderr_truncated,
+        )
+        self._record_command(cmd, timeout, value)
+        return value
+
+    @override
+    async def read(self, path: PurePosixPath, *, offset: int = 0, limit: int | None = None) -> bytes:
+        if offset < 0 or (limit is not None and limit < 0):
+            raise ValueError("offset and limit must be nonnegative")
+        async with self._operation(path):
+            with TemporaryDirectory() as directory:
+                target, source = Path(directory) / "file", str(self.workdir / path)
+                await self.machine.download_file(source, target)
+                with target.open("rb") as source:
+                    source.seek(offset)
+                    return source.read() if limit is None else source.read(limit)
+
+    @override
+    async def write(self, path: PurePosixPath, data: bytes) -> None:
+        async with self._operation(path):
+            await self.machine.upload_files([(str(self.workdir / path), data)])
+        self._record_write(path, data)
+
+    @override
+    async def write_many(self, files: Sequence[tuple[PurePosixPath, bytes]]) -> None:
+        async with self._operation():
+            await self.machine.upload_files([(str(self.workdir / path), data) for path, data in files])
+        for path, data in files:
+            self._record_write(path, data)
+
+    @override
+    async def close(self) -> None:
+        await super().close()
+        await self.owned.aclose()
+
+
+@dataclass(frozen=True, slots=True)
+class ShellboxEnvFactory(EnvFactory):
+    """Open a task environment with its resources and setup commands applied."""
+
+    machines: ShellboxContext
+    runtime: MachineRuntimeSpec
+    cleanup_timeout: float
+    notify: Notify
+
+    @override
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+    ) -> ShellboxEnv:
+        owned = AsyncExitStack()
+        try:
+            machine = await owned.enter_async_context(
+                prepare_machine(
+                    requirements, resources, self.machines, self.runtime, cleanup_timeout=self.cleanup_timeout
+                )
+            )
+        except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
+            raise _machine_issue(error) from error
+        except (TimeoutError, ConnectionError) as error:
+            raise Transient("Environment startup did not resolve") from error
+        except MachineSetupError as error:
+            raise EnvironmentSetupFailed(str(error)) from error
+        image = digest((requirements, self.runtime))
+        return ShellboxEnv(machine, image, self.notify, owned, requirements.working_directory or DEFAULT_MACHINE_WORKDIR)
+
+
+@dataclass(frozen=True, slots=True)
+class FakeCommand:
+    result: CommandResult
+    writes: Mapping[PurePosixPath, bytes]
+
+
+class FakeEnv(_RecordedEnv):
+    """An in-memory filesystem and explicitly scripted shell effects, without a shell parser."""
+
+    def __init__(self, image: str, commands: Mapping[str, FakeCommand | Transient | Restart], notify: Notify) -> None:
+        super().__init__(image, notify)
+        self.commands = commands
+        self.files: dict[PurePosixPath, bytes] = {}
+
+    @override
+    async def run(self, cmd: str, *, timeout: float) -> CommandResult:
+        self._check_open()
+        scripted = self.commands.get(cmd)
+        if scripted is None:
+            raise ValueError(f"Unscripted fake command: {cmd}")
+        if isinstance(scripted, Transient | Restart):
+            raise scripted
+        self.files.update(scripted.writes)
+        self._record_command(cmd, timeout, scripted.result)
+        return scripted.result
+
+    @override
+    async def read(self, path: PurePosixPath, *, offset: int = 0, limit: int | None = None) -> bytes:
+        self._check_open()
+        if offset < 0 or (limit is not None and limit < 0):
+            raise ValueError("offset and limit must be nonnegative")
+        try:
+            return self.files[path][offset : None if limit is None else offset + limit]
+        except KeyError as error:
+            raise FileNotFoundError(errno.ENOENT, "No such file", str(path)) from error
+
+    @override
+    async def write(self, path: PurePosixPath, data: bytes) -> None:
+        self._check_open()
+        self.files[path] = data
+        self._record_write(path, data)
+
+
+async def run_command(event: RunCommand, env: Env, *, notify: Notify) -> CommandResult:
+    return await retry_effect(event, lambda: env.run(event.cmd, timeout=event.timeout), notify)
+
+
+async def write_file(event: WriteFile, env: Env, *, notify: Notify) -> None:
+    await retry_effect(event, lambda: env.write(event.path, event.data), notify)
+
+
+async def write_files(event: WriteFiles, env: Env, *, notify: Notify) -> None:
+    await retry_effect(event, lambda: env.write_many(event.files), notify)
+
+
+async def read_file(event: ReadFile, env: Env, *, notify: Notify) -> bytes:
+    return await retry_effect(event, lambda: env.read(event.path, offset=event.offset, limit=event.limit), notify)

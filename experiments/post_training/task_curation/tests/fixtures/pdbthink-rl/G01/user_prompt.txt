@@ -1,0 +1,68 @@
+A single molecular structure is supplied.
+
+The structure appears below in PDB format. It includes coordinate records only: no header, annotation, connectivity or secondary-structure records are present; hydrogens have been removed and B-factors are zero.
+
+The coordinates have undergone a rigid rotation and translation; distances and angles remain unchanged.
+
+Structure:
+ATOM      1  N   ALA P  43     -12.000   1.730   0.466  1.00  0.00           N
+ATOM      2  CA  ALA P  43     -11.446   0.704   1.343  1.00  0.00           C
+ATOM      3  C   ALA P  43      -9.912   0.708   1.324  1.00  0.00           C
+ATOM      4  O   ALA P  43      -9.296   1.706   1.702  1.00  0.00           O
+ATOM      5  CB  ALA P  43     -11.989  -0.642   0.967  1.00  0.00           C
+ATOM      6  N   GLY P  44      -9.294  -0.388   0.885  1.00  0.00           N
+ATOM      7  CA  GLY P  44      -7.844  -0.481   0.889  1.00  0.00           C
+ATOM      8  C   GLY P  44      -7.137  -0.099  -0.404  1.00  0.00           C
+ATOM      9  O   GLY P  44      -7.437  -0.630  -1.457  1.00  0.00           O
+ATOM     10  N   SEP P  45      -6.195   0.839  -0.321  1.00  0.00           N
+ATOM     11  CA  SEP P  45      -5.334   1.190  -1.449  1.00  0.00           C
+ATOM     12  CB  SEP P  45      -4.952   2.676  -1.361  1.00  0.00           C
+ATOM     13  OG  SEP P  45      -4.215   2.871  -0.162  1.00  0.00           O
+ATOM     14  C   SEP P  45      -4.077   0.325  -1.387  1.00  0.00           C
+ATOM     15  O   SEP P  45      -3.913  -0.449  -0.445  1.00  0.00           O
+ATOM     16  P   SEP P  45      -3.915   4.397   0.240  1.00  0.00           P
+ATOM     17  O1P SEP P  45      -5.280   5.086   0.562  1.00  0.00           O
+ATOM     18  O2P SEP P  45      -3.009   4.244   1.546  1.00  0.00           O
+ATOM     19  O3P SEP P  45      -3.131   5.076  -0.934  1.00  0.00           O
+ATOM     20  N   ILE P  46      -3.186   0.457  -2.370  1.00  0.00           N
+ATOM     21  CA  ILE P  46      -1.904  -0.244  -2.347  1.00  0.00           C
+ATOM     22  C   ILE P  46      -1.195   0.088  -1.033  1.00  0.00           C
+ATOM     23  O   ILE P  46      -0.970   1.260  -0.739  1.00  0.00           O
+ATOM     24  CB  ILE P  46      -1.010   0.163  -3.551  1.00  0.00           C
+ATOM     25  CG1 ILE P  46      -1.532  -0.434  -4.857  1.00  0.00           C
+ATOM     26  CG2 ILE P  46       0.457  -0.256  -3.308  1.00  0.00           C
+ATOM     27  CD1 ILE P  46      -1.262  -1.939  -5.015  1.00  0.00           C
+ATOM     28  N   PRO P  47      -0.859  -0.920  -0.223  1.00  0.00           N
+ATOM     29  CA  PRO P  47      -0.147  -0.606   1.031  1.00  0.00           C
+ATOM     30  C   PRO P  47       1.135   0.177   0.803  1.00  0.00           C
+ATOM     31  O   PRO P  47       1.317   1.256   1.387  1.00  0.00           O
+ATOM     32  CB  PRO P  47       0.095  -1.983   1.677  1.00  0.00           C
+ATOM     33  CG  PRO P  47      -0.754  -2.954   0.932  1.00  0.00           C
+ATOM     34  CD  PRO P  47      -1.199  -2.350  -0.362  1.00  0.00           C
+ATOM     35  N   GLY P  48       2.020  -0.330  -0.048  1.00  0.00           N
+ATOM     36  CA  GLY P  48       3.184   0.415  -0.478  1.00  0.00           C
+ATOM     37  C   GLY P  48       4.112   0.884   0.624  1.00  0.00           C
+ATOM     38  O   GLY P  48       4.828   1.875   0.449  1.00  0.00           O
+ATOM     39  N   ARG P  49       4.119   0.180   1.755  1.00  0.00           N
+ATOM     40  CA  ARG P  49       4.957   0.533   2.893  1.00  0.00           C
+ATOM     41  C   ARG P  49       6.295  -0.191   2.904  1.00  0.00           C
+ATOM     42  O   ARG P  49       7.179   0.196   3.676  1.00  0.00           O
+ATOM     43  CB  ARG P  49       4.231   0.224   4.208  1.00  0.00           C
+ATOM     44  N   ARG P  50       6.462  -1.231   2.091  1.00  0.00           N
+ATOM     45  CA  ARG P  50       7.667  -2.049   2.099  1.00  0.00           C
+ATOM     46  C   ARG P  50       8.180  -2.186   0.674  1.00  0.00           C
+ATOM     47  O   ARG P  50       7.428  -2.592  -0.218  1.00  0.00           O
+ATOM     48  CB  ARG P  50       7.371  -3.434   2.686  1.00  0.00           C
+ATOM     49  N   SER P  51       9.452  -1.847   0.465  1.00  0.00           N
+ATOM     50  CA  SER P  51      10.064  -1.876  -0.866  1.00  0.00           C
+ATOM     51  C   SER P  51       9.887  -3.230  -1.540  1.00  0.00           C
+ATOM     52  O   SER P  51      10.393  -3.452  -2.640  1.00  0.00           O
+ATOM     53  CB  SER P  51      11.551  -1.547  -0.790  1.00  0.00           C
+ATOM     54  OG  SER P  51      12.010  -0.916  -1.970  1.00  0.00           O
+TER      55      SER P  51
+END
+
+Question prompt: Give the distance from P:A43:CB to P:I46:CB, measured in Angstrom.
+
+Output the distance in Angstrom rounded to two decimal places.
+Example: FINAL: 3.42

@@ -11,7 +11,7 @@ no authorized network, so nothing dials it directly.
 The component owns the instance, one database per name, and one Secret Manager secret *shell*
 per native database user. It never creates the SQL users or holds their passwords: a password
 passed to Pulumi would land in stack state. Users and secret values are set out-of-band with
-`gcloud` (see infra/cloudsql/README.md), and the secret shells created here are what a consumer
+`gcloud`, and the secret shells created here are what a consumer
 mounts and reads.
 
 Exposes ``connection_name`` (project:region:instance, the connector target) and ``public_ip``.

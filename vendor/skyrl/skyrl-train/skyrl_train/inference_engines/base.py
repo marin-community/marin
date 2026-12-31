@@ -66,6 +66,7 @@ class InferenceEngineInput(TypedDict):
     # Per-sample Responses-API options (tools, parallel_tool_calls, etc.) that
     # require the serving backend's resolved chat renderer.
     chat_completion_params: NotRequired[List[Dict[str, Any]]]
+    submission_schemas: NotRequired[List[Dict[str, Any] | None]]
     # Preserve sampled tokens when the backend re-renders a structured assistant turn.
     chat_continuations: NotRequired[List[ChatContinuation | None]]
     # The request window, including the backend-rendered prompt and new tokens.
@@ -176,7 +177,7 @@ class InferenceEngineInterface(ABC):
 
     @abstractmethod
     async def init_weight_update_communicator(
-        self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
+        self, master_addr, master_port, rank_offset, world_size, group_name, backend
     ):
         raise NotImplementedError()
 

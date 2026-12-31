@@ -1,0 +1,85 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""When Iris task attempts held their job's chips, read from the controller mirror on the hub.
+
+A task attempt holds its job's chips from its ``started_at`` to its ``finished_at``. An unfinished
+attempt counts through the end of the range if it wrote an ``iris.task`` usage sample within
+``ATTEMPT_LIVE_SAMPLE_MS`` before the range end. A worker that dies can leave an attempt without a
+finish time. Unfinished attempts without a recent sample are excluded for the entire range,
+including during gaps in cluster sample forwarding. Samples carry no submission, and
+``(task_id, attempt_id)`` repeats when a job name is reused, so an unfinished attempt claims a
+sample only if no later-started attempt of the lookback has the same ``(cluster, task_id, attempt_id)``.
+
+Each controller row's newest copy by ``(ts, seq)`` counts. A caller may bound how far before the range
+rows are read; Iris writes a job's config once, at submit, and an attempt's row only when it changes, so
+a job submitted or an attempt last changed before that bound is missed.
+"""
+
+from config import FINELOG_HUB_CLUSTER
+from vllm_observability import sql_string, sql_values
+
+# The CoreWeave node agent samples about every 60.7 s and GCP workers every 5 s.
+ATTEMPT_LIVE_SAMPLE_MS = 10 * 60 * 1000
+
+# A job name can be submitted again; the submission time tells the submissions apart.
+JOB_KEY = '"cluster", job_id, submitted_at_ms'
+# A resubmitted job reuses its task ids and attempt ids.
+_ATTEMPT_KEY = '"cluster", task_id, submitted_at_ms, attempt_id'
+# An attempt with no finish time in these states may still be running; in any other it ended unrecorded.
+_RUNNING_STATES = ("TASK_STATE_ASSIGNED", "TASK_STATE_BUILDING", "TASK_STATE_RUNNING")
+# iris.task rows the hub's own cluster writes carry an empty cluster; the controller rows name it.
+ROW_CLUSTER = f"COALESCE(NULLIF(\"cluster\", ''), {sql_string(FINELOG_HUB_CLUSTER)})"
+
+
+def lookback_sql(start_ms: int, end_ms: int, lookback_ms: int | None) -> str:
+    """Controller rows written before the range end, and within ``lookback_ms`` before its start if given."""
+    upper = f"ts < to_timestamp_millis({end_ms})"
+    if lookback_ms is None:
+        return upper
+    return f"ts >= to_timestamp_millis({start_ms - lookback_ms}) AND {upper}"
+
+
+def newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
+    """Return SQL selecting each controller key's newest row within ``where``."""
+    return f"""
+    SELECT {key}, {columns} FROM (
+        SELECT {key}, {columns},
+               row_number() OVER (PARTITION BY {key} ORDER BY ts DESC, seq DESC) AS rn
+        FROM "{table}" WHERE {where}) WHERE rn = 1"""
+
+
+def held_attempts_sql(attempt_where: str, sample_where: str, start_ms: int, end_ms: int, lookback_ms: int | None) -> str:
+    """Return SQL giving each attempt's ``(cluster, job_id, submitted_at_ms, started, ended)``, clipped to the range.
+
+    ``attempt_where`` narrows the attempt rows and ``sample_where`` the ``iris.task`` samples, both on
+    top of the lookback (see ``lookback_sql``) and live-sample windows. Attempts that held nothing in
+    the range are left out.
+    """
+    return f"""
+    SELECT "cluster", job_id, submitted_at_ms, started, ended FROM (
+        SELECT a."cluster", a.job_id, a.submitted_at_ms,
+               greatest(a.started_at, to_timestamp_millis({start_ms})) AS started,
+               least(COALESCE(a.finished_at, to_timestamp_millis({end_ms})), to_timestamp_millis({end_ms})) AS ended
+        FROM (
+            SELECT *, row_number() OVER (
+                PARTITION BY "cluster", task_id, attempt_id ORDER BY started_at DESC NULLS LAST, submitted_at_ms DESC
+            ) AS recency
+            FROM ({
+        newest_rows_sql(
+            "iris.controller_db__task_attempts",
+            _ATTEMPT_KEY,
+            "job_id, started_at, finished_at, state",
+            f"{lookback_sql(start_ms, end_ms, lookback_ms)} AND {attempt_where}",
+        )
+    })
+        ) a
+        LEFT JOIN (
+            SELECT DISTINCT {ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
+            WHERE ts >= to_timestamp_millis({end_ms - ATTEMPT_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
+              AND {sample_where}
+        ) l USING ("cluster", task_id, attempt_id)
+        WHERE a.started_at IS NOT NULL
+          AND (a.finished_at IS NOT NULL
+               OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL AND a.recency = 1))
+    ) WHERE started < ended"""

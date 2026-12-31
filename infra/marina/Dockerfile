@@ -1,7 +1,8 @@
 # Build context is the repository root; application packages are released separately.
 FROM python:3.12-slim AS build
 ENV PYTHONUNBUFFERED=1
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+# uv needs git to fetch the git-sourced packages in uv.lock.
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential git \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /bin/uv
 # The workspace lives at /app: rigging resolves the repo-root config/ directory by walking up
@@ -50,8 +51,12 @@ RUN python -m marina.model_cache
 FROM python:3.12-slim AS runtime
 ENV PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
-    FASTEMBED_CACHE_PATH=/app/models
+    FASTEMBED_CACHE_PATH=/app/models \
+    HOME=/home/marina
+RUN groupadd --gid 10001 --system marina \
+    && useradd --uid 10001 --gid 10001 --system --create-home --home-dir /home/marina --shell /usr/sbin/nologin marina
 WORKDIR /app
 COPY --from=build /bin/uv /bin/uv
-COPY --from=build /app /app
+COPY --from=build --chown=10001:10001 /app /app
+USER 10001:10001
 CMD ["marina", "serve"]

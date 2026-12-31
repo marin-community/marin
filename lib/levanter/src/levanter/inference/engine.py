@@ -1,12 +1,13 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Callable
 import dataclasses
 import functools
 import logging
 import os
 import time
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
@@ -22,27 +23,23 @@ from haliax import NamedArray
 from haliax.jax_utils import is_jax_array_like
 from haliax.partitioning import ResourceMapping
 
-from jax.sharding import NamedSharding, PartitionSpec
-
 import levanter.tracker
 from levanter.compat.hf_generation_config import stop_token_ids
 from levanter.inference.jit_scheduler import (
     DecodeState,
     FinishReason,
+    _CapturedRoutes,
     SeqDecodingParams,
     TokenQueue,
-    _CapturedRoutes,
     _DecodeOutputs,
 )
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.utils import INVALID, is_valid
-from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import PageCache
 from levanter.layers.sampler import LogprobMode, Sampler
 from levanter.models.lm_model import LmHeadModel
 from levanter.models.snowball import SnowballLMHeadModel
-from levanter.tokenizers import MarinTokenizer
 from levanter.utils.jax_utils import estimated_free_device_memory, sharded_tree_size
 
 logger = logging.getLogger(__name__)
@@ -248,6 +245,22 @@ def _infer_max_pages_from_hbm(
 
 
 @dataclass(frozen=True)
+class _KvPageReservation:
+    """Budget the KV pages a request can need before the scheduler admits it.
+
+    The request reserves full prompt pages once while any choice is active. Each
+    live choice budgets its own partial prompt page, if any, and its continuation
+    pages through the decode limit. A finished choice gives back its private budget.
+    """
+
+    shared: int
+    per_choice: int
+
+    def total(self, choices: int) -> int:
+        return self.shared + choices * self.per_choice
+
+
+@dataclass(frozen=True)
 class Request:
     """A request for generation of a single sequence."""
 
@@ -324,6 +337,19 @@ class GenState(eqx.Module):
         return new_state, child_local_id  # type: ignore
 
 
+def _copy_clone_cache(cache: PageCache, decode_state: DecodeState, source, target, length) -> PageCache:
+    page_size = decode_state.page_table.page_size
+
+    def copy_partial_page(cache):
+        last_page = length // page_size
+        source_page = decode_state.sequences.page_indices["seq", source, "page", last_page].scalar()
+        target_page = decode_state.sequences.page_indices["seq", target, "page", last_page].scalar()
+        return cache.copy_page(source_page, target_page)
+
+    cache = jax.lax.cond(length % page_size != 0, copy_partial_page, lambda cache: cache, cache)
+    return cache.copy_sequence(source, target)
+
+
 @functools.partial(jax.jit, donate_argnums=0)
 def _clone_sequence(
     state,
@@ -361,19 +387,8 @@ def _clone_sequence(
 
     decode_state = decode_state.clone_pages_from(parent_local_id, child_local_id)
 
-    page_size = decode_state.page_table.page_size
     src_len = decode_state.seq_lens["seq", parent_local_id].scalar()
-
-    def _copy(_):
-        last_idx = (src_len + page_size - 1) // page_size - 1
-        src_page = decode_state.sequences.page_indices["seq", parent_local_id, "page", last_idx].scalar()
-        dst_page = decode_state.sequences.page_indices["seq", child_local_id, "page", last_idx].scalar()
-        return state.cache.copy_page(src_page, dst_page)
-
-    def _identity(_):
-        return state.cache
-
-    cache = jax.lax.cond((src_len % page_size != 0) & (src_len > 0), _copy, _identity, None)
+    cache = _copy_clone_cache(state.cache, decode_state, parent_local_id, child_local_id, src_len)
 
     new_state = dataclasses.replace(state, decode_state=decode_state, cache=cache)
     return new_state, child_local_id
@@ -389,6 +404,7 @@ class PrefillWork(eqx.Module):
     prompt_tokens: ht.i32[NamedArray, "seq position"]  # type: ignore[name-defined]
     prompt_lengths: ht.i32[NamedArray, "seq"]  # type: ignore[name-defined]
     seq_params: SeqDecodingParams
+    has_clones: jax.Array
 
 
 def _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices):
@@ -406,19 +422,6 @@ def _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices):
         new_axis=pos_ids.resolve_axis("position").resize(max_sample_indices),
     )[0]
     return sample_indices
-
-
-def _gather_logits(logits: NamedArray, indices: NamedArray) -> NamedArray:
-    """Gather only sampling rows, replicated for vocabulary-wide sampling."""
-    logits = logits.rearrange(("position", ...))
-    sharding = named_sharding_of(logits.array)
-    out_sharding = None
-    if sharding is not None and not sharding.mesh.empty:
-        # The sampler sorts across the vocabulary for nucleus sampling. Gather after
-        # selecting rows so prefill does not replicate every token's vocabulary logits.
-        out_sharding = NamedSharding(sharding.mesh, PartitionSpec())
-    values = logits.array.at[indices.array].get(out_sharding=out_sharding)
-    return hax.named(values, (*indices.axes, *logits.axes[1:]))
 
 
 def _route_dtype(model: SnowballLMHeadModel) -> jnp.dtype:
@@ -443,13 +446,13 @@ def _decode_for_sampling(
     routes: _CapturedRoutes | None,
 ) -> tuple[NamedArray, PageCache, _CapturedRoutes | None]:
     if routes is None:
-        logits, cache = model.decode(tokens, cache, binfo, positions)
-        return _gather_logits(logits, sample_indices), cache, None
+        logits, cache = model.decode(tokens, cache, binfo, positions, logit_positions=sample_indices)
+        return logits, cache, None
     if not isinstance(model, SnowballLMHeadModel):
         raise ValueError("Expert route capture requires a Snowball model")
     result = model.decode_with_routes(tokens, cache, binfo, positions, sample_indices=sample_indices)
     assert result.routes is not None
-    routes = routes.append(result.routes.expert_ids, slots, positions, binfo.num_new_tokens)
+    routes = routes.append(result.routes, slots, positions, binfo.num_new_tokens)
     return result.logits, result.cache, routes
 
 
@@ -458,8 +461,10 @@ def _prefill_kernel(
     model: LmHeadModel,
     sampler: Sampler,
     queue: TokenQueue,
-    binfo: PageBatchInfo,
+    batch_info: PageBatchInfo,
     max_seqs_in_prefill: int,  # static
+    *,
+    has_clones: jax.Array,
     capture_routes: bool = False,
 ) -> tuple[GenState, _DecodeOutputs]:
     """Run prefill using a fresh, local token queue. Newly sampled tokens are enqueued to the main decode queue via update_tokens."""
@@ -483,8 +488,9 @@ def _prefill_kernel(
     # )
     route_buffer = _capture_buffer(model, tokens.size) if capture_routes else None
     logits_at_samples, cache, routes = _decode_for_sampling(
-        model, gen_state.cache, binfo, tokens, pos_ids, slot_ids, sample_indices, route_buffer
+        model, gen_state.cache, batch_info, tokens, pos_ids, slot_ids, sample_indices, route_buffer
     )
+    logits_at_samples = hax.shard(logits_at_samples, {})
 
     num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
     # jax.debug.print(
@@ -506,7 +512,9 @@ def _prefill_kernel(
     temps = decode_state.temperature["seq", new_slot_ids]
     top_ps = decode_state.top_p["seq", new_slot_ids]
 
-    new_tokens, log_probs = hax.vmap(sampler, "position")(logits_at_samples, temps, top_ps=top_ps, key=prng_keys)
+    new_tokens, log_probs = sampler.sample_positions(
+        logits_at_samples, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
+    )
 
     # Update decode_state (also enqueues into the main decode queue)
     decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
@@ -520,16 +528,19 @@ def _prefill_kernel(
     outputs = outputs.append(new_tokens, new_slot_ids, log_probs, num_new_tokens, decode_state.finish_reasons)
     gen_state = dataclasses.replace(gen_state, cache=cache, decode_state=decode_state)
 
-    # If clone targets specified, sample alternative tokens for clones using the same logits slice
-    if decode_state.clone_sources is not None:
-        gen_state, outputs = _handle_clones(
-            gen_state,
+    def sample_clones(state_and_outputs):
+        state, prefill_outputs = state_and_outputs
+        return _handle_clones(
+            state,
             logits_at_samples,
             new_slot_ids,
             new_pos_ids,
             sampler,
-            outputs,
+            prefill_outputs,
         )
+
+    gen_state, outputs = jax.lax.cond(has_clones, sample_clones, lambda result: result, (gen_state, outputs))
+    outputs = dataclasses.replace(outputs, routes=routes)
 
     # Device-side release of finished sequences (jit-safe)
     # jax.debug.print("[_run_prefill] output_tokens={} output_slots={}", outputs.tokens, outputs.slot_ids)
@@ -539,7 +550,7 @@ def _prefill_kernel(
     #     size=outputs.num_tokens,
     #     queued=gen_state.decode_state.num_queued_tokens,
     # )
-    return gen_state, dataclasses.replace(outputs, routes=routes)
+    return gen_state, outputs
 
 
 def _seq_params_from_work(work: PrefillWork, idx: int) -> SeqDecodingParams:
@@ -556,7 +567,6 @@ def _seq_params_from_work(work: PrefillWork, idx: int) -> SeqDecodingParams:
 
 def _apply_prefill_work(gen_state: GenState, work: PrefillWork) -> tuple[GenState, PageBatchInfo]:
     num_new = work.new_num_seqs.astype(jnp.int32)
-    max_slots = work.new_slot_ids.array.shape[0]
 
     def primary(i: int, state: GenState) -> GenState:
         slot = work.new_slot_ids.array[i]
@@ -573,7 +583,7 @@ def _apply_prefill_work(gen_state: GenState, work: PrefillWork) -> tuple[GenStat
             )
             return dataclasses.replace(gs, decode_state=decode_state)
 
-        is_primary = (i < num_new) & is_valid(slot) & ~is_valid(work.clone_targets.array[i])
+        is_primary = is_valid(slot) & ~is_valid(work.clone_targets.array[i])
         return jax.lax.cond(is_primary, assign, lambda gs: gs, state)
 
     def clone(i: int, state: GenState) -> GenState:
@@ -584,16 +594,18 @@ def _apply_prefill_work(gen_state: GenState, work: PrefillWork) -> tuple[GenStat
             cloned, _ = gs.clone_sequence(parent, child_local_id=slot, seq_params=_seq_params_from_work(work, i))
             return cloned
 
-        is_clone = (i < num_new) & is_valid(slot) & is_valid(parent)
+        is_clone = is_valid(slot) & is_valid(parent)
         return jax.lax.cond(is_clone, assign, lambda gs: gs, state)
 
-    gen_state = jax.lax.fori_loop(0, max_slots, primary, gen_state)
+    gen_state = jax.lax.fori_loop(0, num_new, primary, gen_state)
     # Full prefix pages must exist before cloning, so parent prefill fills the shared pages.
-    decode_state, binfo = gen_state.decode_state.allocate_for_seq(
+    decode_state, batch_info = gen_state.decode_state.allocate_for_seq(
         token_slot_ids=work.queue.queued_slot_ids, token_pos_ids=work.queue.queued_pos_ids
     )
     gen_state = dataclasses.replace(gen_state, decode_state=decode_state)
-    return jax.lax.fori_loop(0, max_slots, clone, gen_state), binfo
+    clone_scan_end = jnp.where(work.has_clones, num_new, 0)
+    gen_state = jax.lax.fori_loop(0, clone_scan_end, clone, gen_state)
+    return gen_state, batch_info
 
 
 @functools.partial(jax.jit, donate_argnums=0, static_argnames=("max_seqs_in_prefill", "capture_routes"))
@@ -605,8 +617,17 @@ def _run_prefill(
     max_seqs_in_prefill: int,
     capture_routes: bool = False,
 ) -> tuple[GenState, _DecodeOutputs]:
-    gen_state, binfo = _apply_prefill_work(gen_state, work)
-    return _prefill_kernel(gen_state, model, sampler, work.queue, binfo, max_seqs_in_prefill, capture_routes)
+    gen_state, batch_info = _apply_prefill_work(gen_state, work)
+    return _prefill_kernel(
+        gen_state,
+        model,
+        sampler,
+        work.queue,
+        batch_info,
+        max_seqs_in_prefill,
+        has_clones=work.has_clones,
+        capture_routes=capture_routes,
+    )
 
 
 def _handle_clones(
@@ -667,7 +688,7 @@ def _handle_clones(
     tgt_ids = selected_safe
     src_pos = source_indices["seq", selected_safe]
     src_ids = slot_ids["position", src_pos]
-    logits_this_time = _gather_logits(logits, src_pos)
+    logits_this_time = logits["position", src_pos]
     pos_ids_this_time = pos_ids["position", src_pos]
 
     # Sample clones from the same boundary logits as their sources
@@ -675,37 +696,21 @@ def _handle_clones(
     top_ps = gen_state.decode_state.top_p["seq", tgt_ids]
     prng_keys = gen_state.decode_state.prng_keys_for(tgt_ids, pos_ids_this_time)
 
-    new_tokens, log_probs = hax.vmap(sampler, "position")(logits_this_time, temps, top_ps=top_ps, key=prng_keys)
+    new_tokens, log_probs = sampler.sample_positions(
+        logits_this_time, temps, top_ps=top_ps, num_samples=num_new, key=prng_keys
+    )
 
     # update page table and cache for the clone targets
     decode_state = gen_state.decode_state
     cache = gen_state.cache
-    size = decode_state.sequences.page_size
 
-    def copy_pages_for_updated_seq(
-        i,
-        state: tuple[DecodeState, PageCache],
-    ) -> tuple[DecodeState, PageCache]:
-        decode_state, cache = state
-        src_slot_id = src_ids["position", i].scalar()
-        dst_slot_id = tgt_ids["position", i].scalar()
+    def copy_prefilled_cache(i, cache):
+        source = src_ids["position", i].scalar()
+        target = tgt_ids["position", i].scalar()
+        length = decode_state.seq_lens["seq", target].scalar()
+        return _copy_clone_cache(cache, decode_state, source, target, length)
 
-        src_len = decode_state.seq_lens["seq", dst_slot_id].scalar()
-        used_pages = (src_len + size - 1) // size
-        last_idx = jnp.maximum(used_pages - 1, 0)
-
-        def _copy(_):
-            src_page = decode_state.sequences.page_indices["seq", src_slot_id, "page", last_idx].scalar()
-            dst_page = decode_state.sequences.page_indices["seq", dst_slot_id, "page", last_idx].scalar()
-            return cache.copy_page(src_page, dst_page)
-
-        def _identity(_):
-            return cache
-
-        cache = jax.lax.cond((src_len % size != 0) & (src_len > 0), _copy, _identity, None)
-        return decode_state, cache
-
-    decode_state, cache = jax.lax.fori_loop(0, num_new, copy_pages_for_updated_seq, (decode_state, cache))
+    cache = jax.lax.fori_loop(0, num_new, copy_prefilled_cache, cache)
 
     # Enqueue/update tokens for the clone targets (only the first num_new entries will be used)
     decode_state = decode_state.update_tokens(new_tokens, tgt_ids, log_probs, num_new)
@@ -765,10 +770,12 @@ def _run_generation_loop(
         sample_indices = _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices)
 
         # Decode logits and sample new tokens
+        binfo = dataclasses.replace(binfo, is_decode=True)
         logits_at_samples, cache, routes = _decode_for_sampling(
             model, gen_state.cache, binfo, tokens, pos_ids, slot_ids, sample_indices, outputs.routes
         )
         outputs = dataclasses.replace(outputs, routes=routes)
+        logits_at_samples = hax.shard(logits_at_samples, {})
 
         num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
         new_slot_ids = slot_ids["position", sample_indices]
@@ -778,7 +785,9 @@ def _run_generation_loop(
         temps = decode_state.temperature["seq", new_slot_ids]
         top_ps = decode_state.top_p["seq", new_slot_ids]
 
-        new_tokens, log_probs = hax.vmap(sampler, "position")(logits_at_samples, temps, top_ps=top_ps, key=prng_keys)
+        new_tokens, log_probs = sampler.sample_positions(
+            logits_at_samples, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
+        )
 
         # Update decode state with the freshly sampled tokens (also enqueues them)
         decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
@@ -894,7 +903,7 @@ class InferenceEngine:
         self,
         *,
         model: LmHeadModel,
-        tokenizer: MarinTokenizer | None,
+        tokenizer,
         cache: PageCache,
         decode_state: DecodeState,
         sampler: Sampler,
@@ -937,7 +946,7 @@ class InferenceEngine:
     def from_model_with_config(
         cls,
         model: LmHeadModel,
-        tokenizer: MarinTokenizer | None,
+        tokenizer,
         config: InferenceEngineConfig,
         axis_resources: ResourceMapping | None = None,
     ) -> "InferenceEngine":
@@ -989,13 +998,18 @@ class InferenceEngine:
         """Score a token sequence under this engine's model."""
         return score_token_sequence_logprobs(self.model, token_ids, top_k)
 
-    def _prefill_batch(self, batch: Sequence[Request], capture_routes: bool = False) -> _DecodeOutputs | None:
-        """Admit a batch from the head of the queue that fits in free slots/pages.
+    def _prefill_batch(
+        self, batch: Sequence[Request], page_requirements: dict[int, _KvPageReservation], capture_routes: bool = False
+    ) -> _DecodeOutputs | None:
+        """Prefill the leading requests that fit the token, slot, and page budgets.
 
-        Returns the decode outputs for the admitted prefill batch, or None if no work was admitted.
+        `page_requirements` maps each active or queued request ID to its shared and
+        per-choice KV reservation.
+
+        Returns the prefill decode outputs, or None when no request fits.
         """
         # Build a single PrefillWork description and run prefill exactly once
-        prefill_work = self._prefill_prompts(batch)
+        prefill_work = self._prefill_prompts(batch, page_requirements)
         if prefill_work is None:
             return None
         new_state = _run_prefill(
@@ -1006,17 +1020,26 @@ class InferenceEngine:
         self.gen_state, outputs = new_state
         return outputs
 
-    def _prefill_prompts(
-        self,
-        requests: Sequence[Request],
-    ) -> PrefillWork | None:
-        """Pack prompt work into a single PrefillWork structure for downstream device execution."""
+    def _kv_page_reservation(self, request: Request) -> _KvPageReservation:
+        page_size = self.config.page_size
+        shared_pages = len(request.prompt_tokens) // page_size
+        # The final sampled token is returned without being written to the KV cache.
+        max_tokens = min(int(request.decode_params.max_num_tokens), self.config.max_seq_len)
+        kv_token_count = max(len(request.prompt_tokens), max_tokens - 1)
+        pages_per_choice = (kv_token_count + page_size - 1) // page_size
+        return _KvPageReservation(shared_pages, pages_per_choice - shared_pages)
 
+    def _prefill_prompts(
+        self, requests: Sequence[Request], page_requirements: dict[int, _KvPageReservation]
+    ) -> PrefillWork | None:
         decode_state = self.gen_state.decode_state
         max_seqs_in_prefill = self.config.max_seqs_in_prefill
         max_prefill_size = self.config.max_prefill_size or self.model.Pos.size
         max_seq_len = decode_state.tokens.axis_size("position")
         max_slots = decode_state.max_seqs
+        active_choices = Counter(request_id for request_id, _ in self.local_map.values())
+        reserved_pages = sum(page_requirements[rid].total(choices) for rid, choices in active_choices.items())
+        available_pages = decode_state.page_table.num_pages - reserved_pages
 
         queue_tokens = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)
         queue_slot_ids = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)
@@ -1056,14 +1079,10 @@ class InferenceEngine:
             if len(seq_tokens) + offset > queue_tokens.shape[0] or num_primary >= max_seqs_in_prefill:
                 break
 
-            if len(self.free_slots) < request.n_generations:
-                if max_seqs_in_prefill < request.n_generations:
-                    raise RuntimeError(
-                        f"Request {request.request_id} asked for {request.n_generations} generations, "
-                        f"but max_seqs_in_prefill={max_seqs_in_prefill} is too small to accommodate. "
-                        "Increase max_seqs_in_prefill or reduce n_generations."
-                    )
+            required_pages = page_requirements[request.request_id].total(request.n_generations)
+            if len(self.free_slots) < request.n_generations or required_pages > available_pages:
                 break
+            available_pages -= required_pages
 
             requested_slot = self.free_slots.pop()
             slot_id = int(requested_slot)
@@ -1147,6 +1166,7 @@ class InferenceEngine:
         return PrefillWork(
             queue=prefill_queue,
             new_num_seqs=jnp.array(total_new, dtype=jnp.int32),
+            has_clones=jnp.asarray(total_new > num_primary),
             new_slot_ids=hax.named(jnp.asarray(work_slot_ids, dtype=jnp.int32), axis="seq"),
             clone_targets=hax.named(jnp.asarray(clone_targets, dtype=jnp.int32), axis="seq"),
             prompt_tokens=hax.named(jnp.asarray(prompt_tokens, dtype=jnp.int32), axis=("seq", "position")),
@@ -1187,11 +1207,11 @@ class InferenceEngine:
         if any(request.n_generations < 1 for request in requests):
             raise ValueError("Every request must ask for at least one generation")
 
+        page_table = self.gen_state.decode_state.page_table
         max_needed = max(int(r.n_generations) for r in requests)
-        if max_needed > int(self.gen_state.decode_state.page_table.max_seqs):
+        if max_needed > page_table.max_seqs:
             raise ValueError(
-                f"Total sequences needed ({max_needed}) exceeds max_seqs ({self.gen_state.decode_state.page_table.max_seqs})."
-                "Decompose your request into smaller batches or increase max_seqs when building the service."
+                f"A request asks for {max_needed} generations, exceeding max_seqs ({page_table.max_seqs})."
             )
 
     def generate(
@@ -1248,6 +1268,7 @@ class InferenceEngine:
         route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None = (
             {} if capture_routes else None
         )
+        page_requirements: dict[int, _KvPageReservation] = {}
         pending: list[Request] = []
         outstanding: dict[int, Request] = {}
         seen_ids: set[int] = set()
@@ -1257,6 +1278,10 @@ class InferenceEngine:
                 request_id = request.request_id
                 if request_id in seen_ids:
                     raise ValueError("Request IDs must be unique during continuous generation")
+                reservation = self._kv_page_reservation(request)
+                if reservation.total(request.n_generations) > self.gen_state.decode_state.page_table.num_pages:
+                    raise ValueError("A request and its choices must fit within the KV page table")
+                page_requirements[request_id] = reservation
                 seen_ids.add(request_id)
                 outstanding[request_id] = request
                 pending.append(request)
@@ -1275,6 +1300,7 @@ class InferenceEngine:
                 request = outstanding.pop(request_id)
                 choices = self.results.pop(request_id)
                 self.sequences.pop(request_id, None)
+                del page_requirements[request_id]
                 tokens = [choices[i].token_list for i in range(request.n_generations)]
                 logprobs = [choices[i].logprobs or [] for i in range(request.n_generations)]
                 routes = None
@@ -1318,7 +1344,7 @@ class InferenceEngine:
                 break
             prefill_outputs = None
             if pending and self.free_slots:
-                prefill_outputs = self._prefill_batch(pending, capture_routes)
+                prefill_outputs = self._prefill_batch(pending, page_requirements, capture_routes)
                 if prefill_outputs is not None:
                     self._extract_outputs(prefill_outputs, route_chunks)
                     pending = [request for request in pending if request.request_id not in self.sequences]
@@ -1392,6 +1418,7 @@ class InferenceEngine:
             return PrefillWork(
                 queue=prefill_queue,
                 new_num_seqs=jnp.array(0, dtype=jnp.int32),
+                has_clones=jnp.asarray(False),
                 new_slot_ids=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
                 clone_targets=hax.zeros({"seq": max_slots}, dtype=jnp.int32),
                 prompt_tokens=hax.zeros({"seq": max_slots, "position": max_len}, dtype=jnp.int32),
