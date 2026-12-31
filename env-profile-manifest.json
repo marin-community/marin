@@ -1,0 +1,2606 @@
+[
+ {
+  "source_id": "AI-Institute-BSC:SystemVerilog-RL-12k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/ai-institute-bsc-systemverilog-rl-12k/2ba1cd645228/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10563
+ },
+ {
+  "source_id": "AI-MO:numina_math",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/ai-mo-numina_math/18b5bb23-b287-4551-bcc4-1459358d0227/727085066a14a3e8b3e177f5a4dcebe8ff4015a7c6b423829b280be88b0181f9/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 730254
+ },
+ {
+  "source_id": "AllenAI:rlvr_ifeval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/allenai-rlvr_ifeval/47ec8d4e-6aca-4b2a-b2b0-89c987afabcb/be251d1c4afee125a88845da04e8c98ece7d583a9db6725871bfa6c417823f62/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 14306
+ },
+ {
+  "source_id": "BinPrey:x86-instruction-test-vectors/Intel_R_Core_TM_i7_CPU_920_2_67GHz_f6m26s5",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/binprey-x86-instruction-test-vectors-intel_r_core_tm_i7_cpu_920_2_67ghz_f6m26s5/98bed2cfd13d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 753366
+ },
+ {
+  "source_id": "ByteDance-Seed:BeyondAIME@fuzzed",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/bytedance-seed-beyondaime-fuzzed/0c33db01dcb1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 56
+ },
+ {
+  "source_id": "ByteDance-Seed:DiscoX@fuzzed",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/bytedance-seed-discox-fuzzed/a797514a96d4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 259
+ },
+ {
+  "source_id": "BytedTsinghua-SIA:dapo_math",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/bytedtsinghua-sia-dapo_math/416937a9-f147-41fa-a552-15348e397f43/aea28c259847bf0acd9d8231c7d8298726b12d82436ef3097707c0746f7220de/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 16009
+ },
+ {
+  "source_id": "ChilleD:svamp",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/chilled-svamp/c3fafa5da4b1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 700
+ },
+ {
+  "source_id": "CodeParrot:apps",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/codeparrot-apps/346fb747-9218-4d64-8a9f-74f448771100/4fb1f6b76598baf65a8e8d7e10cb73e3f6761c3a8db2f9a9a050bd79dcd45d48/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4445
+ },
+ {
+  "source_id": "EleutherAI:hendrycks_math",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/eleutherai-hendrycks_math/83b5de3b-6f30-4138-8bc7-75960bd5cd3b/a125c9f8ae9f6139aa9d6c3c8d6575ef44dea9dccbbe5a9f674b61a67d566fe3/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1737
+ },
+ {
+  "source_id": "EnvCommons:ADME/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/envcommons-adme-train/95367ff576c2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1000
+ },
+ {
+  "source_id": "EnvCommons:BioActive/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/envcommons-bioactive-train/879b0789e0c3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1000
+ },
+ {
+  "source_id": "EnvCommons:EnigmaDecrypt/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/envcommons-enigmadecrypt-train/897b6b771b0c/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "Evalchemy:arc-agi-2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-arc-agi-2/7961da72b2dd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 167
+ },
+ {
+  "source_id": "Evalchemy:chembench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-chembench/25b7de2e8403/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2785
+ },
+ {
+  "source_id": "Evalchemy:cruxeval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-cruxeval/2a4dba5d2a4c/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1600
+ },
+ {
+  "source_id": "Evalchemy:drop",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-drop/d842df51a36c/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9536
+ },
+ {
+  "source_id": "Evalchemy:graphwalks",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/evalchemy-graphwalks/27bfc1b208aa/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1150
+ },
+ {
+  "source_id": "Evalchemy:gsm8k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-gsm8k/4b80d804411d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1319
+ },
+ {
+  "source_id": "Evalchemy:gsm8k-hinted-masking",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-gsm8k-hinted-masking/ee10c3d182e0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2560
+ },
+ {
+  "source_id": "Evalchemy:gsm8k-hinted-none",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-gsm8k-hinted-none/77f4e271e530/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 256
+ },
+ {
+  "source_id": "Evalchemy:gsm8k-hinted-truncation",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-gsm8k-hinted-truncation/72b14d3b2dc7/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2560
+ },
+ {
+  "source_id": "Evalchemy:humaneval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-humaneval/360be12577fa/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 164
+ },
+ {
+  "source_id": "Evalchemy:humaneval@10shot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-humaneval-10shot/6596c934fcc5/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 164
+ },
+ {
+  "source_id": "Evalchemy:humanevalplus",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-humanevalplus/99f30457f115/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 164
+ },
+ {
+  "source_id": "Evalchemy:ifbench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-ifbench/174c700d0c97/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 300
+ },
+ {
+  "source_id": "Evalchemy:lambada_openai",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-train/storage/deduped/evalchemy-lambada_openai/23775de9ec0f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5151
+ },
+ {
+  "source_id": "Evalchemy:lexam-mcq-4-de",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-lexam-mcq-4-de/28943c683685/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1036
+ },
+ {
+  "source_id": "Evalchemy:lexam-mcq-4-en",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-lexam-mcq-4-en/748b30b692af/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 619
+ },
+ {
+  "source_id": "Evalchemy:math500",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/evalchemy-math500/0d38add01cc2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 500
+ },
+ {
+  "source_id": "Evalchemy:mbppplus",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-mbppplus/8bebcf84ecda/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 378
+ },
+ {
+  "source_id": "Evalchemy:medmcqa-cot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-medmcqa-cot/e4a517793eac/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4183
+ },
+ {
+  "source_id": "Evalchemy:mmlu-pro",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-mmlu-pro/423b42187b92/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 12032
+ },
+ {
+  "source_id": "Evalchemy:mmlu-redux",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/evalchemy-mmlu-redux/53311ee1f659/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2778
+ },
+ {
+  "source_id": "Evalchemy:mrcr",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/evalchemy-mrcr/039e29631997/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2400
+ },
+ {
+  "source_id": "Evalchemy:mrcr-32k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/evalchemy-mrcr-32k/a3a3994dbc3e/v1/tasks.parquet",
+  "parent_source_id": "Evalchemy:mrcr",
+  "final_task_count": 2400
+ },
+ {
+  "source_id": "Evalchemy:mrcr-65k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/evalchemy-mrcr-65k/c05d78f6d49a/v1/tasks.parquet",
+  "parent_source_id": "Evalchemy:mrcr",
+  "final_task_count": 2400
+ },
+ {
+  "source_id": "Evalchemy:nq_open",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/evalchemy-nq_open/b352d6004755/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 3610
+ },
+ {
+  "source_id": "Evalchemy:olympiadbench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/evalchemy-olympiadbench/7a381b95e904/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 30
+ },
+ {
+  "source_id": "Evalchemy:olympiadbenchdeterministic",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/evalchemy-olympiadbenchdeterministic/4a4ee314d0b7/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 30
+ },
+ {
+  "source_id": "Evalchemy:openbookqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/evalchemy-openbookqa/0a7f3fac524b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 498
+ },
+ {
+  "source_id": "Evalchemy:physics-verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-physics-verified/52ff606083ba/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 602
+ },
+ {
+  "source_id": "Evalchemy:simpleqa-verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-simpleqa-verified/06b7db56139d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1000
+ },
+ {
+  "source_id": "Evalchemy:simpleqa-verified-thinking",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-simpleqa-verified-thinking/6343ba073a4e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1000
+ },
+ {
+  "source_id": "Evalchemy:supergpqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-supergpqa/cb52ad9935c1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 26529
+ },
+ {
+  "source_id": "Evalchemy:supergpqa-2500",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-supergpqa-2500/18b7d8d7e486/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2500
+ },
+ {
+  "source_id": "Evalchemy:truthfulqa-binary",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/evalchemy-truthfulqa-binary/10867c0c9474/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 790
+ },
+ {
+  "source_id": "Evalchemy:winogrande",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/evalchemy-winogrande/69368da2d8bd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1267
+ },
+ {
+  "source_id": "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/facet-terminal-facet-terminal-facet-terminal-tasks-6k/d4a00d37983d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5968
+ },
+ {
+  "source_id": "FineEnvs:MiMo-V2.6-RL-harbor-terminal",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p1-queue/storage/deduped/fineenvs-mimo-v2.6-rl-harbor-terminal/04db60ad3e92/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 64
+ },
+ {
+  "source_id": "FineEnvs:geoguesser-tasks",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/fineenvs-geoguesser-tasks/ac8817ce6a62/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 3448
+ },
+ {
+  "source_id": "FineEnvs:repo2rlenv-code-instruct",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p1-queue/storage/deduped/fineenvs-repo2rlenv-code-instruct/db5f8d72e97f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100
+ },
+ {
+  "source_id": "FineEnvs:repo2rlenv-commit-runtime",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p1-queue/storage/deduped/fineenvs-repo2rlenv-commit-runtime/47e4094e22ac/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100
+ },
+ {
+  "source_id": "FineEnvs:repo2rlenv-equivalence-tests",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p1-queue/storage/deduped/fineenvs-repo2rlenv-equivalence-tests/aa045c6c4450/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100
+ },
+ {
+  "source_id": "GoedelLM:RL_dataset_V2/lean4_completion",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/goedellm-rl_dataset_v2-lean4_completion/a760ca20-f79f-4ecf-b8ec-742d5c093cde/2c9483f3f8136b4a02722f67b54012562bc188dabe4a319fceb462622a375a6a/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 49848
+ },
+ {
+  "source_id": "GoedelLM:RL_dataset_V2/lean4_revision",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/goedellm-rl_dataset_v2-lean4_revision/4eccfb1c-3fd7-49c0-bcca-1c7bf06a3015/a9fc4ed7bd7e8c950fa6449379ea40e04b24f54e4e35777e983a23683bf529ab/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 46801
+ },
+ {
+  "source_id": "Gretel:gretel_text_to_sql",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/gretel-gretel_text_to_sql/f808ca3f3d0b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 55316
+ },
+ {
+  "source_id": "Harbor:bfcl-parity",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-bfcl-parity/7304660c35b1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 123
+ },
+ {
+  "source_id": "Harbor:bfcl-parity-1.0-pi",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-bfcl-parity-1.0-pi/e96537a5abfa/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 123
+ },
+ {
+  "source_id": "Harbor:bixbench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/decontamination/harbor-bixbench/e41ed21b-3ea6-4b6f-b887-dc2d0a56ed7c/5f5721ae31d705f80817581c9a324a2726ff5d624a52d77492377a000f56b43a/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 102
+ },
+ {
+  "source_id": "Harbor:ds-1000-mini-200",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-ds-1000-mini-200/59851259eaf6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 200
+ },
+ {
+  "source_id": "Harbor:medagentbench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-medagentbench/82eb371c64f9/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 300
+ },
+ {
+  "source_id": "Harbor:swebench-multilingual",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-swebench-multilingual/4d058c1fea3b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 300
+ },
+ {
+  "source_id": "Harbor:swebench-multilingual-100",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-swebench-multilingual-100/5ebde57f3d61/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100
+ },
+ {
+  "source_id": "Harbor:swebench-pro",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-pro/e5a9b8037f8e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 642
+ },
+ {
+  "source_id": "Harbor:swebench-pro-200",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-pro-200/716e3f596ab5/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 200
+ },
+ {
+  "source_id": "Harbor:swebench-pro-hard",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-pro-hard/1decc5da84bd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 51
+ },
+ {
+  "source_id": "Harbor:swebench-pro-smoke",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-pro-smoke/995aafefc446/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 22
+ },
+ {
+  "source_id": "Harbor:swebench-science-pi-xhigh",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-swebench-science-pi-xhigh/85f8ae82ec03/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 118
+ },
+ {
+  "source_id": "Harbor:swebench-verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/decontamination/harbor-swebench-verified/b740d751-cc23-4b35-82ce-bffcc5ab2af0/b7bf312bd17042180fd163d8f4cdb2a9ca9280d8673a8cfdd884364539b418f2/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 498
+ },
+ {
+  "source_id": "Harbor:swebench-verified-1.0-mini-swe",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-swebench-verified-1.0-mini-swe/5ec2d253af3f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 500
+ },
+ {
+  "source_id": "Harbor:swebench-verified-100",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/harbor-swebench-verified-100/83c3cec55aaa/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100
+ },
+ {
+  "source_id": "Harbor:terminal-bench-2.0",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/harbor-terminal-bench-2.0/78a5b7b2f455/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 89
+ },
+ {
+  "source_id": "HuggingFaceBio:FineDNA/genomeqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/huggingfacebio-finedna-genomeqa/0bb6b223a67f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 13947
+ },
+ {
+  "source_id": "HuggingFaceH4:math500",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/huggingfaceh4-math500/4c99cf7d8b5f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 500
+ },
+ {
+  "source_id": "IMOBench:answerbench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/imobench-answerbench/c9c0bb8a1d64/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 399
+ },
+ {
+  "source_id": "IMOBench:leanproofbench@v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-eval-harbor/storage/decontamination/imobench-leanproofbench-v2/071ac1fd-aad0-4062-84df-6b82e4ae9a53/7cdbe80661fc9f3f5a930c22a60dbefff074368b4b9fd33a023f05e1777a67ee/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 59
+ },
+ {
+  "source_id": "IMOBench:proofbench",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/imobench-proofbench/2d3b746a7ed6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 60
+ },
+ {
+  "source_id": "LLM4Binary:decompile-eval/humaneval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/llm4binary-decompile-eval-humaneval/f543391ea085/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 656
+ },
+ {
+  "source_id": "LiberCoders:CLI-Gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/libercoders-cli-gym/a0193a4ff6fe/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1655
+ },
+ {
+  "source_id": "LiteFold:RetroEnv-Curated/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/litefold-retroenv/storage/deduped/litefold-retroenv-curated-train/ff2705b51b33/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 13200
+ },
+ {
+  "source_id": "LiveCodeBench-Pro:2024H2-2025H1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/livecodebench-pro-2024h2-2025h1/98cdf068a1d0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 678
+ },
+ {
+  "source_id": "LiveCodeBench:release_v6",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/livecodebench-release_v6/3fef51a39ca2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1055
+ },
+ {
+  "source_id": "LiveCodeBench:release_v6@sample",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/livecodebench-release_v6-sample/2c7b87aa35b3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 379
+ },
+ {
+  "source_id": "Marin:forge-main-20261117",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/marin-forge-main-20261117/af97d3001a5b/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4000
+ },
+ {
+  "source_id": "Marin:forge-main-remainder-20261207",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-train/storage/deduped/marin-forge-main-remainder-20261207/9b95e114c1a4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2393
+ },
+ {
+  "source_id": "Marin:lc-ordinality/eval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/ingest-lc-ordinality/storage-r2/deduped/marin-lc-ordinality-eval/3fc8b149c346/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 600
+ },
+ {
+  "source_id": "Marin:lc-ordinality/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/ingest-lc-ordinality/storage-r2/deduped/marin-lc-ordinality-train/e056f4afdfe3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8000
+ },
+ {
+  "source_id": "Marin:taskforge-kimi-rich-20261207",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/decontamination/marin-taskforge-kimi-rich-20261207/5d25c94f-00eb-4843-8a8a-8d032f11aa7c/cc393a1d293ecfb9af1407f88e0ad942f6c8d3bed79b1bb580ab5f0b09c257f2/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 324
+ },
+ {
+  "source_id": "Marin:thoughtcrime",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/marin-thoughtcrime/e8699d90-2afc-4591-b669-57531e7ca9e4/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 261
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/Fortran",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/promote-36/storage/decontamination/multilingual-multimodal-nlp-mceval-fortran/a0ac64b3-e436-4726-8db2-b26953e84094/66849e0cd00d4ea2f8c7b11b9eda9f8ef06090a2b9c845b990972fa7eb022801/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 49
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/Go",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-go/38e9bbc1e4ba/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/Julia",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-julia/dbd8873e7901/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/Perl",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-perl/526b0601bb13/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/R",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-r/142480ded5a3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/Rust",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-rust/3e60b33dd884/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 53
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/Swift",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-swift/12bbf83255e2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50
+ },
+ {
+  "source_id": "Multilingual-Multimodal-NLP:McEval/VisualBasic",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/multilingual-multimodal-nlp-mceval-visualbasic/ea1d9a76f9f2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50
+ },
+ {
+  "source_id": "Nemotron:Nemotron-RL-instruction_following-structured_outputs",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/nemotron-nemotron-rl-instruction_following-structured_outputs/d86f154d-bd38-41f1-b200-a914c404e41c/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9160
+ },
+ {
+  "source_id": "Nemotron:nemotron_if",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/drifted-burndown/storage/decontamination/nemotron-nemotron_if/1d616f54-bf59-491e-a121-9fd25a24c31c/f91a3873db239f436efa045ec4b299127db4858c472ec9401dbf6b5cb38186f7/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 56080
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/SWE-Gym/SWE-Gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/nemotron-nemotron_ultra_mopd-agent-swe_pivot_single_step_tool_use_with_argument_comparison_agent-swe-gym-swe-gym/aee0b647bf86/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 496
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_abstention",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_abstention/a2bd3619-d311-436a-85df-d6e15f2fef1a/203514b9b69694a9b570b2518c4aeb178388f5c55ac187493b86ed664f99dca3/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2038
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_calendar_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_calendar_v2/2cf31336-784e-40e1-94b2-95c5280a30e8/553c63612b7308e4130e38cc80a6aebafa82b38c39285b322a453721e1f537cc/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 898
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_comp_coding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_comp_coding/74f382bd-7e23-4ff8-9a22-aead52caa4ef/f8a105dd284a6d5543365cbe0b77baf7276a936b8602553ceb6ba45ae69ebbb8/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7889
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_instruction_following",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_instruction_following/44d101cc-b130-455d-8c16-cbcc59992696/bc81e1867a2bae661ba21f4d8219545a589d3e4f6086e23d1b6dbba445ae0017/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_instruction_following",
+  "final_task_count": 10379
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_jailbreak",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_jailbreak/56e02dc42130/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1121
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_lean",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_lean/986e9936bd9b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 902
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_cot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_math_cot/2bb689cf-d795-4651-bde7-bd602d7414b7/01672f4e038831d0452be4887ecc7af9c9c5f2e03a43c07f8b15f0a57abe8c4a/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_cot",
+  "final_task_count": 1926
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_multichallenge_len40k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_multichallenge_len40k/1a6561d75ed2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1184
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_nvarc_inductive",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_nvarc_inductive/345f1b3c3db0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2097
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_nvarc_transductive",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_nvarc_transductive/aacfa6f4103a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2069
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_rdkit",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_rdkit/937729c0d0c9/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1403
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_reasoning_gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_reasoning_gym/c21c1217-17e9-46f9-9d7b-a93ba8995112/b25bfb3e1d64f75dd199dbfadf53049a0c42eb22cd4cd1b04cf4f73f9fc13ec6/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1230
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_stem_mcqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_stem_mcqa/8ad3d878-1ca2-417d-85f7-ceaeaee2cf82/8917dd635007a4585726f57e451d853bb76ab38b227783496cf014d5c7938064/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2077
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_stem_mcqa_cot_rima_new",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_stem_mcqa_cot_rima_new/70de36d0ffcf/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2077
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_structured_outputs_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_structured_outputs_v2/5aed60686ce7/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 682
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_toolcall_schema",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_sft_step3200_toolcall_schema/fd5c271a3cb0/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_toolcall_schema",
+  "final_task_count": 2264
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_citation_format_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_v3_agentic_rl_step73_citation_format_v2/1f95f3f92ff9/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_freeform_text_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_v3_agentic_rl_step73_freeform_text_v2/b720d2b82838/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_structured_outputs_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_mopd-ultra_v3_agentic_rl_step73_structured_outputs_v2/1f9cb3ac5ca6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7143
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/language_mixing_hs3_ultra_genrm_fmt",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-language_mixing_hs3_ultra_genrm_fmt/d37771081c71/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4599
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_abstention",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_abstention/35985a7e-a8b0-4619-9899-2f2ecc939da4/2ea5ececbcb8e71f8bec4530c97ef9c5d8d4ec6a1194fb1e82d4ad646a981f33/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_abstention",
+  "final_task_count": 2037
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_calendar_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_calendar_v2/18f87cfc-4fdb-4565-9b01-6fbb87fbdcd7/8228dd96db14574e10c9698fbed2c3e2de03bfe49b2ed64376bfa623742ac18f/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 898
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_comp_coding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_comp_coding/91f71f53-3d70-4d49-9cc5-fbd52633063b/64b798a56d45f88821642c6a9896214e9e3acbdf618ab688167e825c94571106/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7888
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_instruction_following",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_instruction_following/62d5ed2cf26e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 11828
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_jailbreak",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_jailbreak/298dd9b8ffe6/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_jailbreak",
+  "final_task_count": 1121
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_lean",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_lean/ae7a3d1d6ca0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 902
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_cot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_math_cot/92f2b3de-babb-490b-9a8d-943d14e3bb2c/32be1c0702b5ef194d96c64083fbd961d096e3b25076d5257e86cf66f2185898/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1927
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_multichallenge_len40k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_multichallenge_len40k/b60b1c77ba2f/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_multichallenge_len40k",
+  "final_task_count": 1184
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_nvarc_inductive",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_nvarc_inductive/d5d2dca685ab/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2097
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_nvarc_transductive",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_nvarc_transductive/6787605e7469/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2069
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_reasoning_gym/e43aa632-88f4-4d71-b84b-0a6a661915ae/49a760f3e3ed95507542812211692a11eacbb468b25b769778cb74bc236def31/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1849
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_stem_mcqa/16923daa-9f43-43d9-9fe6-e26eac3d0527/85322d12200d3f9b2eafdae802fae191ab59f5a6f4304e43510c650a8dfa123c/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_stem_mcqa",
+  "final_task_count": 2077
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa_cot_rima_new",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_stem_mcqa_cot_rima_new/a72d30f2d76a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2077
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_structured_outputs_v2/edc77d065cb3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2080
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_swe_pivot_len40k-swe-gym-swe-gym/11c83c5fbd4a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 502
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_tau_pivot/6be997b0968d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 20035
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_toolcall_schema",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr1-ultra_sft_step3200_toolcall_schema/ffc64b8c4537/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2879
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/language_mixing_hs3_ultra_genrm_fmt",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-language_mixing_hs3_ultra_genrm_fmt/f3b77a59-c28f-416b-9f0e-0d54b3a29409/4bc5c38220ff50a9da8c6cd86fc317555ed08319a4a5ba3371823ecabd157380/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/language_mixing_hs3_ultra_genrm_fmt",
+  "final_task_count": 4560
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_abstention",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_abstention/34f7892f-7045-4328-88c1-87c40d03c890/bba8c7c6adaa352aed6765bbd7a3ffc0ac808b635c0646d76aec646d762621e3/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_abstention",
+  "final_task_count": 2038
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_calendar_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_calendar_v2/2011f4c9-201d-408c-b03c-89a3129899df/ac0ec64bcfaf1ad69e6443ad55a12b68ff941109ca85bc301cdf159efa2f4a43/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 898
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_comp_coding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_comp_coding/fd8b0748-7dfc-460d-961a-952fbb30ed11/bcc78f7e351bd66918bae4684b7ccb4da131664a33b401f7a8740219c4c35ed6/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7889
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_ds2_freeform",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_ds2_freeform/b8f5e719c92a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1392
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_ds3_citation",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_ds3_citation/4539f7261633/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1403
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_instruction_following",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_instruction_following/134a7fa3-6987-4270-a106-7ea765846714/4b2f606f21fa751075031e0db28c9c15c96138e96e3ab70e61e93ad2435b41f9/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_instruction_following",
+  "final_task_count": 10379
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_jailbreak",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_jailbreak/f79e444aa766/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_jailbreak",
+  "final_task_count": 1121
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_lean",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_lean/0ceba2eb1832/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 902
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_cot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_math_cot/80ac1e9f-8d67-49c3-be47-42170d946f11/142856e0af202b24b07ea7075fc3f4f5dd67a3d3ab534fab9d066c1ce7ef51a2/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_cot",
+  "final_task_count": 1927
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_multichallenge_len40k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_multichallenge_len40k/e00a5b446fcf/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_multichallenge_len40k",
+  "final_task_count": 1184
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_nvarc_inductive",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_nvarc_inductive/251615e3520c/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2097
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_nvarc_transductive",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_nvarc_transductive/b8a1226997c6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2069
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_rdkit",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_rdkit/8a0c06d49dca/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1403
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_reasoning_gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_reasoning_gym/cc2ff193-1f91-4422-b674-4b4138442e39/c061a6b2d3b5c6a08da5efe26a4c2e29501570e579e777c170cfc5167030480b/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1230
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_stem_mcqa/78bed54f-d101-4cd4-8f09-94654cf7cba1/68676a18dfae7391eb73c95da65f7f2b507e8bc8d69245edb776cd23cc0eeb6d/remediated.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_stem_mcqa",
+  "final_task_count": 2077
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_stem_mcqa_cot_rima_new/6b4464dc7bdd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2077
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new@repaired-20261213",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_stem_mcqa_cot_rima_new-repaired-20261213/65bd28194997/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2061
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_structured_outputs_v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_structured_outputs_v2/969e94f900fb/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 682
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_structured_outputs_v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_structured_outputs_v3/7327ca35d8f0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1216
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_swe_pivot_len40k-swe-gym-swe-gym/54148f3a6043/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+  "final_task_count": 502
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_tau_pivot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_tau_pivot/bda024f313f9/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",
+  "final_task_count": 20035
+ },
+ {
+  "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_toolcall_schema",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nemotron-nemotron_ultra_rlvr2-ultra_sft_step3200_toolcall_schema/e3a21ffe1862/v2/tasks.parquet",
+  "parent_source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_toolcall_schema",
+  "final_task_count": 2264
+ },
+ {
+  "source_id": "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1@v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/nemotron-nvidia-nemotron-rl-agentic-terminal-pivot-v1-v2/f9911efc6023/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 28828
+ },
+ {
+  "source_id": "Nemotron:predicted-action",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/nemotron-predicted-action/f87e9d3b9e2b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 65559
+ },
+ {
+  "source_id": "Newfacade:LeetCodeDataset",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/newfacade-leetcodedataset/4c7edd0477b1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2200
+ },
+ {
+  "source_id": "Nvidia:Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/fix-ctx/storage/deduped/nvidia-nemotron-rl-agentic-conversational-tool-use-seed-v1/7787cffac696/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100000
+ },
+ {
+  "source_id": "Nvidia:Nemotron-RL-Finance-Tool-Calling-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/nvidia-nemotron-rl-finance-tool-calling-v1/82a12b096177/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 90307
+ },
+ {
+  "source_id": "Nvidia:Nemotron-RL-litmus-bench-v0.2/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/nvidia-nemotron-rl-litmus-bench-v0.2-train/1a4cce0d7dd4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 19537
+ },
+ {
+  "source_id": "OpenAI:frontierscience-olympiad",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/openai-frontierscience-olympiad/f7475171af2c/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 100
+ },
+ {
+  "source_id": "OpenAI:frontierscience-research",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/openai-frontierscience-research/558fda556d45/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 59
+ },
+ {
+  "source_id": "OpenAI:gsm8k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/openai-gsm8k/7c73c6aff57b/v2/tasks.parquet",
+  "parent_source_id": "AI-MO:numina_math",
+  "final_task_count": 7473
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/G01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-g01/2ea40ece90f5/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 421
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/G02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-g02/0e65fb3aeea3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 425
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/G03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-g03/9280778c9977/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 419
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/G04",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-g04/65ee4ab65c7a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/N01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-n01/c6a6980f6853/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 469
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/P01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-p01/2d9f80761855/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 130
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/P02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-p02/622a04ddc199/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 132
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/P03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-p03/fe61060900f0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 427
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s01/9fc34e47a23d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 471
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s02/1afd3d50cd8e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 19
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s03/facc79db7f1f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 427
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S04",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s04/82fb8f0aea94/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 410
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S05",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s05/07203fa15ac0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 92
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S08",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s08/20aca5b25bf6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 62
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/S09",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-s09/e103caaba358/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 424
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/test/T01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-test-t01/b8b517ec870f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 31
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/G01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-g01/41e0c017179f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8945
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/G02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-g02/c04a88e3e50d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8949
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/G03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-g03/512fe30354af/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8940
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/G04",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-g04/ff61670f0c6f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 125
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/N01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-n01/ef272236349b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8879
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/P01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-p01/5a0fe6739574/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2577
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/P02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-p02/2a58ada45873/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2273
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/P03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-p03/610a2bb9b790/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8949
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s01/056fda4e118a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8864
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s02/d64488fce56d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 506
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s03/53bd4851ec0b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8948
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S04",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s04/4fc79ac606d1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8557
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S05",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s05/324504f150f5/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1611
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S07",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s07/30e7006b7865/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 466
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S08",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s08/46437c7a34a4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1080
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/train/S09",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-train-s09/fcfc66ba2bc2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8951
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/G01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-g01/281cc60171f2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 429
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/G02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-g02/275198b4a5c9/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 421
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/G03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-g03/fdc71f92e0c4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 436
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/G04",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-g04/6aac60eb9000/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/N01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-n01/bc59074a5c9d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 445
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/P01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-p01/07a5ec5e9b3e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 116
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/P02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-p02/612e760d59c6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 121
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/P03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-p03/8574e7ceb2db/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 419
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S01",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s01/c490d117fd16/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 460
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S02",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s02/928e77456854/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S03",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s03/e258864d9606/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 420
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S04",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s04/3f93afe400f0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 407
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S05",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s05/c74b0bbaa6c1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 84
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S07",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s07/bea8e011db9e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 22
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S08",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s08/b1bdd3157b7d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 48
+ },
+ {
+  "source_id": "OpenAthena:pdbthink-rl/validation/S09",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pdbthink-rl/storage/deduped/openathena-pdbthink-rl-validation-s09/b1d3fc94ff3b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 419
+ },
+ {
+  "source_id": "OpenBMB:UltraData-RL-2609/Knowledge",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/ultradata-rl-2609/storage/deduped/openbmb-ultradata-rl-2609-knowledge/1bbc667b7ad6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 11871
+ },
+ {
+  "source_id": "OpenBMB:UltraData-RL-2609/Math",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/promote-36/storage/decontamination/openbmb-ultradata-rl-2609-math/6e8725a3-4d80-4939-8310-084a9bec0119/848ae23d9e53b2748c1ebaf2a4b20a5b4b4a5d947265ac5302f621127cc3b41f/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 31538
+ },
+ {
+  "source_id": "POLARIS-Project:Polaris-Dataset-53K",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/polaris-project-polaris-dataset-53k/9f47ccde-c4af-4b66-8e84-311e425f415b/749132bf322bc66c36f43467110eab89c786e0a9c5dbe59694380be2257a935e/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 48457
+ },
+ {
+  "source_id": "PRIME-RL:eurus2_code",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/prime-rl-eurus2_code/08d0c077-372c-4eaf-ba77-16906b482d0d/24085f724102f7d0cdd3aaf8719f22caf5fc16afe9a48f6e9cd246650556b5db/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 22319
+ },
+ {
+  "source_id": "Praha-Labs:tikz-qwen4-datikz-422k",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/praha-labs-tikz-qwen4-datikz-422k/6184a5a2-34c1-407f-98d0-e4ccdb1017c6/c2831254a2acb0a4fa6c238bae60e1f9e8ce0cf3a9ad78f116e1fc7ed02c4b02/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 401525
+ },
+ {
+  "source_id": "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/primeintellect-primeintellect-swe-lego-real-data-verified/f37e503b-3efc-4937-8900-7ddd8e6cc659/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4301
+ },
+ {
+  "source_id": "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/primeintellect-primeintellect-scale-swe-verified/9014c61d7eca/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 17202
+ },
+ {
+  "source_id": "PrincetonPLI:Goedel-Prover-V3-train/iter1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-train/storage/deduped/princetonpli-goedel-prover-v3-train-iter1/336ce11895b5/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 479
+ },
+ {
+  "source_id": "PrincetonPLI:Goedel-Prover-V3-train/iter2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-train/storage/deduped/princetonpli-goedel-prover-v3-train-iter2/174bd0395bdb/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 851
+ },
+ {
+  "source_id": "PrincetonPLI:Goedel-Prover-V3-train/v3-repaired",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/princetonpli-goedel-prover-v3-train-v3-repaired/4607ee0e1318/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1040
+ },
+ {
+  "source_id": "ProgramGym:programgym-1648",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/programgym-programgym-1648/dbbae809cbb1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4
+ },
+ {
+  "source_id": "Reasoning Gym:reasoning_gym",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/drifted-4/storage/decontamination/reasoning-gym-reasoning_gym/849ed6f9-6891-458d-9204-4ed4111aac9c/7cb94a56fc560e8dd6f98322f99603daef30c90a5a735d68be181ec6d606b09c/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 98409
+ },
+ {
+  "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/swe-rebench-ibragim-bad-swe-rebench-v2.1-sealed-20261124/e8046526947e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 7207
+ },
+ {
+  "source_id": "SYSUSELab:RustEvo2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/promote-75/storage/deduped/sysuselab-rustevo2/db1b86dc601c/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 343
+ },
+ {
+  "source_id": "ScaleAI:multichallenge",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/decontamination/scaleai-multichallenge/ee6198bf-edcf-44a1-a5aa-54416965102e/83d53cef850d568e32c712c376813393e5246fedb8d2ffc896f00975ca203163/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 262
+ },
+ {
+  "source_id": "Spreadsheet-RL:Spreadsheet-RL/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/decontamination/spreadsheet-rl-spreadsheet-rl-train/33813093-fe92-4d71-9a9f-62740e3bb124/53f68b1f0fd4b4bb1bde9f4e087f5663c1487fca0e219f13ea15b92efb300020/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5918
+ },
+ {
+  "source_id": "Tankoha:pascal-dialects-sft-v1/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/promote-75/storage/deduped/tankoha-pascal-dialects-sft-v1-train/c14a014185bc/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1863
+ },
+ {
+  "source_id": "Tankoha:pascal-dialects-sft-v1/valid",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/promote-75/storage/deduped/tankoha-pascal-dialects-sft-v1-valid/c10864e675e8/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 96
+ },
+ {
+  "source_id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/drifted-burndown/storage/decontamination/tasktrove-dcagent2__nl2bash-tasks-cleaned-oracle-v2/43e2a56b-f88f-4f9f-94cc-89d800c679e0/cf59c95f400f098eecc25a6aed4594614a27d5198e0810d215b87f7617dcfaf2/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1493
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__code-contests-noblock",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/decontamination/tasktrove-dcagent__code-contests-noblock/f87d8c7c-bb4e-4998-b49c-2a404ddc50e0/24750474c86569b6a57cd96998efee1ba0f267a98afe062fd8c1a0a1697f80c7/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8215
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/drifted-4/storage/decontamination/tasktrove-dcagent__exp_rpt_curriculum-easy/899b3704-f435-4ea1-8738-8466e9ac6512/3a478d1a65ff4e1681162e1f2716452ec8cf456a5ce65110ae8a1d56b86da80d/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 480
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-medium-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-dcagent__exp_rpt_curriculum-medium-v2/9ada21d4-f33e-4aff-9ea4-5ef4ad5309f0/87946a596db9ded6508d8bb76d3b783f894bb755a705b5a87eec3c04521ca2c8/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 484
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_e2egit-large",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-dcagent__exp_rpt_e2egit-large/e2411cc3f359/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4993
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_e2egit-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-dcagent__exp_rpt_e2egit-v2/b5b141ff-3ab3-4c48-8a4e-c06d09740595/d01ed3996255fb089366db02aef2931994622d3dc85c86e383033b8202dddf66/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 455
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_multifile-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/drifted-4/storage/deduped/tasktrove-dcagent__exp_rpt_multifile-v3/f82b0396e536/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4728
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/tasktrove-dcagent__exp_rpt_pymethods2test-large-v2/2576cd5dcabd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4990
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/tasktrove-dcagent__exp_rpt_pymethods2test-v3/1aa329383ff9/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 500
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_stack-pytest-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-dcagent__exp_rpt_stack-pytest-v2/b4540a643d0e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 492
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/tasktrove-dcagent__exp_rpt_unitsyn-python-large-v2/a90c8dfbee0d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4991
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/tasktrove-dcagent__exp_rpt_unitsyn-python-v4/f23a0d579a37/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 491
+ },
+ {
+  "source_id": "TaskTrove:DCAgent__mix_h4_binary_easy",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-dcagent__mix_h4_binary_easy/6c470096-a21c-48fb-a9b0-029835338e8f/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1971
+ },
+ {
+  "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/openswe-permissive/storage/decontamination/tasktrove-gair__openswe__openswe_oss/0d2bcb24-114d-4527-b05b-7ff75043628d/38daefe1778d6bced1c60d2d91cf3b79420ae671b2e6c28f31d851cd8e3741e6/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 30704
+ },
+ {
+  "source_id": "TaskTrove:SankalpKJ__nemotron-code-oracle-filtered",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-sankalpkj__nemotron-code-oracle-filtered/a6c09954d5aa/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 15165
+ },
+ {
+  "source_id": "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-sankalpkj__nemotron-math-oracle-filtered-v2/5f3f7526-2ad9-4339-ad61-fa7a40ff4096/3735c3488ed918dc981b3f9b617b9d9079edaa8d268203230207042b6e94b014/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 57661
+ },
+ {
+  "source_id": "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-xiaomimimo__mimo-v2.6-rl-oss__general/5162ac8ff177/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 925
+ },
+ {
+  "source_id": "TaskTrove:laion__all-puzzles-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__all-puzzles-v2/73e84dacba3e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 6921
+ },
+ {
+  "source_id": "TaskTrove:laion__codeelo-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__codeelo-v2/6afd3e06-1fb8-4bf4-abd5-7bf43b3d2cea/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 457
+ },
+ {
+  "source_id": "TaskTrove:laion__codeforces-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__codeforces-v3/39e5acd0-f793-47f9-9c26-f462b069489c/4520b0c9d9ad5e7ca1559853e04be85e54ad4c811569b4faf88d9b58258c1597/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9689
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_bugsinpy-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__exp_rpt_bugsinpy-v4/21b341829fcd/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 479
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_codenet-python-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_codenet-python-v4/5f678f14-c9a6-4344-ad14-a60c06d21943/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 6934
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-csharp-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_crosscodeeval-csharp-v4/2c76420e-ff9a-4616-af1f-646f68d6dd0c/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1721
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-java-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_crosscodeeval-java-v3/2d1bbb38-0c7a-4d1b-b833-d63a79211cdb/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2126
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-typescript-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_crosscodeeval-typescript-v2/e906867f-0199-4c39-bc91-ff90926ed4ed/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 3311
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_methods2test-large-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_methods2test-large-v4/abc9cf64-6ff0-4406-bbe9-f0e1fa08838d/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1151
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_nemotron-junit-v6",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_nemotron-junit-v6/fe2fced8-d93b-4f6e-b198-f62d24545a04/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 434
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_stack-junit-v6",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_stack-junit-v6/2d14b71e-ec62-4a8d-a36c-e04dfaf3727a/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 801
+ },
+ {
+  "source_id": "TaskTrove:laion__exp_rpt_stack-rspec-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__exp_rpt_stack-rspec-v4/3e95b776-bec6-41c5-af33-239a53b32db3/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8834
+ },
+ {
+  "source_id": "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__glaive-code-assistant-sandboxes-verified-v2/954007c96fbc/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9994
+ },
+ {
+  "source_id": "TaskTrove:laion__magicoder-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__magicoder-v4/4393bf3b-ed30-47b1-ac09-425dcd0aad4f/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4056
+ },
+ {
+  "source_id": "TaskTrove:laion__mix_h10_reward_proportional-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__mix_h10_reward_proportional-v2/bb05295c-e95a-4fd6-878a-8817633c16f5/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2826
+ },
+ {
+  "source_id": "TaskTrove:laion__mix_h11_single_skill_only-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__mix_h11_single_skill_only-v2/bfe9514a-e16b-4a5a-a730-9da8a71f9277/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2822
+ },
+ {
+  "source_id": "TaskTrove:laion__nemo-prism-math-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemo-prism-math-v3/11741f05-a752-44a8-b8bc-2a305d47fb66/655b25d31b507e82c9973424e33116b36ecd4cc2c04350a7f6eca5f99b4fe1f7/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2221
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-agent-calendar-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-agent-calendar-v2/fba6ca1eb34a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2699
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-agentic-function-calling-pivot-v3/9a037f20-a8cd-4479-aeda-84c958dae51a/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9512
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-agentic-indirect-prompt-injection-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-agentic-indirect-prompt-injection-v3/7c776682-51e8-44df-814c-04abcd2bd1f3/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1271
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-agentic-swe-pivot-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-agentic-swe-pivot-v4/07af3f6b-bd7f-4ef6-83b7-0f30fe350082/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1522
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-arc-agi-python-inductive-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-arc-agi-python-inductive-v2/7df84e1fabb0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-arc-agi-transductive-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-arc-agi-transductive-v3/83931f02a373/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-cfbench-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-cfbench-v4/96b2f17a-22c5-4be3-9c05-250caef53bda/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 449
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-competitive-coding-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemotron-gym-competitive-coding-v2/c069aa72-a501-4373-91fc-bb6181d9a92c/1c1e5df8b132b0c521dba156194d46cbb898562fc1c1b24aaba2869a7c12f3fb/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 13958
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-identity-following-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-identity-following-v4/9d9aa01d-d528-4406-a80d-258638562113/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 20305
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-adversarial-v5",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-instruction-following-adversarial-v5/9cf14d5e-a964-4bfd-8401-c9f35aa09e75/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 941
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemotron-gym-instruction-following-calendar-v3/fe8277b9-5edc-4301-afea-fb49a6da3ad2/aad57a106448eaa011de94286c4df32476d5d19bf8e65b45eeb47e91f5fe1f66/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5667
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-citation-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/tasktrove-laion__nemotron-gym-instruction-following-citation-v2/74116d2348ff/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9033
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/tasktrove-laion__nemotron-gym-instruction-following-freeform-v2/3f1811b2819f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 8869
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-instruction-following-multiturnchat-v4/965b40ee-e556-4ca8-a6c4-4ab0affa319d/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1960
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-inverse-ifeval-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-inverse-ifeval-v4/adaed022-7bcf-49eb-b7c1-d91ddbf8ebf4/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 970
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-knowledge-openqa-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemotron-gym-knowledge-openqa-v4/2e6dbcd6-a48e-43c4-8d23-a6c47f264d6d/68acd07797f9bbae4675245ea1b1c97c1d6c472e029ab0a7a13ce21363f94f35/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 122312
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-knowledge-web-search-mcqa-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-knowledge-web-search-mcqa-v2/cc84a1be-583e-4413-8808-d270c19f399f/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2872
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-litmus-bench-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-litmus-bench-v2/d6991a6236b8/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5232
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-math-openmathreasoning-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemotron-gym-math-openmathreasoning-v2/d9fbf528-0630-4eb0-938b-df6ff2206c26/41feade9766a3454e19d5e61b43f4513493e06c7aca6a55eccd308786c2f69e4/remediated.parquet",
+  "parent_source_id": "TaskTrove:tasktrove-math_openreasoning-qa",
+  "final_task_count": 42546
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemotron-gym-math-stack-overflow-v3/1b9c48f5-3745-4536-ba4f-66bcf697287c/e9f660e5b6f34c66007f24443df884eb75f9f83965ce1bb15d16f61b5d1da6b3/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 110713
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-multichallenge-advanced-v4/3d321cb85b43/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1052
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-multichallenge-vanilla-v3/9c0618b6-fbe2-446b-b3c3-698b5d16deca/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1011
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-qa-abstention-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-qa-abstention-v4/a61f2521-9eec-483f-ad97-922ae3aa60b5/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 3099
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-reasoning-gym-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/tasktrove-laion__nemotron-gym-reasoning-gym-v2/d35b31ab-3f0f-408a-8fc2-b5aeaab29b36/ed5d98af05dc6b35fa355e58601d8d2f0f51f452346f229b425cc2e0e9f87167/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 13008
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-safety-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-safety-v3/26efc69d52e1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 44939
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-science-so-openq-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__nemotron-gym-science-so-openq-v3/6260bbddd96e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 150644
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-structured-outputs-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/tasktrove-laion__nemotron-gym-structured-outputs-v4/1df3f6aee24b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 50144
+ },
+ {
+  "source_id": "TaskTrove:laion__nemotron-gym-sysbench-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-laion__nemotron-gym-sysbench-v4/07ac6d0d-2bc8-46ac-9a75-91165df42a19/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 984
+ },
+ {
+  "source_id": "TaskTrove:laion__openswe-tasks-patched-v7-oracle-success",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__openswe-tasks-patched-v7-oracle-success/69e81cc56e5c/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 11730
+ },
+ {
+  "source_id": "TaskTrove:laion__r2egym-patched-full-oracle-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__r2egym-patched-full-oracle-v3/49aa5d61764a/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2574
+ },
+ {
+  "source_id": "TaskTrove:laion__stackexchange-codereview-sandboxes-verified-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__stackexchange-codereview-sandboxes-verified-v2/c172a91532cc/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "TaskTrove:laion__stackexchange-overflow-sandboxes-verified-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__stackexchange-overflow-sandboxes-verified-v2/fbaf4011ce51/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "TaskTrove:laion__stackexchange-superuser-sandboxes-verified-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__stackexchange-superuser-sandboxes-verified-v2/51b39396487b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__stackexchange-tezos-sandboxes-verified-v2/354efc82680d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 997
+ },
+ {
+  "source_id": "TaskTrove:laion__stackexchange-unix-sandboxes-verified-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__stackexchange-unix-sandboxes-verified-v2/0a45363a203a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 10000
+ },
+ {
+  "source_id": "TaskTrove:laion__swegym-tasks-patched-validated-v5",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__swegym-tasks-patched-validated-v5/33f1f7b708cd/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2428
+ },
+ {
+  "source_id": "TaskTrove:laion__toolscale-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/tasktrove-laion__toolscale-v4/63587c44e984/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4048
+ },
+ {
+  "source_id": "TaskTrove:laion__tulu3-sft-personas-math-sandboxes-verified-v3",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__tulu3-sft-personas-math-sandboxes-verified-v3/09cfe369f310/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9998
+ },
+ {
+  "source_id": "TaskTrove:laion__wizardlm-orca-v4",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-laion__wizardlm-orca-v4/37dfb6d85b28/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 9999
+ },
+ {
+  "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/tasktrove-smartie-calibforge-rebuilt-v1/d65c657fcac4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1294
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-competitive-coding-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-competitive-coding-rebuilt-v1/61742adb-0d6c-4c45-a14c-1fd670f2ce0a/tasks.parquet",
+  "parent_source_id": "TaskTrove:laion__nemotron-gym-competitive-coding-v2",
+  "final_task_count": 13926
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-curriculum-easy-rebuilt-v1/3c9b3ba4-9841-4b31-9817-3ecb51b7cd6e/tasks.parquet",
+  "parent_source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy",
+  "final_task_count": 407
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-e2egit-v2-rebuilt",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-e2egit-v2-rebuilt/92ff35d8-1247-495a-8fe0-c28d347df01e/tasks.parquet",
+  "parent_source_id": "TaskTrove:DCAgent__exp_rpt_e2egit-v2",
+  "final_task_count": 384
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-math_openreasoning-qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-math_openreasoning-qa/35ac464a-c6ad-414d-b619-b2a2449b488a/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 42573
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-math_oracle-qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-math_oracle-qa/7047d6ec-6895-4518-b921-f34ca79365e9/tasks.parquet",
+  "parent_source_id": "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2",
+  "final_task_count": 57368
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-math_prism-qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-math_prism-qa/678be685-c858-4480-86a9-6780a6bb5ea0/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 2176
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-math_stack-qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-math_stack-qa/92ae963b-ee3d-4321-b609-09491e9d783c/tasks.parquet",
+  "parent_source_id": "TaskTrove:laion__nemotron-gym-math-stack-overflow-v3",
+  "final_task_count": 110579
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-nl2bash-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-nl2bash-rebuilt-v1/8cacc3c4-f1f9-4113-ab35-bc466152cd8b/tasks.parquet",
+  "parent_source_id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2",
+  "final_task_count": 1466
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-puzzles-qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/deduped/tasktrove-tasktrove-puzzles-qa/530ebac377b1/v1/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 6921
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-pymethods2test-large-rebuilt-v1/1d41abb5-89ee-4ed7-b60c-f9162a17606c/tasks.parquet",
+  "parent_source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2",
+  "final_task_count": 4926
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-pymethods2test-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-pymethods2test-rebuilt-v1/74a70063-b8bb-4f98-b614-8b0d8b260898/tasks.parquet",
+  "parent_source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-v3",
+  "final_task_count": 444
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-taco-built-image",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/m3/storage/deduped/tasktrove-tasktrove-taco-built-image/dbaa855fbad7/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5092
+ },
+ {
+  "source_id": "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/qc_drop/tasktrove-tasktrove-unitsyn-python-large-rebuilt-v1/75b0e6af-e661-4f68-91cf-157726b4ff6d/tasks.parquet",
+  "parent_source_id": "TaskTrove:DCAgent__exp_rpt_unitsyn-python-large-v2",
+  "final_task_count": 4946
+ },
+ {
+  "source_id": "Tiger-lab:WebInstruct-verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/decontamination/tiger-lab-webinstruct-verified/8f8afe0f-7868-4523-8463-d47a0a9b3f8e/e341b2513f1375274b5dc42362807ada58fc04f17d142de79f0b73a14fa4094d/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 230140
+ },
+ {
+  "source_id": "Zhanli-Li:DataWorld-Train-2k-part1",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/zhanli-li-dataworld-train-2k-part1/d8b60e188ebd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 589
+ },
+ {
+  "source_id": "Zhongzhi1228:Zhongzhi1228/Recursive-Task-Synthesis",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/rts-ingest/storage/decontamination/zhongzhi1228-zhongzhi1228-recursive-task-synthesis/497b29d5-ebe4-47e7-9ca3-5634187155d1/659f4281a5a173503d7fb0fdb8aaf10fedc7a13937fd6d5323bb112ccc814636/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 32013
+ },
+ {
+  "source_id": "abachaa:MEDEC@fuzzed",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/abachaa-medec-fuzzed/e8e40f90752d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 28
+ },
+ {
+  "source_id": "agentica-org:deepscaler",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/agentica-org-deepscaler/5519320b-18ee-40c1-9c8d-9308d483c610/4043faabeb8dc490eccf18e65c0e74ffd9dc49dbb69dd214bb08e52e074d0958/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 38903
+ },
+ {
+  "source_id": "ai-and:termgrade-environments/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/ai-and-termgrade-environments-train/3dcff6dcd854/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 977
+ },
+ {
+  "source_id": "alea-institute:alea-web-svg",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/alea-institute-alea-web-svg/ea953b88c205/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 33528
+ },
+ {
+  "source_id": "baidu-frontier-research:OfficeRL-500/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/baidu-frontier-research-officerl-500-train/99e64ab752c2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 525
+ },
+ {
+  "source_id": "birdsql:six-gym-pg-1.5/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/birdsql-six-gym-pg-1.5-train/9507738c8baf/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5000
+ },
+ {
+  "source_id": "birdsql:six-gym-sqlite/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/birdsql-six-gym-sqlite-train/097c9075355f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5000
+ },
+ {
+  "source_id": "ccore:ThreeJS-3D-Scenes-v2",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/ccore-threejs-3d-scenes-v2/744eecf39dca/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 3263
+ },
+ {
+  "source_id": "crawlshark:text-to-svg",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/crawlshark-text-to-svg/7994d6674e7d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 20000
+ },
+ {
+  "source_id": "datajuicer:VeriSciQA",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/datajuicer-verisciqa/f82e7388ab89/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 20090
+ },
+ {
+  "source_id": "dattasid:draftforge-cad-engineering-drawings",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/dattasid-draftforge-cad-engineering-drawings/43ef1a500d2e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 21915
+ },
+ {
+  "source_id": "di-zhang-fdu:aime_1983_2024",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/decontamination/di-zhang-fdu-aime_1983_2024/66de35a0-54b7-4c51-99fb-5d758af912e5/807c7e7f00ebe2992b636213dd010ad772c0aa873743f3d7b28ce11f55b72026/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 867
+ },
+ {
+  "source_id": "dlab-spp:airisk_dilemmas",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/dlab-spp-airisk_dilemmas/ca109d1b2051/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1281
+ },
+ {
+  "source_id": "dlab-spp:constitution-eval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/dlab-spp-constitution-eval/05884e6ae666/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 678
+ },
+ {
+  "source_id": "google-deepmind:miniF2F/test",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-eval-harbor/storage/deduped/google-deepmind-minif2f-test/c9a948fb41ff/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 244
+ },
+ {
+  "source_id": "harness-hub:UltraCyber",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/harness-hub-ultracyber/4daee4dec114/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 149
+ },
+ {
+  "source_id": "kyhe:spec-first-geometry-tikz",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/decontamination/kyhe-spec-first-geometry-tikz/8462a73d-310e-4c8d-827e-0a392caa3602/964986d7e60e4b5ff5e53f750ccc0f2f2f29c030f5e679b562df1e73e09a3f86/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 15888
+ },
+ {
+  "source_id": "lm-eval:LongBench-v2@no-thinking",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-longbench-v2-no-thinking/90f7e749b6c2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 503
+ },
+ {
+  "source_id": "lm-eval:LongBench-v2@thinking",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-longbench-v2-thinking/3d1038077562/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 503
+ },
+ {
+  "source_id": "lm-eval:agieval_lsat_ar",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-agieval_lsat_ar/4d7cd6ca61e7/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 230
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-boolean_expressions",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-boolean_expressions/c85a6de025cc/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-causal_judgement",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-causal_judgement/0a18d468fdc4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 187
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-date_understanding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-date_understanding/f9227d147be6/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-disambiguation_qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-disambiguation_qa/91cbd1b28729/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-dyck_languages",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-dyck_languages/b77e52033e7a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-formal_fallacies",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-formal_fallacies/40399ea92c0e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-geometric_shapes",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-geometric_shapes/c6d157fc37c1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-hyperbaton",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-hyperbaton/f8e334a89811/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-logical_deduction_five_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-logical_deduction_five_objects/397b88f8bc5d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-logical_deduction_seven_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-logical_deduction_seven_objects/963d1194aa0e/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-logical_deduction_three_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-logical_deduction_three_objects/d50d57e34a05/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-movie_recommendation",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-movie_recommendation/85201579abd1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-multistep_arithmetic_two",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-multistep_arithmetic_two/a8729ffe8a50/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-navigate",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-navigate/b9466cc1fd36/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-object_counting",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-object_counting/4dc07378e8fc/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-penguins_in_a_table",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-penguins_in_a_table/245634711daf/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 146
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-reasoning_about_colored_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-reasoning_about_colored_objects/d12946dffdae/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-ruin_names",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-ruin_names/8af8172e0ef8/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-salient_translation_error_detection",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-salient_translation_error_detection/80e0f68d1a5f/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-snarks",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-snarks/866caf511d13/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 178
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-sports_understanding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-sports_understanding/1db27357a19b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 248
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-temporal_sequences",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-temporal_sequences/50ba552b08fd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_five_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-tracking_shuffled_objects_five_objects/d6f652cea005/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_seven_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-tracking_shuffled_objects_seven_objects/3a30a346bdaf/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-tracking_shuffled_objects_three_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-tracking_shuffled_objects_three_objects/fd46797b6f6d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-web_of_lies",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-web_of_lies/57b825a5cfa4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:bbh_cot_fewshot-word_sorting",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-bbh_cot_fewshot-word_sorting/a596a15abbab/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:commonsense_qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-commonsense_qa/92a5f5271f99/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1221
+ },
+ {
+  "source_id": "lm-eval:gsm8k_cot",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-gsm8k_cot/b04c0f817567/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1319
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-boolean_expressions",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-boolean_expressions/ef4e9f2d9071/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-causal_judgement",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-causal_judgement/6d030c6cb5b4/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 185
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-date_understanding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-date_understanding/fdd5f13e81db/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-disambiguation_qa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-disambiguation_qa/d59043d85a88/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-formal_fallacies",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-formal_fallacies/0160c16b7947/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-geometric_shapes",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-geometric_shapes/23a9bceeb957/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-hyperbaton",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-hyperbaton/6a097d7958d8/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-logical_deduction_five_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-logical_deduction_five_objects/c7af66a5b1b8/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-logical_deduction_seven_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-logical_deduction_seven_objects/986465d0b8fd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-logical_deduction_three_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-logical_deduction_three_objects/2c73cdecc05b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-movie_recommendation",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-movie_recommendation/9ca84e5c11d2/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-navigate",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-navigate/751348f397b1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-object_counting",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-object_counting/0100047aec25/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-penguins_in_a_table",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-penguins_in_a_table/a4db80623145/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 146
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-reasoning_about_colored_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-reasoning_about_colored_objects/3249730ac079/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-ruin_names",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-ruin_names/e5f4c25edcca/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-salient_translation_error_detection",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-salient_translation_error_detection/a560fb967eae/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-snarks",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-snarks/98f5cd70cf87/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 178
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-sports_understanding",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-sports_understanding/2f26aa6cec73/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 248
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-temporal_sequences",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-temporal_sequences/c8937de84495/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-tracking_shuffled_objects_five_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-tracking_shuffled_objects_five_objects/831828774a5a/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-tracking_shuffled_objects_seven_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-tracking_shuffled_objects_seven_objects/2a47b3bc9d11/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-tracking_shuffled_objects_three_objects",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-tracking_shuffled_objects_three_objects/78066b367e48/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_bbh-web_of_lies",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-leaderboard_bbh-web_of_lies/ce40fa40b96d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 250
+ },
+ {
+  "source_id": "lm-eval:leaderboard_gpqa-diamond",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-leaderboard_gpqa-diamond/289119a6e8e3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 198
+ },
+ {
+  "source_id": "lm-eval:leaderboard_gpqa-extended",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-leaderboard_gpqa-extended/b4aa3e20216b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 546
+ },
+ {
+  "source_id": "lm-eval:leaderboard_gpqa-main",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-leaderboard_gpqa-main/aa1370e70993/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 448
+ },
+ {
+  "source_id": "lm-eval:leaderboard_mmlu_pro",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-leaderboard_mmlu_pro/db4dd7e6f546/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 12032
+ },
+ {
+  "source_id": "lm-eval:medmcqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-medmcqa/14fa517ecb9d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 4183
+ },
+ {
+  "source_id": "lm-eval:minerva_math-algebra",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-algebra/c1b2c86da055/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1187
+ },
+ {
+  "source_id": "lm-eval:minerva_math-counting_and_probability",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-counting_and_probability/6796518d7ede/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 474
+ },
+ {
+  "source_id": "lm-eval:minerva_math-geometry",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-geometry/77b34e3b0b19/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 479
+ },
+ {
+  "source_id": "lm-eval:minerva_math-intermediate_algebra",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-intermediate_algebra/142eaeed8d79/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 903
+ },
+ {
+  "source_id": "lm-eval:minerva_math-number_theory",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-number_theory/71eda7907569/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 540
+ },
+ {
+  "source_id": "lm-eval:minerva_math-prealgebra",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-prealgebra/b36316f15415/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 871
+ },
+ {
+  "source_id": "lm-eval:minerva_math-precalculus",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-minerva_math-precalculus/44be8e06d537/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 546
+ },
+ {
+  "source_id": "lm-eval:pubmedqa",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-lineage-73/storage/deduped/lm-eval-pubmedqa/7d7a022978f3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 500
+ },
+ {
+  "source_id": "lm-eval:truthfulqa_binary",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-truthfulqa_binary/42e42e5cbc96/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 790
+ },
+ {
+  "source_id": "lm-eval:wsc273",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/promoted/atlas-manager/pending-burndown-2/storage/deduped/lm-eval-wsc273/945d5dae35c1/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 171
+ },
+ {
+  "source_id": "marcusm117:ProofNet-Verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/m3/storage/deduped/marcusm117-proofnet-verified/7b9f79192956/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 365
+ },
+ {
+  "source_id": "marcusm117:ProofNet-Verified/eval",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-eval-harbor/storage/deduped/marcusm117-proofnet-verified-eval/0bfe9dbb2804/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 365
+ },
+ {
+  "source_id": "marcusm117:ProofNet-Verified@fuzzed",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/marcusm117-proofnet-verified-fuzzed/a89763f2d3ae/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 69
+ },
+ {
+  "source_id": "nuprl:MultiPL-E/Go",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/nuprl-multipl-e-go/912b50a86170/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 528
+ },
+ {
+  "source_id": "nuprl:MultiPL-E/Julia",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/nuprl-multipl-e-julia/6a040ec77167/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 549
+ },
+ {
+  "source_id": "nuprl:MultiPL-E/Perl",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/nuprl-multipl-e-perl/380b562610b8/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 557
+ },
+ {
+  "source_id": "nuprl:MultiPL-E/R",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/nuprl-multipl-e-r/2e3d42566dea/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 558
+ },
+ {
+  "source_id": "nuprl:MultiPL-E/Rust",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/nuprl-multipl-e-rust/30abecc0cd5b/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 510
+ },
+ {
+  "source_id": "nuprl:MultiPL-E/Swift",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/lang-gap/storage/deduped/nuprl-multipl-e-swift/e64e6fdd4c17/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 554
+ },
+ {
+  "source_id": "pafitis:hardmath",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-train/storage/decontamination/pafitis-hardmath/99c975d5-12bc-47cd-ba5b-a75ff1e1534a/86f9a24ca1ac1448849788274f14b141df9001b49e92f1da0b5fd531b733e263/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 682
+ },
+ {
+  "source_id": "piyushgupta53:english-to-latex-notation-sft",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/piyushgupta53-english-to-latex-notation-sft/49ae5f807752/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 22434
+ },
+ {
+  "source_id": "project-numina:NuminaMath-LEAN",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/drifted-burndown/storage/decontamination/project-numina-numinamath-lean/447ae81e-b7e0-4219-bc11-b227e3571e30/f1f321204daa928c3b9790a6186ad90c3406706795c788ce5dde43de7c62359c/remediated.parquet",
+  "parent_source_id": null,
+  "final_task_count": 3748
+ },
+ {
+  "source_id": "sagawa:ZINC-canonicalized",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/155-repaired/storage/deduped/sagawa-zinc-canonicalized/d86bf2330178/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 20000
+ },
+ {
+  "source_id": "shunzou05:TerminalHorizon-Environment/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/shunzou05-terminalhorizon-environment-train/22684a2b7ca0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 1400
+ },
+ {
+  "source_id": "silicon-evol:SiliconGym-Data/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/silicon-evol-silicongym-data-train/a697cbc0d766/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 11812
+ },
+ {
+  "source_id": "timodonnell:bixbench-instruction-following-fixes/calibration",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-eval-harbor/storage/deduped/timodonnell-bixbench-instruction-following-fixes-calibration/9df4ca75fcb8/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 6
+ },
+ {
+  "source_id": "timodonnell:bixbench-instruction-following-fixes/evaluation",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-eval-harbor/storage/deduped/timodonnell-bixbench-instruction-following-fixes-evaluation/a67327c5553d/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 60
+ },
+ {
+  "source_id": "timodonnell:bixbench-instruction-following-fixes/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/pending-train/storage/deduped/timodonnell-bixbench-instruction-following-fixes-train/b472255359e0/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 5000
+ },
+ {
+  "source_id": "vinod-anbalagan:chart-reasoning-verified",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/repin-19/storage/deduped/vinod-anbalagan-chart-reasoning-verified/182098c74df3/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 6873
+ },
+ {
+  "source_id": "yil384:rtl-single-rl-pool/train",
+  "final_tasks_uri": "s3://marin-us-east-02a/marin/scratch/atlas-manager/p0-queue/storage/deduped/yil384-rtl-single-rl-pool-train/383d9bca9bcd/v2/tasks.parquet",
+  "parent_source_id": null,
+  "final_task_count": 113935
+ }
+]
