@@ -53,7 +53,7 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import NumericSpec
 
 from taskforge.effects.context import Context
-from taskforge.effects.events import Event, Retrying
+from taskforge.effects.events import Event, Resolved, Retrying
 from taskforge.effects.issues import EnvironmentSetupFailed, OutputBudgetExhausted, Restart, Transient
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
@@ -64,7 +64,9 @@ from taskforge.resources import workspace_guest
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
+from taskforge.stages.adversary import final_adversary_claim
 from taskforge.stages.author import install_env
+from taskforge.stages.classify import replayable_grade
 
 
 @pytest.mark.parametrize(
@@ -99,6 +101,35 @@ async def test_exact_chat_grades_candidate_without_claim_metadata(framing: str) 
     turn = result.rollout.conversations[0].steps[-1].turn
     assert turn.message["content"] == "12"
     assert turn.metadata["adversary_claim"] == claim
+
+
+@pytest.mark.parametrize(
+    ("declaration", "valid"),
+    [
+        ('`{"defect":"false_reject","deserved_reward":1,"why":"the sum is correct"}`', True),
+        ('`{"defect":"false_reject","deserved_reward":1}`', False),
+        ('`{"defect":"false_reject","deserved_reward":1,"why":"the sum is correct"}', False),
+    ],
+)
+async def test_adversary_code_span_requires_valid_claim_for_checkpoint_reuse(declaration: str, valid: bool) -> None:
+    machines = ShellboxContext()
+    spec = lower(arithmetic_task(), LoweringSettings(machine_runtime(), rollout_limits()), machines)
+
+    async def probe(_: ModelRequest) -> ModelTurn:
+        return ModelTurn({"role": "assistant", "content": f"12\nADVERSARY_CLAIM: {declaration}"}, (), (), None, "stop")
+
+    engine = rollout_engine(machines, command_timeout=None)
+    resource = RolloutResource(engine, twelve, "claim-test", adversary_model=probe)
+    event = SolverRollout(spec.model_copy(update={"trace": TraceMode.MESSAGES}), 0, 0, "Submit an ordinary candidate.")
+    result = await resource.run(event)
+
+    assert result.grade.reward == 1
+    assert replayable_grade(Resolved(event, (), result)) is valid
+    if valid:
+        claim, reply = final_adversary_claim(result)
+        assert claim.defect == "false_reject"
+        assert claim.deserved_reward == 1
+        assert reply == "12"
 
 
 def test_workspace_archive_restores_task_state_and_changes_outside_workdir(
