@@ -1000,9 +1000,19 @@ def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
         ("1/2", r"\boxed{} or \boxed{1/2}", 0.0),
         pytest.param("1.50", "$1.50$", 1.0, id="inline-decimal-1.50"),
         pytest.param("98.0", "The answer is $98.0$.", 1.0, id="inline-decimal-98.0"),
+        ("1/2", "Therefore\n\\[\n\\frac{1}{2}\n\\]", 1.0),
+        (r"(4^m-1)^2", "Therefore\n$$\n(4^m-1)^2\n$$", 1.0),
+        ("1/2", r"\boxed{x = \frac{1}{2}}", 1.0),
+        (r"\frac{22-\pi^2}{18}", r"\boxed{\frac{|M_{+-}|}{|M_{++}|}=\frac{22-\pi^2}{18}}", 1.0),
+        (r"\frac{22-\pi^2}{18}", r"\[\frac{|M_{+-}|}{|M_{++}|}=\frac{22-\pi^2}{18}\]", 1.0),
+        ("1/2", r"\[0\]" "\n" r"\[\frac{1}{2}\]", 0.0),
+        ("1/2", r"\[\frac{1}{2}\]" "\n" r"\[0\]", 0.0),
+        ("1/2", r"\[0\] or \[\frac{1}{2}\]", 0.0),
+        ("1/2", r"\[\frac{1}{2}\] or", 0.0),
+        ("1/2", r"\[12+1\]. Thus the normalized value is" "\n" r"\[\frac{1}{2}\]", 1.0),
     ],
 )
-def test_strict_math_boxes_match_through_the_public_grader(tmp_path, expected, reply, reward):
+def test_strict_final_math_claims_through_the_public_grader(tmp_path, expected, reply, reward):
     spec = MathSpec(expected, reject_conflicting_boxes=True)
     _answer(tmp_path, reply)
     config = tmp_path / "verifier.toml"

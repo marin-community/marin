@@ -99,6 +99,9 @@ PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
+_DISPLAY_MATH = re.compile(r"(?<!\\)\\\[(.*?)\\\]|(?<![\\$])\$\$(?!\$)(.*?)\$\$(?!\$)", re.DOTALL)
+_DISPLAY_CLAIM_GAP = re.compile(r"[\s,;:.]*(?:(?:or|and|equivalently|alternatively)\s+)?", re.IGNORECASE)
+_SYMBOLIC_LABEL = re.compile(r"[\w\\{}()\[\]|^+\-*/.,\s]+")
 NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
 LEADING_LIST_CONNECTOR = re.compile(r"^\\text\{" + TEXT_CONNECTOR_CONTENT + r"\}\s*")
 # Unit normalization strips terminal text groups and their powers.
@@ -975,29 +978,74 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
     return grade_math_text_candidate(spec, text)
 
 
-def _strict_math_claims(text: str, boxes: tuple[str, ...]) -> tuple[str, ...]:
+def _trailing_display_claims(text: str) -> tuple[str, ...]:
+    """Read adjacent display claims at the end, leaving earlier worked steps alone."""
+    end = len(text.rstrip(" \t\r\n.,"))
+    claims = []
+    for match in reversed(tuple(_DISPLAY_MATH.finditer(text))):
+        if match.end() != end and (not claims or not _DISPLAY_CLAIM_GAP.fullmatch(text[match.end() : end])):
+            break
+        claims.append((match[1] if match[1] is not None else match[2]).strip())
+        end = match.start()
+    return tuple(reversed(claims))
+
+
+def _strict_math_value(spec: MathSpec, claim: str) -> str:
+    value = _unwrap_math_delimiters(claim)
+    if spec.math_type is MathType.SCALAR and "=" not in spec.expected and value.count("=") == 1:
+        label, expression = (part.strip() for part in value.split("=", 1))
+        if (
+            expression
+            and _SYMBOLIC_LABEL.fullmatch(label)
+            and any(c.isalpha() for c in label)
+            and not any(c.isdecimal() for c in label)
+        ):
+            return expression
+    return value
+
+
+def _strict_math_claims(text: str, boxes: tuple[str, ...], display: tuple[str, ...]) -> tuple[str, ...]:
     lines = tuple(line.strip() for line in text.splitlines() if line.strip())
     marked = tuple(extract_boxed(claim) or claim for claim in labelled_numeric_or_math_claims(lines))
-    return tuple(dict.fromkeys((*boxes, *marked, *trailing_numeric_literals(lines))))
+    return (*boxes, *display, *marked, *trailing_numeric_literals(lines))
+
+
+def _math_reply(spec: MathSpec, text: str) -> tuple[str, Callable[[str, bool], list], tuple[str, ...]]:
+    alternatives = ()
+    if spec.reject_conflicting_boxes and spec.profile is not MathProfile.RAW:
+        boxes = boxed_expressions(text)
+        display = _trailing_display_claims(text)
+        claims = _strict_math_claims(text, boxes, display)
+        alternatives = tuple(dict.fromkeys(_strict_math_value(spec, claim) for claim in claims))
+        if boxes:
+            return _strict_math_value(spec, boxes[-1]), _parse, alternatives
+        if display:
+            return _strict_math_value(spec, display[-1]), _parse_unboxed_candidate, alternatives
+    if spec.profile is MathProfile.RAW:
+        boxes = boxed_expressions(text) if spec.reject_conflicting_boxes else ()
+        alternatives = _strict_math_claims(text, boxes, ()) if spec.reject_conflicting_boxes else ()
+        return (boxes[-1] if boxes else text), _parse, alternatives
+    if BOXED in text:
+        return (extract_boxed(text) or ""), _parse, alternatives
+    line = last_line(text) or ""
+    if spec.profile is not MathProfile.ANCHORED:
+        value = _strict_math_value(spec, line) if spec.reject_conflicting_boxes else line
+        return value, _parse, alternatives
+    claim = final_math_claim(line)
+    value = _strict_math_value(spec, claim) if spec.reject_conflicting_boxes else claim
+    return value, _parse_unboxed_candidate, alternatives
+
+
+def final_math_answer(spec: MathSpec, text: str) -> str:
+    """Extract the expression chosen by runtime math grading, before scoring."""
+    candidate, _, _ = _math_reply(spec, text)
+    return candidate
 
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
-    alternatives = ()
-    if spec.reject_conflicting_boxes:
-        boxes = boxed_expressions(text)
-        alternatives = _strict_math_claims(text, boxes)
-        if boxes:
-            return _grade_extracted_math(spec, boxes[-1], _parse, alternatives)
-    if spec.profile is MathProfile.RAW:
-        return _grade_extracted_math(spec, text, _parse, alternatives)
-    if BOXED in text:
-        return grade_math_candidate(spec, extract_boxed(text) or "")
-    line = last_line(text) or ""
-    if spec.profile is not MathProfile.ANCHORED:
-        return _grade_extracted_math(spec, line, _parse, alternatives)
-
-    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate, alternatives)
+    candidate, parse, alternatives = _math_reply(spec, text)
+    return _grade_extracted_math(spec, candidate, parse, alternatives)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
