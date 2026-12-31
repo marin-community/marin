@@ -60,7 +60,7 @@ class InventoryClient:
     def __init__(self, rows):
         self.rows = rows
 
-    def list(self, **_kwargs):
+    def list(self, _query=None, **_kwargs):
         async def iterate():
             for row in self.rows:
                 yield row

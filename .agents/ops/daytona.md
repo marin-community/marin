@@ -43,9 +43,10 @@ requirement. See the source Jupiter runbook below for that workflow.
 
 ## Purge idle sandboxes
 
-`shellbox-daytona-stale` lists every sandbox page in the selected accounts.
-Every sandbox is considered once, using its latest record, even when the
-provider repeats it because the account changes during the read. If two
+`shellbox-daytona-stale` lists every sandbox page in the selected accounts,
+newest first and bounded by the time the read started, so sandboxes created
+during the read do not shift its pages. Every sandbox is considered once,
+using its latest record, even when the provider still repeats one. If two
 records of one sandbox disagree on its organization or region, the account
 reports an inventory error after three reads instead of deleting anything
 from a misclassified listing. It uses the freshest valid activity or update

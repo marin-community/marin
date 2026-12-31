@@ -4,12 +4,14 @@
 """Check inventory reads over pages that repeat sandbox IDs."""
 
 import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("daytona")
 
+from daytona import SandboxListSortDirection, SandboxListSortField
 from shellbox.backends.daytona.inventory import INVENTORY_READ_ATTEMPTS, inventory_sandboxes
 
 
@@ -32,10 +34,12 @@ class PagedClient:
     def __init__(self, *passes: tuple[tuple[object, ...], ...]):
         self._passes = passes
         self.reads = 0
+        self.queries = []
 
-    def list(self, **_kwargs):
+    def list(self, query=None, **_kwargs):
         pages = self._passes[min(self.reads, len(self._passes) - 1)]
         self.reads += 1
+        self.queries.append(query)
 
         async def iterate():
             for page in pages:
@@ -43,6 +47,18 @@ class PagedClient:
                     yield row
 
         return iterate()
+
+
+def test_inventory_reads_a_stable_slice_of_the_listing():
+    before = datetime.now(UTC)
+    client = PagedClient(((sandbox("one"),),))
+
+    asyncio.run(inventory_sandboxes(client))
+
+    (query,) = client.queries
+    assert query.sort is SandboxListSortField.CREATEDAT
+    assert query.order is SandboxListSortDirection.DESC
+    assert before <= query.created_at_before <= datetime.now(UTC)
 
 
 def test_overlapping_pages_report_each_id_once_with_its_latest_record():

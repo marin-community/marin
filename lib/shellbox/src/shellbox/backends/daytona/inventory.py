@@ -4,13 +4,29 @@
 """Read the shared Daytona sandbox inventory for account operations."""
 
 import logging
+from datetime import UTC, datetime
 
-from daytona import AsyncDaytona, AsyncSandbox
+from daytona import AsyncDaytona, AsyncSandbox, ListSandboxesQuery, SandboxListSortDirection, SandboxListSortField
 
 INVENTORY_REQUEST_TIMEOUT = 30.0
 INVENTORY_READ_ATTEMPTS = 3
 
 logger = logging.getLogger(__name__)
+
+
+def _inventory_query(created_before: datetime) -> ListSandboxesQuery:
+    """Read a stable slice: newest first, only sandboxes that existed when the read started.
+
+    An unordered listing shifts pages while trial sandboxes are created and deleted, so a
+    sandbox can appear on two pages. Creation order puts sandboxes created during the read
+    ahead of the cursor, and ``created_at_before`` keeps them out of it entirely; a sandbox
+    that does not exist yet cannot be stale, so neither choice omits a candidate.
+    """
+    return ListSandboxesQuery(
+        sort=SandboxListSortField.CREATEDAT,
+        order=SandboxListSortDirection.DESC,
+        created_at_before=created_before,
+    )
 
 
 def _identity(sandbox: AsyncSandbox) -> tuple[str | None, str | None]:
@@ -22,7 +38,8 @@ async def _read_inventory(client: AsyncDaytona) -> tuple[list[AsyncSandbox], set
     """Return one record per sandbox ID plus the IDs whose organization or region disagreed."""
     records: dict[str, AsyncSandbox] = {}
     conflicts = set()
-    async for sandbox in client.list(request_timeout=INVENTORY_REQUEST_TIMEOUT):
+    query = _inventory_query(datetime.now(UTC))
+    async for sandbox in client.list(query, request_timeout=INVENTORY_REQUEST_TIMEOUT):
         previous = records.get(sandbox.id)
         if previous is not None and _identity(previous) != _identity(sandbox):
             conflicts.add(sandbox.id)
