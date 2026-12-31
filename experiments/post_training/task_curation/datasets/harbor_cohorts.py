@@ -25,6 +25,7 @@ import io
 import json
 import shutil
 import tarfile
+import tomllib
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from enum import StrEnum
@@ -40,7 +41,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, read_compose
-from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
+from taskcompendium.importers.harbor.config import TASK_CONFIG, HarborTaskConfig, UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
 from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
@@ -64,7 +65,11 @@ from experiments.post_training.task_curation.environment_fidelity import (
     PackageOverlay,
     compile_package_environment,
 )
-from experiments.post_training.task_curation.harbor_packages import package_rows, staged_tar_package_rows
+from experiments.post_training.task_curation.harbor_packages import (
+    extract_package,
+    package_rows,
+    staged_tar_package_rows,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.task_tars import open_task_tar
@@ -107,6 +112,31 @@ OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
 OVERLAY_SCRIPT = "harbor-environment-setup.sh"
 SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
+HOST_VALUE = "${"
+"""A Harbor ``${VAR}`` reference is resolved on the host that starts the trial, never inside a sandbox."""
+
+
+def host_verifier_variables(config: HarborTaskConfig) -> list[str]:
+    """The verifier variables whose value is read from the host that starts the trial."""
+    variables = dict(config.verifier.env)
+    if config.verifier.environment is not None:
+        variables.update(config.verifier.environment.env)
+    return sorted(name for name, value in variables.items() if HOST_VALUE in value)
+
+
+def package_config(payload: bytes) -> HarborTaskConfig:
+    """A package archive's ``task.toml``, parsed without checking that the importer can lower it."""
+    with open_task_tar(payload) as package:
+        declared = package.extractfile(TASK_CONFIG)
+        if declared is None:
+            raise ValueError(f"package has no {TASK_CONFIG}")
+        return HarborTaskConfig.model_validate(tomllib.loads(declared.read().decode("utf-8")))
+
+
+def package_member_paths(payload: bytes) -> frozenset[str]:
+    """Every member path of a package archive."""
+    with open_task_tar(payload) as package:
+        return frozenset(package.getnames())
 
 
 class OverlayFallback(StrEnum):
@@ -251,6 +281,37 @@ def lower_directory(directory: Path, row: RawRow, job: JobSettings = JobSettings
         ).task
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
+
+
+def healthcheck_as_setup(environment: dict[str, Any]) -> float | None:
+    """Move a package's one-time start healthcheck into ``[environment].setup``.
+
+    Some releases write their whole one-time setup into ``[environment.healthcheck]`` and set
+    ``retries = 0``, which Harbor reads as a single start check. The importer models a healthcheck as
+    a bounded start-readiness poll, which cannot express zero retries, and such a check is idempotent
+    setup rather than a readiness probe. An existing setup command stays first and keeps the larger
+    timeout. Returns the resulting setup timeout, or ``None`` when the package declares no setup.
+    """
+    healthcheck = environment.pop("healthcheck", None)
+    setup = environment.get("setup")
+    command = str(setup["command"]) if isinstance(setup, dict) else None
+    timeout = float(setup["timeout_sec"]) if isinstance(setup, dict) else None
+    if healthcheck is not None:
+        check = str(healthcheck["command"])
+        command = check if command is None else f"{command}\n{check}"
+        timeout = max(timeout or 0.0, float(healthcheck.get("timeout_sec") or 600.0))
+    if command is not None:
+        environment["setup"] = {"command": command, "timeout_sec": timeout}
+    return timeout
+
+
+def migrate_healthcheck_setup(directory: Path) -> float | None:
+    """Replay a package's start healthcheck as its setup command and return its declared setup timeout."""
+    path = directory / "task.toml"
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    timeout = healthcheck_as_setup(config.setdefault("environment", {}))
+    path.write_text(tomlkit.dumps(config), encoding="utf-8")
+    return timeout
 
 
 def _normalized_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
@@ -449,8 +510,7 @@ def convert_package_with_shared_bases(
     """
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
+        extract_package(row.data["archive"], directory)
         return _lower_directory_package(
             directory,
             row,
@@ -464,8 +524,7 @@ def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | Impo
     """Lower one row's Harbor package as its release serves it."""
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
         directory = Path(root) / row.data["name"]
-        with open_task_tar(row.data["archive"]) as package:
-            package.extractall(directory, filter="data")
+        extract_package(row.data["archive"], directory)
         return lower_directory(directory, row)
 
 
