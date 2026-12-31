@@ -5,7 +5,7 @@
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
@@ -58,6 +58,7 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
         # Greedy decoding traps reasoning judges in deterministic 32K-token loops across every retry.
         sampling=JudgeSamplingParams(),
         max_completion_tokens=JUDGE_REPLY_TOKENS,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=3,
         transport_budget=JUDGE_TRANSPORT_BUDGET,

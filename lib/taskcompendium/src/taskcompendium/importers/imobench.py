@@ -12,7 +12,7 @@ adds one rule that marks hedged answers incorrect. Each solver sees only the pro
 import re
 from typing import Any
 
-from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeCompletionPolicy, JudgeLengthStopPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
@@ -159,6 +159,7 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
         strip_reasoning_blocks=True,
         max_completion_tokens=8192,
         completion_policy=JudgeCompletionPolicy.CONTENT,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=300,
         transport_attempts=3,
         transport_budget=900,
@@ -185,6 +186,7 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
         sampling=JudgeSamplingParams(),
         max_completion_tokens=131072,
         completion_policy=JudgeCompletionPolicy.CONTENT,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=900,
         transport_attempts=6,
         transport_budget=1200,

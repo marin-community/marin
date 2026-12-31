@@ -262,12 +262,15 @@ The request options are:
 - `reasoning_effort`, when set, is sent with each request. A connection's `extra_body.reasoning_effort` applies to every judge request on that connection and takes precedence over `JudgeSpec.reasoning_effort`.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
-A positive `incomplete_retry_tokens` must exceed it and permits one larger
-request when a reply ends with `finish_reason="length"`. Reference verdicts record `attempt_count`
-and `attempts` in `detail`; checklist verdicts record them under each entry in `detail.criteria`.
-Each attempt contains `finish_reason` and `completion_tokens` (`null` when the endpoint omits
-usage). An exhausted retry remains `infra_error`, with the available attempt diagnostics in
-`detail`.
+`on_length_stop` selects how a reply that reaches that limit is handled. It defaults to
+`"unscored"`, which fails closed without a score. `"retry_then_unscored"` makes one retry with
+`incomplete_retry_tokens`, which must exceed `max_completion_tokens`, and then fails closed if the
+retry also reaches the limit. Chat Completions `finish_reason="length"` and Responses
+`max_output_tokens` incomplete replies both follow this policy. Reference verdicts record
+`attempt_count` and `attempts` in `detail`; checklist verdicts record them under each entry in
+`detail.criteria`. Each attempt contains `finish_reason` and `completion_tokens` (`null` when the
+endpoint omits usage). An exhausted retry remains `infra_error`, with the available attempt
+diagnostics in `detail`.
 
 For each model reply, the judge allows up to three API attempts (one request plus two retries)
 for transient HTTP or connection failures and shares a 180-second budget across them, including

@@ -7,7 +7,7 @@ The solver writes the final assistant turn of a fixed user/assistant history. Th
 that reply and the row's target question, as in the reference evaluator.
 """
 
-from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeLengthStopPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
@@ -60,6 +60,7 @@ def multichallenge_spec(target_question: str, pass_criteria: str) -> JudgeSpec:
         label_case="upper",
         max_completion_tokens=4096,
         completion_policy=JudgeCompletionPolicy.CONTENT,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=60,
         transport_attempts=3,
         transport_budget=180,

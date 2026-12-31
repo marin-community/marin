@@ -372,6 +372,18 @@ class JudgeCompletionPolicy(StrEnum):
     CONTENT = "content"
 
 
+class JudgeLengthStopPolicy(StrEnum):
+    """What a judge does when its reply reaches the completion token limit.
+
+    ``UNSCORED`` is the fail-closed default. The reply is an infrastructure failure and
+    receives no score. ``RETRY_THEN_UNSCORED`` makes one retry with
+    ``incomplete_retry_tokens``, then fails closed if that reply also reaches the limit.
+    """
+
+    UNSCORED = "unscored"
+    RETRY_THEN_UNSCORED = "retry_then_unscored"
+
+
 class JudgePromptFormat(StrEnum):
     """How a label judge's user message carries its fields.
 
@@ -447,6 +459,11 @@ class JudgeSpec:
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
     uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+
+    ``on_length_stop`` controls a reply that reaches the completion token limit. It defaults to
+    ``unscored`` and fails closed without a score. ``retry_then_unscored`` makes one retry with
+    ``incomplete_retry_tokens``, which must exceed ``max_completion_tokens``, and then fails closed.
+    Both Chat Completions ``length`` stops and Responses ``max_output_tokens`` replies follow it.
     """
 
     references: tuple[str, ...] = ()
@@ -468,6 +485,7 @@ class JudgeSpec:
     label_scores: dict[str, float] = field(default_factory=dict)
     label_metrics: dict[str, dict[str, float]] = field(default_factory=dict, kw_only=True)
     completion_policy: JudgeCompletionPolicy = field(default=JudgeCompletionPolicy.COMPLETED_TEXT, kw_only=True)
+    on_length_stop: JudgeLengthStopPolicy = field(default=JudgeLengthStopPolicy.UNSCORED, kw_only=True)
     exact_gate_answers: tuple[str, ...] = ()
     exact_gate_label: str = ""
     strip_reasoning_blocks: bool = False

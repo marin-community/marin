@@ -271,6 +271,11 @@ omit one. These fields record the operator's pin; they cannot verify the
 provider's deployment. Endpoint URLs and credentials stay outside the persisted
 run descriptor. Changing judge identity requires a new run.
 
+Each benchmark importer or Harbor rule declares its judge request settings, including
+`on_length_stop` and any retry budget. The fail-closed default, `unscored`, leaves a
+length-stopped reply unscored. A judge retries only when its definition sets
+`retry_then_unscored` with a retry budget larger than its initial completion budget.
+
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark
 execution timer. A completion receipt distinguishes finished tests from an early

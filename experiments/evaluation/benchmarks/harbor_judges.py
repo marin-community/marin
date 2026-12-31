@@ -15,7 +15,14 @@ from pathlib import Path
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.harbor.package import AnswerFile
-from verifyit.spec import EmptyOutputPolicy, ExtractGroup, JudgeSamplingParams, JudgeSpec, StripOuterWhitespace
+from verifyit.spec import (
+    EmptyOutputPolicy,
+    ExtractGroup,
+    JudgeLengthStopPolicy,
+    JudgeSamplingParams,
+    JudgeSpec,
+    StripOuterWhitespace,
+)
 
 JUDGE_REQUEST_TIMEOUT = 600
 """Each package's verifier timeout, which bounds its script's judge call and SDK retries."""
@@ -189,6 +196,7 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
         sampling=JudgeSamplingParams(),
         parse_attempts=1,
         max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         reasoning_effort="low",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
@@ -225,6 +233,7 @@ def financeagent_answer(directory: Path) -> AnswerFile:
         sampling=JudgeSamplingParams(),
         parse_attempts=1,
         max_completion_tokens=FINANCEAGENT_MAX_OUTPUT_TOKENS,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
         transport_budget=JUDGE_REQUEST_TIMEOUT,
@@ -254,6 +263,7 @@ def bixbench_answer(directory: Path) -> AnswerFile:
         label_field="binary_score",
         parse_attempts=1,
         max_completion_tokens=1024,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
         transport_budget=JUDGE_REQUEST_TIMEOUT,

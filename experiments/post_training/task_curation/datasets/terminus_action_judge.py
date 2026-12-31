@@ -9,6 +9,7 @@ from taskcompendium.models import ConversationEvent, ConversationInput, TextMess
 from verifyit.spec import (
     RUBRIC_LABELS,
     ExtractGroup,
+    JudgeLengthStopPolicy,
     JudgeSamplingParams,
     JudgeSpec,
     StripOuterWhitespace,
@@ -130,6 +131,7 @@ def judge_spec(context: ConversationInput, reference: ReferenceAction) -> JudgeS
         ),
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=8192,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
         incomplete_retry_tokens=JUDGE_RETRY_TOKENS,
         reasoning_effort=JUDGE_REASONING_EFFORT,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
