@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import pytest
 from jax.random import PRNGKey
 
+from levanter.analysis.tree_stats import summary_statistics_for_tree
 from levanter.tracker.histogram import SummaryStats, sharded_histogram_array
 from levanter.tracker.json_logger import _to_jsonable
 from levanter.testing.helpers import use_test_mesh
@@ -37,7 +38,11 @@ def test_summary_stats_from_named_array_matches_jnp_histogram():
 
     with use_test_mesh(), hax.axis_mapping({Batch.name: ResourceAxis.DATA}):
         array = hax.shard(hax.random.normal(PRNGKey(3), (Batch, Feature)))
-        stats = SummaryStats.from_named_array(array)
+        metrics = summary_statistics_for_tree(
+            "params", {"weight": array}, split_scan_layers=False, include_histogram=True
+        )
+        stats = metrics["params/hist/weight"]
+        assert isinstance(stats, SummaryStats)
 
         assert stats.histogram is not None
         expected_counts, expected_edges = jnp.histogram(array.array, bins=31)

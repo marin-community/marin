@@ -1,6 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 from dataclasses import replace
 
 import equinox as eqx
@@ -66,6 +67,39 @@ def test_generate_decodes_through_short_context_limit(max_rounds, fixed_token_mo
         params = SeqDecodingParams.default()
         result = engine.generate([Request([1], request_id=0, decode_params=params, n_generations=1)])
     assert result.tokens == [[3] * 9]
+
+
+def test_generate_commits_stopped_and_live_decode_rows(fixed_token_model):
+    vocab_size, preferred_token = 10, 7
+    engine = InferenceEngine.from_model_with_config(
+        model=fixed_token_model(vocab_size=vocab_size, token_id=preferred_token),  # type: ignore
+        tokenizer=None,
+        config=InferenceEngineConfig(
+            max_seq_len=32,
+            max_pages=64,
+            max_seqs=8,
+            page_size=8,
+            compute_dtype=jnp.float32,
+            max_queued_tokens=64,
+            max_seqs_in_prefill=4,
+        ),
+    )
+    params = SeqDecodingParams.default()
+    stop = hax.named(jnp.array([[preferred_token] * 2], dtype=jnp.int32), ("stop_seq", "position"))
+    result = engine.generate(
+        [
+            Request([1, 2], 0, replace(params, stop_tokens=stop), 1),
+            Request([1], 1, replace(params, max_num_tokens=jnp.int32(4)), 1),
+        ]
+    )
+
+    assert result.tokens == [[preferred_token] * 2, [preferred_token] * 3]
+    assert result.finish_reasons == [FinishReason.STOP, FinishReason.LENGTH]
+    assert result.total_generated == 5
+    assert result.logprobs is not None
+    score = 1 - math.log(math.e + vocab_size - 1)
+    for tokens, scores in zip(result.tokens, result.logprobs, strict=True):
+        assert scores == pytest.approx([score] * len(tokens))
 
 
 @pytest.mark.parametrize("config_type", [LlamaConfig, ApertusConfig], ids=["llama", "apertus"])
