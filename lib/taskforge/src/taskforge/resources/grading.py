@@ -115,7 +115,7 @@ class RunWorkspaceOracle:
     """Run only the private reference solution on a disposable offline task machine."""
 
     task: TaskSpec
-    timeout: float
+    timeout: float | None
     completed: bool = False
 
     async def prepared(self, machine: Machine) -> None:

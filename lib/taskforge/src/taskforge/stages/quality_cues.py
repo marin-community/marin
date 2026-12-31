@@ -89,7 +89,7 @@ async def semantic_cues(
         return unmeasured_cues("missing_checklist_criteria", required=True)
     passages = (*visible, *criteria)
     fit_index = len(passages) if check_fit else None
-    indexed = [
+    indexed: list[dict[str, object]] = [
         {"index": index, "content" if index < len(visible) else "private_criterion": text}
         for index, (_, text) in enumerate(passages)
     ]

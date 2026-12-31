@@ -15,7 +15,9 @@ from taskcompendium.models import (
     PlainText,
     ResourceGroups,
     ScriptGrader,
+    TaskSpec,
     TextMessage,
+    VerifyitGrader,
     judge_spec,
     verifyit_spec,
 )
@@ -800,7 +802,7 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
     prompt = "Read two numbers and print the sum."
     example = "\n### Sample Input 1\n```\n2 3\n```\n### Sample Output 1\n```\n5\n```"
 
-    def with_prompt(text):
+    def with_prompt(text: str) -> TaskSpec:
         return task.model_copy(
             update={
                 "context": task.context.model_copy(
@@ -819,7 +821,9 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
     assert not grader_contract_findings(good, profile)
     assert samples_in_prompt(good) == ((b"2 3\n", b"5\n"),)
     replay = sample_replay_task(good, spec)
+    assert isinstance(replay.grader, VerifyitGrader)
     replay_spec = verifyit_spec(replay.grader)
+    assert isinstance(replay_spec, StdioSpec)
     assert grade_stdio_candidate(replay_spec, "5\n", "5\n").reward == 1
     assert grade_stdio_candidate(replay_spec, "5 \n", "5\n").reward == 0
     assert {item.path for item in replay.resources.verifier} >= {
