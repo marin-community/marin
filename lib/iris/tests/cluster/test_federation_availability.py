@@ -12,6 +12,7 @@ from iris.cluster.constraints import (
     availability_constraint,
     available_key,
     peer_availability_gate,
+    required_resource_amounts,
 )
 from iris.cluster.federation.availability import (
     BackendAvailability,
@@ -25,9 +26,8 @@ from iris.cluster.types import JobName
 from iris.rpc import job_pb2
 
 
-def _gpu(variant: str, count: int, cpu_millicores: int) -> job_pb2.ResourceSpecProto:
-    device = job_pb2.DeviceConfig(gpu=job_pb2.GpuDevice(variant=variant, count=count))
-    return job_pb2.ResourceSpecProto(device=device, cpu_millicores=cpu_millicores)
+def _gpu(variant: str, count: int) -> job_pb2.DeviceConfig:
+    return job_pb2.DeviceConfig(gpu=job_pb2.GpuDevice(variant=variant, count=count))
 
 
 def _gpu_shape(variant: str = "h100") -> list:
@@ -80,7 +80,8 @@ def _candidate(
         priority_band=band,
         submitted_at_ms=ts,
         shape_constraints=_gpu_shape(variant),
-        availability_gate=peer_availability_gate(_gpu(variant, count, cpu_millicores), replicas=1),
+        availability_gate=peer_availability_gate(_gpu(variant, count), replicas=1),
+        cpu_millicores=cpu_millicores,
     )
 
 
@@ -100,19 +101,18 @@ def _cpu_reserve(name: str, variant: str = "h100", *, ts: int = 0):
 
 
 def test_gpu_request_translates_to_a_ge_available_gate():
-    gate = peer_availability_gate(_gpu("H100", 8, cpu_millicores=1000), replicas=3)
-    assert all(c.op == ConstraintOp.GE for c in gate)
-    assert {c.key: int(c.values[0].value) for c in gate} == {
-        available_key("h100"): 24,
-        available_key("cpu_millicores"): 3000,
-    }
+    gate = peer_availability_gate(_gpu("H100", 8), replicas=3)
+    assert len(gate) == 1
+    (constraint,) = gate
+    assert constraint.key == available_key("h100")  # lowercased
+    assert constraint.op == ConstraintOp.GE
+    assert int(constraint.values[0].value) == 24  # 3 replicas * 8 chips
 
 
 def test_cpu_and_auto_and_tpu_carry_no_gate():
-    assert peer_availability_gate(job_pb2.ResourceSpecProto(cpu_millicores=1000), 4) == []
-    assert peer_availability_gate(_gpu("auto", 1, cpu_millicores=1000), 1) == []  # no concrete token to match
-    tpu = job_pb2.DeviceConfig(tpu=job_pb2.TpuDevice(variant="v5p-8", count=8))
-    assert peer_availability_gate(job_pb2.ResourceSpecProto(device=tpu), 2) == []
+    assert required_resource_amounts(job_pb2.DeviceConfig(cpu=job_pb2.CpuDevice()), 4) == {}
+    assert required_resource_amounts(_gpu("auto", 1), 1) == {}  # no concrete token to match
+    assert required_resource_amounts(job_pb2.DeviceConfig(tpu=job_pb2.TpuDevice(variant="v5p-8", count=8)), 2) == {}
 
 
 # --- reservation ledger ----------------------------------------------------
@@ -132,12 +132,10 @@ def test_ledger_holds_reservations_within_a_generation_and_resets_on_a_newer_one
 # --- assignment pass -------------------------------------------------------
 
 
-def test_only_unreported_cpu_is_excluded_from_the_gate_and_reservation():
-    full = _backend("a", free=8)
-    full.amounts["cpu_millicores"] = 0
-    peers = [_peer("cw", [_backend("b", free=8), full])]
+def test_places_a_job_on_a_peer_with_enough_capacity():
+    peers = [_peer("cw", [_backend("b", free=8)])]
     [promotion] = assign_queued([_candidate("j", count=8)], peers, ReservationLedger(), max_per_peer_per_cycle=8)
-    assert promotion.backend_id == "b"
+    assert promotion.peer_id == "cw"
     assert promotion.reserved == {"h100": 8}
 
 
@@ -264,13 +262,14 @@ def test_same_band_cpu_work_does_not_block_the_only_gpu_peer():
     job = _candidate("train", band=_INTERACTIVE, cpu_millicores=96_000)
     [promotion] = assign_queued([job], [_peer("a", [backend])], ReservationLedger(), max_per_peer_per_cycle=8)
     assert promotion.peer_id == "a"
-    assert promotion.reserved == {"h100": 8, "cpu_millicores": 96_000}
+    assert promotion.reserved == {"h100": 8}
 
 
-def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity():
+@pytest.mark.parametrize("holder", [_INTERACTIVE, _PRODUCTION])
+def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity(holder):
     idle = _backend("a", free=8)
     idle.amounts["cpu_millicores"] = 64_000
-    idle.held_by_band[_PRODUCTION] = {"cpu_millicores": 64_000}
+    idle.held_by_band[holder] = {"cpu_millicores": 64_000}
     busy = _backend("b", free=0, held={_BATCH: 8})
     busy.amounts["cpu_millicores"] = 0
     busy.held_by_band[_BATCH]["cpu_millicores"] = 128_000
@@ -278,7 +277,18 @@ def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity():
     peers = [_peer("a", [idle]), _peer("b", [busy])]
     [promotion] = assign_queued([job], peers, ReservationLedger(), max_per_peer_per_cycle=8)
     assert promotion.peer_id == "b"
-    assert promotion.reserved == {"h100": 8, "cpu_millicores": 96_000}
+    assert promotion.reserved == {"h100": 8}
+
+
+@pytest.mark.parametrize("requested, expected", [(96_000, "b"), (32_000, "a")])
+def test_cpu_headroom_matters_only_up_to_the_request(requested, expected):
+    tight, roomy = _backend("a", free=8), _backend("b", free=16)
+    tight.amounts["cpu_millicores"] = 32_000
+    roomy.amounts["cpu_millicores"] = 64_000
+    job = _candidate("train", cpu_millicores=requested)
+    peers = [_peer("a", [tight]), _peer("b", [roomy])]
+    [promotion] = assign_queued([job], peers, ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == expected
 
 
 def test_idle_capacity_wins_over_preempting_a_busy_peer():

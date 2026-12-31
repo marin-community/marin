@@ -394,24 +394,37 @@ def available_key(token: str) -> str:
     return f"{AVAILABLE_PREFIX}{token.strip().lower()}"
 
 
-def peer_availability_gate(resources: job_pb2.ResourceSpecProto, replicas: int) -> list[Constraint]:
-    """Require enough GPUs for all replicas and prefer peers with enough CPU."""
-    gpu = resources.device.gpu
-    if not gpu.variant or gpu.variant == AUTO_DEVICE_VARIANT:
-        return []
+def required_resource_amounts(device: job_pb2.DeviceConfig, replicas: int) -> dict[str, int]:
+    """Free-capacity amounts a whole job needs from a single peer backend, per token.
 
-    replicas = max(1, replicas)
-    gate = [Constraint.create(available_key(gpu.variant), ConstraintOp.GE, value=replicas * (gpu.count or 1))]
-    if resources.cpu_millicores:
-        gate.append(
-            Constraint.create(
-                available_key(CPU_MILLICORES),
-                ConstraintOp.GE,
-                value=replicas * resources.cpu_millicores,
-                mode=job_pb2.CONSTRAINT_MODE_PREFERRED,
-            )
-        )
-    return gate
+    A federated root job runs entirely on one peer, so its requirement is the sum
+    over all its replicas. v1 gates on accelerator chips only:
+    ``{"h100": max(1, replicas) * per_replica_gpu_count}``. Returns an empty map for
+    CPU jobs, an ``auto`` variant (no concrete token to match), or TPU (peers do not
+    advertise TPU-slice availability in v1) — those carry no availability gate and
+    fall back to shape-only peer eligibility, exactly as today.
+    """
+    variant = get_device_variant(device)
+    if not variant or variant == AUTO_DEVICE_VARIANT:
+        return {}
+    if get_device_type_enum(device) != DeviceType.GPU:
+        return {}
+    per_replica = device.gpu.count or 1
+    return {variant.strip().lower(): max(1, replicas) * per_replica}
+
+
+def peer_availability_gate(device: job_pb2.DeviceConfig, replicas: int) -> list[Constraint]:
+    """The ``ge(available:<token>, amount)`` constraints a peer backend must satisfy to host the job.
+
+    One ``GE`` constraint per gated resource token, its threshold the whole job's
+    requirement (:func:`required_resource_amounts`). Empty for a job with no gated
+    resource (plain CPU/TPU). The threshold is evaluated against a backend's advertised
+    ``available:<token>`` amount like any other constraint (:func:`evaluate_constraint`).
+    """
+    return [
+        Constraint.create(key=available_key(token), op=ConstraintOp.GE, value=amount)
+        for token, amount in required_resource_amounts(device, replicas).items()
+    ]
 
 
 def region_constraint(regions: list[str]) -> Constraint:

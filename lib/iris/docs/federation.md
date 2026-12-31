@@ -46,17 +46,16 @@ advertised free capacity meets the gate. This mirrors the `availability:<variant
 constraints the scheduler already uses for reservations, but the `available:<token>` metric is
 *numeric* (a count), not a boolean.
 
-Among peers with enough GPUs, Iris prefers one with enough free or reclaimable CPU
-on GPU nodes. CPU is a preference because [Kueue](coreweave.md) can reclaim CPU
-from ordinary CPU jobs in the same band. Totals span nodes, so a replica may still
-have to wait for a node with enough of both.
+Among peers with enough GPUs, Iris prefers the smallest CPU shortfall across GPU nodes,
+then avoids GPU preemption, then chooses the tightest GPU fit. Free CPU and CPU held by
+lower-priority work count up to the job's request. The reservation ledger tracks GPUs
+only, so multiple jobs can see the same CPU headroom between heartbeats.
 
 A peer reports the resources available per band: alongside `amounts` it reports `held_by_band`,
 what its *admitted* work holds at each priority band. A candidate's effective capacity on a
 backend is that backend's free amount plus everything held **below** its own band — the work
 the peer's scheduler would preempt to admit the job. Placement spends idle capacity first,
-reclaims from the lowest-priority band upward, and prefers a peer that needs no preemption at
-all. A peer that reports no band split
+then reclaims from the lowest-priority band upward. A peer that reports no band split
 (a worker-daemon backend, or one predating the field) reclaims nothing and is gated on its free
 amount alone.
 
