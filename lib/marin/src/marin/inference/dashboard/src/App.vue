@@ -319,6 +319,7 @@ function clearHistory() {
           :chat-template-protocol="info?.chat_template_protocol ?? null"
           :streaming="info ? info.streaming : true"
           :web-search-available="info?.web_search ?? false"
+          :audio-info="info?.audio ?? null"
           @persist="persist"
         />
         <CompareView

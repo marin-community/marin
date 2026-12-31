@@ -11,8 +11,11 @@ from pathlib import Path
 import click
 
 from marin.external_dependencies import VLLM_FORK_REQUIREMENT
+from marin.inference.audio_sidecar import run_audio_sidecar
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    AudioSidecarConfig,
+    AudioTtsBackend,
     LevanterEngineConfig,
     ServedModelConfig,
     VllmEngineConfig,
@@ -98,6 +101,15 @@ def main() -> None:
 @click.option("--max-seqs", type=int, default=16)
 @click.option("--page-size", type=int, default=128)
 @click.option("--hbm-utilization", type=float, default=0.8)
+@click.option("--tts-model", default=None, help="Optional co-located TTS model for /v1/audio/speech.")
+@click.option(
+    "--tts-backend",
+    type=click.Choice([item.value for item in AudioTtsBackend]),
+    default=AudioTtsBackend.AUTO.value,
+)
+@click.option("--tts-voice", default=None, help="Default voice ID for /v1/audio/speech.")
+@click.option("--stt-model", default=None, help="Optional hosted Whisper STT model.")
+@click.option("--audio-device", default="cuda:0", help="Device for the audio sidecar.")
 @levanter_expert_parallel_option
 def local(
     model: str,
@@ -122,6 +134,11 @@ def local(
     max_seqs: int,
     page_size: int,
     hbm_utilization: float,
+    tts_model: str | None,
+    tts_backend: str,
+    tts_voice: str | None,
+    stt_model: str | None,
+    audio_device: str,
     levanter_expert_parallel_size: int,
 ) -> None:
     """Start one inference server on the current host."""
@@ -177,14 +194,33 @@ def local(
             hbm_utilization=hbm_utilization,
             expert_parallel_size=levanter_expert_parallel_size,
         )
+    audio_config: AudioSidecarConfig | None = None
+    if tts_model or stt_model:
+        try:
+            audio_config = AudioSidecarConfig(
+                tts_model=tts_model,
+                tts_backend=AudioTtsBackend(tts_backend),
+                tts_voice=tts_voice,
+                stt_model=stt_model,
+                device=audio_device,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+
     if backend == "vllm" and launcher_type is VllmLauncherType.TPU:
         click.echo(f"Using pinned TPU vLLM {VLLM_FORK_REQUIREMENT}")
-    with local_inference(model_config, engine, host=host, port=port) as session:
+    with contextlib.ExitStack() as stack:
+        session = stack.enter_context(local_inference(model_config, engine, host=host, port=port))
+        audio_sidecar = stack.enter_context(run_audio_sidecar(audio_config, host=host)) if audio_config else None
         click.echo(f"OpenAI endpoint: {session.model.endpoint.base_url}")
+        if audio_sidecar is not None:
+            click.echo(f"Audio sidecar:   {audio_sidecar.base_url}/v1/audio/speech")
         click.echo("Press Ctrl-C to stop.")
         with contextlib.suppress(KeyboardInterrupt):
             while True:
                 session.check_alive()
+                if audio_sidecar is not None:
+                    audio_sidecar.check_alive()
                 time.sleep(30)
 
 

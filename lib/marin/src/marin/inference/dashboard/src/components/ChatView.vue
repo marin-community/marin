@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   fetchToolDefinitions,
   invokeShell,
@@ -21,10 +21,20 @@ import {
   bashCommand,
   parseWorkspaceFiles,
 } from '../lib/shell_workspace'
+import { SentenceStreamSplitter } from '../lib/speech_stream'
 import { splitThinking } from '../lib/thinking'
 import { WEB_SEARCH_TOOL_DEFINITION, WEB_SEARCH_TOOL_NAME } from '../lib/web_search'
 import { requestDebugData, vllmDebugStreamOptions } from '../lib/vllm_debug'
 import type { VllmRequestDebug } from '../lib/vllm_debug'
+import {
+  BROWSER_KOKORO_VOICES,
+  defaultVoiceSelection,
+  loadVoiceSettings,
+  MicRecorder,
+  saveVoiceSettings,
+  transcribeAudio,
+  VoicePlaybackQueue,
+} from '../lib/voice_engine'
 import {
   appendToolCallDelta,
   createToolCallAccumulator,
@@ -38,6 +48,7 @@ import type {
   ChatTemplateProtocol,
   Conversation,
   SamplingParams,
+  ServingAudioInfo,
   ToolCall,
   ToolMessage,
 } from '../lib/types'
@@ -54,6 +65,7 @@ const props = defineProps<{
   baseUrl?: string
   composerMode?: 'embedded' | 'external'
   webSearchAvailable?: boolean
+  audioInfo?: ServingAudioInfo | null
 }>()
 
 const emit = defineEmits<{ persist: [] }>()
@@ -69,21 +81,164 @@ const scroller = ref<HTMLElement | null>(null)
 const composer = ref<HTMLTextAreaElement | null>(null)
 let abort: AbortController | null = null
 
+const voiceSettings = reactive(loadVoiceSettings())
+watch(voiceSettings, () => saveVoiceSettings(voiceSettings))
+const speaking = ref(false)
+const recording = ref(false)
+const transcribing = ref(false)
+const micLevel = ref(0)
+const voiceStatus = ref('')
+const voiceError = ref('')
+const micRecorder = new MicRecorder()
+let sttAbort: AbortController | null = null
+const voiceQueue = new VoicePlaybackQueue({
+  onSpeakingChange: (active) => {
+    speaking.value = active
+  },
+  onStatusChange: (status) => {
+    if (!transcribing.value) voiceStatus.value = status
+  },
+})
+
+const effectiveVoiceId = computed({
+  get(): string {
+    const current = voiceSettings.voiceId
+    if (current.startsWith('hosted:')) {
+      const id = current.slice('hosted:'.length)
+      if (props.audioInfo?.tts && props.audioInfo.voices.some((v) => v.id === id)) return current
+    } else if (current.startsWith('kokoro:')) {
+      const id = current.slice('kokoro:'.length)
+      if (BROWSER_KOKORO_VOICES.some((v) => v.id === id)) return current
+    }
+    return defaultVoiceSelection(props.audioInfo)
+  },
+  set(value: string) {
+    voiceSettings.voiceId = value
+  },
+})
+
+watch(
+  () => props.audioInfo,
+  (audio) => {
+    // When a hosted TTS voice appears and the user has not explicitly picked a voice, prefer hosted.
+    if (audio?.tts && !voiceSettings.voiceId) {
+      voiceSettings.voiceId = defaultVoiceSelection(audio)
+    }
+    if (!audio?.stt && voiceSettings.sttMode === 'hosted') {
+      voiceSettings.sttMode = 'browser'
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => voiceSettings.speakReplies,
+  (enabled) => {
+    if (!enabled) voiceQueue.stop()
+  },
+)
+
 watch(
   () => props.conversation.id,
   () => {
     stopStreaming()
+    stopVoiceActivity()
     draft.value = ''
     showTools.value = Boolean(props.conversation.pythonTools)
     showWorkspace.value = Boolean(props.conversation.shellWorkspace)
   },
 )
-onUnmounted(stopStreaming)
+onUnmounted(() => {
+  stopStreaming()
+  stopVoiceActivity()
+})
 defineExpose({ send, stopStreaming, busy })
+
+function stopVoiceActivity() {
+  voiceQueue.stop()
+  sttAbort?.abort()
+  sttAbort = null
+  if (recording.value) {
+    micRecorder.cancel()
+    recording.value = false
+    micLevel.value = 0
+  }
+  transcribing.value = false
+  voiceStatus.value = ''
+}
+
+function stopSpeaking() {
+  voiceQueue.stop()
+}
+
+async function toggleMic() {
+  voiceError.value = ''
+  // Barge-in: starting to talk immediately halts any in-progress TTS playback.
+  voiceQueue.stop()
+  if (transcribing.value) {
+    sttAbort?.abort()
+    sttAbort = null
+    transcribing.value = false
+    voiceStatus.value = ''
+    return
+  }
+  if (!recording.value) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      voiceError.value = 'Microphone access requires a browser with MediaDevices support (HTTPS or localhost).'
+      return
+    }
+    try {
+      await micRecorder.start((rms) => {
+        micLevel.value = Math.min(1, rms * 6)
+      })
+      recording.value = true
+      voiceStatus.value = 'Listening… click mic to stop'
+    } catch (error) {
+      voiceError.value = error instanceof Error ? error.message : 'Could not access microphone.'
+    }
+    return
+  }
+
+  recording.value = false
+  micLevel.value = 0
+  transcribing.value = true
+  sttAbort = new AbortController()
+  const signal = sttAbort.signal
+  try {
+    const pcm16k = await micRecorder.stop()
+    const sttMode = voiceSettings.sttMode === 'hosted' && props.audioInfo?.stt ? 'hosted' : 'browser'
+    const transcript = await transcribeAudio(pcm16k, sttMode, signal, props.baseUrl, (msg) => {
+      voiceStatus.value = msg
+    })
+    if (signal.aborted) return
+    if (!transcript) {
+      voiceStatus.value = ''
+      return
+    }
+    voiceStatus.value = ''
+    if (voiceSettings.autoSendVoice && !busy.value) {
+      await send(transcript)
+    } else {
+      draft.value = draft.value ? `${draft.value.trimEnd()} ${transcript}` : transcript
+      await nextTick()
+      resizeComposer()
+      composer.value?.focus()
+    }
+  } catch (error) {
+    if (!isAbortError(error)) {
+      voiceError.value = error instanceof Error ? error.message : String(error)
+    }
+  } finally {
+    transcribing.value = false
+    sttAbort = null
+    voiceStatus.value = ''
+  }
+}
 
 function stopStreaming() {
   abort?.abort()
   abort = null
+  voiceQueue.stop()
 }
 
 function resizeComposer() {
@@ -141,6 +296,8 @@ async function applyExample(example: ChatExample) {
 async function send(text?: string) {
   const content = (text ?? draft.value).trim()
   if (!content || busy.value) return
+  // Barge-in: sending a new message immediately stops any prior spoken reply.
+  voiceQueue.stop()
   draft.value = ''
   await nextTick()
   resizeComposer()
@@ -297,6 +454,8 @@ async function complete(
   let reasoningStream = ''
   let thinkingStartedAt: number | null = null
   const structuredCalls = createToolCallAccumulator()
+  const speechSplitter = new SentenceStreamSplitter()
+  const shouldSpeak = () => props.composerMode !== 'external' && voiceSettings.speakReplies && !signal.aborted
 
   const debugEnabled = showVllmDebug.value
   const body: Record<string, unknown> = {
@@ -344,6 +503,11 @@ async function complete(
     if (thinkingStartedAt !== null && reply.thinkingSeconds === null && (reply.content || reply.toolCalls.length)) {
       reply.thinkingSeconds = (performance.now() - thinkingStartedAt) / 1000
     }
+    if (shouldSpeak() && reply.content) {
+      for (const sentence of speechSplitter.push(reply.content)) {
+        voiceQueue.enqueue(sentence, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
+      }
+    }
   }, props.baseUrl)
   if (debugEnabled && !signal.aborted) reply.requestDebug = requestDebug ?? { metrics: null, usage: null }
 
@@ -355,6 +519,13 @@ async function complete(
     const inline = inlineToolCalls(split.visible, props.chatTemplateProtocol, newId)
     reply.content = inline.visible
     reply.toolCalls = structuredCalls.calls.size ? finalizeToolCalls(structuredCalls, newId) : inline.calls
+  }
+  if (shouldSpeak() && reply.content) {
+    for (const sentence of speechSplitter.push(reply.content)) {
+      voiceQueue.enqueue(sentence, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
+    }
+    const tail = speechSplitter.flush()
+    if (tail) voiceQueue.enqueue(tail, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
   }
   reply.completed = !signal.aborted && reply.finishReason !== 'length'
 }
@@ -449,6 +620,53 @@ async function complete(
             </label>
           </div>
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label
+              class="flex cursor-pointer items-center gap-2 text-xs font-medium text-text-muted"
+              :class="{ 'text-accent': voiceSettings.speakReplies }"
+              title="Stream assistant replies aloud sentence by sentence (skips thinking blocks and tool calls)"
+            >
+              <input v-model="voiceSettings.speakReplies" type="checkbox" class="accent-accent" />
+              Speak replies
+            </label>
+            <select
+              v-if="voiceSettings.speakReplies"
+              v-model="effectiveVoiceId"
+              aria-label="Voice"
+              title="Select hosted or browser fallback voice"
+              class="max-w-44 rounded-lg border border-surface-border bg-surface px-2 py-0.5 text-xs text-text outline-none transition-colors focus:border-accent"
+            >
+              <optgroup
+                v-if="audioInfo?.tts && audioInfo.voices.length"
+                :label="`Server · ${audioInfo.tts_model?.split('/').pop() || 'TTS'}`"
+              >
+                <option v-for="v in audioInfo.voices" :key="`hosted:${v.id}`" :value="`hosted:${v.id}`">
+                  {{ v.name }}
+                </option>
+              </optgroup>
+              <optgroup label="Browser · Kokoro-82M">
+                <option v-for="v in BROWSER_KOKORO_VOICES" :key="`kokoro:${v.id}`" :value="`kokoro:${v.id}`">
+                  {{ v.name }}
+                </option>
+              </optgroup>
+            </select>
+            <select
+              v-if="audioInfo?.stt"
+              v-model="voiceSettings.sttMode"
+              aria-label="Speech recognition backend"
+              title="Choose browser WebGPU Whisper (default) or server Whisper"
+              class="rounded-lg border border-surface-border bg-surface px-2 py-0.5 text-xs text-text outline-none transition-colors focus:border-accent"
+            >
+              <option value="browser">Mic: Browser Whisper</option>
+              <option value="hosted">Mic: Server Whisper</option>
+            </select>
+            <button
+              v-if="speaking"
+              class="flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent transition-colors hover:border-status-danger hover:bg-status-danger/10 hover:text-status-danger"
+              title="Stop speaking (barge-in)"
+              @click="stopSpeaking"
+            >
+              <span>Stop audio</span>
+            </button>
             <label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-text-muted" title="Record and show vLLM timings on each reply">
               <input v-model="showVllmDebug" type="checkbox" class="accent-accent" />
               vLLM debug
@@ -461,6 +679,14 @@ async function complete(
               Raw chat
             </label>
           </div>
+        </div>
+        <div
+          v-if="voiceStatus || voiceError"
+          class="mb-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-xs"
+          :class="voiceError ? 'bg-status-danger/10 text-status-danger' : 'bg-surface-sunken text-text-secondary'"
+        >
+          <span>{{ voiceError || voiceStatus }}</span>
+          <button v-if="voiceError" class="text-[0.7rem] underline" @click="voiceError = ''">Dismiss</button>
         </div>
         <div v-if="showTools" class="mb-3">
           <textarea
@@ -493,6 +719,37 @@ async function complete(
             @input="resizeComposer"
             @keydown="onKeydown"
           ></textarea>
+          <button
+            type="button"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors"
+            :class="
+              recording
+                ? 'border-status-danger bg-status-danger/15 text-status-danger'
+                : transcribing
+                  ? 'border-accent bg-accent/10 text-accent'
+                  : 'border-surface-border text-text-secondary hover:border-accent hover:text-accent'
+            "
+            :title="
+              recording
+                ? 'Stop recording and transcribe'
+                : transcribing
+                  ? 'Cancel transcription'
+                  : speaking
+                    ? 'Speak (interrupts audio)'
+                    : 'Voice input (Browser Whisper WebGPU)'
+            "
+            :aria-label="recording ? 'Stop recording' : 'Start voice input'"
+            @click="toggleMic"
+          >
+            <svg v-if="recording" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            </svg>
+            <svg v-else class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2" width="6" height="12" rx="3" />
+              <path d="M5 10a7 7 0 0 0 14 0" />
+              <path d="M12 19v3m-3 0h6" />
+            </svg>
+          </button>
           <button
             v-if="busy"
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-surface-border text-text-secondary transition-colors hover:border-status-danger hover:text-status-danger"

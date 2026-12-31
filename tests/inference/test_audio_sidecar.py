@@ -1,0 +1,191 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for the audio sidecar server, dashboard audio proxy, and auxiliary routing."""
+
+import struct
+from collections.abc import Iterator
+
+import numpy as np
+import pytest
+from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_audio_app
+from marin.inference.audio_sidecar import build_audio_sidecar_command
+from marin.inference.auxiliary import build_auxiliary_app, is_auxiliary_request
+from marin.inference.config import AudioSidecarConfig, AudioTtsBackend
+from marin.inference.dashboard_server import ServingInfo, bind_serving_socket, build_dashboard_app, serve_app_background
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+
+class _FakeTtsEngine:
+    model_id = "fake/tts-model"
+    backend_name = "fake"
+    sample_rate = 24000
+    default_voice = "Ryan"
+    supports_streaming = True
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    def voices(self) -> list[VoiceDescriptor]:
+        return [
+            VoiceDescriptor("Ryan", "Ryan", "English", "Primary voice"),
+            VoiceDescriptor("Vivian", "Vivian", "English", "Secondary voice"),
+        ]
+
+    def synthesize_stream(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        speed: float = 1.0,
+        instruct: str | None = None,
+    ) -> Iterator[SpeechChunk]:
+        del speed, instruct
+        self.calls.append((text, voice))
+        # Emit two 100 ms chunks of a simple sine tone so streaming and WAV paths are both exercised.
+        samples = int(self.sample_rate * 0.1)
+        t = np.linspace(0.0, 0.1, samples, endpoint=False, dtype=np.float32)
+        pcm = (np.sin(2.0 * np.pi * 440.0 * t) * 16000.0).astype("<i2").tobytes()
+        yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
+        yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
+
+
+class _FakeSttEngine:
+    model_id = "fake/whisper-turbo"
+
+    def transcribe(self, audio_bytes: bytes, *, filename: str, language: str | None = None) -> str:
+        return f"transcribed {len(audio_bytes)} bytes from {filename} ({language or 'auto'})"
+
+
+def test_audio_server_wav_pcm_voices_and_transcriptions():
+    tts = _FakeTtsEngine()
+    stt = _FakeSttEngine()
+    app = build_audio_app(tts=tts, stt=stt, device="cpu")
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        body = health.json()
+        assert body["tts"]["enabled"] is True
+        assert body["tts"]["model"] == "fake/tts-model"
+        assert body["stt"]["enabled"] is True
+
+        voices = client.get("/v1/audio/voices")
+        assert voices.status_code == 200
+        assert [v["id"] for v in voices.json()["voices"]] == ["Ryan", "Vivian"]
+
+        wav_resp = client.post("/v1/audio/speech", json={"input": "Hello world.", "voice": "Vivian"})
+        assert wav_resp.status_code == 200
+        assert wav_resp.headers["content-type"].startswith("audio/wav")
+        assert wav_resp.content[:4] == b"RIFF"
+        assert wav_resp.content[8:12] == b"WAVE"
+        (sample_rate,) = struct.unpack("<I", wav_resp.content[24:28])
+        assert sample_rate == 24000
+        assert float(wav_resp.headers["x-tts-audio-ms"]) == pytest.approx(200.0, abs=1.0)
+
+        pcm_resp = client.post(
+            "/v1/audio/speech",
+            json={"input": "Stream me.", "voice": "Ryan", "response_format": "pcm"},
+        )
+        assert pcm_resp.status_code == 200
+        assert pcm_resp.headers["content-type"].startswith("audio/pcm")
+        assert pcm_resp.headers["x-audio-sample-rate"] == "24000"
+        assert len(pcm_resp.content) == 2 * int(24000 * 0.1) * 2
+
+        stt_resp = client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("clip.wav", b"RIFF1234", "audio/wav")},
+            data={"language": "en"},
+        )
+        assert stt_resp.status_code == 200
+        assert stt_resp.json() == {"text": "transcribed 8 bytes from clip.wav (en)"}
+
+    assert tts.calls == [("Hello world.", "Vivian"), ("Stream me.", "Ryan")]
+
+
+def test_dashboard_and_auxiliary_proxy_audio_routes_to_sidecar():
+    audio_app = build_audio_app(tts=_FakeTtsEngine(), stt=_FakeSttEngine(), device="cpu")
+    llm_app = Starlette(
+        routes=[
+            Route("/health", lambda _req: JSONResponse({"status": "ok"})),
+            Route("/v1/models", lambda _req: JSONResponse({"data": [{"id": "mochi"}]})),
+        ]
+    )
+
+    with (
+        bind_serving_socket("127.0.0.1", 0) as llm_sock,
+        bind_serving_socket("127.0.0.1", 0) as audio_sock,
+        serve_app_background(llm_app, llm_sock, name="test-llm", log_level="error"),
+        serve_app_background(audio_app, audio_sock, name="test-audio", log_level="error"),
+    ):
+        llm_url = f"http://127.0.0.1:{llm_sock.getsockname()[1]}"
+        audio_url = f"http://127.0.0.1:{audio_sock.getsockname()[1]}"
+        info = ServingInfo(
+            model="mochi",
+            backend="vllm",
+            tensor_parallel_size=1,
+            max_model_len=131072,
+            dtype="bfloat16",
+            has_chat_template=True,
+            endpoint="/serve/mochi",
+        )
+        dashboard = build_dashboard_app(
+            upstream_base_url=llm_url,
+            model_id="mochi",
+            info=info,
+            audio_base_url=audio_url,
+        )
+        with TestClient(dashboard) as client:
+            info_resp = client.get("/info")
+            assert info_resp.status_code == 200
+            audio_meta = info_resp.json()["audio"]
+            assert audio_meta["tts"] is True
+            assert audio_meta["stt"] is True
+            assert audio_meta["default_voice"] == "Ryan"
+            assert [v["id"] for v in audio_meta["voices"]] == ["Ryan", "Vivian"]
+
+            speech = client.post("/v1/audio/speech", json={"input": "Testing proxy."})
+            assert speech.status_code == 200
+            assert speech.content[:4] == b"RIFF"
+
+            models = client.get("/v1/models")
+            assert models.status_code == 200
+            assert models.json()["data"][0]["id"] == "mochi"
+
+        # Without an audio sidecar, /info reports audio=None and /v1/audio/speech returns 501.
+        no_audio_dashboard = build_dashboard_app(upstream_base_url=llm_url, model_id="mochi", info=info)
+        with TestClient(no_audio_dashboard) as client:
+            assert client.get("/info").json()["audio"] is None
+            assert client.post("/v1/audio/speech", json={"input": "hi"}).status_code == 501
+
+        # Broker auxiliary path forwards /v1/audio/* to the sidecar while keeping /v1/models on LLM.
+        assert is_auxiliary_request("POST", "/v1/audio/speech")
+        assert is_auxiliary_request("GET", "/v1/audio/voices")
+        aux_app = build_auxiliary_app(
+            upstream_base_url=llm_url,
+            request_timeout_seconds=10.0,
+            audio_base_url=audio_url,
+        )
+        with TestClient(aux_app) as client:
+            assert client.get("/v1/audio/voices").status_code == 200
+            assert client.post("/v1/audio/speech", json={"input": "via aux"}).content[:4] == b"RIFF"
+            assert client.get("/v1/models").json()["data"][0]["id"] == "mochi"
+
+
+def test_audio_sidecar_config_infers_backends_and_builds_command():
+    cfg = AudioSidecarConfig(tts_model="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", tts_voice="Aiden")
+    assert cfg.resolved_tts_backend() is AudioTtsBackend.QWEN3_TTS
+    cmd = build_audio_sidecar_command(cfg, host="127.0.0.1", port=9090, effective_device="cuda:0")
+    assert "--tts-backend" in cmd and "qwen3_tts" in cmd
+    assert "--tts-voice" in cmd and "Aiden" in cmd
+
+    vox = AudioSidecarConfig(tts_model="openbmb/VoxCPM2")
+    assert vox.resolved_tts_backend() is AudioTtsBackend.VOXCPM2
+
+    zonos = AudioSidecarConfig(tts_model="Zyphra/ZONOS3-Mini")
+    assert zonos.resolved_tts_backend() is AudioTtsBackend.ZONOS3_MINI
+
+    with pytest.raises(ValueError, match="Cannot infer TTS backend"):
+        AudioSidecarConfig(tts_model="unknown/custom-tts")

@@ -162,6 +162,7 @@ def build_dashboard_app(
     info: ServingInfo,
     request_timeout_seconds: float = 600.0,
     worker_metrics_url: str | None = None,
+    audio_base_url: str | None = None,
     shellsim_catalog: str = shellsim.DEFAULT_PYPI_CATALOG,
     web_search: ParallelWebSearch | None = None,
     feedback_prefix: str | None = None,
@@ -174,6 +175,7 @@ def build_dashboard_app(
         info: Static serving metadata returned from ``/info``.
         request_timeout_seconds: Per-request timeout for upstream proxying.
         worker_metrics_url: Direct vLLM metrics URL when the API uses a router.
+        audio_base_url: Root URL of the optional co-located audio sidecar for ``/v1/audio/*``.
         shellsim_catalog: Host-selected ports catalog for CPython and NumPy tools.
         web_search: Parallel credentials for the optional ``web_search`` tool; None disables it.
         feedback_prefix: Storage prefix for model-feedback reports; None disables ``/feedback``.
@@ -188,19 +190,65 @@ def build_dashboard_app(
             base_url=upstream_base_url,
             timeout=httpx.Timeout(request_timeout_seconds, connect=10.0),
         )
+        if audio_base_url is not None:
+            state["audio_client"] = httpx.AsyncClient(
+                base_url=audio_base_url,
+                timeout=httpx.Timeout(request_timeout_seconds, connect=10.0),
+            )
         async with httpx.AsyncClient() as web_search_client:
             app.state.web_search_client = web_search_client
             try:
                 yield
             finally:
                 await state.pop("client").aclose()
+                audio_client = state.pop("audio_client", None)
+                if audio_client is not None:
+                    await audio_client.aclose()
 
     async def index(_request: Request) -> Response:
         return HTMLResponse(DASHBOARD_HTML)
 
+    async def _audio_capabilities() -> dict[str, object] | None:
+        audio_client = state.get("audio_client")
+        if audio_client is None:
+            return None
+        try:
+            health_resp = await audio_client.get("/health", timeout=2.0)
+            if health_resp.status_code != 200:
+                return None
+            health_data = health_resp.json()
+            tts_info = health_data.get("tts") or {}
+            stt_info = health_data.get("stt") or {}
+            voices: list[dict[str, object]] = []
+            if tts_info.get("enabled"):
+                voices_resp = await audio_client.get("/v1/audio/voices", timeout=2.0)
+                if voices_resp.status_code == 200:
+                    voices = list(voices_resp.json().get("voices") or [])
+            return {
+                "tts": bool(tts_info.get("enabled")),
+                "stt": bool(stt_info.get("enabled")),
+                "tts_model": tts_info.get("model"),
+                "tts_backend": tts_info.get("backend"),
+                "tts_streaming": bool(tts_info.get("streaming")),
+                "sample_rate": tts_info.get("sample_rate"),
+                "default_voice": tts_info.get("default_voice"),
+                "voices": voices,
+                "stt_model": stt_info.get("model"),
+                "gpu_memory": health_data.get("gpu_memory"),
+            }
+        except Exception:
+            logger.warning("Could not query audio sidecar capabilities", exc_info=True)
+            return None
+
     async def serving_info(_request: Request) -> Response:
+        audio_info = await _audio_capabilities()
         return JSONResponse(
-            {**dataclasses.asdict(info), "web_search": web_search is not None, "feedback": feedback is not None}
+            {
+                **dataclasses.asdict(info),
+                "web_search": web_search is not None,
+                "feedback": feedback is not None,
+                "audio": audio_info,
+            }
         )
 
     async def health(_request: Request) -> Response:
@@ -215,13 +263,12 @@ def build_dashboard_app(
             status_code=200 if ready else 503,
         )
 
-    async def proxy(request: Request) -> Response:
-        client = state["client"]
+    async def _forward_streaming(client: httpx.AsyncClient, request: Request, target_path: str) -> Response:
         body = await request.body()
         fwd_headers = forwardable_request_headers(request.headers)
         upstream_request = client.build_request(
             request.method,
-            worker_metrics_url if request.url.path == "/metrics" and worker_metrics_url else request.url.path,
+            target_path,
             params=dict(request.query_params),
             content=body,
             headers=fwd_headers,
@@ -247,6 +294,16 @@ def build_dashboard_app(
             media_type=upstream_response.headers.get("content-type"),
         )
 
+    async def proxy(request: Request) -> Response:
+        target = worker_metrics_url if request.url.path == "/metrics" and worker_metrics_url else request.url.path
+        return await _forward_streaming(state["client"], request, target)
+
+    async def audio_proxy(request: Request) -> Response:
+        audio_client = state.get("audio_client")
+        if audio_client is None:
+            return JSONResponse({"error": "audio sidecar is not enabled on this server"}, status_code=501)
+        return await _forward_streaming(audio_client, request, request.url.path)
+
     app = Starlette(
         routes=[
             Route("/", index),
@@ -263,6 +320,7 @@ def build_dashboard_app(
             Route("/web-search", web_search_response, methods=["POST"]),
             Route("/metrics", proxy, methods=["GET"]),
             Route("/tokenize", proxy, methods=["POST"]),
+            Route("/v1/audio/{path:path}", audio_proxy, methods=["GET", "POST", "OPTIONS"]),
             Route("/v1/{path:path}", proxy, methods=["GET", "POST", "OPTIONS"]),
         ],
         lifespan=lifespan,

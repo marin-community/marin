@@ -110,6 +110,56 @@ export async function submitFeedback(report: FeedbackReport): Promise<string> {
   return result.location
 }
 
+export interface SpeechRequestOptions {
+  voice?: string
+  responseFormat?: 'wav' | 'pcm'
+  speed?: number
+  instruct?: string
+}
+
+/** Request synthesized speech from the hosted OpenAI-compatible /v1/audio/speech route. */
+export async function requestSpeech(
+  input: string,
+  options: SpeechRequestOptions,
+  signal: AbortSignal,
+  baseUrl?: string,
+): Promise<Response> {
+  const body: Record<string, unknown> = {
+    input,
+    response_format: options.responseFormat ?? 'wav',
+  }
+  if (options.voice) body.voice = options.voice
+  if (options.speed !== undefined) body.speed = options.speed
+  if (options.instruct) body.instruct = options.instruct
+  const response = await postJson('v1/audio/speech', body, signal, baseUrl)
+  if (!response.ok) {
+    throw new Error(`speech returned ${response.status}: ${await response.text()}`)
+  }
+  return response
+}
+
+/** Transcribe recorded audio via the optional hosted /v1/audio/transcriptions route. */
+export async function requestTranscription(
+  audioBlob: Blob,
+  filename: string,
+  signal: AbortSignal,
+  baseUrl?: string,
+): Promise<string> {
+  const form = new FormData()
+  form.append('file', audioBlob, filename)
+  const response = await fetch(api('v1/audio/transcriptions', baseUrl), {
+    method: 'POST',
+    body: form,
+    signal,
+  })
+  if (!response.ok) {
+    throw new Error(`transcription returned ${response.status}: ${await response.text()}`)
+  }
+  const payload = await response.json()
+  if (typeof payload.text !== 'string') throw new Error('transcription returned invalid payload')
+  return payload.text.trim()
+}
+
 export async function fetchChatShare(shareId: string): Promise<unknown> {
   const response = await fetch(api(`chat-shares/${encodeURIComponent(shareId)}`))
   if (response.ok) return response.json()

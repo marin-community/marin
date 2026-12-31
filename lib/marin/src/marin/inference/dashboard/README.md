@@ -257,3 +257,30 @@ secret and pass `web_search=parallel_web_search_from_secret()` from
 `marin.inference.web_search`. In brokered mode, the model worker jobs do not
 receive the key; in direct mode, the model server shares the dashboard's task
 and can read it.
+
+## Voice chat (ears and speech)
+
+Chat includes a microphone button and a **Speak replies** toggle so any served
+model can be used by voice.
+
+- **Microphone input (Ears):** defaults to browser-side Whisper
+  (`onnx-community/whisper-large-v3-turbo`, pinned by commit SHA) running on
+  WebGPU (with WASM fallback) via `@huggingface/transformers`, loaded lazily on
+  first use so the single-file dashboard stays compact. The transcript submits
+  as a normal chat message. When the server is launched with `--stt-model`, a
+  **Mic: Server Whisper** option routes recordings to `/v1/audio/transcriptions`.
+- **Spoken replies (Voice):** when **Speak replies** is enabled, visible
+  assistant text is split at sentence boundaries during streaming and
+  synthesized immediately so speech begins within the first sentence. Thinking
+  blocks, tool calls, and fenced code blocks are skipped.
+- **Hosted TTS sidecar:** launch `marin-serve iris` (or `marin-serve local`)
+  with `--tts-model` (for example `openbmb/VoxCPM2` or
+  `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`) to run an isolated OpenAI-compatible
+  `/v1/audio/speech` sidecar on the leader task's existing GPU headroom (no
+  separate GPU job). The dashboard discovers hosted voices from `/info` and
+  routes requests at the same origin.
+- **Browser Kokoro fallback and barge-in:** when no hosted TTS sidecar is
+  attached, the voice picker automatically falls back to browser-side
+  Kokoro-82M (`onnx-community/Kokoro-82M-v1.0-ONNX`, pinned by commit SHA).
+  Clicking the mic button, clicking **Stop audio**, or sending a new message
+  immediately halts playback and aborts pending speech requests.

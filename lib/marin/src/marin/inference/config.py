@@ -277,6 +277,68 @@ class VllmCompilationCacheMode(StrEnum):
     CALLER_MANAGED = "caller_managed"
 
 
+class AudioTtsBackend(StrEnum):
+    """Supported TTS inference backends for the co-located audio sidecar."""
+
+    AUTO = "auto"
+    QWEN3_TTS = "qwen3_tts"
+    VOXCPM2 = "voxcpm2"
+    ZONOS3_MINI = "zonos3_mini"
+    KOKORO = "kokoro"
+
+
+def infer_tts_backend(model: str) -> AudioTtsBackend:
+    """Resolve the TTS backend from a Hugging Face repo ID or short name."""
+    lowered = model.lower()
+    if "qwen3-tts" in lowered or "qwen_tts" in lowered:
+        return AudioTtsBackend.QWEN3_TTS
+    if "voxcpm" in lowered:
+        return AudioTtsBackend.VOXCPM2
+    if "zonos3" in lowered or "zonos-3" in lowered:
+        return AudioTtsBackend.ZONOS3_MINI
+    if "kokoro" in lowered:
+        return AudioTtsBackend.KOKORO
+    raise ValueError(
+        f"Cannot infer TTS backend from model {model!r}; pass an explicit AudioTtsBackend "
+        f"({', '.join(b.value for b in AudioTtsBackend if b is not AudioTtsBackend.AUTO)})."
+    )
+
+
+@dataclass(frozen=True)
+class AudioSidecarConfig:
+    """Configuration for the co-located OpenAI-compatible audio sidecar.
+
+    Runs inside the leader serving task (piggybacking on existing GPU headroom
+    or a spare GPU) so TTS and optional hosted STT share the dashboard origin
+    without requesting a separate GPU job.
+    """
+
+    tts_model: str | None = None
+    tts_backend: AudioTtsBackend = AudioTtsBackend.AUTO
+    tts_voice: str | None = None
+    stt_model: str | None = None
+    device: str = "cuda:0"
+    startup_timeout_seconds: int = 600
+    extra_requirements: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.tts_model and not self.stt_model:
+            raise ValueError("AudioSidecarConfig requires at least one of tts_model or stt_model")
+        if self.startup_timeout_seconds <= 0:
+            raise ValueError("AudioSidecarConfig.startup_timeout_seconds must be positive")
+        if self.tts_model and self.tts_backend is AudioTtsBackend.AUTO:
+            # Fail fast on unrecognized models before submitting an Iris job.
+            infer_tts_backend(self.tts_model)
+
+    def resolved_tts_backend(self) -> AudioTtsBackend | None:
+        """Return the concrete TTS backend, or None when TTS is disabled."""
+        if not self.tts_model:
+            return None
+        if self.tts_backend is AudioTtsBackend.AUTO:
+            return infer_tts_backend(self.tts_model)
+        return self.tts_backend
+
+
 @dataclass(frozen=True)
 class ResolvedModelLocator:
     """An immutable model source resolved before inference is launched."""

@@ -78,6 +78,8 @@ from marin.inference.config import (
     DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     WORKER_PYTHON_VERSION,
+    AudioSidecarConfig,
+    AudioTtsBackend,
     BrokerConfig,
     InferenceProxyConfig,
     InferenceWorkerConfig,
@@ -634,6 +636,38 @@ def _wait_and_report_endpoint(
     help="Deliver an OpenBao KV v2 secret ref to the serving job and workers "
     "(for example --secret-ref secret/tasks/users/me/hf). Can be repeated.",
 )
+@click.option(
+    "--tts-model",
+    default=None,
+    help=(
+        "Co-located TTS model served at /v1/audio/speech on the leader's GPU headroom "
+        "(e.g. Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice or openbmb/VoxCPM2)."
+    ),
+)
+@click.option(
+    "--tts-backend",
+    type=click.Choice([item.value for item in AudioTtsBackend]),
+    default=AudioTtsBackend.AUTO.value,
+    help="TTS backend engine (default: auto-inferred from --tts-model).",
+)
+@click.option(
+    "--tts-voice",
+    default=None,
+    help="Default voice ID for /v1/audio/speech.",
+)
+@click.option(
+    "--stt-model",
+    default=None,
+    help=(
+        "Optional hosted Whisper STT model served at /v1/audio/transcriptions "
+        "(browser WebGPU Whisper is always available)."
+    ),
+)
+@click.option(
+    "--audio-device",
+    default="cuda:0",
+    help="Device for the co-located audio sidecar (e.g. cuda:0, cuda:3, cpu).",
+)
 @click.option("--dry-run", is_flag=True, help="Print resources, gang placement and named ports without submitting.")
 @click.option("--wait/--no-wait", default=True, help="Wait for readiness and mint a capability URL before blocking.")
 @click.option(
@@ -691,6 +725,11 @@ def main(
     task_image: str | None,
     secret_sources: tuple[tuple[str, str], ...],
     secret_refs: tuple[str, ...],
+    tts_model: str | None,
+    tts_backend: str,
+    tts_voice: str | None,
+    stt_model: str | None,
+    audio_device: str,
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
@@ -848,6 +887,19 @@ def main(
         serving_geometry=geometry,
         priority=job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority),
     )
+    audio_config: AudioSidecarConfig | None = None
+    if tts_model or stt_model:
+        try:
+            audio_config = AudioSidecarConfig(
+                tts_model=tts_model,
+                tts_backend=AudioTtsBackend(tts_backend),
+                tts_voice=tts_voice,
+                stt_model=stt_model,
+                device=audio_device,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+
     service = IrisServiceConfig(
         model=model_config,
         engine=plan.engine,
@@ -857,6 +909,7 @@ def main(
         broker=broker_config,
         timeout_hours=server_timeout_hours,
         controller_proxy_timeout_seconds=proxy_timeout,
+        audio=audio_config,
     )
 
     cluster_flag = format_cluster_flag(cluster if controller is None else None)
