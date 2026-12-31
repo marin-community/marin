@@ -650,7 +650,7 @@ def test_math_grader_compares_the_answer_symbolically_with_the_expected_answer(s
             r"So $x = \boxed{\frac{\sqrt[5]{2}+1}{\sqrt[5]{2}-1}}$.",
             "A first line that is not the answer\n\\frac{\\sqrt[5]{2}+1}{\\sqrt[5]{2}-1}",
         ),
-        ("ultra_sft_step3200_math_tir", r"The sum is $\boxed{4}$.", None),
+        ("ultra_sft_step3200_math_tir", "The sum is $\\boxed{1\n+3}$.", "1\n+4"),
     ],
 )
 def test_math_grades_the_whole_box(staged, path, reply, multiline):
@@ -658,14 +658,10 @@ def test_math_grades_the_whole_box(staged, path, reply, multiline):
     assert task.answer_format == Boxed()
     assert task.answer_type == AnswerType.TEXT
     assert text_grade(task, reply) == (Outcome.GRADED, 1.0)
-    # Only the last line of the box is the reference, so grading that line alone would score 1.
-    if multiline is None:
-        return
     assert text_grade(task, f"\\boxed{{{multiline}}}") == (Outcome.GRADED, 0.0)
 
 
-def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
-    """The only appended turn on the no-tool path asks for the boxed answer the comparator reads."""
+def test_math_cot_appends_one_boxed_instruction(staged):
     task = task_for("ultra_sft_step3200_math_cot", staged)
     request = chat_request(task)
     instructions = [m["content"] for m in request["messages"] if m["role"] == "user"]

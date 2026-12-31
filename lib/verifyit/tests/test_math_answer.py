@@ -625,16 +625,22 @@ def test_unknown_direct_math_profile_cannot_award_correct_answer():
         grade_math.grade_math_candidate(MathSpec("2", profile="unknown"), "2")
 
 
-@pytest.mark.parametrize("profile", ["anchored", "boxed"])
-def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, tmp_path, profile):
+@pytest.mark.parametrize(
+    "profile,backend,name",
+    [("anchored", latex2sympy2_extended, "latex2sympy"), ("boxed", math_verify, "parse")],
+)
+def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, tmp_path, profile, backend, name):
+    parse = getattr(backend, name)
 
-    def parser_failure(*args, **kwargs):
-        raise TimeoutError("parser budget exhausted")
+    def parser_failure(text, **kwargs):
+        if "1+1" in text:
+            raise TimeoutError("parser budget exhausted")
+        return parse(text, **kwargs)
 
-    monkeypatch.setattr(math_verify, "parse", parser_failure)
+    monkeypatch.setattr(backend, name, parser_failure)
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(f'mode="math"\nexpected="2"\nprofile="{profile}"\n')
-    _answer(tmp_path, r"\boxed{2}")
+    _answer(tmp_path, r"\boxed{1+1}")
     result = run(spec_path, tmp_path)
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 

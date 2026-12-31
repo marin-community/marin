@@ -189,28 +189,29 @@ def test_exact_grades_the_declared_answer_format(specification, answer_format, r
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
 
+@pytest.mark.parametrize("answer_format", [Boxed(), PlainText()])
 @pytest.mark.parametrize(
     "reference,reply,reward",
     [
-        # A box whose expression wraps across lines is graded whole, not on its last line.
         ("x^2+1", "So \\boxed{x^2\n+ 1}", 1.0),
+        ("1", "So \\boxed{x^2\n+ 1}", 0.0),
         ("x^2+1", "So \\boxed{\\begin{array}{l}\nx^2 + 1\n\\end{array}}", 0.0),
         ("2", "So \\boxed{\\begin{cases} x = 2 \\\\\n y = 3 \\end{cases}}", 0.0),
-        # An earlier line in the box cannot be hidden from the grader by the last one.
+        ("25", r"\boxed{25\%}", 0.0),
+        ("0.25", r"\boxed{25\%}", 1.0),
         ("2", "\\boxed{\\frac{1}{2} \\\\\n2}", 0.0),
-        # A box that lists several parts no longer earns credit for the part on its last line.
         ("5", "\\boxed{\\text{(1) } 3 \\\\\n5}", 0.0),
-        # One-line boxes and unboxed replies grade as before.
         ("2", "So \\boxed{2}.", 1.0),
+        ("2", "\\boxed{2}\nCorrection: \\boxed{\n2", 0.0),
         ("2", "First I add the parts.\nThe answer is 2", 1.0),
     ],
 )
-def test_boxed_math_grades_the_whole_multiline_box(specification, reference, reply, reward):
-    pytest.importorskip("math_verify", reason="math mode needs the `math` extra")
+def test_math_grades_the_whole_box_or_the_final_line(specification, answer_format, reference, reply, reward):
+    pytest.importorskip("math_verify", reason="math mode needs the 'math' extra")
     task = _revised(
         specification,
         answer_type=AnswerType.TEXT,
-        answer_format=Boxed(),
+        answer_format=answer_format,
         grader=verifyit_package(MathSpec(expected=reference)).grader,
     )
     result = grade_answer(task, _attempt(task, _reply(reply)))

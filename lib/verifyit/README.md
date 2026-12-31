@@ -76,7 +76,9 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
-Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
+Default math grading treats line breaks inside the last box as spaces and parses the whole
+expression. For example, a line break between `x^2` and `+ 1` keeps both terms. For an unboxed
+reply the grader reads the last nonempty line. The last explicit claim,
 introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
 can follow an introduction such as `Conclusion:`. After a claim and punctuation, `Conclusion:`,
 `Correction:`, or a phrase such as `I was wrong:` can introduce a replacement. Both `**` and `__`
