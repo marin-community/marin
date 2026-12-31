@@ -392,6 +392,7 @@ def test_short_answer_builder_preserves_aliases_and_uses_the_solver_question() -
     assert isinstance(question, TextMessage) and question.content is not None
     expected = canonical_short_answer_spec(question.content, references)
     assert prepared.grader == verifyit_package(expected).grader
+    assert expected.references == references
     assert prepare_short_answer_draft(prepared) == prepared
     assert not grader_contract_findings(prepared, QualityProfile.SHORT_ANSWER, verifyit_modes=("judge",))
     assert expected.max_completion_tokens >= 8192 and expected.require_single_answer
@@ -458,6 +459,7 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
     spec = judge_spec(prepared.grader)
     assert spec is not None
     assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}
+    assert spec.positive_label_requires_true == ("single_committed_response",)
     assert spec.require_committed_answer and not spec.exact_gate and spec.max_completion_tokens >= 8192
     payload = json.loads(spec.question)
     assert payload["requirements"] == list(authored.criteria)

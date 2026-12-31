@@ -210,7 +210,8 @@ def _candidate_step(step: CandidateStep) -> Callable[[str], str]:
 
 def _validate_label_spec(spec: JudgeSpec, references: tuple[str, ...]) -> None:
     sends_json = spec.prompt_format is JudgePromptFormat.JSON
-    if len(references) != 1 or len(spec.references) != 1 or not spec.label_scores:
+    aliases = sends_json and references and references == spec.exact_gate_answers == spec.references
+    if not spec.label_scores or (not aliases and (len(references) != 1 or len(spec.references) != 1)):
         raise InvalidTask("label rubric requires one reference and labels")
     if sends_json == bool(spec.prompt_template.strip()):
         raise InvalidTask("label rubric requires a prompt template, or none with JSON prompts")
