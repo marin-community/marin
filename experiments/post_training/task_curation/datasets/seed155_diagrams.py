@@ -206,9 +206,11 @@ def sources() -> list[RlDataSource]:
                 " release"
                 " open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65@"
                 "de01e12395cebe12a64b6faab28e09174c353565."
-                " The 2026-12-31 repair restores the 951 prompts the publish dropped from chat-framed rows,"
-                " states the numeric answer form the grader reads, and compares SVG path data by commands and"
-                " coordinates, and corrects the one judge reference that contradicted rounded-rect geometry."
+                " The 2026-12-31 repair restores the 1,858 prompts the publish dropped from every chat-framed"
+                " row (951 of them inside that day's QC sample),"
+                " states the numeric answer form the grader reads, aligns the SVG path comparison with the"
+                " drawing's spelling, and corrects the one judge reference that contradicted rounded-rect"
+                " geometry."
             ),
             "open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65",
             "de01e12395cebe12a64b6faab28e09174c353565",

@@ -28,8 +28,7 @@ def grade_structured_exact_candidate(spec: StructuredExactSpec, candidate: JsonV
                 spec.expected,
                 candidate,
                 numeric_types=spec.numeric_types,
-                string_policy=spec.string_policy,
-                string_policy_keys=spec.string_policy_keys,
+                token_spelling_keys=spec.token_spelling_keys,
             )
         )
     )

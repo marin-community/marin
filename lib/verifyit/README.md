@@ -340,7 +340,7 @@ A `ScriptSpec` runs an ordinary grading script. The script may compose VerifyIT 
 `StructuredExactSpec` compares acquired JSON values through `grade_structured_exact_candidate`.
 Its TOML reference is encoded as a JSON string so null and nested JSON types survive
 `render_spec` and `parse_spec`; JSON tables keep decoded values. Its `numeric_types`
-defaults to `"value"`; set `"strict"` to distinguish integers from floats. Its `string_policy`
-defaults to `"exact"`; set `"token_spelling"` with `string_policy_keys` to compare the strings of
-the named members as letter and number runs, so two spellings that differ only in separators match. Structured and predicted-action
+defaults to `"value"`; set `"strict"` to distinguish integers from floats. Its `token_spelling_keys`
+defaults to empty, comparing every string literally; name members to compare their strings as
+letter and number runs, so two spellings that differ only in separators match. Structured and predicted-action
 candidate JSON rejects duplicate object keys.

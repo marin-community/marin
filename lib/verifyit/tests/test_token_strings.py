@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from verifyit.json_comparison import StringPolicy, json_values_equal
+from verifyit.json_comparison import json_values_equal
 from verifyit.token_strings import string_tokens, tokens_equal
 
 
@@ -41,7 +41,6 @@ def test_tokens_reject_text_that_is_not_a_sequence_of_letter_runs_and_numbers(va
         ({"text": "Lot 7"}, {"text": "Lot7"}, False),
     ],
 )
-def test_json_comparison_applies_the_token_policy_only_to_the_named_members(expected, actual, equal):
-    policy = {"string_policy": StringPolicy.TOKEN_SPELLING, "string_policy_keys": ("d",)}
-    assert json_values_equal(expected, actual, **policy) is equal
+def test_json_comparison_applies_token_spelling_only_to_the_named_members(expected, actual, equal):
+    assert json_values_equal(expected, actual, token_spelling_keys=("d",)) is equal
     assert json_values_equal(expected, actual) is (expected == actual)

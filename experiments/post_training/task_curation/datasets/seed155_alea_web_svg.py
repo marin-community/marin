@@ -5,7 +5,8 @@
 
 The published #155 cohort keeps a chat-framed upstream row's system preamble and drops the user
 turn that follows it, so 1,858 tasks ask nothing while their grader still holds a private
-reference. The pinned upstream rows carry those prompts, so reading a cohort row back with
+reference. The 2026-12-31 QC lane sampled 951 of those tasks; the other 907 belong to the same
+defect. The pinned upstream rows carry those prompts, so reading a cohort row back with
 :func:`read_task` rebuilds the conversation from them by task id, keeping the system preamble and
 the user question and never the upstream assistant turn, which is a reference answer.
 
@@ -32,7 +33,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
 )
-from verifyit.json_comparison import StringPolicy
+from verifyit.spec import Mode
 
 UPSTREAM_REPO = "alea-institute/alea-web-svg"
 UPSTREAM_PIN = "f09291b2fc865ffaab910faa1ca96d64dbd18d4d"
@@ -53,9 +54,6 @@ CORRECTED_JUDGE_REFERENCE = (
     "<rect> in the translated group, and every other closed shape lies elsewhere on the canvas."
 )
 CORRECTED_JUDGE_REFERENCE_TASK = f"{SOURCE_PREFIX}web_svg-fa0978fb18c7b26d"
-NUMERIC = "numeric"
-STRUCTURED_EXACT = "structured_exact"
-JUDGE = "judge"
 
 
 def chat_turns(text: str) -> tuple[tuple[str, str], ...]:
@@ -112,7 +110,7 @@ def with_path_instruction(events: tuple[ConversationEvent, ...]) -> tuple[Conver
 
 def repaired_answer_format(grader: Grader, answer_format: AnswerFormat) -> AnswerFormat:
     """State the final-line form an in-process numeric grader reads."""
-    if isinstance(grader, VerifyitGrader) and grader.mode == NUMERIC:
+    if isinstance(grader, VerifyitGrader) and grader.mode == Mode.NUMERIC:
         return PlainText(instruction=NUMERIC_ANSWER_INSTRUCTION)
     return answer_format
 
@@ -121,18 +119,17 @@ def repaired_grader(grader: Grader, task_id: str) -> Grader:
     """Compare a structured task's path data as tokens and correct the one contradicted reference."""
     if not isinstance(grader, VerifyitGrader):
         return grader
-    if grader.mode == STRUCTURED_EXACT:
+    if grader.mode == Mode.STRUCTURED_EXACT:
         return VerifyitGrader(
             mode=grader.mode,
             parameters={
                 **grader.parameters,
-                "string_policy": StringPolicy.TOKEN_SPELLING.value,
-                "string_policy_keys": list(PATH_KEYS),
+                "token_spelling_keys": list(PATH_KEYS),
             },
             placement=grader.placement,
         )
     if task_id == CORRECTED_JUDGE_REFERENCE_TASK:
-        if grader.mode != JUDGE:
+        if grader.mode != Mode.JUDGE:
             raise ValueError(f"{task_id}: the corrected reference belongs to a judge task")
         return VerifyitGrader(
             mode=grader.mode,
@@ -146,7 +143,7 @@ def repaired_task(task: TaskSpec, upstream: tuple[tuple[str, str], ...] | None) 
     """Apply the prompt, answer-form and comparison repairs one published cohort row needs."""
     events = restored_events(task, upstream)
     grader = repaired_grader(task.grader, task.id)
-    if isinstance(grader, VerifyitGrader) and grader.mode == STRUCTURED_EXACT:
+    if isinstance(grader, VerifyitGrader) and grader.mode == Mode.STRUCTURED_EXACT:
         events = with_path_instruction(events)
     return task.model_copy(
         update={

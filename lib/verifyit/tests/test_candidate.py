@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 import pytest
 from verifyit.candidate import Candidate, candidate_spec, grade_candidate, grade_ejection_candidate
 from verifyit.grade import InvalidTask, Status, run
-from verifyit.json_comparison import NumericTypePolicy, StringPolicy
+from verifyit.json_comparison import NumericTypePolicy
 from verifyit.spec import (
     ExactSpec,
     FunctionCall,
@@ -224,36 +224,44 @@ def test_predicted_action_overflowing_tolerance_is_invalid_configuration():
         )
 
 
-@pytest.mark.parametrize("policy,reward", [(NumericTypePolicy.VALUE, 1.0), (NumericTypePolicy.STRICT, 0.0)])
-def test_structured_exact_numeric_policy_survives_json_and_toml_roundtrips(policy, reward):
-    spec = StructuredExactSpec(expected={"nested": [16, True]}, numeric_types=policy)
-    table = spec_to_table(spec)
-    mode = table.pop("mode")
-    for restored in (candidate_spec(mode, json.loads(json.dumps(table))), parse_spec(render_spec(spec))):
-        assert isinstance(restored, StructuredExactSpec)
-        assert grade_candidate(restored, {"nested": [16.0, True]}, {}).reward == reward
-        assert grade_candidate(restored, {"nested": [16, 1]}, {}).reward == 0.0
-
-
-@pytest.mark.parametrize(
-    "policy,reward",
-    [(StringPolicy.EXACT, 0.0), (StringPolicy.TOKEN_SPELLING, 1.0)],
+STRUCTURED_POLICY_CASES = (
+    pytest.param(
+        {"expected": {"nested": [16, True]}, "numeric_types": NumericTypePolicy.VALUE},
+        {"nested": [16.0, True]},
+        {"nested": [16, 1]},
+        1.0,
+        id="numeric-value",
+    ),
+    pytest.param(
+        {"expected": {"nested": [16, True]}, "numeric_types": NumericTypePolicy.STRICT},
+        {"nested": [16.0, True]},
+        {"nested": [16, 1]},
+        0.0,
+        id="numeric-strict",
+    ),
+    pytest.param(
+        {"expected": {"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}]}, "token_spelling_keys": ("d",)},
+        {"items": [{"d": "M33,59 l274,29 Z", "type": "path"}]},
+        {"items": [{"d": "M 33 59 l 274 30 Z", "type": "path"}]},
+        1.0,
+        id="token-spelling",
+    ),
+    pytest.param(
+        {"expected": {"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}]}},
+        {"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}]},
+        {"items": [{"d": "M33,59 l274,29 Z", "type": "path"}]},
+        1.0,
+        id="literal-strings",
+    ),
 )
-def test_structured_exact_string_policy_survives_json_and_toml_roundtrips(policy, reward):
-    spec = StructuredExactSpec(
-        expected={"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}, {"d": "M 1 2 L 3 4"}]},
-        string_policy=policy,
-        string_policy_keys=("d",),
-    )
+
+
+@pytest.mark.parametrize(("parameters", "correct", "wrong", "reward"), STRUCTURED_POLICY_CASES)
+def test_structured_exact_policies_survive_json_and_toml_roundtrips(parameters, correct, wrong, reward):
+    spec = StructuredExactSpec(**parameters)
     table = spec_to_table(spec)
     mode = table.pop("mode")
-    rewritten = {"items": [{"d": "M33,59 l274,29 Z", "type": "path"}, {"d": "M1 2 L3 4"}]}
     for restored in (candidate_spec(mode, json.loads(json.dumps(table))), parse_spec(render_spec(spec))):
         assert isinstance(restored, StructuredExactSpec)
-        assert grade_candidate(restored, rewritten, {}).reward == reward
-        assert (
-            grade_candidate(
-                restored, {"items": [{"d": "M 33 59 l 274 30 Z", "type": "path"}, {"d": "M 1 2 L 3 4"}]}, {}
-            ).reward
-            == 0.0
-        )
+        assert grade_candidate(restored, correct, {}).reward == reward
+        assert grade_candidate(restored, wrong, {}).reward == 0.0
