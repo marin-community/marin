@@ -35,6 +35,8 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 CONVERT_LEASE_TTL = 600
+PACKAGE_ARCHIVE_SUFFIX = ".tar.gz"
+"""The archive suffix ``HarborRepoSource`` acquisition stages each package under."""
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,7 @@ def _discover_matching_files(
     if source_format == SourceFormat.PARQUET:
         return [f for f in files if str(f["relpath"]).endswith(".parquet")]
     if source_format == SourceFormat.HARBOR:
-        return [f for f in files if str(f["relpath"]).endswith("task.json")]
+        return [f for f in files if str(f["relpath"]).endswith(("task.json", PACKAGE_ARCHIVE_SUFFIX))]
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
 
@@ -100,6 +102,8 @@ def _parse_raw_records(
         return table.to_pylist()
 
     if source_format == SourceFormat.HARBOR:
+        if relpath.endswith(PACKAGE_ARCHIVE_SUFFIX):
+            return [{"name": Path(relpath).name.removesuffix(PACKAGE_ARCHIVE_SUFFIX), "archive": data}]
         parsed = json.loads(data.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise ValueError(f"Harbor task file must be JSON object: {relpath}")
