@@ -867,9 +867,10 @@ def _submit_chat_completion(
 ) -> tuple[list[int], asyncio.Future[list[InferenceResponse]]]:
     prompt_tokens = _compute_tokens(request.messages, ctx.tokenizer, request.tools, request.chat_template_kwargs)
     future = asyncio.get_running_loop().create_future()
+    max_tokens = request.max_completion_tokens if request.max_completion_tokens is not None else request.max_tokens
     ctx.submit_request(
         prompt_tokens=prompt_tokens,
-        max_tokens=request.max_tokens,
+        max_tokens=max_tokens,
         temperature=request.temperature,
         top_p=request.top_p,
         stop_tokens=_encode_stop_tokens(request.stop, ctx.tokenizer),
