@@ -23,16 +23,28 @@ from marin.datakit.download.penfever_rollouts import (
 from marin.datakit.download.rollout_transforms import openai_chat_document
 from marin.datakit.download.terminus import TerminusParseMode, terminus_protocol_messages
 from marin.datakit.sft_registration import download_row_files
+from marin.datakit.sft_sources import all_sft_sources
 from rigging.filesystem.storage_path import StoragePath
 from zephyr.readers import load_file
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--download", required=True, help="Download directory of the partition")
+    parser.add_argument("--download", help="Download directory of one partition")
+    parser.add_argument("--sources", nargs="*", help="Registry sources to measure; resolves each download itself")
     parser.add_argument("--rows", type=int, default=50)
     args = parser.parse_args(argv)
-    files = download_row_files(StoragePath(args.download))
+    if args.sources:
+        for name in args.sources:
+            steps = all_sft_sources()[name].chat_steps
+            _measure(name, steps[0].output_path, args.rows)
+        return 0
+    _measure("partition", args.download, args.rows)
+    return 0
+
+
+def _measure(label: str, download: str, rows: int) -> None:
+    files = download_row_files(StoragePath(download))
     print(json.dumps({"files": [str(path) for path in files][:5]}), flush=True)
     dataset = next(rolling for rolling in PENFEVER_ROLLOUTS if rolling.marin_name.endswith("exp_rpt_multifile"))
     verdicts: Counter[str] = Counter()
@@ -67,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
                 verdicts[f"openai_document=no ({type(error).__name__})"] += 1
                 if len(samples) < 3:
                     samples.append({"openai_error": f"{type(error).__name__}: {error}"[:300]})
-            if len(samples) < 6:
+            if len(samples) < 4:
                 samples.append(
                     {
                         "message_shapes": [
@@ -89,13 +101,22 @@ def main(argv: list[str] | None = None) -> int:
                         "prompt_token_count": len(row.get("prompt_token_ids") or []),
                     }
                 )
-            if seen >= args.rows:
+            if seen >= rows:
                 break
-        if seen >= args.rows:
+        if seen >= rows:
             break
-    print(json.dumps({"rows": seen, "verdicts": dict(verdicts), "samples": samples}, indent=1), flush=True)
-    print(json.dumps({"dataset": dataset.marin_name}), flush=True)
-    return 0
+    print(
+        json.dumps(
+            {
+                "source": dataset.marin_name,
+                "rows": seen,
+                "verdicts": dict(verdicts),
+                "kept_fraction": round(verdicts.get("conversion=yes", 0) / seen, 3) if seen else None,
+                "samples": samples[:2],
+            }
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
