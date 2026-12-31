@@ -38,6 +38,8 @@ _BASE_AUDIO_REQUIREMENTS: tuple[str, ...] = (
     "starlette>=0.40",
     "uvicorn>=0.32",
     "python-multipart>=0.0.12",
+    "httpx>=0.27",
+    "requests>=2.31",
     "numpy>=1.26",
     "soundfile>=0.12",
 )
@@ -106,50 +108,54 @@ def _detect_visible_gpu_count(env: dict[str, str]) -> int:
         return 0
 
 
+def _visible_gpu_ids(env: dict[str, str]) -> list[str]:
+    existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if existing:
+        return [item.strip() for item in existing.split(",") if item.strip()]
+    count = _detect_visible_gpu_count(env)
+    return [str(i) for i in range(count)]
+
+
 def _subprocess_env_for_device(
     device: str,
     *,
     cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS,
     dedicated_split_stt: bool = False,
-) -> tuple[dict[str, str], str, str | None]:
+) -> tuple[dict[str, str], str, str | None, str | None]:
     """Pin CUDA_VISIBLE_DEVICES and cap CPU threads for the audio sidecar.
 
-    In co-located mode, pinning to one GPU guarantees the sidecar only touches
-    its assigned GPU (remapped to ``cuda:0``). On a dedicated multi-GPU audio
-    host with both TTS and STT enabled, expose two GPUs so TTS owns ``cuda:0``
-    exclusively and STT runs concurrently on ``cuda:1``.
+    Returns ``(env, effective_device, effective_stt_device, tts_worker_gpus)``.
+
+    - On a dedicated audio host with >= 3 GPUs: supervises 2 isolated TTS worker
+      subprocesses (physical GPUs 0 and 1, each seeing local ``cuda:0`` for clean
+      CUDA graph capture and failover) while Whisper STT runs on physical GPU 2.
+    - On a dedicated audio host with 2 GPUs: supervises 1 TTS worker on GPU 0 and
+      Whisper STT on GPU 1.
+    - In co-located mode: supervises 1 TTS worker on the single assigned GPU
+      (last local GPU off DP rank 0 when ``device="auto"``).
     """
     env = dict(os.environ)
     thread_str = str(cpu_threads)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[var] = thread_str
 
-    visible_count = _detect_visible_gpu_count(env)
-    if dedicated_split_stt and visible_count >= 2 and device in ("auto", "cuda:0"):
-        existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
-        if existing:
-            visible = [item.strip() for item in existing.split(",") if item.strip()]
-            env["CUDA_VISIBLE_DEVICES"] = ",".join(visible[:2])
-        else:
-            env["CUDA_VISIBLE_DEVICES"] = "0,1"
-        return env, "cuda:0", "cuda:1"
+    visible = _visible_gpu_ids(env)
+    if dedicated_split_stt and len(visible) >= 3 and device in ("auto", "cuda:0"):
+        env["CUDA_VISIBLE_DEVICES"] = visible[2]
+        return env, "cuda:0", "cuda:0", f"{visible[0]},{visible[1]}"
+    if dedicated_split_stt and len(visible) == 2 and device in ("auto", "cuda:0"):
+        env["CUDA_VISIBLE_DEVICES"] = visible[1]
+        return env, "cuda:0", "cuda:0", visible[0]
 
-    resolved = resolve_audio_device(device, gpus_per_task=visible_count) if device == "auto" else device
+    resolved = resolve_audio_device(device, gpus_per_task=len(visible)) if device == "auto" else device
     if resolved.startswith("cuda:"):
         index = resolved.split(":", 1)[1].strip()
         if index.isdigit():
-            existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
-            if existing:
-                visible = [item.strip() for item in existing.split(",") if item.strip()]
-                idx_int = int(index)
-                if idx_int < len(visible):
-                    env["CUDA_VISIBLE_DEVICES"] = visible[idx_int]
-                else:
-                    env["CUDA_VISIBLE_DEVICES"] = index
-            else:
-                env["CUDA_VISIBLE_DEVICES"] = index
-            return env, "cuda:0", None
-    return env, resolved, None
+            idx_int = int(index)
+            physical_gpu = visible[idx_int] if idx_int < len(visible) else index
+            env["CUDA_VISIBLE_DEVICES"] = physical_gpu
+            return env, "cuda:0", None, physical_gpu
+    return env, resolved, None, None
 
 
 def build_audio_sidecar_command(
@@ -159,6 +165,7 @@ def build_audio_sidecar_command(
     port: int,
     effective_device: str,
     effective_stt_device: str | None = None,
+    tts_worker_gpus: str | None = None,
 ) -> list[str]:
     """Construct the isolated ``uv run`` command for the audio sidecar."""
     cmd = ["uv", "run", "--no-project", "--python", WORKER_PYTHON_VERSION]
@@ -185,6 +192,8 @@ def build_audio_sidecar_command(
     )
     if effective_stt_device:
         cmd.extend(["--stt-device", effective_stt_device])
+    if tts_worker_gpus and config.tts_model:
+        cmd.extend(["--tts-worker-gpus", tts_worker_gpus])
     if config.tts_target_rtf is not None:
         cmd.extend(["--tts-target-rtf", str(config.tts_target_rtf)])
     if config.tts_model:
@@ -221,7 +230,7 @@ def run_audio_sidecar(
     """Start the co-located audio sidecar, wait until healthy, and clean up on exit."""
     listen_port = port if port else _pick_free_port(host)
     split_stt = config.dedicated_task and bool(config.tts_model) and bool(config.stt_model)
-    env, effective_device, effective_stt_device = _subprocess_env_for_device(
+    env, effective_device, effective_stt_device, tts_worker_gpus = _subprocess_env_for_device(
         config.device,
         cpu_threads=config.cpu_threads,
         dedicated_split_stt=split_stt,
@@ -232,17 +241,18 @@ def run_audio_sidecar(
         port=listen_port,
         effective_device=effective_device,
         effective_stt_device=effective_stt_device,
+        tts_worker_gpus=tts_worker_gpus,
     )
     base_url = f"http://{host}:{listen_port}"
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     probe_url = f"http://{probe_host}:{listen_port}"
     logger.info(
-        "Starting audio sidecar on %s (tts=%s stt=%s device=%s stt_device=%s cuda_visible=%s "
-        "max_pending=%d chunk_size=%d target_rtf=%s cpu_threads=%d)",
+        "Starting audio sidecar on %s (tts=%s stt=%s tts_worker_gpus=%s stt_device=%s "
+        "router_cuda_visible=%s max_pending=%d chunk_size=%d target_rtf=%s cpu_threads=%d)",
         base_url,
         config.tts_model,
         config.stt_model,
-        effective_device,
+        tts_worker_gpus,
         effective_stt_device or effective_device,
         env.get("CUDA_VISIBLE_DEVICES", "unset"),
         config.max_pending_tts,

@@ -95,6 +95,7 @@ const hadSavedVoiceSettings = hasSavedVoiceSettings()
 const voiceSettings = reactive(loadVoiceSettings())
 watch(voiceSettings, () => saveVoiceSettings(voiceSettings))
 const speaking = ref(false)
+const audioReconnecting = ref(false)
 const recording = ref(false)
 const transcribing = ref(false)
 const handsFreeActive = ref(false)
@@ -117,6 +118,9 @@ const voiceQueue = new VoicePlaybackQueue({
   },
   onFallback: (reason) => {
     voiceStatus.value = reason
+  },
+  onReconnectingChange: (reconnecting) => {
+    audioReconnecting.value = reconnecting
   },
 })
 
@@ -922,11 +926,27 @@ async function complete(
           </div>
         </div>
         <div
-          v-if="voiceStatus || voiceError"
+          v-if="audioReconnecting || voiceStatus || voiceError"
           class="mb-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
-          :class="voiceError ? 'bg-status-danger/10 text-status-danger' : 'bg-surface-sunken text-text-secondary'"
+          :class="
+            voiceError
+              ? 'bg-status-danger/10 text-status-danger'
+              : audioReconnecting
+                ? 'border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                : 'bg-surface-sunken text-text-secondary'
+          "
         >
-          <span class="min-w-0 break-words">{{ voiceError || voiceStatus }}</span>
+          <span class="flex min-w-0 items-center gap-2 break-words">
+            <span
+              v-if="audioReconnecting && !voiceError"
+              data-testid="audio-reconnecting"
+              class="inline-flex items-center gap-1.5 font-medium"
+            >
+              <span class="h-2 w-2 animate-pulse rounded-full bg-amber-500"></span>
+              Reconnecting audio…
+            </span>
+            <span v-else>{{ voiceError || voiceStatus }}</span>
+          </span>
           <button v-if="voiceError" class="shrink-0 text-[0.7rem] underline" @click="voiceError = ''">Dismiss</button>
         </div>
         <div v-if="showTools" class="mb-3">

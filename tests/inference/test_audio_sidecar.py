@@ -3,15 +3,26 @@
 
 """Tests for the audio sidecar server, dashboard audio proxy, and auxiliary routing."""
 
+import os
+import signal
 import struct
+import sys
+import textwrap
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import numpy as np
 import pytest
 import requests
-from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_arg_parser, build_audio_app
+from marin.inference.audio_server import (
+    SpeechChunk,
+    SupervisedTtsPool,
+    VoiceDescriptor,
+    build_arg_parser,
+    build_audio_app,
+)
 from marin.inference.audio_sidecar import _subprocess_env_for_device, build_audio_sidecar_command
 from marin.inference.auxiliary import build_auxiliary_app, is_auxiliary_request
 from marin.inference.config import DEFAULT_TTS_MODEL, AudioSidecarConfig, resolve_audio_device
@@ -186,34 +197,38 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
     assert cfg.tts_model == DEFAULT_TTS_MODEL
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5,6,7")
-    env, effective_device, stt_device = _subprocess_env_for_device(cfg.device, cpu_threads=3)
+    env, effective_device, stt_device, worker_gpus = _subprocess_env_for_device(cfg.device, cpu_threads=3)
     assert env["CUDA_VISIBLE_DEVICES"] == "6"
     assert env["OMP_NUM_THREADS"] == "3"
     assert env["MKL_NUM_THREADS"] == "3"
     assert effective_device == "cuda:0"
     assert stt_device is None
+    assert worker_gpus == "6"
 
     # auto selects the last visible GPU (off DP rank 0) on multi-GPU hosts.
-    auto_env, auto_device, auto_stt = _subprocess_env_for_device("auto")
+    auto_env, auto_device, auto_stt, auto_workers = _subprocess_env_for_device("auto")
     assert auto_env["CUDA_VISIBLE_DEVICES"] == "7"
     assert auto_device == "cuda:0"
     assert auto_stt is None
+    assert auto_workers == "7"
     assert resolve_audio_device("auto", gpus_per_task=4) == "cuda:3"
     assert resolve_audio_device("auto", gpus_per_task=1) == "cuda:0"
     assert resolve_audio_device("auto", gpus_per_task=0) == "cpu"
 
-    # Dedicated multi-GPU host with both TTS and STT exposes 1 dedicated TTS GPU (cuda:0) + 1 STT GPU (cuda:1).
-    split_env, split_tts, split_stt = _subprocess_env_for_device("auto", dedicated_split_stt=True)
-    assert split_env["CUDA_VISIBLE_DEVICES"] == "4,5"
+    # Dedicated 4-GPU host with both TTS and STT supervises 2 isolated TTS GPUs + 1 dedicated STT GPU.
+    split_env, split_tts, split_stt, split_workers = _subprocess_env_for_device("auto", dedicated_split_stt=True)
+    assert split_env["CUDA_VISIBLE_DEVICES"] == "6"
     assert split_tts == "cuda:0"
-    assert split_stt == "cuda:1"
+    assert split_stt == "cuda:0"
+    assert split_workers == "4,5"
 
     cmd = build_audio_sidecar_command(
         cfg,
         host="127.0.0.1",
         port=9090,
         effective_device=effective_device,
-        effective_stt_device="cuda:1",
+        effective_stt_device="cuda:0",
+        tts_worker_gpus="4,5",
     )
     sep = cmd.index("--")
     # Slice off `python -P <script_path>` and parse through the real audio_server CLI parser.
@@ -225,7 +240,8 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
     assert parsed.tts_voice == "Aiden"
     assert parsed.stt_model == "openai/whisper-large-v3-turbo"
     assert parsed.device == "cuda:0"
-    assert parsed.stt_device == "cuda:1"
+    assert parsed.stt_device == "cuda:0"
+    assert parsed.tts_worker_gpus == "4,5"
     assert parsed.max_pending_tts == 2
     assert parsed.tts_chunk_size == 4
     assert parsed.tts_target_rtf == pytest.approx(0.85)
@@ -329,3 +345,129 @@ def test_tts_concurrency_cap_returns_429_and_steady_state_pacing_throttles():
         # Once the slot is released, the next request succeeds.
         after = requests.post(f"{base}/v1/audio/speech", json={"input": "Third.", "response_format": "wav"}, timeout=5.0)
         assert after.status_code == 200
+
+
+_FAKE_WORKER_SCRIPT = textwrap.dedent(
+    """
+    import argparse, os, pathlib, sys
+    import numpy as np, uvicorn
+    from marin.inference.audio_server import SpeechChunk, VoiceDescriptor, build_audio_app
+
+    class _FaultableTts:
+        model_id = "fake/supervised-tts"
+        backend_name = "fake"
+        sample_rate = 24000
+        default_voice = "Ryan"
+        supports_streaming = True
+
+        def __init__(self, fault_flag: str | None) -> None:
+            self._fault_flag = pathlib.Path(fault_flag) if fault_flag else None
+
+        def voices(self):
+            return [VoiceDescriptor("Ryan", "Ryan", "English", "Primary")]
+
+        def synthesize_stream(self, text, **kw):
+            del kw
+            if self._fault_flag and self._fault_flag.exists() and "TRIGGER_CUDA_ERR" in text:
+                self._fault_flag.unlink(missing_ok=True)
+                raise RuntimeError("CUDA error: device-side assert triggered")
+            pcm = (np.ones(2400, dtype="<i2") * 1000).tobytes()
+            yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
+
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--fault-flag", default=None)
+    args = p.parse_args()
+    app = build_audio_app(tts=_FaultableTts(args.fault_flag), stt=None, device="cpu", max_pending_tts=8)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="error")
+    """
+)
+
+
+def test_supervised_tts_pool_recovers_from_sigkill_and_cuda_error(tmp_path: Path):
+    worker_script = tmp_path / "fake_tts_worker.py"
+    worker_script.write_text(_FAKE_WORKER_SCRIPT, encoding="utf-8")
+    cuda_fault_flag = tmp_path / "cuda_fault_once"
+
+    def _build_cmd(worker_id: str, port: int, gpu: str | None) -> tuple[list[str], dict[str, str]]:
+        del gpu
+        cmd = [sys.executable, str(worker_script), "--port", str(port)]
+        if worker_id == "tts-0":
+            cmd.extend(["--fault-flag", str(cuda_fault_flag)])
+        return cmd, dict(os.environ)
+
+    pool = SupervisedTtsPool(
+        worker_gpus=["0", "1"],
+        cmd_builder=_build_cmd,
+        watchdog_interval_s=2.0,
+        probe_timeout_s=3.0,
+        request_ttfa_timeout_s=5.0,
+        startup_timeout_s=20.0,
+    )
+    pool.start()
+    try:
+        app = build_audio_app(tts=None, tts_pool=pool, stt=None, device="cpu", max_pending_tts=8)
+        with (
+            bind_serving_socket("127.0.0.1", 0) as sock,
+            serve_app_background(app, sock, name="test-supervised-tts", log_level="error"),
+        ):
+            base = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            health = requests.get(f"{base}/v1/audio/health", timeout=5.0).json()
+            assert health["status"] == "ok"
+            assert health["tts"]["workers"] == 2
+            assert health["tts"]["healthy_workers"] == 2
+            w0_pid_initial = health["tts"]["worker_states"][0]["pid"]
+            assert isinstance(w0_pid_initial, int)
+
+            # 1. SIGKILL worker 0 -> request immediately fails over to worker 1, and worker 0 auto-restarts.
+            os.kill(w0_pid_initial, signal.SIGKILL)
+            resp = requests.post(
+                f"{base}/v1/audio/speech",
+                json={"input": "Continue speaking after worker kill.", "response_format": "pcm"},
+                timeout=10.0,
+            )
+            assert resp.status_code == 200
+            assert len(resp.content) > 0
+
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                h = requests.get(f"{base}/v1/audio/health", timeout=5.0).json()
+                w0 = h["tts"]["worker_states"][0]
+                if w0["state"] == "ready" and w0["restarts"] >= 1 and w0["pid"] != w0_pid_initial:
+                    break
+                time.sleep(0.25)
+            h_after_kill = requests.get(f"{base}/v1/audio/health", timeout=5.0).json()
+            assert h_after_kill["tts"]["healthy_workers"] == 2
+            assert h_after_kill["tts"]["worker_states"][0]["restarts"] >= 1
+            w0_pid_after_kill = h_after_kill["tts"]["worker_states"][0]["pid"]
+            assert w0_pid_after_kill != w0_pid_initial
+
+            # 2. Inject a CUDA error on worker 0 -> request fails over to worker 1, and worker 0 auto-restarts.
+            cuda_fault_flag.write_text("1", encoding="utf-8")
+            got_ok = False
+            for _ in range(4):
+                r = requests.post(
+                    f"{base}/v1/audio/speech",
+                    json={"input": "TRIGGER_CUDA_ERR recover seamlessly.", "response_format": "pcm"},
+                    timeout=10.0,
+                )
+                assert r.status_code == 200
+                assert len(r.content) > 0
+                if not cuda_fault_flag.exists():
+                    got_ok = True
+                    break
+            assert got_ok, "Expected CUDA fault to trigger on tts-0 and fail over to tts-1"
+
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                h = requests.get(f"{base}/v1/audio/health", timeout=5.0).json()
+                w0 = h["tts"]["worker_states"][0]
+                if w0["state"] == "ready" and w0["restarts"] >= 2 and w0["pid"] != w0_pid_after_kill:
+                    break
+                time.sleep(0.25)
+            h_after_cuda = requests.get(f"{base}/v1/audio/health", timeout=5.0).json()
+            assert h_after_cuda["tts"]["healthy_workers"] == 2
+            assert h_after_cuda["tts"]["worker_states"][0]["restarts"] >= 2
+            assert h_after_cuda["tts"]["worker_states"][0]["pid"] != w0_pid_after_kill
+    finally:
+        pool.stop()

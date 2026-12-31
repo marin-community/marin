@@ -233,7 +233,7 @@ def build_dashboard_app(
             return None
         try:
             health_resp = await audio_client.get("/health", timeout=2.0)
-            if health_resp.status_code != 200:
+            if health_resp.status_code not in (200, 503):
                 return None
             health_data = health_resp.json()
             tts_info = health_data.get("tts") or {}
@@ -243,7 +243,7 @@ def build_dashboard_app(
                 voices_resp = await audio_client.get("/v1/audio/voices", timeout=2.0)
                 if voices_resp.status_code == 200:
                     voices = list(voices_resp.json().get("voices") or [])
-        except httpx.HTTPError:
+        except (httpx.HTTPError, ValueError):
             logger.warning("Audio sidecar unreachable when querying /info", exc_info=True)
             return None
         return AudioCapabilities(

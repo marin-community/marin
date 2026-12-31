@@ -64,6 +64,8 @@ export interface VoiceDebugTelemetry {
   hostedChunksPlayed: number
   kokoroChunksPlayed: number
   hostedRetries: number
+  audioReconnects: number
+  audioContextRecreations: number
   fallbackEvents: string[]
 }
 
@@ -84,6 +86,8 @@ function getDebugTelemetry(): VoiceDebugTelemetry | null {
       hostedChunksPlayed: 0,
       kokoroChunksPlayed: 0,
       hostedRetries: 0,
+      audioReconnects: 0,
+      audioContextRecreations: 0,
       fallbackEvents: [],
     }
   }
@@ -870,13 +874,38 @@ interface PendingChunk {
 }
 
 const MAX_INFLIGHT_SYNTH = 2
-const HOSTED_RETRY_DELAYS_MS = [250, 600, 1200] as const
+const HOSTED_RETRY_DELAYS_MS = [250, 600, 1200, 2000] as const
+const STREAM_CHUNK_TIMEOUT_MS = 12000
+const CONTEXT_RESUME_TIMEOUT_MS = 1500
+const MAX_MID_STREAM_RETRIES = 2
 
 function isRetryableSpeechError(error: unknown): boolean {
   if (error instanceof SpeechHttpError) {
-    return error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504
+    return (
+      error.status === 429 ||
+      error.status === 500 ||
+      error.status === 502 ||
+      error.status === 503 ||
+      error.status === 504
+    )
   }
-  return error instanceof TypeError
+  return error instanceof TypeError || (error instanceof Error && /timeout|stalled|network|stream/i.test(error.message))
+}
+
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer)
+        resolve(val)
+      },
+      (err) => {
+        window.clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -897,38 +926,81 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** Ordered, barge-in-safe TTS queue with bounded prefetch pipelining, gapless WebAudio scheduling,
- * and strict voice consistency (never switches from hosted model voice to a browser/robot voice mid-reply).
+/** Ordered, barge-in-safe, self-healing TTS queue with bounded prefetch pipelining,
+ * gapless WebAudio scheduling, automatic AudioContext recreation on close/suspend,
+ * mid-stream retry on worker restarts, and strict voice consistency (never switches
+ * from hosted model voice to a browser/robot voice mid-reply).
  */
 export class VoicePlaybackQueue {
   private context: AudioContext | null = null
   private generation = 0
+  private activeDrainGen: number | null = null
   private queue: PendingChunk[] = []
-  private draining = false
   private inflightCount = 0
   private activeControllers = new Set<AbortController>()
   private activeNodes = new Set<AudioBufferSourceNode>()
+  private pendingWaiters = new Set<() => void>()
   private nextStartTime = 0
   private lastScheduledEnd: Promise<void> = Promise.resolve()
+  private watchdogTimer: number | null = null
+  private reconnecting = false
   private replyBackend: 'hosted' | 'kokoro' | null = null
   private hostedPlayedInReply = false
   private onSpeakingChange?: (speaking: boolean) => void
   private onStatusChange?: (status: string) => void
   private onFallback?: (reason: string) => void
+  private onReconnectingChange?: (reconnecting: boolean) => void
 
   constructor(callbacks?: {
     onSpeakingChange?: (speaking: boolean) => void
     onStatusChange?: (status: string) => void
     onFallback?: (reason: string) => void
+    onReconnectingChange?: (reconnecting: boolean) => void
   }) {
     this.onSpeakingChange = callbacks?.onSpeakingChange
     this.onStatusChange = callbacks?.onStatusChange
     this.onFallback = callbacks?.onFallback
+    this.onReconnectingChange = callbacks?.onReconnectingChange
+  }
+
+  private setReconnecting(active: boolean): void {
+    if (this.reconnecting === active) return
+    this.reconnecting = active
+    this.onReconnectingChange?.(active)
+  }
+
+  private resolvePendingWaiters(): void {
+    for (const resolve of this.pendingWaiters) {
+      resolve()
+    }
+    this.pendingWaiters.clear()
+  }
+
+  private startWatchdog(): void {
+    if (this.watchdogTimer !== null || typeof window === 'undefined') return
+    this.watchdogTimer = window.setInterval(() => {
+      if (this.activeDrainGen === null && this.queue.length === 0) {
+        this.stopWatchdog()
+        return
+      }
+      const ctx = this.context
+      if (ctx && ctx.state !== 'running') {
+        void this.ensureRunningContext(true)
+      }
+    }, 2500)
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogTimer !== null) {
+      window.clearInterval(this.watchdogTimer)
+      this.watchdogTimer = null
+    }
   }
 
   /** Lock voice backend at the start of a reply so playback never switches voices mid-reply. */
   beginReply(voiceSelection: string, audioInfo: ServingAudioInfo | null | undefined): void {
     this.hostedPlayedInReply = false
+    this.setReconnecting(false)
     if (voiceSelection.startsWith('hosted:')) {
       if (audioInfo?.tts) {
         this.replyBackend = 'hosted'
@@ -967,12 +1039,55 @@ export class VoicePlaybackQueue {
 
   private ensureContext(): AudioContext {
     if (!this.context || this.context.state === 'closed') {
+      const wasClosed = this.context !== null
       this.context = createAudioContext()
+      this.nextStartTime = 0
+      if (wasClosed) {
+        const dbg = getDebugTelemetry()
+        if (dbg) dbg.audioContextRecreations++
+      }
     }
     if (this.context.state === 'suspended') {
       void this.context.resume()
     }
     return this.context
+  }
+
+  /** Ensure AudioContext is actively running, recreating it if closed or stuck suspended. */
+  private async ensureRunningContext(isRecovery = false): Promise<AudioContext> {
+    const dbg = getDebugTelemetry()
+    let ctx = this.ensureContext()
+    if (ctx.state === 'running') return ctx
+    if (isRecovery) {
+      this.setReconnecting(true)
+      if (dbg) dbg.audioReconnects++
+    }
+    try {
+      await raceWithTimeout(ctx.resume(), CONTEXT_RESUME_TIMEOUT_MS, 'AudioContext.resume')
+    } catch {
+      // Fall through to recreation below if resume hung or threw.
+    }
+    const stateAfterResume = ctx.state as AudioContextState
+    if (stateAfterResume !== 'running') {
+      console.warn(`[marin-voice] AudioContext stuck in state=${stateAfterResume}; recreating AudioContext`)
+      const stale = ctx
+      this.context = null
+      this.nextStartTime = 0
+      void stale.close().catch(() => {})
+      ctx = createAudioContext()
+      this.context = ctx
+      if (dbg) {
+        dbg.audioContextRecreations++
+        dbg.audioReconnects++
+      }
+      this.setReconnecting(true)
+      try {
+        await raceWithTimeout(ctx.resume(), CONTEXT_RESUME_TIMEOUT_MS, 'AudioContext.resume(recreated)')
+      } catch {
+        // Proceed; scheduling will retry on next gesture if autoplay policy intervened.
+      }
+    }
+    return ctx
   }
 
   /** Queue one clause/sentence; pipelines at most MAX_INFLIGHT_SYNTH concurrent fetches ahead of playback. */
@@ -987,9 +1102,10 @@ export class VoicePlaybackQueue {
     if (this.replyBackend === null) {
       this.beginReply(voiceSelection, audioInfo)
     }
+    const gen = this.generation
     this.queue.push({
       text: trimmed,
-      generation: this.generation,
+      generation: gen,
       voiceSelection,
       audioInfo,
       baseUrl,
@@ -997,22 +1113,28 @@ export class VoicePlaybackQueue {
       audioPromise: null,
     })
     this.pumpPrefetch()
-    if (!this.draining) {
-      void this.drain()
+    this.startWatchdog()
+    if (this.activeDrainGen !== gen) {
+      void this.drain(gen)
     }
   }
 
   /** Immediately stop all playback and abort pending TTS requests (barge-in). */
   stop(): void {
     this.generation++
+    // Clear activeDrainGen immediately so a new turn can NEVER be blocked by an interrupted drain().
+    this.activeDrainGen = null
     this.queue = []
     this.inflightCount = 0
     this.replyBackend = null
     this.hostedPlayedInReply = false
+    this.stopWatchdog()
+    this.setReconnecting(false)
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
     for (const node of this.activeNodes) {
       try {
+        node.onended = null
         node.stop()
         node.disconnect()
       } catch {
@@ -1020,6 +1142,7 @@ export class VoicePlaybackQueue {
       }
     }
     this.activeNodes.clear()
+    this.resolvePendingWaiters()
     this.nextStartTime = 0
     this.lastScheduledEnd = Promise.resolve()
     this.onSpeakingChange?.(false)
@@ -1039,12 +1162,11 @@ export class VoicePlaybackQueue {
     item.controller = controller
     this.activeControllers.add(controller)
     this.inflightCount++
-    item.audioPromise = this.fetchAudioForChunk(item, controller.signal)
-      .catch((error) => {
-        if (controller.signal.aborted || item.generation !== this.generation) return null
-        console.error('[marin-voice] TTS synthesis failed unexpectedly:', error)
-        return null
-      })
+    item.audioPromise = this.fetchAudioForChunk(item, controller.signal).catch((error) => {
+      if (controller.signal.aborted || item.generation !== this.generation) return null
+      console.error('[marin-voice] TTS synthesis failed unexpectedly:', error)
+      return null
+    })
   }
 
   private releaseFetchSlot(item: PendingChunk): void {
@@ -1056,10 +1178,7 @@ export class VoicePlaybackQueue {
     this.pumpPrefetch()
   }
 
-  private async fetchHostedWithRetry(
-    item: PendingChunk,
-    signal: AbortSignal,
-  ): Promise<AudioPayload> {
+  private async fetchHostedWithRetry(item: PendingChunk, signal: AbortSignal): Promise<AudioPayload> {
     const voice = item.voiceSelection.startsWith('hosted:')
       ? item.voiceSelection.slice('hosted:'.length)
       : item.audioInfo?.default_voice || undefined
@@ -1083,7 +1202,13 @@ export class VoicePlaybackQueue {
         if (signal.aborted || item.generation !== this.generation) throw error
         const canRetry = attempt < HOSTED_RETRY_DELAYS_MS.length && isRetryableSpeechError(error)
         if (!canRetry) throw error
-        if (dbg) dbg.hostedRetries++
+        if (dbg) {
+          dbg.hostedRetries++
+          if (this.hostedPlayedInReply) dbg.audioReconnects++
+        }
+        if (this.hostedPlayedInReply) {
+          this.setReconnecting(true)
+        }
         const retryAfter = error instanceof SpeechHttpError ? error.retryAfterMs : null
         const delayMs = retryAfter ?? HOSTED_RETRY_DELAYS_MS[attempt]
         console.warn(`[marin-voice] Hosted TTS attempt ${attempt + 1} failed; retrying in ${delayMs}ms:`, error)
@@ -1115,6 +1240,7 @@ export class VoicePlaybackQueue {
         if (!this.hostedPlayedInReply) {
           // Whole-reply fallback ONLY when hosted TTS fails before any hosted audio has played.
           this.replyBackend = 'kokoro'
+          this.setReconnecting(false)
           this.reportFallback(
             `Hosted TTS failed before first audio (${error instanceof Error ? error.message : String(error)}); falling back to browser Kokoro-82M for this reply.`,
           )
@@ -1131,12 +1257,11 @@ export class VoicePlaybackQueue {
     return this.fetchKokoroAudio(item, signal)
   }
 
-  private async drain(): Promise<void> {
-    this.draining = true
+  private async drain(startGen: number): Promise<void> {
+    this.activeDrainGen = startGen
     this.onSpeakingChange?.(true)
-    const startGen = this.generation
     try {
-      while (true) {
+      while (startGen === this.generation) {
         while (this.queue.length > 0 && startGen === this.generation) {
           const item = this.queue.shift()!
           if (item.generation !== this.generation) continue
@@ -1146,9 +1271,46 @@ export class VoicePlaybackQueue {
           // Kick off next chunk's synthesis immediately while we await/stream this chunk.
           this.pumpPrefetch()
           try {
-            const payload = await item.audioPromise
-            if (payload && item.generation === this.generation) {
-              await this.schedulePayload(payload, item.generation)
+            let payload = await item.audioPromise
+            let streamRetry = 0
+            while (payload && item.generation === this.generation) {
+              try {
+                await this.schedulePayload(payload, item.generation)
+                this.setReconnecting(false)
+                break
+              } catch (streamErr) {
+                if (item.generation !== this.generation) break
+                const canRetryHosted =
+                  this.replyBackend === 'hosted' &&
+                  item.audioInfo?.tts &&
+                  streamRetry < MAX_MID_STREAM_RETRIES
+                if (!canRetryHosted) {
+                  console.error('[marin-voice] Playback stream failed; moving to next chunk:', streamErr)
+                  break
+                }
+                streamRetry++
+                const dbg = getDebugTelemetry()
+                if (dbg) {
+                  dbg.hostedRetries++
+                  dbg.audioReconnects++
+                }
+                this.setReconnecting(true)
+                console.warn(
+                  `[marin-voice] Hosted PCM stream interrupted mid-chunk (retry ${streamRetry}/${MAX_MID_STREAM_RETRIES}); reconnecting:`,
+                  streamErr,
+                )
+                const retryCtrl = new AbortController()
+                this.activeControllers.add(retryCtrl)
+                try {
+                  await sleepWithAbort(300 * streamRetry, retryCtrl.signal)
+                  payload = await this.fetchHostedWithRetry(item, retryCtrl.signal)
+                } catch (retryErr) {
+                  console.error('[marin-voice] Hosted chunk reconnect failed:', retryErr)
+                  payload = null
+                } finally {
+                  this.activeControllers.delete(retryCtrl)
+                }
+              }
             }
           } finally {
             this.releaseFetchSlot(item)
@@ -1159,9 +1321,11 @@ export class VoicePlaybackQueue {
         if (this.queue.length === 0 || startGen !== this.generation) break
       }
     } finally {
-      if (startGen === this.generation) {
-        this.draining = false
-        if (this.queue.length === 0) {
+      if (this.activeDrainGen === startGen) {
+        this.activeDrainGen = null
+        this.stopWatchdog()
+        this.setReconnecting(false)
+        if (this.queue.length === 0 && startGen === this.generation) {
           this.nextStartTime = 0
           this.onSpeakingChange?.(false)
           this.onStatusChange?.('')
@@ -1175,10 +1339,8 @@ export class VoicePlaybackQueue {
    */
   private async schedulePayload(payload: AudioPayload, gen: number): Promise<void> {
     if (gen !== this.generation) return
-    const ctx = this.ensureContext()
-    if (ctx.state === 'suspended') {
-      await ctx.resume().catch(() => {})
-    }
+    const ctx = await this.ensureRunningContext(false)
+    if (gen !== this.generation) return
     const dbg = getDebugTelemetry()
 
     if (payload.kind === 'wav_bytes') {
@@ -1204,7 +1366,11 @@ export class VoicePlaybackQueue {
       let scheduledAny = false
       try {
         while (gen === this.generation) {
-          const { done, value } = await reader.read()
+          const { done, value } = await raceWithTimeout(
+            reader.read(),
+            STREAM_CHUNK_TIMEOUT_MS,
+            'PCM stream chunk read',
+          )
           if (done) break
           if (!value || value.length === 0) continue
           const merged = new Uint8Array(leftover.length + value.length)
@@ -1219,14 +1385,19 @@ export class VoicePlaybackQueue {
           for (let i = 0; i < sampleCount; i++) {
             floats[i] = view.getInt16(i * 2, true) / 32768.0
           }
-          const buffer = ctx.createBuffer(1, sampleCount, payload.sampleRate)
+          const liveCtx = await this.ensureRunningContext(true)
+          if (gen !== this.generation) break
+          const buffer = liveCtx.createBuffer(1, sampleCount, payload.sampleRate)
           buffer.copyToChannel(floats, 0)
           if (!scheduledAny) {
             scheduledAny = true
             this.hostedPlayedInReply = true
             if (dbg) dbg.hostedChunksPlayed++
           }
-          this.lastScheduledEnd = this.scheduleBuffer(ctx, buffer, gen)
+          this.lastScheduledEnd = this.scheduleBuffer(liveCtx, buffer, gen)
+        }
+        if (!scheduledAny && gen === this.generation) {
+          throw new Error('PCM stream ended with zero audio samples')
         }
       } finally {
         reader.releaseLock()
@@ -1243,11 +1414,28 @@ export class VoicePlaybackQueue {
     const startAt = Math.max(now + 0.008, this.nextStartTime)
     this.nextStartTime = startAt + buffer.duration
     this.activeNodes.add(node)
+    const expectedMs = Math.max(0, (startAt - now + buffer.duration) * 1000)
     return new Promise<void>((resolve) => {
-      node.onended = () => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(guardTimer)
+        this.pendingWaiters.delete(finish)
         this.activeNodes.delete(node)
         resolve()
       }
+      // Safety timeout prevents a suspended/interrupted AudioContext from stalling the queue forever.
+      const guardTimer = window.setTimeout(() => {
+        if (settled) return
+        if (gen === this.generation && ctx.state !== 'running') {
+          console.warn('[marin-voice] Playback buffer stalled (AudioContext not running); recovering')
+          void this.ensureRunningContext(true)
+        }
+        finish()
+      }, Math.round(expectedMs + 2500))
+      this.pendingWaiters.add(finish)
+      node.onended = finish
       node.start(startAt)
     })
   }
