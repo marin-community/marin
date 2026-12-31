@@ -80,11 +80,15 @@ from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry i
 from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import tasks as riscv_formal
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
+from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
+from experiments.post_training.task_curation.datasets.physical_engineerings_last_exam import (
+    tasks as physical_engineerings_last_exam,
+)
 from experiments.post_training.task_curation.datasets.polaris import tasks as polaris
 from experiments.post_training.task_curation.datasets.reasoning_gym import tasks as reasoning_gym
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
@@ -156,6 +160,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *tasktrove_puzzles.sources(),
         *tasktrove_identity_following.sources(),
         *lean_proofs.sources(),
+        *physical_engineerings_last_exam.sources(),
         *lean_numina.sources(),
         *lean_goedel_prover_v3.sources(),
         *arc.sources(),
@@ -167,6 +172,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *litmus.sources(),
         *litmus_v03.sources(),
         *lang_gap_multilingual.sources(),
+        *lc_ordinality.sources(),
         *workplace.sources(),
         *facet_terminal.sources(),
         *fineenvs_repo2rlenv.sources(),
