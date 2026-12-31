@@ -173,6 +173,7 @@ DEAD_CONTAINER_MARKERS = (
 # the upgrade request, so the command may have run.
 EXEC_SETUP_FAILURE = "'NoneType' object has no attribute 'decode'"
 PARENT_TERMINATED = re.compile(r"Cannot submit job: parent job .+ has terminated \(state=JOB_STATE_\w+\)")
+INACTIVE_SUBMITTER = re.compile(r"(?:task token job|attempt) \S+ is not active")
 
 
 def _exec_status_detail(status: str) -> str:
@@ -1216,4 +1217,10 @@ class IrisMachineFactory(MachineFactory):
                 and PARENT_TERMINATED.fullmatch(error.message)
             ):
                 raise MachineCancelled("parent job terminated") from error
+            if (
+                isinstance(error, ConnectError)
+                and error.code == Code.PERMISSION_DENIED
+                and INACTIVE_SUBMITTER.fullmatch(error.message)
+            ):
+                raise MachineCancelled("parent job or task attempt is no longer active") from error
             raise
