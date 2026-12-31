@@ -1,41 +1,54 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""ProgramGym/programgym-1648's 1,648 pinned Harbor packages, lowered to run offline.
+"""ProgramGym/programgym-1648's 1,648 pinned Harbor packages, lowered onto shared base images.
 
 Every package is a reverse-engineering task: ``environment/Dockerfile`` ships one compiled binary and
 its documentation, and ``tests/test.sh`` recreates the binary's observed behavior with the package's
-own ``/tests/programgym_task.json`` metadata. The pinned release declares
-``[environment].network_mode = "public"`` and ``[agent].network_mode = "allowlist"`` with
-``allowed_hosts = ["api.anthropic.com", "api.openai.com"]`` on all 1,648 packages; the allowlist names
-the model endpoints ProgramGym's own agent loop calls from inside its sandbox. This repository's
-harness drives the model outside the task machine and runs only the shell tool inside it, so the
-machine needs neither host.
+own ``/tests/programgym_task.json`` metadata. The release builds those two images from three bases
+(``ubuntu:22.04`` 527, ``ubuntu:24.04`` 818, ``rust:1.97.1-bookworm`` 303) in 33 distinct Dockerfiles.
 
-The measured population backs that reading: no instruction names either host, no ``tests/test.sh``
-fetches anything, and every package-manager instruction lives in the two Dockerfiles, so dependency
-traffic stays at image build time. The packages' Compose ``build`` mappings pass only host-templated
-ProgramGym mirror settings, and the Dockerfiles declare the same values as their own ``ARG`` defaults.
+The pinned release declares ``[environment].network_mode = "public"`` and
+``[agent].network_mode = "allowlist"`` with ``allowed_hosts = ["api.anthropic.com", "api.openai.com"]``
+on all 1,648 packages. The allowlist names the model endpoints ProgramGym's own agent loop calls from
+inside its sandbox; this repository's harness drives the model outside the task machine and runs only
+the shell tool inside it, and no instruction names either host. The measured population backs the
+offline reading: no ``tests/test.sh`` fetches anything, and every package-manager instruction lives in
+the two Dockerfiles, so dependency traffic stays at image build time. The packages' Compose ``build``
+mappings pass only host-templated mirror settings whose Dockerfile ``ARG`` defaults are identical.
 
-The converter therefore rewrites every phase's network declaration to ``no-network`` before lowering,
-which keeps the agent offline with the shipped binary and grades on a separate verifier that is
-offline too. A package that allowlists a host its own work needs is deferred instead, because that
-access cannot be lowered.
+Conversion therefore rewrites every phase's network declaration to ``no-network`` before lowering, and
+lowers each Dockerfile to its digest-pinned base image plus a start-time setup overlay that replays the
+Dockerfile's own ``ENV``/``ARG``/``WORKDIR``/``RUN``/``COPY``/``ADD`` in order. A Dockerfile whose setup
+installs packages keeps the network for setup and goes offline afterwards, so neither the agent nor the
+grader reaches the network while it works. The package's own sandbox sizes are kept rather than
+normalized, because three shared bases mean no image is shared by size. A package that allowlists a host
+its own work needs is deferred instead, because that access cannot be lowered.
 """
 
+import base64
+import io
+import tarfile
 import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import tomlkit
+from shellbox.image import InlineFile, TaskResource
+from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.importers.harbor.config import TASK_CONFIG, NetworkMode
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
+from experiments.post_training.task_curation.environment_fidelity import (
+    EnvironmentLoweringError,
+    PackageOverlay,
+    compile_package_environment,
+)
 from experiments.post_training.task_curation.harbor_packages import extract_package
 
 AGENT_API_HOSTS = frozenset({"api.anthropic.com", "api.openai.com"})
@@ -43,6 +56,17 @@ AGENT_API_HOSTS = frozenset({"api.anthropic.com", "api.openai.com"})
 ALLOWLIST_KEY = "allowed_hosts"
 ALLOWLIST_REASON = "agent_allowlist_hosts"
 """Why a package that allowlists task-relevant hosts is deferred: the machines cannot express it."""
+TESTS_DIR = "tests"
+OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
+"""The agent overlay's fixture archive name, which the cohort lowering fixes."""
+OVERLAY_SCRIPT = "harbor-environment-setup.sh"
+"""The agent overlay's setup script name, which the cohort lowering fixes."""
+F_OVERLAY_SETUP = "sh /setup_files/harbor-environment-setup.sh"
+VERIFIER_SETUP_ROOT = "/tests"
+VERIFIER_OVERLAY_ARCHIVE = "programgym-verifier-fixtures.tar.gz"
+VERIFIER_OVERLAY_SCRIPT = "programgym-verifier-setup.sh"
+V_FOVERLAY_SETUP = f"sh {VERIFIER_SETUP_ROOT}/{VERIFIER_OVERLAY_SCRIPT}"
+SIZE_FIELDS = ("cpus", "memory_mb", "storage_mb")
 
 
 def _offline_section(section: dict[str, Any] | None, name: str) -> str | None:
@@ -74,20 +98,126 @@ def _offline_network(config: dict[str, Any]) -> str | None:
     return next((reason for reason in reasons if reason is not None), None)
 
 
-def lower_offline(directory: Path, row: RawRow) -> TaskSpec | ImportRejection:
-    """Rewrite one extracted package's network policy, then lower it with the Harbor importer."""
+def prepare_offline_network(directory: Path) -> None:
+    """Rewrite one extracted package's network declarations to offline."""
     path = directory / TASK_CONFIG
     config = tomllib.loads(path.read_text(encoding="utf-8"))
     rejection = _offline_network(config)
     if rejection is not None:
-        return unsupported(ALLOWLIST_REASON, f"{row.id}: {rejection}")
+        raise ValueError(rejection)
     path.write_text(tomlkit.dumps(config), encoding="utf-8")
-    return harbor_cohorts.lower_directory(directory, row)
+
+
+def _fixtures_archive(overlay: PackageOverlay) -> bytes:
+    """Pack the overlay's fixture files with their modes and deterministic tar headers."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name in sorted(overlay.fixture_files):
+            fixture = overlay.fixture_files[name]
+            info = tarfile.TarInfo(name)
+            info.mode = fixture.mode
+            content = fixture.path.read_bytes() if fixture.path is not None else fixture.content
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+def _overlay_resources(overlay: PackageOverlay) -> tuple[TaskResource, ...]:
+    """The setup archive and script a verifier machine replays before its tests run."""
+    return (
+        TaskResource(
+            path=f"{VERIFIER_SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_ARCHIVE}",
+            source=InlineFile(content_base64=base64.b64encode(_fixtures_archive(overlay)).decode("ascii")),
+            mode="0644",
+        ),
+        TaskResource(
+            path=f"{VERIFIER_SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_SCRIPT}",
+            source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
+            mode="0644",
+        ),
+    )
+
+
+def _overlaid_verifier(task: TaskSpec, overlay: PackageOverlay) -> TaskSpec:
+    """Grade on the verifier's own base image plus the overlay that replays its ``tests/`` Dockerfile."""
+    placement = task.grader.placement
+    if not isinstance(placement, GraderMachine):
+        raise EnvironmentLoweringError("requires_shared_verifier_overlay_support")
+    environment: EnvironmentRequirements = placement.environment
+    needs_network = overlay.needs_network or any(
+        harbor_cohorts.SETUP_NETWORK_RE.search(command) for command in environment.setup_commands
+    )
+    verifier_environment = environment.model_copy(
+        update={
+            "docker_image": harbor_cohorts.pinner(
+                {overlay.base_reference: harbor_cohorts.image_digest(overlay.base_reference)}
+            )(overlay.base_reference),
+            "docker_build": None,
+            "working_directory": environment.working_directory or overlay.workdir,
+            "setup_commands": (V_FOVERLAY_SETUP, *environment.setup_commands),
+            "environment_variables": {**overlay.environment_variables, **environment.environment_variables},
+            "network": NetworkPolicy.ALLOW if needs_network else NetworkPolicy.DENY,
+            "offline_after_setup": needs_network,
+        }
+    )
+    return task.model_copy(
+        update={
+            "grader": task.grader.model_copy(
+                update={"placement": placement.model_copy(update={"environment": verifier_environment})}
+            ),
+            "resources": task.resources.model_copy(
+                update={"verifier": (*task.resources.verifier, *_overlay_resources(overlay))}
+            ),
+        }
+    )
+
+
+def keep_declared_sizes(task: TaskSpec, directory: Path) -> TaskSpec:
+    """Keep the package's own sandbox sizes instead of the cohort's normalized shape."""
+    declared = tomllib.loads((directory / TASK_CONFIG).read_text(encoding="utf-8")).get("environment") or {}
+    sizes = {name: declared[name] for name in SIZE_FIELDS if declared.get(name) is not None}
+    if not sizes:
+        return task
+    agent = task.environment_requirements.model_copy(update=sizes)
+    placement = task.grader.placement
+    if not isinstance(placement, GraderMachine):
+        return task.model_copy(update={"environment_requirements": agent})
+    environment = placement.environment.model_copy(
+        update={name: sizes.get(name, getattr(placement.environment, name)) for name in SIZE_FIELDS}
+    )
+    return task.model_copy(
+        update={
+            "environment_requirements": agent,
+            "grader": task.grader.model_copy(
+                update={"placement": placement.model_copy(update={"environment": environment})}
+            ),
+        }
+    )
+
+
+def lower_package(directory: Path, row: RawRow) -> TaskSpec | ImportRejection:
+    """Lower one extracted package onto its shared bases, keeping the package's own sizes."""
+    try:
+        prepare_offline_network(directory)
+    except ValueError as error:
+        return unsupported(ALLOWLIST_REASON, f"{row.id}: {error}")
+    task = harbor_cohorts.lower_overlay_package(directory, row)
+    if isinstance(task, ImportRejection) or task.environment_requirements.docker_build is not None:
+        return task
+    try:
+        verifier_overlay = compile_package_environment(
+            directory / TESTS_DIR,
+            archive_name=VERIFIER_OVERLAY_ARCHIVE,
+            script_name=VERIFIER_OVERLAY_SCRIPT,
+        )
+    except EnvironmentLoweringError as error:
+        return unsupported("verifier_overlay", f"{row.id}: {error}")
+    return keep_declared_sizes(_overlaid_verifier(task, verifier_overlay), directory)
 
 
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
-    """Lower one row's Harbor package as an offline task."""
+    """Lower one row's Harbor package as an offline task on shared base images."""
     with TemporaryDirectory(prefix="programgym-") as root:
         directory = Path(root) / row.data["name"]
         extract_package(row.data["archive"], directory)
-        return lower_offline(directory, row)
+        return lower_package(directory, row)

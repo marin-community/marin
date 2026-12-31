@@ -520,6 +520,19 @@ def convert_package_with_shared_bases(
         )
 
 
+def lower_overlay_package(
+    directory: Path, row: RawRow, *, prepare: Callable[[Path], None] | None = None
+) -> TaskSpec | ImportRejection:
+    """Lower one extracted package onto its shared bases, deferring what the overlay cannot replay."""
+    return _lower_directory_package(
+        directory,
+        row,
+        prepare=prepare,
+        overlay_fallback=OverlayFallback.DEFER,
+        setup_command_placement=SetupCommandPlacement.SEPARATE,
+    )
+
+
 def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one row's Harbor package as its release serves it."""
     with TemporaryDirectory(prefix="harbor-cohort-") as root:
