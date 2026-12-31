@@ -8,6 +8,7 @@ export type SampleOutcome = 'passed' | 'failed' | 'scored' | 'ungraded' | 'error
 export type SampleFilter = 'all' | 'correct' | 'incorrect' | 'ungraded'
 
 const GSM8K_FINAL_ANSWER_MARKER = '#### '
+const INPUT_PREVIEW_CHARS = 120
 
 /** The filters to show for a task: 'ungraded' only appears once the task reports unscored samples. */
 export function sampleFilters(counts: SampleCounts | null | undefined): SampleFilter[] {
@@ -25,6 +26,25 @@ function graderError(row: SampleRow): string | null {
   } catch {
     return null
   }
+}
+
+/** The verifier's parenthesized note from `grading.detail` (for example ` (verified, score 1)`), or ''. */
+function gradingNote(row: SampleRow): string {
+  let parsed: unknown = {}
+  try {
+    parsed = JSON.parse(row.grading?.detail ?? '{}')
+  } catch {
+    return '' // detail is the grader's free-form JSON escape hatch
+  }
+  // The archives dump whole verifier objects here; SkyRL rows carry the literal "null".
+  if (typeof parsed !== 'object' || parsed === null) return ''
+  const { reason, status, score } = parsed as { reason?: unknown; status?: unknown; score?: unknown }
+  if (typeof reason === 'string' && reason) return ` (${truncate(reason)})`
+  const statusText = typeof status === 'string' ? status : null
+  const scoreText = typeof score === 'number' ? `score ${score}` : null
+  if (statusText && scoreText) return ` (${statusText}, ${scoreText})`
+  if (statusText || scoreText) return ` (${statusText ?? scoreText})`
+  return ''
 }
 
 /** A grader error takes precedence; continuous scores have a scored outcome without pass/fail. */
@@ -66,10 +86,7 @@ export function gsm8kGradedReference(row: SampleRow): string | null {
   return /^\d[\d,]*$/.test(normalized) ? normalized.replace(/,/g, '') : normalized
 }
 
-/**
- * A one-line reason for the outcome, extracted from the normalized fields: the picked-vs-gold choice
- * for MCQ, extracted-vs-reference for generation, the reward or recorded error for an agentic trial.
- */
+/** Render the one-line Why hint for a sample row. */
 export function sampleHint(row: SampleRow): string {
   const error = graderError(row)
   if (error) return `errored: ${truncate(error)}`
@@ -91,6 +108,57 @@ export function sampleHint(row: SampleRow): string {
   // generation
   const extracted = row.extracted ?? row.output ?? ''
   const target = gsm8kGradedReference(row) ?? row.target_text ?? ''
-  if (sampleOutcome(row) === 'ungraded') return `“${truncate(extracted)}” (ungraded)`
-  return row.correct ? `“${truncate(extracted)}” ✓` : `“${truncate(extracted)}” vs “${truncate(target)}”`
+  const answer = truncate(extracted)
+  const reference = truncate(target)
+  if (sampleOutcome(row) === 'ungraded') return answer ? `“${answer}” (ungraded)` : `ungraded${gradingNote(row)}`
+  if (row.correct) return answer ? `“${answer}” ✓` : `✓${gradingNote(row)}`
+  if (!reference) return answer ? `“${answer}”` : `no extracted answer${gradingNote(row)}`
+  return `“${answer}” vs “${reference}”`
+}
+
+/** What the model answered, in the form the grader compared: the picked choice or the extracted text. */
+export function sampleAnswer(row: SampleRow): string | null {
+  if (row.kind === 'multiple_choice') {
+    const choice = row.model_choice !== null ? row.choices?.[row.model_choice] : undefined
+    return choice ? `${choice.label}. ${choice.text}` : null
+  }
+  return row.extracted ?? null
+}
+
+/** The reference the answer was compared with. */
+export function sampleTarget(row: SampleRow): string | null {
+  if (row.kind === 'multiple_choice') {
+    const choice = row.target_choice !== null ? row.choices?.[row.target_choice] : undefined
+    return choice ? `${choice.label}. ${choice.text}` : null
+  }
+  return gsm8kGradedReference(row) ?? row.target_text
+}
+
+/** The last thing the model was asked, for a list row: the final user turn or the end of the prompt. */
+export function sampleInput(row: SampleRow): string {
+  const messages = row.prompt_messages ?? []
+  const asked = [...messages].reverse().find((message) => message.role === 'user') ?? messages[messages.length - 1]
+  const text = (asked?.content ?? row.prompt_text ?? '').replace(/\s+/g, ' ').trim()
+  return text.length > INPUT_PREVIEW_CHARS ? `…${text.slice(-INPUT_PREVIEW_CHARS)}` : text
+}
+
+export interface VerifierTest {
+  name: string
+  outcome: string
+}
+
+const PYTEST_OUTCOMES = 'PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS'
+const PYTEST_SUMMARY_LINE = new RegExp(`^(${PYTEST_OUTCOMES})\\s+(\\S+)`)
+const PYTEST_VERBOSE_LINE = new RegExp(`^(\\S+::\\S+)\\s+(${PYTEST_OUTCOMES})\\b`)
+
+/** Per-test outcomes pytest printed in a verifier log, one entry per test with its last outcome. */
+export function verifierTests(log: string): VerifierTest[] {
+  const outcomes = new Map<string, string>()
+  for (const line of log.split('\n')) {
+    const summary = PYTEST_SUMMARY_LINE.exec(line)
+    const verbose = summary ? null : PYTEST_VERBOSE_LINE.exec(line)
+    if (summary) outcomes.set(summary[2], summary[1])
+    else if (verbose) outcomes.set(verbose[1], verbose[2])
+  }
+  return [...outcomes].map(([name, outcome]) => ({ name, outcome }))
 }

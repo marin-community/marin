@@ -31,7 +31,7 @@ UNINSTALLED_EXTRA_ROOTS = ("reasoning_gym", "sympy", "math_verify")
 
 # The third-party roots of the judge and schema extras, installed into the grader venv the
 # way an environment's own package lock provides a mode's dependencies.
-EXTRA_ROOT_PACKAGES = ("openai", "jsonschema", "pyyaml")
+EXTRA_ROOT_PACKAGES = ("openai", "jsonschema", "pyyaml", "xmltodict", "openapi-schema-validator")
 
 # Cold uv caches download the interpreter and wheels; the pytest and subprocess budgets stay in step.
 TIMEOUT_SECONDS = 300

@@ -22,7 +22,7 @@ from iris.client.client import IrisClient, Job, JobAlreadyExists
 from iris.cluster.config import load_config
 from iris.cluster.constraints import preemptible_constraint
 from iris.cluster.redaction import redact_submit_argv
-from iris.cluster.types import Entrypoint, JobName, ResourceSpec
+from iris.cluster.types import Entrypoint, JobCategory, JobName, ResourceSpec
 from iris.rpc import job_pb2
 from rigging.timing import Duration
 
@@ -78,6 +78,7 @@ class HolderJob:
             # A retry would land on an empty pod and restart the lifetime clock.
             max_retries_preemption=0,
             submit_argv=redact_submit_argv(list(sys.argv)),
+            tags=job_pb2.JobTags(category=JobCategory.DEVELOPMENT),
         )
 
 

@@ -1,0 +1,275 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Source: Taskforge integration 9807c5cfb3, spec/draft.py.
+
+"""Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from rolloutengine.engine import RolloutEngine
+from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
+from rolloutengine.models import RolloutLimits, TaskRolloutSpec
+from rolloutengine.validation import task_machine_reason
+from shellbox.context import ShellboxContext
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkPolicy, PackageSpec
+from shellbox.requirements import MachineRuntimeSpec
+from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
+    EnvironmentRequirements,
+    Grader,
+    GraderMachine,
+    ScriptGrader,
+    TaskSpec,
+    VerifyitGrader,
+    grader_environment,
+    grades_with_judge,
+    judge_spec,
+)
+from taskcompendium.runtime.shell import resolve_shell_tool
+from taskcompendium.submission import require_submission_compatibility
+from verifyit.grade import InvalidTask
+from verifyit.judge_contract import validate_judge_spec
+from verifyit.modes.grade_judge import JudgeConnection
+
+from taskforge.model.controls import Candidate
+from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
+
+SANDBOX_SCHEDULING_TIMEOUT = 1800
+SHELL_CAPABILITY = "shell"
+TOOL_HARNESS = "tools"
+"""The harness every Taskforge spec selects: a shell tool on the task machine, or a plain conversation without one."""
+
+
+def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
+    grader = task.grader
+    if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
+        return None
+    return grader_environment(grader)
+
+
+class InvalidTaskSpec(ValueError):
+    """Authored task requirements are inconsistent or unsupported; return them to the author."""
+
+
+def check_authored(task: TaskSpec) -> None:
+    """Raise ``InvalidTaskSpec`` for the authored defects RolloutEngine reports only as ``ValueError``.
+
+    Runs before machine admission, so the defect returns to the author instead of holding the stage.
+    """
+    try:
+        judge = judge_spec(task.grader)
+        if judge is not None:
+            validate_judge_spec(judge)
+        resolve_shell_tool(task, DEFAULT_SHELL_TOOL)
+        if task.answer_type in CONVERSATION_ANSWERS:
+            require_submission_compatibility(task)
+    except (ValueError, InvalidTask) as error:
+        raise InvalidTaskSpec(str(error)) from error
+    if SHELL_CAPABILITY not in task.environment_requirements.capabilities and (reason := task_machine_reason(task)):
+        raise InvalidTaskSpec(reason)
+
+
+def requirements(
+    *,
+    image: str | None,
+    packages: Sequence[str] = (),
+    setup: Sequence[str] = (),
+    workdir: str = DEFAULT_MACHINE_WORKDIR,
+    env: Mapping[str, str] | None = None,
+) -> EnvironmentRequirements:
+    """Declare an author, adversary or task environment."""
+    if image is not None and packages:
+        raise ValueError("A task machine names an image or packages, not both")
+    if packages:
+        semantics, package_spec = CommandSemantics.LINUX_PROCESS, PackageSpec(pypi_packages=tuple(packages))
+    elif image is None:
+        semantics, package_spec = CommandSemantics.SHELL_SIMULATOR, PackageSpec(pypi_packages=())
+    else:
+        semantics, package_spec = CommandSemantics.LINUX_PROCESS, None
+    return EnvironmentRequirements(
+        capabilities=(SHELL_CAPABILITY, "filesystem"),
+        command_semantics=semantics,
+        docker_image=image,
+        package_spec=package_spec,
+        working_directory=workdir,
+        setup_commands=tuple(setup),
+        environment_variables=dict(env or {}),
+    )
+
+
+IN_PROCESS_GRADER_TIMEOUT = 300.0
+"""Deadline for graders without a declared command timeout; script graders own their timeout."""
+MACHINE_PREPARATION_TIMEOUT = 300.0
+
+
+def verifier_timeout(grader: Grader) -> float:
+    """Allow the verifier's scheduling budget and its own command timeout before ending grading."""
+    return SANDBOX_SCHEDULING_TIMEOUT + grader.timeout if isinstance(grader, ScriptGrader) else IN_PROCESS_GRADER_TIMEOUT
+
+
+def rollout_engine(machines: ShellboxContext, *, command_timeout: float | None) -> RolloutEngine:
+    """Build the rollout engine used by Taskforge's shell tasks.
+
+    ``command_timeout`` bounds each shell command of a turn; ``None`` leaves it to the turn deadlines.
+    ``RolloutEngine.check`` requires it to be shorter than a spec's ``tool_turn_timeout`` when both are set.
+    """
+    return RolloutEngine(machines, {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)})
+
+
+def machine_runtime(runtime: MachineRuntimeSpec, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
+    """Apply Taskforge's host CPU request only to Linux processes."""
+    if requirements.command_semantics is CommandSemantics.SHELL_SIMULATOR:
+        return runtime.model_copy(update={"cpus": None})
+    return runtime
+
+
+def host_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Normalize the working directory without changing the requested software."""
+    if requirements.command_semantics is not None and not requirements.working_directory:
+        return requirements.model_copy(update={"working_directory": DEFAULT_MACHINE_WORKDIR})
+    return requirements
+
+
+def _hosted_task(task: TaskSpec) -> TaskSpec:
+    """Normalize task and grader working directories."""
+    update: dict[str, object] = {"environment_requirements": host_requirements(task.environment_requirements)}
+    grading = grading_environment(task)
+    if grading is not None:
+        grader = task.grader
+        assert isinstance(grader, ScriptGrader | VerifyitGrader) and isinstance(grader.placement, GraderMachine)
+        placement = grader.placement.model_copy(update={"environment": host_requirements(grading)})
+        update["grader"] = grader.model_copy(update={"placement": placement})
+    return task.model_copy(update=update)
+
+
+@dataclass(frozen=True, slots=True)
+class LoweringSettings:
+    """Machine settings and budgets shared by every lowering of a run.
+
+    Attributes:
+        source_images: The container images a task from another source brings, from policy
+            ``sandbox.source_images``, which the driver sets from the source task. Its task and grader
+            machines may use them besides the pinned image and ShellSim; empty for generated tasks.
+        source_identity: A source task's ``id`` and its ``source`` as JSON, from policy ``source.task_id``
+            and ``source.task_source``, which the driver sets; a revision must keep both, since they join
+            it back to its source. ``None`` for generated tasks.
+    """
+
+    runtime: MachineRuntimeSpec
+    limits: RolloutLimits
+    judge_model: str = ""
+    source_images: frozenset[str] = frozenset()
+    source_identity: tuple[str, str] | None = None
+
+
+def lowering_settings(policy: Policy) -> LoweringSettings:
+    """Share machine selection and attempt budgets between author grading and validation."""
+    limits = RolloutLimits(
+        max_turns=None,
+        max_total_tokens=None,
+        model_turn_timeout=policy.setting("solver.turn_timeout", float),
+        tool_turn_timeout=policy.setting("solver.tool_timeout", float),
+        total_turn_timeout=None,
+        attempt_timeout=policy.setting("solver.attempt_timeout", float),
+        verifier_timeout=None,
+        cleanup_timeout=policy.setting("solver.cleanup_timeout", float),
+    )
+    memory_mb = policy.setting("sandbox.memory_mb", int)
+    if memory_mb <= 0:
+        raise ValueError("sandbox.memory_mb must be positive")
+    runtime = MachineRuntimeSpec(
+        network=NetworkPolicy.DENY,
+        cpus=1,
+        memory_mb=memory_mb,
+        storage_mb=None,
+        gpus=0,
+        startup_timeout=SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT,
+        cleanup_timeout=None,
+    )
+    task_id = policy.setting(SOURCE_TASK_ID, str)
+    return LoweringSettings(
+        runtime,
+        limits,
+        policy.setting("judge.model", str),
+        frozenset(policy.setting(SOURCE_IMAGES, tuple)),
+        (task_id, policy.setting(SOURCE_TASK_SOURCE, str)) if task_id else None,
+    )
+
+
+def check_identity(task: TaskSpec, settings: LoweringSettings) -> None:
+    """Refuse a revision of a source task that changes its ``id`` or ``source``."""
+    if settings.source_identity is None:
+        return
+    task_id, source = settings.source_identity
+    if (task.id, task.source.model_dump_json()) != (task_id, source):
+        raise InvalidTaskSpec(
+            f"A task from another source keeps its id {task_id!r} and its source {source}; "
+            f"this task has id {task.id!r} and source {task.source.model_dump_json()}"
+        )
+
+
+def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
+    """Refuse a container image the run does not admit.
+
+    A task from another source may use only its source's own images, the pinned image included only when
+    the source used it. A generated task's grader may use the pinned image; its own image is left to the
+    machine factory.
+    """
+    admitted = tuple(sorted(settings.source_images)) or (GRADER_BASE_IMAGE,)
+    grader = grading_environment(task)
+    if grader is not None and grader.docker_image not in (None, *admitted):
+        raise InvalidTaskSpec(
+            f"grader image must be {' or '.join(admitted)}, or null for ShellSim; got {grader.docker_image}"
+        )
+    image = task.environment_requirements.docker_image
+    if settings.source_images and image not in (None, *admitted):
+        raise InvalidTaskSpec(f"task image must be {' or '.join(admitted)}, or null for ShellSim; got {image}")
+
+
+def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext) -> TaskRolloutSpec:
+    """Lower with shared budgets and only the machines the task requires."""
+    check_authored(task)
+    judge = judge_spec(task.grader)
+    connection = None
+    if judge is not None:
+        if isinstance(task.grader, ScriptGrader):
+            raise InvalidTaskSpec("Script judge graders are not supported: use a host VerifyitGrader with mode=judge")
+        if not settings.judge_model:
+            raise InvalidTaskSpec("Judge grading is disabled: set policy judge.model or submit a deterministic grader")
+        if judge.model and judge.model != settings.judge_model:
+            raise InvalidTaskSpec(
+                f"Judge model must be empty or {settings.judge_model!r}, as selected by policy judge.model"
+            )
+        connection = JudgeConnection(
+            "http://forge-judge.invalid/v1", "inference-effect", default_model=settings.judge_model
+        )
+    check_identity(task, settings)
+    check_images(task, settings)
+    timeout = verifier_timeout(task.grader)
+    if judge is not None:
+        timeout = max(timeout, settings.limits.model_turn_timeout or 0)
+    task = _hosted_task(task)
+    environment = task.environment_requirements
+    grading = grading_environment(task)
+    spec = TaskRolloutSpec(
+        task=task,
+        harness=TOOL_HARNESS,
+        judge_connection=connection,
+        task_machine=(
+            machine_runtime(settings.runtime, environment) if SHELL_CAPABILITY in environment.capabilities else None
+        ),
+        verifier_machine=None if grading is None else machine_runtime(settings.runtime, grading),
+        limits=settings.limits.model_copy(update={"verifier_timeout": timeout}),
+    )
+    rollout_engine(machines, command_timeout=None).check(spec)
+    return spec
+
+
+def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
+    """Reject authored files when lowering would provide no solver task machine."""
+    if SHELL_CAPABILITY not in task.environment_requirements.capabilities and any(
+        candidate.files for candidate in candidates
+    ):
+        raise ValueError("Candidate files require a task machine")

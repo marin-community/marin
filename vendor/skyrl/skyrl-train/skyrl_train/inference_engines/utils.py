@@ -1,17 +1,17 @@
+import hashlib
+import random
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Dict, Any, Optional, Union
-import random
-import hashlib
-import socket
-from omegaconf import DictConfig, ListConfig
-from skyrl_train.inference_engines.inference_engine_client_http_endpoint import ErrorResponse, ErrorInfo
-from typing import List
 from http import HTTPStatus
-from typing import Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
 import ray
+from omegaconf import DictConfig, ListConfig
 from ray.actor import ActorHandle
 from ray.util.placement_group import PlacementGroupSchedulingStrategy
+from rigging.port_lease import PortAllocator
+
+from skyrl_train.inference_engines.inference_engine_client_http_endpoint import ErrorInfo, ErrorResponse
 
 VLLM_DATA_PARALLEL_MASTER_PORT_COUNT = 5
 
@@ -193,28 +193,6 @@ def aggregate_completion_usage_info(
     return usage_info
 
 
-_RENDEZVOUS_PORT_START = 20_000
-_RENDEZVOUS_PORT_STOP = 30_000
-
-
-def _find_available_rendezvous_port(excluded_ports: Collection[int] = ()) -> int:
-    """Choose a listener port outside Linux's default ephemeral client range."""
-
-    excluded = set(excluded_ports)
-    candidates = list(range(_RENDEZVOUS_PORT_START, _RENDEZVOUS_PORT_STOP))
-    random.shuffle(candidates)
-    for port in candidates:
-        if port in excluded:
-            continue
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            try:
-                sock.bind(("", port))
-            except OSError:
-                continue
-        return port
-    raise RuntimeError(f"No free rendezvous port in [{_RENDEZVOUS_PORT_START}, {_RENDEZVOUS_PORT_STOP})")
-
-
 def get_pg_bundle_node_ips(placement_group, pg_indices: Collection[int]) -> List[str]:
     """Return the node IP assigned to each requested placement-group bundle."""
 
@@ -235,38 +213,20 @@ def get_pg_bundle_node_ips(placement_group, pg_indices: Collection[int]) -> List
     return list(ray.get(refs))
 
 
-def _reserve_available_rendezvous_ports(port_count: int, excluded_ports: Collection[int] = ()) -> list[socket.socket]:
-    sockets: list[socket.socket] = []
-    unavailable_ports = set(excluded_ports)
-    try:
-        for _ in range(port_count):
-            port = _find_available_rendezvous_port(unavailable_ports)
-            reserved = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            reserved.bind(("", port))
-            sockets.append(reserved)
-            unavailable_ports.add(port)
-    except Exception:
-        for reserved in sockets:
-            reserved.close()
-        raise
-    return sockets
-
-
 @ray.remote(num_cpus=0, num_gpus=0)
 class RendezvousPortReservation:
-    """Hold node-local listener ports until the vLLM coordinator starts."""
+    """Hold node-local port claims while the vLLM coordinator starts."""
 
     def __init__(self, port_count: int, excluded_ports: Collection[int]):
-        self._sockets = _reserve_available_rendezvous_ports(port_count, excluded_ports)
+        self._allocator = PortAllocator()
+        self._ports = self._allocator.allocate(port_count, excluded=excluded_ports)
 
     def details(self) -> Tuple[str, list[int]]:
         """Return the node IP address and held port numbers."""
-        return ray.util.get_node_ip_address(), [reserved.getsockname()[1] for reserved in self._sockets]
+        return ray.util.get_node_ip_address(), self._ports
 
     def release(self) -> None:
-        for reserved in self._sockets:
-            reserved.close()
-        self._sockets.clear()
+        self._allocator.release(self._ports)
 
 
 @dataclass(frozen=True)

@@ -109,6 +109,20 @@ def test_permutation_handles_large_length_no_overflow(PermutationClass):
     assert 0 <= result < large_length
 
 
+@pytest.mark.parametrize("length", [200_000_000, 2**34 + 3])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_lcg_permutation_is_exact_for_large_lengths(length, seed):
+    permutation = LcgPermutation(length, jrandom.PRNGKey(seed))
+    a, b = int(permutation.a), int(permutation.b)
+    indices = np.arange(length - 10_000, length, dtype=np.int64)
+
+    result = permutation(indices)
+
+    expected = np.array([(a * int(x) + b) % length for x in indices], dtype=np.int64)
+    np.testing.assert_array_equal(result, expected)
+    assert permutation(int(indices[-1])) == int(expected[-1])
+
+
 @pytest.mark.parametrize("PermutationClass", [LcgPermutation, FeistelPermutation])
 @pytest.mark.parametrize("dtype", [np.uint16, np.uint32, np.uint64])
 def test_handles_reasonable_dtypes(PermutationClass, dtype):

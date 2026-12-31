@@ -29,7 +29,7 @@ from levanter.tracker.background import maybe_wrap_background
 from levanter.tracker.helpers import generate_pip_freeze, infer_experiment_git_root
 from levanter.tracker.histogram import SummaryStats
 from levanter.tracker.tracker import Tracker, TrackerConfig, artifact_size_bytes
-from levanter.utils import jax_utils
+from levanter.utils.multihost import multihost_allgather_sync
 
 logger = logging.getLogger(__name__)
 
@@ -445,7 +445,7 @@ class WandbConfig(TrackerConfig):
         # however, we do share information about the run id, so that we can link to it from the other workers
         is_primary_process = jax.process_index() == 0
         if is_primary_process:
-            mode = self.mode
+            mode = self.mode or os.environ.get("WANDB_MODE")
         else:
             mode = "disabled"
 
@@ -506,7 +506,7 @@ class WandbConfig(TrackerConfig):
         }
         if process_count > 1:
             try:
-                initialization_statuses = jax_utils.multihost_allgather_sync(initialization_status)
+                initialization_statuses = multihost_allgather_sync(initialization_status)
             except Exception as coordination_error:
                 if initialization_error is not None:
                     raise initialization_error from coordination_error

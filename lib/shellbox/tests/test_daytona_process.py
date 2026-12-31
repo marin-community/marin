@@ -17,11 +17,13 @@ import pytest
 
 pytest.importorskip("daytona")
 
-from daytona import DaytonaNotFoundError
+from daytona import DaytonaError, DaytonaNotFoundError, DaytonaTimeoutError, SandboxState
 from shellbox.backends.daytona.machine import DaytonaMachine
+from shellbox.backends.daytona.process import RECONNECT_RETRIES
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import RegistryImage
-from shellbox.machine import Command, MachineSpec
+from shellbox.machine import Command, MachineSpec, MachineTerminated
+from shellbox.process_framing import EXIT, PAD, STDERR, STDOUT, encode_frame
 
 
 class SessionAPI:
@@ -36,6 +38,7 @@ class SessionAPI:
         self.delete_release = asyncio.Event()
         self.delete_release.set()
         self.corrupt_output = None
+        self.input_failure = None
         self.withheld_tail = 0
         self.leaked_marker = b""
 
@@ -84,7 +87,12 @@ class SessionAPI:
         await asyncio.gather(pump(process.stdout, stdout), pump(process.stderr, stderr))
         await process.wait()
 
+    async def get_session_command(self, name, command, request_timeout):
+        return SimpleNamespace(exit_code=self.sessions[name].returncode)
+
     async def send_session_command_input(self, name, command, data, request_timeout):
+        if self.input_failure is not None:
+            raise self.input_failure
         process = self.sessions[name]
         process.stdin.write(data.encode("ascii"))
         await process.stdin.drain()
@@ -141,7 +149,7 @@ def session_machine(tmp_path):
     resources = AsyncExitStack()
     resources.push_async_callback(api.close)
     machine = DaytonaMachine(
-        SimpleNamespace(process=api),
+        SimpleNamespace(process=api, id="fixture-sandbox"),
         MachineSpec(RegistryImage("fixture"), workdir=str(tmp_path), env={"TAG": "spec"}),
         resources,
     )
@@ -333,20 +341,385 @@ def test_daytona_machine_close_reclaims_active_process_and_releases_reader(sessi
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("wire", ["D!\n", "D" + "A" * 200000, ""])
+@pytest.mark.parametrize(
+    "wire,expected", [("D!\n", ValueError), ("D" + "A" * 200000, ValueError), ("", ConnectionError)]
+)
 @pytest.mark.requires_linux_process_api
-def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_child(session_machine, wire):
+def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_child(session_machine, wire, expected):
     async def scenario():
         machine, api = session_machine
         api.corrupt_output = wire
         try:
             session = await machine.open_process(Command((sys.executable, "-c", "import signal; signal.pause()")))
-            with pytest.raises((ValueError, RuntimeError)):
+            # A stream that ends before the exit frame is a lost connection, which callers retry.
+            with pytest.raises(expected):
                 await asyncio.wait_for(session.read(), 5)
             await session.close()
             assert not api.sessions
             assert all(child.returncode is not None for child in api.children)
         finally:
             await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_linux_process_api
+def test_daytona_process_reports_a_provider_timeout_on_input_as_a_lost_connection(session_machine):
+    async def scenario():
+        machine, api = session_machine
+        try:
+            session = await machine.open_process(Command((sys.executable, "-c", "import signal; signal.pause()")))
+            api.input_failure = DaytonaTimeoutError("Failed to send session command input")
+            # Callers retry a lost connection; the SDK's own timeout type is not a TimeoutError.
+            with pytest.raises(ConnectionError):
+                await session.write(b"request\n")
+            await session.close()
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def fast_reconnect_sleep(monkeypatch):
+    real_sleep = asyncio.sleep
+
+    async def no_sleep(_delay: float) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr("shellbox.backends.daytona.process.asyncio.sleep", no_sleep)
+
+
+class _ReplayProcessAPI:
+    """Simulates Daytona's log-file websocket: each call replays from byte 0 then optionally disconnects."""
+
+    def __init__(
+        self,
+        attempts: list[tuple[list[str] | str, list[str] | str, Exception | None]],
+        *,
+        exit_code: int | None = None,
+        wrap_callback_errors: bool = False,
+    ):
+        self._attempts = attempts
+        self._exit_code = exit_code
+        self._wrap_callback_errors = wrap_callback_errors
+        self.log_calls = 0
+
+    async def create_session(self, name, request_timeout):
+        pass
+
+    async def execute_session_command(self, name, request, timeout):
+        return SimpleNamespace(cmd_id="command")
+
+    async def get_session_command_logs_async(self, name, command, stdout, stderr):
+        index = min(self.log_calls, len(self._attempts) - 1)
+        self.log_calls += 1
+        out_chunks, err_chunks, error = self._attempts[index]
+        try:
+            for chunk in (err_chunks,) if isinstance(err_chunks, str) else err_chunks:
+                if chunk:
+                    await stderr(chunk)
+            for chunk in (out_chunks,) if isinstance(out_chunks, str) else out_chunks:
+                if chunk:
+                    await stdout(chunk)
+        except Exception as callback_error:
+            if self._wrap_callback_errors:
+                raise DaytonaError(f"Failed to get session command logs: {callback_error}") from callback_error
+            raise
+        if error is not None:
+            raise error
+
+    async def get_session_command(self, name, command, request_timeout):
+        return SimpleNamespace(exit_code=self._exit_code)
+
+    async def delete_session(self, name, request_timeout):
+        pass
+
+
+def _replay_sandbox(process: _ReplayProcessAPI, *, state: SandboxState = SandboxState.STARTED):
+    async def refresh_data(request_timeout=None):
+        pass
+
+    return SimpleNamespace(process=process, id="fixture-sandbox", state=state, refresh_data=refresh_data)
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "expected", "expected_calls"),
+    [
+        (127, RuntimeError, 1),
+        (0, ConnectionError, RECONNECT_RETRIES + 1),
+        (137, ConnectionError, RECONNECT_RETRIES + 1),
+        (None, ConnectionError, RECONNECT_RETRIES + 1),
+    ],
+    ids=["no-python", "stream-lost-its-tail", "killed", "still-running"],
+)
+def test_daytona_process_stream_without_an_exit_frame_is_a_lost_connection_unless_the_bridge_failed(
+    fast_reconnect_sleep, exit_code, expected, expected_calls
+):
+    api = _ReplayProcessAPI([("", "", None)], exit_code=exit_code)
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        with pytest.raises(expected):
+            await asyncio.wait_for(session.read(), 5)
+        assert api.log_calls == expected_calls
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_reconnects_after_ws_1006_and_deduplicates_replayed_frames(fast_reconnect_sleep):
+    hello = encode_frame(STDOUT, b"hello ").decode("ascii")
+    pad = encode_frame(PAD, b"").decode("ascii")
+    warn = encode_frame(STDERR, b"warn\n").decode("ascii")
+    world = encode_frame(STDOUT, b"world").decode("ascii")
+    exit_frame = encode_frame(EXIT, b"7").decode("ascii")
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+
+    # First websocket drops inside the single `world` frame and inside a pre-bridge stderr line.
+    full_out = hello + pad + warn + world + exit_frame
+    cut = len(hello + pad + warn) + len(world) // 2
+    api = _ReplayProcessAPI(
+        [
+            (full_out[:cut], "boot\npart", ws_1006),
+            # Replayed with different chunk boundaries.
+            ([full_out[:5], full_out[5:17], full_out[17:]], ["bo", "ot\npartial\n"], None),
+        ]
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        assert await asyncio.wait_for(output(session), 5) == b"hello world"
+        assert await asyncio.wait_for(session.wait(), 5) == 7
+        assert session.stderr == b"boot\nwarn\npartial\n"
+        assert api.log_calls == 2
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_recovers_clean_eof_mid_frame(fast_reconnect_sleep):
+    hello = encode_frame(STDOUT, b"hello ").decode("ascii")
+    world = encode_frame(STDOUT, b"world").decode("ascii")
+    exit_frame = encode_frame(EXIT, b"0").decode("ascii")
+
+    cut = len(hello) + len(world) // 2
+    api = _ReplayProcessAPI(
+        [
+            ((hello + world)[:cut], "boot\npar", None),
+            (hello + world + exit_frame, "boot\npart\n", None),
+        ],
+        exit_code=0,
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        assert await asyncio.wait_for(output(session), 5) == b"hello world"
+        assert await asyncio.wait_for(session.wait(), 5) == 0
+        assert session.stderr == b"boot\npart\n"
+        assert api.log_calls == 2
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_ignores_ws_1006_after_exit_frame(fast_reconnect_sleep):
+    frame1 = encode_frame(STDOUT, b"done").decode("ascii")
+    exit_frame = encode_frame(EXIT, b"0").decode("ascii")
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+    api = _ReplayProcessAPI([(frame1 + exit_frame, "", ws_1006)])
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        assert await asyncio.wait_for(output(session), 5) == b"done"
+        assert await asyncio.wait_for(session.wait(), 5) == 0
+        assert api.log_calls == 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_survives_more_disconnects_than_retry_limit_when_progressing(fast_reconnect_sleep):
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+    chunks = [f"part-{i};".encode() for i in range(RECONNECT_RETRIES + 3)]
+    frames = [encode_frame(STDOUT, chunk).decode("ascii") for chunk in chunks]
+    exit_frame = encode_frame(EXIT, b"0").decode("ascii")
+
+    attempts: list[tuple[list[str] | str, list[str] | str, Exception | None]] = []
+    prefix = ""
+    for frame in frames:
+        prefix += frame
+        attempts.append((prefix, "", ws_1006))
+    attempts.append((prefix + exit_frame, "", None))
+    api = _ReplayProcessAPI(attempts)
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        assert await asyncio.wait_for(output(session), 5) == b"".join(chunks)
+        assert await asyncio.wait_for(session.wait(), 5) == 0
+        assert api.log_calls == len(attempts)
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_stops_reconnecting_on_persistent_disconnect(fast_reconnect_sleep):
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+    api = _ReplayProcessAPI([("", "", ws_1006)])
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api, state=SandboxState.STARTED),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        with pytest.raises(ConnectionError):
+            await asyncio.wait_for(session.read(), 5)
+        assert api.log_calls == RECONNECT_RETRIES + 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_does_not_reconnect_when_sandbox_stopped(fast_reconnect_sleep):
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+    api = _ReplayProcessAPI([("", "", ws_1006)])
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api, state=SandboxState.STOPPED),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        with pytest.raises(MachineTerminated):
+            await asyncio.wait_for(session.read(), 5)
+        assert api.log_calls == 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        encode_frame(EXIT, b"0").decode("ascii") + encode_frame(STDOUT, b"trailing").decode("ascii"),
+        encode_frame(b"Z", b"bad").decode("ascii") + encode_frame(EXIT, b"0").decode("ascii"),
+    ],
+    ids=["output-after-exit", "unknown-frame-kind"],
+)
+def test_daytona_process_preserves_sdk_wrapped_callback_errors_without_retrying(fast_reconnect_sleep, wire):
+    api = _ReplayProcessAPI([(wire, "", None)], wrap_callback_errors=True)
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        with pytest.raises(ValueError):
+            await asyncio.wait_for(output(session), 5)
+            await asyncio.wait_for(session.wait(), 5)
+        assert api.log_calls == 1
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_rejects_divergent_log_replay(fast_reconnect_sleep):
+    frame1 = encode_frame(STDOUT, b"first").decode("ascii")
+    different = encode_frame(STDOUT, b"different").decode("ascii")
+    exit_frame = encode_frame(EXIT, b"0").decode("ascii")
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+    api = _ReplayProcessAPI(
+        [(frame1, "", ws_1006), (different + exit_frame, "", None)],
+        wrap_callback_errors=True,
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        with pytest.raises(RuntimeError, match="diverged"):
+            await asyncio.wait_for(output(session), 5)
+        assert api.log_calls == 2
+        await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_process_close_during_backoff_does_not_reopen_stream(monkeypatch):
+    sleeping, release_sleep = asyncio.Event(), asyncio.Event()
+    deleting, release_delete = asyncio.Event(), asyncio.Event()
+    reopened = False
+
+    async def gated_sleep(_delay: float) -> None:
+        sleeping.set()
+        await release_sleep.wait()
+
+    monkeypatch.setattr("shellbox.backends.daytona.process.asyncio.sleep", gated_sleep)
+    ws_1006 = DaytonaError("Failed to get session command logs: WebSocket closed unexpectedly (close code 1006)")
+
+    class DeletingAPI(_ReplayProcessAPI):
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            nonlocal reopened
+            if deleting.is_set():
+                reopened = True
+            await super().get_session_command_logs_async(name, command, stdout, stderr)
+
+        async def delete_session(self, name, request_timeout):
+            deleting.set()
+            release_sleep.set()
+            await asyncio.sleep(0)
+            await release_delete.wait()
+
+    api = DeletingAPI([("", "", ws_1006)])
+
+    async def scenario():
+        machine = DaytonaMachine(
+            _replay_sandbox(api),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        await asyncio.wait_for(sleeping.wait(), 5)
+        closing = asyncio.create_task(session.close())
+        await asyncio.wait_for(deleting.wait(), 5)
+        await asyncio.sleep(0)
+        release_delete.set()
+        await asyncio.wait_for(closing, 5)
+        assert not reopened
+        assert api.log_calls == 1
+        await machine.close()
 
     asyncio.run(scenario())

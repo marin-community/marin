@@ -25,6 +25,7 @@ from verifyit.spec import (
     DEFAULT_WORKSPACE,
     MODE_DESCRIPTORS,
     RUBRIC_REFERENCE,
+    SECH_ZERO_ERROR,
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
@@ -165,38 +166,6 @@ def aggregate_rewards(
     return scored(reward, passed=passed, total=expected_total, missing=expected_total - len(validated))
 
 
-def aggregate_first_fit(verdicts: Sequence[Sequence[Reward]], *, expected_total: int) -> Reward:
-    """Require a first-fit one-to-one assignment of binary primitive grades.
-
-    Rows and columns retain caller-declared order. Each row consumes its first
-    still-unused passing column; this is deliberately not maximum matching.
-    Validate every edge before selection, including edges that selection would
-    not visit. Missing or extra candidate dimensions score zero, ragged matrices
-    are infrastructure failures, and an empty trusted assignment is invalid.
-    """
-    if type(expected_total) is not int or expected_total <= 0:
-        return invalid_task("expected_total must be a positive integer")
-    columns = len(verdicts[0]) if verdicts else 0
-    if any(len(row) != columns for row in verdicts):
-        return infra_error("assignment grades must form a rectangular matrix")
-    edges = [verdict for row in verdicts for verdict in row]
-    if edges:
-        admission = aggregate_rewards(edges, expected_total=len(edges), policy=Aggregation.ALL)
-        if admission.status != Status.SCORED:
-            return admission
-        if any(verdict.reward not in (0.0, 1.0) for verdict in edges):
-            return infra_error("assignment requires binary primitive grades")
-    if len(verdicts) != expected_total or columns != expected_total:
-        return scored(0.0, reason="assignment_cardinality", rows=len(verdicts), columns=columns, total=expected_total)
-    used: set[int] = set()
-    for row in verdicts:
-        match = next((index for index, verdict in enumerate(row) if index not in used and verdict.reward == 1.0), None)
-        if match is None:
-            return scored(0.0, matched=len(used), total=expected_total)
-        used.add(match)
-    return scored(1.0, matched=len(used), total=expected_total)
-
-
 def invalid_task(message: str) -> Reward:
     return Reward(0.0, Status.INVALID_TASK, {"error": message})
 
@@ -292,6 +261,19 @@ def read_output(spec: Spec, workspace: Path) -> str | None:
     return text if text.strip() or policy is EmptyOutputPolicy.GRADE else None
 
 
+def read_contract(spec: Spec, tests_dir: Path) -> dict[str, Any]:
+    """Read a staged grading contract: one finite-JSON object; anything else is a task defect."""
+    path = tests_dir / spec.contract  # type: ignore[union-attr]
+    try:
+        contract = json.loads(read_text(path))
+        json.dumps(contract, allow_nan=False)
+    except (OSError, ValueError) as error:
+        raise InvalidTask(f"grading contract is not finite JSON: {path}") from error
+    if not isinstance(contract, dict):
+        raise InvalidTask(f"grading contract is not an object: {path}")
+    return contract
+
+
 def positive_candidate(spec: Spec) -> str | None:
     """Return a candidate that must score one, when the mode has a safe probe."""
     if isinstance(spec, McqSpec):
@@ -306,6 +288,24 @@ def positive_candidate(spec: Spec) -> str | None:
     return None
 
 
+def _negative_candidates(spec: NumericSpec, expected: Fraction, tolerance: Fraction) -> list[Fraction]:
+    """Wrong answers that score zero.
+
+    A continuous reward scores a nearby wrong number partially, so its perturbation is a relative error
+    past ``SECH_ZERO_ERROR`` scaled by the reward's scale; every other spec perturbs past the tolerance.
+    """
+    if spec.sech_scale is not None and math.isfinite(spec.sech_scale) and spec.sech_scale > 0:
+        # Exact rational division: a tiny but valid scale overflows float division.
+        needed = Fraction(SECH_ZERO_ERROR) / Fraction(spec.sech_scale)
+        distance = Fraction(math.ceil(needed) + 1)
+        if expected == 0:
+            return [distance, -distance]
+        offset = distance * abs(expected)
+        return [expected + offset, expected - offset]
+    step = max(2 * tolerance, 1)
+    return [expected + step, expected - step]
+
+
 def negative_candidate(spec: Spec) -> str | None:
     """Return a zero-scoring negative control when available."""
     if isinstance(spec, McqSpec):
@@ -317,9 +317,8 @@ def negative_candidate(spec: Spec) -> str | None:
         except InvalidTask:
             return None
         expected = numeric_literal(spec.expected)
-        step = max(2 * tolerance, 1)
         limit = 10**MAX_NUMERIC_DIGITS
-        for candidate in (expected + step, expected - step):
+        for candidate in _negative_candidates(spec, expected, tolerance):
             if abs(candidate.numerator) < limit and candidate.denominator < limit:
                 return f"\\boxed{{{candidate}}}"
         # If both perturbations exceed literal bounds, use a malformed submission as the negative control.
