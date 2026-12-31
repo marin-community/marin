@@ -594,10 +594,14 @@ def main() -> None:
         audited = manifest[: args.max_sources] if args.max_sources is not None else manifest
         results = [_logged(audit_source, item) for item in audited]
     else:
-        limit, usage = asyncio.run(_daytona_limits())
-        # A failed quota read leaves the concurrency at the caller's cap rather than stopping the wave.
-        concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
-        report["daytona_usage"] = usage
+        if args.backend == LOCAL_BACKEND:
+            # A local wave touches no Daytona account, so it needs neither quota nor credentials.
+            concurrency = max(1, args.max_concurrent)
+        else:
+            limit, usage = asyncio.run(_daytona_limits())
+            # A failed quota read leaves the concurrency at the caller's cap rather than stopping it.
+            concurrency = max(1, min(args.max_concurrent, limit)) if limit > 0 else max(1, args.max_concurrent)
+            report["daytona_usage"] = usage
         report["sandbox_concurrency"] = concurrency
         unsized = [item for item in manifest if audit_source(item).get("status", "").startswith("unsized")]
         report["unsized_sources"] = len(unsized)
