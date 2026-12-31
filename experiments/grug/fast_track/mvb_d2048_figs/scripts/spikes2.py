@@ -20,8 +20,10 @@ RUNS = [
     ("mvb-d2048-2-mxfp8", "Run 2: + MXFP8"),
     ("mvb-d2048-3-belayarch", "Run 3: + Belay architecture"),
     ("mvb-d2048-4-belayopt", "Run 4: + Belay optimizer"),
+    ("mvb-d2048-5-simple", "Run 5: simplified (running)"),
+    ("mvb-d2048-6-sqrtd", "Run 6: + AttnRes 1/sqrt(D) (6b from 14.6k, running)"),
 ]
-COL = ["#257de0", "#f47230", "#00b894", "#f2a600"]
+COL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#8b5cf6", "#e84393"]
 INK, MUTE, GRID, AXIS, RED = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#ec4647"
 THRESH = 0.06
 plt.rcParams.update(
@@ -44,7 +46,7 @@ def resid(s, v, w):
 
 
 out = {}
-fig, axes = plt.subplots(4, 1, figsize=(15, 10.5), sharex=True, constrained_layout=True)
+fig, axes = plt.subplots(len(RUNS), 1, figsize=(15, 15.5), sharex=True, constrained_layout=True)
 for ax, (r, title), c in zip(axes, RUNS, COL):
     s1, l1 = full[f"{r}/loss"].T
     r1 = resid(s1, l1, 101)

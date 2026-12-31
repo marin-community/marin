@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Loss and eval curves of mvb-d2048 runs 1-5 for the issue comment (reads pull.py / pull_full.py output)."""
+"""Loss and eval curves of mvb-d2048 runs 1-6 for the issue comment (reads pull.py / pull_full.py output)."""
 
 import matplotlib
 import numpy as np
@@ -19,11 +19,12 @@ RUNS = [
     ("mvb-d2048-3-belayarch", "Run 3: + Belay architecture"),
     ("mvb-d2048-4-belayopt", "Run 4: + Belay optimizer"),
     ("mvb-d2048-5-simple", "Run 5: simplified (running)"),
+    ("mvb-d2048-6-sqrtd", "Run 6: + AttnRes 1/sqrt(D) (6b from 14.6k, running)"),
 ]
-COL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#8b5cf6"]
+COL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#8b5cf6", "#e84393"]
 INK, MUTE, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 LAW_RUN0 = 2.349
-# Run 5's train/loss includes its early aux LM loss until step 2,000; its curve starts after that window.
+# Runs 5-6's train/loss includes its early aux LM loss until step 2,000; its curve starts after that window.
 AUX_END = 2000
 plt.rcParams.update(
     {
@@ -60,7 +61,7 @@ def legend(fig):
         [Line2D([], [], color=c, lw=2.2) for c in COL],
         [t for _, t in RUNS],
         loc="outside upper center",
-        ncol=5,
+        ncol=3,
         frameon=False,
     )
 
@@ -72,7 +73,7 @@ for (r, _), c in zip(RUNS, COL):
     k = 800
     mean = np.convolve(fl, np.ones(k) / k, mode="valid")  # full windows only: no edge padding
     ms = fs[k // 2 : k // 2 + len(mean)]
-    keep = ms >= AUX_END + k // 2 if r.endswith("5-simple") else np.ones_like(ms, bool)
+    keep = ms >= AUX_END + k // 2 if r.endswith(("5-simple", "6-sqrtd")) else np.ones_like(ms, bool)
     axes[0].plot(ms[keep] / 1e3, mean[keep], color=c, lw=1.8)
     e = z[f"{r}/eval"]
     axes[1].plot(e[:, 0] / 1e3, e[:, 1], color=c, lw=2, marker="o", ms=4)

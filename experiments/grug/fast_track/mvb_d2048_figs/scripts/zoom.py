@@ -20,12 +20,16 @@ RUNS = [
     ("mvb-d2048-2-mxfp8", "Run 2"),
     ("mvb-d2048-3-belayarch", "Run 3"),
     ("mvb-d2048-4-belayopt", "Run 4"),
+    ("mvb-d2048-5-simple", "Run 5"),
+    ("mvb-d2048-6-sqrtd", "Run 6"),
 ]
 COL = {
     "mvb-d2048-1-mochi": "#257de0",
     "mvb-d2048-2-mxfp8": "#f47230",
     "mvb-d2048-3-belayarch": "#00b894",
     "mvb-d2048-4-belayopt": "#f2a600",
+    "mvb-d2048-5-simple": "#8b5cf6",
+    "mvb-d2048-6-sqrtd": "#e84393",
 }
 INK, MUTE, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 THRESH, BEFORE, AFTER = 0.06, 20, 50
