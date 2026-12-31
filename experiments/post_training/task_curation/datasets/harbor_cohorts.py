@@ -41,7 +41,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES, read_compose
-from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
+from taskcompendium.importers.harbor.config import TASK_CONFIG, HarborTaskConfig, UnsupportedHarborFeature
 from taskcompendium.importers.harbor.images import resolve_image_digest
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, image_references, lower_package
 from taskcompendium.importers.harbor.sources import DOCKERFILE, pinner
@@ -72,6 +72,7 @@ from experiments.post_training.task_curation.harbor_packages import (
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.task_tars import open_task_tar
 
 VERSION = "2026.12.22.1"
 REGISTRY_HOSTS = ("auth.docker.io", "registry-1.docker.io", "ghcr.io")
@@ -111,6 +112,31 @@ OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
 OVERLAY_SCRIPT = "harbor-environment-setup.sh"
 SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
+HOST_VALUE = "${"
+"""A Harbor ``${VAR}`` reference is resolved on the host that starts the trial, never inside a sandbox."""
+
+
+def host_verifier_variables(config: HarborTaskConfig) -> list[str]:
+    """The verifier variables whose value is read from the host that starts the trial."""
+    variables = dict(config.verifier.env)
+    if config.verifier.environment is not None:
+        variables.update(config.verifier.environment.env)
+    return sorted(name for name, value in variables.items() if HOST_VALUE in value)
+
+
+def package_config(payload: bytes) -> HarborTaskConfig:
+    """A package archive's ``task.toml``, parsed without checking that the importer can lower it."""
+    with open_task_tar(payload) as package:
+        declared = package.extractfile(TASK_CONFIG)
+        if declared is None:
+            raise ValueError(f"package has no {TASK_CONFIG}")
+        return HarborTaskConfig.model_validate(tomllib.loads(declared.read().decode("utf-8")))
+
+
+def package_member_paths(payload: bytes) -> frozenset[str]:
+    """Every member path of a package archive."""
+    with open_task_tar(payload) as package:
+        return frozenset(package.getnames())
 
 
 class OverlayFallback(StrEnum):
