@@ -2051,7 +2051,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         # capacity so expert dispatch cannot drop tokens at serving time.
         experts = block.mlp.expert_mlp
         megablox_tiles = None
-        if self._paged_attention == "tpu_v3" and experts.w_down.shape[1:] == (1280, 2560):
+        if self._paged_attention == "tpu_v3" and experts.w_down.shape[-2:] == (1280, 2560):
             if jax.devices()[0].device_kind == "TPU v5":
                 if token_rows <= 2048:
                     megablox_tiles = (32 if token_rows <= 512 else 64, 1280)
