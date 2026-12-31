@@ -185,7 +185,6 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
         scores = _same_request(children, "forward", payload)[0]["output"]
         arrays.update(
             {
-                "old_logprobs": scores.copy(),
                 "advantages": np.ones((batch_size, 2), dtype=np.float32),
                 "policy_weights": np.full((batch_size, 2), 1 / (batch_size * 2), dtype=np.float32),
                 "kl_weights": np.zeros((batch_size, 2), dtype=np.float32),

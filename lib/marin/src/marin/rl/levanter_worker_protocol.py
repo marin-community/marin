@@ -13,11 +13,12 @@ import os
 import pickle
 import struct
 import subprocess
+import time
 from collections.abc import Mapping
 from typing import BinaryIO
 
 _HEADER = struct.Struct("!Q")
-_SHUTDOWN_GRACE_SECONDS = 5
+_SHUTDOWN_GRACE_SECONDS = 30
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytes:
@@ -92,6 +93,7 @@ class LearnerProcess:
             write_frame(self.process.stdin, {"method": method, "payload": payload})
             return read_frame(self._responses)
 
+        deadline = time.monotonic() + timeout
         future = self._executor.submit(exchange)
         try:
             response = future.result(timeout=timeout)
@@ -108,7 +110,9 @@ class LearnerProcess:
             raise RuntimeError(f"Levanter learner {method} failed:\n{response['error']}")
         if method == "shutdown":
             try:
-                status = self.process.wait(timeout=_SHUTDOWN_GRACE_SECONDS)
+                # JAX interpreter teardown continues after the final response. Keep it within the request budget.
+                remaining = max(0.0, deadline - time.monotonic())
+                status = self.process.wait(timeout=min(remaining, _SHUTDOWN_GRACE_SECONDS))
             except subprocess.TimeoutExpired as error:
                 self.close()
                 raise TimeoutError(
