@@ -6,14 +6,21 @@ import datetime
 import json
 import math
 import os
+import shutil
 import tempfile
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import equinox as eqx
+import haliax as hax
 import jax
 import jax.numpy as jnp
 import jax.random as jrandom
+import numpy as np
 import pytest
+from huggingface_hub import constants as hub_constants
+from jax.sharding import AxisType, Mesh
 from transformers import AutoTokenizer
 from chex import assert_trees_all_close
 
@@ -30,8 +37,10 @@ from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
 from levanter.data.text.examples import GrugLmExample
 from levanter.distributed import DistributedConfig
 from levanter.layers.attention import AttentionBackend
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.optim.config import AdamConfig
+from levanter.tokenizers import load_tokenizer
 from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer_state import trainables_only
 from levanter.testing.helpers import arrays_only
@@ -447,13 +456,25 @@ def test_native_export_rejects_passthrough_tokenizer_before_training(tmp_path):
 
 
 @pytest.mark.tpu
-def test_native_train_lm_exports_local_hf_snapshot(tmp_path, local_gpt2_tokenizer_path):
+@pytest.mark.parametrize("source", ["scratch", "hf_weights", "hf_config"])
+def test_native_train_lm_exports_local_hf_snapshot(tmp_path, local_gpt2_tokenizer_path, monkeypatch, source):
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+    tokenizer_id = f"fixture/{tmp_path.name}"
+
+    def stage_mirror(name, local_dir):
+        assert name == tokenizer_id
+        shutil.copytree(local_gpt2_tokenizer_path, local_dir, dirs_exist_ok=True)
+        return True
+
+    monkeypatch.setattr("levanter.tokenizers._stage_from_mirror", stage_mirror)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    training_tokenizer = load_tokenizer(tokenizer_id)
     examples = [
         GrugLmExample.causal((jnp.arange(8, dtype=jnp.int32) + row) % 128) for row in range(2 * len(jax.devices()))
     ]
     data_config = LmDataConfig(
         components={"direct": DirectDatasetComponent(datasets={"train": ListAsyncDataset(examples)})},
-        tokenizer=local_gpt2_tokenizer_path,
+        tokenizer=tokenizer_id,
     )
     config = train_lm.TrainLmConfig(
         data=data_config,
@@ -486,6 +507,21 @@ def test_native_train_lm_exports_local_hf_snapshot(tmp_path, local_gpt2_tokenize
             log_xla_hlo=False,
         ),
     )
+    if source != "scratch":
+        snapshot = tmp_path / "snapshot"
+        mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
+        with jax.set_mesh(mesh), hax.axis_mapping({}):
+            model = config.model.build(Axis("vocab", len(training_tokenizer)), key=jrandom.PRNGKey(12))
+            converter = config.model.hf_checkpoint_converter(tokenizer=training_tokenizer)
+            converter.for_export(reference_checkpoint=None).save_pretrained(model, str(snapshot))
+        (snapshot / "generation_config.json").write_text(json.dumps({"eos_token_id": [3, 7]}))
+
+        # A second lookup of the mutable branch would require Hub access.
+        (snapshot / DEFAULT_COMPLETE_MARKER).touch()
+        monkeypatch.setattr("levanter.model_cache.model_info", Mock(side_effect=[SimpleNamespace(sha="a" * 40)]))
+        monkeypatch.setattr("levanter.model_cache.marin_temp_bucket", lambda days, prefix: str(snapshot))
+        config = replace(config, initialize_from_hf="fixture/model@main", use_hf_model_config=source == "hf_config")
+
     train_lm.main(config)
     _assert_training_recorded(str(tmp_path))
     exported = tmp_path / "hf" / "native-export" / "step-1"
@@ -493,4 +529,8 @@ def test_native_train_lm_exports_local_hf_snapshot(tmp_path, local_gpt2_tokenize
     assert metadata["num_key_value_heads"] == 2
     assert list(exported.glob("*.safetensors"))
     tokenizer = AutoTokenizer.from_pretrained(str(exported), local_files_only=True)
-    assert len(tokenizer) == len(AutoTokenizer.from_pretrained(local_gpt2_tokenizer_path, local_files_only=True))
+    assert tokenizer.get_vocab() == training_tokenizer.get_vocab()
+    assert set(tokenizer.all_special_ids) == set(training_tokenizer.all_special_ids)
+    if source != "scratch":
+        generation = json.loads((exported / "generation_config.json").read_text())
+        assert generation["eos_token_id"] == [3, 7, training_tokenizer.eos_token_id]
