@@ -242,7 +242,13 @@ class DeclarationLicenseFetcher:
 
     def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence:
         receipt = self._sources[source_id].info.license_receipt
-        if receipt is None or (receipt.dataset_id, receipt.revision) != (upstream.repo, upstream.revision):
+        # A receipt is pinned per source_id at one upstream revision. A GitHub tarball declaration
+        # names the archive as its upstream repo, so the receipt's revision appears in that name
+        # instead of equalling the pin digest; both forms record the same source at the same pin.
+        if receipt is None or (
+            receipt.source_id != source_id
+            or (receipt.revision != upstream.revision and receipt.revision not in upstream.repo)
+        ):
             return card_license_evidence(upstream, source_id=source_id) or LicenseEvidence(
                 (), None, requires_receipt=True
             )
