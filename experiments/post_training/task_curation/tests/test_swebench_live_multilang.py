@@ -179,6 +179,18 @@ def test_the_suffixes_of_one_language_do_not_accept_another(monkeypatch):
         assert isinstance(rejection, ImportRejection), language.split
 
 
+def test_a_recorded_digest_is_used_without_asking_the_registry(monkeypatch):
+    reference, digest = next(iter(swebench_live_multilang.IMAGE_DIGESTS.items()))
+
+    def refuse(_: str) -> str:
+        raise AssertionError("a recorded image must not reach the registry")
+
+    monkeypatch.setattr(swebench_live_multilang, "resolve_image_digest", refuse)
+    swebench_live_multilang._image_digest.cache_clear()
+    assert swebench_live_multilang._pinned_image(reference) == f"{reference}@{digest}"
+    swebench_live_multilang._image_digest.cache_clear()
+
+
 def test_a_busy_registry_is_retried_instead_of_dropping_a_sound_row(monkeypatch):
     attempts: list[str] = []
 

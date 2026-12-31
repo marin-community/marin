@@ -77,6 +77,7 @@ README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e
 
 HERE = Path(__file__).resolve().parent
 COHORT_FILE = HERE / "swebench_live_multilang_cohorts.json"
+IMAGE_DIGESTS_FILE = HERE / "swebench_live_multilang_images.json"
 GRADE_SCRIPT = HERE / "swebench_live_multilang_grade.py"
 EVAL_SCRIPT = HERE / "swebench_live_multilang_eval.sh"
 
@@ -109,6 +110,12 @@ DOCUMENT = json.loads(COHORT_FILE.read_text(encoding="utf-8"))
 
 if DOCUMENT["revision"] != REVISION:
     raise ValueError(f"{COHORT_FILE.name} screens repositories at a revision this module does not pin")
+
+IMAGE_DIGESTS: Mapping[str, str] = MappingProxyType(json.loads(IMAGE_DIGESTS_FILE.read_text(encoding="utf-8")))
+"""Each retained row image's manifest digest, measured once in region against the registry."""
+
+if not all(re.fullmatch(r"sha256:[0-9a-f]{64}", digest) for digest in IMAGE_DIGESTS.values()):
+    raise ValueError(f"{IMAGE_DIGESTS_FILE.name} holds a digest that is not a manifest digest")
 
 
 @dataclass(frozen=True)
@@ -322,12 +329,17 @@ def _transient(message: str) -> bool:
 
 @functools.cache
 def _image_digest(reference: str) -> str:
-    """The digest a tag names now, read once per process for every row that shares the image.
+    """The digest a tag names, from the pinned table and otherwise from the registry.
 
-    A registry that is rate limiting or briefly unreachable is retried with backoff, because treating
-    it as a dead image would drop hundreds of sound rows; only an answer about the image itself, such
-    as a denied or missing manifest, reaches the converter as a verdict.
+    Docker Hub's anonymous allowance covers a few hundred manifest reads per window, which is less
+    than this dataset names, so the digests measured for the retained rows are recorded beside the
+    declaration and conversion asks a registry only about a row the table does not cover. A registry
+    that is rate limiting is retried with backoff, because treating it as a dead image would drop
+    hundreds of sound rows; only an answer about the image itself reaches the converter as a verdict.
     """
+    recorded = IMAGE_DIGESTS.get(reference)
+    if recorded is not None:
+        return recorded
     for attempt in range(1, DIGEST_ATTEMPTS + 1):
         try:
             return resolve_image_digest(reference)
