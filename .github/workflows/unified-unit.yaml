@@ -107,10 +107,16 @@ jobs:
           if [ "${{ matrix.package }}" = "marin-haliax" ]; then
             export JAX_NUM_CPU_DEVICES=8
           fi
+          uv_packages="--package ${{ matrix.package }}"
+          if [ "${{ matrix.package }}" = "marin-core" ]; then
+            # tests/ and experiments/ import workspace members marin-core does not depend on,
+            # such as marina, so this leg installs the whole workspace like infra/ci/run_tests.py.
+            uv_packages="--all-packages --no-default-groups"
+          fi
           status=0
           uv run \
             --python ${{ matrix.python }} \
-            --package ${{ matrix.package }} \
+            $uv_packages \
             ${{ matrix.extras }} \
             --group test \
             pytest ${{ matrix.pytest_args }} \
