@@ -20,12 +20,10 @@ distinct >=50-character segments, and its report is pinned here by URI and SHA-2
 exactly the pinned ids, so the Stage 3 receipt carries the filter and its counts.
 """
 
-import hashlib
 import json
 from functools import lru_cache
 from typing import Any
 
-from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
@@ -34,6 +32,11 @@ from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, RawRow
 from verifyit.spec import EmptyOutputPolicy, ExactSpec
+
+from experiments.post_training.task_curation.datasets.lc_ordinality.overlap_filter import (
+    EXCLUSION_REASON,
+    read_pinned_bytes,
+)
 
 DATASET = "lc-ordinality"
 RELEASE = "2026.12.28-v2"
@@ -46,8 +49,6 @@ ISSUE_URL = "https://github.com/marin-community/marin-logbooks/issues/195"
 VERSION = "2026.12.28.1"
 OVERLAP_FILTER_URI = "s3://marin-us-east-02a/marin/scratch/atlas-manager/reingest-lcord/overlap/filter-20261231.json"
 OVERLAP_FILTER_SHA256 = "16c18620be4b32afee09d7583348947d6929d86d93084fabdeedb9a1ccb0c1f3"
-OVERLAP_REJECTION_REASON = "eval_shared_segment_overlap"
-"""Rejection reason for a train row the release's shared-segment overlap filter drops."""
 TRAIN_SPLIT = "train"
 EVAL_SPLIT = "eval"
 SPLITS = (TRAIN_SPLIT, EVAL_SPLIT)
@@ -149,7 +150,7 @@ def convert_row(row: RawRow, *, split: str) -> TaskSpec | ImportRejection:
     if str(data.get("split") or "").strip() != split:
         return source_defect("wrong_split", f"{task_id}: row declares split {data.get('split')!r}")
     if split == TRAIN_SPLIT and task_id in excluded_train_task_ids():
-        return source_defect(OVERLAP_REJECTION_REASON, task_id)
+        return source_defect(EXCLUSION_REASON, task_id)
     if not str(data.get("gold_answer") or "").strip():
         return source_defect("missing_gold_answer", task_id)
     try:
@@ -178,11 +179,7 @@ def excluded_train_task_ids() -> frozenset[str]:
     ``overlap_filter.write_report`` from the two pinned split files and is pinned here by URI and
     SHA-256 so conversion, and the Stage 3 receipt it produces, stay reproducible.
     """
-    with StoragePath(OVERLAP_FILTER_URI).open("rb") as handle:
-        payload = handle.read()
-    actual = hashlib.sha256(payload).hexdigest()
-    if actual != OVERLAP_FILTER_SHA256:
-        raise ValueError(f"{OVERLAP_FILTER_URI}: sha256 {actual} does not match the declared pin")
+    payload = read_pinned_bytes(OVERLAP_FILTER_URI, OVERLAP_FILTER_SHA256)
     return frozenset(json.loads(payload)["dropped_train_task_ids"])
 
 

@@ -24,6 +24,7 @@ from verifyit.spec import EmptyOutputPolicy, ExactSpec
 
 from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc
 from experiments.post_training.task_curation.datasets.lc_ordinality import tasks
+from experiments.post_training.task_curation.datasets.lc_ordinality.overlap_filter import EXCLUSION_REASON
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
@@ -97,7 +98,7 @@ def test_a_train_row_the_overlap_filter_drops_is_rejected_with_its_reason(monkey
 
     assert isinstance(rejection, ImportRejection)
     assert rejection.kind is ImportFailureKind.SOURCE_DEFECT
-    assert (rejection.reason, rejection.detail) == (tasks.OVERLAP_REJECTION_REASON, ROW["task_id"])
+    assert (rejection.reason, rejection.detail) == (EXCLUSION_REASON, ROW["task_id"])
     assert isinstance(_task(EVAL_ROW), TaskSpec)
 
 

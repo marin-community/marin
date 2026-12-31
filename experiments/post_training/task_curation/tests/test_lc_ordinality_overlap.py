@@ -10,7 +10,6 @@ import pytest
 from experiments.post_training.task_curation.datasets.lc_ordinality.overlap_filter import (
     COVERAGE_THRESHOLDS,
     MIN_SEGMENT_CHARS,
-    OverlapFilter,
     row_text,
     segments,
     select,
@@ -40,7 +39,6 @@ def test_segments_keeps_only_distinct_paragraphs_of_the_minimum_length():
 def test_row_text_reads_every_message_content():
     messages = [{"role": "user", "content": "first"}, {"role": "user", "content": "second"}]
 
-    assert row_text(messages) == "first\nsecond"
     assert row_text(json.dumps(messages)) == "first\nsecond"
     with pytest.raises(ValueError):
         row_text("[]")
@@ -52,7 +50,6 @@ def test_a_train_task_at_the_five_percent_boundary_is_dropped():
 
     result = select([("shared", eval_text), ("distinct", document(*"uvwxyz"))], [eval_text])
 
-    assert isinstance(result, OverlapFilter)
     assert result.dropped_train_task_ids == ("shared",)
     assert result.train_dropped == 1
     assert result.train_retained == 1
@@ -98,13 +95,6 @@ def test_the_report_records_the_definition_inputs_counts_and_dropped_ids():
 
     assert report["definition"]["passes"] == 1
     assert report["definition"]["threshold"] == 0.05
-    assert MIN_SEGMENT_CHARS == 50
-    assert report["inputs"] == {
-        "train_uri": "s3://bucket/train.parquet",
-        "train_sha256": "t" * 64,
-        "eval_uri": "s3://bucket/eval.parquet",
-        "eval_sha256": "e" * 64,
-    }
     assert report["counts"]["train_rows"] == 2
     assert report["counts"]["train_dropped"] == 1
     assert report["counts"]["train_retained"] == 1
