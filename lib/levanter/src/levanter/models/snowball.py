@@ -227,9 +227,12 @@ class SnowballConfig(HFCompatConfig):
     qk_mult: float = _DEFAULT_QK_MULT
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     attention_implementation: Optional[GrugAttentionImplementation] = None
-    # Runtime knob, not an architectural switch: selects the MoE dispatch backend (None -> "ring").
-    # The June H100 golden was produced with "sonic"; match it for exact-tolerance parity there.
     moe_implementation: Optional[MoeImplementation] = None
+    """Training dispatch backend. The June H100 golden used ``"sonic"``."""
+    decode_moe_implementation: Literal["auto", "ring"] = "auto"
+    """Dropless expert-parallel dispatch for paged prefill and generation. ``"auto"`` reads selected
+    experts for eligible one-row-per-shard batches and otherwise uses grouped ring. ``"ring"`` always
+    uses grouped ring. Local experts use ``moe_implementation``."""
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
     moe_capacity_factor: Optional[float] = None
@@ -253,6 +256,8 @@ class SnowballConfig(HFCompatConfig):
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
         if self.num_experts_per_token > self.num_experts:
             raise ValueError("num_experts_per_token must be <= num_experts")
+        if self.decode_moe_implementation not in ("auto", "ring"):
+            raise ValueError(f"Unknown decode_moe_implementation={self.decode_moe_implementation!r}")
         if self.moe_capacity_factor is not None and not self.moe_capacity_factor > 0:
             raise ValueError(f"moe_capacity_factor must be positive, got {self.moe_capacity_factor}")
         if self.shared_expert_intermediate_dim <= 0:
@@ -716,7 +721,10 @@ class SnowballMoEMLP(eqx.Module):
         mlp = self
         if _mesh_axis_size(_current_mesh(), "expert") > 1:
             # The dispatcher reserves dropless capacity even on the grouped ring fallback.
-            experts = dataclasses.replace(self.expert_mlp, implementation="selected_ep_decode", capacity_factor=None)
+            implementation: MoeImplementation = (
+                "selected_ep_decode" if self.cfg.decode_moe_implementation == "auto" else "ring"
+            )
+            experts = dataclasses.replace(self.expert_mlp, implementation=implementation, capacity_factor=None)
             mlp = dataclasses.replace(self, expert_mlp=experts)
         return mlp._forward(x, return_routes=False, token_valid=token_valid).output
 
