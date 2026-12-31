@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import http.client
 import json
 import threading
 import time
@@ -8,8 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import httpx
 import jwt
@@ -27,9 +29,11 @@ from iris.cluster.config import (
 )
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
+    FINELOG_AUDIENCE,
     VERIFIED_IDENTITY_HEADER,
     NativeProxyAuthConfig,
     NativeProxyAuthMode,
+    NativeProxyIdentityAuthenticator,
     create_controller_auth,
 )
 from iris.cluster.controller.budget import reconcile_user_budget_tiers
@@ -41,7 +45,8 @@ from iris.cluster.types import JobName
 from iris.managed_thread import ThreadContainer
 from iris.rpc import job_pb2
 from rigging import telemetry
-from rigging.testing import RecordingTelemetryTransport
+from rigging.server_auth import AuthRequest
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
 from starlette.applications import Starlette
@@ -58,7 +63,7 @@ _IAP_KEYS_PATH = "/iap-keys"
 def telemetry_transport(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     yield transport
     telemetry.shutdown(1)
 
@@ -292,6 +297,50 @@ def test_native_rpc_metrics_aggregate_controllers_in_one_process(make_controller
         == "cumulative_snapshot"
     )
     assert telemetry_transport.record("rpc_in_flight", labels)["attributes"]["source_temporality"] == "current_snapshot"
+
+
+class _RecordingTelemetrySession:
+    """Accept telemetry POSTs at the HTTP client boundary and keep their headers."""
+
+    def __init__(self) -> None:
+        self.headers: list[dict[str, str]] = []
+        self.received = threading.Event()
+
+    def post(self, endpoint: str, *, data: bytes, headers: dict[str, str], timeout: object) -> httpx.Response:
+        del endpoint, data, timeout
+        self.headers.append(headers)
+        self.received.set()
+        return httpx.Response(200, json={"batch_id": headers["Idempotency-Key"], "status": "accepted"})
+
+    def close(self) -> None:
+        pass
+
+
+def test_controller_telemetry_sends_its_finelog_jwt(make_controller, monkeypatch) -> None:
+    telemetry.shutdown(0)
+    session = _RecordingTelemetrySession()
+    monkeypatch.setattr(telemetry, "requests", SimpleNamespace(Session=lambda: session))
+    keypair = generate_ed25519_keypair()
+    auth = create_controller_auth(None, cluster_name="hub-test", signing_key_pem=keypair.private_pem)
+    controller = make_controller(host="127.0.0.1", port=0, auth=auth, cluster_id="hub-test")
+    try:
+        controller.start()
+        assert httpx.post(f"{controller.url}/iris.cluster.ControllerService/ListJobs", json={}).status_code == 200
+        flush_native_proxy_metrics()
+
+        assert session.received.wait(5)
+        scheme, _, token = session.headers[0]["Authorization"].partition(" ")
+        assert scheme == "Bearer"
+        claims = jwt.decode(
+            token,
+            keypair.public_pem,
+            algorithms=["EdDSA"],
+            audience=FINELOG_AUDIENCE,
+            issuer="hub-test",
+        )
+        assert claims["sub"] == "hub-test"
+    finally:
+        telemetry.shutdown(1)
 
 
 def test_native_metrics_polling_recovers_after_initial_snapshot_failure(telemetry_transport) -> None:
@@ -696,8 +745,8 @@ def test_iap_principal_resolution_enforces_personal_batch_access(make_controller
             id="user",
         ),
         pytest.param(
-            lambda jwt: jwt.create_task_token(JobName.from_wire("/alice/train")),
-            {"user_id": "alice", "role": "task", "audience": None, "job_id": "/alice/train"},
+            lambda jwt: jwt.create_task_token(JobName.from_wire("/alice/train"), attempt_uid="attempt-7"),
+            {"user_id": "alice", "role": "task", "audience": None, "job_id": "/alice/train", "attempt_uid": "attempt-7"},
             id="task",
         ),
     ],
@@ -747,8 +796,12 @@ def test_native_listener_stamps_controller_identity_and_strips_caller_credential
         assert payload["authorization"] is None
         assert payload["cookie"] is None
         assert payload["iap_assertion"] is None
-        assert payload["decision_secret"] == "controller-handoff-secret"
+        assert payload["decision_secret"] is None
         assert json.loads(unquote(payload["verified_identity"])) == expected_identity
+        stamped = NativeProxyIdentityAuthenticator().authenticate(
+            AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: payload["verified_identity"]})
+        )
+        assert stamped.identity == auth.jwt_manager.verify(token)
         proxy.stop()
     finally:
         threads.stop()
@@ -895,3 +948,146 @@ def test_native_listener_fails_closed_while_registry_is_paused(permissive_native
         response = httpx.get(f"{proxy.address}/proxy/{_ENCODED_NAME}/echo")
 
     assert response.status_code == 503
+
+
+def _raw_http_request(
+    base_url: str,
+    method: str,
+    raw_target: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+) -> tuple[int, bytes]:
+    """Send an HTTP/1.1 request without client-side RFC 3986 path normalization."""
+    parsed = urlsplit(base_url)
+    conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port, timeout=5)
+    try:
+        conn.request(method, raw_target, body=body, headers=headers or {})
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+
+def test_native_proxy_blocks_percent_encoded_paths_and_preserves_public_and_authed_routes(
+    make_controller,
+) -> None:
+    """End-to-end check with the compiled NativeProxy fronting ControllerDashboard.
+
+    Uses raw HTTP/1.1 requests so percent-encoded characters like ``%69`` reach
+    the proxy verbatim rather than being normalized by httpx.
+    """
+    auth = create_controller_auth(
+        AuthConfig(trusted_cidrs=["10.0.0.0/8"]),
+        cluster_name="native-percent-encoding-test",
+    )
+    controller = make_controller(host="127.0.0.1", port=0, auth=auth)
+    controller.start()
+    assert auth.jwt_manager is not None
+    token = auth.jwt_manager.create_token("alice", "user", "percent-encoding-test", ttl_seconds=60)
+
+    forwarded_rpc_headers = {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.10",
+    }
+
+    # Unauthenticated percent-encoded RPC paths must fail closed with 401.
+    for encoded_rpc in (
+        "/%69ris.cluster.ControllerService/ListJobs",
+        "/%69ris.cluster.ControllerService/GetCurrentUser",
+        "/%69ris.cluster.EndpointService/ListEndpoints",
+        "/iris.cluster.ControllerService%2fListJobs",
+    ):
+        status, _ = _raw_http_request(
+            controller.url,
+            "POST",
+            encoded_rpc,
+            headers=forwarded_rpc_headers,
+            body=b"{}",
+        )
+        assert status == 401, f"expected 401 for {encoded_rpc}"
+
+    # Percent-encoded internal proxy-decision paths must return 404 (never
+    # reaching the controller's decision handler even on direct loopback).
+    for encoded_decision in (
+        PROXY_DECISION_PATH,
+        "/%5firis/internal/proxy-decision",
+        "/_iris%2finternal/proxy-decision",
+        "/_iris/internal/proxy%2ddecision",
+    ):
+        status, _ = _raw_http_request(
+            controller.url,
+            "POST",
+            encoded_decision,
+            headers={"Content-Type": "application/json"},
+            body=b"{}",
+        )
+        assert status == 404, f"expected 404 for {encoded_decision}"
+
+    # Percent-encoded /proxy/ prefixes must be rejected with 400.
+    for encoded_proxy in ("/%70roxy/system.native-test/echo", "/proxy%2fsystem.native-test/echo"):
+        status, _ = _raw_http_request(
+            controller.url,
+            "GET",
+            encoded_proxy,
+            headers={"X-Forwarded-For": "203.0.113.10"},
+        )
+        assert status == 400, f"expected 400 for {encoded_proxy}"
+
+    # Authenticated requests succeed on both literal and percent-encoded RPC
+    # paths and carry the caller's verified identity (not anonymous admin).
+    authed_headers = {**forwarded_rpc_headers, "Authorization": f"Bearer {token}"}
+    for rpc_path in (
+        "/iris.cluster.ControllerService/GetCurrentUser",
+        "/%69ris.cluster.ControllerService/GetCurrentUser",
+    ):
+        status, body = _raw_http_request(
+            controller.url,
+            "POST",
+            rpc_path,
+            headers=authed_headers,
+            body=b"{}",
+        )
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["userId"] == "alice"
+        assert payload["role"] == "user"
+
+    # Public routes still succeed without credentials.
+    forwarded = {"X-Forwarded-For": "203.0.113.10"}
+    with httpx.Client(base_url=controller.url, trust_env=False) as client:
+        assert client.get("/", headers=forwarded).status_code == 200
+        assert client.get("/health", headers=forwarded).status_code == 200
+        assert client.get("/.well-known/jwks.json", headers=forwarded).status_code == 200
+        auth_cfg = client.get("/auth/config", headers=forwarded)
+        assert auth_cfg.status_code == 200
+        assert auth_cfg.json()["authenticated"] is False
+        session = client.post(
+            "/auth/session",
+            json={"token": token},
+            headers={
+                **forwarded,
+                "Origin": "https://iris.example.test",
+                "X-Forwarded-Host": "iris.example.test",
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        assert session.status_code == 200
+
+
+def test_native_proxy_null_auth_stamps_explicit_anonymous_identity(make_controller) -> None:
+    """With auth disabled, NativeProxy stamps an explicit anonymous identity that
+    the fail-closed Python authenticator accepts."""
+    controller = make_controller(host="127.0.0.1", port=0)
+    controller.start()
+
+    forwarded = {"X-Forwarded-For": "203.0.113.10"}
+    with httpx.Client(base_url=controller.url, trust_env=False) as client:
+        current = client.post("/iris.cluster.ControllerService/GetCurrentUser", json={}, headers=forwarded)
+        auth_cfg = client.get("/auth/config", headers=forwarded)
+
+    assert current.status_code == 200
+    assert current.json()["userId"] == "anonymous"
+    assert current.json()["role"] == "admin"
+    assert auth_cfg.status_code == 200
+    assert auth_cfg.json()["authenticated"] is True

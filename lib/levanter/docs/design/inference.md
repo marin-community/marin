@@ -47,56 +47,33 @@ torch, not much interesting here given jetstream. focused on batch inference I t
 
 ### Service Architecture
 The inference server is built around a `GenerationService` that encapsulates:
-- Model loading and initialization via `HFCheckpointConverter`
+- Model loading and initialization via `HfLmCheckpointConverter`
 - Tokenizer management
 - JAX device mesh configuration via `TrainerConfig`
 - KV cache management via `PageTable` and `KvPageCache`
 - Generation loop orchestration via `JitScheduler` and `DecodeState`
 - Sampling via `Sampler`
 
+### Paged KV attention
+
+Use `levanter.layers.paged_attention.ragged_paged_attention_append` to write new keys
+and values and attend to the updated cache. Omit the keys and values to attend
+to an already populated cache. The operation takes the scheduler's
+`PageBatchInfo` and returns attention output and the resulting cache.
+
+TPU v5p and v6e use RPA v3 by default for BF16 queries and cache pages with
+128-wide heads, 128-token pages, and a static attention scale. Select
+`tpu_rpa_v3` to request the same kernel explicitly.
+
+Set a maximum fused query width to enable fused writes. The new positions
+must form a contiguous suffix in private writable pages for each sequence.
+The separate write path uses the scheduler's explicit destinations.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
-- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, `seed` parameters
+- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
 - **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
 - **Error Handling**: Proper HTTP status codes and error messages
-
-### Exact-token gRPC generation
-
-Set `InferenceServerConfig.grpc_port` to enable a plaintext gRPC listener on the
-configured serving host. The unary `levanter.inference.v1.Inference/Generate`
-RPC takes prompt token IDs and returns each choice's generated token IDs and
-log probabilities. Exact-token requests default to temperature 1 and
-top-p 1, and draw a seed when the caller omits it. Both listeners submit to the
-same inference queue.
-Run the gRPC listener on the private rollout network.
-
-The schema at `lib/levanter/src/levanter/inference/inference.proto` defines the
-request and response. Generate Python bindings from the repo root after editing it.
-
-```sh
-uvx --from grpcio-tools==1.76.0 python -m grpc_tools.protoc \
-  -I lib/levanter/src --python_out=lib/levanter/src --pyi_out=lib/levanter/src \
-  --grpc_python_out=lib/levanter/src lib/levanter/src/levanter/inference/inference.proto
-```
-
-Set `expected_policy_id` to require the installed policy to match when the
-request enters generation. A mismatch returns `FAILED_PRECONDITION`. Each
-choice reports the actual `policy_id` and `model_version` used to generate it.
-
-Set `expected_logprob_mode` to require behavior or raw policy log probabilities.
-The response identifies the mode and fills the matching per-choice score field.
-
-To capture Snowball router replay, set `capture_router_replay`. Each choice then
-includes `router_replay`. Both fields use tag 50001 in their respective messages.
-The replay positions index the concatenated prompt and generated tokens. A
-route at position `i` was used to predict token `i + 1`. The validity mask
-marks positions actually processed by the model.
-Expert IDs are a row-major byte buffer of uint8 or little-endian uint16 values.
-Read the element width from `expert_id_dtype`.
-
-For long contexts or multiple choices, size the client's
-`grpc.max_receive_message_length` for the expected route payload. Packed expert
-IDs and the validity mask can exceed gRPC's default 4 MiB receive limit.
 
 ### Performance Considerations
 - **JIT Compilation**: Warmup generation on startup to trigger JIT compilation
@@ -104,13 +81,16 @@ IDs and the validity mask can exceed gRPC's default 4 MiB receive limit.
 - **Batching**: Support for concurrent requests with `JitScheduler`
 - **Streaming**: Server-Sent Events (SSE) for real-time token streaming
 
+After the HTTP serving loop exits, shutdown gives the admission and generation workers a shared deadline. The default is 30 seconds and can be set with `InferenceServerConfig.shutdown_timeout`.
+If a worker is still active at the deadline, shutdown raises `TimeoutError`. If serving already failed, its exception propagates and the shutdown timeout is logged.
+
 ## File/Code References
 - `src/levanter/main/sample_lm.py`: `SampleLmConfig`, `_load_model`, `GenState`, `run_generation_loop`, `_one_round`, `extract_outputs`.
 - `src/levanter/inference/jit_scheduler.py`: `JitScheduler`, `DecodeState`, `SeqDecodingParams`.
 - `levanter.inference.page_table.PageTable`, `levanter.layers.kv_cache.KvPageCache`.
 - `levanter.layers.sampler.Sampler`.
 - `levanter.models.llama.LlamaLMHeadModel` and `levanter.models.lm_model.LmHeadModel`.
-- `levanter.compat.hf_checkpoints.HFCheckpointConverter`, `load_tokenizer`.
+- `levanter.compat.hf_checkpoints.HfLmCheckpointConverter`, `load_tokenizer`.
 - `levanter.trainer.TrainerConfig` and `levanter.utils.jax_utils.use_cpu_device`.
 
 ## Implementation Notes
@@ -128,3 +108,17 @@ IDs and the validity mask can exceed gRPC's default 4 MiB receive limit.
 - **Configuration**: Uses `draccus` for configuration management, consistent with other Levanter components
 - **Error Handling**: Comprehensive error reporting with proper HTTP status codes
 - **Logging**: Structured logging with configurable verbosity levels
+
+### Short-convolution state
+
+Each request slot keeps the last `kernel_size - 1` convolution inputs.
+Packed prefill and decode convolve each contiguous chunk in parallel. A tap
+that reaches before the start of a chunk reads from the request's slot. The
+end of each chunk supplies the history for the next step.
+Position-zero inputs clear history on slot reuse. Cloning copies history into
+the new slot, so the two continuations can update it independently. Resetting
+the cache clears every slot.
+
+The current history describes the processed prefix at one position. Reusing KV
+pages for an earlier prefix requires restoring the convolution history at that
+position, or recomputing it.

@@ -14,6 +14,7 @@ rebuilt from those corpora.
 from dataclasses import dataclass
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
@@ -39,7 +40,7 @@ from verifyit.modes.grade_judge import PAIRWISE_METRIC
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, UrlSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 INTERMEDIATE_REVISION = "bcd63e15ede5085f94fb14f5152f7daf1dc956a5"
 INTERMEDIATE_URL = f"https://huggingface.co/datasets/EconEvals/EconEvalsIntermediate/resolve/{INTERMEDIATE_REVISION}"
@@ -57,7 +58,6 @@ SAMPLED_PER_CATEGORY = 6
 class EconEvalsRun:
     benchmark: str
     run: str
-    rows: int
     categories: int
     questions_sha256: str
     categories_sha256: str
@@ -68,7 +68,6 @@ RUNS = (
     EconEvalsRun(
         benchmark="EconEvals-Synthetic-DWA",
         run="synth_sampled_dwas",
-        rows=2351,
         categories=40,
         questions_sha256="d4de7271642857a71d6db597f6139d9d6bfdeaebc6721d70c36459ae25a3c137",
         categories_sha256="4e33e6fa4458e5a41a08588fff4678e610db20c6239f2b11ef55667558e1510d",
@@ -80,7 +79,6 @@ RUNS = (
     EconEvalsRun(
         benchmark="EconEvals-Synthetic-Occupation",
         run="synth_sampled_occs_gdpval",
-        rows=2426,
         categories=43,
         questions_sha256="5f94198cd50b519b86aedf23369c7a36e895169130a86f87c395e17dd27a645f",
         categories_sha256="c5819bfeb0cf75bdbfdb761a67a95f34d2b6eb380aaaee70a1a9b78ea6c088ca",
@@ -98,15 +96,16 @@ def econevals_source(
     root = f"{INTERMEDIATE_URL}/.runs/{run.run}/predictions-arena-hard"
     suffix = ("" if per_category is None else "-Sampled") + BASELINE_SUFFIXES[baseline_model]
     benchmark = run.benchmark + suffix
-    rows = run.rows if per_category is None else per_category * run.categories
     return RlDataSource(
         info=SourceInfo(
-            id="EconEvals:" + run.run + suffix,
-            title=benchmark,
-            origin="EconEvals",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=run.run + suffix,
+            upstream_name=benchmark,
+            subset=None,
+            build_path="EconEvals",
+            origin=SourceOrigin.ECONEVALS,
             family="judged-preference",
             tags=("eval", "source:econevals", "single-turn", "benchmark", "llm-judge"),
-            count=rows,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -151,7 +150,6 @@ def econevals_source(
                 metrics=(Metric(name=PAIRWISE_METRIC, kind=MetricKind.CONTINUOUS, higher_is_better=True),),
                 primary_metric=PAIRWISE_METRIC,
                 summary=SummaryKind.WEIGHTED_MEAN,
-                expected_population=rows,
             ),
             econevals_item,
         ),

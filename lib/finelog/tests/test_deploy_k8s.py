@@ -143,6 +143,16 @@ def test_env_secret_fails_when_signing_key_source_is_absent(monkeypatch: pytest.
         _build_env_secret_manifest(_forwarding_config())
 
 
+def test_env_secret_rejects_gcp_secret_manager_signing_key() -> None:
+    gcp_forwarding = ForwardingConfig(
+        target="https://finelog.oa.dev",
+        cluster="cw-rno2a",
+        signing_key=("gcp-secret://projects/p/secrets/k/versions/1",),
+    )
+    with pytest.raises(click.ClickException, match="GCP Secret Manager"):
+        _build_env_secret_manifest(replace(_forwarding_config(), forwarding=gcp_forwarding))
+
+
 def _health_bodies(monkeypatch: pytest.MonkeyPatch, bodies: list[str]) -> list[str]:
     monkeypatch.setattr(_k8s.time, "sleep", lambda _: None)
     remaining = list(bodies)

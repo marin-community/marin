@@ -214,7 +214,7 @@ class Transformer(eqx.Module):
     def next_token_loss(
         self,
         token_ids: Int[Array, "B S"],
-        loss_weight: Float[Array, "B S"],
+        loss_weight: Float[Array, "B S"] | None,
         *,
         mask: AttentionMask | jax.Array | None = None,
         reduction: str = "mean",
@@ -225,7 +225,8 @@ class Transformer(eqx.Module):
         """Compute next-token cross-entropy loss for a batch."""
         hidden = self(token_ids, mask=mask)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
-        loss_weight = loss_weight.astype(loss_dtype)
+        if loss_weight is not None:
+            loss_weight = loss_weight.astype(loss_dtype)
 
         return fused_linear_softmax_cross_entropy_loss(
             hidden,

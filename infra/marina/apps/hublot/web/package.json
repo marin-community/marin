@@ -1,0 +1,22 @@
+{
+  "name": "hublot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node sync-query-contract.mjs --check && vite build",
+    "sync-query-contract": "node sync-query-contract.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@tanstack/react-table": "8.21.3",
+    "@xyflow/react": "12.11.1",
+    "echarts": "6.1.0",
+    "markdown-it": "15.1.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "vanilla-jsoneditor": "3.13.1"
+  },
+  "devDependencies": {
+    "vite": "7.3.7"
+  }
+}

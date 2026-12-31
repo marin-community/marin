@@ -14,7 +14,7 @@ from marin.evaluation.model_config import (
     ModelConfig,
     ResourceHint,
     ServeConfig,
-    scan_model_configs,
+    scan_model_config_entries,
 )
 from marin.inference.backend import CONCAT_CHAT_TEMPLATE
 
@@ -138,9 +138,14 @@ _FACTORY_MODELS: tuple[ModelConfig, ...] = (
 )
 
 
+@cache
+def _cached_yaml_entries() -> dict[str, tuple[Path, ModelConfig]]:
+    return scan_model_config_entries(MODEL_CATALOG_DIR)
+
+
 def _build_registry() -> dict[str, ModelConfig]:
     registry = {model.name: model for model in _FACTORY_MODELS}
-    for name, config in scan_model_configs(MODEL_CATALOG_DIR).items():
+    for name, (_, config) in _cached_yaml_entries().items():
         if name in registry:
             raise ValueError(f"catalog model {name!r} collides with a Python factory entry of the same name")
         registry[name] = config
@@ -155,3 +160,8 @@ def _cached_models() -> dict[str, ModelConfig]:
 def models() -> dict[str, ModelConfig]:
     """Return the registered evaluation models keyed by launcher name."""
     return dict(_cached_models())
+
+
+def model_catalog_paths() -> dict[str, Path]:
+    """Map each YAML-backed catalog model key to its definition file."""
+    return {name: path for name, (path, _) in _cached_yaml_entries().items()}

@@ -106,6 +106,12 @@ impl TryFrom<&ProtoObjectRef> for ObjectReference {
 pub struct ObjectId(String);
 
 impl ObjectId {
+    /// Whether a stored key lies under the object-table root. A key outside it
+    /// names a flat archive file of the version-0 layout.
+    pub fn is_table_key(value: &str) -> bool {
+        value.starts_with(TABLE_ROOT_PREFIX)
+    }
+
     pub fn parse(value: &str) -> Result<Self, StatsError> {
         validate_relative_prefix(value)?;
         let rest = value.strip_prefix(TABLE_ROOT_PREFIX).ok_or_else(|| {

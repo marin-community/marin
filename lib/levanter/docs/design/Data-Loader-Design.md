@@ -63,7 +63,7 @@ as well as some information to make it less likely that you accidentally reuse a
 
 ### Cache Structure
 
-A cache is a [PyTree](https://jax.readthedocs.io/en/latest/pytrees.html) of [levanter.store.JaggedArrayStore][]s, each
+A cache is a [PyTree](https://jax.readthedocs.io/en/latest/pytrees.html) of `JaggedArrayStore` instances, each
 representing a different field of the processed documents. Each JaggedArray is a group of either two or three arrays:
 
 * **Data**: The actual data, stored as a Zarray array. All the "tokens" for a given field for all documents are stored in a single flat array.
@@ -91,7 +91,7 @@ cache
 
 The stuff under `input_ids/data` is the actual data, and the stuff under `input_ids/offsets` is the offsets.
 
-In code, this is modeled in [levanter.store.TreeStore][].
+`TreeStore` stores the leaves of a PyTree in this layout.
 
 ### Cache Construction
 
@@ -105,33 +105,29 @@ ledger is used for resuming cache construction.
 
 ## Datasets and the Data Loader
 
-Along with the cache, we introduce interfaces and classes for working with the cache. The main classes are:
+`AsyncDataset.get_batch(indices)` fetches the requested examples. `TreeCache` implements
+this interface over a cache, and [TokenSeqDataset][levanter.data.text.datasets.TokenSeqDataset]
+chunks documents into token sequences.
 
-- [levanter.data.AsyncDataset][]: This is the base class for all datasets. The main method it exposes is
-  `get_batch(indices: Sequence[int])` which (asynchronously) returns a batch of documents for the given indices.
-- [levanter.data.DataLoader][]: This is a class that wraps a dataset and provides an iterator over the dataset. It prefetches
-  the parts of batches that each machine needs. It has an iterator and supports "seeking" to a particular batch.
-- [levanter.store.TreeCache][]: This is an AsyncDataest that wraps a cache and exposes a `get_batch` method that returns
-  a batch of documents for the given indices.
-- [levanter.data.text.TokenSeqDataset][]: This is an async dataset that does the chunking of documents into examples. It
-  takes a cache and a `max_seq_len` and returns examples of length `max_seq_len`.
-- [levanter.data.BlockShufflingDataset][]: This is the default LM-training shuffle dataset. It shuffles contiguous IO-sized
-  blocks and then permutes examples within a moving window of blocks.
-- [levanter.data.PermutationDataset][]: This is a dataset that permutes the indices of another dataset. It remains available
-  for full-dataset random-access shuffles.
-- [levanter.data.MixtureDataset][]: This is a dataset that mixes together multiple datasets with different weights.
+Both loaders prefetch the examples each host needs and support resuming at a batch
+index with `iter_from_step`. Choose the loader that matches the model.
 
-### [levanter.data.BlockShufflingDataset][]
+- `levanter.data.array_loader.ArrayDataLoader` accepts a JAX `NamedSharding` for the leading
+  batch dimension. The [base installation](../Installation.md#installing-as-a-library) includes this loader.
+- `levanter.data.loader.DataLoader` uses Haliax axis mappings for named and mixed examples.
+  Install the `named` extra to use it.
+
+### BlockShufflingDataset
 
 The BlockShufflingDataset is the default shuffle strategy for LM caches. It preserves more locality than a full
 permutation while still mixing examples across nearby blocks. This is the path used by the default LM data config.
 
-### [levanter.data.PermutationDataset][]
+### PermutationDataset
 
 The PermutationDataset is a dataset that permutes the indices of another dataset. It is backed by a pseudo-random
 permutation (PRP). PRPs give you random access to a permutation with O(1) time and memory.
 
-### [levanter.data.MixtureDataset][]
+### MixtureDataset
 
 We implement "stable mixtures" where the number of samples from each domain for each batch is fixed. This acts
 as a kind of variance reduction, while also enabling random access and sampling without replacement.

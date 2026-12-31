@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from typing import BinaryIO
 
 _HEADER = struct.Struct("!Q")
+_SHUTDOWN_GRACE_SECONDS = 30
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytes:
@@ -109,11 +110,13 @@ class LearnerProcess:
             raise RuntimeError(f"Levanter learner {method} failed:\n{response['error']}")
         if method == "shutdown":
             try:
-                status = self.process.wait(timeout=max(0, deadline - time.monotonic()))
+                # JAX interpreter teardown continues after the final response. Keep it within the request budget.
+                remaining = max(0.0, deadline - time.monotonic())
+                status = self.process.wait(timeout=min(remaining, _SHUTDOWN_GRACE_SECONDS))
             except subprocess.TimeoutExpired as error:
                 self.close()
                 raise TimeoutError(
-                    f"Levanter learner acknowledged shutdown but did not exit within {timeout} seconds"
+                    "Levanter learner acknowledged shutdown but did not exit within its grace period"
                 ) from error
             if status != 0:
                 self.close()

@@ -43,6 +43,7 @@ def prepare_rollout_policy_batch(
     attended = np.asarray(batch.attention_mask.rearrange((batch_axis, position)).array)
     if np.any((attended != 0) & (attended != 1)):
         raise ValueError("Rollout replay requires a binary attention mask")
+    position_ids = np.asarray(batch.position_ids.rearrange((batch_axis, position)).array)
     response_mask = np.asarray(batch.response_mask.rearrange((batch_axis, response)).array).astype(bool)
     response_start = position.size - response.size
     expert_ids = np.zeros((*tokens.shape, model.config.num_layers, model.config.num_experts_per_token), dtype=np.int32)
@@ -51,19 +52,21 @@ def prepare_rollout_policy_batch(
 
     for row, rollout in enumerate(rollouts):
         result = rollout.response
-        if not 0 <= rollout.choice < len(result.choices):
-            raise ValueError("Missing choice in generation response")
-        choice = result.choices[rollout.choice]
+        choice = result.outputs
         if choice.policy_id != policy_id:
             raise ValueError("Rollout does not belong to the expected policy")
         if result.logprob_mode != inference_pb2.LOGPROB_MODE_POLICY:
             raise ValueError("Learner replay requires raw policy log probabilities")
         positions = np.flatnonzero(attended[row])
+        if np.any(np.diff(positions) != 1) or not np.array_equal(
+            position_ids[row, positions], np.arange(positions.size)
+        ):
+            raise ValueError("Rollout replay requires contiguous tokens with position IDs starting from zero")
         ids, route_valid = read_router_replay(result, rollout.choice, tokens[row, positions])
         if ids.shape != (model.config.num_layers, positions.size, model.config.num_experts_per_token):
             raise ValueError("Captured expert routes do not match the Snowball model dimensions")
         generated = len(choice.token_ids)
-        scores = np.asarray(choice.policy_logprobs, dtype=np.float32)
+        scores = np.asarray(choice.logprobs, dtype=np.float32)
         if (
             scores.size != generated
             or not 0 < generated < positions.size

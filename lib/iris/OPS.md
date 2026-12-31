@@ -17,31 +17,31 @@ host identities, and chronology in [Echo](https://marina.oa.dev/echo/); use
 | Topic | Reference |
 | --- | --- |
 | Controller deployment gates | [Controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md) |
+| CoreWeave control plane, Pulumi, OpenBao, and rollouts | [CoreWeave operations](../../docs/ops/coreweave-operations.md) |
 | CoreWeave access, storage, networking, node recovery | [CoreWeave](docs/coreweave.md) |
-| GCE ingress and authentication | [IAP and GCLB](docs/iap-gclb.md) |
 | Credentials delivered to tasks | [Secret delivery](docs/secrets.md) |
 | Sandbox isolation and egress | [Container profiles](docs/container-profiles.md) |
 | Federation and shared budgets | [Federation](docs/federation.md) |
 | Task results and retries | [Task states](docs/task-states.md), [output archives](docs/task-outputs.md) |
 | Logs, telemetry, SQL semantics | [Finelog operations](../finelog/OPS.md), [query-finelog](../../.agents/skills/query-finelog/SKILL.md) |
 
-## Authentication (headless / CI)
+## Authentication (interactive & headless)
 
-IAP-fronted clusters use their HTTPS endpoint directly; other GCE clusters open
-an SSH tunnel automatically. CoreWeave uses a context-bound Kubernetes port-forward.
+The `marin` hub (`https://iris.oa.dev`) is fronted by Cloudflare Access. Direct
+CoreWeave spoke commands use a context-bound Kubernetes port-forward (`~/.kube/coreweave-iris`)
+with loopback trust and do not require `iris login`.
 
-Interactive callers use `iris --cluster=NAME login`. Headless callers use ADC
-for an IAP-allowlisted service account; do not start a browser login. An
-authorized caller can impersonate the account:
+Interactive callers log in once via `cloudflared`:
 
 ```bash
-gcloud auth application-default login --impersonate-service-account=<service-account>
-iris --cluster=NAME cluster status
+iris --cluster=marin login
+iris --cluster=marin cluster status
 ```
 
-Impersonation needs `roles/iam.serviceAccountTokenCreator`; the account needs
-`roles/iap.httpsResourceAccessor` on the backend. Allowlisted GCE service
-accounts use ambient metadata credentials. See [IAP access control](docs/iap-gclb.md#controller-access-control).
+Headless callers (CI, automation) authenticate with Cloudflare Access
+service-token environment variables (`CF_ACCESS_CLIENT_ID` and
+`CF_ACCESS_CLIENT_SECRET`); see
+[CoreWeave operations](../../docs/ops/coreweave-operations.md#6-managing-operators-and-service-tokens).
 
 ## Cluster Lifecycle
 
@@ -53,14 +53,20 @@ iris cluster dashboard-proxy          # local proxy
 
 ### Controller Restart
 
-Follow the [rollout procedure](../../.agents/skills/use-iris/references/controller-rollout.md).
+Follow the [rollout procedure](../../.agents/skills/use-iris/references/controller-rollout.md)
+and [CoreWeave operations](../../docs/ops/coreweave-operations.md#3-rolling-out-iris-controller-and-iris-node-agent).
 A controller restart deploys the current working tree, including uncommitted
-files, and leaves workers running. A full `iris cluster restart` destroys
-workers and jobs; never run it without express approval.
+files, and leaves running task Pods intact. A full `iris cluster restart`
+destroys workloads; never run it without express approval.
+
+Roll CoreWeave spokes one at a time, then update the `marin` hub via `kubectl`
+per [CoreWeave operations](../../docs/ops/coreweave-operations.md#hub) — never
+run `iris --cluster=marin cluster controller restart`. Image pushes use GHCR
+credentials with `write:packages`; see [image deployment](docs/image-push.md#authentication).
 
 ```bash
 uv run --package marin-iris --extra controller iris \
-  --cluster=<name> cluster controller restart
+  --cluster=<cw-spoke> cluster controller restart
 ```
 
 Use the `controller` extra for Kubernetes preflight dependencies. Verify the
@@ -88,10 +94,33 @@ Restarting alone reuses the local database. Preserve the existing database and
 obtain recovery authorization before restoring older state. For Kubernetes,
 check [controller storage and placement](docs/coreweave.md#controller-state).
 
+### Controller checkpoint storage
+
+`IrisControllerCheckpointFailed` pages when the latest periodic checkpoint
+outcome reported by a CoreWeave controller in the last three hours failed. The
+controller retries at its configured interval; the next successful upload clears
+the alert. Missing telemetry does not fire this rule; check controller liveness
+and Finelog health separately.
+
+Check the controller log for the exception under `Periodic checkpoint failed`, then verify
+the controller's storage credentials and write access to `storage.remote_state_dir`
+in its cluster config. The node storage health probe may use a different bucket,
+so a healthy node probe does not establish checkpoint write access.
+If a Secret refresh restores checkpoint uploads but bundle handoffs still fail,
+the bundle store may retain its startup S3 client. Follow the authorized
+[controller rollout](../../.agents/skills/use-iris/references/controller-rollout.md)
+to replace that client.
+
 ## Job Management
 
 ```bash
+iris --cluster=marin secret login
+iris --cluster=marin secret put hf HF_TOKEN
+iris --cluster=marin secret list --keys
 iris job run -- python train.py
+iris job run --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb -- python train.py
 iris job list --state running
 iris job describe /user/job
 iris job logs /user/job -f
@@ -100,9 +129,19 @@ iris job cancel --prefix /user/prefix
 iris job complete /user/job            # records unfinished descendants as successful
 ```
 
+On Kubernetes/CoreWeave clusters, store personal credentials with
+`iris --cluster=<cluster> secret put` and pass `--secret-behavior isolate --secret-ref ...`
+to fetch credentials from OpenBao at task startup without forwarding local
+plaintext secrets or needing `bao` on the submitting machine; non-sandbox child
+jobs inherit `secret_refs` server-side unless isolated. Legacy plaintext `--secret`, root `EnvironmentSpec.secrets`, and ambient
+`RIGGING_SECRETS_DIR` / `HF_TOKEN` / `WANDB_API_KEY` forwarding require
+`IRIS_ENABLE_INSECURE_SECRET=1` on root submissions (child tasks warn). See
+[OpenBao secret references](docs/secrets.md#openbao-secret-references).
+
 | Resource | Inspection | Actions |
 | --- | --- | --- |
 | Job | `list`, `describe`, `logs`, `wait` | `run`, `cancel`, `complete` |
+| Secret | `list` | `login`, `put`, `delete` |
 | Task | `list`, `describe`, `events`, `logs`, `wait` | `exec`, `profile`, `preempt`, `fail` |
 | Attempt | `describe`, `events`, `logs`, `wait` | `profile`, `preempt`, `fail` |
 
@@ -116,6 +155,20 @@ Logs default to the last 1,000 lines. Search older output server-side:
 iris job logs /user/job --max-lines 400000 --no-tail --substring 'Saving checkpoint'
 ```
 
+Tag each root job you submit with what it is for: `--tracking-category <kind>`
+and, when the job is for a GitHub issue,
+`--tracking-gh-issue <issue URL or owner/repo#n>`; say what it does with
+`--description "<what it does>"` (SDK:
+`IrisClient.submit(tags=job_pb2.JobTags(...), description=...)`). The categories, a fixed list,
+are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
+tag it leaves unset comes from the parent; a description is the job's own and is not inherited.
+The tags go to Finelog `iris.controller_db__job_config.tags` and the description to its `description` column.
+Tags and the description are fixed at submit. To change them, submit the job
+again under a new name, or under the same name once it has finished: that
+replaces the finished job, while `iris job run` refuses to resubmit a running one.
+Put the command's own arguments after `--`: without it, an argument named like
+an iris option (`--memory`, `--tracking-category`, ...) is taken by iris.
+
 Kubernetes rejects `EXISTING_JOB_POLICY_RECREATE` for an active job. Cancel it
 and verify its Pods are gone before submitting the replacement; a terminal job
 state alone does not prove process death.
@@ -123,7 +176,7 @@ state alone does not prove process death.
 The `old-iris-jobs` Loom watch lists root jobs active for more than a week in a
 Google Sheet, with owner and the resources their active tasks hold, and cancels
 the jobs that owners mark `Kill` there (see the
-[watch description](../../infra/loom/README.md#scheduled-watches)). To print the
+[watch prompt](../../infra/loom/watches/old-iris-jobs.md)). To print the
 rows of the next run without a change to the sheet or to a job:
 
 ```bash
@@ -187,8 +240,13 @@ exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
   `--reserve` constrains placement to obtained capacity; it does not attach devices.
 - A `uv sync` failure in BUILDING is setup failure. Use `--sync-package` to scope
   setup or `--no-sync` for a prepared image; see [Task Setup](AGENTS.md#task-setup).
-- Supply credentials through [secret delivery](docs/secrets.md). CoreWeave tasks
-  need the submitter's storage keys; operator keys stay on infrastructure Pods.
+- On Kubernetes/CoreWeave, store personal secrets with `iris --cluster=<cluster> secret put`
+  and pass `--secret-behavior isolate --secret-ref ...`
+  ([OpenBao secret references](docs/secrets.md#openbao-secret-references)); use
+  local `RIGGING_SECRETS_DIR` or legacy `--secret` (both gated behind
+  `IRIS_ENABLE_INSECURE_SECRET=1`) only for local runs, sandboxes, or
+  non-Kubernetes backends. The Marin hub issues temporary CoreWeave S3 keys to
+  normal jobs.
 - `executor_main` coordinators must remain CPU-only so they do not hold the
   accelerator capacity their children need. Memory at or above 4 GB needs
   `--enable-extra-resources`.
@@ -220,7 +278,9 @@ complete, sealed result even though its parent lacks a canonical record. See
 for the archive checks. The Iris verdict alone does not establish whether the
 application result is complete.
 
-Default timeout is 60s. Use `--timeout 300` for slow commands, `--timeout -1` for no timeout (last resort).
+The default command timeout is 60 seconds. Use `--timeout 300` for slow commands.
+Use `--timeout -1` to rely on backend limits. The CLI adds time for controller
+and federation hops when setting the RPC deadline.
 
 The exec session is non-interactive and buffers output. To run a command that survives disconnect, wrap with `nohup` + `&`:
 
@@ -396,8 +456,9 @@ iris rpc controller list-users
 iris user budget list
 ```
 
-IAP supplies user identity; controller config supplies roles. See
-[IAP access](docs/iap-gclb.md#controller-access-control), [cluster auth config](config/README.md),
+Cloudflare Access supplies user identity on `iris.oa.dev`; controller config supplies
+roles. See [cluster auth config](config/README.md),
+[CoreWeave operations](../../docs/ops/coreweave-operations.md#6-managing-operators-and-service-tokens),
 and [shared budgets](docs/federation.md#shared-budgets). Never print bearer tokens.
 
 ### Worker credential renewal
@@ -409,23 +470,29 @@ access using expiry metadata only. Expired bootstrap and cached credentials
 need an operator-issued replacement; preserve running containers when restarting
 the worker/node agent. Deploy controller renewal support before its callers.
 
-### Calling the IAP endpoint with `curl`
+### Calling the Cloudflare Access endpoint with `curl`
 
-Use `rigging.credentials.iap_edge_provider(<cluster>).get_token()` with
-`Proxy-Authorization`; reserve `Authorization` for Iris JWTs. Endpoint names
-replace `/` with `.` in proxy URLs: `/system/log-server` becomes
-`/proxy/system.log-server/health`. See [IAP ingress](docs/iap-gclb.md).
+Pass a cached `cloudflared` token in `cf-access-token` (or `CF-Access-Client-Id`
+and `CF-Access-Client-Secret` for a service token); reserve `Authorization` for
+Iris JWTs. Endpoint names replace `/` with `.` in proxy URLs: `/system/log-server`
+becomes `/proxy/system.log-server/health`:
+
+```bash
+CF_TOKEN="$(cloudflared access token -app=https://iris.oa.dev)"
+curl --fail-with-body \
+  --header "cf-access-token: ${CF_TOKEN}" \
+  https://iris.oa.dev/proxy/system.log-server/health
+```
 
 ## Troubleshooting
 
 | Symptom | First check |
 | --- | --- |
-| PENDING job | Scheduler constraints, autoscaler demand/backoff/quota |
-| GCP workers absent | `cluster vm status`, then worker bootstrap logs |
+| PENDING job | Scheduler constraints, Kueue admission (`SchedulingGated`), capacity |
 | Repeated retries | Task events, attempt exit reason, application result archive |
 | Exit 137 | Container memory limit and peak; confirm OOM before resubmitting |
 | RPC timeout with healthy `/health` | Controller thread profile |
-| Dashboard unavailable | Configured IAP route or Kubernetes port-forward |
+| Dashboard unavailable | Cloudflare Access route (`iris.oa.dev`) or Kubernetes port-forward |
 | Instant exit 255 / exec format error | [Image architecture mismatch](#image-architecture-mismatch) |
 
 ### Image architecture mismatch
@@ -434,36 +501,6 @@ replace `/` with `.` in proxy URLs: `/system/log-server` becomes
 `signature` is only an instant-exit heuristic. Check the registry's platform
 index before removing any working node cache. See
 [image diagnostics](docs/image-push.md#image-architecture-mismatch).
-
-## GCP (TPU) Operations
-
-### Connecting
-
-Prefer named configs (`marin`, `marin-dev`); use the configured project/zone
-for direct GCP access. IAP-fronted controllers do not need SSH tunnels.
-
-### GCP Resources
-
-Use the cluster's `iris-<label_prefix>-controller` and
-`iris-<label_prefix>-managed` labels to find controller and worker instances.
-`gcloud compute tpus tpu-vm list --zone=<zone>` lists TPU VMs.
-
-### TPU Bad-Node Recovery
-
-For `No accelerator found`, `FAILED_PRECONDITION`, or `Device or resource busy`,
-map the worker IP to the exact TPU VM and verify a host fault first. With recovery
-authorization, replace only that node and resubmit the affected work. Escalate
-simultaneous or repeated failures; see [infrastructure troubleshooting](../../.agents/skills/use-iris/references/troubleshooting.md).
-
-### GCP State
-
-Use `storage.remote_state_dir` for bundles and controller checkpoints.
-Finelog segments use its separately configured `remote_log_dir`.
-
-### GCP Gotchas
-
-Quota failures back off per scale group. Check autoscaler status before adding
-capacity. Inspect DELETING TPU VMs through GCP before retrying provisioning.
 
 ## CoreWeave (GPU) Operations
 
@@ -502,7 +539,9 @@ can admit existing queued work and changes the preferred pool for new CPU-only
 admissions. It does not rewrite admitted Workloads. This procedure requires no
 Iris or Kueue controller restart.
 
-From the repository root, with stack KMS access and the configured kubeconfig:
+From the repository root, with CoreWeave S3 state credentials, the OpenBao Pulumi
+passphrase, and the configured kubeconfig (see
+[CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)):
 
 ```bash
 cw08_kueue_urn='urn:pulumi:cw-us-east-08a::marin-iac::marin:coreweave:KueueAddon$kubernetes:kueue.x-k8s.io/v1beta1:'
@@ -589,11 +628,6 @@ and [container profile semantics](docs/container-profiles.md).
 
 | Workflow | Purpose |
 | --- | --- |
-| `marin-canary-ferry.yaml` | TPU canary on GCP |
-| `marin-canary-ferry-coreweave.yaml` | GPU canary on the shared `iris-ci` fleet |
-| `iris-smoke-coreweave.yaml` | CoreWeave integration; shares the CI controller and capacity with the GPU canary |
-| `ops-docker-images.yaml` | Rebuild and publish pinned Iris images |
+| `ops-docker-images.yaml` | Rebuild and publish pinned multi-arch Iris images to GHCR |
 
-Inspect workflow source before dispatching or retrying: CoreWeave CI resets
-workers and redeploys its shared controller. Those actions need the same target
-authorization as manual operations. Read failures with `gh run view <id> --log-failed`.
+Read workflow failures with `gh run view <id> --log-failed`.

@@ -1,0 +1,487 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CoreWeave cw-us-east-02a deployment for Marin Grafana (namespace: grafana).
+# Namespace, Kubernetes NetworkPolicies, and the namespace-scoped
+# `Issuer/openbao-postgres-client` live in `infra/control-plane`.
+# The CiliumNetworkPolicy at the end of this file is the egress allowlist.
+# Grafana authenticates to CloudNativePG (`marin-postgres` in namespace `postgres`)
+# with a passwordless client certificate minted by cert-manager from
+# `pki_pg_client/sign/grafana` (CN `grafana`), and verifies the server certificate
+# against the independent Marin Internal Root CA synced from `secret/shared/internal-ca`.
+# Local scratch data stays on an emptyDir at GF_PATHS_DATA (/var/lib/grafana-data) so
+# /var/lib/grafana/plugins remains visible from the image.
+# Public access: Cloudflare proxies grafana.oa.dev to the Traefik Ingress below,
+# which admits only Cloudflare addresses. Cloudflare Access application
+# `Marin Grafana` signs a JWT for each request, and Grafana verifies it (auth.jwt).
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: grafana
+      namespace: grafana
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultAuth
+    metadata:
+      name: grafana-auth
+      namespace: grafana
+    spec:
+      vaultConnectionRef: openbao/default
+      method: kubernetes
+      mount: kubernetes
+      kubernetes:
+        role: grafana
+        serviceAccount: grafana
+        audiences:
+          - vault
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-iris-cf-access
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/iris-cf-access
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-iris-cf-access
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-finelog
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/finelog
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-finelog
+    # CoreWeave token with only the read role. The bridge reads the k8s APIs with it.
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-cw-read-token
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/cw-read-token
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-cw-read-token
+    # CoreWeave token with the Observability Viewer role, for the Prometheus datasource.
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-coreweave-observe
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/coreweave-observe
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-coreweave-observe
+    # Slack bot token for the Slack contact points. This secret is optional
+    # (see entrypoint.sh).
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-slack-alerts
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/slack-alerts
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-slack-alerts
+  # Optional. GRAFANA_EDITOR_EMAILS: comma-separated lowercase emails that get the
+  # Editor role. All other Access users get Viewer (see src/grafana_jwt_role.py).
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-editors
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/editors
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-editors
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: marin-internal-ca
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: shared/internal-ca
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: marin-internal-ca
+  - apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: grafana-postgres-client
+      namespace: grafana
+    spec:
+      secretName: grafana-postgres-client
+      duration: 72h
+      renewBefore: 24h
+      privateKey:
+        algorithm: ECDSA
+        size: 256
+      commonName: grafana
+      usages:
+        - client auth
+      issuerRef:
+        name: openbao-postgres-client
+        kind: Issuer
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: grafana
+      namespace: grafana
+      labels:
+        app: grafana
+        marin.oa.dev/plane: control-plane
+    spec:
+      replicas: 1
+      strategy:
+        type: Recreate
+      selector:
+        matchLabels:
+          app: grafana
+      template:
+        metadata:
+          labels:
+            app: grafana
+            marin.oa.dev/plane: control-plane
+        spec:
+          serviceAccountName: grafana
+          automountServiceAccountToken: false
+          nodeSelector:
+            marin.oa.dev/control-plane: "true"
+          tolerations:
+            - key: marin.oa.dev/control-plane
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          securityContext:
+            fsGroup: 472
+          terminationGracePeriodSeconds: 30
+          containers:
+            - name: grafana
+              image: ghcr.io/marin-community/grafana:bd1be61@sha256:f417380e72daeca7ed7c4ed134e53ce3db115a2a2468afbeba68408131c96e66
+              imagePullPolicy: IfNotPresent
+              ports:
+                - name: http
+                  containerPort: 8080
+                  protocol: TCP
+              env:
+                - name: PORT
+                  value: "8080"
+                - name: GF_PATHS_DATA
+                  value: /var/lib/grafana-data
+                - name: GF_PATHS_PLUGINS
+                  value: /var/lib/grafana/plugins
+                - name: GF_SERVER_ROOT_URL
+                  value: https://grafana.oa.dev
+                - name: GF_AUTH_JWT_ENABLED
+                  value: "true"
+                - name: GF_AUTH_JWT_HEADER_NAME
+                  value: Cf-Access-Jwt-Assertion
+                - name: GF_AUTH_JWT_JWK_SET_URL
+                  value: https://openathena-ai-pages.cloudflareaccess.com/cdn-cgi/access/certs
+                # The AUD tag of the Access application `Marin Grafana`.
+                - name: GF_AUTH_JWT_EXPECT_CLAIMS
+                  value: '{"aud": ["e371bd8a66eeadce6034e13ad2b540b289c6067604b9ee0af17222bfd15e077b"], "iss": "https://openathena-ai-pages.cloudflareaccess.com"}'
+                - name: GF_AUTH_JWT_EMAIL_CLAIM
+                  value: email
+                - name: GF_AUTH_JWT_USERNAME_CLAIM
+                  value: email
+                - name: GF_AUTH_JWT_AUTO_SIGN_UP
+                  value: "true"
+                - name: MARIN_FINELOG_URL
+                  value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
+                - name: MARIN_IRIS_URL
+                  value: https://iris.oa.dev
+                - name: GF_DATABASE_TYPE
+                  value: postgres
+                - name: GF_DATABASE_HOST
+                  value: marin-postgres-rw.postgres.svc.cluster.local:5432
+                - name: GF_DATABASE_NAME
+                  value: grafana
+                - name: GF_DATABASE_USER
+                  value: grafana
+                - name: GF_DATABASE_SSL_MODE
+                  value: verify-full
+                - name: GF_DATABASE_CA_CERT_PATH
+                  value: /etc/postgres-ca/ca.crt
+                - name: GF_DATABASE_CLIENT_CERT_PATH
+                  value: /etc/postgres-client/tls.crt
+                - name: GF_DATABASE_CLIENT_KEY_PATH
+                  value: /etc/postgres-client/tls.key
+                - name: CF_ACCESS_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-iris-cf-access
+                      key: CF_ACCESS_CLIENT_ID
+                - name: CF_ACCESS_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-iris-cf-access
+                      key: CF_ACCESS_CLIENT_SECRET
+                - name: FINELOG_SIGNING_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-finelog
+                      key: FINELOG_SIGNING_KEY
+                - name: FINELOG_SIGNING_ISSUER
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-finelog
+                      key: FINELOG_SIGNING_ISSUER
+                - name: CW_READ_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-cw-read-token
+                      key: CW_READ_TOKEN
+                - name: COREWEAVE_OBSERVE_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-coreweave-observe
+                      key: COREWEAVE_OBSERVE_TOKEN
+                - name: SLACK_ALERTS_BOT_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-slack-alerts
+                      key: SLACK_ALERTS_BOT_TOKEN
+                      optional: true
+                - name: GRAFANA_EDITOR_EMAILS
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-editors
+                      key: GRAFANA_EDITOR_EMAILS
+                      optional: true
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 2Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              readinessProbe:
+                httpGet:
+                  path: /api/health
+                  port: http
+                initialDelaySeconds: 10
+                periodSeconds: 10
+              livenessProbe:
+                httpGet:
+                  path: /api/health
+                  port: http
+                initialDelaySeconds: 30
+                periodSeconds: 20
+              volumeMounts:
+                - name: grafana-data
+                  mountPath: /var/lib/grafana-data
+                - name: postgres-ca
+                  mountPath: /etc/postgres-ca
+                  readOnly: true
+                - name: postgres-client-tls
+                  mountPath: /etc/postgres-client
+                  readOnly: true
+          volumes:
+            - name: grafana-data
+              emptyDir: {}
+            - name: postgres-ca
+              secret:
+                secretName: marin-internal-ca
+            - name: postgres-client-tls
+              secret:
+                secretName: grafana-postgres-client
+                defaultMode: 0440
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: grafana
+      namespace: grafana
+      labels:
+        app: grafana
+        marin.oa.dev/plane: control-plane
+    spec:
+      type: ClusterIP
+      selector:
+        app: grafana
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http
+          protocol: TCP
+  # Only Cloudflare edge addresses can get to the Ingress, so each request goes
+  # through Cloudflare Access. The list is the same as the live
+  # `iris-hub-cloudflare-only` Middleware (CLOUDFLARE_IP_RANGES in
+  # infra/control-plane/iris_hub.py).
+  - apiVersion: traefik.io/v1alpha1
+    kind: Middleware
+    metadata:
+      name: grafana-cloudflare-only
+      namespace: grafana
+      labels:
+        marin.oa.dev/plane: control-plane
+    spec:
+      ipAllowList:
+        sourceRange:
+          - 173.245.48.0/20
+          - 103.21.244.0/22
+          - 103.22.200.0/22
+          - 103.31.4.0/22
+          - 141.101.64.0/18
+          - 108.162.192.0/18
+          - 190.93.240.0/20
+          - 188.114.96.0/20
+          - 197.234.240.0/22
+          - 198.41.128.0/17
+          - 162.158.0.0/15
+          - 104.16.0.0/13
+          - 104.24.0.0/14
+          - 172.64.0.0/13
+          - 131.0.72.0/22
+          - 2400:cb00::/32
+          - 2606:4700::/32
+          - 2803:f800::/32
+          - 2405:b500::/32
+          - 2405:8100::/32
+          - 2a06:98c0::/29
+          - 2c0f:f248::/32
+  # The DNS-01 issuer gets the certificate before the `grafana` DNS record
+  # points at Traefik.
+  - apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: grafana
+      namespace: grafana
+      labels:
+        app: grafana
+        marin.oa.dev/plane: control-plane
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-dns01-prod
+        traefik.ingress.kubernetes.io/router.middlewares: grafana-grafana-cloudflare-only@kubernetescrd
+    spec:
+      ingressClassName: traefik
+      tls:
+        - hosts:
+            - grafana.oa.dev
+          secretName: grafana-tls
+      rules:
+        - host: grafana.oa.dev
+          http:
+            paths:
+              - path: /
+                pathType: Prefix
+                backend:
+                  service:
+                    name: grafana
+                    port:
+                      name: http
+  # Egress allowlist (the same mechanism as
+  # lib/iris/src/iris/cluster/platforms/k8s/egress_allowlist.py). Cilium blocks
+  # all other egress from the Grafana pod. The Cilium DNS proxy gives REFUSED for
+  # names that are not on the list.
+  # - DNS: the cluster.local patterns let each search-domain candidate get to
+  #   CoreDNS. Each depth needs a pattern because "*" matches one label.
+  # - The Finelog hub and CloudNativePG Postgres cluster are in the cluster, so
+  #   they need endpoint rules. toFQDNs admits only addresses outside the cluster.
+  # - HTTPS: Iris through Cloudflare, the k8s API servers in K8S_CLUSTERS of
+  #   src/config.py, the CoreWeave Prometheus API, W&B, Slack, and the Cloudflare
+  #   Access signing keys (GF_AUTH_JWT_JWK_SET_URL).
+  # toFQDNs admits the IP addresses that DNS gives for these names. Cloudflare
+  # also serves other names from some of these addresses.
+  - apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      name: grafana-egress-allowlist
+      namespace: grafana
+      labels:
+        marin.oa.dev/plane: control-plane
+    spec:
+      endpointSelector:
+        matchLabels:
+          app: grafana
+      egress:
+        - toEndpoints:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: kube-system
+          toPorts:
+            - ports:
+                - port: "53"
+                  protocol: ANY
+              rules:
+                dns:
+                  - matchPattern: "*.cluster.local"
+                  - matchPattern: "*.*.cluster.local"
+                  - matchPattern: "*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.*.*.*.cluster.local"
+                  - matchName: iris.oa.dev
+                  - matchName: 208261-34513e48.k8s.us-east-02a.coreweave.com
+                  - matchName: 208261-d2cd61ed.k8s.us-east-08a.coreweave.com
+                  - matchName: 208261-6670debc.k8s.rno2a.coreweave.com
+                  - matchName: observe.coreweave.com
+                  - matchName: api.wandb.ai
+                  - matchName: slack.com
+                  - matchName: openathena-ai-pages.cloudflareaccess.com
+        - toEndpoints:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: finelog-hub
+                k8s:app: finelog-marin-hub
+          toPorts:
+            - ports:
+                - port: "10001"
+                  protocol: TCP
+        - toEndpoints:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: postgres
+                k8s:cnpg.io/cluster: marin-postgres
+                k8s:cnpg.io/podRole: instance
+          toPorts:
+            - ports:
+                - port: "5432"
+                  protocol: TCP
+        - toFQDNs:
+            - matchName: iris.oa.dev
+            - matchName: 208261-34513e48.k8s.us-east-02a.coreweave.com
+            - matchName: 208261-d2cd61ed.k8s.us-east-08a.coreweave.com
+            - matchName: 208261-6670debc.k8s.rno2a.coreweave.com
+            - matchName: observe.coreweave.com
+            - matchName: api.wandb.ai
+            - matchName: slack.com
+            - matchName: openathena-ai-pages.cloudflareaccess.com
+          toPorts:
+            - ports:
+                - port: "443"
+                  protocol: TCP
