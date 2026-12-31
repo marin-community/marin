@@ -1,0 +1,25 @@
+{
+ "checked": {
+  "release": "open-athena/seed155-marcusm117-proofnet-verified-fuzzed",
+  "revision": "8d6acf38418b5ad6473fa09c41b5cb5e6af02213",
+  "upstream": "marcusm117/ProofNet-Verified@08d4c516eb92d2c1442612a1e5afd5d25d86f4e4+fuzzed:rdolmedo/synth-data@d1498ae96e77276766eb06f653e2a4a7b3d4d9ef",
+  "lean": "Lean (version 4.34.1, x86_64-unknown-linux-gnu, commit 5045d0056413266e57c625dcd7c365b10e377c52, Release)",
+  "mathlib": "d13f23b723b8a846827a245b89c10fc7d3f11612",
+  "method": "experiments/atlas_repair_lean_155/cohort_audit.py: every task's contract compiled as the grader's reference step, with the toolchain taken from the grader image ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb",
+  "audit": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/atlas-repair-lean-155/cohort-audit-3.json",
+  "valid": 67,
+  "rejected": 2
+ },
+ "defects": [
+  {
+   "key": "marcusm117_proofnet_verified_fuzzed:00047",
+   "reason": "malformed_statement",
+   "detail": "Lean reports `error: Function expected at` on the frozen statement's own declaration line `theorem converges_if_cauchy_with_convergent_subseq ... := by`, so the statement does not elaborate."
+  },
+  {
+   "key": "marcusm117_proofnet_verified_fuzzed:00049",
+   "reason": "malformed_statement",
+   "detail": "Lean cannot parse the frozen statement: `error: unexpected token '∈'; expected ','`, reported at `(hlip : ∀ x ∈ U, ∃ C > 0, ∃ ε > 0, ∀ y z ∈ ball x ε, ‖f y - f z‖ ≤ C * ‖y - z‖)`."
+  }
+ ]
+}

@@ -3,6 +3,7 @@
 
 """Shared declaration builder for repaired #155 sources pinned to canonical TaskSpec releases."""
 
+from collections.abc import Mapping
 from dataclasses import replace
 from enum import StrEnum
 
@@ -78,6 +79,30 @@ def validate_population(
         )
 
 
+def require_defects_accounted(
+    source_id: str, *, rows: int, upstream_rows: int | None, defect_keys: Mapping[str, str] | None
+) -> None:
+    """Fail when the declared population still counts a task the release cannot grade.
+
+    A pinned defect is a row the release publishes and cannot grade, so it is one of
+    the rows the declaration's non-sampling reduction drops.
+    """
+    if not defect_keys:
+        return
+    if upstream_rows is None or rows + len(defect_keys) > upstream_rows:
+        raise ValueError(
+            f"{source_id}: the declared {rows:,} rows must exclude its {len(defect_keys)} pinned defective tasks"
+        )
+
+
+def defect_note(defect_keys: Mapping[str, str] | None) -> str:
+    """The note a source records about the tasks it drops as compile-verified source defects."""
+    if not defect_keys:
+        return ""
+    listed = ", ".join(f"{key} ({reason})" for key, reason in sorted(defect_keys.items()))
+    return f" {len(defect_keys)} compile-verified source defects dropped: {listed}."
+
+
 def docker_environment(dockerfile: str) -> EnvironmentRequirements:
     """The shellbox environment for a task whose Dockerfile is installed inline."""
     return EnvironmentRequirements(
@@ -132,8 +157,10 @@ def release(
     upstream_url: str | None = None,
     filter_reason: ReductionReason | None = None,
     manifest_subset_rows: int | None = None,
+    defect_keys: Mapping[str, str] | None = None,
 ):
     validate_population(source_id, rows=rows, upstream_rows=upstream_rows, filter_reason=filter_reason)
+    require_defects_accounted(source_id, rows=rows, upstream_rows=upstream_rows, defect_keys=defect_keys)
     if manifest_subset_rows is not None and manifest_subset_rows <= 0:
         raise ValueError(f"{source_id}: manifest_subset_rows must be positive, got {manifest_subset_rows}")
     provenance = (
@@ -148,6 +175,7 @@ def release(
         repo=repo,
         revision=revision,
         expected_rows=rows,
+        defect_keys=frozenset(defect_keys or ()),
     )
     info = SourceInfo(
         origin=origin,
@@ -164,6 +192,6 @@ def release(
         license_receipt=license_receipt(
             source_id, repo, revision, readme_sha256, license_ids, license_line, resolved_at=resolved_at
         ),
-        notes=f"{notes}{provenance} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
+        notes=f"{notes}{provenance}{defect_note(defect_keys)} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
     )
     return RlDataSource(info=replace(info, dataset=cohort.dataset), config=cohort, pipeline=import_canonical_prebuilt)
