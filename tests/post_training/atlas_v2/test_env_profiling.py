@@ -45,9 +45,11 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
     SandboxSizing,
     SizingBasis,
     UnsizedSandboxError,
+    _probe_sizings,
     embedded_taskcompendium_spec,
     profile_source_environments,
     require_sized_sandboxes,
+    sandbox_snapshot_names,
     sizing_gaps,
     stamp_sandbox_sizing,
 )
@@ -535,3 +537,35 @@ def test_convert_fails_when_no_probe_is_available_for_machine_tasks(
             main_commit_sha="1" * 40,
             stop_after=StageName.CONVERT,
         )
+
+
+def test_a_probe_names_only_the_image_snapshots_it_boots() -> None:
+    """Daytona builds one snapshot per (image, size); a host environment boots none."""
+    pytest.importorskip("daytona")
+    image_task = _grader_task("image-1")
+    host_task = _task(
+        _spec(
+            "host-1",
+            agent_environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="s3://bucket/lock"
+            ),
+            grader_environment_=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="s3://bucket/grader.lock"
+            ),
+        )
+    )
+    sizing = SandboxSizing(
+        resources=ResourcePoint(cpus=1, memory_mb=2048, storage_mb=2048),
+        network=NetworkPolicy.DENY,
+        offline_after_setup=False,
+        startup_timeout=60.0,
+        turn_timeout=60.0,
+    )
+    stamped = stamp_sandbox_sizing(image_task, _probe_sizings(SandboxRole.GRADER, sizing, None))
+    names = sandbox_snapshot_names(ProbeRequest(role=SandboxRole.GRADER, tasks=(stamped,), sizing=sizing))
+
+    assert names, "an image-backed grader boots a named snapshot"
+    assert all(name.startswith("shellbox-") for name in names)
+
+    host_stamped = stamp_sandbox_sizing(host_task, _probe_sizings(SandboxRole.GRADER, sizing, None))
+    assert sandbox_snapshot_names(ProbeRequest(role=SandboxRole.GRADER, tasks=(host_stamped,), sizing=sizing)) == ()
