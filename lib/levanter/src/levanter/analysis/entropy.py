@@ -11,13 +11,13 @@ import haliax as hax
 import haliax.nn as hnn
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import named_call
 from jaxtyping import PyTree
 
 import levanter.tracker
 from levanter.callbacks import StepInfo
 from levanter.data.loader import DataLoader
 from levanter.tracker.histogram import SummaryStats
+from levanter.utils.profiling import named_call
 
 B = TypeVar("B")
 

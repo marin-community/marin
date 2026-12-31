@@ -15,7 +15,7 @@ from finelog.client import FlushResult
 from rigging import telemetry
 from rigging.telemetry.probes import nccl_ras
 from rigging.telemetry.probes.nccl_client import NCCL_RAS_ENABLE_ENV
-from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload
+from rigging.testing import RecordingTelemetryTransport, nccl_ras_payload, use_telemetry_transport
 
 from levanter.callbacks import ProgressEvent
 from levanter.callbacks.progress_watchdog import ProgressTimeout
@@ -62,7 +62,7 @@ def writer() -> _RecordingWriter:
 def exported(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(
         endpoint="http://finelog/v1/telemetry",
         service="levanter",

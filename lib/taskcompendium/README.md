@@ -181,6 +181,10 @@ The caller selects a Shellbox factory; shared runtime preparation checks that it
 can satisfy the requirements and binds the image or lock-backed dependencies.
 Agent and grader requirements remain separate. Conversation-only tasks need no
 command semantics, and missing packaging never implies simulation.
+`required_backend` pins the machine whose environment declares it: SkyRL replaces
+that machine's default template with `task_machine_by_backend[backend]`, and the
+machine refuses any factory of another backend. A declaration on one machine
+leaves the other machine's template and factory choice unchanged.
 
 | Field | Meaning |
 | --- | --- |
@@ -188,8 +192,9 @@ command semantics, and missing packaging never implies simulation.
 | `command_semantics` | `LINUX_PROCESS` for native execution, `SHELL_SIMULATOR` for the simulated command language and virtual filesystem, or `None` when no shell execution is required. |
 | `docker_image` | Optional immutable image reference, such as `registry/project@sha256:<64 lowercase hex digits>`. Tags alone are rejected. |
 | `docker_build` | Optional `DockerBuildContext(files=...)` containing inline regular files relative to the build-context root, including `Dockerfile`. Backends that support builds build it when they create the machine. |
+| `required_backend` | Optional Shellbox backend name, such as `local` or `docker`. A machine whose environment declares it refuses any factory of another backend. |
 | `working_directory` | Optional normalized absolute POSIX path for the main workspace. Omission declares no required working directory. |
-| `setup_commands` | Ordered commands required to establish the initial workspace. |
+| `setup_commands` | Ordered scripts required to establish the initial workspace. Each runs through `/bin/bash` when the machine has it, else through `/bin/sh`. |
 | `environment_variables` | String values required in the worker or grading machine environment. |
 | `tool_providers` | Mapping from a task-local provider instance name to a required action interface and initial state. |
 | `packages_lock` | Storage URL of an artifact-backed, hash-pinned Python requirements lock. Current runtime preparation supports these through Shellbox local. |
@@ -356,7 +361,7 @@ A `ScriptGrader` declares:
 | --- | --- |
 | `argv`, `cwd`, `env` | The grader command, its working directory (default `/app`; `None` keeps the machine's own, such as an image's `WORKDIR`), and added environment variables. |
 | `placement` | Where the command runs: `AgentMachine()` or `GraderMachine(environment, collect, artifacts)`. |
-| `answer_path` | Where the extracted answer is written (default `/app/answer.txt`): text as text, JSON as JSON, and a final action as the final assistant message's JSON. |
+| `answer_path` | Where the answer file is written (default `/app/answer.txt`): the attempt's captured file at that path when the agent wrote one, otherwise the extracted answer, as text, JSON, or a final action's final message as JSON. |
 | `conversation_path` | Where the conversation is written as OpenAI-style chat messages in JSON (default `/tests/conversation.json`). |
 | `reward` | `StdoutReward` (default), `ExitCodeReward`, or `FileReward`. |
 | `empty_output` | `ZERO` rejects an empty extracted answer; `GRADE` passes it to the script. |
@@ -369,7 +374,7 @@ A grader placement is one of two models in `taskcompendium.models`:
 
 | `kind` | Class | Grading machine |
 | --- | --- | --- |
-| `agent_machine` | `AgentMachine` | The agent's machine, after the harness ends. The grader sees every file and change the agent left, and the machine's network policy applies. Verifier resources, the conversation and the extracted answer are staged as root, and `/logs/verifier` is emptied, before the command runs. |
+| `agent_machine` | `AgentMachine` | The agent's machine, after the harness ends. The grader sees every file and change the agent left, and the machine's network policy applies. Verifier resources, the conversation and the answer file are staged as root, and `/logs/verifier` is emptied, before the command runs. |
 | `grader_machine` | `GraderMachine` | A fresh machine built from `environment`. Agent state reaches it only through captured `output_paths`, `collect` commands run as root on the agent's machine, each within its `timeout` and the grader's limit, and `artifacts` copied from the agent's machine with exclusions and a missing-file policy. |
 
 `RewardFileFormat.VERDICT_JSON` reads Verifyit's structured `reward`, `status`
@@ -415,6 +420,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 | Format | `kind` | Extracts | Answer types |
 | --- | --- | --- | --- |
 | `PlainText` | `plain_text` | The whole final message | `text`, `number` |
+| `StatedFormat` | `stated_format` | The whole final message; the task's own text sets the answer format, so no instruction is appended | `text`, `number` |
 | `Boxed` | `boxed` | The content of the last `\boxed{...}`, else the whole final message | `text`, `number` |
 | `JsonAnswer` | `json_answer` | The nonempty string `answer` field of a JSON object, or a JSON number for a `number` task | `text`, `number` |
 | `JsonValueAnswer` | `json_value` | The whole final message as one JSON value | `json` |

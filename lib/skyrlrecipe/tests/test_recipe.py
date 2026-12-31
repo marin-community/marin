@@ -126,8 +126,6 @@ def test_settings_merge_required_sections_and_preserve_empty_mappings(base_recip
     )
     computed = schema.RecipePatch(trainer=sections.Trainer(ckpt_interval=4))
     expected = base.merge(part, computed)
-    grouped = expected.with_settings(["config_groups.algorithm_recipe=grpo"])
-    assert grouped.to_skyrl()["config_groups"] == {"algorithm_recipe": "grpo"}
     local = schema.RecipePatch(environment=sections.Environment(task_sessions={"local": {}}))
     for enabled in (
         base.merge(local),

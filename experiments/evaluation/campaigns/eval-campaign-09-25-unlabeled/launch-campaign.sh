@@ -22,7 +22,7 @@ Options:
   --help             Show this help.
 
 Environment:
-  MARIN_DIR, FEDERATED_CLUSTER, PRIORITY, HF_TOKEN
+  MARIN_DIR, FEDERATED_CLUSTER, PRIORITY, RIGGING_SECRETS_DIR
 EOF
 }
 

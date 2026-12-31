@@ -13,6 +13,7 @@ import httpx
 import pytest
 from experiments.taskforge import run_taskforge
 from iris.cluster.types import JobName
+from rigging.secrets import resolve_secret_spec
 from rolloutengine.test_support import arithmetic_task
 from shellbox.image import RegistryImage
 from shellbox.machine import HostImage, MachineSpec, PackageSpec, UnsupportedMachineSpec
@@ -81,10 +82,13 @@ def test_empty_prefix_fails_instead_of_reporting_a_successful_empty_run(tmp_path
         inputs(str(tmp_path))
 
 
-def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    values = {key: f"value-of-{key}-0123456789" for key in run_taskforge.SECRETS}
-    for key, value in {**values, "GLM_RELAY_JOB": "/me/relay"}.items():
-        monkeypatch.setenv(key, value)
+def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    values = {key: f"value-of-{key}-0123456789" for key in ("GLM_API_KEY", "PARALLEL_API_KEY")}
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    for key, value in values.items():
+        (tmp_path / key).write_text(value)
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GLM_RELAY_JOB", "/me/relay")
     monkeypatch.delenv("GLM_BASE_URL", raising=False)
     commands: list[list[str]] = []
     monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
@@ -96,13 +100,44 @@ def test_launcher_passes_secrets_by_reference_only(monkeypatch: pytest.MonkeyPat
     for command in commands:
         assert not [arg for arg in command for value in values.values() if value in arg]
         secrets = {command[i + 1]: command[i + 2] for i, arg in enumerate(command) if arg == "--secret"}
-        assert secrets == {key: f"env:{key}" for key in values}
+        assert {key: resolve_secret_spec(ref).value for key, ref in secrets.items()} == values
         assert command[command.index("GLM_RELAY_JOB") + 1] == "/me/relay"
+
+
+def test_launcher_supports_openbao_secret_refs_without_local_secrets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "empty"))
+    for key in ("GLM_API_KEY", "PARALLEL_API_KEY", "GLM_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GLM_RELAY_JOB", "/me/relay")
+    commands: list[list[str]] = []
+    monkeypatch.setattr(run_taskforge.subprocess, "run", lambda command, **_: commands.append(command))
+    argv = [
+        "launcher",
+        "--arm",
+        "S",
+        "--drivers",
+        "1",
+        "--concurrency",
+        "4",
+        "--cpu",
+        "8",
+        "--secret-ref",
+        "secret/tasks/users/me/glm",
+    ]
+    argv += [item for name in ("inputs", "output", "policy", "job-prefix") for item in (f"--{name}", "test")]
+    monkeypatch.setattr(sys, "argv", argv)
+    run_taskforge.main()
+    assert len(commands) == 1
+    assert "--secret" not in commands[0]
+    assert commands[0][commands[0].index("--secret-behavior") + 1] == "isolate"
+    assert commands[0][commands[0].index("--secret-ref") + 1] == "secret/tasks/users/me/glm"
 
 
 @pytest.mark.parametrize("drivers,span", [(7, None), (32, "24:32"), (64, "48:64")])
 def test_launcher_bucket_coverage(monkeypatch: pytest.MonkeyPatch, drivers: int, span: str | None) -> None:
-    for key in ("CW_KEY_ID", "CW_KEY_SECRET", "GLM_API_KEY", "GLM_BASE_URL"):
+    for key in ("GLM_API_KEY", "GLM_BASE_URL"):
         monkeypatch.setenv(key, "fake")
     monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
     commands: list[list[str]] = []

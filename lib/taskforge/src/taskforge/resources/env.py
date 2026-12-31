@@ -174,7 +174,7 @@ class ShellboxEnv(_RecordedEnv):
     @override
     async def run(self, cmd: str, *, timeout: float) -> CommandResult:
         started = time.monotonic()
-        command = Command(("sh", "-c", cmd), timeout=timeout, timeout_in_guest=True)
+        command = Command(("sh", "-c", cmd), timeout=timeout)
         async with self._operation():
             result = await self.machine.run(command)
         elapsed = time.monotonic() - started

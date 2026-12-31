@@ -20,7 +20,7 @@ from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import AgentMachine, FileReward, NoGrader, ScriptGrader, TaskSpec
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.resources import write_resources
 
 from experiments.evaluation.benchmarks.harbor import image_lock
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
@@ -56,12 +56,7 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
         raise ValueError(f"Expected a released SWESmith task wrapper: {task.id}")
     with TemporaryDirectory(prefix="swesmith-package-") as directory:
         package = Path(directory) / "task"
-        for resource in task.resources.verifier:
-            path = package / resource.path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(resource_bytes(resource))
-            if resource.mode is not None:
-                path.chmod(int(resource.mode, 8))
+        write_resources(task.resources.verifier, package)
         lock = json.loads((package / _PI_LOCK).read_text())
         if lock.get("packages", {}).get(_PI_LOCK_PACKAGE, {}).get("version") != SWESMITH_PI_VERSION:
             raise ValueError(f"SWESmith package does not lock Pi {SWESMITH_PI_VERSION}: {task.id}")

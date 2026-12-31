@@ -14,7 +14,7 @@ from typing import Literal
 
 from fray.types import ResourceConfig
 from levanter.checkpoint import discover_checkpoint_candidates
-from levanter.grug.grug_moe import ShadowExperts
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
 from levanter.infra.cli_helpers import get_git_commit
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply
 from marin.execution.remote import remote
@@ -67,6 +67,7 @@ class MochiSFT:
     tokenizer_uri: str
     tokenizer_revision: str
     checkpoints: Literal["periodic", "final", "none"]
+    overflow_rounds: OverflowRounds | None = None
     stop_after_steps: int | None = None
     eval_every: int = 0
     expert_placement: ExpertPlacement | None = None
@@ -74,6 +75,8 @@ class MochiSFT:
     """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
     updates: int | None = None
     """The schedule length on ``prepared_data``, which defines no epoch."""
+    expert_bank_lr_multiplier: float = 1.0
+    """Scales ``muon_lr`` for the routed expert banks only."""
 
     def trained(
         self,
@@ -132,6 +135,7 @@ class MochiSFT:
             router_bias_mode=self.router_bias_mode,
             capacity_factor=self.capacity_factor,
             shadow_experts=self.shadow_experts,
+            overflow_rounds=self.overflow_rounds,
             stop_after_steps=self.stop_after_steps,
             eval_every=self.eval_every,
             expert_placement=self.expert_placement,
@@ -140,6 +144,7 @@ class MochiSFT:
             checkpoints=self.checkpoints,
             prepared_data=self.prepared_data,
             updates=self.updates,
+            expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
         )
         if prefix is None:
             return step
@@ -220,12 +225,18 @@ def _export_final_sft(
     # Export identity omits the training-only shadow option.
     model = sft_model_config(capacity_factor, None)
     destination = StoragePath(output) / relative_path
-    config = CpuExportConfig(
-        final.path, digest(final.metadata), model, str(destination), source_revision, read_host_budget_bytes
-    )
     with TemporaryDirectory() as directory:
         metadata = Path(directory)
-        write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        generation_config = write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        config = CpuExportConfig(
+            checkpoint=final.path,
+            metadata_digest=digest(final.metadata),
+            model=model,
+            destination=str(destination),
+            source_revision=source_revision,
+            generation_config=generation_config,
+            read_host_budget_bytes=read_host_budget_bytes,
+        )
         export(config, accept_completed=True)
         for path in metadata.rglob("*"):
             relative = path.relative_to(metadata)

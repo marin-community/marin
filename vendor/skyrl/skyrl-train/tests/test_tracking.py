@@ -1,7 +1,6 @@
 """Tracker cleanup preserves the workload result when final uploads time out."""
 
 import os
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -15,6 +14,7 @@ from omegaconf import OmegaConf
 os.environ["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] = "0"
 
 import ray
+from skyrl_train import trainer as trainer_module
 from skyrl_train.entrypoints import main_base
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.entrypoints.main_base import BasePPOExp
@@ -174,27 +174,83 @@ def test_attempt_metadata_uses_the_original_tokenizer_source(tmp_path):
         )
 
 
-def test_failed_training_keeps_attempt_timing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("watchdog_timeout", [300, None], ids=["enabled", "disabled"])
+def test_training_exit_renews_watchdog_for_records_and_timing(tmp_path, monkeypatch, watchdog_timeout):
+    events = []
     times = iter((100.0, 125.0))
     monkeypatch.setattr(main_base, "time", SimpleNamespace(monotonic=lambda: next(times)))
-    failure = RuntimeError("training failed")
-
-    async def train():
-        raise failure
-
-    async def shutdown():
-        pass
-
-    trainer = SimpleNamespace(train=train, shutdown=shutdown, evaluation_wall_time=7.0)
     config = OmegaConf.create(
         {
-            "trainer": {"export_path": str(tmp_path)},
-            "runtime": {"run_id": "native-run", "attempt_id": "native-attempt"},
+            "trainer": {"export_path": str(tmp_path), "project_name": "test", "run_name": "run", "logger": ["records"]},
+            "runtime": {"run_id": "run", "attempt_id": "attempt"},
         }
     )
-    experiment = SimpleNamespace(cfg=config, get_tracker=nullcontext, _setup_trainer=lambda tracker: trainer)
-    with pytest.raises(RuntimeError) as raised:
+    trainer = trainer_module.RayPPOTrainer.__new__(trainer_module.RayPPOTrainer)
+    trainer.evaluation_wall_time = 7.0
+
+    async def train():
+        raise RuntimeError("training failed")
+
+    async def drain():
+        events.append("drain")
+
+    async def close_context():
+        events.append("context")
+
+    async def teardown():
+        events.append("teardown")
+
+    def timer(timeout, callback):
+        return SimpleNamespace(
+            start=lambda: events.append(("arm", timeout)),
+            cancel=lambda: events.append(("cancel", timeout)),
+            join=lambda: None,
+        )
+
+    trainer._shutdown_started = False
+    trainer._shutdown_watchdog_timeout = watchdog_timeout
+    trainer.train = train
+    trainer._drain_checkpoint_upload = drain
+    trainer.context = SimpleNamespace(close=close_context)
+    trainer._teardown = teardown
+    monkeypatch.setattr(trainer_module, "threading", SimpleNamespace(Timer=timer))
+    experiment = SimpleNamespace(
+        cfg=config,
+        rollout_metadata=None,
+        _setup_trainer=lambda _: trainer,
+        _shutdown_watchdog_timeout=watchdog_timeout,
+    )
+    tracker = BasePPOExp.get_tracker(experiment)
+    experiment.get_tracker = lambda: tracker
+    store = tracker.logger["records"].store
+    close = store.close
+
+    def close_records():
+        events.append("close")
+        close()
+
+    monkeypatch.setattr(store, "close", close_records)
+    write_attempt = main_base.write_attempt
+
+    def save_timing(export_root, attempt):
+        events.append("timing")
+        write_attempt(export_root, attempt)
+
+    monkeypatch.setattr(main_base, "write_attempt", save_timing)
+    with pytest.raises(RuntimeError, match="training failed"):
         BasePPOExp._run(experiment)
-    assert raised.value is failure
-    assert (attempt := read_attempt(str(tmp_path), "native-attempt")) is not None
-    assert attempt.elapsed_excluding_eval_seconds == 18.0
+    cleanup = ["drain", "context", "teardown"]
+    finalization = ["close", "timing"]
+    if watchdog_timeout is None:
+        assert events == [*cleanup, *finalization]
+    else:
+        assert events == [
+            ("arm", 300),
+            *cleanup,
+            ("cancel", 300),
+            ("arm", 120),
+            *finalization,
+            ("cancel", 120),
+        ]
+    attempt = read_attempt(str(tmp_path), "attempt")
+    assert attempt is not None and attempt.elapsed_excluding_eval_seconds == 18.0

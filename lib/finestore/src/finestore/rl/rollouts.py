@@ -42,6 +42,7 @@ class GradeFailure(StrEnum):
     EXECUTION = "execution"
     GRADER_EXIT = "grader_exit"
     GRADER_TIMEOUT = "grader_timeout"
+    VERIFIER_DEADLINE = "verifier_deadline"
 
 
 class GradeVerdict(StrEnum):

@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import os
+import socket
 import sys
 import tarfile
 import tomllib
@@ -17,6 +18,7 @@ import httpx
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.http_service import HttpRequest, HttpResponse, serve_http
 from shellbox.image import DockerBuildContext
 from shellbox.machine import (
     Backend,
@@ -51,6 +53,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     AssistantToolCalls,
     ConversationInput,
@@ -78,7 +81,15 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
-from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
+from taskcompendium.runtime import grading as grading_runtime
+from taskcompendium.runtime.grading import (
+    SPEC_PATH,
+    STAGING_ARCHIVE,
+    _relay_script_judge,
+    grade_empty_in_sandbox,
+    grade_in_agent_machine,
+    grade_in_sandbox,
+)
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import CONTROL_PATH, OUTPUT_PATH
@@ -285,7 +296,9 @@ class LocalGradingMachine(ShellboxProcessMachine):
         return self.root / path.lstrip("/")
 
     def local_arguments(self, arguments) -> list[str]:
-        return [str(self.local(value)) if value.startswith("/") else value for value in arguments]
+        # The program is the host's; absolute paths among its arguments are under the machine root.
+        program, *rest = arguments
+        return [program, *(str(self.local(value)) if value.startswith("/") else value for value in rest)]
 
     async def upload(self, source: Path, target: str):
         path = self.local(target)
@@ -343,7 +356,7 @@ class LocalGradingMachine(ShellboxProcessMachine):
                     spec_path.write_text(render_spec(replace(spec, workspace=str(self.local("/app")))))
                 argv.extend(("--logs-dir", str(self.local("/logs/verifier"))))
         else:
-            assert program in {"bash", "sh"}, command.argv
+            assert program in {"bash", "sh", "/bin/sh"}, command.argv
         process = await asyncio.create_subprocess_exec(
             *argv,
             cwd=self.local(command.cwd or self.workdir),
@@ -870,6 +883,89 @@ def test_nemo_import_accepts_untyped_source_messages_and_checks_actions():
     assert task.context.events[-1].content == data["responses_create_params"]["input"][-1]["content"]
 
 
+ANSWER_FILE = "/app/answer.txt"
+
+
+def answer_file_task(shell_task: TaskSpec, expected: str) -> TaskSpec:
+    """A text task whose script grader reads the file the prompt tells the agent to write."""
+    return TaskSpec.model_validate(
+        shell_task.model_copy(
+            update={
+                "answer_type": AnswerType.TEXT,
+                "output_paths": (ANSWER_FILE,),
+                "grader": ScriptGrader(
+                    argv=("sh", "-c", f'test "$(cat answer.txt)" = {expected}'),
+                    placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+                    reward=ExitCodeReward(),
+                ),
+            }
+        ).model_dump()
+    )
+
+
+def saved_message(task: TaskSpec, message: str) -> GradingAttempt:
+    return GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=message)))
+    )
+
+
+@pytest.mark.parametrize(
+    "task_answer, files, message, reward",
+    [
+        (
+            "captured-file-answer",
+            {ANSWER_FILE: b"captured-file-answer\n"},
+            "Saved the answer to /app/answer.txt",
+            1.0,
+        ),
+        ("captured-file-answer", {ANSWER_FILE: b"wrong answer\n"}, "captured-file-answer", 0.0),
+        ("final-message-answer", {}, "final-message-answer", 1.0),
+    ],
+    ids=["captured-file-wins", "file-failure-is-not-rescued", "message-fallback"],
+)
+@pytest.mark.asyncio
+async def test_script_grader_prefers_the_captured_answer_file_and_falls_back_to_the_message(
+    shell_task, tmp_path, task_answer, files, message, reward
+):
+    task = answer_file_task(shell_task, task_answer)
+    attempt = replace(saved_message(task, message), files=files)
+
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error
+
+
+@pytest.mark.asyncio
+async def test_script_grader_fails_closed_without_a_file_or_a_gradeable_message(shell_task, tmp_path):
+    task = answer_file_task(shell_task, "captured-file-answer")
+    attempt = saved_message(task, " \n")
+
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_agent_machine_script_grader_stages_the_captured_answer_file(shell_task, tmp_path):
+    task = answer_file_task(shell_task, "captured-file-answer")
+    grader = task.grader
+    assert isinstance(grader, ScriptGrader)
+    task = TaskSpec.model_validate(
+        task.model_copy(update={"grader": grader.model_copy(update={"placement": AgentMachine()})}).model_dump()
+    )
+    task_machine = LocalGradingMachine(root=tmp_path, workdir="/app", env={})
+    task_machine.local(ANSWER_FILE).parent.mkdir(parents=True, exist_ok=True)
+    task_machine.local(ANSWER_FILE).write_bytes(b"stale answer\n")
+    attempt = replace(
+        saved_message(task, "Saved the answer to /app/answer.txt"),
+        files={ANSWER_FILE: b"captured-file-answer\n"},
+    )
+
+    result = await grade_in_agent_machine(task, attempt, task_machine)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+
+
 @pytest.mark.asyncio
 async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task, tmp_path):
     grader = ScriptGrader(
@@ -894,3 +990,75 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
         GRADER_MACHINE,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+
+
+@pytest.mark.asyncio
+async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_responses(tmp_path, monkeypatch):
+    def free_port() -> int:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    upstream_port = free_port()
+    received: list[tuple[str, dict]] = []
+
+    async def upstream(request: HttpRequest) -> HttpResponse:
+        received.append((request.path, json.loads(request.body)))
+        return HttpResponse(200, b'{"ok":true}')
+
+    machine = LocalGradingMachine(root=tmp_path, workdir="/")
+    async with (
+        asyncio.TaskGroup() as services,
+        serve_http(machine, upstream, task_group=services, port=upstream_port) as upstream_url,
+    ):
+        relay_port = free_port()
+        monkeypatch.setattr(grading_runtime, "JUDGE_RELAY_PORT", relay_port)
+        connection = JudgeConnection(
+            upstream_url + "/v1",
+            "secret-key",
+            extra_body={"provider": {"only": ["fireworks"], "allow_fallbacks": False}, "reasoning_effort": "low"},
+        )
+        async with (
+            _relay_script_judge(machine, connection, request_timeout=10),
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            relay_url = f"http://127.0.0.1:{relay_port}/v1"
+            chat = await client.post(
+                f"{relay_url}/chat/completions",
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning_effort": "high",
+                    "reasoning": {"max_tokens": 2000},
+                    "messages": [],
+                },
+            )
+            responses = await client.post(
+                f"{relay_url}/responses",
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"},
+                    "input": "grade this",
+                },
+            )
+            assert (chat.status_code, responses.status_code) == (200, 200)
+
+    assert received == [
+        (
+            "/v1/chat/completions",
+            {
+                "model": "meta/muse-spark-open",
+                "reasoning_effort": "low",
+                "messages": [],
+                "provider": {"only": ["fireworks"], "allow_fallbacks": False},
+            },
+        ),
+        (
+            "/v1/responses",
+            {
+                "model": "meta/muse-spark-open",
+                "reasoning": {"effort": "low", "summary": "auto"},
+                "input": "grade this",
+                "provider": {"only": ["fireworks"], "allow_fallbacks": False},
+            },
+        ),
+    ]

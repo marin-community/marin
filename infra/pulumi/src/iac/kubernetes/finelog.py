@@ -12,6 +12,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from shlex import quote
+from typing import Any
 
 import pulumi
 import pulumi_command as command
@@ -29,7 +30,9 @@ from finelog.deploy.config import (
     k8s_cache_pvc_name,
     k8s_env_secret_name,
 )
+from iris.cluster.platforms.k8s.network_manifests import normalize_source
 from rigging.provenance import Provenance
+from rigging.secrets import SECRETS_DIR
 
 CACHE_MOUNT_PATH = CACHE_DIR
 CACHE_VOLUME_NAME = "cache"
@@ -40,6 +43,9 @@ NODE_ARCH = "amd64"
 PROBE_FAILURE_THRESHOLD = 3
 PROBE_TIMEOUT = 15
 REVISION_HISTORY_LIMIT = 10
+SECRETS_FILE_MODE = 0o440
+SECRETS_MOUNT_PATH = str(SECRETS_DIR)
+SECRETS_VOLUME_NAME = "rigging-secrets"
 VERIFY_COMMAND = "uv run --frozen --package marin-finelog finelog deploy verify"
 
 
@@ -73,6 +79,8 @@ class FinelogResourceArgs:
     pvc: k8s.core.v1.PersistentVolumeClaimInitArgs | None
     deployment: k8s.apps.v1.DeploymentInitArgs
     service: k8s.core.v1.ServiceInitArgs
+    ingress_middleware: dict[str, Any] | None = None
+    ingress: k8s.networking.v1.IngressInitArgs | None = None
 
 
 def _container_env(config: FinelogConfig) -> list[k8s.core.v1.EnvVarArgs]:
@@ -157,6 +165,31 @@ def finelog_resource_args(args: FinelogServerArgs, image_ref: pulumi.Input[str])
         namespace=deployment.namespace,
         labels=labels,
     )
+    volume_mounts = [
+        k8s.core.v1.VolumeMountArgs(
+            name=CACHE_VOLUME_NAME,
+            mount_path=CACHE_MOUNT_PATH,
+        )
+    ]
+    volumes = [cache_volume]
+    if deployment.secrets_volume_secret_name is not None:
+        volumes.append(
+            k8s.core.v1.VolumeArgs(
+                name=SECRETS_VOLUME_NAME,
+                secret=k8s.core.v1.SecretVolumeSourceArgs(
+                    secret_name=deployment.secrets_volume_secret_name,
+                    default_mode=SECRETS_FILE_MODE,
+                ),
+            )
+        )
+        volume_mounts.append(
+            k8s.core.v1.VolumeMountArgs(
+                name=SECRETS_VOLUME_NAME,
+                mount_path=SECRETS_MOUNT_PATH,
+                read_only=True,
+            )
+        )
+
     health_action = k8s.core.v1.HTTPGetActionArgs(path=HEALTH_PATH, port=config.port)
     container = k8s.core.v1.ContainerArgs(
         name=K8S_CONTAINER_NAME,
@@ -174,12 +207,7 @@ def finelog_resource_args(args: FinelogServerArgs, image_ref: pulumi.Input[str])
             if args.env_secret_name
             else None
         ),
-        volume_mounts=[
-            k8s.core.v1.VolumeMountArgs(
-                name=CACHE_VOLUME_NAME,
-                mount_path=CACHE_MOUNT_PATH,
-            )
-        ],
+        volume_mounts=volume_mounts,
         resources=k8s.core.v1.ResourceRequirementsArgs(
             requests=resource_requests,
             limits=resource_limits,
@@ -206,15 +234,97 @@ def finelog_resource_args(args: FinelogServerArgs, image_ref: pulumi.Input[str])
             failure_threshold=PROBE_FAILURE_THRESHOLD,
         ),
     )
+    pod_node_selector = {"kubernetes.io/arch": NODE_ARCH, **dict(deployment.node_selector)}
+    tolerations = (
+        [
+            k8s.core.v1.TolerationArgs(
+                key=toleration.key,
+                operator=toleration.operator,
+                value=toleration.value or None,
+                effect=toleration.effect,
+            )
+            for toleration in deployment.tolerations
+        ]
+        if deployment.tolerations
+        else None
+    )
     pod_spec = k8s.core.v1.PodSpecArgs(
         # Native dependencies and rollback images are not uniformly multi-architecture.
-        node_selector={"kubernetes.io/arch": NODE_ARCH},
+        node_selector=pod_node_selector,
+        tolerations=tolerations,
         # The image runs as UID/GID 1000; fsGroup makes the mounted cache writable.
         security_context=k8s.core.v1.PodSecurityContextArgs(fs_group=FINELOG_USER_ID),
         priority_class_name=deployment.priority_class_name,
         containers=[container],
-        volumes=[cache_volume],
+        volumes=volumes,
     )
+
+    ingress_middleware: dict[str, Any] | None = None
+    ingress: k8s.networking.v1.IngressInitArgs | None = None
+    if deployment.ingress is not None:
+        ingress_cfg = deployment.ingress
+        ingress_annotations: dict[str, str] = {}
+        if ingress_cfg.allow_source_ranges:
+            middleware_name = f"{config.name}-ipallowlist"
+            ingress_middleware = {
+                "apiVersion": "traefik.io/v1alpha1",
+                "kind": "Middleware",
+                "metadata": {
+                    "name": middleware_name,
+                    "namespace": deployment.namespace,
+                    "labels": labels,
+                },
+                "spec": {
+                    "ipAllowList": {
+                        "sourceRange": [normalize_source(source) for source in ingress_cfg.allow_source_ranges],
+                    }
+                },
+            }
+            ingress_annotations["traefik.ingress.kubernetes.io/router.middlewares"] = (
+                f"{deployment.namespace}-{middleware_name}@kubernetescrd"
+            )
+        if ingress_cfg.cluster_issuer:
+            ingress_annotations["cert-manager.io/cluster-issuer"] = ingress_cfg.cluster_issuer
+        ingress = k8s.networking.v1.IngressInitArgs(
+            metadata=k8s.meta.v1.ObjectMetaArgs(
+                name=config.name,
+                namespace=deployment.namespace,
+                labels=labels,
+                annotations=ingress_annotations or None,
+            ),
+            spec=k8s.networking.v1.IngressSpecArgs(
+                ingress_class_name=ingress_cfg.ingress_class,
+                rules=[
+                    k8s.networking.v1.IngressRuleArgs(
+                        host=ingress_cfg.host,
+                        http=k8s.networking.v1.HTTPIngressRuleValueArgs(
+                            paths=[
+                                k8s.networking.v1.HTTPIngressPathArgs(
+                                    path="/",
+                                    path_type="Prefix",
+                                    backend=k8s.networking.v1.IngressBackendArgs(
+                                        service=k8s.networking.v1.IngressServiceBackendArgs(
+                                            name=config.name,
+                                            port=k8s.networking.v1.ServiceBackendPortArgs(number=config.port),
+                                        )
+                                    ),
+                                )
+                            ]
+                        ),
+                    )
+                ],
+                tls=(
+                    [
+                        k8s.networking.v1.IngressTLSArgs(
+                            hosts=[ingress_cfg.host],
+                            secret_name=ingress_cfg.tls_secret,
+                        )
+                    ]
+                    if ingress_cfg.tls_secret
+                    else None
+                ),
+            ),
+        )
 
     return FinelogResourceArgs(
         pvc=pvc,
@@ -252,6 +362,8 @@ def finelog_resource_args(args: FinelogServerArgs, image_ref: pulumi.Input[str])
                 ],
             ),
         ),
+        ingress_middleware=ingress_middleware,
+        ingress=ingress,
     )
 
 
@@ -348,7 +460,7 @@ class FinelogServer(pulumi.ComponentResource):
             triggers=[image.ref, args.source_revision.tree_hash],
             opts=pulumi.ResourceOptions(parent=self, depends_on=[deployment]),
         )
-        k8s.core.v1.Service(
+        service = k8s.core.v1.Service(
             "service",
             args=resources.service,
             opts=child_options(
@@ -359,6 +471,24 @@ class FinelogServer(pulumi.ComponentResource):
                 ignore_changes=["spec.clusterIP", "spec.clusterIPs"],
             ),
         )
+        ingress_deps: list[pulumi.Resource] = [service]
+        if resources.ingress_middleware is not None:
+            mw = resources.ingress_middleware
+            middleware = k8s.apiextensions.CustomResource(
+                "ingress-ipallowlist",
+                api_version=mw["apiVersion"],
+                kind=mw["kind"],
+                metadata=mw["metadata"],
+                spec=mw["spec"],
+                opts=child_options(f"{namespace}/{mw['metadata']['name']}", depends_on=[service]),
+            )
+            ingress_deps.append(middleware)
+        if resources.ingress is not None:
+            k8s.networking.v1.Ingress(
+                "ingress",
+                args=resources.ingress,
+                opts=child_options(f"{namespace}/{config.name}", depends_on=ingress_deps),
+            )
 
         self.image_ref = image.ref
         self.namespace = pulumi.Output.from_input(namespace)

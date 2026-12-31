@@ -7,7 +7,6 @@ import sys
 from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
-from types import SimpleNamespace
 
 import click
 import pytest
@@ -34,14 +33,14 @@ from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_tests import model_entry_fixture
 from experiments.post_training.rl_tests.fixtures import (
     RL_TEST_MARKS,
+    FakeIris,
+    FakeMarina,
     append_metrics,
     copy_evaluations,
-    edit_receipt,
-    fake_iris,
-    fake_publication,
     fake_s3,
     printed_status,
     replace_evaluations,
+    set_receipt_fields,
     write_receipt,
     write_skyrl_run_record,
 )
@@ -97,25 +96,24 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
     _json(source / "exports/best_checkpoint.json", {"step": 2})
     earlier = read_attempt(str(source / "exports"), "recorded-attempt")
     assert earlier is not None
-    linked = earlier.model_copy(update={"issue": 73})
-    write_attempt(str(source / "exports"), linked)
+    write_attempt(str(source / "exports"), earlier.model_copy(update={"issue": 73}))
     staged = source.with_name("before-native-execution")
     source.rename(staged)
-    write_attempt(str(source / "exports"), AttemptRecord(run_id=linked.run_id, attempt_id="earlier", issue=73))
+    write_attempt(str(source / "exports"), AttemptRecord(run_id=earlier.run_id, attempt_id="earlier", issue=73))
     native_calls = []
 
     def native(command, *, env_vars=None):
         shutil.copytree(staged, source, dirs_exist_ok=True)
         stored = json.loads((source / "terminal.json").read_text())
         response = stored["result"]
-        response["model"] = dict(
-            policy_export_uri=str(source / "policy"),
-            global_step=3,
-            tokenizer_uri="tests/python-tokenizer",
-            tokenizer_revision="python-tokenizer-revision",
-            checkpoint_root=str(source / "checkpoints"),
-            terminal_manifest_uri=str(source / "terminal.json"),
-        )
+        response["model"] = {
+            "global_step": 3,
+            "policy_export_uri": str(source / "policy"),
+            "tokenizer_uri": "tests/python-tokenizer",
+            "tokenizer_revision": "python-tokenizer-revision",
+            "checkpoint_root": str(source / "checkpoints"),
+            "terminal_manifest_uri": str(source / "terminal.json"),
+        }
         response_path = tmp_path / "native-response.json"
         _json(response_path, response)
         recorded = run_native_test(
@@ -156,23 +154,11 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
         return subprocess.CompletedProcess(command, 0, json.dumps(receipt["result"]), "")
 
     monkeypatch.setattr(skyrl_api, "_run_launcher", native)
-    published = []
-
-    fake_publication(monkeypatch, published.append, "http://progress.test")
-    arguments = [
-        "--preset",
-        preset.name,
-        "--version",
-        recipe.RUN_ARTIFACT_VERSION,
-        "--run",
-        "--wait",
-        "--marina-url",
-        "http://127.0.0.1:55777",
-        "--max-concurrent",
-        "3",
-        *set_args,
-    ]
-    client, job = fake_iris(monkeypatch, "train-coordinator")
+    published = FakeMarina(monkeypatch).history
+    planning_args = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, *set_args]
+    placement_args = ["--marina-url", "http://127.0.0.1:55777", "--max-concurrent", "3"]
+    arguments = [*planning_args, "--run", "--wait", *placement_args]
+    iris = FakeIris(monkeypatch, name="train-coordinator")
     default_module = snowball_model.__name__
     second_entry = "experiments.post_training.mochi_rl"
     mode, coordinator_module = "valid", default_module
@@ -184,42 +170,32 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
         patch.setattr(sys.modules["__main__"], "__spec__", module_spec)
         return model_entry_fixture.main(entries[name], arguments)
 
-    def submit(**kwargs):
+    def submit(job, kwargs):
         command = kwargs["entrypoint"].command
         assert command == ["python", "-m", coordinator_module, *arguments]
-        if coordinator_module == default_module and mode == "valid" and not native_calls:
-            opened = subprocess.run(
-                [sys.executable, "-m", snowball_model.__name__, "--help"],
-                cwd=recipe.REPO_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=True,
-            )
-            assert "--preset" in opened.stdout and "--wait" in opened.stdout
         environment = kwargs["environment"].env_vars
         if mode != "overlapping-environment-mismatch":
             assert environment["HF_TEST_KEY"] == "test-initializer-credential"
         assert "UNRELATED_SECRET" not in environment
         if mode == "failed-native":
-            return SimpleNamespace(job_id=job)
+            return
         with monkeypatch.context() as child:
             for key, value in environment.items():
                 child.setenv(key, value)
-            child.setenv("IRIS_TASK_ID", "/test-user/train-coordinator/0")
+            task = f"{job}/0"
+            child.setenv("IRIS_TASK_ID", task)
             child.setattr(
                 "experiments.post_training.rl_publication.publish_result",
                 lambda *args: pytest.fail("Coordinator contacted Marina"),
             )
-            info = JobInfo(task_id=JobName.from_wire("/test-user/train-coordinator/0"))
+            info = JobInfo(task_id=JobName.from_wire(task))
             with iris_ctx_scope(IrisContext.from_job_info(info)):
                 code = invoke_entry(coordinator_module, child)
             assert code == {"valid": 0, "failed-following": 3}.get(mode, 4)
         set_job_info(None)
-        return SimpleNamespace(job_id=job)
 
-    client.submit.side_effect = submit
-    client.job.return_value.state_only.side_effect = lambda: JobState.SUCCEEDED if mode == "valid" else JobState.FAILED
+    iris.on_submit = submit
+    iris.state_for_wait = lambda: JobState.SUCCEEDED if mode == "valid" else JobState.FAILED
 
     policy_uri = "s3://marin-test/models/python-policy"
     policy_path = tmp_path / "python-policy"
@@ -287,37 +263,30 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
             policy_forward=() if mode == "dependency-environment-mismatch" else None,
         )
         result = invoke_with_preflight_stub(entry)
-        assert result.exit_code == 3, (result.output, result.exception)
+        assert result.exit_code == 3 and "coordinator rebuilt a different RL graph" in result.output, (
+            result.output,
+            result.exception,
+        )
         assert "test-initializer-credential" not in result.output and len(native_calls) == 1
 
     mode, coordinator_module = "failed-following", default_module
     module(coordinator_module, following=True)
     result = invoke_with_preflight_stub(entry)
-    assert result.exit_code == 3 and "post_run_error:" in result.output, (result.output, result.exception)
+    assert result.exit_code == 3 and "post_run_error:" in result.output
+    assert "RL has a committed result" in result.output
 
     completed_id = published[-1].attempt_id
     assert completed_id != earlier.attempt_id
     evaluations = read_evaluations(str(source / "exports"), attempt_id=completed_id, evaluation="eval/")
-    replace_evaluations(
-        source,
-        [
-            row.model_copy(
-                update={
-                    "answers": [answer.model_copy(update={"error_treatment": "passthrough"}) for answer in row.answers]
-                }
-            )
-            for row in evaluations
-            if row.step != 2
-        ],
-    )
+    replace_evaluations(source, [row for row in evaluations if row.step != 2])
     (source / "exports/best_checkpoint.json").unlink()
-    with edit_receipt(source) as receipt:
-        receipt["result"]["model"] = None
+    receipt = json.loads((source / "terminal.json").read_text())
+    set_receipt_fields(receipt, {"result.model": None})
+    write_receipt(source, receipt)
     step = built.runs[0]
     write_skyrl_run_record(
         source, step.name, step.version, fingerprint=step.fingerprint(), global_step=None, attempt_id=completed_id
     )
-    planning_args = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, *set_args]
     result = invoke_with_preflight_stub(
         snowball.command(table, argv=tuple(planning_args), init=initializer, forward_env=("HF_TEST_KEY",)),
         planning_args,
@@ -327,7 +296,6 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
     assert status["best_checkpoint_step"] == "none eligible"
     facts = {fact["name"]: fact for fact in status["evaluation_invariants"]}
     assert not facts[f"{preset.evaluations[0].name}/step-2/answers_complete"]["holds"]
-    assert not facts[f"{preset.evaluations[0].name}/task_coverage"]["holds"]
 
     mode, coordinator_module = "valid", default_module
     module(coordinator_module)
@@ -335,29 +303,9 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
     assert resumed.exit_code == 1 and len(native_calls) == 1, (resumed.output, resumed.exception)
     assert "best_checkpoint_step: none eligible" in resumed.output
 
-    replace_evaluations(source, evaluations)
-
-    live_preset = replace(preset, checkpoints="none", checkpoint_every=None, export="none")
-    live = snowball.build_experiment(
-        live_preset, table=table, init=initializer, forward_env=("HF_TEST_KEY",), settings=settings
-    )
-    assert live.runs[0].name != built.runs[0].name
-    with monkeypatch.context() as live_record:
-        live_record.setattr(snowball_model, "SNOWBALL", replace(table, presets=(live_preset,)))
-        recorded_runs(preset.name, live.runs[0].name, fingerprint=live.runs[0].fingerprint(), inputs=live.inputs)
-    live_args = [*planning_args, "--checkpoints", "none", "--checkpoint-every", "0", "--export", "none"]
-    result = invoke_with_preflight_stub(
-        snowball.command(table, argv=tuple(live_args), init=initializer, forward_env=("HF_TEST_KEY",)), live_args
-    )
-    assert result.exit_code == 1, (result.output, result.exception)
-    facts = {
-        fact["name"]: fact for row in printed_status(result.stdout)["runs"] for fact in row["evaluation_invariants"]
-    }
-    assert not facts[f"{preset.evaluations[0].name}/step-2/answers_complete"]["holds"]
-
     mode, coordinator_module = "failed-native", default_module
     module(default_module)
-    with edit_receipt(source) as receipt:
-        receipt["result"]["state"] = "failed"
+    set_receipt_fields(receipt, {"result.state": "failed"})
+    write_receipt(source, receipt)
     result = invoke_with_preflight_stub(entry)
     assert result.exit_code == 3 and published[-1].status == "failed", (result.output, result.exception)

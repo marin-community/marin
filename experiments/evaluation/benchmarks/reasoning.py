@@ -46,6 +46,9 @@ GPQA_REVISION = "83022cefff930aea54f654c0b282e74b9eeda5c6"
 MMLU_PRO_REVISION = "b189ec765aa7ed75c8acfea42df31fdae71f97be"
 MMLU_TEST_FILE = "data/test-00000-of-00001.parquet"
 BBH_REVISION = "b5306be6f827cfafbb545ff5a51f96916029b0fd"
+# Names the prepared MMLU-Pro corpus: the scorer's hash behind a counter that is bumped whenever the converter's
+# output changes (2: worked examples are sent as conversation turns).
+MMLU_PRO_CONVERSION_REVISION = "2-" + scorer_revision("mmlu_pro")
 
 
 def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
@@ -151,7 +154,7 @@ def choice_dataset(
                 name="evalchemy-" + name,
                 source=source,
                 convert=converter,
-                version=scorer_revision("mmlu_pro" if benchmark == "MMLUPro" else "gpqa"),
+                version=MMLU_PRO_CONVERSION_REVISION if benchmark == "MMLUPro" else scorer_revision("gpqa"),
                 intended_use=IntendedUse.EVAL,
                 grader=BASIC_GRADER,
                 inputs=inputs,

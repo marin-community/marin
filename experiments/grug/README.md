@@ -56,7 +56,6 @@ Iris cluster run (from a dev box, on `marin` prod cluster):
 
 ```bash
 uv run iris --cluster=marin job run --cpu=1 --memory=2G --extra=cpu \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
   -- python -m experiments.grug.base.launch --version dev --run
 ```
 
@@ -135,9 +134,9 @@ Useful flags:
 - If `trainer.load_checkpoint=True` and no resume checkpoint is found, startup fails. With no resume checkpoint and no
   `trainer.initialize_from`, the run starts from scratch.
 
-## Environment variables you will likely use
+## W&B credentials and run settings
 
-- `WANDB_API_KEY`: required for W&B logging in the default launch config.
+- For W&B logging, store the key in a file named `WANDB_API_KEY` in the submitting machine's Rigging secrets directory. Iris forwards it to the job.
 - `GRUG_RUN_ID`: overrides the default run id.
 - `FERRY_DATE`: appended to run id for ferry-style launches.
 

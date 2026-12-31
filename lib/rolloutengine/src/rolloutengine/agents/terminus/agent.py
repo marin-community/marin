@@ -37,7 +37,7 @@ from rolloutengine.agents.terminus.llm import (
     assistant_message_from_response,
     trim_latest_turn,
 )
-from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
+from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser, terminus_submission_schema
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
 from rolloutengine.agents.terminus.tmux_session import (
     MalformedModelResponseError,
@@ -256,6 +256,8 @@ class Terminus2:
         self._batch_turn_execs = options.batch_turn_execs
         self._session_alive_hint: bool | None = None
         self._llm_call_kwargs: dict[str, Any] = {"max_tokens": options.max_output_tokens}
+        if self._parser_name == TerminusParser.JSON:
+            self._llm_call_kwargs["submission_schema"] = terminus_submission_schema()
         if options.extra_body:
             self._llm_call_kwargs["extra_body"] = dict(options.extra_body)
         self._enable_summarize = options.enable_summarize
@@ -782,6 +784,13 @@ so ask everything you need to know."""
         return None
 
     async def _query_llm(self, chat: Chat, prompt: str, original_instruction: str) -> LLMResponse:
+        # Check the pending prompt on every main request, including retries after truncated replies.
+        handoff_prompt = await self._check_proactive_summarization(
+            chat, original_instruction, self._session, pending_prompt=prompt
+        )
+        if handoff_prompt:
+            prompt = handoff_prompt
+
         try:
             return await chat.chat(prompt, **self._llm_call_kwargs)
 
@@ -958,19 +967,6 @@ so ask everything you need to know."""
             if not session_alive:
                 logger.debug("Session has ended, breaking out of agent loop")
                 return
-
-            # Always check context length: summarize if enabled, or proactively
-            # raise ContextLengthExceededError if disabled — before dispatching an
-            # oversized request.
-            if original_instruction:
-                handoff_prompt = await self._check_proactive_summarization(
-                    chat,
-                    original_instruction,
-                    self._session,
-                    pending_prompt=prompt,
-                )
-                if handoff_prompt:
-                    prompt = handoff_prompt
 
             interaction = await self._handle_llm_interaction(chat, prompt, original_instruction)
             is_task_complete = interaction.is_task_complete

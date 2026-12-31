@@ -62,6 +62,7 @@ from taskcompendium.models import (
     VerifierArtifact,
     VerifierCommand,
 )
+from taskcompendium.runtime.environment import task_shell
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
 
@@ -523,7 +524,7 @@ async def test_script_grader_reads_extracted_answer_and_conversation_at_declared
     )
     final = json.dumps({"answer": "12"})
 
-    attempt = replace(answered(task, final), files={"/submission/final.txt": b"captured"})
+    attempt = answered(task, final)
     result = await grade_in_sandbox(task, attempt, ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE)
 
     assert result.status == Outcome.GRADED, result.error
@@ -581,7 +582,7 @@ async def test_command_failure_classification_by_phase(
     expected,
 ):
     original_run = VerifyitImageMachine.run
-    preparation = ("sh", "-c", "prepare-tests")
+    preparation = task_shell("prepare-tests")
     candidate = ("candidate-tests",)
     collecting = phase.startswith("collect")
 

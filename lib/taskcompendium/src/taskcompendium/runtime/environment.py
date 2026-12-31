@@ -21,6 +21,19 @@ from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+# Task scripts are often written for Bash, but minimal images may provide only sh. The script is passed once,
+# as "$1", so that a long script does not appear twice in the remote argv.
+TASK_SHELL_PREFIX = (
+    "/bin/sh",
+    "-c",
+    'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi',
+    "task-command",
+)
+"""The argv before a task script that runs through Bash when the machine has it, else ``sh``."""
+
+
+def task_shell(script: str) -> tuple[str, ...]:
+    return (*TASK_SHELL_PREFIX, script)
 
 
 def setup_commands(
@@ -33,7 +46,7 @@ def setup_commands(
     """Build setup commands in the machine workspace with its setup identity."""
     user = setup_user(spec)
     for script in requirements.setup_commands:
-        yield Command(("sh", "-c", script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+        yield Command(task_shell(script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:

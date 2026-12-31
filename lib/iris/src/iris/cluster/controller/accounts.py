@@ -81,7 +81,7 @@ def list_users(
                 user=entry.user,
                 task_state_counts=_task_state_counts_for_summary(entry.task_state_counts),
                 job_state_counts=_job_state_counts_for_summary(entry.job_state_counts),
-                role=role_policy.role_for(entry.user) if role_policy else "",
+                role=(role_policy.role_for(entry.user) or "") if role_policy else "",
             )
             for entry in users
         ]

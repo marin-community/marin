@@ -9,6 +9,11 @@ from itertools import groupby
 
 import pyarrow as pa
 from fray.types import ResourceConfig
+from levanter.data.sharded_datasource import ParquetDataSource
+from levanter.data.text.cache import build_lm_dataset_cache
+from levanter.data.text.formats import ChatLmDatasetFormat
+from levanter.store.cache import TreeCache
+from levanter.tokenizers import MarinTokenizer
 from openai_harmony import Message, Role
 from rigging.filesystem.storage_path import prefix_join
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
@@ -22,6 +27,8 @@ from marin.datakit.normalize import DEFAULT_MAX_WORKERS
 from marin.execution.step_spec import StepSpec
 
 CHAT_RENDER_VERSION = "marin-v3"
+TRAIN_MESSAGES_COLUMN = "train_messages"
+MASKED_CHAT_FORMAT = ChatLmDatasetFormat(chat_template=MARIN_CHAT_TEMPLATE, train_messages_field=TRAIN_MESSAGES_COLUMN)
 MARIN_BOS_TOKEN = "<|begin_of_text|>"
 START_THINK = "<|start_think|>"
 END_THINK = "<|end_think|>"
@@ -66,9 +73,7 @@ def _inference_message(message: Message) -> dict:
             return {"role": "tool", "name": name, "content": text}
 
 
-def to_template_messages(messages: Sequence[Message]) -> Iterator[dict]:
-    """Convert normalized Harmony turns to the messages accepted by the chat template."""
-
+def _template_messages_with_counts(messages: Sequence[Message]) -> Iterator[tuple[dict, int]]:
     # A tool handoff ends an assistant turn. Analysis, commentary, and parallel
     # calls before that handoff must share one end-of-turn token.
     for role, group in groupby(messages, key=lambda message: message.author.role):
@@ -76,9 +81,51 @@ def to_template_messages(messages: Sequence[Message]) -> Iterator[dict]:
             turn = list(group)
             content = "".join(_assistant_content(message) for message in turn if message.recipient is None)
             calls = [_inference_message(message)["tool_calls"][0] for message in turn if message.recipient is not None]
-            yield {"role": "assistant", "content": content, "tool_calls": calls}
+            yield {"role": "assistant", "content": content, "tool_calls": calls}, len(turn)
         else:
-            yield from (_inference_message(message) for message in group)
+            for message in group:
+                yield _inference_message(message), 1
+
+
+def to_template_messages(messages: Sequence[Message]) -> Iterator[dict]:
+    """Convert normalized Harmony turns to the messages accepted by the chat template."""
+    for message, _ in _template_messages_with_counts(messages):
+        yield message
+
+
+def _masked_chat_record(record: dict) -> dict:
+    messages = [Message.from_dict(message) for message in record["messages"]]
+    flags = record.get(TRAIN_MESSAGES_COLUMN)
+    if flags is None or len(flags) != len(messages):
+        raise ValueError("Normalized chat must have one training flag per message")
+    template_messages = []
+    template_flags = []
+    offset = 0
+    for message, count in _template_messages_with_counts(messages):
+        turn_flags = flags[offset : offset + count]
+        if any(flag != turn_flags[0] for flag in turn_flags):
+            raise ValueError("Merged assistant messages must agree on their training flag")
+        template_messages.append(message)
+        template_flags.append(turn_flags[0])
+        offset += count
+    return {
+        "messages": template_messages,
+        "chat_template_kwargs": json.loads(record["chat_template_kwargs"]) if record.get("chat_template_kwargs") else {},
+        TRAIN_MESSAGES_COLUMN: template_flags,
+    }
+
+
+def build_masked_chat_cache(input_path: str, cache_dir: str, tokenizer: MarinTokenizer) -> TreeCache[dict]:
+    """Build a Levanter chat cache from normalized Harmony Parquet with training flags.
+
+    Pass the normalized main output directory as `input_path` and use
+    `MASKED_CHAT_FORMAT` when loading the cache for training.
+    """
+    source = ParquetDataSource(
+        [prefix_join(input_path, "*.parquet")],
+        columns=["messages", "chat_template_kwargs", TRAIN_MESSAGES_COLUMN],
+    ).map(_masked_chat_record)
+    return build_lm_dataset_cache(cache_dir, source, MASKED_CHAT_FORMAT, tokenizer)
 
 
 def render_marin_chat(

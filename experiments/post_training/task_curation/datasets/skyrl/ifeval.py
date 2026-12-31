@@ -15,7 +15,7 @@ from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import BaseAnswerFormat, ConversationInput, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.adapters.open_instruct_ifeval import constraints_from_descriptors, normalize_ground_truth
@@ -91,6 +91,14 @@ NEMOTRON_ARGUMENTS: dict[str, tuple[str, ...]] = {
 MISSING_ARGUMENT_VALUES = (None, "", [])
 """An empty keyword list would make the check pass on any reply."""
 
+# RLVR-IFeval adds these instructions to unrelated prompts with a count drawn from 1 to 39, and the easiest reply
+# that passes a large count repeats the keyword or the placeholder. The limits are the largest counts the IFBench
+# training split (allenai/IF_multi_constraints_upto5, the ifbench-train source) draws for the same instructions.
+RLVR_COUNT_LIMITS: dict[str, int] = {
+    "verify_keyword_frequency": 6,
+    "validate_placeholders": 8,
+}
+
 
 def nemotron_constraint(instruction_id: str, arguments: Mapping[str, Any]) -> Constraint:
     """The verifyit constraint for one Nemotron instruction, without the arguments the row leaves null."""
@@ -118,6 +126,7 @@ def scripted_task(
     grade: tuple[TaskResource, ...],
     constraints: list[Any],
     evidence: Mapping[str, Any],
+    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
     package = script_package(
         grade,
@@ -126,7 +135,7 @@ def scripted_task(
         timeout=GRADER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )
-    return conversation_task(row, events=events, package=package, evidence=evidence)
+    return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=answer_format)
 
 
 def ifeval_task(
@@ -143,7 +152,17 @@ def ifeval_task(
         return unsupported("unsupported_ifeval_constraint", str(error))
     if any(constraint.name == "language:response_language" for constraint in converted):
         return unsupported("unsupported_ifeval_constraint", "Response language requires a detector")
-    return scripted_task(row, context, events, IFEVAL_GRADE, [asdict(constraint) for constraint in converted], evidence)
+    for descriptor in normalized:
+        limit = RLVR_COUNT_LIMITS.get(descriptor["func_name"])
+        if limit is not None and descriptor["N"] > limit:
+            return unsupported(
+                "count_above_ifbench_train_range",
+                f"{descriptor['func_name']} asks for {descriptor['N']}, above the IFBench training maximum of {limit}",
+            )
+    config = [asdict(constraint) for constraint in converted]
+    # The prompt states the constraint the grader checks, such as a JSON wrapper or Markdown
+    # bullets, so StatedFormat appends no plain-text instruction beside it.
+    return scripted_task(row, context, events, IFEVAL_GRADE, config, evidence, answer_format=StatedFormat())
 
 
 def convert_nemotron_if(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -228,7 +247,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_rlvr_ifeval,
-                version="3",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=CONTROLS,
