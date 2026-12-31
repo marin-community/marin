@@ -28,7 +28,10 @@ from experiments.evaluation.benchmarks.environments import (
     MATH_JUDGE_GRADER,
     PYTHON_GRADER,
 )
-from experiments.post_training.task_curation.datasets.environments import BUILDABLE_ENVIRONMENTS
+from experiments.post_training.task_curation.datasets.environments import (
+    BUILDABLE_ENVIRONMENTS,
+    CHIP_SYNTHESIS_ENVIRONMENT,
+)
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images.build import (
     DEFAULT_REPOSITORY,
@@ -44,6 +47,9 @@ from experiments.post_training.task_curation.images.cua_desktop.recipes import (
 IMAGE_RECIPES: dict[str, Environment] = {
     "eval-mini-grader": EVAL_MINI_GRADER_RECIPE,
     **{name: recipe.environment for name, recipe in CUA_DESKTOP_RECIPES.items()},
+    # The chip-synthesis family buildable environment, published by the same workflow so its size
+    # is measured from a CI build and the digest can be pinned when a task needs a stable image.
+    "chip-synthesis": CHIP_SYNTHESIS_ENVIRONMENT,
 }
 """Named image recipes published directly to GHCR for digest-pinned Placement.IMAGE graders."""
 
