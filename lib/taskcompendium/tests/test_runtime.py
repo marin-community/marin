@@ -4,6 +4,7 @@
 """Executable task evidence, reset behavior and curation replay."""
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -19,7 +20,7 @@ import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
-from shellbox.image import DockerBuildContext
+from shellbox.image import DockerBuildContext, ObjectFile, TaskResource
 from shellbox.machine import (
     Backend,
     Command,
@@ -91,7 +92,7 @@ from taskcompendium.runtime.grading import (
     grade_in_sandbox,
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.runtime.shell import CONTROL_PATH, OUTPUT_PATH
 from taskcompendium.runtime.task_grading import grade_task
 
@@ -1062,3 +1063,14 @@ async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_respons
             },
         ),
     ]
+
+
+def test_resource_bytes_reads_an_object_backed_resource_from_storage(tmp_path) -> None:
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"shared toolchain")
+    resource = TaskResource(
+        path="setup_files/fixtures.tar.gz",
+        source=ObjectFile(uri=str(blob), sha256=hashlib.sha256(b"shared toolchain").hexdigest(), size=16),
+    )
+
+    assert resource_bytes(resource) == b"shared toolchain"

@@ -125,12 +125,14 @@ def _fixtures_archive(overlay: PackageOverlay) -> bytes:
 
 
 def _overlay_resources(overlay: PackageOverlay, blobs: BlobPublisher | None) -> tuple[TaskResource, ...]:
-    """The setup context and script a verifier machine replays before its tests run."""
-    root = VERIFIER_SETUP_ROOT.lstrip("/")
+    """The setup context and script a verifier machine replays before its tests run.
+
+    Verifier resource paths are relative to the grading root ``/tests`` the harness stages them under.
+    """
     if blobs is None:
         context: tuple[TaskResource, ...] = (
             TaskResource(
-                path=f"{root}/{VERIFIER_OVERLAY_ARCHIVE}",
+                path=VERIFIER_OVERLAY_ARCHIVE,
                 source=resource_source(_fixtures_archive(overlay), None),
                 mode="0644",
             ),
@@ -138,7 +140,7 @@ def _overlay_resources(overlay: PackageOverlay, blobs: BlobPublisher | None) -> 
     else:
         context = tuple(
             TaskResource(
-                path=f"{root}/{CONTEXT_DIR}/{name}",
+                path=f"{CONTEXT_DIR}/{name}",
                 source=resource_source(
                     fixture.path.read_bytes() if fixture.path is not None else fixture.content, blobs
                 ),
@@ -149,7 +151,7 @@ def _overlay_resources(overlay: PackageOverlay, blobs: BlobPublisher | None) -> 
     return (
         *context,
         TaskResource(
-            path=f"{root}/{VERIFIER_OVERLAY_SCRIPT}",
+            path=VERIFIER_OVERLAY_SCRIPT,
             source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
             mode="0644",
         ),
@@ -228,6 +230,7 @@ def lower_package(directory: Path, row: RawRow, *, blobs: BlobPublisher | None =
             archive_name=VERIFIER_OVERLAY_ARCHIVE,
             script_name=VERIFIER_OVERLAY_SCRIPT,
             context_dir=CONTEXT_DIR if blobs is not None else None,
+            setup_root=VERIFIER_SETUP_ROOT,
         )
     except EnvironmentLoweringError as error:
         return unsupported("verifier_overlay", f"{row.id}: {error}")
