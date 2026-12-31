@@ -84,6 +84,13 @@ installed. A family vendors upstream scorers under `datasets/<family>/scorers/`,
 and its converter packages the files into each task. Bump the recipe version
 when converter or bundled scorer code changes.
 
+## Chip-design and simulator families
+
+The chip-design and scientific-simulator environments are declared in
+[`../datasets/environments.py`](../datasets/environments.py) and
+registered in `BUILDABLE_ENVIRONMENTS`, so `--identity` accepts their prefixes like any other
+buildable environment.
+
 ## Building
 
 ```bash
@@ -150,12 +157,20 @@ each grader machine.
 ## Publishing digest-pinned grader images via CI
 
 Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as
-`eval-mini-grader`) can be built, secret-scanned, and pushed to GHCR through
-GitHub Actions without writing `MARIN_PREFIX` artifacts:
+`eval-mini-grader`, `cua-desktop-office`, and `cua-desktop-full`) can be built,
+secret-scanned, and pushed to GHCR through GitHub Actions without writing
+`MARIN_PREFIX` artifacts:
 
 ```bash
 gh workflow run ops-grader-images.yaml -f recipe=eval-mini-grader
+gh workflow run ops-grader-images.yaml -f recipe=cua-desktop-office
+gh workflow run ops-grader-images.yaml -f recipe=cua-desktop-full
 ```
+
+The CUA desktop recipes live in
+[`cua_desktop/recipes.py`](cua_desktop/recipes.py) and run their size,
+import, and desktop-session validation gates in the publish path before any
+image reaches GHCR.
 
 The job summary prints the immutable digest reference to pin in
 `Environment(image=...)`.

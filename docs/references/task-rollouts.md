@@ -474,9 +474,9 @@ provider contracts require a registered tool provider or another harness.
 A tool provider serves host tools for one action interface. Register providers with the shell harness,
 `ShellHarness(command_timeout=30, tools={"checker:v1": provider})`; the key matches
 `ProviderRequirement.action_interface` in `environment_requirements.tool_providers`.
-The evaluation worker's shell harness registers the pinned offline retrieval provider
-(`openresearcher-bm25:v1`) because a research task's corpus travels inside its actor image; every
-other action interface still needs an explicit registration.
+The evaluation worker's shell harness registers the general `machine-tool:v1` provider
+(`rolloutengine.harness.machine_tools.MachineToolProvider`), which serves tools an actor image holds
+from inside the task machine; every other action interface still needs an explicit registration.
 
 ```python
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
@@ -527,6 +527,34 @@ Pass `shell_tool=ShellToolConfig(name="terminal", command_parameter="cmd")` to `
 to advertise `terminal(cmd)`. Import `ShellToolConfig` from `taskcompendium.runtime.shell`;
 An explicit task binding takes precedence.
 Collisions with final-answer tools are rejected before machine acquisition.
+
+### Machine-tool providers
+
+`machine-tool:v1` serves tools that an actor image holds and that must never leave the task machine, such as
+a frozen retrieval index, a database, or a compiled program. A task declares it with
+`taskcompendium.machine_tools.machine_tool_requirement`, whose `initial_state` names the image-local `argv`,
+the `tools` advertised to the model, the `file_output_tools`, and an opaque `state` object:
+
+```python
+from taskcompendium.machine_tools import machine_tool_requirement
+
+requirement = machine_tool_requirement(
+    argv=("python3", "-m", "corpus.tool"),
+    tools=(SEARCH, GET_DOCUMENT),
+    file_output_tools=("get_document",),
+    state={"top_k": 5, "snippet_max_tokens": 512},
+)
+```
+
+`MachineToolProvider` requires the task machine and never interprets `state`. It sends one call to the
+entrypoint on stdin as `{"name", "arguments", "state"}` and reads one JSON observation from stdout. A call
+whose name or arguments do not match the declared `FunctionDefinition` returns the observation
+`{"error": "Invalid machine tool or arguments"}` without running the entrypoint.
+
+A `file_output_tools` call writes its observation to a file in the machine, downloads it, and removes the
+machine's copy, so an observation larger than the stdout capture limit arrives complete instead of
+truncated. Either kind of call raises instead of returning a fabricated observation when the entrypoint
+exits nonzero, writes stdout past the capture limit, or answers with malformed JSON.
 
 ```mermaid
 flowchart LR
@@ -580,13 +608,19 @@ unavailable grade instead, and its record has empty `outputs`.
 
 When the grader has a `GraderMachine` placement, and it is not a judge, the engine stages grading inputs on the verifier machine after the harness ends.
 The verifier machine receives verifier resources under `/tests`, `resources.all`, `resources.worker`, captured `output_paths`, and the extracted answer.
+A `ScriptGrader` reads the file the attempt captured at its `answer_path` when the task declares that path in
+`output_paths`; the extracted conversation answer is staged there only when the attempt captured no such file.
 The placement's collect commands run as root on the task machine, then its artifacts are copied from the task machine.
 Collect commands and artifacts require a task machine.
 
 When the grader has an `AgentMachine` placement, the engine grades in the task machine after the harness returns,
 as Harbor's shared verifier does. As root, it empties `/logs/verifier` and installs the verifier resources under
-`/tests`, the verifyit specification, the conversation and the extracted answer. The grader then runs with the task
-machine's default user and network policy, and reads every file and change the agent left, not only `output_paths`.
+`/tests`, the verifyit specification, the conversation and the answer file.
+Only a `ScriptGrader` with an `answer_path` takes the attempt's captured file at that path, and only when the task
+declares the path in `output_paths`. Otherwise a verifyit grader stages the extracted conversation answer at the
+specification's answer file, and any other combination stages no answer file.
+The grader then runs with the task machine's default user and network policy, and reads every file and change the
+agent left, not only `output_paths`.
 Resources the harness pushed for cleanup, such as tool sessions and the agent itself, close before grading;
 those pushed with `push_after_grading`, such as the agent's terminal, close after it.
 Artifacts specify a source, target, kind, exclusions, and missing-file policy.
@@ -841,7 +875,8 @@ The engine does not capture state, so `check` rejects a graded `state` task for 
 A `VerifyitGrader` with a placement cannot grade a `native_action` answer.
 
 A `ScriptGrader` declares a command, a placement, an answer path, a conversation path, and a reward source.
-The grading machine receives the extracted answer at `answer_path`.
+The grading machine receives the attempt's captured file at `answer_path` when the agent wrote one, and otherwise
+the extracted conversation answer; the measured reward therefore reflects the artifact the task's prompt names.
 It receives the conversation as OpenAI-style chat-message JSON at `conversation_path`, by default `/tests/conversation.json`.
 The verifier deadline controls the full grading phase.
 

@@ -351,7 +351,7 @@ The runtime presents the source turns and function definitions and retains the f
 | `script` | `ScriptGrader` | A command run after the attempt in the machine its placement selects. |
 | `none` | `NoGrader` | The task cannot be graded here. `reason` says why; `contract` optionally keeps the source's grading terms. |
 
-A `VerifyitGrader` without a `placement` grades the extracted answer in process; for a `file` answer with exactly one output path, the answer is the captured file's UTF-8 text, and a missing or undecodable file is a submission failure. Its mode must be one of `verifyit.candidate.IN_PROCESS_MODES`: `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, or `predicted_action`. `reasoning_markup` grades the final assistant message's text, including the text before its function calls, and scores one when its reasoning markup is well formed; the attempt's stop reason excuses a span left open by a length stop. A `VerifyitGrader` with a `placement` runs the verifyit command in that machine, with verifier resources under `/tests` and the verifyit specification at `/tests/verifier.toml`. Modes that execute code, such as `pytest` and `stdio`, grade only there. `grade_task` and RolloutEngine grade a `judge` grader on the host, through its judge service (`grade_remote_judge_answer`). Construction validates `parameters` with verifyit.
+A `VerifyitGrader` without a `placement` grades the extracted answer in process; for a `file` answer with exactly one output path, the answer is the captured file's UTF-8 text, and a missing or undecodable file is a submission failure. Its mode must be one of `verifyit.candidate.IN_PROCESS_MODES`: `exact`, `numeric`, `mcq`, `math`, `ifeval`, `citation`, `json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, or `predicted_action`. `reasoning_markup` grades the final assistant message's text, including the text before its function calls, and scores one when its reasoning markup is well formed; the attempt's stop reason excuses a span left open by a length stop. A `VerifyitGrader` with a `placement` runs the verifyit command in that machine, with verifier resources under `/tests` and the verifyit specification at `/tests/verifier.toml`. Modes that execute code, such as `pytest` and `stdio`, grade only there. `grade_task` and RolloutEngine grade a `judge` grader on the host, through its judge service (`grade_remote_judge_answer`). Construction validates `parameters` with verifyit.
 
 When `workspace_task` builds a `pytest` grader, it adds import names from declared Python output files under the verifier workspace to the stored `candidate_modules`. For example, `/app/calculator.py` declares `calculator` when the workspace is `/app`. A pytest collection failure attributable to missing candidate modules scores zero. A missing grader dependency still yields `invalid_task`. For directory captures such as `/app`, name the expected modules in `candidate_modules`.
 
@@ -361,7 +361,7 @@ A `ScriptGrader` declares:
 | --- | --- |
 | `argv`, `cwd`, `env` | The grader command, its working directory (default `/app`; `None` keeps the machine's own, such as an image's `WORKDIR`), and added environment variables. |
 | `placement` | Where the command runs: `AgentMachine()` or `GraderMachine(environment, collect, artifacts)`. |
-| `answer_path` | Where the extracted answer is written (default `/app/answer.txt`): text as text, JSON as JSON, and a final action as the final assistant message's JSON. |
+| `answer_path` | Where the answer file is written (default `/app/answer.txt`): the attempt's captured file at that path when the agent wrote one, otherwise the extracted answer, as text, JSON, or a final action's final message as JSON. |
 | `conversation_path` | Where the conversation is written as OpenAI-style chat messages in JSON (default `/tests/conversation.json`). |
 | `reward` | `StdoutReward` (default), `ExitCodeReward`, or `FileReward`. |
 | `empty_output` | `ZERO` rejects an empty extracted answer; `GRADE` passes it to the script. |
@@ -374,7 +374,7 @@ A grader placement is one of two models in `taskcompendium.models`:
 
 | `kind` | Class | Grading machine |
 | --- | --- | --- |
-| `agent_machine` | `AgentMachine` | The agent's machine, after the harness ends. The grader sees every file and change the agent left, and the machine's network policy applies. Verifier resources, the conversation and the extracted answer are staged as root, and `/logs/verifier` is emptied, before the command runs. |
+| `agent_machine` | `AgentMachine` | The agent's machine, after the harness ends. The grader sees every file and change the agent left, and the machine's network policy applies. Verifier resources, the conversation and the answer file are staged as root, and `/logs/verifier` is emptied, before the command runs. |
 | `grader_machine` | `GraderMachine` | A fresh machine built from `environment`. Agent state reaches it only through captured `output_paths`, `collect` commands run as root on the agent's machine, each within its `timeout` and the grader's limit, and `artifacts` copied from the agent's machine with exclusions and a missing-file policy. |
 
 `RewardFileFormat.VERDICT_JSON` reads Verifyit's structured `reward`, `status`
@@ -425,6 +425,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 | `JsonAnswer` | `json_answer` | The nonempty string `answer` field of a JSON object, or a JSON number for a `number` task | `text`, `number` |
 | `JsonValueAnswer` | `json_value` | The whole final message as one JSON value | `json` |
 | `AnswerCall` | `answer_call` | The `answer` argument of one `submit_answer` call | `text`, `number` |
+| `ConversationTranscript` | `conversation_transcript` | The whole conversation as JSON chat messages, including tool calls and results | `text`, `number` |
 | `FinalAction` | `final_action` | The final message: calls to `final_tools`, or text | `native_action` |
 
 A `text`, `number`, `json`, or `native_action` task must use a format that carries its answer type. `submission_compatibility(task)` also checks that the grader's verifyit mode accepts the submission the format extracts (`TextSubmission`, `JsonSubmission`, or `ActionSubmission`), that a `FinalAction` task has final tools, and that no final tool is named `submit_answer` under `AnswerCall`.
@@ -433,7 +434,7 @@ Answer formats preserve the task's advertised functions. `AnswerCall` adds `subm
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
 
-`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message.
+`PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message. `ConversationTranscript` appends no instruction: a transcript-level judge already reads the task's own policy and scenario, so the runtime leaves the conversation to its source text.
 
 ## Optional terminal ejection
 
