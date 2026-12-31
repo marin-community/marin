@@ -689,7 +689,12 @@ def number_highlighted_sections(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_highlights")
     if not isinstance(expected, int):
         return False, "missing num_highlights"
-    actual = sum(1 for match in MARKDOWN_HIGHLIGHT.finditer(text) if WORD.search(match.group(2)))
+    single = params.get("single_asterisks", False)
+    actual = sum(
+        1
+        for match in MARKDOWN_HIGHLIGHT.finditer(text)
+        if WORD.search(match.group(2)) and (not single or match.group(1) == "*")
+    )
     return actual >= expected, f"highlights={actual} need>={expected}"
 
 
@@ -905,8 +910,9 @@ def last_word_sent(text: str, params: dict) -> tuple[bool, str]:
 
 @constraint("count:count_unique")
 def count_unique(text: str, params: dict) -> tuple[bool, str]:
-    """No word may appear twice, ignoring case and a trailing 's; in Chinese and Japanese, no letter may."""
-    counts = Counter(word_key(w) for w in compared_words(text))
+    """No word may appear twice under the requested possessive policy."""
+    normalize = str.lower if params.get("preserve_possessives", False) else word_key
+    counts = Counter(normalize(word) for word in compared_words(text))
     if not counts:
         return False, "empty"
     repeated = sorted(word[:20] for word, count in counts.items() if count > 1)
