@@ -38,7 +38,8 @@ _BASE_AUDIO_REQUIREMENTS: tuple[str, ...] = (
 )
 
 _BACKEND_REQUIREMENTS: dict[AudioTtsBackend, tuple[str, ...]] = {
-    AudioTtsBackend.QWEN3_TTS: ("faster-qwen3-tts>=0.5.4", "torch"),
+    # Pin 0.3.2 (<0.4): 0.4+ requires transformers>=5.15 which breaks Qwen3TTSTokenizerV2Encoder.upsample.
+    AudioTtsBackend.QWEN3_TTS: ("faster-qwen3-tts==0.3.2", "torch"),
     AudioTtsBackend.VOXCPM2: ("voxcpm", "torch"),
     AudioTtsBackend.ZONOS3_MINI: (
         "transformers @ git+https://github.com/huggingface/transformers.git",
