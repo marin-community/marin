@@ -40,6 +40,8 @@ from levanter.utils.mesh import MeshConfig
 from marin.rl.levanter_publication import SnowballPublication
 from marin.rl.levanter_worker_protocol import read_frame, write_frame
 
+_BATCH_AXES = ("replica_dcn", "data", "expert")
+
 
 def _trainable_filter(model):
     mask = jax.tree.map(lambda _: True, model)
@@ -48,15 +50,6 @@ def _trainable_filter(model):
         mask,
         tuple(False for _ in model.transformer.blocks),
     )
-
-
-def _payload_fingerprint(payload: dict) -> str:
-    digest = hashlib.sha256()
-    for name in ("old_logprobs", "advantages", "policy_weights"):
-        value = payload["arrays"][name]
-        digest.update(name.encode())
-        digest.update(np.asarray(value).tobytes())
-    return digest.hexdigest()
 
 
 def _router_bias_fingerprint(model: SnowballLMHeadModel) -> str:
@@ -132,7 +125,7 @@ class NativePolicyRuntime:
             mesh=MeshConfig(
                 axes=mesh_axes,
                 dcn_axes=dcn,
-                compute_mapping={"batch": ["replica_dcn", "data", "expert"], "position": "context"},
+                compute_mapping={"batch": list(_BATCH_AXES), "position": "context"},
                 param_mapping={},
             ),
             use_explicit_mesh_axes=True,
@@ -245,13 +238,10 @@ class NativePolicyRuntime:
         batch_size, sequence_length = source["tokens"].shape
         axes = (hax.Axis("batch", batch_size), hax.Axis("position", sequence_length))
         response_axes = (axes[0], hax.Axis("response", payload["response_length"]))
-        sharding = NamedSharding(self.trainer.device_mesh, PartitionSpec(("replica_dcn", "data", "expert"), None))
+        sharding = NamedSharding(self.trainer.device_mesh, PartitionSpec(_BATCH_AXES, None))
 
         def named(name: str, *, response: bool):
-            values = source.get(name)
-            if values is None:
-                values = np.zeros(tuple(axis.size for axis in response_axes), dtype=np.float32)
-            values = np.asarray(values)
+            values = np.asarray(source[name])
             array = jax.make_array_from_callback(values.shape, sharding, lambda index: values[index])
             return hax.named(array, response_axes if response else axes)
 
@@ -264,12 +254,18 @@ class NativePolicyRuntime:
             policy_weights=named("policy_weights", response=True),
             kl_weights=named("kl_weights", response=True),
             old_logprobs=named("old_logprobs", response=True),
-            reference_logprobs=named("reference_logprobs", response=True) if "reference_logprobs" in source else None,
-            segment_ids=named("segment_ids", response=False) if "segment_ids" in source else None,
+            reference_logprobs=(
+                named("reference_logprobs", response=True) if source.get("reference_logprobs") is not None else None
+            ),
+            segment_ids=named("segment_ids", response=False) if source.get("segment_ids") is not None else None,
         )
 
     def forward(self, payload: dict) -> dict:
-        batch = self._batch(payload)
+        # Scoring precedes objective construction. Only forward can omit the objective arrays.
+        arrays = payload["arrays"]
+        zeros = np.zeros_like(arrays["response_mask"], dtype=np.float32)
+        placeholders = dict(advantages=zeros, policy_weights=zeros, kl_weights=zeros, old_logprobs=zeros)
+        batch = self._batch({**payload, "arrays": placeholders | arrays})
         scored = self.learner.score(self.state, batch)
         values = np.asarray(multihost_utils.process_allgather(scored.old_logprobs.array, tiled=True))
         return {"output": values if jax.process_index() == 0 else None, "version": self.version}
@@ -277,13 +273,16 @@ class NativePolicyRuntime:
     def train(self, payload: dict) -> dict:
         if payload["arrays"]["tokens"].shape[0] != self.settings["mini_batch_size"]:
             raise ValueError("Every native update requires a complete optimizer minibatch")
-        frozen_fingerprint = _payload_fingerprint(payload)
+        arrays = payload["arrays"]
+        for name in ("advantages", "policy_weights", "kl_weights", "old_logprobs"):
+            if arrays.get(name) is None:
+                raise ValueError(f"Missing learner objective array {name}")
+        if arrays.get("reference_logprobs") is None and np.any(arrays["kl_weights"]):
+            raise ValueError("Nonzero KL weights require reference log probabilities")
         result = self.learner.update(self.state, self._batch(payload))
         self.state = result.state
         if not np.isfinite(result.loss):
             raise FloatingPointError("Native policy loss is nonfinite")
-        if frozen_fingerprint != _payload_fingerprint(payload):
-            raise RuntimeError("Policy update mutated frozen scores or objective weights")
         if _router_bias_fingerprint(self.state.model) != self.frozen_router_bias:
             raise RuntimeError("Policy update mutated frozen QB router biases")
         self.version = int(payload["global_step"])
@@ -293,8 +292,6 @@ class NativePolicyRuntime:
             "policy_update_steps": 1.0,
             "optimizer_step": int(self.state.step),
             "policy_version": self.version,
-            "frozen_batch_sha256": frozen_fingerprint,
-            "router_bias_unchanged": 1.0,
         }
 
     def checkpoint(self, method: str, payload: dict) -> dict:
