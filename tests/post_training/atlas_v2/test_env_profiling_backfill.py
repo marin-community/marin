@@ -22,6 +22,7 @@ from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, TaskSpec
 from experiments.post_training.atlas_v2.scripts.env_profiling_backfill import (
     MAX_SAMPLED_COLUMN_BYTES,
+    _parse_args,
     _positive_controls,
     audit_source,
 )
@@ -144,3 +145,10 @@ def test_positive_controls_prefer_a_reference_solution_and_record_when_none_exis
     controls, source = _positive_controls("demo/unregistered-no-answer", [without])
     assert source == "negative_only"
     assert controls is None
+
+
+def test_the_profile_cli_accepts_the_backend_flag_and_defaults_to_local() -> None:
+    """A merged change once referenced args.backend without declaring the flag; this pins both."""
+    args = _parse_args(["--mode", "profile", "--report-uri", "s3://bucket/report.json", "--backend", "local"])
+    assert args.backend == "local"
+    assert _parse_args(["--mode", "audit", "--report-uri", "s3://bucket/report.json"]).backend == "local"
