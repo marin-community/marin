@@ -4,6 +4,7 @@
 from copy import deepcopy
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from taskcompendium.convert.json_schema import required_object_conflicts, rewrite_schema
 
@@ -42,7 +43,7 @@ def test_rewrite_schema_visits_subschemas_without_editing_property_names_or_lite
         if "required" in node:
             node["required"] = list(dict.fromkeys(node["required"]))
 
-    result = rewrite_schema(schema, unique_names)
+    result = rewrite_schema(schema, unique_names, validator=Draft202012Validator)
     assert result["properties"] == original["properties"]
     assert result["examples"] == original["examples"]
     assert result["allOf"][0]["items"]["$defs"]["nested"]["required"] == ["x"]

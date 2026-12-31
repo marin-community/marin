@@ -819,7 +819,7 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
         original = json.loads(schema_str)
     except json.JSONDecodeError as error:
         return source_defect("invalid_structured_schema", str(error))
-    schema = rewrite_schema(original, _deduplicate_required_fields)
+    schema = rewrite_schema(original, _deduplicate_required_fields, validator=Draft202012Validator)
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:

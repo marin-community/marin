@@ -7,13 +7,17 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from jsonschema import Draft201909Validator, Draft202012Validator
+from jsonschema.protocols import Validator
+
 _SCHEMA_MAPS = frozenset({"$defs", "definitions", "dependentSchemas", "patternProperties", "properties", "dependencies"})
-_SCHEMA_LISTS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+_SCHEMA_LISTS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems", "items"})
 _SCHEMA_VALUES = frozenset(
     {
         "additionalItems",
         "additionalProperties",
         "contains",
+        "contentSchema",
         "else",
         "if",
         "items",
@@ -26,24 +30,42 @@ _SCHEMA_VALUES = frozenset(
 )
 
 
-def rewrite_schema(schema: Any, rewrite: Callable[[dict], None]) -> Any:
+def rewrite_schema(
+    schema: Any,
+    rewrite: Callable[[dict], None],
+    *,
+    validator: type[Validator],
+    exclude: frozenset[str] = frozenset(),
+) -> Any:
     """Apply a keyword edit to a copy of each schema object, leaving literal data untouched.
 
     The callback replaces or deletes keys on the supplied shallow copy. Property names
     and values in examples, defaults, enum and const are data, even when named like keywords.
     """
-    if not isinstance(schema, dict):
-        return schema
-    node = schema.copy()
-    for key, value in schema.items():
-        if key in _SCHEMA_MAPS and isinstance(value, dict):
-            node[key] = {name: rewrite_schema(child, rewrite) for name, child in value.items()}
-        elif (key in _SCHEMA_LISTS or key == "items") and isinstance(value, list):
-            node[key] = [rewrite_schema(child, rewrite) for child in value]
-        elif key in _SCHEMA_VALUES and isinstance(value, dict):
-            node[key] = rewrite_schema(value, rewrite)
-    rewrite(node)
-    return node
+    # Older drafts list the keywords in the root metaschema. Newer drafts split them
+    # across vocabularies. jsonschema handles then and else in the validator for if.
+    keywords = frozenset(validator.META_SCHEMA["properties"])
+    if validator in (Draft201909Validator, Draft202012Validator):
+        keywords |= frozenset(validator.VALIDATORS) | {"$defs", "contentSchema", "then", "else"}
+    keywords -= exclude
+
+    def visit(value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        node = value.copy()
+        for key, child in value.items():
+            if key not in keywords:
+                continue
+            if key in _SCHEMA_MAPS and isinstance(child, dict):
+                node[key] = {name: visit(subschema) for name, subschema in child.items()}
+            elif key in _SCHEMA_LISTS and isinstance(child, list):
+                node[key] = [visit(item) for item in child]
+            elif key in _SCHEMA_VALUES and isinstance(child, dict):
+                node[key] = visit(child)
+        rewrite(node)
+        return node
+
+    return visit(schema)
 
 
 def required_object_conflicts(schema: dict[str, Any], path: str = "$") -> list[str]:

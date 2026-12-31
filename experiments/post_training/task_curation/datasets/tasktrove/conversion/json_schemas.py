@@ -5,13 +5,12 @@
 
 ``required`` shows up as ``{"group": [...]}`` or a bare ``true``, ``additionalProperties`` as the
 string ``"false"`` or a stray list, and numeric keywords as ``null``. ``repair_keywords`` repairs
-the shapes common enough to fix without guessing at intent; ``schema_error`` reports what is still
-broken after that, so those tasks are rejected rather than shipped with a grader that always raises.
+common errors. ``schema_rejection`` rejects schemas that still fail validation.
 """
 
 
 from jsonschema.exceptions import SchemaError
-from jsonschema.validators import validator_for
+from jsonschema.protocols import Validator
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import ConvertStatus, Rejected
 
@@ -103,20 +102,12 @@ def is_trivial(schema: dict) -> bool:
     return False
 
 
-def schema_error(schema: dict) -> str | None:
-    """The metaschema violation in ``schema``, or ``None`` when it is a valid JSON Schema."""
-    try:
-        validator_for(schema).check_schema(schema)
-    except SchemaError as error:
-        return error.message
-    return None
-
-
-def usable_schema(schema: dict) -> dict | Rejected:
+def schema_rejection(schema: dict, validator: type[Validator]) -> Rejected | None:
     """Reject empty constraints and schemas that fail their metaschema."""
     if is_trivial(schema):
         return Rejected(ConvertStatus.NULL_GRADER, "schema has no properties or required fields to check")
-    error = schema_error(schema)
-    if error is not None:
-        return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"schema fails Draft 2020-12 metaschema check: {error}")
-    return schema
+    try:
+        validator.check_schema(schema)
+    except SchemaError as error:
+        return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"schema fails metaschema check: {error.message}")
+    return None

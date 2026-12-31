@@ -252,11 +252,10 @@ production machine requests. The [catalog][catalog] derives the verdict
 from that count and any execution failures. `oracle_validation` records
 [execution qualification](#sources-without-oracle-solutions) separately.
 
-Use `taskcompendium.convert.json_schema.rewrite_schema` for schema keyword edits.
-The callback edits one schema object at a time. Property names and literal
-examples stay intact. Each converter chooses its repair rules and validator.
-Pass schema changes to `rewritten_task` when adapting the prompt so the audit
-retains both edits.
+For JSON Schema repairs, pass the grader's validator to
+`taskcompendium.convert.json_schema.rewrite_schema`. TaskTrove uses the draft
+from the schema. Nemotron Ultra always uses Draft 2020-12. If the prompt also
+changes, pass the schema repairs to `rewritten_task` to keep the audit in order.
 
 Publish converted datasets under a private `open-athena` repository until
 explicit release. Include pinned upstream provenance, exclusions, license and
