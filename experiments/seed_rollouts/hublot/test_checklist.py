@@ -77,6 +77,9 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
     (agentic / "ledger/imported-partial.json").write_text(
         json.dumps({"shard_id": "imported-partial", "state": "complete", "teacher": TEACHER, "source": "work"})
     )
+    (agentic / "ledger/unstarted.json").write_text(
+        json.dumps({"shard_id": "unstarted", "state": "complete", "teacher": TEACHER, "source": "work"})
+    )
     child = "chat-parent--chat97-f344cb2d71de--s007"
     slot = chat / "state" / "split-slot"
     slot.mkdir(parents=True)
@@ -102,13 +105,14 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
             """
             INSERT INTO rollouts (pool_task_key, teacher, mode, shard_id, task_id, source, harness, parquet_path,
                                   row_index, grade, outcome)
-            VALUES (?, ?, 'agentic', ?, 'task', 'work', 'pi', 'fixture.parquet', ?, ?, 'graded')
+            VALUES (?, ?, 'agentic', ?, 'task', 'work', 'pi', 'fixture.parquet', ?, ?, ?)
             """,
             [
-                ("a", TEACHER, "child-1", 0, 1.0),
-                ("b", TEACHER, "child-2", 1, 0.0),
-                ("c", TEACHER, "missing-key", 2, 1.0),
-                ("e", TEACHER, "imported-partial", 3, None),
+                ("a", TEACHER, "child-1", 0, 1.0, "graded"),
+                ("b", TEACHER, "child-2", 1, 0.0, "graded"),
+                ("c", TEACHER, "missing-key", 2, 1.0, "graded"),
+                ("e", TEACHER, "imported-partial", 3, None, "graded"),
+                ("f", TEACHER, "unstarted", 4, None, "invalid_task"),
             ],
         )
     view = checklist.Checklist(store)

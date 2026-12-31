@@ -27,7 +27,12 @@ from rigging.filesystem.factory import url_to_fs
 
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.hublot.source_intent import SFT_ONLY_SOURCES
-from experiments.seed_rollouts.hublot.store import SeedRolloutStore, canonical_chat_parent, normalize_teacher
+from experiments.seed_rollouts.hublot.store import (
+    SeedRolloutStore,
+    canonical_chat_parent,
+    checklist_archive_coverage,
+    normalize_teacher,
+)
 
 logger = logging.getLogger(__name__)
 COUNT_SOURCE = "Canonical queue and leases + graded archive index"
@@ -176,16 +181,7 @@ def _archive_status(connection: sqlite3.Connection) -> tuple[float, dict[tuple[s
     source = connection.execute("SELECT read_at, readable FROM checklist_archive_read WHERE singleton = 1").fetchone()
     if source is None or not source["readable"] or time.time() - source["read_at"] > STALE_AFTER:
         raise ValueError("The graded archive index is unavailable or stale")
-    coverage: dict[tuple[str, str], dict[str, str | None]] = defaultdict(dict)
-    for row in connection.execute(
-        """
-        SELECT teacher, mode, pool_task_key, shard_id, typeof(grade) IN ('integer', 'real') AS graded
-        FROM rollouts
-        WHERE outcome IS NULL OR outcome NOT IN ('infra_error', 'unavailable')
-        """
-    ):
-        coverage[row["teacher"], row["mode"]][row["pool_task_key"]] = None if row["graded"] else row["shard_id"]
-    return source["read_at"], coverage
+    return source["read_at"], checklist_archive_coverage(connection)
 
 
 class Checklist:

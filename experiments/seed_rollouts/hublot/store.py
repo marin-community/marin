@@ -1311,6 +1311,20 @@ def canonical_chat_parent(shard_id: str, manifests: dict[str, dict[str, Any]], t
     return parent if assigned["mode"] == "chat" and assigned["teacher"] == teacher else None
 
 
+def checklist_archive_coverage(conn: sqlite3.Connection) -> dict[tuple[str, str], dict[str, str | None]]:
+    """Read usable task presence. A null owner represents a numeric grade."""
+    coverage: dict[tuple[str, str], dict[str, str | None]] = defaultdict(dict)
+    for row in conn.execute(
+        """
+        SELECT teacher, mode, pool_task_key, shard_id, typeof(grade) IN ('integer', 'real') AS graded
+        FROM rollouts
+        WHERE outcome IS NULL OR outcome NOT IN ('infra_error', 'unavailable', 'invalid_task')
+        """
+    ):
+        coverage[row["teacher"], row["mode"]][row["pool_task_key"]] = None if row["graded"] else row["shard_id"]
+    return coverage
+
+
 @dataclass
 class RefreshStatus:
     indexing: bool = False
@@ -2242,16 +2256,7 @@ class SeedRolloutStore:
 
         # A null value identifies a numeric grade. An ungraded row can establish
         # completion of its own shard and supplies presence for historical checkmarks.
-        observed: dict[tuple[str, str], dict[str, str | None]] = defaultdict(dict)
-        for row in conn.execute(
-            """
-            SELECT teacher, mode, pool_task_key, shard_id,
-                   typeof(grade) IN ('integer', 'real') AS graded
-            FROM rollouts
-            WHERE outcome IS NULL OR outcome NOT IN ('infra_error', 'unavailable')
-            """
-        ):
-            observed[row["teacher"], row["mode"]][row["pool_task_key"]] = None if row["graded"] else row["shard_id"]
+        observed = checklist_archive_coverage(conn)
 
         updates = []
         for shard_id, shard in checklist.items():
