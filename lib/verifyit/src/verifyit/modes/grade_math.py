@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -103,8 +104,11 @@ TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
 _DISPLAY_MATH = re.compile(r"(?<!\\)\\\[(.*?)\\\]|(?<![\\$])\$\$(?!\$)(.*?)\$\$(?!\$)", re.DOTALL)
 _DISPLAY_CLAIM_GAP = re.compile(
-    r"[\s,;:.]*(?:(?:or|and|equivalently|alternatively|hence|thus|therefore)\b[\s,;:.]*)?", re.IGNORECASE
+    r"[\s,;:.]*(?:(?:or|and|equivalently|alternatively|hence|thus|therefore|in other words|which is)\b[\s,;:.]*)?",
+    re.IGNORECASE,
 )
+_DERIVATION_CONNECTIVE = re.compile(r"[\s,;:.]*(?:hence|thus|therefore)\b[\s,;:.]*", re.IGNORECASE)
+_ANSWER_VARIABLE = re.compile(r"\\?[A-Za-z][A-Za-z0-9_{}]*")
 _SYMBOLIC_LABEL = re.compile(r"[\w\\{}()\[\]|^+\-*/.,\s]+")
 NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
 LEADING_LIST_CONNECTOR = re.compile(r"^\\text\{" + TEXT_CONNECTOR_CONTENT + r"\}\s*")
@@ -1005,16 +1009,49 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
     return grade_math_text_candidate(spec, text)
 
 
-def _trailing_display_claims(text: str) -> tuple[str, ...]:
-    """Read adjacent display claims at the end, leaving earlier worked steps alone."""
+def _trailing_displays(text: str) -> tuple[re.Match[str], ...]:
+    """Read the connected displays at the end, leaving unrelated worked steps alone."""
     end = len(text.rstrip(" \t\r\n.,"))
-    claims = []
+    displays = []
     for match in reversed(tuple(_DISPLAY_MATH.finditer(text))):
-        if match.end() != end and (not claims or not _DISPLAY_CLAIM_GAP.fullmatch(text[match.end() : end])):
+        if match.end() != end and (not displays or not _DISPLAY_CLAIM_GAP.fullmatch(text[match.end() : end])):
             break
-        claims.append((match[1] if match[1] is not None else match[2]).strip())
+        displays.append(match)
         end = match.start()
-    return tuple(reversed(claims))
+    return tuple(reversed(displays))
+
+
+def _display_body(match: re.Match[str]) -> str:
+    return (match[1] if match[1] is not None else match[2]).strip()
+
+
+def _display_claims(text: str, displays: tuple[re.Match[str], ...]) -> tuple[str, ...]:
+    """Keep assertions of the answer, including wrong values before a conclusion."""
+    if not displays:
+        return ()
+    final = _display_body(displays[-1])
+    final_value = extract_boxed(final) or final
+    final_label = final_value.partition("=")[0].strip() if "=" in final_value else ""
+    claims = []
+    for current, following in pairwise(displays):
+        value = _display_body(current)
+        left, equals, _ = value.partition("=")
+        left = left.strip()
+        prefix = text[: current.start()].rstrip().splitlines()
+        labelled = bool(prefix and math_claim_introducer(prefix[-1]))
+        # A bare value or an explicit/boxed answer before a conclusion is still a claim.
+        derivation = (
+            _DERIVATION_CONNECTIVE.fullmatch(text[current.end() : following.start()])
+            and equals
+            and left
+            and left != final_label
+            and not _ANSWER_VARIABLE.fullmatch(left)
+            and not boxed_expressions(value)
+            and not labelled
+        )
+        if not derivation:
+            claims.append(value)
+    return (*claims, final)
 
 
 def _strict_math_value(spec: MathSpec, claim: str) -> str:
@@ -1031,15 +1068,9 @@ def _strict_math_value(spec: MathSpec, claim: str) -> str:
     return value
 
 
-def _strict_math_claims(text: str, boxes: tuple[str, ...], display: tuple[str, ...]) -> tuple[str, ...]:
-    introductions = (
-        {
-            len(text[: match.start()].rstrip().splitlines()) - 1
-            for match in tuple(_DISPLAY_MATH.finditer(text))[-len(display) :]
-        }
-        if display
-        else set()
-    )
+def _strict_math_claims(text: str, boxes: tuple[str, ...], displays: tuple[re.Match[str], ...]) -> tuple[str, ...]:
+    display = _display_claims(text, displays)
+    introductions = {len(text[: match.start()].rstrip().splitlines()) - 1 for match in displays} if display else set()
     lines, marked_lines = [], []
     for index, raw in enumerate(text.splitlines()):
         if not (line := raw.strip()):
@@ -1067,13 +1098,15 @@ def _math_reply(spec: MathSpec, text: str) -> _MathReply:
     alternatives = ()
     if spec.reject_conflicting_boxes and spec.profile is not MathProfile.RAW:
         boxes = boxed_expressions(text)
-        display = _trailing_display_claims(text)
-        claims = _strict_math_claims(text, boxes, display)
+        displays = _trailing_displays(text)
+        claims = _strict_math_claims(text, boxes, displays)
         alternatives = tuple(dict.fromkeys(_strict_math_value(spec, claim) for claim in claims))
         if boxes:
             return _MathReply(_strict_math_value(spec, boxes[-1]), _parse, alternatives)
-        if display:
-            return _MathReply(_strict_math_value(spec, display[-1]), _parse_unboxed_candidate, alternatives)
+        if displays:
+            return _MathReply(
+                _strict_math_value(spec, _display_body(displays[-1])), _parse_unboxed_candidate, alternatives
+            )
     if spec.profile is MathProfile.RAW:
         boxes = boxed_expressions(text) if spec.reject_conflicting_boxes else ()
         alternatives = _strict_math_claims(text, boxes, ()) if spec.reject_conflicting_boxes else ()
