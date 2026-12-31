@@ -346,6 +346,7 @@ def run_convert(
             source_id=source.source_id,
             tasks=tasks,
             probe=sandbox_probe,
+            positive_controls=any(task.has_golden_control or task.reference_solution for task in tasks),
             sample_size=profile_sample_size,
         )
         tasks = profile.tasks
