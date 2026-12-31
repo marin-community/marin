@@ -10,7 +10,6 @@ from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import TaskRolloutSpec
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from skyrl_gym.task_records import episode_prompt
-from taskcompendium.runtime.shell import resolve_shell_tool
 
 from skyrl_train.inference_engines.base import ConversationType
 from skyrl_train.rollouts.group_grader import GroupGraderSpec
@@ -41,5 +40,5 @@ def task_messages(spec: TaskRolloutSpec) -> ConversationType:
         return list(assistant_prefix_prompt(spec.task).messages)
     if not is_shell_harness(spec.harness):
         return list(episode_prompt(spec.task).messages)
-    tool = resolve_shell_tool(spec.task, shell_harness(spec.harness).shell_tool)
+    tool = shell_harness(spec.harness).bound_shell_tool(spec.task)
     return list(task_prompt(spec.task, tool, ()).messages)

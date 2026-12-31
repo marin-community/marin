@@ -11,6 +11,7 @@ from taskcompendium.pipeline.models import ImportRejection
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.datasets.cascade.tasks import sources
+from experiments.post_training.task_curation.sources import all_sources
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 
 MCQA_ROW = {
@@ -31,6 +32,20 @@ def test_cascade_mcqa_keeps_the_released_conversation_and_private_regex_contract
     payload = json.loads(resource_bytes(contract))
     assert payload["expected_answer"] == "A"
     assert payload["template_metadata"]["output_regex"] == r"Final: ([AB])"
+
+
+def test_cascade_declares_every_served_subset_under_its_atlas_id():
+    """The module declares the four served Cascade-2 subsets and each reaches the catalog."""
+    declared = [source.info.id for source in sources()]
+    assert declared == [
+        "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL",
+        "Nemotron:Nemotron-Cascade-2-RL-data/SWE-RL",
+        "Nemotron:Nemotron-Cascade-2-RL-data/MOPD",
+        "Nemotron:Nemotron-Cascade-2-RL-data/multi-domain-RL",
+    ]
+    catalog = all_sources()
+    for source_id in declared:
+        assert catalog[source_id].pipeline is not None
 
 
 @pytest.mark.parametrize("subset", [0, 1])

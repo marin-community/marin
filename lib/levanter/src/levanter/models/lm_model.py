@@ -4,7 +4,7 @@
 import abc
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast
+from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast, runtime_checkable
 
 import draccus
 import equinox as eqx
@@ -18,6 +18,7 @@ from typing_extensions import Self
 import haliax as hax
 from haliax import Axis, NamedArray, NamedOrNumeric
 
+from levanter.data.text.examples import GrugLmExample
 from levanter.layers.attention import AttentionMask
 from levanter.metrics import Metric
 from levanter.models.loss import maybe_fused_next_token_loss
@@ -25,6 +26,19 @@ from levanter.models.loss import maybe_fused_next_token_loss
 
 LmConfigT = TypeVar("LmConfigT", bound="LmConfig")
 LmT = TypeVar("LmT", bound="LmHeadModel")
+
+
+@runtime_checkable
+class ArrayLmLoss(Protocol):
+    """Training and evaluation loss for models that consume raw LM batches."""
+
+    def raw_loss(
+        self, batch: GrugLmExample, *, key: PRNGKeyArray | None = None, logsumexp_weight: float | None = None
+    ) -> jnp.ndarray: ...
+
+    def raw_eval_loss(self, batch: GrugLmExample) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Return unweighted per-token losses, scoring weights and target IDs."""
+        ...
 
 
 class SupportsResizeEmbeddings(Protocol):

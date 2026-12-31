@@ -498,7 +498,8 @@ class NativeLlamaModel(eqx.Module):
     ) -> jax.Array:
         """Predict next tokens, excluding the final position of each sequence."""
         hidden = self.activations(tokens, mask, pos_ids=pos_ids, key=key)
-        labels = jnp.roll(tokens, -1, axis=-1)
+        # A roll can drop a unit batch mesh axis on only one of its two slices.
+        labels = jnp.take(tokens, jnp.arange(1, tokens.shape[-1] + 1), axis=-1, mode="wrap")
         weights = loss_weight.astype(loss_dtype).at[:, -1].set(0)
         return fused_linear_softmax_cross_entropy_loss(
             hidden,
