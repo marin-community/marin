@@ -280,7 +280,7 @@ def _profile_source() -> _S3Credentials | _ProcessProfile | None:
     """Inspect the selected AWS profile without executing the credential process."""
     shared_file = os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV)
     config_file = os.environ.get(AWS_CONFIG_FILE_ENV)
-    if not shared_file and not config_file:
+    if not shared_file and not config_file and not os.environ.get(_AWS_PROFILE_ENV):
         return None
     profile = _active_aws_profile()
     if shared_file:
