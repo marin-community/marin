@@ -8,6 +8,7 @@ import haliax as hax
 import numpy as np
 import pytest
 from jax import random
+from levanter.layers.rotary_named import RotaryEmbeddings
 from levanter.testing.helpers import skip_if_no_torch, use_test_mesh
 
 from levanter.layers.attention import AttentionMask
@@ -151,7 +152,7 @@ def test_llama3_rotary_embedding():
     q = hax.random.normal(random.PRNGKey(0), (Batch, Pos, Heads, HeadSize))
     q_torch = torch.from_numpy(np.array(q.array)).to(torch.float32).transpose(1, 2)
 
-    rope = lev_config.rope.build(HeadSize)
+    rope = RotaryEmbeddings(HeadSize, lev_config.rope)
     hf_rope = HFLlamaRotaryEmbedding(config=llama_config, device=device)
 
     position_ids = hax.arange(Pos)

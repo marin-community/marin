@@ -30,6 +30,7 @@ from taskcompendium.convert.nemotron_ultra import PLACEHOLDER_FIELD, blend_compo
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, IntendedUse
 from taskcompendium.pipeline.sources import prepared_component_path, prepared_manifest_path
+from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset, ShardInfo
 from zephyr.input_file import InputFileSpec
@@ -73,6 +74,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     convert_ungraded,
     convert_ungraded_agent,
 )
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.sealed import SUPERSESSION_NOTE
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
@@ -80,7 +82,14 @@ from experiments.post_training.task_curation.pipeline import (
     RowDecoder,
     process_rows,
 )
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
+from experiments.post_training.task_curation.source import (
+    DEPRECATED_TAG,
+    RlDataSource,
+    SourceInfo,
+    SourceOrigin,
+    TaskFormat,
+)
 
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
 ULTRA_REVISION = "482392c14c6418e26804ea2e5d10359df9877df4"
@@ -390,6 +399,29 @@ SWE_NEXT_ACTION = scored(convert_tool_action, SWE_REPO_RUBRIC, TOOL_ACTION_CONTR
 TAU_PIVOT = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 TOOLCALL_SCHEMA = scored(convert_tool_action, TOOL_USE_RUBRIC, TOOL_ACTION_CONTROLS)
 
+STANDARD_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
+"""The standard judge for a source whose own judge is not servable: Together GLM-5.3-Flash."""
+
+
+def standard_judge(rubric: str = RUBRIC_CHECKLIST, **fields: Any) -> JudgeSpec:
+    """The declared standard judge, with the source's own question, references or criteria bound."""
+    declared: dict[str, Any] = {
+        "rubric": rubric,
+        "model": STANDARD_JUDGE_MODEL,
+        "exact_gate": False,
+        "sampling": JudgeSamplingParams(temperature=0.7),
+        "max_completion_tokens": 2048,
+        "chat_template_kwargs": {"thinking_mode": "adaptive"},
+        "request_timeout": 300.0,
+        "transport_attempts": 6,
+        "transport_budget": 1800,
+        "parse_attempts": 1,
+        "strip_reasoning_blocks": True,
+        "candidate_steps": (StripReasoningBlocks(),),
+    }
+    return JudgeSpec(**{**declared, **fields})
+
+
 HS3_EN = Component(
     convert_ungraded,
     preference_rubric(
@@ -475,20 +507,30 @@ BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
-REASONING_GYM_RECIPE_VERSION = "9"
+REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
+PARENT_COMPARISON_RECIPE_VERSION = "10"
+ANSWER_FORMAT_RECIPE_VERSION = "13"
+"""The recipe variant carried by every source whose converter declares its answer format."""
 RECIPE_VERSIONS = {
-    "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
     "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA_RECIPE_VERSION,
     "ultra_sft_step3200_calendar_v2": REASONING_MARKUP_RECIPE_VERSION,
-    "ultra_sft_step3200_comp_coding": REASONING_MARKUP_RECIPE_VERSION,
+    "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
+    "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_stem_mcqa_cot_rima_new": ANSWER_FORMAT_RECIPE_VERSION,
 }
-"""Recipe revisions for components with calibrated or deterministic graders."""
+"""Recipe revisions for components with calibrated or deterministic graders; a repaired component
+re-mints under its bumped version."""
 
 
 # Counts come from a complete selection audit of ULTRA_REVISION's blend files,
@@ -504,7 +546,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1281,
         ),
         "hs3_multi": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -515,7 +556,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=962,
         ),
         "hs3_multiturn": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -526,7 +566,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="preference",
             tags=("alignment", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1243,
         ),
         "makeshn_ultra_v3_ipi_train": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -537,7 +576,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="agentic-safety",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2000,
         ),
         "safety_en": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -548,7 +586,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=629,
         ),
         f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_GYM}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -559,7 +596,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1884,
         ),
         f"{NEXT_ACTION_COMPONENT}/{SweSplit.SWE_REBENCH}": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -569,8 +605,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=5307,
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "swe_pivot_len40k/SWE-Gym/SWE-Gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -581,7 +617,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=860,
         ),
         "swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -591,8 +626,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=3903,
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "ultra_sft_step3200_abstention": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -603,7 +638,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-abstention",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4025,
         ),
         "ultra_sft_step3200_calendar_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -614,7 +648,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=910,
         ),
         "ultra_sft_step3200_comp_coding": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -625,7 +658,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="competitive-programming",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=7929,
         ),
         "ultra_sft_step3200_instruction_following": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -636,7 +668,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=10409,
         ),
         "ultra_sft_step3200_jailbreak": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -647,7 +678,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="safety",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2861,
         ),
         "ultra_sft_step3200_lean": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -658,7 +688,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-proof",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=902,
         ),
         "ultra_sft_step3200_math_cot": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -669,7 +698,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4776,
         ),
         "ultra_sft_step3200_math_tir": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -680,7 +708,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=5917,
         ),
         "ultra_sft_step3200_multichallenge_len40k": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -691,7 +718,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4028,
         ),
         "ultra_sft_step3200_nvarc_inductive": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -702,7 +728,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="arc-agi",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2097,
         ),
         "ultra_sft_step3200_nvarc_transductive": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -713,7 +738,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="arc-agi",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2069,
         ),
         "ultra_sft_step3200_rdkit": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -724,7 +748,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="chemistry",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1403,
         ),
         "ultra_sft_step3200_reasoning_gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -735,7 +758,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1385,
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -746,7 +768,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2097,
         ),
         "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -757,7 +778,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2077,
         ),
         "ultra_sft_step3200_structured_outputs_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -768,7 +788,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=682,
         ),
         "ultra_sft_step3200_toolcall_schema": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -779,7 +798,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="tool-use",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2666,
         ),
         "ultra_v3_agentic_rl_step73_citation_format_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -790,7 +808,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=250,
         ),
         "ultra_v3_agentic_rl_step73_freeform_text_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -801,7 +818,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=250,
         ),
         "ultra_v3_agentic_rl_step73_structured_outputs_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -812,7 +828,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=10000,
         ),
         "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -823,7 +838,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=246,
         ),
         "ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -833,8 +847,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=932,
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
     },
     "rlvr1": {
@@ -847,7 +861,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4795,
         ),
         "ultra_sft_step3200_abstention": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -858,7 +871,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-abstention",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4025,
         ),
         "ultra_sft_step3200_calendar_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -869,7 +881,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=910,
         ),
         "ultra_sft_step3200_comp_coding": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -880,7 +891,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="competitive-programming",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=7929,
         ),
         "ultra_sft_step3200_instruction_following": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -891,7 +901,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=11828,
         ),
         "ultra_sft_step3200_jailbreak": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -902,7 +911,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="safety",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2861,
         ),
         "ultra_sft_step3200_lean": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -913,7 +921,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-proof",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=902,
         ),
         "ultra_sft_step3200_math_cot": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -924,7 +931,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4776,
         ),
         "ultra_sft_step3200_math_tir": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -935,7 +941,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=5917,
         ),
         "ultra_sft_step3200_multichallenge_len40k": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -946,7 +951,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4028,
         ),
         "ultra_sft_step3200_nvarc_inductive": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -957,7 +961,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="arc-agi",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2097,
         ),
         "ultra_sft_step3200_nvarc_transductive": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -968,7 +971,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="arc-agi",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2069,
         ),
         "ultra_sft_step3200_reasoning_gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -979,7 +981,12 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2089,
+            notes=(
+                "The 2026-12-04 canonical release is minted by "
+                "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                "71f91c2cd0a184350d1686f5ef4efd130ad60a5f on the atlas-env-audit branch from this "
+                "module's converter."
+            ),
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -990,7 +997,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2097,
         ),
         "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1001,7 +1007,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2077,
         ),
         "ultra_sft_step3200_structured_outputs_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1012,7 +1017,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2080,
         ),
         "ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1023,7 +1027,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2838,
         ),
         "ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1033,8 +1036,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=11060,
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "ultra_sft_step3200_tau_pivot": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1045,7 +1048,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="tool-use",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=20035,
         ),
         "ultra_sft_step3200_toolcall_schema": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1056,7 +1058,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="tool-use",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4011,
         ),
     },
     "rlvr2": {
@@ -1069,7 +1070,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="preference",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4757,
         ),
         "ultra_sft_step3200_abstention": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1080,7 +1080,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-abstention",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4025,
         ),
         "ultra_sft_step3200_calendar_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1091,7 +1090,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=910,
         ),
         "ultra_sft_step3200_comp_coding": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1102,7 +1100,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="competitive-programming",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=7929,
         ),
         "ultra_sft_step3200_instruction_following": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1113,7 +1110,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=10409,
         ),
         "ultra_sft_step3200_jailbreak": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1124,7 +1120,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="safety",
             tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2861,
         ),
         "ultra_sft_step3200_lean": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1135,7 +1130,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-proof",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=902,
         ),
         "ultra_sft_step3200_math_cot": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1146,7 +1140,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4776,
         ),
         "ultra_sft_step3200_math_tir": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1157,7 +1150,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=5917,
         ),
         "ultra_sft_step3200_multichallenge_len40k": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1168,7 +1160,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=4028,
         ),
         "ultra_sft_step3200_nvarc_inductive": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1179,7 +1170,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="arc-agi",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2097,
         ),
         "ultra_sft_step3200_nvarc_transductive": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1190,7 +1180,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="arc-agi",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2069,
         ),
         "ultra_sft_step3200_reasoning_gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1201,7 +1190,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1385,
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1212,7 +1200,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2097,
         ),
         "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1223,7 +1210,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2077,
         ),
         "ultra_sft_step3200_structured_outputs_v2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1234,7 +1220,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=682,
         ),
         "ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1245,7 +1230,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2838,
         ),
         "ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1255,8 +1239,8 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="swe-repo",
-            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=11060,
+            tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra", DEPRECATED_TAG),
+            notes=SUPERSESSION_NOTE,
         ),
         "ultra_sft_step3200_tau_pivot": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1267,7 +1251,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="tool-use",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=20035,
         ),
         "ultra_sft_step3200_toolcall_schema": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1278,7 +1261,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="tool-use",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=2666,
         ),
         "ultra_sft_step3200_ds2_freeform": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1289,7 +1271,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1392,
         ),
         "ultra_sft_step3200_ds3_citation": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1300,7 +1281,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1403,
         ),
         "ultra_sft_step3200_rdkit": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1311,7 +1291,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="chemistry",
             tags=("agentic", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1403,
         ),
         "ultra_sft_step3200_structured_outputs_v3": SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -1322,7 +1301,6 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
-            count=1398,
         ),
     },
 }
@@ -1332,7 +1310,48 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
-def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
+# Build provenance: this release is the QC pass over the build-recipe release
+# s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1
+# (the 1,501-row dedup release re-imaged per the build-recipe conversion, itself derived from
+# datasets/nemotron_ultra/math_tir_image/ and datasets/repair_releases.py at commit
+# 7a782db697). The QC pass appends the boxed-only answer instruction to every task,
+# fixes or drops unparsable and wrong references, rewrites AMC option-letter references, and
+# drops open-ended rows; every row change and its reason is in the release manifest. Its builder
+# ran outside the repo, so no in-repo producer revision can be pinned here; the manifest in the
+# pinned release is the change record.
+MATHTIR_QC_COHORT = PrebuiltCohort(
+    name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
+    version="2026.12.15.4",
+    repo="open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261215-v4",
+    revision="285b929a0b84c38bb227d3b0707fde1798cf7fe6",
+    expected_rows=1401,
+)
+
+PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_QC_COHORT,
+    ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
+        name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
+        version="2026.12.09.1",
+        repo="open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1",
+        revision="e30b2811d1e6f0a3a1a83bce45476d485f802612",
+        expected_rows=2064,
+    ),
+}
+
+
+def _source(blend: str, path: str) -> RlDataSource:
+    cohort = PREBUILT_COHORTS.get((blend, path))
+    if cohort is not None:
+        return RlDataSource(
+            pipeline=import_canonical_prebuilt,
+            info=replace(
+                BLENDS[blend][path],
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                upstream_url=f"https://huggingface.co/datasets/{ULTRA_REPO}/tree/{ULTRA_REVISION}",
+                dataset=cohort.dataset,
+            ),
+            config=cohort,
+        )
     component = COMPONENTS[path]
     name, _, split = path.partition("/")
     select = SweRows(name, SweSplit(split)) if split else ComponentRows(name)
@@ -1363,5 +1382,76 @@ def _source(blend: str, path: str) -> RlDataSource[CurationRecipe]:
     )
 
 
-def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [_source(blend, path) for blend, paths in BLENDS.items() for path in paths]
+@dataclass(frozen=True)
+class Standalone:
+    recipe: str
+    dataset: str
+    revision: str
+    files: tuple[str, ...]
+    component_name: str
+    family: str
+
+
+STANDALONE_VERSION = "nemotron-standalone-component-v1"
+STANDALONE = (
+    Standalone(
+        "nemotron-standalone-citation",
+        "Nemotron-RL-Instruction-Following-Citation-Formatting-v1",
+        "06ef53e2f2ddbac6b7c45dba9f522e3ce3b02584",
+        ("ds3_citation_train.jsonl",),
+        "ultra_sft_step3200_ds3_citation",
+        "instruction-following",
+    ),
+    Standalone(
+        "nemotron-standalone-freeform",
+        "Nemotron-RL-Instruction-Following-Free-Form-Formatting-v1",
+        "cc50bed77acc58bd710499402c8903c873db3577",
+        ("ds2_freeform_train.jsonl",),
+        "ultra_sft_step3200_ds2_freeform",
+        "instruction-following",
+    ),
+    Standalone(
+        "nemotron-standalone-abstention",
+        "Nemotron-RL-QA-Abstention-v1",
+        "7c2ead1dcfd549874c106c0da8a24554cc4dc746",
+        ("data/train.jsonl",),
+        "ultra_sft_step3200_abstention",
+        "qa-abstention",
+    ),
+)
+"""The standalone releases of three blend components, each at its own pinned repository revision."""
+
+
+def standalone_sources() -> list[RlDataSource]:
+    return [_standalone_source(standalone) for standalone in STANDALONE]
+
+
+def _standalone_source(standalone: Standalone) -> RlDataSource:
+    component = COMPONENTS[standalone.component_name]
+    return RlDataSource(
+        pipeline=process_rows,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=standalone.dataset,
+            upstream_name=standalone.dataset,
+            build_path="nemotron_ultra_standalone",
+            origin=SourceOrigin.NVIDIA,
+            family=standalone.family,
+            tags=("rlvr", "single-turn", "gym/nemotron_ultra"),
+            task_format=TaskFormat.TASKCOMPENDIUM,
+        ),
+        config=CurationRecipe(
+            name=standalone.recipe,
+            source=HfSource(f"nvidia/{standalone.dataset}", standalone.revision, standalone.files, SourceFormat.JSONL),
+            convert=component.convert,
+            version=STANDALONE_VERSION,
+            intended_use=IntendedUse.TRAIN,
+            rubric=component.rubric,
+            controls=component.controls,
+            grader=component.grader,
+        ),
+    )
+
+
+def sources() -> list[RlDataSource]:
+    return [*standalone_sources(), *(_source(blend, path) for blend, paths in BLENDS.items() for path in paths)]

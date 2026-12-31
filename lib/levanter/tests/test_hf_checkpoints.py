@@ -9,8 +9,9 @@ import sys
 import tempfile
 import threading
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Self
 from unittest.mock import patch
 
 import equinox as eqx
@@ -26,17 +27,21 @@ import transformers
 from huggingface_hub.utils import LocalEntryNotFoundError
 from chex import assert_trees_all_close, assert_trees_all_equal
 from haliax import Axis
-from haliax.state_dict import ModuleWithStateDictSerialization, to_torch_compatible_state_dict
-from rigging.port_lease import allocate_tcp_port
+from haliax.state_dict import ModuleWithStateDictSerialization, to_torch_compatible_state_dict, with_prefix
 from iris.cluster.types import Entrypoint
 from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_INDEX_ENV, MultiGpuHook
 from jax.experimental import multihost_utils
 from jax.random import PRNGKey
-from jax.sharding import NamedSharding, PartitionSpec as P
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from levanter.testing.helpers import skip_if_no_torch
 from rigging.filesystem.storage_path import StoragePath
+from rigging.port_lease import allocate_tcp_port
 from rigging.tunnel import terminate_process_group
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 from transformers import GPT2Config as HfGpt2Config
+from transformers import PreTrainedTokenizerFast
+from transformers import ViTConfig as HfViTConfig
 
 import levanter.compat.hf_export as hf_export
 import levanter.compat.hf_checkpoints as hf_checkpoints
@@ -44,17 +49,23 @@ from levanter.compat.hf_checkpoints import (
     SAFE_TENSORS_INDEX_NAME,
     SAFE_TENSORS_MODEL,
     ModelWithHfSerializationMixin,
+    VisionModelWithHfSerializationMixin,
+    HfLmCheckpointConverter,
+    HfVisionCheckpointConverter,
     RepoRef,
     _causal_lm_architecture_name,
     _convert_to_jnp,
 )
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
+from levanter.models.qwen import Qwen3Config
 from levanter.grug.sharding import compact_grug_mesh
+from levanter.testing.devices import use_test_devices
 from levanter.testing.helpers import use_test_mesh
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.utils.byte_budget import HostByteBudget
 
 SAMPLING_DEFAULTS = {"do_sample": True, "temperature": 0.6, "top_p": 0.95}
+DERIVED_GENERATION_CONFIG = {"bos_token_id": 1, "eos_token_id": [2, 3], **SAMPLING_DEFAULTS}
 
 
 @skip_if_no_torch
@@ -183,21 +194,23 @@ def test_export_preserves_reference_generation_config(
     )
     original = {"eos_token_id": [1, 2], "temperature": 0.7, "do_sample": True}
     reference = StoragePath(str(tmp_path / "reference"))
+    ref = None
     if reference_kind == "memory":
         reference = StoragePath("memory://generation-reference") / uuid.uuid4().hex
+    elif reference_kind == "hub":
+        revision = "a" * 40
+        ref = RepoRef("test/reference", revision)
+        monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+        monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+        reference = StoragePath(str(tmp_path / "models--test--reference" / "snapshots" / revision))
     if reference_kind != "missing":
         (reference / "generation_config.json").write_bytes(json.dumps(original).encode())
+        # The reference ships the exported tokenizer, so its token ids name the same tokens.
+        for filename in ("tokenizer.json", "tokenizer_config.json"):
+            (reference / filename).write_bytes((Path(local_gpt2_tokenizer_path) / filename).read_bytes())
     else:
         Path(str(reference)).mkdir()
-    converter = replace(config.hf_checkpoint_converter(), reference_checkpoint=RepoRef(str(reference)))
-    if reference_kind == "hub":
-
-        def download(*, repo_id, filename, revision):
-            assert (repo_id, filename, revision) == ("test/reference", "generation_config.json", "pinned-revision")
-            return str(reference / filename)
-
-        monkeypatch.setattr(hf_checkpoints, "hf_hub_download", download)
-        converter = replace(converter, reference_checkpoint=RepoRef("test/reference", "pinned-revision"))
+    converter = replace(config.hf_checkpoint_converter(), reference_checkpoint=ref or RepoRef(str(reference)))
     output = tmp_path / "output"
     with use_test_mesh():
         model = Gpt2LMHeadModel.init(converter.Vocab, config, key=PRNGKey(23))
@@ -221,7 +234,125 @@ def test_export_preserves_reference_generation_config(
     assert saved["do_sample"] is True
 
 
-def test_export_propagates_unavailable_hub_generation_config(tmp_path, local_gpt2_tokenizer_path, monkeypatch):
+REFERENCE_VOCAB = {"[UNK]": 0, "<|begin_of_text|>": 1, "<|end_of_text|>": 2, "<|eot_id|>": 3}
+
+
+@pytest.mark.parametrize(
+    ("reference_vocab", "extra_eos", "reference_generation_config", "expected"),
+    [
+        pytest.param(
+            {**REFERENCE_VOCAB, "<|reserved_0|>": 4},
+            None,
+            {"bos_token_id": 1, "eos_token_id": 2, "suppress_tokens": [4], "temperature": 0.3},
+            DERIVED_GENERATION_CONFIG,
+            id="same-stop-ids-other-vocabulary",
+        ),
+        pytest.param(
+            None,
+            None,
+            {"eos_token_id": 2, "temperature": 0.3},
+            DERIVED_GENERATION_CONFIG,
+            id="reference-without-tokenizer",
+        ),
+        pytest.param(
+            REFERENCE_VOCAB,
+            None,
+            {"eos_token_id": 2, "temperature": 0.3},
+            {**DERIVED_GENERATION_CONFIG, "temperature": 0.3},
+            id="exported-tokenizer-extends-reference",
+        ),
+        pytest.param(
+            REFERENCE_VOCAB,
+            "<other-stop>",
+            {"eos_token_id": 4, "temperature": 0.3},
+            DERIVED_GENERATION_CONFIG,
+            id="added-eos-becomes-hello",
+        ),
+        pytest.param(
+            REFERENCE_VOCAB,
+            "hello",
+            {"eos_token_id": 4, "temperature": 0.3},
+            {**DERIVED_GENERATION_CONFIG, "eos_token_id": [2, 3, 4], "temperature": 0.3},
+            id="matching-added-eos",
+        ),
+        pytest.param(
+            REFERENCE_VOCAB,
+            None,
+            {"eos_token_id": 2, "pad_token_id": 4, "temperature": 0.3},
+            {**DERIVED_GENERATION_CONFIG, "temperature": 0.3},
+            id="unmapped-pad-becomes-hello",
+        ),
+        pytest.param(
+            REFERENCE_VOCAB,
+            None,
+            {"eos_token_id": 2, "suppress_tokens": [4], "temperature": 0.3},
+            DERIVED_GENERATION_CONFIG,
+            id="unmapped-suppression-becomes-hello",
+        ),
+    ],
+)
+def test_export_preserves_reference_generation_config_only_for_its_vocabulary(
+    tmp_path, reference_vocab, extra_eos, reference_generation_config, expected
+):
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    if reference_vocab is not None:
+        PreTrainedTokenizerFast(
+            tokenizer_object=Tokenizer(WordLevel(vocab=reference_vocab, unk_token="[UNK]")), unk_token="[UNK]"
+        ).save_pretrained(reference)
+        if extra_eos is not None:
+            metadata = reference / "tokenizer_config.json"
+            metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "eos_token": extra_eos}))
+    (reference / "generation_config.json").write_text(json.dumps(reference_generation_config))
+    training_tokenizer = tmp_path / "training_tokenizer"
+    llama3_style_chat_tokenizer().save_pretrained(training_tokenizer)
+    config = Qwen3Config(
+        hidden_dim=16,
+        intermediate_dim=32,
+        num_heads=2,
+        num_kv_heads=2,
+        num_layers=1,
+        max_seq_len=32,
+        tokenizer=str(training_tokenizer),
+    )
+    converter = config.hf_checkpoint_converter(str(reference))
+    # The export must compare the original vocabulary before it replaces the tokenizer.
+    output = reference
+    with use_test_mesh():
+        model = config.build(converter.Vocab, key=PRNGKey(0))
+        converter.save_pretrained(
+            model, str(output), save_reference_code=False, generation_config_defaults=SAMPLING_DEFAULTS
+        )
+
+    assert json.loads((output / "generation_config.json").read_text()) == expected
+
+
+def test_export_repairs_unmapped_padding_and_preserves_generation_config(tmp_path):
+    tokenizer = llama3_style_chat_tokenizer()
+    tokenizer.pad_token = "[UNK]"
+    reference = tmp_path / "reference"
+    tokenizer.save_pretrained(reference)
+    # Llama 2 sets the padding ID one past the last token in its vocabulary.
+    original = {"pad_token_id": len(tokenizer), "eos_token_id": 2, "temperature": 0.9, "top_p": 0.6}
+    (reference / "generation_config.json").write_text(json.dumps(original))
+    config = Gpt2Config(hidden_dim=16, num_heads=2, num_layers=1, use_flash_attention=False)
+    converter = config.hf_checkpoint_converter(str(reference))
+    output = tmp_path / "output"
+    with use_test_mesh():
+        model = Gpt2LMHeadModel.init(converter.Vocab, config, key=PRNGKey(23))
+        converter.save_pretrained(
+            model, str(output), save_reference_code=False, generation_config_defaults=SAMPLING_DEFAULTS
+        )
+
+    saved = json.loads((output / "generation_config.json").read_text())
+    assert saved["pad_token_id"] == json.loads((output / "config.json").read_text())["pad_token_id"] == 0
+    assert (saved["temperature"], saved["top_p"]) == (0.9, 0.6)
+
+
+@pytest.mark.parametrize("missing", ["generation_config.json", "tokenizer.json"])
+def test_export_preserves_weights_on_generation_config_read_error(
+    tmp_path, local_gpt2_tokenizer_path, monkeypatch, missing
+):
     config = Gpt2Config(
         hidden_dim=16, num_heads=2, num_layers=1, use_flash_attention=False, tokenizer=local_gpt2_tokenizer_path
     )
@@ -229,15 +360,26 @@ def test_export_propagates_unavailable_hub_generation_config(tmp_path, local_gpt
         config.hf_checkpoint_converter(), reference_checkpoint=RepoRef("test/reference", "pinned-revision")
     )
 
+    generation = tmp_path / "generation_config.json"
+    generation.write_text(json.dumps({"eos_token_id": 2}))
+
     def unavailable_download(*, repo_id, filename, revision):
-        assert (repo_id, filename, revision) == ("test/reference", "generation_config.json", "pinned-revision")
-        raise LocalEntryNotFoundError("Hub unavailable and generation config is not cached")
+        assert (repo_id, revision) == ("test/reference", "pinned-revision")
+        if filename == missing:
+            raise LocalEntryNotFoundError(f"Hub unavailable and {filename} is not cached")
+        return str(generation)
 
     monkeypatch.setattr(hf_checkpoints, "hf_hub_download", unavailable_download)
+    output = tmp_path / "output"
+    output.mkdir()
+    weights = output / SAFE_TENSORS_MODEL
+    safetensors.numpy.save_file({"weight": np.ones(1)}, str(weights))
+    original = weights.read_bytes()
     with use_test_mesh():
         model = Gpt2LMHeadModel.init(converter.Vocab, config, key=PRNGKey(23))
         with pytest.raises(LocalEntryNotFoundError):
-            converter.save_pretrained(model, str(tmp_path / "output"), save_reference_code=False)
+            converter.save_pretrained(model, str(output), save_reference_code=False)
+    assert weights.read_bytes() == original
 
 
 def test_parallel_export_matches_serial_bytes_and_host_budget(local_gpt2_tokenizer_path, monkeypatch, tmp_path):
@@ -502,9 +644,9 @@ class BasicModelWrapper(ModuleWithStateDictSerialization, ModelWithHfSerializati
         }
 
 
-def test_save_pretrained_with_custom_dtype():
+def test_save_pretrained_with_custom_dtype(local_gpt2_tokenizer_path):
     gpt2_config = Gpt2Config(num_layers=1, num_heads=1, hidden_dim=32, use_flash_attention=False)
-    converter = gpt2_config.hf_checkpoint_converter()
+    converter = gpt2_config.hf_checkpoint_converter(ref_checkpoint=local_gpt2_tokenizer_path)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         os.makedirs(tmpdir, exist_ok=True)
@@ -549,9 +691,9 @@ def test_save_pretrained_with_custom_dtype():
         # A full load test would require TestModelWrapper to be an LmWithHfSerializationMixin, which is overkill.
 
 
-def test_save_pretrained_default_dtype():
+def test_save_pretrained_default_dtype(local_gpt2_tokenizer_path):
     gpt2_config = Gpt2Config(num_layers=1, num_heads=1, hidden_dim=32, use_flash_attention=False)
-    converter = gpt2_config.hf_checkpoint_converter()
+    converter = gpt2_config.hf_checkpoint_converter(ref_checkpoint=local_gpt2_tokenizer_path)
 
     mp_policy = jmp.get_policy("float32")
     expected_float_dtype = mp_policy.param_dtype  # usually float32
@@ -656,11 +798,8 @@ def test_save_pretrained_to_memory_fs(local_gpt2_tokenizer_path):
 @pytest.mark.parametrize(
     ("explicit", "expected"),
     [
-        (None, {"bos_token_id": 1, "eos_token_id": [2, 3], "do_sample": True, "temperature": 0.6, "top_p": 0.95}),
-        (
-            {"eos_token_id": [2], "temperature": 0.3},
-            {"bos_token_id": 1, "eos_token_id": [2, 3], "do_sample": True, "temperature": 0.3, "top_p": 0.95},
-        ),
+        (None, DERIVED_GENERATION_CONFIG),
+        ({"eos_token_id": [2], "temperature": 0.3}, {**DERIVED_GENERATION_CONFIG, "temperature": 0.3}),
     ],
 )
 def test_save_pretrained_writes_complete_generation_config(local_gpt2_tokenizer_path, tmp_path, explicit, expected):
@@ -733,7 +872,7 @@ def test_build_hf_config_dict_degrades_when_reference_unreachable(local_gpt2_tok
     assert dict_config["architectures"] == ["GPT2LMHeadModel"]
 
 
-def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path):
+def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path, local_gpt2_tokenizer_path):
     rope_parameters = {
         "rope_type": "llama3",
         "rope_theta": 500000,
@@ -743,7 +882,9 @@ def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path):
         "original_max_position_embeddings": 8192,
     }
     nano_config = Gpt2Config(hidden_dim=32, num_heads=2, num_layers=2, resid_pdrop=0.0, use_flash_attention=False)
-    converter = nano_config.hf_checkpoint_converter().with_config_overrides({"rope_parameters": rope_parameters})
+    converter = nano_config.hf_checkpoint_converter(ref_checkpoint=local_gpt2_tokenizer_path).with_config_overrides(
+        {"rope_parameters": rope_parameters}
+    )
 
     with use_test_mesh():
         model = Gpt2LMHeadModel.init(converter.Vocab, nano_config, key=PRNGKey(0))
@@ -760,3 +901,160 @@ def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path):
         "high_freq_factor": 4.0,
         "original_max_position_embeddings": 8192,
     }
+
+
+@dataclass(frozen=True)
+class TinyVisionConfig:
+    width: int = 2
+
+    def to_hf_config(self, config_overrides: dict | None = None) -> HfViTConfig:
+        return HfViTConfig(**{"hidden_size": self.width, **(config_overrides or {})})
+
+    @classmethod
+    def from_hf_config(cls, config: HfViTConfig) -> Self:
+        return cls(width=config.hidden_size)
+
+
+class TinyVisionModel(ModuleWithStateDictSerialization, VisionModelWithHfSerializationMixin[TinyVisionConfig]):
+    vision_config: TinyVisionConfig = eqx.field(static=True)
+    weight: jax.Array
+    position_buffer: jax.Array
+
+    @classmethod
+    def init(cls, config: TinyVisionConfig, *, key) -> Self:
+        return cls(config, jax.random.normal(key, (config.width, 3)), jnp.arange(config.width, dtype=jnp.float32))
+
+    @property
+    def config(self) -> TinyVisionConfig:
+        return self.vision_config
+
+    def __call__(self, pixels):
+        return self.weight @ pixels + self.position_buffer
+
+    def from_state_dict(self, state_dict, prefix=None):
+        return replace(self, weight=jnp.asarray(state_dict[with_prefix(prefix, "weight")]))
+
+    def to_state_dict(self, prefix=None):
+        # Position buffers are reconstructed by initialization, as in HF checkpoints.
+        return {with_prefix(prefix, "weight"): self.weight}
+
+
+@pytest.mark.parametrize("prefix", [None, "", "vision_model"])
+def test_vision_converter_restores_weights_and_missing_buffers(tmp_path, prefix):
+    config = TinyVisionConfig(width=2)
+    reference_config = config.to_hf_config()
+    reference_config.architectures = ["ReferenceVisionModel"]
+    reference_config.auto_map = {"AutoModel": "modeling_reference.ReferenceVisionModel"}
+    reference_config.save_pretrained(tmp_path)
+    weights = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
+    safetensors.numpy.save_file({with_prefix(prefix or None, "weight"): weights}, str(tmp_path / SAFE_TENSORS_MODEL))
+    converter = HfVisionCheckpointConverter(
+        TinyVisionConfig,
+        reference_checkpoint=str(tmp_path),
+        HfConfigClass=HfViTConfig,
+        config_overrides={"image_size": 32},
+        ignore_prefix=prefix,
+    )
+    pixels = jnp.array([2, 3, 4], dtype=jnp.float32)
+    expected = np.array([20, 48], dtype=np.float32)
+    with use_test_mesh():
+        loaded = converter.load_pretrained(TinyVisionModel)
+        np.testing.assert_allclose(eqx.filter_jit(lambda model: model(pixels))(loaded), expected)
+        exported = tmp_path / "exported"
+        converter.save_pretrained(loaded, str(exported), save_reference_code=False)
+        restored = converter.load_pretrained(TinyVisionModel, ref=str(exported))
+        np.testing.assert_allclose(eqx.filter_jit(lambda model: model(pixels))(restored), expected)
+    np.testing.assert_array_equal(safetensors.numpy.load_file(exported / SAFE_TENSORS_MODEL)["weight"], weights)
+    exported_config = HfViTConfig.from_pretrained(exported)
+    assert exported_config.image_size == 32
+    assert exported_config.architectures == ["ReferenceVisionModel"]
+    assert exported_config.auto_map == {"AutoModel": "modeling_reference.ReferenceVisionModel"}
+
+
+def test_vision_converter_accepts_dynamic_config_class_name(tmp_path):
+    (tmp_path / "configuration_test_vision.py").write_text(
+        "from transformers import ViTConfig\n\nclass CustomVisionConfig(ViTConfig):\n    pass\n"
+    )
+
+    converter = HfVisionCheckpointConverter(
+        TinyVisionConfig,
+        reference_checkpoint=str(tmp_path),
+        HfConfigClass="configuration_test_vision.CustomVisionConfig",
+    )
+
+    assert issubclass(converter.HfConfigClass, HfViTConfig)
+
+
+def test_vision_converter_exports_image_processor(tmp_path):
+    image_processor = transformers.ViTImageProcessorPil(size={"height": 48, "width": 48})
+    converter = HfVisionCheckpointConverter(
+        TinyVisionConfig, HfConfigClass=HfViTConfig, image_processor=image_processor
+    )
+    with use_test_mesh():
+        model = TinyVisionModel.init(TinyVisionConfig(width=2), key=PRNGKey(0))
+        converter.save_pretrained(model, str(tmp_path), save_reference_code=False)
+
+    restored = transformers.ViTImageProcessorPil.from_pretrained(tmp_path, local_files_only=True)
+    assert restored.size == {"height": 48, "width": 48}
+    assert not (tmp_path / "tokenizer.json").exists()
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("resize", [False, True])
+def test_lm_converter_preserves_or_resizes_checkpoint_vocabulary(tmp_path, resize):
+    config = Gpt2Config(max_seq_len=8, hidden_dim=8, num_layers=1, num_heads=1, use_flash_attention=False)
+    tokenizer = llama3_style_chat_tokenizer()
+    tokenizer.add_tokens(["world"])
+    converter = HfLmCheckpointConverter(Gpt2Config, HfConfigClass=HfGpt2Config, tokenizer=tokenizer)
+    checkpoint_vocab = converter.Vocab.resize(converter.Vocab.size + 1)
+    with use_test_devices(2) as devices, use_test_mesh(mesh=Mesh(np.array(devices), ("data",))) as mesh:
+        original = Gpt2LMHeadModel.init(checkpoint_vocab, config, key=PRNGKey(7))
+        converter.save_pretrained(original, str(tmp_path), save_reference_code=False)
+        loaded = converter.load_pretrained(
+            Gpt2LMHeadModel,
+            ref=str(tmp_path),
+            axis_mapping={"vocab": "data"} if resize else None,
+            resize_vocab_to_match_tokenizer=resize,
+        )
+        expected_size = converter.Vocab.size if resize else checkpoint_vocab.size
+        assert loaded.Vocab.size == expected_size
+        actual_embeddings = loaded.embeddings.token_embeddings.weight.array
+        if resize:
+            assert actual_embeddings.sharding.is_equivalent_to(NamedSharding(mesh, P("data", None)), ndim=2)
+        np.testing.assert_array_equal(
+            actual_embeddings,
+            original.embeddings.token_embeddings.weight.array[:expected_size],
+        )
+
+
+def test_lm_export_applies_config_overrides_after_tokenizer_metadata(tmp_path):
+    config = Gpt2Config(max_seq_len=8, hidden_dim=8, num_layers=1, num_heads=1, use_flash_attention=False)
+    tokenizer = llama3_style_chat_tokenizer()
+    converter = HfLmCheckpointConverter(
+        Gpt2Config, HfConfigClass=HfGpt2Config, tokenizer=tokenizer, config_overrides={"eos_token_id": 4}
+    )
+
+    with use_test_mesh():
+        model = Gpt2LMHeadModel.init(converter.Vocab, config, key=PRNGKey(0))
+        converter.save_pretrained(model, str(tmp_path), save_reference_code=False)
+
+    saved = HfGpt2Config.from_pretrained(tmp_path)
+    assert saved.eos_token_id == 4
+    assert saved.bos_token_id == tokenizer.bos_token_id
+
+
+def test_from_hf_loads_the_named_tokenizer_for_a_tokenizer_free_checkpoint(tmp_path, local_gpt2_tokenizer_path):
+    """from_hf must accept an explicitly named tokenizer for exports without tokenizer files.
+
+    Marin's LevanterBackend resolves the model class with from_hf before it loads the serving
+    tokenizer, so a tokenizer-free export needs the named source at converter-construction time.
+    Inferring from the checkpoint itself fails there: there are no tokenizer files to load.
+    """
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text(json.dumps({"model_type": "llama"}))
+
+    converter = HfLmCheckpointConverter.from_hf(str(weights), tokenizer=str(local_gpt2_tokenizer_path))
+
+    named_tokenizer = hf_checkpoints.load_tokenizer(str(local_gpt2_tokenizer_path))
+    assert converter.Vocab.size == len(named_tokenizer)

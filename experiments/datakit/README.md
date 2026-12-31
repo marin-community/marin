@@ -16,8 +16,8 @@ the StepRunner walks at once.
 
 Most stages keep one step per source with its own output dir
 (`datakit/<stage>/<source>_<hash>/`). Global exact dedup, fuzzy candidate
-search, full-text verification, the decontamination DF filter, and the store
-combine sources. Steps write their
+search, full-text verification, the decontamination item table and keys, and the
+store combine sources. Steps write their
 main output under `outputs/main/` plus, where it makes sense, a small site/sample side output
 (`outputs/samples/`, `outputs/flagged_sample/`, …) that the per-stage HTML
 reports ([`reports/`](reports/)) read.
@@ -95,7 +95,8 @@ flowchart TD
     subgraph inputs["external inputs"]
         SRC[("normalized sources<br/>NormalizedData, per source")]
         MODEL[("quality model dir, marin-tokenizer vocabulary<br/>*.eqx + remap + meta + calib_bme.json")]
-        EVALS[("eval corpus<br/>&lt;prefix&gt;/datakit/decontam/evals")]
+        EVALS[("eval corpus + pinned references<br/>&lt;prefix&gt;/datakit/decontam/evals")]
+        DMODELS[("decontamination models<br/>&lt;prefix&gt;/datakit/decontam/models")]
     end
 
     subgraph per_source["per source"]
@@ -112,8 +113,8 @@ flowchart TD
         KM["train K-means + K views<br/>datakit/cluster/train_centroids"]
     end
 
-    BLOOM["eval bloom (shared)<br/>datakit/bloom/_combined_fixed"]
-    DF["eval n-gram DF (cross-source)<br/>datakit/decon_drop/_combined"]
+    ITEMS["eval item table (prepared per region)<br/>datakit/decontam/items/&lt;version&gt;"]
+    KEYS["rarest 20-char key per item (cross-source counts)<br/>datakit/decontam/_keys"]
     EXACT["global exact dedup by record ID<br/>datakit/global_exact_dedup"]
     DEDUP["fuzzy candidate clusters (cross-source)<br/>datakit/dedup"]
     PLAN["sample component sizes<br/>datakit/large_fuzzy_clusters"]
@@ -129,9 +130,9 @@ flowchart TD
     SRC --> DECON
     SRC --> MH
     MODEL --> QUAL
-    EVALS --> BLOOM --> DF --> DECON
-    SRC --> DF
-    BLOOM --> DECON
+    EVALS --> ITEMS --> KEYS --> DECON
+    SRC --> KEYS
+    DMODELS --> DECON
     EMB --> SAMP --> KM --> ASG
     EMB --> ASG
     MH --> DEDUP
@@ -166,9 +167,36 @@ flowchart TD
     STORE -.-> RS
 ```
 
+## Decontamination
+
+The decontamination stages (`marin.datakit.decon`) mark the records that hold a copy of an eval item:
+
+1. The item table holds one row per eval record of the sealed AA, Uncheatable, LMH and pinned-reference
+   corpora, with its question, choices, answer and passage. It is built once with
+   `python -m experiments.datakit.decontam.items` (cpu and lm_eval extras, `HF_TOKEN`) at
+   `datakit/decontam/items/<ITEMS_VERSION>`, and the directory is copied to the same path in each region. A
+   required eval that fails to load, or that has another record count than its manifest, fails the build.
+2. `datakit/decontam/_keys` chooses each item's key: the 20-character window of its normalized letters and
+   digits that the fewest records of a reference sample hold (two shards per source).
+3. Per source, three steps. `datakit/decontam/scan/<source>` scans every record for keys (stage 1); records
+   over 5,000,000 characters are read in overlapping pieces. `datakit/decontam/score/<source>` scores each
+   record–item pair with two fine-tuned mmBERT-base encoders (stage 2, on H100 workers in production).
+   `datakit/decontam/<source>` marks a record when its best pair scores at least `CUTOFF` (0.6); a cutoff
+   change re-runs only this step.
+
+The attributes have the input's shard names and row order: `id`, `partition_id`, `contaminated`,
+`max_score`, and `matched_items`. A sample of flagged records with their excerpts goes to
+`outputs/flagged_sample/`. The measurements behind the method are in
+[`decontam/encoder/README.md`](decontam/encoder/README.md).
+
+Each region that runs the stages needs the item table and the models under its `MARIN_PREFIX`; a run fails
+before its first step when the item table is missing. Score workers sync the `gpu` extra for the CUDA build
+of torch. Every `PipelineScale` names its score workers: `GPU_SCORE_WORKERS`, or `CPU_SCORE_WORKERS` on the
+GCP cluster, which has no GPUs.
+
 ## Evaluation references
 
-The shared decontamination Bloom requires the nine AA benchmarks and the
+The item table requires the nine AA benchmarks and the
 `atlas-benchmark-references-v1` supplement: all 210 selected Micro210 tasks,
 SWE-bench full/Verified/Lite test splits (2,294/500/300), and 120 long-loop
 holdouts. Micro210 protects its selected instances at revision `4564ed08`;
@@ -176,26 +204,21 @@ it does not provide full coverage of each upstream benchmark. TaskSpec
 references use supplied system/user text; SWE references use problem statements.
 Grader code, solutions and image bytes are excluded.
 
-GCS runs read the supplement through `mirror://`. The first Bloom build in a
-region with missing files fetches them from a Marin bucket with the release and
-caches them in the region. The GCS release is available in `gs://marin-us-west4`.
-CoreWeave runs read the release from the shared `s3://marin-us-east-02a/marin`
-prefix. The Bloom checks the source pins, artifact hashes, and record counts
-before indexing the references.
+GCS runs read the supplement through `mirror://`. The first item-table build in
+a region with missing files fetches them from a Marin bucket with the release
+and caches them in the region. The GCS release is available in
+`gs://marin-us-west4`. CoreWeave runs read the release from the shared
+`s3://marin-us-east-02a/marin` prefix. The item table checks the source pins,
+artifact hashes, and record counts before reading the references.
 
 To publish a new supplement version, run
 `python -m experiments.datakit.decontam.pinned_references` on a CPU worker with
 the `cpu` and `datakit` extras and the publication bucket as `MARIN_PREFIX`.
 Use one Marin data bucket for GCS readers and the shared prefix for CoreWeave
 readers. Preparation reads the long-loop holdout source using CoreWeave storage
-credentials and writes the manifest after all reference files. Run the reference
-pipeline with `--target decon-bloom` to build the new Bloom. Existing marks
-require a rebuild to use the new version.
-
-The earlier broader release remains evidence for these benchmark additions:
-[`release-validation.json`](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Fdatakit%2Fbloom%2F_combined_fixed_3a94b52b%2Frelease-validation.json)
-at `s3://marin-us-east-02a/marin/datakit/bloom/_combined_fixed_3a94b52b/release-validation.json`.
-It also contains separate LMH replacements and is not the benchmark-only release.
+credentials and writes the manifest after all reference files. Then prepare a
+new item table (bump `ITEM_BUILDER_REVISION` or the reference version). Existing
+marks require an explicit rebuild to use it.
 
 ## Testbed samples
 
@@ -237,22 +260,19 @@ uv run iris --cluster=marin job run --no-wait \
 ```
 
 To copy from the legacy CoreWeave S3 sample instead, replace `--source-prefix`
-with `s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f` and add
-`-e CW_KEY_ID "$CW_KEY_ID" -e CW_KEY_SECRET "$CW_KEY_SECRET"` before `--`.
+with `s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f` and submit through the Marin hub for temporary S3 credentials.
 
 Regeneration reads the source names from `--source-prefix`, then runs the source
 registry's Hugging Face download and normalization steps before sampling 100B
 tokens into the destination. It reads no source Parquet payloads. `--data-prefix`
 is the region-local root for raw and normalized intermediate artifacts. The
-source prefix must be readable for its artifact metadata; pass CoreWeave
-credentials when it is the legacy S3 sample. Regeneration can produce different
+source prefix must be readable for its artifact metadata; the hub supplies temporary S3 credentials for the legacy sample. Regeneration can produce different
 bytes as source revisions or normalization code change.
 
 ```bash
 uv run iris --cluster=marin job run --no-wait \
   --region europe-west4 --memory=24G --disk=5G --cpu=4 --extra=cpu --enable-extra-resources \
   --priority batch \
-  -e CW_KEY_ID "$CW_KEY_ID" -e CW_KEY_SECRET "$CW_KEY_SECRET" \
   -- python -m experiments.datakit.materialize_zephyr_benchmark_sample \
     --mode regenerate \
     --source-prefix s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f \
@@ -290,11 +310,78 @@ uv run fsutil ls s3://marin-us-east-02a/marin/datakit/
 | `cluster/quality/fast_transformer/` | Quality classifier: per-source scoring step + training/calibration |
 | `cluster/domain/v0/` | Domain clustering: centroid sampling/training + per-source assignment |
 | `embeddings/luxical/` | Luxical-one document embeddings feeding the domain stage |
-| `decontam/` | Eval-corpus preparation (the decon step itself lives in `marin.datakit.decon`) |
+| `decontam/` | Eval corpus, item table and decontamination policy (the stages live in `marin.datakit.decon`); `encoder/` holds the research that chose the method |
 | `store/datakit_store.py` | Shuffle attribute join → compact per-(cluster, quality) Levanter caches |
 | `reports/` | Per-stage single-page HTML reports (`common.py` + one module/template per stage) |
 | `scripts/` | Manual source triggering and synchronization, tier-2 dataset reproduction, and tier-1 output validation |
 | `testbed/` | Sampled-corpus testbed used by the smoke and decon experiments |
+
+## SFT registration receipt
+
+Chat sources use the [chat registration workflow](../../docs/tutorials/add-chat-dataset.md)
+and `marin.datakit.sft_sources.all_sft_sources`. Prepare the required eval corpus,
+the eval item table (`python -m experiments.datakit.decontam.items`), and the
+decontamination models first. The final SFT workflow runs the two-stage key-scan
+and encoder-scorer decontamination against the same required Artificial Analysis,
+lm-eval, Uncheatable and Atlas-reference item table used by Datakit preparation.
+It then removes contaminated conversations and exact token-and-mask duplicates,
+and writes the prepared training Parquet.
+
+```bash
+uv run python -m experiments.datakit.register_sft --request registration-request.json
+uv run python -m experiments.datakit.register_sft --request registration-request.json --run
+```
+
+Pass `--score-workers cpu` on clusters without GPUs, and `--keys-path <dir>` to
+reuse a pre-built `DeconKeys` directory instead of referencing the full PT
+reference corpus.
+
+`SftRegistrationRequest` names the registered source and the exact source ID,
+variant ID, repository and revision. It pins the tokenizer-file manifest and
+chat template with URI/SHA-256 references. Without `--run`, the command prints
+the planned output path. With `--run`, StepRunner builds missing dependencies
+and runs the final check. Run beside the bucket holding the source and training
+data; a full source registration can read the whole corpus.
+
+The producer writes complete input, chat, text, mark and training file manifests.
+The check verifies their file digests and measured row counts. JSONL downloads
+are counted as JSON records; Parquet downloads use footer row counts.
+The receipt separates downloaded `input_rows` from normalized `chat_rows` and
+preserves the producer's `normalization_counters`. Converters can create several
+conversations from one source row; these units are not subtracted from each other.
+Every conversation removed after chat normalization must be eval-contaminated or
+have the same tokens and masks as a retained conversation. The check compares
+retained chats with the original messages and compares their tokens and
+assistant masks with the pinned tokenizer/template.
+
+Success writes `<printed output>/receipt.json` as
+`finestore.sft.SftPreparationReceipt`. A failed check writes no receipt; an
+identical retry preserves the original completion time. The receipt pins the
+variant's observed content, prepared output, all completed stages, file
+manifests and decontamination policy. `training_tokens` and `supervised_tokens`
+count only the retained training population.
+
+`decontaminated_against` records `eval_corpus_version`, `items_version`,
+`key_width`, `scorer_version`, `cutoff`, `eval_keys_uri`, and the benchmark
+names in `aa`, `lm_eval`, `uncheatable`, and `atlas_references`. The lm-eval
+list includes every required leaf task covered by the item table. `matched_evals`
+counts contaminated conversations once per matching benchmark by mapping each
+row's `matched_items` through the key locator table. One conversation can match
+several benchmarks. Registration checks coverage against the prepared item table,
+the keys/scan/score/mark stage lineage, and the pinned manifests. `eval_manifests`
+and `eval_policy_sha256` retain the SHA-256 evidence for the manifests and
+matching policy.
+
+The receipt has `status` `clean` when there are zero contaminated drops and
+`remediated` when registration removed contaminated conversations. The sum
+of `training_rows`, contaminated `dropped_rows`, and `duplicate_dropped_rows`
+equals `chat_rows`. A retried registration reuses an existing `receipt.json`
+only after `finestore.sft.require_decontamination` re-binds it to the same
+dataset variant, revision, and content digest; a changed pin writes no receipt.
+
+Prepare RL-to-SFT conversion as a separate workflow that emits a new dataset
+variant and its lineage receipt. Registration consumes that variant; it does
+not generate teacher responses or change the parent dataset.
 
 ## Running
 

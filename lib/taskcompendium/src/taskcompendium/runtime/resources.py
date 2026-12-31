@@ -4,10 +4,10 @@
 """Build inline task resources."""
 
 import base64
-import os
+from collections.abc import Iterable
 from pathlib import Path
 
-from taskcompendium.models import DOCKERFILE, DockerBuildContext, InlineFile, TaskResource
+from shellbox.image import InlineFile, TaskResource
 
 
 def inline_resource(path: str, data: bytes) -> TaskResource:
@@ -20,13 +20,11 @@ def resource_bytes(resource: TaskResource) -> bytes:
     return base64.b64decode(resource.source.content_base64, validate=True)
 
 
-def write_build_context(context: DockerBuildContext, directory: Path) -> Path:
-    """Write a build context's files under ``directory`` with their modes and timestamps; return its Dockerfile."""
-    for resource in context.files:
-        target = directory / resource.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(resource_bytes(resource))
-        target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
-        if resource.mtime_ns is not None:
-            os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))
-    return directory / DOCKERFILE
+def write_resources(resources: Iterable[TaskResource], root: Path) -> None:
+    """Write each resource below ``root`` at its relative path, with its mode."""
+    for resource in resources:
+        path = root / resource.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(resource_bytes(resource))
+        if resource.mode is not None:
+            path.chmod(int(resource.mode, 8))

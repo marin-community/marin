@@ -1,9 +1,12 @@
-import { GRAPH_SAMPLE_LIMIT, metricSignals, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS, signals } from './contracts.js';
+import { DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, metricSignals, OVERVIEW_SAMPLE_LIMIT, ROLLOUT_CARD, rolloutSignals,
+  SAMPLE_SLICE_MS, signals } from './contracts.js';
 import { startupPhases } from './phases.js';
 
 export const BUCKET_MS = 10_000;
 export const MAX_COUNTER_GAP_MS = 15_000;
 export const MIN_SUMMARY_BUCKET_MS = 2 * MAX_COUNTER_GAP_MS;
+// Finelog timestamps the two records separately. vLLM scrapes are seconds apart.
+export const MAX_SCRAPE_SKEW_MS = 50;
 const MAX_ENGINES = 64;
 
 function parseObject(value) {
@@ -55,7 +58,7 @@ function counterIntervals(rows) {
   for (let i = 1; i < snapshots.length; i++) {
     const [start, before] = snapshots[i - 1];
     const [end, after] = snapshots[i];
-    if (after >= before && end - start <= MAX_COUNTER_GAP_MS) {
+    if (Number.isFinite(before) && Number.isFinite(after) && after >= before && end - start <= MAX_COUNTER_GAP_MS) {
       intervals.push({ start, end, rate: (after - before) * 1000 / (end - start) });
     }
   }
@@ -77,6 +80,10 @@ function overlap(a, b) {
 
 export function cumulativeRate(rows, window) {
   const groups = bySeries(rows.filter((row) => Number.isFinite(row.value)), counterKey);
+  return ratesBySeries(groups, window);
+}
+
+function ratesBySeries(groups, window) {
   const target = bins(window);
   if (!groups.size) return target;
   const totals = target.map(() => ({ integral: 0, coverage: 0, first: Infinity, last: -Infinity }));
@@ -109,8 +116,28 @@ function cumulativeMean(rows, window, countName) {
   if (!totalSeries.size || totalSeries.size !== countSeries.size ||
       [...totalSeries].some((key) => !countSeries.has(key))) return [];
 
-  const requestRates = cumulativeRate(counts, window);
-  return cumulativeRate(totals, window).map((bin, index) => {
+  const sumSamples = new Map();
+  const countSamples = new Map();
+  for (const [key, series] of bySeries([...totals, ...counts], counterKey)) {
+    const scrapes = [];
+    for (const row of series.sort(byTime)) {
+      if (!scrapes.length || row.timestamp_ms - scrapes.at(-1).at(-1).timestamp_ms > MAX_SCRAPE_SKEW_MS) {
+        scrapes.push([]);
+      }
+      scrapes.at(-1).push(row);
+    }
+    const makeSamples = (isCount) => scrapes.map((scrape) => {
+      const [first, second] = scrape;
+      const matched = scrape.length === 2 && first.name !== second.name;
+      const sample = (first.name === countName) === isCount ? first : second;
+      return { timestamp_ms: first.timestamp_ms, value: matched ? sample.value : null };
+    });
+    sumSamples.set(key, makeSamples(false));
+    countSamples.set(key, makeSamples(true));
+  }
+
+  const requestRates = ratesBySeries(countSamples, window);
+  return ratesBySeries(sumSamples, window).map((bin, index) => {
     const rate = requestRates[index].value;
     return { ...bin, value: rate > 0 && bin.value !== null ? bin.value / rate : null };
   });
@@ -189,11 +216,23 @@ function mergedIntervals(spans) {
 }
 
 export function waitShare(waitSpans, phaseSpans, window) {
-  const waits = mergedIntervals(waitSpans);
-  const observed = mergedIntervals(phaseSpans);
+  function coverage(spans) {
+    const merged = mergedIntervals(spans);
+    let index = 0;
+    return (bin) => {
+      while (index < merged.length && merged[index].end <= bin.start) index++;
+      let total = 0;
+      for (let i = index; i < merged.length && merged[i].start < bin.end; i++) {
+        total += overlap(bin, merged[i]);
+      }
+      return total;
+    };
+  }
+  const waits = coverage(waitSpans);
+  const observed = coverage(phaseSpans);
   return bins(window).map((bin) => {
-    const waited = waits.reduce((ms, span) => ms + overlap(bin, span), 0);
-    const covered = observed.reduce((ms, span) => ms + overlap(bin, span), 0);
+    const waited = waits(bin);
+    const covered = observed(bin);
     const duration = bin.end - bin.start;
     return { ...bin, value: waited || covered === duration ? waited * 100 / duration : null };
   });
@@ -304,12 +343,12 @@ function entriesForSignal(id, s, rows, window, phases) {
     : (samples) => points(samples, s, window);
   if (s.transform === 'waitTime') {
     add(waitTime(phases.filter((phase) => phase.kind === 'rollout_wait'), phases, window));
+  } else if (!matching.length) {
+    add([]);
   } else if (s.transform === 'concurrency') {
     add(concurrency(matching, window));
   } else if (s.transform === 'batchTotal') {
     add(batchTotals(matching, rows, window));
-  } else if (s.transform === 'unavailable') {
-    add([]);
   } else if (s.dimension || s.metricPattern) {
     const named = bySeries(matching, (row) => splitName(row, s));
     if (s.facet === 'eval_suite') named.delete('all');
@@ -342,6 +381,33 @@ function dispatchWaitTimes(rows, window) {
     id, label: [signals.slotWait, signals.promptWait][index].label,
     unit: 's per 10 s', group: null, kind: 'line', data: waitTime(spans[index], spans.flat(), window),
   }]]));
+}
+
+// Trials count logical rollouts, including masked results. Retries and projected
+// training rows are not additional trials. Never pair across producers or steps.
+function submissionSeries(rows, window) {
+  const metrics = rows.filter((row) => includes(row, signals.trials) || includes(row, signals.submissionFailure));
+  const batches = bySeries(metrics, (row) => seriesKey(row, { step: row.attributes.step, kind: row.attributes.payload_kind }));
+  const data = [];
+  for (const batch of batches.values()) {
+    const trials = batch.filter((row) => includes(row, signals.trials));
+    const failures = batch.filter((row) => includes(row, signals.submissionFailure));
+    for (const row of failures) {
+      const [point] = points([row], signals.submissionFailure, window);
+      if (!point) continue;
+      const total = trials[0]?.value;
+      const matched = point.step != null && trials.length === 1 && failures.length === 1 &&
+        Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(point.value) &&
+        point.value >= 0 && point.value <= total;
+      data.push({ ...point, trials: matched ? total : null, rate: matched ? 100 * point.value / total : null });
+    }
+  }
+  data.sort((a, b) => a.t - b.t);
+  const rates = data.map((point) => ({ ...point, value: point.rate, failures: point.value }));
+  return {
+    submissionFailure: [plotSeries('submissionFailure', signals.submissionFailure, data)],
+    submissionRate: [plotSeries('submissionRate', { label: 'Submission failures', unit: '%' }, rates)],
+  };
 }
 
 function evaluationSummaries(rows, window) {
@@ -396,12 +462,12 @@ function decode(row) {
 
 function addPerGpuRates(series, inferenceGpus) {
   if (!Number.isSafeInteger(inferenceGpus) || inferenceGpus <= 0) return;
-  for (const id of ['promptTokens', 'generation']) {
+  for (const id of ['promptTokens', 'generation', 'running']) {
     if (!(id in series)) continue;
     const [total] = series[id];
     const normalized = id + 'PerGpu';
     series[normalized] = total ? [{
-      ...total, id: normalized, unit: 'tokens/s/GPU',
+      ...total, id: normalized, unit: total.unit + '/GPU',
       data: total.data.map((point) => ({
         ...point, value: point.value === null ? null : point.value / inferenceGpus,
       })),
@@ -409,12 +475,67 @@ function addPerGpuRates(series, inferenceGpus) {
   }
 }
 
-export function createDetailSeries(rawRows, window, card, inferenceGpus) {
+export function createDetailSeries(rawRows, window, card, run) {
   const rows = rawRows.map(decode).sort(byTime);
   const series = Object.fromEntries(metricSignals(card)
     .map(([id, signal]) => [id, entriesForSignal(id, signal, rows, window, [])]));
-  addPerGpuRates(series, inferenceGpus);
+  if (card === ROLLOUT_CARD || card === DISPATCH_DETAIL_CARD) {
+    attachPromptOccupancy(rows, series.promptWait[0].data, window, {
+      startMs: run.start_ms, endMs: run.end_ms, trainingRows: run.trainingRows,
+    });
+    return { ...series, ...dispatchWaitTimes(rows, window) };
+  }
+  addPerGpuRates(series, run.inferenceGpus);
   return series;
+}
+
+function createRolloutSummarySeries(rows, window, bucketMs, complete) {
+  const buckets = bins(window, bucketMs);
+  const byName = bySeries(rows, (row) => row.name);
+  const coverage = byName.get('attemptCoverage') ?? [];
+  const first = Math.min(...coverage.map((row) => row.point_ms));
+  const last = Math.max(...coverage.map((row) => row.value));
+  return Object.fromEntries(rolloutSignals.map(([id, signal]) => {
+    const samples = byName.get(id) ?? [];
+    if (signal.transform === 'batchTotal') {
+      const totals = new Map();
+      for (const row of samples) {
+        const t = row.point_ms;
+        if (t < window.from || t >= window.to) continue;
+        const key = stableJson([t, row.reason]);
+        const point = totals.get(key) ?? { t, recorded: t, step: row.reason, value: 0 };
+        point.value += row.value;
+        totals.set(key, point);
+      }
+      return [id, [plotSeries(id, signal, [...totals.values()].sort((a, b) => a.t - b.t))]];
+    }
+
+    const rate = ['eventRate', 'deltaRate'].includes(signal.transform);
+    const mean = ['spanDuration', 'points'].includes(signal.transform) && id !== 'queue';
+    const label = mean ? 'Mean ' + signal.label[0].toLowerCase() + signal.label.slice(1) : signal.label;
+    const summary = { ...signal, distribution: false, label };
+    const groups = samples.length ? bySeries(samples, (row) => row.reason) : new Map([[null, []]]);
+    return [id, [...groups].map(([reason, values]) => {
+      const byStart = new Map();
+      for (const row of values) {
+        const weight = mean ? row.samples : 1;
+        const previous = byStart.get(row.point_ms);
+        byStart.set(row.point_ms, {
+          total: row.value * weight + (previous?.total ?? 0),
+          weight: weight + (previous?.weight ?? 0),
+        });
+      }
+      const data = buckets.map((bin) => {
+        const current = byStart.get(bin.start);
+        if (!current) {
+          return id === 'activeAttempts' && complete && bin.t >= first && bin.t < last ? { ...bin, value: 0 } : bin;
+        }
+        const value = mean ? current.total / current.weight : current.total;
+        return rate ? { ...bin, count: value, value: value * 1000 / (bin.end - bin.start) } : { ...bin, value };
+      });
+      return plotSeries(id, summary, data, reason, reason);
+    })];
+  }));
 }
 
 function createBucketSeries(rows, buckets, card, inferenceGpus, kind) {
@@ -437,7 +558,8 @@ function createBucketSeries(rows, buckets, card, inferenceGpus, kind) {
   return series;
 }
 
-export function createSummarySeries(rows, window, bucketMs, card, inferenceGpus) {
+export function createSummarySeries(rows, window, bucketMs, card, inferenceGpus, { complete = true } = {}) {
+  if (card === ROLLOUT_CARD) return createRolloutSummarySeries(rows, window, bucketMs, complete);
   return createBucketSeries(rows, bins(window, bucketMs), card, inferenceGpus);
 }
 
@@ -492,6 +614,7 @@ export function createMeasurements(rawRows, window, configRows = [], inferenceGp
   });
   const series = {};
   for (const [id, signal] of Object.entries(signals)) {
+    if (signal === signals.trials || signal === signals.submissionFailure) continue;
     if (signal.transform !== 'event' && signal.transform !== 'config') {
       series[id] = entriesForSignal(id, signal, rows, window, phases);
     }
@@ -514,7 +637,7 @@ export function createMeasurements(rawRows, window, configRows = [], inferenceGp
   const initial = rows.find((row) => includes(row, signals.sync) && row.attributes.reason === 'initial');
   const supplemental = [...startupPhases(context.startMs, initial && eventDetails(initial)), ...(context.driverPhases ?? [])];
   return {
-    series: { ...series, ...dispatchWaitTimes(rows, window) },
+    series: { ...series, ...dispatchWaitTimes(rows, window), ...submissionSeries(rows, window) },
     phases: [...phases, ...supplemental].sort((a, b) => a.start - b.start),
     events, evaluations: evaluationSummaries(rows, window), configuration,
     batchTarget: Number.isFinite(batchTarget) ? batchTarget : null,

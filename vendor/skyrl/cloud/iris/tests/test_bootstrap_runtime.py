@@ -86,7 +86,6 @@ def test_policy_bootstrap_rejects_runtime_without_flash_attention_extension(
 def test_export_bootstrap_does_not_require_rollout_or_telemetry_packages(tmp_path: Path) -> None:
     environment, process_environment = fake_frozen_runtime(tmp_path)
     site_packages = next((environment / "lib").glob("python*/site-packages"))
-    (site_packages / "shellbox/backends/daytona/machine.py").unlink()
     (site_packages / "memray.py").unlink()
     (site_packages / "rolloutengine/engine.py").unlink()
     shutil.rmtree(site_packages / "vllm")
@@ -195,7 +194,6 @@ def test_bootstrap_exposes_cuda_linker_compatibility_paths(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("missing_module", "expected_error"),
     [
-        ("shellbox/backends/daytona/machine.py", "shellbox.backends.daytona.machine"),
         ("rolloutengine/engine.py", "rolloutengine.engine"),
         ("memray.py", "No module named 'memray'"),
         ("megatron/bridge", "megatron.bridge"),
@@ -259,15 +257,14 @@ def test_node_entrypoint_checks_transport_before_starting_controller(tmp_path):
     environment["IRIS_VENV"] = str(runtime)
     subprocess.run(["bash", launcher / "setup_task_runtime.sh", "megatron"], env=environment, check=True, timeout=30)
 
-    command = ["bash", launcher / "node_entrypoint.sh", "launch.yaml", "s3://test/interconnect-gate", "--pynccl-init"]
+    command = ["bash", launcher / "node_entrypoint.sh", "launch.yaml", "--pynccl-init"]
     result = subprocess.run(command, env=environment, check=True, capture_output=True, text=True, timeout=15)
     transport, controller = map(json.loads, result.stdout.splitlines())
     for record in (transport, controller):
         assert record["cwd"] == record["skyrl_home"] == str(skyrl)
         assert record["max_jobs"] == "8" and record["vllm_use_v1"] == "1"
         assert record["python_path"].split(os.pathsep)[:3] == [str(app), str(skyrl), str(skyrl / "skyrl-train")]
-    assert transport["argv"] == ["--mode", "gate", "--gate-coverage", "all-gpus", "--gate-report-prefix",
-                                 "s3://test/interconnect-gate", "--pynccl-init"]
+    assert transport["argv"] == ["--mode", "gate", "--gate-coverage", "all-gpus", "--pynccl-init"]
     assert controller["argv"] == ["--config", "launch.yaml", "--environment-prepared"]
     failed = subprocess.run(command, env=environment | {"EXIT_TRANSPORT_FIXTURE": "1"},
                             capture_output=True, text=True, timeout=15)

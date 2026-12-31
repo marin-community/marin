@@ -23,7 +23,7 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.execution.fingerprint import canonical_json
-from marin.inference.config import VllmCompilationCacheMode
+from marin.inference.config import VllmCompilationCacheMode, normalize_vllm_option
 from marin.profiling.trace_summary import sha256_for_path
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ class VllmCompileIdentity(_CacheModel):
         model_name_or_path: str,
         extra_cli_args: tuple[str, ...],
     ) -> "VllmCompileIdentity":
-        """Build an identity without run-specific chat-template file paths."""
+        """Build an identity without run-specific addresses or chat-template paths."""
         return cls(
             model_name_or_path=model_name_or_path,
             extra_cli_args=_stable_compile_cli_args(extra_cli_args),
@@ -175,6 +175,10 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
     index = 0
     while index < len(extra_cli_args):
         argument = extra_cli_args[index]
+        name, separator, _ = argument.partition("=")
+        if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
+            index += 1 if separator else 2
+            continue
         if argument == _CHAT_TEMPLATE_ARG and index + 1 < len(extra_cli_args):
             stable_args.extend((_CHAT_TEMPLATE_DIGEST_ARG, _chat_template_cache_key(extra_cli_args[index + 1])))
             index += 2

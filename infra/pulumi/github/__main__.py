@@ -24,7 +24,6 @@ LOOM_STACK = "organization/marin-loom/marin-loom"
 CODEHEALTH_REFINEMENT_FEDERATION = "codehealth-refinement"
 FORK_FERRY_FEDERATION = "fork-ferry"
 GITHUB_AUTOMATION_FEDERATION = "ops-loom-github"
-PROSE_CLEANUP_FEDERATION = "agent-prose-cleanup"
 
 
 def main() -> None:
@@ -54,7 +53,6 @@ def main() -> None:
         ),
         "fork-ferry-profile": ("LOOM_FORK_FERRY_PROFILE", FORK_FERRY_FEDERATION),
         "github-automation-profile": ("LOOM_GITHUB_AUTOMATION_PROFILE", GITHUB_AUTOMATION_FEDERATION),
-        "prose-cleanup-profile": ("LOOM_PROSE_CLEANUP_PROFILE", PROSE_CLEANUP_FEDERATION),
     }
     resolved_profiles = {}
     for resource_name, (variable_name, federation_name) in profile_variables.items():
@@ -83,7 +81,6 @@ def main() -> None:
     pulumi.export("dependency_updater_enabled", True)
     pulumi.export("fork_ferry_profile", resolved_profiles[FORK_FERRY_FEDERATION])
     pulumi.export("github_automation_profile", resolved_profiles[GITHUB_AUTOMATION_FEDERATION])
-    pulumi.export("prose_cleanup_profile", resolved_profiles[PROSE_CLEANUP_FEDERATION])
 
 
 main()

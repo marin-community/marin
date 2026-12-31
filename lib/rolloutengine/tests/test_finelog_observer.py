@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 import pytest
 from finelog.client import FlushResult, LogClient
 from finelog.embedded import require_embedded_server
+from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
 
 import rolloutengine.finelog_observer as finelog_observer
@@ -35,7 +36,15 @@ from rolloutengine.models import (
 )
 from rolloutengine.test_support import ReplayModel, arithmetic_task, rollout_spec
 
-SCOPE = RolloutScope(run_id="experiment", run_attempt_id="a1", phase="eval", step=3)
+SCOPE = RolloutScope(
+    run_id="experiment",
+    run_attempt_id="a1",
+    phase="eval",
+    policy_step=3,
+    group_id="lease-7",
+    repetition_index=2,
+    retry_index=1,
+)
 ROLLOUT_ID = "experiment/eval/3/arithmetic_0"
 SYSTEM = {"role": "system", "content": "Answer with a number."}
 QUESTION = {"role": "user", "content": "What is six plus six? Antwort: zw\u00f6lf."}
@@ -67,7 +76,7 @@ async def run_two_turns(
     log: FinelogRolloutLog,
     *,
     content_fraction: float,
-    run_id: str = ROLLOUT_ID,
+    rollout_id: str = ROLLOUT_ID,
     options=None,
     observation=OBSERVATION,
     tool_call=ToolCallCompleted("call-1", "calculator", 2, False, 0.0),
@@ -92,8 +101,8 @@ async def run_two_turns(
         return turn if len(replay.requests) == 1 else replace(turn, usage=TokenUsage(30, 4))
 
     observer = FinelogObserver(log, SCOPE, content_fraction=content_fraction)
-    return await RolloutEngine({}, {"agent": AgentHarness(agent)}, observer=observer).run_task(
-        rollout_spec(arithmetic_task(), harness="agent"), model, run_id=run_id
+    return await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}, observer=observer).run_task(
+        rollout_spec(arithmetic_task(), harness="agent"), model, rollout_id=rollout_id
     )
 
 
@@ -135,8 +144,18 @@ async def test_rows_round_trip_through_a_finelog_server(finelog_client):
             ]
         )
     )
-    scope = ("experiment", "a1", "eval", 3, "arithmetic", ROLLOUT_ID)
-    columns = ("run_id", "run_attempt_id", "phase", "step", "task_id", "rollout_id")
+    scope = ("experiment", "a1", "eval", 3, "lease-7", 2, 1, "arithmetic", ROLLOUT_ID)
+    columns = (
+        "run_id",
+        "run_attempt_id",
+        "phase",
+        "policy_step",
+        "group_id",
+        "repetition_index",
+        "retry_index",
+        "task_id",
+        "rollout_id",
+    )
     assert {tuple(row[column] for column in columns) for row in [*events, *messages]} == {scope}
     assert all(started_ms <= row["timestamp_ms"] <= finished_ms for row in [*events, *messages])
 
@@ -200,7 +219,7 @@ async def test_values_that_the_encoder_refuses_do_not_lose_the_other_rows(finelo
         await run_two_turns(
             log,
             content_fraction=1.0,
-            run_id="odd",
+            rollout_id="odd",
             observation=odd,
             tool_call=ToolCallCompleted(7, "calculator\ud800", 2, False, 0.0),
         )
@@ -239,8 +258,8 @@ async def test_an_interrupted_task_attempt_records_the_failed_operation():
     client = FakeClient()
     observer = FinelogObserver(FinelogRolloutLog(client), SCOPE, content_fraction=1.0)
     with pytest.raises(RolloutInterrupted):
-        await RolloutEngine({}, {"agent": AgentHarness(agent)}, observer=observer).run_task(
-            rollout_spec(arithmetic_task(), harness="agent"), model, run_id=ROLLOUT_ID
+        await RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)}, observer=observer).run_task(
+            rollout_spec(arithmetic_task(), harness="agent"), model, rollout_id=ROLLOUT_ID
         )
 
     ended = client.tables[EVENTS_NAMESPACE].rows[-1]
@@ -253,11 +272,31 @@ async def test_an_interrupted_task_attempt_records_the_failed_operation():
     assert ended.error == repr(ConnectionError("inference server unavailable"))
 
 
+async def test_attempts_of_one_engine_carry_their_own_retry():
+    async def agent(context, complete) -> None:
+        await complete(Prompt((QUESTION,), OPTIONS))
+
+    client = FakeClient()
+    log = FinelogRolloutLog(client)
+    engine = RolloutEngine(ShellboxContext(), {"agent": AgentHarness(agent)})
+    for retry in range(2):
+        observer = FinelogObserver(log, replace(SCOPE, retry_index=retry), content_fraction=1.0)
+        await engine.run_task(
+            rollout_spec(arithmetic_task(), harness="agent"),
+            ReplayModel([{"role": "assistant", "content": "12"}]).complete,
+            rollout_id=f"attempt-{retry}",
+            observer=observer,
+        )
+
+    rows = client.tables[EVENTS_NAMESPACE].rows
+    assert {(row.rollout_id, row.retry_index) for row in rows} == {("attempt-0", 0), ("attempt-1", 1)}
+
+
 async def test_content_fraction_captures_whole_task_attempts():
     client = FakeClient()
     log = FinelogRolloutLog(client)
     for number in range(40):
-        await run_two_turns(log, content_fraction=0.5, run_id=f"experiment/eval/3/arithmetic_{number}")
+        await run_two_turns(log, content_fraction=0.5, rollout_id=f"experiment/eval/3/arithmetic_{number}")
     events, messages = client.tables[EVENTS_NAMESPACE].rows, client.tables[MESSAGES_NAMESPACE].rows
 
     message_rows = Counter(row.rollout_id for row in messages)

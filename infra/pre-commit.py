@@ -858,11 +858,13 @@ def check_vendored_locks(files: list[pathlib.Path], fix: bool) -> int:
     exit_code = 0
     output = []
     for project in projects:
-        result = run_cmd(["uv", "lock", "--project", project, "--check"])
+        # A current lock can be checked without fetching package metadata.
+        command = ["uv", "lock", "--project", project, "--check", "--offline"]
+        result = run_cmd(command)
         if result.returncode == 0:
             continue
         exit_code = result.returncode
-        output.append(f"`uv lock --project {project} --check` failed:\n{(result.stdout + result.stderr).strip()}")
+        output.append(f"`{" ".join(command)}` failed:\n{(result.stdout + result.stderr).strip()}")
         if fix:
             relock = run_cmd(["uv", "lock", "--project", project])
             output.append(f"Ran `uv lock --project {project}`; stage {project}/uv.lock.")

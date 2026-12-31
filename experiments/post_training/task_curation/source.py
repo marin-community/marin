@@ -94,7 +94,6 @@ GRANDFATHERED_MARINSKYRL_SOURCES: frozenset[str] = frozenset(
         "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/SWE-Gym/SWE-Gym",
         "Nemotron:nemotron_ultra_mopd/ultra_v3_agentic_rl_step73_swe_pivot_v1_len40k/nebius/SWE-rebench-V2",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_lean",
-        "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
         "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",
@@ -123,6 +122,9 @@ class SourceReference:
 EXCLUDED_TAG = "excluded"
 """The source tag that keeps a declared source out of admission."""
 
+DEPRECATED_TAG = "deprecated"
+"""The source tag that marks a declared source superseded by a replacement release."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class SourceInfo:
@@ -132,10 +134,8 @@ class SourceInfo:
     ``<origin>:<upstream_dataset>[/<subset>][@<variant>]`` and
     ``<upstream_name> · <subset> · <variant>``. Stored records written under
     historical IDs resolve through the alias table where they are read, never
-    at authoring. ``count`` is the number of selected input rows at the dataset
-    revision, before conversion or curation. Leave it unknown unless the
-    pinned payload or a complete manifest establishes it. A sample size is not
-    a source count.
+    at authoring. The source declares no row count. Catalog publication may
+    use a COMPLETE attempt's count or carry the prior row's count at the same pin and recipe.
 
     ``dataset`` identifies inventory entries without a configuration. Runnable
     sources expose their configured pinned input directly. Tags describe task type,
@@ -170,7 +170,6 @@ class SourceInfo:
     """The stage-0 license resolution this source's ingest and admission rest on."""
     family: str = ""
     tags: tuple[str, ...] = ()
-    count: int | None = None
     notes: str = ""
     dataset: SourceReference | None = None
     independent_qc: IndependentQC | None = None
@@ -306,7 +305,6 @@ class RlDataSource[ConfigT: CatalogConfig]:
             origin=info.origin,
             family=info.family,
             tags=list(tags),
-            task_count=info.count,
             notes=info.notes,
             dataset_id=dataset.name if dataset else None,
             dataset_revision=dataset.revision if dataset else None,
@@ -331,7 +329,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             is_benchmark="benchmark" in tags,
             kind="Generator" if "generator" in tags else "Dataset",
             status=next(
-                (label for tag, label in (("deprecated", "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
+                (label for tag, label in ((DEPRECATED_TAG, "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
                 "Inventory" if pipeline is None else "Available",
             ),
             pipeline=invocation,

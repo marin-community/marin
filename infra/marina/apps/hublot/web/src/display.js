@@ -32,6 +32,20 @@ export function shortName(runId) {
   return runId?.split('/').filter(Boolean).at(-1) ?? 'Execution';
 }
 
+export function toolArguments(stored) {
+  // Providers may pass a JSON string as the argument payload.
+  let args = stored;
+  try {
+    args = JSON.parse(stored);
+    if (typeof args === 'string') args = JSON.parse(args);
+  } catch {
+    return args;
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return JSON.stringify(args, null, 2);
+  return Object.entries(args).map(([name, value]) =>
+    name + ': ' + (typeof value === 'string' ? value : JSON.stringify(value, null, 2))).join('\n') || '{}';
+}
+
 export function cardSeries(id, series, includeContext = true) {
   const { series: direct, context = [] } = cards[id];
   const names = includeContext ? [...direct, ...context] : direct;
@@ -59,7 +73,7 @@ export function canceledAttemptCount(data, range) {
   for (const attempt of data) {
     if (!inRange(attempt, range) || attempt.outcome == null) continue;
     count ??= 0;
-    if (attempt.outcome === 'cancelled') count++;
+    if (attempt.outcome === 'cancelled') count += attempt.count ?? 1;
   }
   return count;
 }
@@ -115,15 +129,23 @@ export function sampleAt(data, t, tolerance) {
   return nearest;
 }
 
+export function submissionText(point) {
+  const count = number.format(point.failures ?? point.value);
+  if (point.rate == null) return count + ' · rate unavailable';
+  return count + ' / ' + number.format(point.trials) + ' (' + number.format(point.rate) + '%)';
+}
+
 export function summary(id, series, range, cursor) {
   for (const signal of cardSeries(id, series, false).filter((s) => !s.group)) {
     const inWindow = signal.data.filter((point) => inRange(point, range));
     const current = cursor === null ? inWindow.findLast((point) => point.value !== null)
       : sampleAt(inWindow, cursor, (range.to - range.from) / 115);
     if (current?.value !== null && current?.value !== undefined) {
+      const running = signal.id === 'running' && series.runningPerGpu?.[0]?.data.find((p) => p.t === current.t);
+      const label = running?.value != null ? 'Running · ' + number.format(running.value) + '/GPU' : signal.label;
       return {
         value: compact(current.value, signal.unit), count: shortValue(current.value),
-        label: signal.label.replaceAll('_', ' '), unit: signal.unit,
+        label: label.replaceAll('_', ' '), unit: signal.unit,
       };
     }
   }

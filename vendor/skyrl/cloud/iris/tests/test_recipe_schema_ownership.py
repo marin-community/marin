@@ -67,7 +67,7 @@ def test_ownership_sentinels_distinguish_launch_writers_context_writers_and_auth
         "grader_report_dir": "/launch/exports/grader_reports/attempt-1",
         "resume_checkpoint_count": 4,
         "seed": 41,
-        "trajectory_root": "/launch/trajectories",
+        "trace_jobs_root": "/launch/trace_jobs",
         "export_hf_artifact": True,
     }
     monkeypatch.setattr(task_runtime.tempfile, "tempdir", str(tmp_path))
@@ -103,8 +103,12 @@ def test_ownership_sentinels_distinguish_launch_writers_context_writers_and_auth
     )
     written = task_runtime._write_final_config(
         launch,
-        policy_model=task_runtime.PreparedPolicyModel("s3://launch/model", "sha256:launch", "/stage/model"),
-        policy_tokenizer=task_runtime.PreparedPolicyTokenizer("/stage/tokenizer"),
+        policy_model=task_runtime.PreparedPolicyModel(
+            source_uri="s3://launch/model", source_identity="sha256:launch", local_path="/stage/model"
+        ),
+        policy_tokenizer=task_runtime.PreparedPolicyTokenizer(
+            source_uri="s3://launch/tokenizer", revision=None, local_path="/stage/tokenizer"
+        ),
         draft_model=None,
     )
     result = OmegaConf.to_container(OmegaConf.load(written).skyrl, resolve=False)
@@ -125,7 +129,7 @@ def test_ownership_sentinels_distinguish_launch_writers_context_writers_and_auth
 def test_code_default_declarations_match_native_dataclasses_and_canonical_choices():
     for prefix, config in (
         ("trainer.algorithm.ftpo", FTPOConfig),
-        ("generator.speculative_decoding.training", speculative_decoding.SpeculatorTrainingConfig),
+        ("generator.speculative_decoding.training", speculative_decoding.DraftTrainingConfig),
     ):
         declared = {path.removeprefix(prefix + ".") for path in UNDECLARED if path.startswith(prefix + ".")}
         assert declared == {field.name for field in fields(config)}

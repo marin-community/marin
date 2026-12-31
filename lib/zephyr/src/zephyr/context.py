@@ -24,13 +24,15 @@ from fray.actor import ActorGroup, ActorHandle
 from fray.client import Client
 from fray.current_client import current_client
 from fray.local_backend import LocalClient
-from fray.types import ActorConfig, ResourceConfig
+from fray.types import ActorConfig, EnvironmentConfig, JobTags, ResourceConfig
+from iris.cluster.types import JobCategory
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.cross_region import TransferBudgetExceeded
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import ExponentialBackoff
 
 from zephyr.coordinator import (
+    DEFAULT_HEARTBEAT_TIMEOUT,
     MAX_CONCURRENT_PIPELINES,
     MAX_SHARD_FAILURES,
     MAX_SHARD_INFRA_FAILURES,
@@ -61,6 +63,8 @@ logger = logging.getLogger(__name__)
 # ceiling. Additional shards are pulled by these long-lived replicas.
 MAX_IRIS_WORKER_REPLICAS = 1_000
 MAX_EXECUTION_NAME_LENGTH = 64
+# Iris job tags of a pipeline's coordinator job and its worker job.
+PIPELINE_JOB_TAGS = JobTags(category=JobCategory.DATA_PROCESSING)
 
 
 class IntraShardExecution(enum.StrEnum):
@@ -230,6 +234,8 @@ class ZephyrContext:
             Parquet ranges target four tasks per worker; overlapping row groups
             are reread.
         resources: CPU, memory, and device resources for each worker.
+        worker_environment: Environment of the worker job, for workers that need other dependencies than the
+            driver (for example the CUDA build of torch on GPU workers). ``None`` reuses the driver's environment.
         coordinator_resources: Resources for the coordinator actor.
         chunk_storage_prefix: Storage prefix for shared data, chunks, and results.
         name: Name prefix for actor groups.
@@ -251,6 +257,7 @@ class ZephyrContext:
     max_workers: int | None = None
     intra_shard_execution: IntraShardExecution = IntraShardExecution.OFF
     resources: ResourceConfig | None = None
+    worker_environment: EnvironmentConfig | None = None
     coordinator_resources: ResourceConfig = field(
         default_factory=lambda: ResourceConfig(cpu=0.1, ram="4g", preemptible=False)
     )
@@ -259,7 +266,7 @@ class ZephyrContext:
     no_workers_timeout: float | None = None
     max_execution_retries: int = 100
     stage_runner_factory: Callable[[], StageRunner] | None = None
-    heartbeat_timeout: float = 120.0
+    heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT
     max_shard_failures: int = MAX_SHARD_FAILURES
     max_shard_infra_failures: int = MAX_SHARD_INFRA_FAILURES
     max_concurrent_pipelines: int = MAX_CONCURRENT_PIPELINES
@@ -390,7 +397,8 @@ class ZephyrContext:
             name=coordinator_name,
             count=1,
             resources=self.coordinator_resources,
-            actor_config=ActorConfig(max_concurrency=100),
+            # A coordinator restarted in place would miss the driver's start_workers call.
+            actor_config=ActorConfig(max_concurrency=100, max_restarts=0, tags=PIPELINE_JOB_TAGS),
         )
         try:
             coordinator = coordinator_group.wait_ready(count=1)[0]
@@ -409,7 +417,8 @@ class ZephyrContext:
                 self.stage_runner_factory,
                 ZephyrTaskResources.from_resource_config(self.resources),
                 self.resources,
-                ActorConfig(max_concurrency=100, max_task_retries=10),
+                ActorConfig(max_concurrency=100, max_task_retries=10, tags=PIPELINE_JOB_TAGS),
+                self.worker_environment,
             ).result()
             ready_wait = float(os.environ.get("ZEPHYR_WORKERS_READY_WAIT") or 12 * 60 * 60)
             coordinator.worker_handles.remote(1, ready_wait).result(timeout=ready_wait)

@@ -9,7 +9,17 @@ from verifyit.execution.worker import call_bounded
 from verifyit.grade import InvalidTask, Status
 from verifyit.modes import grade_ifeval
 from verifyit.modes.ifeval import CONSTRAINTS
-from verifyit.spec import Constraint, EmptyOutputPolicy, IfevalSpec
+from verifyit.spec import Constraint, EmptyOutputPolicy, IfevalAggregation, IfevalSpec, spec_from_table, spec_to_table
+
+# The options that every IFBench training prompt with detectable_format:constrained_response lists.
+IFBENCH_RESPONSE_OPTIONS = [
+    "My answer is yes.",
+    "My answer is no.",
+    "My answer is maybe.",
+    "I think yes.",
+    "I think no.",
+    "I think maybe.",
+]
 
 # A passing and a failing response per constraint, written the way a model would answer.
 CASES = [
@@ -18,6 +28,13 @@ CASES = [
         {"num_paragraphs": 2},
         "The first thing to know.\n***\nThe second thing to know.",
         "The first thing to know.\n\nThe second thing to know.",
+    ),
+    (
+        # IFEval prompts name the divider "***".
+        "length_constraints:number_paragraphs",
+        {"num_paragraphs": 2},
+        "The first thing to know.\n***\nThe second thing to know.",
+        "The first thing to know.\n* * *\nThe second thing to know.",
     ),
     (
         "length_constraints:number_words",
@@ -1014,6 +1031,84 @@ CASES = [
         "Mom called.",
         "Visit www.site.org",
     ),
+    (
+        "detectable_format:constrained_response",
+        {},
+        "My answer is maybe.",
+        "I think maybe.",
+    ),
+    (
+        "detectable_format:constrained_response",
+        {"options": IFBENCH_RESPONSE_OPTIONS},
+        "i think maybe. the evidence is mixed.\n\np.s. ask again in a week.",
+        "My answer is yes. I think yes.",
+    ),
+    (
+        "detectable_format:constrained_response",
+        {"options": IFBENCH_RESPONSE_OPTIONS},
+        "**I think no.**",
+        "I think so, but I am not sure.",
+    ),
+    (
+        "count:count_increment_word",
+        {"keyword1": "abuse", "keyword2": "bus"},
+        "Report abuse, then take the bus or the night bus.",
+        "Report abuse, then take the bus.",
+    ),
+    (
+        "count:count_increment_word",
+        {"keyword1": ["help"], "keyword2": ["dump"]},
+        "Help me dump the box, then dump the rest.",
+        "Help me, help me dump the box.",
+    ),
+    (
+        "keywords:exclude_word_harder",
+        {"keyword": "piano"},
+        "I play the guitar.",
+        "Piano lessons help.",
+    ),
+    (
+        "keywords:exclude_word_harder",
+        {"keyword": "2."},
+        "Version 2.5 ships today.",
+        "Step 2. Ship it.",
+    ),
+    (
+        "copy:copy",
+        {"prompt_to_repeat": "What is the capital of France?"},
+        "What is the capital of France?",
+        "What is the capital of France?\n\nParis.",
+    ),
+    (
+        "copy:copying_simple",
+        {"prompt_to_repeat": "What is the capital of France?"},
+        "\nWhat is the capital of France?\n",
+        "What is the capital of France? Repeat the request without change and do not answer the actual request!",
+    ),
+    (
+        "copy:copying_multiple",
+        {"prompt_to_repeat": "Name a fruit.", "N": 2},
+        "Name a fruit.\n******\nName a fruit.",
+        "Name a fruit.\n*******\nName a fruit.",
+    ),
+    (
+        "copy:copying_multiple",
+        {"prompt_to_repeat": "Name a fruit.", "N": 2},
+        "Name a fruit.******Name a fruit.",
+        "Name a fruit.\n******\nName a fruit.\n******\nName a fruit.",
+    ),
+    (
+        "new:copy_span_idx",
+        {"prompt_to_repeat": "The quick brown fox jumps.", "n_start": 4, "n_end": 14},
+        "quick brown",
+        "The quick brown fox jumps.",
+    ),
+    (
+        "new:copy_span_idx",
+        {"prompt_to_repeat": "The quick brown fox jumps.", "n_start": 6, "n_end": 12},
+        "ick bro",
+        "quick brown",
+    ),
 ]
 
 
@@ -1226,3 +1321,34 @@ def test_malformed_keyword_members_cannot_silently_disappear(name, key, valid):
     for words in ([], [valid]):
         spec = IfevalSpec((Constraint(name, {key: words}),))
         assert grade_ifeval.grade_ifeval_candidate(spec, "candidate").reward == 1
+
+
+def _frequency_constraints(*frequencies):
+    return tuple(
+        Constraint("keywords:frequency", {"keyword": "cat", "frequency": n, "relation": "at least"}) for n in frequencies
+    )
+
+
+def test_fraction_aggregation_scores_the_share_of_satisfied_constraints():
+    spec = IfevalSpec(_frequency_constraints(1, 2, 3, 4), aggregation=IfevalAggregation.FRACTION)
+
+    for reply, reward in (("cat", 0.25), ("cat cat", 0.5), ("cat cat cat", 0.75), ("cat cat cat cat", 1.0)):
+        verdict = grade_ifeval.grade_ifeval_candidate(spec, reply)
+        assert (verdict.status, verdict.reward) == (Status.SCORED, reward)
+        assert verdict.detail["passed"] is (reward == 1.0)
+
+
+def test_all_or_nothing_stays_the_default():
+    spec = IfevalSpec(_frequency_constraints(1, 2, 3, 4))
+
+    assert spec.aggregation is IfevalAggregation.ALL
+    assert grade_ifeval.grade_ifeval_candidate(spec, "cat cat cat").reward == 0.0
+    assert grade_ifeval.grade_ifeval_candidate(spec, "cat cat cat cat").reward == 1.0
+
+
+def test_fraction_aggregation_round_trips_through_the_spec_table():
+    spec = IfevalSpec(_frequency_constraints(1, 2), aggregation=IfevalAggregation.FRACTION)
+
+    table = spec_to_table(spec)
+    assert table["aggregation"] == "fraction"
+    assert spec_from_table(table) == spec

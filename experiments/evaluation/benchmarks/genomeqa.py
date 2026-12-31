@@ -18,6 +18,8 @@ from taskcompendium.evaluation.spec import (
 from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.evalchemy.scorers.genomeqa import MACRO_METRIC
 from taskcompendium.importers.genomeqa import (
+    EVAL_REPO,
+    EVAL_REVISION,
     PROMPT_FILENAME,
     convert_genomeqa,
     genomeqa_item,
@@ -48,14 +50,13 @@ def benchmarks() -> list[EvaluationBenchmark]:
         ),
         primary_metric=MACRO_METRIC,
         summary=SummaryKind.WEIGHTED_MEAN,
-        expected_population=5200,
         context_policy=ContextPolicy(output_fit=OutputFit.REQUIRE, context_reserve=0),
     )
     source = evaluation_source(
         name="genomeqa",
         source=HfSource(
-            "HuggingFaceBio/genomeqa",
-            "e655e415fa30681dddbaf4acc182bcbd8ac41943",
+            EVAL_REPO,
+            EVAL_REVISION,
             ("binary/train-00000-of-00001.parquet", "mcq/train-00000-of-00001.parquet"),
             SourceFormat.PARQUET,
             read=read_genomeqa,
