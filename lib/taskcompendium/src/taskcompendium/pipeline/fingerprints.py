@@ -3,6 +3,7 @@
 
 """Curation code and task-content identities."""
 
+import re
 from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from enum import Enum
@@ -27,6 +28,8 @@ rows are rebuilt. Until then a cached audit and a fresh build can disagree about
 rows; that window is the cheaper failure, since a stage bump would eject rows no converter can
 repair before its own release."""
 REVIEW_STAGE_REVISION = "4"
+
+_PROMPT_WHITESPACE = re.compile(r"\s+")
 
 
 def _value_identity(value: Any) -> Any:
@@ -118,3 +121,24 @@ def deduplication_key(task: TaskSpec) -> str:
         isinstance(grader, VerifyitGrader) and grader.mode in (Mode.SCRIPT, Mode.STRUCTURE_CLOSURE)
     )
     return semantic_digest(task, include_reference=private_contract)
+
+
+def normalized_prompt_text(text: str) -> str:
+    """Collapse whitespace and case so formatting-only prompt variants share one identity."""
+    return _PROMPT_WHITESPACE.sub(" ", text.strip()).casefold()
+
+
+def exact_task_digest(task: TaskSpec) -> str:
+    """Hash the whole task, dropping only import identity (``id``, ``source``, ``labels``).
+
+    Every semantic field — prompt, grader, environment, resources — stays in the digest, so a build
+    that collapses on it never merges a template prompt whose per-instance grader, files, or mounts
+    differ, and prompt whitespace and case are normalized so formatting-only repeats do collapse.
+    Importers stamp per-row pool keys into ``labels``, which is why labels are provenance here.
+    """
+    content = task.model_dump(mode="json", exclude={"id": True, "source": True, "labels": True})
+    content["context"]["events"] = [
+        {**event, "content": normalized_prompt_text(event["content"])} if event.get("type") == "message" else event
+        for event in content["context"]["events"]
+    ]
+    return canonical_sha256(content)
