@@ -26,7 +26,7 @@ from iris.cluster.platforms.k8s.types import (
     KubectlError,
     KubectlLogLine,
     KubectlLogResult,
-    resource_requests,
+    pod_resource_requests,
 )
 from iris.cluster.service_mode import ServiceMode
 
@@ -364,7 +364,7 @@ class InMemoryK8sService:
 
         node_selector = spec.get("nodeSelector", {})
         tolerations = spec.get("tolerations", [])
-        requests = resource_requests(spec)
+        requests = pod_resource_requests(spec)
         pod_name = manifest["metadata"]["name"]
 
         # NOTE: pod affinity/anti-affinity rules are NOT evaluated here.

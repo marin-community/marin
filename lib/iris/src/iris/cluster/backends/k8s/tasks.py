@@ -15,6 +15,7 @@ import re
 import shlex
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -113,11 +114,11 @@ from iris.cluster.platforms.k8s.types import (
     IRIS_TASK_ID_ANNOTATION,
     K8sResource,
     KubectlError,
-    disk_quantity,
+    disk_request_gib,
     parse_k8s_cpu,
     parse_k8s_quantity,
     parse_k8s_timestamp,
-    resource_requests,
+    pod_resource_requests,
 )
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
@@ -1301,7 +1302,11 @@ def _build_pod_manifest(
         if requests:
             resources.setdefault("requests", {}).update(requests)
         if res.disk_bytes:
-            storage = disk_quantity(res.disk_bytes, run_req.container_profile)
+            storage = (
+                str(res.disk_bytes)
+                if run_req.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX
+                else f"{disk_request_gib(res.disk_bytes)}Gi"
+            )
             resources.setdefault("requests", {})["ephemeral-storage"] = storage
             resources.setdefault("limits", {})["ephemeral-storage"] = storage
 
@@ -1951,9 +1956,8 @@ _GANG_GC_MAX_AGE_SECONDS = 60
 
 
 def _admitted(pod: dict) -> bool:
-    return pod.get("status", {}).get("phase") not in ("Succeeded", "Failed") and not pod.get("spec", {}).get(
-        "schedulingGates"
-    )
+    phase = pod.get("status", {}).get("phase")
+    return phase not in ("Succeeded", "Failed") and not pod.get("spec", {}).get("schedulingGates")
 
 
 @dataclass(frozen=True)
@@ -2402,17 +2406,17 @@ def _node_status_proto(
             NVIDIA_GPU_RESOURCE: status.gpu_count,
         }
     )
-    held: dict[int, dict[str, int]] = {}
+    held: dict[int, Counter[str]] = {}
     for pod in pods:
         if not _admitted(pod):
             continue
         spec = pod["spec"]
         band = band_by_class.get(spec.get("priorityClassName", ""))
-        for token, amount in resource_requests(spec).items():
+        requests = pod_resource_requests(spec)
+        for token, amount in requests.items():
             free[token] = max(0, free[token] - amount)
-            if band is not None:
-                amounts = held.setdefault(band, {})
-                amounts[token] = amounts.get(token, 0) + amount
+        if band is not None:
+            held.setdefault(band, Counter()).update(requests)
     for band, amounts in held.items():
         status.availability.held_by_band.add(band=band, amounts=amounts)
     return status
@@ -2475,8 +2479,8 @@ class ClusterState:
         is dropped from the split (still counted as held) — it cannot be preempted on
         a band the parent can reason about.
 
-        Deliberately imperfect — it lags the sync and ignores per-node packing,
-        which federation routing tolerates (the peer's own Kueue is the backstop)."""
+        The aggregate includes unbound pods. NodeStatus reports the bound requests
+        used for per-replica placement."""
         band_by_class = {name: band for band, name in priority_class_names.items()}
         with self._lock:
             nodes = self._nodes[:]
@@ -2487,7 +2491,7 @@ class ClusterState:
         for pod in pods:
             if not _admitted(pod):
                 continue
-            request = resource_requests(pod.get("spec", {})).get(NVIDIA_GPU_RESOURCE, 0)
+            request = pod_resource_requests(pod.get("spec", {})).get(NVIDIA_GPU_RESOURCE, 0)
             if request <= 0:
                 continue
             held += request

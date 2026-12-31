@@ -55,10 +55,10 @@ all. A peer that reports no band split
 (a worker-daemon backend, or one predating the field) reclaims nothing and is gated on its free
 amount alone.
 
-When a Kubernetes peer reports node availability, each GPU replica must also fit on a
-single ready, schedulable node. Iris checks GPUs, CPU, memory and ephemeral storage
-together, counting lower-priority requests as reclaimable. The parent reserves those
-resources between heartbeats. Kueue makes the actual placement.
+For a specific GPU variant, Iris also checks each replica against the ready, schedulable
+nodes a Kubernetes peer reports. Its GPUs, CPU, memory and ephemeral storage must fit
+on one node. The parent reserves that capacity between heartbeats. Kueue makes the
+actual placement.
 
 A `--reserve H100` marker on a CPU job requires an H100 peer but carries no numeric capacity
 gate. When other placement scores tie, the job prefers the peer with the most effective `h100`

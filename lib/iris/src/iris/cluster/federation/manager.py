@@ -99,6 +99,13 @@ _LOOP_STEP_FAILURES = telemetry.counter("iris_federation_loop_step_failures", un
 _DELIVERY_FAILURES = telemetry.counter("iris_federation_delivery_failures", unit="{failure}")
 
 
+def _capacity(report: controller_pb2.Controller.ResourceAvailability) -> WorkingCapacity:
+    return WorkingCapacity(
+        free=dict(report.amounts),
+        held={h.band: dict(h.amounts) for h in report.held_by_band if h.band in PRIORITY_BAND_VALUES},
+    )
+
+
 def _backend_availability(peer_id: str, backend: controller_pb2.Controller.BackendSummary) -> BackendAvailability:
     """Project one heartbeat backend into the assignment pass's view of it.
 
@@ -131,22 +138,11 @@ def _backend_availability(peer_id: str, backend: controller_pb2.Controller.Backe
     nodes = [node for node in backend.detail.kubernetes.nodes if node.HasField("availability")]
     return BackendAvailability(
         backend_id=backend.backend_id,
-        supplies_metric=understood,
         generation=backend.availability.observation_epoch_ms if understood else 0,
-        amounts=dict(backend.availability.amounts) if understood else {},
-        held_by_band={
-            held.band: dict(held.amounts)
-            for held in backend.availability.held_by_band
-            if understood and held.band in PRIORITY_BAND_VALUES
-        },
+        capacity=_capacity(backend.availability) if understood else None,
         nodes=(
             {
-                node.name: WorkingCapacity(
-                    free=dict(node.availability.amounts),
-                    held={
-                        h.band: dict(h.amounts) for h in node.availability.held_by_band if h.band in PRIORITY_BAND_VALUES
-                    },
-                )
+                node.name: _capacity(node.availability)
                 for node in nodes
                 if node.ready and node.schedulable and node.gpu_count
             }
@@ -301,14 +297,7 @@ class FederationManager:
     def peer_availability(self) -> list[PeerAvailability]:
         """Each configured peer's reachability + per-backend advertised availability.
 
-        Read off the latest capability heartbeat. A backend supplies a free-capacity
-        metric (``supplies_metric``) when it set the availability wrapper at a version
-        this parent understands; a legacy backend that set none, and a backend
-        reporting a newer metric version whose meaning is unknown here, are both
-        matched on shape alone. ``held_by_band`` is what admitted work holds there, per
-        priority band, which the assignment pass reads as capacity a higher-priority
-        candidate could reclaim; a band of UNSPECIFIED carries no preemption order and
-        is dropped.
+        Peers without a readable availability metric participate by shape alone.
         """
         result: list[PeerAvailability] = []
         for peer_id, peer in sorted(self._peers.items()):

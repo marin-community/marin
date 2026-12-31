@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
+from iris.cluster.platforms.k8s.constants import NVIDIA_GPU_RESOURCE
+from iris.cluster.types import get_gpu_count
 from iris.rpc import job_pb2
 
 # Default PriorityClass names Iris creates at controller startup and uses when
@@ -219,20 +221,33 @@ def parse_k8s_cpu(value: str) -> int:
     return int(float(value) * 1000)
 
 
-def disk_quantity(disk_bytes: int, profile: int) -> str:
-    """Kubernetes storage request shared by pod rendering and peer placement."""
-    if not disk_bytes or profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-        return str(disk_bytes)
-    return f"{max(1, disk_bytes // (1024**3))}Gi"
+def disk_request_gib(disk_bytes: int) -> int:
+    """Ordinary pods request whole GiB with a one GiB minimum."""
+    return max(1, disk_bytes // (1024**3))
 
 
-def resource_requests(spec: dict) -> dict[str, int]:
-    """Sum resource requests across all containers in a pod spec."""
+def task_resource_requests(resources: job_pb2.ResourceSpecProto, profile: int) -> dict[str, int]:
+    """Per-replica requests in the same units as the Kubernetes node snapshot."""
+    disk = resources.disk_bytes
+    if disk and profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
+        disk = disk_request_gib(disk) * 1024**3
+    requests = {
+        NVIDIA_GPU_RESOURCE: get_gpu_count(resources.device),
+        "cpu": resources.cpu_millicores,
+        "memory": resources.memory_bytes,
+        "ephemeral-storage": disk,
+    }
+    return {key: value for key, value in requests.items() if value > 0}
+
+
+def pod_resource_requests(spec: dict) -> dict[str, int]:
+    """Sum requests for containers and native sidecars that run alongside them."""
+    sidecars = [c for c in spec.get("initContainers", []) if c.get("restartPolicy") == "Always"]
     totals: dict[str, int] = {}
-    for container in spec.get("containers", []):
+    for container in [*spec.get("containers", []), *sidecars]:
         reqs = container.get("resources", {}).get("requests", {})
         limits = container.get("resources", {}).get("limits", {})
-        for key in ("cpu", "memory", "nvidia.com/gpu", "ephemeral-storage"):
+        for key in ("cpu", "memory", NVIDIA_GPU_RESOURCE, "ephemeral-storage"):
             val = reqs.get(key) or limits.get(key)
             if val:
                 parse = parse_k8s_cpu if key == "cpu" else parse_k8s_quantity

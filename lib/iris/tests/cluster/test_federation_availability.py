@@ -51,15 +51,17 @@ def _backend(
 ):
     return BackendAvailability(
         backend_id=backend_id,
-        supplies_metric=supplies,
         generation=generation if supplies else 0,
-        amounts={variant: free} if supplies else {},
         advertised_shape={
             "device-type": ["gpu"],
             "device-variant": [variant],
             f"availability:{variant}": ["true"],
         },
-        held_by_band={band: {variant: amount} for band, amount in (held or {}).items()},
+        capacity=(
+            WorkingCapacity({variant: free}, {band: {variant: amount} for band, amount in (held or {}).items()})
+            if supplies
+            else None
+        ),
     )
 
 
@@ -67,14 +69,18 @@ def _peer(peer_id: str, backends: list, *, reachable: bool = True) -> PeerAvaila
     return PeerAvailability(peer_id=peer_id, reachable=reachable, backends=backends)
 
 
-def _candidate(name: str, variant: str = "h100", count: int = 8, *, pin: str = "", band: int = 2, ts: int = 0):
+def _candidate(
+    name: str, variant: str = "h100", count: int = 8, *, replicas: int = 1, pin: str = "", band: int = 2, ts: int = 0
+):
     return QueuedCandidate(
         job_id=JobName.from_string(f"/u/{name}"),
         pinned_peer_id=pin,
         priority_band=band,
         submitted_at_ms=ts,
         shape_constraints=_gpu_shape(variant),
-        availability_gate=peer_availability_gate(_gpu(variant, count), replicas=1),
+        availability_gate=peer_availability_gate(_gpu(variant, count), replicas),
+        replicas=replicas,
+        node_request={"nvidia.com/gpu": count},
     )
 
 
@@ -87,6 +93,8 @@ def _cpu_reserve(name: str, variant: str = "h100", *, ts: int = 0):
         submitted_at_ms=ts,
         shape_constraints=[availability_constraint(variant)],
         availability_gate=[],
+        replicas=1,
+        node_request={},
     )
 
 
@@ -113,13 +121,13 @@ def test_cpu_and_auto_and_tpu_carry_no_gate():
 
 def test_ledger_holds_reservations_within_a_generation_and_resets_on_a_newer_one():
     ledger = ReservationLedger()
-    ledger.commit(Promotion(JobName.from_string("/u/a"), "cw", "b", generation=1000, reserved={"h100": 8}))
-    assert ledger.reserved_for("cw", "b", 1000) == {"h100": 8}
+    ledger.commit(Promotion(JobName.from_string("/u/a"), "cw", "b", generation=1000, reserved={(None, "h100"): 8}))
+    assert ledger.reserved_for("cw", "b", 1000) == {(None, "h100"): 8}
     # A stale (older or different) generation sees no reservation.
     assert ledger.reserved_for("cw", "b", 2000) == {}
     # Committing at a newer generation resets, not accumulates on top of the old one.
-    ledger.commit(Promotion(JobName.from_string("/u/c"), "cw", "b", generation=2000, reserved={"h100": 8}))
-    assert ledger.reserved_for("cw", "b", 2000) == {"h100": 8}
+    ledger.commit(Promotion(JobName.from_string("/u/c"), "cw", "b", generation=2000, reserved={(None, "h100"): 8}))
+    assert ledger.reserved_for("cw", "b", 2000) == {(None, "h100"): 8}
 
 
 # --- assignment pass -------------------------------------------------------
@@ -129,7 +137,7 @@ def test_places_a_job_on_a_peer_with_enough_capacity():
     peers = [_peer("cw", [_backend("b", free=8)])]
     [promotion] = assign_queued([_candidate("j", count=8)], peers, ReservationLedger(), max_per_peer_per_cycle=8)
     assert promotion.peer_id == "cw"
-    assert promotion.reserved == {"h100": 8}
+    assert promotion.reserved == {(None, "h100"): 8}
 
 
 def test_leaves_a_job_queued_when_no_peer_has_room():
@@ -189,7 +197,7 @@ def test_only_one_replica_fits_despite_spare_cluster_capacity():
     peers = [_peer("cw", [replace(_backend("b", free=16), nodes=nodes)])]
     ledger = ReservationLedger()
     request = {"nvidia.com/gpu": 8, "cpu": 96_000}
-    gang = replace(_candidate("gang", count=16), replicas=2, node_request=request)
+    gang = replace(_candidate("gang", replicas=2), node_request=request)
     first, second = [replace(_candidate(name), node_request=request) for name in ("first", "second")]
     promotions = assign_queued([gang, first, second], peers, ledger, max_per_peer_per_cycle=8)
     assert [p.job_id for p in promotions] == [first.job_id]
@@ -206,7 +214,7 @@ def test_pin_confines_a_candidate_to_its_peer():
 
 
 def test_legacy_backend_without_a_metric_matches_on_shape_only():
-    # A peer backend that predates the availability field (supplies_metric=False) is
+    # A peer backend that predates the availability field is
     # matched on shape alone and reserves nothing (its capacity is not tracked).
     peers = [_peer("cw", [_backend("b", free=0, supplies=False)])]
     [promotion] = assign_queued([_candidate("j", count=8)], peers, ReservationLedger(), max_per_peer_per_cycle=8)
@@ -243,7 +251,7 @@ def test_job_reaches_a_peer_saturated_by_lower_priority_work(candidate_band, hel
         [_candidate("j", count=32, band=candidate_band)], peers, ReservationLedger(), max_per_peer_per_cycle=8
     )
     assert promotion.peer_id == "cw"
-    assert promotion.reserved == {"h100": 32}
+    assert promotion.reserved == {(None, "h100"): 32}
 
 
 def test_a_job_never_reclaims_capacity_at_its_own_band_or_above():
@@ -284,7 +292,7 @@ def test_a_tracked_preempting_backend_beats_a_shape_only_one():
         [_candidate("j", count=32, band=_INTERACTIVE)], peers, ReservationLedger(), max_per_peer_per_cycle=8
     )
     assert promotion.backend_id == "metric"
-    assert promotion.reserved == {"h100": 32}
+    assert promotion.reserved == {(None, "h100"): 32}
 
 
 def test_a_tracked_preempting_peer_beats_a_shape_only_peer():
@@ -296,7 +304,7 @@ def test_a_tracked_preempting_peer_beats_a_shape_only_peer():
         [_candidate("j", count=32, band=_INTERACTIVE)], peers, ReservationLedger(), max_per_peer_per_cycle=8
     )
     assert promotion.peer_id == "cw-metric"
-    assert promotion.reserved == {"h100": 32}
+    assert promotion.reserved == {(None, "h100"): 32}
 
 
 def test_reclaimed_capacity_is_decremented_within_a_tick():

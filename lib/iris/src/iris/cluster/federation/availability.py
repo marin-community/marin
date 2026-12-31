@@ -79,29 +79,27 @@ AVAILABILITY_METRIC_VERSION = 3
 
 @dataclass(frozen=True)
 class BackendAvailability:
-    """One peer backend's advertised shape + free capacity, from a heartbeat.
+    """A heartbeat's backend quota and optional per-node capacity.
 
-    ``supplies_metric`` is False for a peer backend whose metric the parent cannot
-    read: a legacy one that never set the availability wrapper (proto3 cannot
-    distinguish an unset map from an empty one, so the wrapper's presence is the
-    signal), or one reporting a version newer than ``AVAILABILITY_METRIC_VERSION``.
-    Such a backend is matched on shape alone, which preserves pre-metric behavior
-    during a rolling upgrade.
-
-    ``held_by_band`` is what admitted work holds there, keyed by the priority band
-    holding it; a candidate outranking a band may reclaim that band's amount by
-    preemption. Empty for a peer that cannot attribute held capacity to a band (a
-    worker-daemon backend, or one that predates the field): nothing is reclaimable
-    and the gate reads ``amounts`` alone, as before.
+    A missing quota permits shape-only routing. A missing node report leaves
+    the quota as the only gate. An empty node report means no node fits.
     """
 
     backend_id: str
-    supplies_metric: bool
-    generation: int  # observation_epoch_ms; 0 when the metric is not supplied
-    amounts: dict[str, int]  # free amount per resource token ("h100" -> 8)
-    advertised_shape: dict[str, list[str]]  # advertised_attributes, for shape match
-    held_by_band: dict[int, dict[str, int]] = field(default_factory=dict)  # band -> token -> held amount
+    generation: int
+    advertised_shape: dict[str, list[str]]
+    capacity: "WorkingCapacity | None"
     nodes: dict[str, "WorkingCapacity"] | None = None
+
+    def spend(self, reserved: dict[tuple[str | None, str], int], band: int) -> None:
+        """Charge this placement against the backend and its chosen nodes."""
+        for (node, token), amount in reserved.items():
+            capacity = self.capacity
+            if node is not None:
+                assert self.nodes is not None
+                capacity = self.nodes[node]
+            assert capacity is not None
+            capacity.spend(token, amount, band)
 
 
 @dataclass(frozen=True)
@@ -132,8 +130,8 @@ class QueuedCandidate:
     submitted_at_ms: int
     shape_constraints: list[Constraint]
     availability_gate: list[Constraint]
-    replicas: int = 1
-    node_request: dict[str, int] = field(default_factory=dict)
+    replicas: int
+    node_request: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -150,31 +148,27 @@ class Promotion:
     peer_id: str
     backend_id: str
     generation: int
-    reserved: dict[str, int] = field(default_factory=dict)
-    node_reserved: dict[str, dict[str, int]] = field(default_factory=dict)
+    # (node, resource) amounts. None identifies the whole backend.
+    reserved: dict[tuple[str | None, str], int] = field(default_factory=dict)
 
 
 class ReservationLedger:
     """Capacity promoted against each peer backend since its last heartbeat.
 
-    Each backend tracks reservations by node, with None for the aggregate gate.
-    A newer heartbeat resets the backend's reservations. In-memory only: a controller
-    restart forgets it, at worst a burst of re-assignment bounded by the next
-    heartbeat — an acceptable one-off, since placement need not be exact and the
-    peer's scheduler is the backstop.
+    A new heartbeat supersedes the reservations from the previous generation.
     """
 
     def __init__(self) -> None:
-        self._reserved: dict[tuple[str, str], tuple[int, dict[str | None, Counter[str]]]] = {}
+        self._reserved: dict[tuple[str, str], tuple[int, dict[tuple[str | None, str], int]]] = {}
 
-    def reserved_for(self, peer_id: str, backend_id: str, generation: int, node: str | None = None) -> dict[str, int]:
+    def reserved_for(self, peer_id: str, backend_id: str, generation: int) -> dict[tuple[str | None, str], int]:
         """Reservations still in force for ``(peer, backend)`` at ``generation``.
 
         A stored reservation from an older generation is stale — the newer heartbeat
         already reflects those handoffs — so it is treated as empty.
         """
         stored_generation, amounts = self._reserved.get((peer_id, backend_id), (0, {}))
-        return dict(amounts.get(node, {})) if stored_generation == generation and generation != 0 else {}
+        return dict(amounts) if stored_generation == generation and generation != 0 else {}
 
     def commit(self, promotion: Promotion) -> None:
         """Charge a confirmed promotion's reservation, resetting a stale generation."""
@@ -182,11 +176,9 @@ class ReservationLedger:
             return
         key = (promotion.peer_id, promotion.backend_id)
         stored_generation, amounts = self._reserved.get(key, (0, {}))
-        if stored_generation != promotion.generation:
-            amounts = {}
-        for node, requests in {None: promotion.reserved, **promotion.node_reserved}.items():
-            amounts.setdefault(node, Counter()).update(requests)
-        self._reserved[key] = (promotion.generation, amounts)
+        merged = Counter(amounts) if stored_generation == promotion.generation else Counter()
+        merged.update(promotion.reserved)
+        self._reserved[key] = (promotion.generation, merged)
 
     def drop_peers(self, keep_peer_ids: set[str]) -> None:
         """Forget reservations for peers no longer present (e.g. removed from config)."""
@@ -214,7 +206,6 @@ class WorkingCapacity:
 
     free: dict[str, int]
     held: dict[int, dict[str, int]]
-    nodes: dict[str, "WorkingCapacity"] = field(default_factory=dict)
 
     def available(self, token: str, band: int) -> int:
         """Idle capacity plus everything held below ``band``."""
@@ -264,15 +255,6 @@ def _token(constraint: Constraint) -> str:
     return constraint.key.removeprefix(AVAILABLE_PREFIX)
 
 
-def _working_capacity(backend: BackendAvailability, peer_id: str, ledger: ReservationLedger) -> WorkingCapacity:
-    """Spend this generation's reservations on the backend and its nodes."""
-    working = WorkingCapacity(dict(backend.amounts), deepcopy(backend.held_by_band), deepcopy(backend.nodes or {}))
-    for name, capacity in {None: working, **working.nodes}.items():
-        for token, amount in ledger.reserved_for(peer_id, backend.backend_id, backend.generation, name).items():
-            capacity.spend(token, amount, ANY_BAND)
-    return working
-
-
 def assign_queued(
     candidates: list[QueuedCandidate],
     peers: list[PeerAvailability],
@@ -297,19 +279,11 @@ def assign_queued(
     Returns the promotions; the caller applies each as a conditional CAS and charges
     the ledger only for confirmed ones. Does not mutate ``ledger``.
     """
-    # Per-(peer, backend) working capacity for this pass: advertised - reserved@gen.
-    # Only metric-supplying backends appear here — membership marks "has a capacity
-    # signal", so a placement onto a key in ``working`` reserves and one onto a legacy
-    # or force-routed target does not.
-    working: dict[tuple[str, str], WorkingCapacity] = {}
-    reachable_peers = [peer for peer in peers if peer.reachable]
-    generation_of: dict[tuple[str, str], int] = {}
-    for peer in reachable_peers:
-        for backend in peer.backends:
-            key = (peer.peer_id, backend.backend_id)
-            generation_of[key] = backend.generation
-            if backend.supplies_metric:
-                working[key] = _working_capacity(backend, peer.peer_id, ledger)
+    reachable_peers = [deepcopy(peer) for peer in peers if peer.reachable]
+    backends = {(peer.peer_id, b.backend_id): b for peer in reachable_peers for b in peer.backends}
+    for (peer_id, backend_id), backend in backends.items():
+        if backend.capacity is not None:
+            backend.spend(ledger.reserved_for(peer_id, backend_id, backend.generation), ANY_BAND)
 
     promoted_per_peer: dict[str, int] = {}
     promotions: list[Promotion] = []
@@ -321,7 +295,7 @@ def assign_queued(
                 continue
             if promoted_per_peer.get(peer.peer_id, 0) >= max_per_peer_per_cycle:
                 continue
-            placement = _place_on_peer(candidate, peer, working)
+            placement = _place_on_peer(candidate, peer)
             if placement is None:
                 continue
             ranked = (
@@ -341,28 +315,23 @@ def assign_queued(
 
         *_, peer_id, placement = best
         backend_id = placement.backend_id
-        node_reserved: dict[str, dict[str, int]] = {}
-        reserved: dict[str, int] = {}
-        key = (peer_id, backend_id)
-        if key in working:  # a metric backend was chosen: charge and decrement its capacity
+        reserved: Counter[tuple[str | None, str]] = Counter()
+        backend = backends.get((peer_id, backend_id))
+        if backend is not None and backend.capacity is not None:
             for constraint in candidate.availability_gate:
-                token = _token(constraint)
-                need = int(constraint.values[0].value)
-                working[key].spend(token, need, candidate.priority_band)
-                reserved[token] = reserved.get(token, 0) + need
-            for name, count in Counter(placement.nodes).items():
-                node_reserved[name] = {token: amount * count for token, amount in candidate.node_request.items()}
-                for token, need in node_reserved[name].items():
-                    working[key].nodes[name].spend(token, need, candidate.priority_band)
+                reserved[None, _token(constraint)] += int(constraint.values[0].value)
+            for node in placement.nodes:
+                for token, amount in candidate.node_request.items():
+                    reserved[node, token] += amount
+            backend.spend(reserved, candidate.priority_band)
         promoted_per_peer[peer_id] = promoted_per_peer.get(peer_id, 0) + 1
         promotions.append(
             Promotion(
                 job_id=candidate.job_id,
                 peer_id=peer_id,
                 backend_id=backend_id,
-                generation=generation_of.get(key, 0),
+                generation=backend.generation if backend else 0,
                 reserved=reserved,
-                node_reserved=node_reserved,
             )
         )
 
@@ -384,9 +353,7 @@ def _shape_only_placement(backend_id: str) -> _Placement:
     return _Placement(shape_only=True, preempts=False, remaining=0.0, marker_capacity_key=0.0, backend_id=backend_id)
 
 
-def _place_on_peer(
-    candidate: QueuedCandidate, peer: PeerAvailability, working: dict[tuple[str, str], WorkingCapacity]
-) -> _Placement | None:
+def _place_on_peer(candidate: QueuedCandidate, peer: PeerAvailability) -> _Placement | None:
     """Best placement of ``candidate`` on ``peer``, or ``None`` if it fits nowhere there.
 
     Prefers a shape-matching metric backend with enough effective capacity — idle
@@ -399,39 +366,28 @@ def _place_on_peer(
     backend that is merely full — that waits for the next heartbeat.
     """
     shape_matching = [b for b in peer.backends if _shape_ok(b, candidate.shape_constraints)]
-    best: _Placement | None = None
-    for backend in shape_matching:
-        capacity = working.get((peer.peer_id, backend.backend_id))
-        if capacity is None:  # legacy backend: no metric, matched on shape alone
-            option = _shape_only_placement(backend.backend_id)
-        else:
-            option = _place_on_backend(candidate, backend, capacity)
-            if option is None:
-                continue
-        if best is None or option < best:
-            best = option
-    if best is not None:
-        return best
     if not shape_matching and (not candidate.shape_constraints or candidate.pinned_peer_id == peer.peer_id):
         return _shape_only_placement("")
-    return None
+    options = (_place_on_backend(candidate, backend) for backend in shape_matching)
+    return min((option for option in options if option is not None), default=None)
 
 
-def _place_on_backend(
-    candidate: QueuedCandidate, backend: BackendAvailability, capacity: WorkingCapacity
-) -> _Placement | None:
-    """Check aggregate quota, then fit whole replicas on idle nodes before reclaiming capacity."""
+def _place_on_backend(candidate: QueuedCandidate, backend: BackendAvailability) -> _Placement | None:
+    """Fit whole replicas on idle nodes before reclaiming capacity."""
+    capacity = backend.capacity
+    if capacity is None:
+        return _shape_only_placement(backend.backend_id)
     gate, band = candidate.availability_gate, candidate.priority_band
     if not _availability_ok(capacity, gate, band):
         return None
 
     preempts = any(capacity.would_preempt(_token(c), int(c.values[0].value)) for c in gate)
     nodes: tuple[str, ...] = ()
-    if backend.nodes is not None and gate and candidate.node_request:
+    if backend.nodes is not None and candidate.node_request:
         idle_slots: list[str] = []
         reclaimable_slots: list[str] = []
         request = candidate.node_request.items()
-        for name, node in capacity.nodes.items():
+        for name, node in backend.nodes.items():
             idle = min(node.free.get(token, 0) // need for token, need in request)
             total = min(node.available(token, band) // need for token, need in request)
             idle_slots.extend([name] * idle)
