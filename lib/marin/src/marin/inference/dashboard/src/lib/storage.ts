@@ -5,12 +5,12 @@ import type { Conversation, SamplingParams } from './types'
 export { DEFAULT_MAX_TOKENS, defaultMaxTokensForContext }
 
 const CONVERSATIONS_KEY = 'marin-serve:conversations:v1'
-const PARAMS_KEY = 'marin-serve:params:v2'
-const LEGACY_PARAMS_KEY = 'marin-serve:params:v1'
+const PARAMS_KEY = 'marin-serve:params:v3'
+const LEGACY_PARAMS_KEYS = ['marin-serve:params:v2', 'marin-serve:params:v1'] as const
 const SIDEBAR_OPEN_KEY = 'marin-serve:sidebar-open:v1'
 const MAX_CONVERSATIONS = 100
 
-const LEGACY_DEFAULT_MAX_TOKENS = 1024
+const LEGACY_DEFAULT_MAX_TOKENS = new Set([1024, 4096])
 
 export const DEFAULT_PARAMS: SamplingParams = {
   temperature: 0.7,
@@ -106,11 +106,12 @@ export function loadParams(): SamplingParams {
   try {
     const raw = localStorage.getItem(PARAMS_KEY)
     if (raw) return { ...DEFAULT_PARAMS, ...JSON.parse(raw) }
-    const legacy = localStorage.getItem(LEGACY_PARAMS_KEY)
-    if (legacy) {
+    for (const key of LEGACY_PARAMS_KEYS) {
+      const legacy = localStorage.getItem(key)
+      if (!legacy) continue
       const parsed = JSON.parse(legacy)
       const upgradedMaxTokens =
-        typeof parsed?.maxTokens === 'number' && parsed.maxTokens !== LEGACY_DEFAULT_MAX_TOKENS
+        typeof parsed?.maxTokens === 'number' && !LEGACY_DEFAULT_MAX_TOKENS.has(parsed.maxTokens)
           ? parsed.maxTokens
           : DEFAULT_MAX_TOKENS
       return { ...DEFAULT_PARAMS, ...parsed, maxTokens: upgradedMaxTokens }

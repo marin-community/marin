@@ -282,6 +282,7 @@ DEFAULT_AUDIO_DEVICE = "auto"
 DEFAULT_AUDIO_MAX_PENDING_TTS = 2
 DEFAULT_AUDIO_TTS_TARGET_RTF = 0.85
 DEFAULT_AUDIO_CPU_THREADS = 2
+DEFAULT_AUDIO_TTS_CHUNK_SIZE = 2
 
 
 def resolve_audio_device(device: str, *, gpus_per_task: int) -> str:
@@ -312,12 +313,15 @@ class AudioSidecarConfig:
     max_pending_tts: int = DEFAULT_AUDIO_MAX_PENDING_TTS
     tts_target_rtf: float | None = DEFAULT_AUDIO_TTS_TARGET_RTF
     cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS
+    tts_chunk_size: int = DEFAULT_AUDIO_TTS_CHUNK_SIZE
     dedicated_task: bool = False
     extra_requirements: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.tts_model and not self.stt_model:
             raise ValueError("AudioSidecarConfig requires at least one of tts_model or stt_model")
+        if self.tts_chunk_size < 1:
+            raise ValueError(f"tts_chunk_size must be positive, got {self.tts_chunk_size}")
         if self.startup_timeout_seconds <= 0:
             raise ValueError("AudioSidecarConfig.startup_timeout_seconds must be positive")
         if self.max_pending_tts < 1:

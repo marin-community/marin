@@ -117,6 +117,25 @@ export interface SpeechRequestOptions {
   instruct?: string
 }
 
+export class SpeechHttpError extends Error {
+  readonly status: number
+  readonly retryAfterMs: number | null
+
+  constructor(status: number, message: string, retryAfterMs: number | null = null) {
+    super(message)
+    this.name = 'SpeechHttpError'
+    this.status = status
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null
+  const secs = Number(header)
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(5000, Math.round(secs * 1000))
+  return null
+}
+
 /** Request synthesized speech from the hosted OpenAI-compatible /v1/audio/speech route. */
 export async function requestSpeech(
   input: string,
@@ -133,7 +152,11 @@ export async function requestSpeech(
   if (options.instruct) body.instruct = options.instruct
   const response = await postJson('v1/audio/speech', body, signal, baseUrl)
   if (!response.ok) {
-    throw new Error(`speech returned ${response.status}: ${await response.text()}`)
+    throw new SpeechHttpError(
+      response.status,
+      `speech returned ${response.status}: ${await response.text()}`,
+      parseRetryAfterMs(response.headers.get('retry-after')),
+    )
   }
   return response
 }

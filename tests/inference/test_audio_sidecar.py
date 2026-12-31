@@ -186,21 +186,35 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
     assert cfg.tts_model == DEFAULT_TTS_MODEL
 
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5,6,7")
-    env, effective_device = _subprocess_env_for_device(cfg.device, cpu_threads=3)
+    env, effective_device, stt_device = _subprocess_env_for_device(cfg.device, cpu_threads=3)
     assert env["CUDA_VISIBLE_DEVICES"] == "6"
     assert env["OMP_NUM_THREADS"] == "3"
     assert env["MKL_NUM_THREADS"] == "3"
     assert effective_device == "cuda:0"
+    assert stt_device is None
 
     # auto selects the last visible GPU (off DP rank 0) on multi-GPU hosts.
-    auto_env, auto_device = _subprocess_env_for_device("auto")
+    auto_env, auto_device, auto_stt = _subprocess_env_for_device("auto")
     assert auto_env["CUDA_VISIBLE_DEVICES"] == "7"
     assert auto_device == "cuda:0"
+    assert auto_stt is None
     assert resolve_audio_device("auto", gpus_per_task=4) == "cuda:3"
     assert resolve_audio_device("auto", gpus_per_task=1) == "cuda:0"
     assert resolve_audio_device("auto", gpus_per_task=0) == "cpu"
 
-    cmd = build_audio_sidecar_command(cfg, host="127.0.0.1", port=9090, effective_device=effective_device)
+    # Dedicated multi-GPU host with both TTS and STT exposes two separate GPUs (cuda:0 + cuda:1).
+    split_env, split_tts, split_stt = _subprocess_env_for_device("auto", dedicated_split_stt=True)
+    assert split_env["CUDA_VISIBLE_DEVICES"] == "4,5"
+    assert split_tts == "cuda:0"
+    assert split_stt == "cuda:1"
+
+    cmd = build_audio_sidecar_command(
+        cfg,
+        host="127.0.0.1",
+        port=9090,
+        effective_device=effective_device,
+        effective_stt_device="cuda:1",
+    )
     sep = cmd.index("--")
     # Slice off `python -P <script_path>` and parse through the real audio_server CLI parser.
     assert cmd[sep + 1 : sep + 3] == ["python", "-P"]
@@ -211,7 +225,9 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
     assert parsed.tts_voice == "Aiden"
     assert parsed.stt_model == "openai/whisper-large-v3-turbo"
     assert parsed.device == "cuda:0"
+    assert parsed.stt_device == "cuda:1"
     assert parsed.max_pending_tts == 2
+    assert parsed.tts_chunk_size == 2
     assert parsed.tts_target_rtf == pytest.approx(0.85)
     assert parsed.cpu_threads == 2
 

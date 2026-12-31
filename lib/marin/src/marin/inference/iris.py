@@ -538,11 +538,13 @@ def _run_dedicated_audio_task(service: IrisServiceConfig) -> None:
     if job_info is None:
         raise RuntimeError("Dedicated audio task requires an Iris job")
     audio_port = job_info.ports.get("http")
-    # Dedicated host owns its GPU exclusively: run unthrottled on cuda:0 with ample CPU threads.
+    # Dedicated host owns its GPUs exclusively: run unthrottled with generous pending queue
+    # and dedicated GPUs for TTS (cuda:0) and STT (cuda:1 when available).
     dedicated_cfg = replace(
         service.audio,
         device="cuda:0" if service.audio.device == "auto" else service.audio.device,
         tts_target_rtf=None,
+        max_pending_tts=max(service.audio.max_pending_tts, 16),
         cpu_threads=max(service.audio.cpu_threads, 8),
     )
     audio_endpoint = _dedicated_audio_endpoint_name()

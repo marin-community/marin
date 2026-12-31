@@ -111,12 +111,49 @@ function findSentenceEnd(text: string): number {
   return -1
 }
 
-/** Incrementally extract completed speakable sentences from growing streamed visible content. */
+const FIRST_CLAUSE_MIN_CHARS = 14
+const FIRST_CLAUSE_MIN_WORDS = 3
+const LONG_SENTENCE_CLAUSE_TRIGGER_CHARS = 120
+const LONG_SENTENCE_CLAUSE_MIN_CHARS = 60
+
+/** Find the index right after a natural clause boundary (comma, semicolon, colon, dash) once enough words exist. */
+function findClauseEnd(text: string, minChars: number, minWords = FIRST_CLAUSE_MIN_WORDS): number {
+  const len = text.length
+  for (let i = 0; i < len; i++) {
+    const ch = text[i]
+    const isClausePunct = ch === ',' || ch === ';' || ch === ':' || ch === '—' || ch === '–'
+    const isSpacedDash = ch === '-' && i > 0 && /\s/.test(text[i - 1]) && i + 1 < len && /\s/.test(text[i + 1])
+    if (!isClausePunct && !isSpacedDash) continue
+    // Never split numeric thousands separators like 16,384 or ratios like 1:2.
+    if ((ch === ',' || ch === ':') && i > 0 && /\d/.test(text[i - 1]) && i + 1 < len && /\d/.test(text[i + 1])) {
+      continue
+    }
+    let end = i + 1
+    while (end < len && (text[end] === '"' || text[end] === "'" || text[end] === ')' || text[end] === ']')) {
+      end++
+    }
+    if (end >= len || !/\s/.test(text[end])) continue
+    const prefix = text.slice(0, end).trim()
+    if (prefix.length < minChars) continue
+    const words = prefix.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w))
+    if (words.length < minWords) continue
+    return end + 1
+  }
+  return -1
+}
+
+/** Incrementally extract completed speakable clauses/sentences from growing streamed visible content.
+ *
+ * Emits the very first chunk eagerly on a natural clause boundary (once enough words arrive)
+ * so TTS time-to-first-audio starts well before long opening sentences complete, then prefers
+ * full sentence boundaries while splitting overly long sentences at clause boundaries.
+ */
 export class SentenceStreamSplitter {
   private consumedLength = 0
   private lastSanitized = ''
+  private emittedCount = 0
 
-  /** Feed the latest cumulative visible reply text; returns any newly completed sentences. */
+  /** Feed the latest cumulative visible reply text; returns any newly completed chunks. */
   push(fullVisibleText: string): string[] {
     // Wait while an unclosed fenced code block is still streaming so partial code is never spoken.
     let hadUnclosedFence = false
@@ -138,13 +175,23 @@ export class SentenceStreamSplitter {
     const emitted: string[] = []
     let remaining = sanitized.slice(this.consumedLength)
     while (true) {
-      const boundary = findSentenceEnd(remaining)
+      const sentenceBoundary = findSentenceEnd(remaining)
+      let boundary = sentenceBoundary
+      if (this.emittedCount === 0) {
+        const clauseBoundary = findClauseEnd(remaining, FIRST_CLAUSE_MIN_CHARS, FIRST_CLAUSE_MIN_WORDS)
+        if (clauseBoundary !== -1 && (boundary === -1 || clauseBoundary < boundary)) {
+          boundary = clauseBoundary
+        }
+      } else if (boundary === -1 && remaining.length >= LONG_SENTENCE_CLAUSE_TRIGGER_CHARS) {
+        boundary = findClauseEnd(remaining, LONG_SENTENCE_CLAUSE_MIN_CHARS, 6)
+      }
       if (boundary === -1) break
       const candidate = remaining.slice(0, boundary).trim()
       this.consumedLength += boundary
       remaining = remaining.slice(boundary)
       if (candidate && /[A-Za-z0-9]/.test(candidate)) {
         emitted.push(candidate)
+        this.emittedCount++
       }
     }
     return emitted
@@ -156,11 +203,13 @@ export class SentenceStreamSplitter {
     const tail = this.lastSanitized.slice(this.consumedLength).trim()
     this.consumedLength = this.lastSanitized.length
     if (!tail || !/[A-Za-z0-9]/.test(tail)) return null
+    this.emittedCount++
     return tail
   }
 
   reset(): void {
     this.consumedLength = 0
     this.lastSanitized = ''
+    this.emittedCount = 0
   }
 }

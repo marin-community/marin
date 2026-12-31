@@ -2,11 +2,10 @@
 
 import type { AudioVoiceInfo, ServingAudioInfo } from './types'
 
-export const DEFAULT_MAX_TOKENS = 4096
-const FALLBACK_MAX_TOKENS_2X = 2048
+export const DEFAULT_MAX_TOKENS = 16384
 const DEFAULT_PROMPT_HEADROOM = 1024
 
-/** Pick 4x default maxTokens (4096), falling back to 2x (2048) if 4x would exceed served context minus prompt headroom. */
+/** Pick default maxTokens (16,384), clamping gracefully only when served context minus headroom is smaller. */
 export function defaultMaxTokensForContext(
   maxModelLen: number | null | undefined,
   promptHeadroom = DEFAULT_PROMPT_HEADROOM,
@@ -14,8 +13,7 @@ export function defaultMaxTokensForContext(
   if (!maxModelLen || maxModelLen <= 0) return DEFAULT_MAX_TOKENS
   const available = maxModelLen - promptHeadroom
   if (available >= DEFAULT_MAX_TOKENS) return DEFAULT_MAX_TOKENS
-  if (available >= FALLBACK_MAX_TOKENS_2X) return FALLBACK_MAX_TOKENS_2X
-  return Math.max(256, Math.min(FALLBACK_MAX_TOKENS_2X, available))
+  return Math.max(256, available)
 }
 
 export const WHISPER_MODEL_ID = 'onnx-community/whisper-large-v3-turbo'
@@ -185,12 +183,12 @@ export class VadStateMachine {
 
   constructor(options: VadOptions = {}) {
     this.silenceMs = options.silenceMs ?? 800
-    this.speechStartMs = options.speechStartMs ?? 140
-    this.bargeInSpeechStartMs = options.bargeInSpeechStartMs ?? 280
-    this.baseThreshold = options.baseThreshold ?? 0.018
-    this.noiseMultiplier = options.noiseMultiplier ?? 2.6
-    this.bargeInMultiplier = options.bargeInMultiplier ?? 3.5
-    this.postTtsGuardMs = options.postTtsGuardMs ?? 300
+    this.speechStartMs = options.speechStartMs ?? 120
+    this.bargeInSpeechStartMs = options.bargeInSpeechStartMs ?? 260
+    this.baseThreshold = options.baseThreshold ?? 0.01
+    this.noiseMultiplier = options.noiseMultiplier ?? 2.8
+    this.bargeInMultiplier = options.bargeInMultiplier ?? 3.2
+    this.postTtsGuardMs = options.postTtsGuardMs ?? 250
     this.pauseWhileSpeaking = options.pauseWhileSpeaking ?? false
     this.maxUtteranceMs = options.maxUtteranceMs ?? 30000
   }
@@ -243,15 +241,21 @@ export class VadStateMachine {
       } else {
         this.aboveSince = null
         if (!ttsPlaying) {
-          // Adapt ambient noise floor slowly during quiet non-TTS frames.
-          this.noiseFloor = this.noiseFloor * 0.96 + Math.min(rms, this.baseThreshold) * 0.04
+          // Asymmetric ambient noise floor adaptation: drop quickly in quiet rooms,
+          // rise slowly so speech bursts never push the noise floor above human voice.
+          const clamped = Math.min(rms, this.baseThreshold * 0.7)
+          if (clamped < this.noiseFloor) {
+            this.noiseFloor = this.noiseFloor * 0.85 + clamped * 0.15
+          } else {
+            this.noiseFloor = this.noiseFloor * 0.985 + clamped * 0.015
+          }
         }
       }
       return { kind: 'none' }
     }
 
     // Active user utterance: wait for sustained silence (with hysteresis) or max length.
-    const endThreshold = Math.max(this.baseThreshold * 0.75, this.noiseFloor * (this.noiseMultiplier * 0.75))
+    const endThreshold = Math.max(this.baseThreshold * 0.65, this.noiseFloor * 1.8)
     if (nowMs - this.speechStartedAt >= this.maxUtteranceMs) {
       this.reset()
       return { kind: 'speech_end' }

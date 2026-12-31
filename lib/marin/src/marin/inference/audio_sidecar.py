@@ -110,20 +110,31 @@ def _subprocess_env_for_device(
     device: str,
     *,
     cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS,
-) -> tuple[dict[str, str], str]:
-    """Pin CUDA_VISIBLE_DEVICES and cap CPU threads for the co-located sidecar.
+    dedicated_split_stt: bool = False,
+) -> tuple[dict[str, str], str, str | None]:
+    """Pin CUDA_VISIBLE_DEVICES and cap CPU threads for the audio sidecar.
 
-    Pinning at the process boundary guarantees the sidecar only ever touches
-    the single GPU assigned to it (remapped internally to ``cuda:0``), and
-    capping OpenMP/BLAS threads keeps audio synthesis from contending with
-    vLLM workers and routers on the same host.
+    In co-located mode, pinning to one GPU guarantees the sidecar only touches
+    its assigned GPU (remapped to ``cuda:0``). On a dedicated multi-GPU audio
+    host with both TTS and STT enabled, expose two GPUs so TTS owns ``cuda:0``
+    exclusively and STT runs concurrently on ``cuda:1``.
     """
     env = dict(os.environ)
     thread_str = str(cpu_threads)
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         env[var] = thread_str
 
-    resolved = resolve_audio_device(device, gpus_per_task=_detect_visible_gpu_count(env)) if device == "auto" else device
+    visible_count = _detect_visible_gpu_count(env)
+    if dedicated_split_stt and visible_count >= 2 and device in ("auto", "cuda:0"):
+        existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
+        if existing:
+            visible = [item.strip() for item in existing.split(",") if item.strip()]
+            env["CUDA_VISIBLE_DEVICES"] = ",".join(visible[:2])
+        else:
+            env["CUDA_VISIBLE_DEVICES"] = "0,1"
+        return env, "cuda:0", "cuda:1"
+
+    resolved = resolve_audio_device(device, gpus_per_task=visible_count) if device == "auto" else device
     if resolved.startswith("cuda:"):
         index = resolved.split(":", 1)[1].strip()
         if index.isdigit():
@@ -137,8 +148,8 @@ def _subprocess_env_for_device(
                     env["CUDA_VISIBLE_DEVICES"] = index
             else:
                 env["CUDA_VISIBLE_DEVICES"] = index
-            return env, "cuda:0"
-    return env, resolved
+            return env, "cuda:0", None
+    return env, resolved, None
 
 
 def build_audio_sidecar_command(
@@ -147,6 +158,7 @@ def build_audio_sidecar_command(
     host: str,
     port: int,
     effective_device: str,
+    effective_stt_device: str | None = None,
 ) -> list[str]:
     """Construct the isolated ``uv run`` command for the audio sidecar."""
     cmd = ["uv", "run", "--no-project", "--python", WORKER_PYTHON_VERSION]
@@ -165,10 +177,14 @@ def build_audio_sidecar_command(
             effective_device,
             "--max-pending-tts",
             str(config.max_pending_tts),
+            "--tts-chunk-size",
+            str(config.tts_chunk_size),
             "--cpu-threads",
             str(config.cpu_threads),
         ]
     )
+    if effective_stt_device:
+        cmd.extend(["--stt-device", effective_stt_device])
     if config.tts_target_rtf is not None:
         cmd.extend(["--tts-target-rtf", str(config.tts_target_rtf)])
     if config.tts_model:
@@ -204,20 +220,33 @@ def run_audio_sidecar(
 ) -> Iterator[RunningAudioSidecar]:
     """Start the co-located audio sidecar, wait until healthy, and clean up on exit."""
     listen_port = port if port else _pick_free_port(host)
-    env, effective_device = _subprocess_env_for_device(config.device, cpu_threads=config.cpu_threads)
-    cmd = build_audio_sidecar_command(config, host=host, port=listen_port, effective_device=effective_device)
+    split_stt = config.dedicated_task and bool(config.tts_model) and bool(config.stt_model)
+    env, effective_device, effective_stt_device = _subprocess_env_for_device(
+        config.device,
+        cpu_threads=config.cpu_threads,
+        dedicated_split_stt=split_stt,
+    )
+    cmd = build_audio_sidecar_command(
+        config,
+        host=host,
+        port=listen_port,
+        effective_device=effective_device,
+        effective_stt_device=effective_stt_device,
+    )
     base_url = f"http://{host}:{listen_port}"
     probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     probe_url = f"http://{probe_host}:{listen_port}"
     logger.info(
-        "Starting audio sidecar on %s (tts=%s stt=%s device=%s cuda_visible=%s "
-        "max_pending=%d target_rtf=%s cpu_threads=%d)",
+        "Starting audio sidecar on %s (tts=%s stt=%s device=%s stt_device=%s cuda_visible=%s "
+        "max_pending=%d chunk_size=%d target_rtf=%s cpu_threads=%d)",
         base_url,
         config.tts_model,
         config.stt_model,
-        config.device,
+        effective_device,
+        effective_stt_device or effective_device,
         env.get("CUDA_VISIBLE_DEVICES", "unset"),
         config.max_pending_tts,
+        config.tts_chunk_size,
         config.tts_target_rtf,
         config.cpu_threads,
     )

@@ -35,6 +35,7 @@ import {
   isLikelyMobileDevice,
   loadVoiceSettings,
   MicRecorder,
+  recordAutoSubmitTelemetry,
   saveVoiceSettings,
   shouldAutoUseHostedStt,
   transcribeAudio,
@@ -113,6 +114,9 @@ const voiceQueue = new VoicePlaybackQueue({
   },
   onStatusChange: (status) => {
     if (!transcribing.value && !handsFreeActive.value) voiceStatus.value = status
+  },
+  onFallback: (reason) => {
+    voiceStatus.value = reason
   },
 })
 
@@ -205,14 +209,24 @@ function stopSpeaking() {
   voiceQueue.stop()
 }
 
+async function waitForNotBusy(timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (busy.value && Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 25))
+  }
+}
+
 async function transcribeAndSubmit(
   recorded: RecordedAudio,
   options: { forceAutoSend?: boolean } = {},
 ): Promise<void> {
   const { forceAutoSend = false } = options
+  // If an earlier transcription is still running, abort it so the newest utterance wins.
+  sttAbort?.abort()
   transcribing.value = true
-  sttAbort = new AbortController()
-  const signal = sttAbort.signal
+  const localAbort = new AbortController()
+  sttAbort = localAbort
+  const signal = localAbort.signal
   try {
     const autoHosted = shouldAutoUseHostedStt(props.audioInfo, hasWebGpu(), isLikelyMobileDevice())
     const sttMode =
@@ -232,8 +246,19 @@ async function transcribeAndSubmit(
       return
     }
     voiceStatus.value = ''
-    if ((forceAutoSend || voiceSettings.autoSendVoice) && !busy.value) {
-      await send(transcript)
+    if (forceAutoSend || voiceSettings.autoSendVoice) {
+      if (busy.value) {
+        stopStreaming()
+        await waitForNotBusy(2000)
+      }
+      if (!busy.value) {
+        recordAutoSubmitTelemetry()
+        await send(transcript)
+      } else {
+        draft.value = draft.value ? `${draft.value.trimEnd()} ${transcript}` : transcript
+        await nextTick()
+        resizeComposer()
+      }
     } else {
       draft.value = draft.value ? `${draft.value.trimEnd()} ${transcript}` : transcript
       await nextTick()
@@ -245,9 +270,11 @@ async function transcribeAndSubmit(
       voiceError.value = error instanceof Error ? error.message : String(error)
     }
   } finally {
-    transcribing.value = false
-    sttAbort = null
-    voiceStatus.value = handsFreeActive.value ? 'Hands-free listening…' : ''
+    if (sttAbort === localAbort) {
+      transcribing.value = false
+      sttAbort = null
+      voiceStatus.value = handsFreeActive.value ? 'Hands-free listening…' : ''
+    }
   }
 }
 
@@ -270,7 +297,6 @@ async function toggleHandsFree(): Promise<void> {
   try {
     await handsFreeListener.start({
       isTtsSpeaking: () => speaking.value,
-      isSuspended: () => transcribing.value || (busy.value && !speaking.value),
       onLevel: (rms) => {
         micLevel.value = Math.min(1, rms * 8)
       },
@@ -279,11 +305,18 @@ async function toggleHandsFree(): Promise<void> {
         if (bargeIn || speaking.value) {
           voiceQueue.stop()
         }
+        if (busy.value) {
+          // Interrupt in-flight generation too so barge-in never blocks auto-submit.
+          stopStreaming()
+        }
         voiceStatus.value = bargeIn ? 'Interrupted — hearing you…' : 'Hearing you…'
       },
       onUtterance: (recorded) => {
         handsFreeHearing.value = false
         void transcribeAndSubmit(recorded, { forceAutoSend: true })
+      },
+      onError: (message) => {
+        voiceError.value = message
       },
     })
     handsFreeActive.value = true
@@ -607,6 +640,9 @@ async function complete(
   const structuredCalls = createToolCallAccumulator()
   const speechSplitter = new SentenceStreamSplitter()
   const shouldSpeak = () => props.composerMode !== 'external' && voiceSettings.speakReplies && !signal.aborted
+  if (shouldSpeak()) {
+    voiceQueue.beginReply(effectiveVoiceId.value, props.audioInfo)
+  }
 
   const debugEnabled = showVllmDebug.value
   const body: Record<string, unknown> = {

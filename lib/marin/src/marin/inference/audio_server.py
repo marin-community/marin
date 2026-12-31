@@ -195,11 +195,12 @@ class Qwen3TtsEngine:
 
     backend_name = "qwen3_tts"
 
-    def __init__(self, model_id: str, *, device: str, default_voice: str | None) -> None:
+    def __init__(self, model_id: str, *, device: str, default_voice: str | None, chunk_size: int = 2) -> None:
         torch = _import_torch()
         self.model_id = model_id
         self._device = _resolve_torch_device(device)
         self.default_voice = default_voice or "Ryan"
+        self._chunk_size = max(1, chunk_size)
         dtype = (
             torch.bfloat16
             if self._device.startswith("cuda")
@@ -270,7 +271,7 @@ class Qwen3TtsEngine:
                     language="English",
                     speaker=speaker,
                     instruct=instruct or "",
-                    chunk_size=4,
+                    chunk_size=self._chunk_size,
                 ):
                     self.sample_rate = int(sr)
                     pcm = _float_audio_to_pcm16(audio_chunk)
@@ -572,11 +573,15 @@ def build_audio_app(
     tts: TtsEngine | None,
     stt: SttEngine | None,
     device: str,
+    stt_device: str | None = None,
     max_pending_tts: int = 2,
     tts_target_rtf: float | None = None,
 ) -> Starlette:
     """Create the OpenAI-compatible Starlette application for hosted audio."""
-    synth_lock = threading.Lock()
+    effective_stt_device = stt_device or device
+    tts_lock = threading.Lock()
+    # When TTS and STT live on separate GPUs, allow fully concurrent TTS synthesis and STT transcription.
+    stt_lock = threading.Lock() if effective_stt_device != device else tts_lock
     pending_tts = 0
 
     def _release_tts_slot() -> None:
@@ -601,6 +606,7 @@ def build_audio_app(
                 "stt": {
                     "enabled": stt is not None,
                     "model": stt.model_id if stt else None,
+                    "device": effective_stt_device if stt else None,
                 },
                 "device": device,
                 "gpu_memory": _cuda_memory_stats(),
@@ -639,7 +645,7 @@ def build_audio_app(
             try:
                 return await _stream_pcm_response(
                     tts,
-                    synth_lock,
+                    tts_lock,
                     parsed,
                     target_rtf=tts_target_rtf,
                     on_done=_release_tts_slot,
@@ -648,7 +654,7 @@ def build_audio_app(
                 _release_tts_slot()
                 raise
         try:
-            result = await asyncio.to_thread(_synthesize_wav, tts, synth_lock, parsed, target_rtf=tts_target_rtf)
+            result = await asyncio.to_thread(_synthesize_wav, tts, tts_lock, parsed, target_rtf=tts_target_rtf)
         finally:
             _release_tts_slot()
         rtf = (result.gen_ms / result.audio_ms) if result.audio_ms > 0 else 0.0
@@ -679,7 +685,7 @@ def build_audio_app(
         t0 = time.perf_counter()
 
         def _transcribe_locked() -> str:
-            with synth_lock:
+            with stt_lock:
                 return stt.transcribe(audio_bytes, filename=filename, language=language)
 
         text = await asyncio.to_thread(_transcribe_locked)
@@ -704,8 +710,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tts-voice", default=None)
     parser.add_argument("--stt-model", default=None)
     parser.add_argument("--device", required=True)
+    parser.add_argument("--stt-device", default=None)
     parser.add_argument("--max-pending-tts", type=int, default=2)
     parser.add_argument("--tts-target-rtf", type=float, default=None)
+    parser.add_argument("--tts-chunk-size", type=int, default=2)
     parser.add_argument("--cpu-threads", type=int, default=2)
     return parser
 
@@ -722,17 +730,24 @@ def main() -> None:
 
     tts_engine: TtsEngine | None = None
     if args.tts_model:
-        tts_engine = Qwen3TtsEngine(args.tts_model, device=args.device, default_voice=args.tts_voice)
+        tts_engine = Qwen3TtsEngine(
+            args.tts_model,
+            device=args.device,
+            default_voice=args.tts_voice,
+            chunk_size=args.tts_chunk_size,
+        )
 
+    stt_device = args.stt_device or args.device
     stt_engine: SttEngine | None = None
     if args.stt_model:
-        stt_engine = WhisperSttEngine(args.stt_model, device=args.device)
+        stt_engine = WhisperSttEngine(args.stt_model, device=stt_device)
 
     target_rtf = args.tts_target_rtf if args.tts_target_rtf and args.tts_target_rtf > 0 else None
     app = build_audio_app(
         tts=tts_engine,
         stt=stt_engine,
         device=args.device,
+        stt_device=stt_device,
         max_pending_tts=max(1, args.max_pending_tts),
         tts_target_rtf=target_rtf,
     )

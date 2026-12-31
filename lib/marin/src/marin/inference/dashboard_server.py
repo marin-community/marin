@@ -48,6 +48,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 
 from marin.inference.chat_template_protocol import ChatTemplateProtocol
+from marin.inference.context_compaction import compact_chat_request, compaction_policy_info
 from marin.inference.http_proxy import forwardable_request_headers, forwardable_response_headers
 from marin.inference.model_feedback import save_feedback_report
 from marin.inference.python_tool_routes import (
@@ -266,6 +267,7 @@ def build_dashboard_app(
                 "web_search": web_search is not None,
                 "feedback": feedback is not None,
                 "audio": dataclasses.asdict(audio_info) if audio_info is not None else None,
+                "context_compaction": compaction_policy_info(info.max_model_len),
             }
         )
 
@@ -281,9 +283,18 @@ def build_dashboard_app(
             status_code=200 if ready else 503,
         )
 
-    async def _forward_streaming(client: httpx.AsyncClient, request: Request, target_path: str) -> Response:
-        body = await request.body()
+    async def _forward_streaming(
+        client: httpx.AsyncClient,
+        request: Request,
+        target_path: str,
+        *,
+        override_body: bytes | None = None,
+        extra_response_headers: dict[str, str] | None = None,
+    ) -> Response:
+        body = override_body if override_body is not None else await request.body()
         fwd_headers = forwardable_request_headers(request.headers)
+        if override_body is not None:
+            fwd_headers = {k: v for k, v in fwd_headers.items() if k.lower() != "content-length"}
         upstream_request = client.build_request(
             request.method,
             target_path,
@@ -297,6 +308,8 @@ def build_dashboard_app(
             return JSONResponse({"error": f"upstream request failed: {exc}"}, status_code=502)
 
         resp_headers = forwardable_response_headers(upstream_response.headers)
+        if extra_response_headers:
+            resp_headers.update(extra_response_headers)
 
         async def body_iter() -> AsyncIterator[bytes]:
             try:
@@ -314,7 +327,35 @@ def build_dashboard_app(
 
     async def proxy(request: Request) -> Response:
         target = worker_metrics_url if request.url.path == "/metrics" and worker_metrics_url else request.url.path
-        return await _forward_streaming(state["client"], request, target)
+        override_body: bytes | None = None
+        extra_headers: dict[str, str] | None = None
+        if request.method == "POST" and request.url.path == "/v1/chat/completions" and info.max_model_len:
+            raw_body = await request.body()
+            try:
+                payload = json.loads(raw_body)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                payload = None
+            if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
+                compaction = await compact_chat_request(
+                    state["client"],
+                    payload,
+                    model_id=str(payload.get("model") or model_id),
+                    max_model_len=info.max_model_len,
+                )
+                if compaction.compacted:
+                    override_body = json.dumps(compaction.payload, ensure_ascii=False).encode("utf-8")
+                    extra_headers = compaction.response_headers()
+                else:
+                    override_body = raw_body
+            else:
+                override_body = raw_body
+        return await _forward_streaming(
+            state["client"],
+            request,
+            target,
+            override_body=override_body,
+            extra_response_headers=extra_headers,
+        )
 
     async def audio_proxy(request: Request) -> Response:
         audio_client = state.get("audio_client")

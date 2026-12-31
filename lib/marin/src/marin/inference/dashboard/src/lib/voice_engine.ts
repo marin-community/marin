@@ -1,11 +1,12 @@
-/** Browser voice runtime: WebGPU Whisper STT, hosted/Kokoro TTS playback, and barge-in.
+/** Browser voice runtime: WebGPU/hosted Whisper STT, resilient hands-free VAD,
+ * and gapless pipelined TTS playback without mid-reply voice switching.
  *
  * Heavy browser runtimes (@huggingface/transformers and kokoro-js) are loaded lazily
  * on first use from pinned ESM CDN URLs so serve_dashboard.html stays single-file
- * and compact (~250 KiB) while pinning exact Hugging Face model revisions.
+ * and compact (~275 KiB) while pinning exact Hugging Face model revisions.
  */
 
-import { requestSpeech, requestTranscription } from './api'
+import { requestSpeech, requestTranscription, SpeechHttpError } from './api'
 import type { ServingAudioInfo } from './types'
 import {
   BROWSER_KOKORO_VOICES,
@@ -49,6 +50,50 @@ export {
 } from './voice_config'
 
 const TARGET_STT_SAMPLE_RATE = 16000
+
+export interface VoiceDebugTelemetry {
+  handsFreeActive: boolean
+  captureMode: 'worklet' | 'script_processor' | 'none'
+  contextState: string
+  vadStarts: number
+  vadEnds: number
+  utterancesEmitted: number
+  autoSubmits: number
+  recoveries: number
+  lastRms: number
+  hostedChunksPlayed: number
+  kokoroChunksPlayed: number
+  hostedRetries: number
+  fallbackEvents: string[]
+}
+
+function getDebugTelemetry(): VoiceDebugTelemetry | null {
+  if (typeof window === 'undefined') return null
+  const win = window as unknown as { __marinVoiceDebug?: VoiceDebugTelemetry }
+  if (!win.__marinVoiceDebug) {
+    win.__marinVoiceDebug = {
+      handsFreeActive: false,
+      captureMode: 'none',
+      contextState: 'closed',
+      vadStarts: 0,
+      vadEnds: 0,
+      utterancesEmitted: 0,
+      autoSubmits: 0,
+      recoveries: 0,
+      lastRms: 0,
+      hostedChunksPlayed: 0,
+      kokoroChunksPlayed: 0,
+      hostedRetries: 0,
+      fallbackEvents: [],
+    }
+  }
+  return win.__marinVoiceDebug
+}
+
+export function recordAutoSubmitTelemetry(): void {
+  const dbg = getDebugTelemetry()
+  if (dbg) dbg.autoSubmits++
+}
 
 export function hasWebGpu(): boolean {
   return typeof navigator !== 'undefined' && 'gpu' in navigator
@@ -286,17 +331,52 @@ export interface HandsFreeCallbacks {
   onSpeechStart: (bargeIn: boolean) => void
   onUtterance: (recorded: RecordedAudio) => void
   onLevel?: (rms: number) => void
+  onError?: (message: string) => void
 }
 
-const PRE_ROLL_SECONDS = 0.4
+const PRE_ROLL_SECONDS = 0.45
+const VAD_WORKLET_NAME = 'marin-vad-capture'
+// Dedicated real-time WebAudio worklet keeps capture alive across background tabs and main-thread stalls.
+const VAD_WORKLET_SOURCE = `
+class MarinVadCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(1024);
+    this.offset = 0;
+  }
+  process(inputs) {
+    const input = inputs[0] && inputs[0][0];
+    if (!input || input.length === 0) return true;
+    let srcOffset = 0;
+    while (srcOffset < input.length) {
+      const take = Math.min(this.buf.length - this.offset, input.length - srcOffset);
+      this.buf.set(input.subarray(srcOffset, srcOffset + take), this.offset);
+      this.offset += take;
+      srcOffset += take;
+      if (this.offset >= this.buf.length) {
+        const out = this.buf;
+        this.buf = new Float32Array(1024);
+        this.offset = 0;
+        this.port.postMessage(out, [out.buffer]);
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('${VAD_WORKLET_NAME}', MarinVadCaptureProcessor);
+`
 
-/** Continuous hands-free microphone listener with speech-band VAD, pre-roll ring buffer, and echo protection. */
+/** Continuous hands-free microphone listener with AudioWorklet capture, sample-clock VAD,
+ * raw audio pre-roll buffering, and automatic recovery across tab switches and track drops.
+ */
 export class HandsFreeListener {
   private stream: MediaStream | null = null
   private context: AudioContext | null = null
   private source: MediaStreamAudioSourceNode | null = null
-  private filter: BiquadFilterNode | null = null
-  private processor: ScriptProcessorNode | null = null
+  private workletNode: AudioWorkletNode | null = null
+  private workletUrl: string | null = null
+  private scriptProcessor: ScriptProcessorNode | null = null
+  private sink: GainNode | null = null
   private vad: VadStateMachine
   private callbacks: HandsFreeCallbacks | null = null
   private preRollChunks: Float32Array[] = []
@@ -304,7 +384,23 @@ export class HandsFreeListener {
   private utteranceChunks: Float32Array[] = []
   private utteranceStartedAt = 0
   private sourceSampleRate = 48000
+  private processedSamples = 0
+  private lastFrameWallMs = 0
+  private hpPrevIn = 0
+  private hpPrevOut = 0
   private active = false
+  private recovering = false
+  private watchdogTimer: number | null = null
+  private boundEnsureAlive = () => {
+    void this.ensureAlive()
+  }
+  private boundContextStateChange = () => {
+    const dbg = getDebugTelemetry()
+    if (dbg && this.context) dbg.contextState = this.context.state
+    if (this.active && this.context && this.context.state !== 'running') {
+      void this.ensureAlive()
+    }
+  }
 
   constructor(options: VadOptions = {}) {
     this.vad = new VadStateMachine(options)
@@ -330,9 +426,44 @@ export class HandsFreeListener {
     this.preRollChunks = []
     this.preRollSamples = 0
     this.utteranceChunks = []
+    this.processedSamples = 0
+    this.hpPrevIn = 0
+    this.hpPrevOut = 0
     this.vad.reset()
 
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    // Create and resume AudioContext synchronously inside the user gesture (critical for Safari/WebKit)
+    // BEFORE awaiting getUserMedia.
+    const ctx = createAudioContext()
+    this.context = ctx
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {})
+    }
+    ctx.addEventListener('statechange', this.boundContextStateChange)
+
+    try {
+      const stream = await this.acquireStream()
+      if (this.context !== ctx) {
+        // stop() was called while waiting for mic permission.
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      await this.attachGraph(ctx, stream)
+      this.active = true
+      this.lastFrameWallMs = Date.now()
+      this.installLifecycleHooks()
+      const dbg = getDebugTelemetry()
+      if (dbg) {
+        dbg.handsFreeActive = true
+        dbg.contextState = ctx.state
+      }
+    } catch (error) {
+      this.stop()
+      throw error
+    }
+  }
+
+  private async acquireStream(): Promise<MediaStream> {
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
         echoCancellation: true,
@@ -340,108 +471,289 @@ export class HandsFreeListener {
         autoGainControl: true,
       },
     })
-    const ctx = createAudioContext()
-    if (ctx.state === 'suspended') await ctx.resume().catch(() => {})
-    this.context = ctx
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener('ended', () => {
+        if (this.active) {
+          console.warn('[marin-voice] Microphone track ended while hands-free active; recovering stream')
+          void this.recoverStream()
+        }
+      })
+    }
+    return stream
+  }
+
+  private teardownGraph(closeStream: boolean): void {
+    if (this.workletNode) {
+      this.workletNode.port.onmessage = null
+      this.workletNode.disconnect()
+      this.workletNode = null
+    }
+    if (this.scriptProcessor) {
+      this.scriptProcessor.onaudioprocess = null
+      this.scriptProcessor.disconnect()
+      this.scriptProcessor = null
+    }
+    this.source?.disconnect()
+    this.source = null
+    this.sink?.disconnect()
+    this.sink = null
+    if (closeStream) {
+      this.stream?.getTracks().forEach((t) => t.stop())
+      this.stream = null
+    }
+  }
+
+  private async attachGraph(ctx: AudioContext, stream: MediaStream): Promise<void> {
+    this.teardownGraph(false)
+    this.stream = stream
     this.sourceSampleRate = ctx.sampleRate
-    this.source = ctx.createMediaStreamSource(this.stream)
-    // Band-pass around human speech (300–3400 Hz) so low rumble and fan hiss do not trigger VAD.
-    this.filter = ctx.createBiquadFilter()
-    this.filter.type = 'bandpass'
-    this.filter.frequency.value = 1200
-    this.filter.Q.value = 0.7
-    this.processor = ctx.createScriptProcessor(2048, 1, 1)
-    const maxPreRollSamples = Math.round(this.sourceSampleRate * PRE_ROLL_SECONDS)
+    if (ctx.state !== 'running') {
+      await ctx.resume().catch(() => {})
+    }
+    const source = ctx.createMediaStreamSource(stream)
+    this.source = source
+    const sink = ctx.createGain()
+    sink.gain.value = 0
+    this.sink = sink
 
-    this.processor.onaudioprocess = (event) => {
-      if (!this.active || !this.callbacks) return
-      const input = event.inputBuffer.getChannelData(0)
-      const copy = new Float32Array(input.length)
-      copy.set(input)
-
-      let sum = 0
-      for (let i = 0; i < copy.length; i++) sum += copy[i] * copy[i]
-      const rms = Math.sqrt(sum / copy.length)
-      this.callbacks.onLevel?.(rms)
-
-      if (this.callbacks.isSuspended?.()) {
-        if (this.vad.isSpeakingUtterance()) {
-          this.vad.reset()
-          this.utteranceChunks = []
+    const dbg = getDebugTelemetry()
+    let usedWorklet = false
+    if (typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet && typeof URL.createObjectURL === 'function') {
+      try {
+        if (!this.workletUrl) {
+          this.workletUrl = URL.createObjectURL(new Blob([VAD_WORKLET_SOURCE], { type: 'application/javascript' }))
         }
-        return
-      }
-
-      const nowMs = performance.now()
-      const ttsPlaying = this.callbacks.isTtsSpeaking()
-      const ev = this.vad.step(rms, nowMs, ttsPlaying)
-
-      if (ev.kind === 'speech_start') {
-        this.utteranceStartedAt = Date.now()
-        this.utteranceChunks = [...this.preRollChunks, copy]
-        this.preRollChunks = []
-        this.preRollSamples = 0
-        this.callbacks.onSpeechStart(ev.bargeIn)
-        return
-      }
-
-      if (ev.kind === 'speech_end') {
-        this.utteranceChunks.push(copy)
-        const raw = concatFloat32(this.utteranceChunks)
-        this.utteranceChunks = []
-        const pcm16k = resampleMono(raw, this.sourceSampleRate, TARGET_STT_SAMPLE_RATE)
-        const durationMs = Math.max(Date.now() - this.utteranceStartedAt, Math.round((pcm16k.length / TARGET_STT_SAMPLE_RATE) * 1000))
-        const wav = encodeWavBlob(pcm16k, TARGET_STT_SAMPLE_RATE)
-        this.callbacks.onUtterance({
-          blob: wav,
-          mimeType: 'audio/wav',
-          filename: 'handsfree.wav',
-          durationMs,
-          pcm16k,
-        })
-        return
-      }
-
-      if (this.vad.isSpeakingUtterance()) {
-        this.utteranceChunks.push(copy)
-      } else {
-        this.preRollChunks.push(copy)
-        this.preRollSamples += copy.length
-        while (this.preRollSamples > maxPreRollSamples && this.preRollChunks.length > 1) {
-          const dropped = this.preRollChunks.shift()!
-          this.preRollSamples -= dropped.length
+        await ctx.audioWorklet.addModule(this.workletUrl)
+        const worklet = new AudioWorkletNode(ctx, VAD_WORKLET_NAME, { numberOfInputs: 1, numberOfOutputs: 1 })
+        worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
+          if (event.data instanceof Float32Array) {
+            this.handleAudioFrame(event.data)
+          }
         }
+        source.connect(worklet)
+        worklet.connect(sink)
+        sink.connect(ctx.destination)
+        this.workletNode = worklet
+        usedWorklet = true
+        if (dbg) dbg.captureMode = 'worklet'
+      } catch (err) {
+        console.warn('[marin-voice] AudioWorklet setup failed; falling back to ScriptProcessorNode:', err)
       }
     }
 
-    this.source.connect(this.filter)
-    this.filter.connect(this.processor)
-    // Connect through a zero-gain node so ScriptProcessorNode ticks without echoing mic to speakers.
-    const sink = ctx.createGain()
-    sink.gain.value = 0
-    this.processor.connect(sink)
-    sink.connect(ctx.destination)
-    this.active = true
+    if (!usedWorklet) {
+      const processor = ctx.createScriptProcessor(2048, 1, 1)
+      processor.onaudioprocess = (event) => {
+        const input = event.inputBuffer.getChannelData(0)
+        const copy = new Float32Array(input.length)
+        copy.set(input)
+        this.handleAudioFrame(copy)
+      }
+      source.connect(processor)
+      processor.connect(sink)
+      sink.connect(ctx.destination)
+      this.scriptProcessor = processor
+      if (dbg) dbg.captureMode = 'script_processor'
+    }
+  }
+
+  private installLifecycleHooks(): void {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundEnsureAlive)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', this.boundEnsureAlive)
+      window.addEventListener('pageshow', this.boundEnsureAlive)
+      window.addEventListener('pointerdown', this.boundEnsureAlive, { passive: true })
+      this.watchdogTimer = window.setInterval(() => {
+        if (!this.active) return
+        const ctx = this.context
+        const tracksDead = !this.stream || this.stream.getAudioTracks().every((t) => t.readyState !== 'live')
+        const stalled = Date.now() - this.lastFrameWallMs > 2500
+        if (tracksDead || !ctx || ctx.state !== 'running' || stalled) {
+          void this.ensureAlive()
+        }
+      }, 1000)
+    }
+  }
+
+  private removeLifecycleHooks(): void {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.boundEnsureAlive)
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', this.boundEnsureAlive)
+      window.removeEventListener('pageshow', this.boundEnsureAlive)
+      window.removeEventListener('pointerdown', this.boundEnsureAlive)
+    }
+    if (this.watchdogTimer !== null) {
+      window.clearInterval(this.watchdogTimer)
+      this.watchdogTimer = null
+    }
+  }
+
+  /** Resume a suspended AudioContext or re-acquire a dropped mic stream after tab/background transitions. */
+  async ensureAlive(): Promise<void> {
+    if (!this.active || this.recovering) return
+    const ctx = this.context
+    const dbg = getDebugTelemetry()
+    if (ctx && ctx.state !== 'running') {
+      try {
+        await ctx.resume()
+        if (dbg) {
+          dbg.recoveries++
+          dbg.contextState = ctx.state
+        }
+      } catch {
+        // Ignore; next user gesture or visibility transition will retry.
+      }
+    }
+    const tracksDead = !this.stream || this.stream.getAudioTracks().every((t) => t.readyState !== 'live')
+    if (tracksDead) {
+      await this.recoverStream()
+    }
+  }
+
+  private async recoverStream(): Promise<void> {
+    if (!this.active || this.recovering || !this.context) return
+    this.recovering = true
+    try {
+      const freshStream = await this.acquireStream()
+      if (!this.active || !this.context) {
+        freshStream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      await this.attachGraph(this.context, freshStream)
+      this.lastFrameWallMs = Date.now()
+      const dbg = getDebugTelemetry()
+      if (dbg) {
+        dbg.recoveries++
+        dbg.contextState = this.context.state
+      }
+    } catch (err) {
+      console.warn('[marin-voice] Failed to recover hands-free microphone stream:', err)
+      this.callbacks?.onError?.('Microphone disconnected — click Auto to re-enable hands-free listening.')
+    } finally {
+      this.recovering = false
+    }
+  }
+
+  /** Lightweight 1-pole ~100 Hz high-pass filter for VAD energy so DC offset and hum are ignored
+   * while raw unfiltered PCM is preserved for Whisper STT accuracy.
+   */
+  private computeSpeechRms(frame: Float32Array): number {
+    const rc = 1.0 / (2.0 * Math.PI * 100.0)
+    const dt = 1.0 / Math.max(8000, this.sourceSampleRate)
+    const alpha = rc / (rc + dt)
+    let prevIn = this.hpPrevIn
+    let prevOut = this.hpPrevOut
+    let sum = 0
+    for (let i = 0; i < frame.length; i++) {
+      const x = frame[i]
+      const y = alpha * (prevOut + x - prevIn)
+      prevIn = x
+      prevOut = y
+      sum += y * y
+    }
+    this.hpPrevIn = prevIn
+    this.hpPrevOut = prevOut
+    return Math.sqrt(sum / Math.max(1, frame.length))
+  }
+
+  private handleAudioFrame(rawFrame: Float32Array): void {
+    if (!this.active || !this.callbacks) return
+    this.lastFrameWallMs = Date.now()
+    this.processedSamples += rawFrame.length
+    const sampleClockMs = (this.processedSamples / this.sourceSampleRate) * 1000
+    const rms = this.computeSpeechRms(rawFrame)
+    const dbg = getDebugTelemetry()
+    if (dbg) dbg.lastRms = rms
+    this.callbacks.onLevel?.(rms)
+
+    if (this.callbacks.isSuspended?.()) {
+      if (this.vad.isSpeakingUtterance()) {
+        this.vad.reset()
+        this.utteranceChunks = []
+      }
+      return
+    }
+
+    const maxPreRollSamples = Math.round(this.sourceSampleRate * PRE_ROLL_SECONDS)
+    const ttsPlaying = this.callbacks.isTtsSpeaking()
+    const ev = this.vad.step(rms, sampleClockMs, ttsPlaying)
+
+    if (ev.kind === 'speech_start') {
+      if (dbg) dbg.vadStarts++
+      this.utteranceStartedAt = Date.now()
+      this.utteranceChunks = [...this.preRollChunks, rawFrame]
+      this.preRollChunks = []
+      this.preRollSamples = 0
+      this.callbacks.onSpeechStart(ev.bargeIn)
+      return
+    }
+
+    if (ev.kind === 'speech_end') {
+      if (dbg) {
+        dbg.vadEnds++
+        dbg.utterancesEmitted++
+      }
+      this.utteranceChunks.push(rawFrame)
+      const raw = concatFloat32(this.utteranceChunks)
+      this.utteranceChunks = []
+      const pcm16k = resampleMono(raw, this.sourceSampleRate, TARGET_STT_SAMPLE_RATE)
+      const durationMs = Math.max(
+        Date.now() - this.utteranceStartedAt,
+        Math.round((pcm16k.length / TARGET_STT_SAMPLE_RATE) * 1000),
+      )
+      const wav = encodeWavBlob(pcm16k, TARGET_STT_SAMPLE_RATE)
+      this.callbacks.onUtterance({
+        blob: wav,
+        mimeType: 'audio/wav',
+        filename: 'handsfree.wav',
+        durationMs,
+        pcm16k,
+      })
+      return
+    }
+
+    if (this.vad.isSpeakingUtterance()) {
+      this.utteranceChunks.push(rawFrame)
+    } else {
+      this.preRollChunks.push(rawFrame)
+      this.preRollSamples += rawFrame.length
+      while (this.preRollSamples > maxPreRollSamples && this.preRollChunks.length > 1) {
+        const dropped = this.preRollChunks.shift()!
+        this.preRollSamples -= dropped.length
+      }
+    }
   }
 
   stop(): void {
     this.active = false
+    this.recovering = false
     this.callbacks = null
+    this.removeLifecycleHooks()
     this.vad.reset()
-    this.processor?.disconnect()
-    this.filter?.disconnect()
-    this.source?.disconnect()
-    this.stream?.getTracks().forEach((track) => track.stop())
+    this.teardownGraph(true)
     const ctx = this.context
-    this.processor = null
-    this.filter = null
-    this.source = null
-    this.stream = null
     this.context = null
+    if (ctx) {
+      ctx.removeEventListener('statechange', this.boundContextStateChange)
+      void ctx.close().catch(() => {})
+    }
+    if (this.workletUrl) {
+      URL.revokeObjectURL(this.workletUrl)
+      this.workletUrl = null
+    }
     this.preRollChunks = []
     this.preRollSamples = 0
     this.utteranceChunks = []
-    if (ctx) void ctx.close().catch(() => {})
+    const dbg = getDebugTelemetry()
+    if (dbg) {
+      dbg.handsFreeActive = false
+      dbg.captureMode = 'none'
+      dbg.contextState = 'closed'
+    }
   }
 }
 
@@ -507,7 +819,7 @@ export async function transcribeAudio(
     return typeof result?.text === 'string' ? result.text.trim() : ''
   } catch (err) {
     if (signal.aborted || !hostedFallback) throw err
-    console.warn('Browser Whisper failed; falling back to hosted Whisper:', err)
+    console.warn('[marin-voice] Browser Whisper failed; falling back to hosted Whisper:', err)
     onStatus?.('Browser Whisper unavailable — using server Whisper…')
     return runHosted()
   }
@@ -542,36 +854,98 @@ async function getKokoroTts(onStatus?: (msg: string) => void): Promise<any> {
   return kokoroInstancePromise
 }
 
-interface PendingSentence {
-  text: string
-  generation: number
-  audioPromise: Promise<AudioPayload | null>
-}
-
 type AudioPayload =
   | { kind: 'pcm_stream'; response: Response; sampleRate: number }
   | { kind: 'wav_bytes'; data: ArrayBuffer }
   | { kind: 'float_pcm'; samples: Float32Array; sampleRate: number }
-  | { kind: 'web_speech'; text: string }
 
-/** Ordered, barge-in-safe TTS queue that pipelines synthesis and schedules gapless playback. */
+interface PendingChunk {
+  text: string
+  generation: number
+  voiceSelection: string
+  audioInfo: ServingAudioInfo | null | undefined
+  baseUrl?: string
+  controller: AbortController | null
+  audioPromise: Promise<AudioPayload | null> | null
+}
+
+const MAX_INFLIGHT_SYNTH = 2
+const HOSTED_RETRY_DELAYS_MS = [250, 600, 1200] as const
+
+function isRetryableSpeechError(error: unknown): boolean {
+  if (error instanceof SpeechHttpError) {
+    return error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504
+  }
+  return error instanceof TypeError
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Ordered, barge-in-safe TTS queue with bounded prefetch pipelining, gapless WebAudio scheduling,
+ * and strict voice consistency (never switches from hosted model voice to a browser/robot voice mid-reply).
+ */
 export class VoicePlaybackQueue {
   private context: AudioContext | null = null
   private generation = 0
-  private queue: PendingSentence[] = []
+  private queue: PendingChunk[] = []
   private draining = false
+  private inflightCount = 0
   private activeControllers = new Set<AbortController>()
   private activeNodes = new Set<AudioBufferSourceNode>()
   private nextStartTime = 0
+  private lastScheduledEnd: Promise<void> = Promise.resolve()
+  private replyBackend: 'hosted' | 'kokoro' | null = null
+  private hostedPlayedInReply = false
   private onSpeakingChange?: (speaking: boolean) => void
   private onStatusChange?: (status: string) => void
+  private onFallback?: (reason: string) => void
 
   constructor(callbacks?: {
     onSpeakingChange?: (speaking: boolean) => void
     onStatusChange?: (status: string) => void
+    onFallback?: (reason: string) => void
   }) {
     this.onSpeakingChange = callbacks?.onSpeakingChange
     this.onStatusChange = callbacks?.onStatusChange
+    this.onFallback = callbacks?.onFallback
+  }
+
+  /** Lock voice backend at the start of a reply so playback never switches voices mid-reply. */
+  beginReply(voiceSelection: string, audioInfo: ServingAudioInfo | null | undefined): void {
+    this.hostedPlayedInReply = false
+    if (voiceSelection.startsWith('hosted:')) {
+      if (audioInfo?.tts) {
+        this.replyBackend = 'hosted'
+      } else {
+        this.replyBackend = 'kokoro'
+        this.reportFallback('Hosted TTS unavailable up front; falling back to browser Kokoro-82M for this reply.')
+      }
+    } else {
+      this.replyBackend = 'kokoro'
+    }
+  }
+
+  private reportFallback(reason: string): void {
+    console.warn(`[marin-voice] ${reason}`)
+    const dbg = getDebugTelemetry()
+    if (dbg) dbg.fallbackEvents.push(reason)
+    this.onFallback?.(reason)
   }
 
   /** Unlock WebAudio synchronously inside the first user tap/click (required by iOS Safari & Android Chrome). */
@@ -601,7 +975,7 @@ export class VoicePlaybackQueue {
     return this.context
   }
 
-  /** Queue one completed sentence; immediately starts synthesizing it in parallel with playback. */
+  /** Queue one clause/sentence; pipelines at most MAX_INFLIGHT_SYNTH concurrent fetches ahead of playback. */
   enqueue(
     sentence: string,
     voiceSelection: string,
@@ -610,21 +984,19 @@ export class VoicePlaybackQueue {
   ): void {
     const trimmed = sentence.trim()
     if (!trimmed) return
-    const gen = this.generation
-    const controller = new AbortController()
-    this.activeControllers.add(controller)
-
-    const audioPromise = this.fetchAudio(trimmed, voiceSelection, audioInfo, controller.signal, baseUrl)
-      .catch((error) => {
-        if (controller.signal.aborted || gen !== this.generation) return null
-        console.warn('TTS synthesis failed for sentence:', error)
-        return { kind: 'web_speech', text: trimmed } as AudioPayload
-      })
-      .finally(() => {
-        this.activeControllers.delete(controller)
-      })
-
-    this.queue.push({ text: trimmed, generation: gen, audioPromise })
+    if (this.replyBackend === null) {
+      this.beginReply(voiceSelection, audioInfo)
+    }
+    this.queue.push({
+      text: trimmed,
+      generation: this.generation,
+      voiceSelection,
+      audioInfo,
+      baseUrl,
+      controller: null,
+      audioPromise: null,
+    })
+    this.pumpPrefetch()
     if (!this.draining) {
       void this.drain()
     }
@@ -634,6 +1006,9 @@ export class VoicePlaybackQueue {
   stop(): void {
     this.generation++
     this.queue = []
+    this.inflightCount = 0
+    this.replyBackend = null
+    this.hostedPlayedInReply = false
     for (const controller of this.activeControllers) controller.abort()
     this.activeControllers.clear()
     for (const node of this.activeNodes) {
@@ -646,125 +1021,216 @@ export class VoicePlaybackQueue {
     }
     this.activeNodes.clear()
     this.nextStartTime = 0
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
+    this.lastScheduledEnd = Promise.resolve()
     this.onSpeakingChange?.(false)
     this.onStatusChange?.('')
   }
 
-  private async fetchAudio(
-    text: string,
-    voiceSelection: string,
-    audioInfo: ServingAudioInfo | null | undefined,
+  private pumpPrefetch(): void {
+    for (const item of this.queue) {
+      if (this.inflightCount >= MAX_INFLIGHT_SYNTH) break
+      if (item.audioPromise !== null || item.generation !== this.generation) continue
+      this.startItemFetch(item)
+    }
+  }
+
+  private startItemFetch(item: PendingChunk): void {
+    const controller = new AbortController()
+    item.controller = controller
+    this.activeControllers.add(controller)
+    this.inflightCount++
+    item.audioPromise = this.fetchAudioForChunk(item, controller.signal)
+      .catch((error) => {
+        if (controller.signal.aborted || item.generation !== this.generation) return null
+        console.error('[marin-voice] TTS synthesis failed unexpectedly:', error)
+        return null
+      })
+  }
+
+  private releaseFetchSlot(item: PendingChunk): void {
+    if (item.controller) {
+      this.activeControllers.delete(item.controller)
+      item.controller = null
+    }
+    this.inflightCount = Math.max(0, this.inflightCount - 1)
+    this.pumpPrefetch()
+  }
+
+  private async fetchHostedWithRetry(
+    item: PendingChunk,
     signal: AbortSignal,
-    baseUrl?: string,
   ): Promise<AudioPayload> {
-    if (voiceSelection.startsWith('hosted:') && audioInfo?.tts) {
-      const voice = voiceSelection.slice('hosted:'.length)
-      const useStream = Boolean(audioInfo.tts_streaming)
-      const response = await requestSpeech(
-        text,
-        { voice, responseFormat: useStream ? 'pcm' : 'wav' },
-        signal,
-        baseUrl,
-      )
-      if (useStream && response.body) {
-        const srHeader = Number(response.headers.get('x-audio-sample-rate')) || audioInfo.sample_rate || 24000
-        return { kind: 'pcm_stream', response, sampleRate: srHeader }
+    const voice = item.voiceSelection.startsWith('hosted:')
+      ? item.voiceSelection.slice('hosted:'.length)
+      : item.audioInfo?.default_voice || undefined
+    const useStream = Boolean(item.audioInfo?.tts_streaming)
+    const dbg = getDebugTelemetry()
+
+    for (let attempt = 0; attempt <= HOSTED_RETRY_DELAYS_MS.length; attempt++) {
+      try {
+        const response = await requestSpeech(
+          item.text,
+          { voice, responseFormat: useStream ? 'pcm' : 'wav' },
+          signal,
+          item.baseUrl,
+        )
+        if (useStream && response.body) {
+          const srHeader = Number(response.headers.get('x-audio-sample-rate')) || item.audioInfo?.sample_rate || 24000
+          return { kind: 'pcm_stream', response, sampleRate: srHeader }
+        }
+        return { kind: 'wav_bytes', data: await response.arrayBuffer() }
+      } catch (error) {
+        if (signal.aborted || item.generation !== this.generation) throw error
+        const canRetry = attempt < HOSTED_RETRY_DELAYS_MS.length && isRetryableSpeechError(error)
+        if (!canRetry) throw error
+        if (dbg) dbg.hostedRetries++
+        const retryAfter = error instanceof SpeechHttpError ? error.retryAfterMs : null
+        const delayMs = retryAfter ?? HOSTED_RETRY_DELAYS_MS[attempt]
+        console.warn(`[marin-voice] Hosted TTS attempt ${attempt + 1} failed; retrying in ${delayMs}ms:`, error)
+        await sleepWithAbort(delayMs, signal)
       }
-      return { kind: 'wav_bytes', data: await response.arrayBuffer() }
     }
+    throw new Error('Hosted TTS retries exhausted')
+  }
 
-    if (voiceSelection.startsWith('kokoro:') || !audioInfo?.tts) {
-      const voice = voiceSelection.startsWith('kokoro:')
-        ? voiceSelection.slice('kokoro:'.length)
-        : BROWSER_KOKORO_VOICES[0].id
-      const kokoro = await getKokoroTts((status) => this.onStatusChange?.(status))
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-      this.onStatusChange?.('')
-      const raw = await kokoro.generate(text, { voice })
-      const samples = raw.audio instanceof Float32Array ? raw.audio : new Float32Array(raw.audio)
-      const sampleRate = Number(raw.sampling_rate) || 24000
-      return { kind: 'float_pcm', samples, sampleRate }
+  private async fetchKokoroAudio(item: PendingChunk, signal: AbortSignal): Promise<AudioPayload> {
+    const voice = item.voiceSelection.startsWith('kokoro:')
+      ? item.voiceSelection.slice('kokoro:'.length)
+      : BROWSER_KOKORO_VOICES[0].id
+    const kokoro = await getKokoroTts((status) => this.onStatusChange?.(status))
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    this.onStatusChange?.('')
+    const raw = await kokoro.generate(item.text, { voice })
+    const samples = raw.audio instanceof Float32Array ? raw.audio : new Float32Array(raw.audio)
+    const sampleRate = Number(raw.sampling_rate) || 24000
+    return { kind: 'float_pcm', samples, sampleRate }
+  }
+
+  private async fetchAudioForChunk(item: PendingChunk, signal: AbortSignal): Promise<AudioPayload | null> {
+    if (this.replyBackend === 'hosted' && item.audioInfo?.tts) {
+      try {
+        return await this.fetchHostedWithRetry(item, signal)
+      } catch (error) {
+        if (signal.aborted || item.generation !== this.generation) return null
+        if (!this.hostedPlayedInReply) {
+          // Whole-reply fallback ONLY when hosted TTS fails before any hosted audio has played.
+          this.replyBackend = 'kokoro'
+          this.reportFallback(
+            `Hosted TTS failed before first audio (${error instanceof Error ? error.message : String(error)}); falling back to browser Kokoro-82M for this reply.`,
+          )
+          return this.fetchKokoroAudio(item, signal)
+        }
+        // Never switch to Kokoro or speechSynthesis mid-reply once the model voice has started.
+        console.error(
+          '[marin-voice] Hosted TTS chunk failed after retries mid-reply; skipping chunk to prevent mid-reply voice switch:',
+          error,
+        )
+        return null
+      }
     }
-
-    return { kind: 'web_speech', text }
+    return this.fetchKokoroAudio(item, signal)
   }
 
   private async drain(): Promise<void> {
     this.draining = true
     this.onSpeakingChange?.(true)
+    const startGen = this.generation
     try {
-      while (this.queue.length > 0) {
-        const item = this.queue.shift()!
-        if (item.generation !== this.generation) continue
-        const payload = await item.audioPromise
-        if (!payload || item.generation !== this.generation) continue
-        await this.playPayload(payload, item.generation)
+      while (true) {
+        while (this.queue.length > 0 && startGen === this.generation) {
+          const item = this.queue.shift()!
+          if (item.generation !== this.generation) continue
+          if (!item.audioPromise) {
+            this.startItemFetch(item)
+          }
+          // Kick off next chunk's synthesis immediately while we await/stream this chunk.
+          this.pumpPrefetch()
+          try {
+            const payload = await item.audioPromise
+            if (payload && item.generation === this.generation) {
+              await this.schedulePayload(payload, item.generation)
+            }
+          } finally {
+            this.releaseFetchSlot(item)
+          }
+        }
+        if (startGen !== this.generation) break
+        await this.lastScheduledEnd
+        if (this.queue.length === 0 || startGen !== this.generation) break
       }
     } finally {
-      this.draining = false
-      if (this.queue.length === 0) {
-        this.onSpeakingChange?.(false)
-        this.onStatusChange?.('')
+      if (startGen === this.generation) {
+        this.draining = false
+        if (this.queue.length === 0) {
+          this.nextStartTime = 0
+          this.onSpeakingChange?.(false)
+          this.onStatusChange?.('')
+        }
       }
     }
   }
 
-  private async playPayload(payload: AudioPayload, gen: number): Promise<void> {
+  /** Stream and schedule a chunk onto nextStartTime without blocking on speaker completion,
+   * so the next chunk's audio is already queued in WebAudio before this chunk finishes playing.
+   */
+  private async schedulePayload(payload: AudioPayload, gen: number): Promise<void> {
     if (gen !== this.generation) return
-    if (payload.kind === 'web_speech') {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-      await new Promise<void>((resolve) => {
-        const utterance = new SpeechSynthesisUtterance(payload.text)
-        utterance.onend = () => resolve()
-        utterance.onerror = () => resolve()
-        window.speechSynthesis.speak(utterance)
-      })
-      return
-    }
-
     const ctx = this.ensureContext()
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {})
+    }
+    const dbg = getDebugTelemetry()
+
     if (payload.kind === 'wav_bytes') {
       const buffer = await ctx.decodeAudioData(payload.data.slice(0))
       if (gen !== this.generation) return
-      await this.scheduleBuffer(ctx, buffer, gen)
+      this.hostedPlayedInReply = true
+      if (dbg) dbg.hostedChunksPlayed++
+      this.lastScheduledEnd = this.scheduleBuffer(ctx, buffer, gen)
       return
     }
 
     if (payload.kind === 'float_pcm') {
       const buffer = ctx.createBuffer(1, payload.samples.length, payload.sampleRate)
       buffer.copyToChannel(new Float32Array(payload.samples), 0)
-      await this.scheduleBuffer(ctx, buffer, gen)
+      if (dbg) dbg.kokoroChunksPlayed++
+      this.lastScheduledEnd = this.scheduleBuffer(ctx, buffer, gen)
       return
     }
 
     if (payload.kind === 'pcm_stream' && payload.response.body) {
       const reader = payload.response.body.getReader()
       let leftover = new Uint8Array(0)
-      let lastEnded: Promise<void> = Promise.resolve()
-      while (gen === this.generation) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!value || value.length === 0) continue
-        const merged = new Uint8Array(leftover.length + value.length)
-        merged.set(leftover, 0)
-        merged.set(value, leftover.length)
-        const evenLen = merged.length - (merged.length % 2)
-        leftover = merged.slice(evenLen)
-        if (evenLen === 0) continue
-        const view = new DataView(merged.buffer, merged.byteOffset, evenLen)
-        const sampleCount = evenLen / 2
-        const floats = new Float32Array(sampleCount)
-        for (let i = 0; i < sampleCount; i++) {
-          floats[i] = view.getInt16(i * 2, true) / 32768.0
+      let scheduledAny = false
+      try {
+        while (gen === this.generation) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (!value || value.length === 0) continue
+          const merged = new Uint8Array(leftover.length + value.length)
+          merged.set(leftover, 0)
+          merged.set(value, leftover.length)
+          const evenLen = merged.length - (merged.length % 2)
+          leftover = merged.slice(evenLen)
+          if (evenLen === 0) continue
+          const view = new DataView(merged.buffer, merged.byteOffset, evenLen)
+          const sampleCount = evenLen / 2
+          const floats = new Float32Array(sampleCount)
+          for (let i = 0; i < sampleCount; i++) {
+            floats[i] = view.getInt16(i * 2, true) / 32768.0
+          }
+          const buffer = ctx.createBuffer(1, sampleCount, payload.sampleRate)
+          buffer.copyToChannel(floats, 0)
+          if (!scheduledAny) {
+            scheduledAny = true
+            this.hostedPlayedInReply = true
+            if (dbg) dbg.hostedChunksPlayed++
+          }
+          this.lastScheduledEnd = this.scheduleBuffer(ctx, buffer, gen)
         }
-        const buffer = ctx.createBuffer(1, sampleCount, payload.sampleRate)
-        buffer.copyToChannel(floats, 0)
-        lastEnded = this.scheduleBuffer(ctx, buffer, gen)
+      } finally {
+        reader.releaseLock()
       }
-      await lastEnded
     }
   }
 
@@ -774,7 +1240,7 @@ export class VoicePlaybackQueue {
     node.buffer = buffer
     node.connect(ctx.destination)
     const now = ctx.currentTime
-    const startAt = Math.max(now + 0.01, this.nextStartTime)
+    const startAt = Math.max(now + 0.008, this.nextStartTime)
     this.nextStartTime = startAt + buffer.duration
     this.activeNodes.add(node)
     return new Promise<void>((resolve) => {
