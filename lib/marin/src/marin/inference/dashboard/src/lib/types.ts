@@ -46,6 +46,8 @@ export interface ServingInfo {
   feedback: boolean
   /** Default system prompt configured by the server for new chats, or null. */
   default_system_prompt?: string | null
+  /** Optional friendly display name shown in the dashboard header instead of raw model ID. */
+  display_name?: string | null
   /** Hosted audio sidecar capabilities, or null when no audio sidecar is attached. */
   audio?: ServingAudioInfo | null
 }

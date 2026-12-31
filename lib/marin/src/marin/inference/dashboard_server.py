@@ -83,6 +83,7 @@ class ServingInfo:
     streaming: bool = True
     chat_template_protocol: ChatTemplateProtocol = field(default_factory=ChatTemplateProtocol)
     default_system_prompt: str | None = None
+    display_name: str | None = None
 
 
 @dataclass(frozen=True)

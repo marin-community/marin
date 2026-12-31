@@ -95,6 +95,7 @@ onMounted(async () => {
 watch(info, (loaded) => {
   if (!loaded) return
   if (!userPickedMode.value) mode.value = loaded.has_chat_template ? 'chat' : 'completion'
+  if (loaded.display_name) document.title = `${loaded.display_name} · marin serve`
   if (loaded.default_system_prompt && !active.value.messages.length && !active.value.system) {
     active.value.system = loaded.default_system_prompt
   }

@@ -249,6 +249,7 @@ class IrisServiceConfig:
     port_name: str | None = "http"
     audio: AudioSidecarConfig | None = None
     default_system_prompt: str | None = None
+    display_name: str | None = None
 
     def __post_init__(self) -> None:
         RemoteInferenceConfig(
@@ -549,6 +550,7 @@ def _register_dashboard(
         endpoint=service.endpoint_name,
         streaming=streaming,
         default_system_prompt=service.default_system_prompt,
+        display_name=service.display_name,
         chat_template_protocol=protocol_for_chat_template(chat_template_content),
     )
     app = build_dashboard_app(
