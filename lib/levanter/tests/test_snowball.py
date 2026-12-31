@@ -521,6 +521,32 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+def test_snowball_single_request_uses_compatible_buckets_on_two_expert_shards():
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+        config = InferenceEngineConfig(
+            max_seq_len=8,
+            max_pages=16,
+            page_size=2,
+            max_seqs=4,
+            max_seqs_in_prefill=2,
+            max_queued_tokens=8,
+            max_prefill_size=4,
+            max_rounds=2,
+            prefill_bucket_sizes=(1, 2),
+            decode_bucket_sizes=(1, 2),
+            compute_dtype=jnp.float32,
+        )
+        engine = InferenceEngine.from_model_with_config(model, None, config)
+        request = Request([2], 0, replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(4)), 1)
+        result = engine.generate([request])
+        tokens = jnp.asarray([[2] + result.tokens[0]] * 2)
+        logits = model(hax.named(tokens, ("batch", "position"))).array
+        np.testing.assert_array_equal(result.tokens[0], jnp.argmax(logits[0, :-1], axis=-1))
+        assert len(result.tokens[0]) == 3
+
+
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize(
     "decode_mode,n_generations",

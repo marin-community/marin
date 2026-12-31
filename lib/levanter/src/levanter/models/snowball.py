@@ -20,6 +20,7 @@ guards against drift.
 """
 
 import dataclasses
+import math
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
@@ -1091,6 +1092,12 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _split_decode_cache: bool = eqx.field(static=True, default=False)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
+
+    @staticmethod
+    def inference_token_shards() -> int:
+        """Number of partitions of the input row axis in paged generation."""
+        mesh = get_abstract_mesh()
+        return math.prod(mesh.shape[axis] for axis in _BATCH_AXES)
 
     def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":
         """Shard paged KV heads across the expert axis during generation."""

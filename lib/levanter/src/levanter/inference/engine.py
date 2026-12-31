@@ -1014,6 +1014,17 @@ class InferenceEngine:
         axis_resources: ResourceMapping | None = None,
     ) -> "InferenceEngine":
         """Build an engine using a EngineConfig for sizing knobs."""
+        if isinstance(model, SnowballLMHeadModel):
+            shards = model.inference_token_shards()
+            prefill = config.max_prefill_size or config.max_pages_per_seq * config.page_size
+            if prefill % shards or config.imputed_max_tokens_per_round % shards:
+                raise ValueError(f"Snowball prefill and decode capacities must be divisible by {shards} token shards")
+            # A small final batch must still supply whole rows to every shard.
+            config = dataclasses.replace(
+                config,
+                prefill_bucket_sizes=tuple(size for size in config.prefill_bucket_sizes if size % shards == 0),
+                decode_bucket_sizes=tuple(size for size in config.decode_bucket_sizes if size % shards == 0),
+            )
         if config.max_pages is None:
             inferred_pages = _infer_max_pages_from_hbm(model, config, axis_resources)
             config = dataclasses.replace(config, max_pages=int(inferred_pages))
