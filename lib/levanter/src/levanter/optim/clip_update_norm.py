@@ -11,6 +11,22 @@ from jax.tree_util import register_dataclass
 import levanter.tracker
 
 
+def log_norm_passthrough(desc: str) -> optax.GradientTransformation:
+    """
+    Creates a gradient transformation that logs the L2 norm of the updates
+    and returns the updates unchanged.
+    """
+
+    def init_fn(params):
+        return None
+
+    def update_fn(updates, state, params, **extra_args):
+        levanter.tracker.jit_log({desc: optax.tree_utils.tree_l2_norm(updates)})
+        return updates, None
+
+    return optax.GradientTransformationExtraArgs(init_fn, update_fn)
+
+
 @register_dataclass
 @dataclass(frozen=True)
 class ClipUpdateNormState:

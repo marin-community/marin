@@ -9,6 +9,7 @@ from functools import partial
 from typing import Literal
 
 from evalrecords.records import PromptFormat
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.corpus import ItemBuilder
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -21,7 +22,7 @@ from taskcompendium.evaluation.spec import (
     SummaryKind,
     TrialPolicy,
 )
-from taskcompendium.importers.evalchemy.grader import scorer_revision
+from taskcompendium.importers.evalchemy.fewshot_grader import scorer_revision
 from taskcompendium.importers.evaluation_harness import (
     HarnessTemplate,
     choice_item,
@@ -42,10 +43,16 @@ from taskcompendium.pipeline.models import Converter, IntendedUse
 from experiments.evaluation.benchmark import EvaluationBenchmark, ProtocolVariant
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, chat_source, prepare_evaluation
 from experiments.post_training.task_curation.environment import Environment
-from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, RecipeSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, RecipeSource, UrlSource
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 EXPLICIT_TEMPLATE_VERSION = "2026.11.05.3"
+LIKELIHOOD_CONTEXT_REVISION = "bos-2026.11.24"
+
+
+def likelihood_protocol_version(version: str) -> str:
+    """Mark a likelihood protocol so results scored before contexts started with BOS are not reused."""
+    return version + "-" + LIKELIHOOD_CONTEXT_REVISION
 
 
 def evaluation_source(
@@ -67,12 +74,13 @@ def evaluation_source(
     """
     return RlDataSource(
         info=SourceInfo(
-            id="Eval:" + name,
-            title=protocol.benchmark,
-            origin="eval",
+            data_restriction=DataRestriction.OPEN,
+            origin=SourceOrigin.EVALCHEMY,
+            upstream_dataset=name,
+            upstream_name=name,
+            build_path="Evalchemy",
             family=protocol.operation.value,
             tags=("eval", "benchmark", "benchmark:" + protocol.benchmark),
-            count=protocol.expected_population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -95,39 +103,39 @@ def multiple_choice_evaluation(
     *,
     name: str,
     benchmark: str,
-    source: HfSource,
-    population: int,
+    source: HfSource | UrlSource,
     template: ChoiceTemplate,
     metrics: tuple[LikelihoodMetric, ...],
     subject: str = "",
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     """Bind a family's explicit prompt and normalization policies to a curated corpus."""
     policy = template.fewshot
+    inputs = {}
+    if policy.pool_file:
+        assert isinstance(source, HfSource), "a few-shot pool file is read from the source's Hugging Face revision"
+        inputs = {"fewshot": HfSource(source.repo, source.revision, (policy.pool_file,), SourceFormat.PARQUET)}
     return RlDataSource(
         info=SourceInfo(
-            id="Checkpoint:" + name,
-            title=name,
-            origin="lm-eval",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            build_path="Checkpoint",
+            origin=SourceOrigin.LM_EVAL,
             family="checkpoint",
             tags=("eval", "benchmark"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
                 name="checkpoint-" + name,
                 source=replace(source, read=partial(read_fewshot_choices, template=template)),
-                inputs=(
-                    {"fewshot": HfSource(source.repo, source.revision, (policy.pool_file,), SourceFormat.PARQUET)}
-                    if policy.pool_file
-                    else {}
-                ),
+                inputs=inputs,
                 convert=partial(convert_choice_document, benchmark=benchmark),
                 version=EXPLICIT_TEMPLATE_VERSION,
                 intended_use=IntendedUse.EVAL,
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version=EXPLICIT_TEMPLATE_VERSION,
+                version=likelihood_protocol_version(EXPLICIT_TEMPLATE_VERSION),
                 operation=OperationKind.CHOICE_LIKELIHOOD,
                 sampling=None,
                 trials=TrialPolicy(count=1, seed=None),
@@ -137,7 +145,6 @@ def multiple_choice_evaluation(
                 primary_metric=metrics[-1].name,
                 num_fewshot=policy.shots,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
                 likelihood_metrics=metrics,
             ),
             partial(choice_item, subject=subject),
@@ -151,7 +158,6 @@ def lm_eval_multiple_choice(
     name: str,
     benchmark: str,
     source: HfSource,
-    population: int,
     template: HarnessTemplate,
     normalizations: tuple[LikelihoodNormalization, ...],
     version: str,
@@ -180,9 +186,11 @@ def lm_eval_multiple_choice(
     )
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + name,
-            title=name,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="likelihood-choice",
             tags=(
                 "eval",
@@ -192,13 +200,12 @@ def lm_eval_multiple_choice(
                 "family:likelihood",
                 "task:" + original_task_name(template),
             ),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             recipe=recipe,
             protocol=EvaluationProtocol(
                 benchmark=benchmark,
-                version=version,
+                version=likelihood_protocol_version(version),
                 operation=OperationKind.CHOICE_LIKELIHOOD,
                 sampling=None,
                 trials=TrialPolicy(count=1, seed=None),
@@ -213,7 +220,6 @@ def lm_eval_multiple_choice(
                 primary_metric=names[normalizations[0]],
                 num_fewshot=template.num_fewshot,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
                 likelihood_metrics=tuple(
                     LikelihoodMetric(
                         name=names[value],
@@ -236,7 +242,6 @@ def text_generation_evaluation(
     name: str,
     benchmark: str,
     source: HfSource,
-    population: int,
     template: GenerationTemplate,
     metrics: tuple[str, ...],
     sampling: Sampling,
@@ -246,12 +251,13 @@ def text_generation_evaluation(
     """Bind a family's compiled demonstrations, scorer and sampling protocol."""
     return RlDataSource(
         info=SourceInfo(
-            id="Checkpoint:" + name,
-            title=name,
-            origin="lm-eval",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            build_path="Checkpoint",
+            origin=SourceOrigin.LM_EVAL,
             family="checkpoint",
             tags=("eval", "benchmark"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -272,7 +278,6 @@ def text_generation_evaluation(
                 primary_metric=metrics[0],
                 num_fewshot=template.fewshot.shots,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
             ),
             generation_item,
         ),
@@ -284,7 +289,6 @@ def text_generation_evaluation(
 class QuestionAnsweringDataset:
     name: str
     source: HfSource
-    population: int
     pool_file: str
 
 
@@ -303,12 +307,13 @@ def _compile_lm_eval_text_generation(
     template = HarnessTemplate(name=dataset.name, num_fewshot=shots, fewshot_file=dataset.pool_file)
     source = RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + dataset.name,
-            title=dataset.name,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=dataset.name,
+            upstream_name=dataset.name,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="short-answer",
             tags=("eval", "source:evalchemy", "benchmark", "family:short-answer"),
-            count=dataset.population,
         ),
         config=EvaluationCorpusRecipe(
             recipe=CurationRecipe(
@@ -339,7 +344,6 @@ def _compile_lm_eval_text_generation(
                 ),
                 primary_metric=primary_metric,
                 summary=SummaryKind.MEAN,
-                expected_population=dataset.population,
             ),
             item_builder=generation_item,
             protocol_name="harness",
@@ -347,7 +351,7 @@ def _compile_lm_eval_text_generation(
         pipeline=prepare_evaluation,
     )
     if variant.prompt_format is PromptFormat.CHAT:
-        source = chat_source(source, chat_options[shots])
+        source = chat_source(source, chat_options[shots], response_selection="final_only")
     return (source,)
 
 
@@ -364,7 +368,7 @@ def lm_eval_text_generation(
     return EvaluationBenchmark(
         name=dataset.name.replace("_", "-"),
         variants=tuple(
-            ProtocolVariant("harness", count, form)
+            ProtocolVariant("harness", count, form, trials=None)
             for count in shots
             for form in (
                 (PromptFormat.COMPLETION, PromptFormat.CHAT) if count in chat_options else (PromptFormat.COMPLETION,)
