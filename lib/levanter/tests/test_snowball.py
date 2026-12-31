@@ -553,11 +553,18 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
 )
 @pytest.mark.parametrize(
-    "n_generations,unroll,packed_experts",
-    [(1, False, False), (2, False, False), (1, True, False), (2, False, True), (1, True, True)],
+    "n_generations,configure_decode,packed_experts",
+    [
+        pytest.param(1, None, False, id="scan"),
+        pytest.param(2, None, True, id="scan-clone-packed"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, False, id="unroll"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, True, id="unroll-packed"),
+        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, False, id="split_cache"),
+        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, True, id="split_cache-clone-packed"),
+    ],
 )
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, max_tokens_per_round, packed_experts, n_generations, unroll
+    model_axis_size, expert_axis_size, max_tokens_per_round, n_generations, configure_decode, packed_experts
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_test_devices(model_axis_size * expert_axis_size) as devices:
@@ -577,8 +584,8 @@ def test_snowball_paged_generation_matches_full_forward(
                 assert exported.keys() == state.keys()
                 for name, value in exported.items():
                     np.testing.assert_array_equal(value, state[name])
-            if unroll:
-                model = model.with_unrolled_decode()
+            if configure_decode is not None:
+                model = configure_decode(model)
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
