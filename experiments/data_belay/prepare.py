@@ -23,6 +23,7 @@ from marin.processing.tokenize.cache_stats import TokenizedCacheStats, read_toke
 from marin.processing.tokenize.tokenize import TokenizeConfig, tokenize
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
+from experiments.data_belay.contamination import ContaminationReport, scan_cache
 from experiments.data_belay.intake import MAX_EPOCHS, IntakeReport
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ CACHE_PATH = "data_belay/caches"
 FILE_MARGIN = 1.5
 SAMPLE_SEED = 0
 MANIFEST_NAME = "data_belay_cache.json"
+TRAIN_SPLIT = "train"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -120,6 +122,7 @@ class CacheManifest:
     plan: CachePlan
     stats: TokenizedCacheStats
     epochs_at_need: float
+    contamination: ContaminationReport
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -154,7 +157,7 @@ class PreparedCache:
 
     @property
     def train_cache(self) -> str:
-        return prefix_join(self.root, "train")
+        return prefix_join(self.root, TRAIN_SPLIT)
 
     @property
     def candidate(self) -> str:
@@ -199,7 +202,8 @@ class PreparedCache:
 
 
 def build_cache(report: IntakeReport, plan: CachePlan, tokenizer: str, *, allow_test_in_train: bool) -> CacheManifest:
-    """Tokenize the plan's files (skipped when the cache exists), check its epochs, then write the cache manifest.
+    """Tokenize the plan's files (skipped when the cache exists), check its epochs, mark its documents for eval
+    contamination (:mod:`experiments.data_belay.contamination`), then write the cache manifest.
 
     ``train`` reads the share and the run name from the manifest, so a cache without one cannot be trained on.
     ``allow_test_in_train`` turns tokenize's refusal of paths that contain ``test`` into a warning, for files known to
@@ -215,10 +219,12 @@ def build_cache(report: IntakeReport, plan: CachePlan, tokenizer: str, *, allow_
         allow_test_in_train=allow_test_in_train,
     )
     tokenize(config)
-    stats = read_tokenized_cache_stats(plan.cache_path, "train")
-    manifest = CacheManifest(
-        report, plan, stats, cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens)
+    stats = read_tokenized_cache_stats(plan.cache_path, TRAIN_SPLIT)
+    epochs = cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens)
+    contamination = scan_cache(
+        plan.cache_path, prefix_join(plan.cache_path, TRAIN_SPLIT), tokenizer, stats.total_elements
     )
+    manifest = CacheManifest(report, plan, stats, epochs, contamination)
     StoragePath(prefix_join(plan.cache_path, MANIFEST_NAME)).write_text(manifest.to_json())
     logger.info("cache %s: %s", plan.cache_path, stats)
     return manifest
