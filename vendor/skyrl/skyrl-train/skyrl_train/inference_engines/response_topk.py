@@ -50,8 +50,7 @@ def select_flat_response_topk(
 ) -> ResponseTopK:
     """Read vLLM's sampled column and K candidates, preserving explicit ID order.
 
-    For natural top K, sort ties by token ID as in the dictionary path. A
-    sampled token tied at the boundary can occupy a slot only once.
+    For natural top K, sort ties by token ID within vLLM's candidate set.
     """
     if flat is None:
         if response_ids:
@@ -79,10 +78,8 @@ def select_flat_response_topk(
             raise ValueError("vLLM flat response omitted requested token IDs or changed their order")
         head_ids, head_scores = ids[:, 1:], scores[:, 1:]
     else:
-        # Deduplicate only the extra sampled entry; the exact top-K itself is unique.
-        order_scores = scores.copy()
-        order_scores[:, 0] = np.where(np.any(ids[:, :1] == ids[:, 1:], axis=1), -np.inf, scores[:, 0])
-        order = np.lexsort((ids, -order_scores), axis=-1)[:, :top_k]
+        # Skip the sampled column even when its score ties the cutoff.
+        order = np.lexsort((ids[:, 1:], -scores[:, 1:]), axis=-1) + 1
         head_ids = np.take_along_axis(ids, order, axis=1)
         head_scores = np.take_along_axis(scores, order, axis=1)
     dtype = np.int32 if ids.size == 0 or ids.max() <= np.iinfo(np.int32).max else np.int64
@@ -91,7 +88,7 @@ def select_flat_response_topk(
     )
 
 
-def select_response_topk(logprobs: Mapping[int, float], top_k: int) -> tuple[list[int], list[float]]:
+def select_response_topk(logprobs: Mapping[int, float], top_k: int, sampled_id: int) -> tuple[list[int], list[float]]:
     """Select the actual top K even when serving also reports the sampled token."""
     if top_k <= 0:
         raise ValueError("response top-K width must be positive")
@@ -102,8 +99,11 @@ def select_response_topk(logprobs: Mapping[int, float], top_k: int) -> tuple[lis
         score = float(value)
         if not math.isfinite(score) or score > 0:
             raise ValueError("response top-K requires finite non-positive log probabilities")
+        # The dictionary has K+1 entries only when the sample fell outside the head.
+        if len(logprobs) == top_k + 1 and token_id == sampled_id:
+            continue
         candidates.append((token_id, score))
-    if len(candidates) < top_k:
-        raise ValueError("vLLM returned fewer response candidates than the requested top-K")
-    selected = sorted(candidates, key=lambda item: (-item[1], item[0]))[:top_k]
+    if len(candidates) != top_k:
+        raise ValueError("vLLM response candidates do not match the requested top-K")
+    selected = sorted(candidates, key=lambda item: (-item[1], item[0]))
     return [token_id for token_id, _ in selected], [score for _, score in selected]

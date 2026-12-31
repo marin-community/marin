@@ -1220,7 +1220,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
                             scores = [token_logprobs[candidate].logprob for candidate in ids]
                         else:
                             ids, scores = select_response_topk(
-                                {token_id: value.logprob for token_id, value in token_logprobs.items()}, response_top_k
+                                {candidate: value.logprob for candidate, value in token_logprobs.items()},
+                                response_top_k,
+                                sampled_id=token_id,
                             )
                         selected_ids.append(ids)
                         selected_scores.append(scores)
