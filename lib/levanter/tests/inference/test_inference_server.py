@@ -776,7 +776,8 @@ def test_grpc_snowball_generation_replays_exact_expert_routes(local_gpt2_tokeniz
         grpc_port=0,
         service=InferenceEngineConfig(
             max_seq_len=16,
-            max_pages=16,
+            max_pages=32,
+            window_cache_max_pages=22,
             max_seqs=4,
             max_seqs_in_prefill=4,
             max_prefill_size=12,
@@ -794,14 +795,21 @@ def test_grpc_snowball_generation_replays_exact_expert_routes(local_gpt2_tokeniz
             server = InferenceServer.create(server_config, model, local_gpt2_tokenizer, mesh=mesh)
             try:
                 with (
-                    TestClient(server.app),
+                    TestClient(server.app) as client,
                     grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel,
                 ):
                     stub = inference_pb2_grpc.InferenceStub(channel)
                     request = inference_pb2.GenerateRequest(
                         prompt_token_ids=prompt.tolist(), max_new_tokens=4, temperature=0, capture_router_replay=True
                     )
-                    response = stub.Generate(request, timeout=60)
+                    active = stub.Generate.future(request, timeout=60)
+                    # A compact cache cannot clone prompts. Reject the other request before they share a batch.
+                    rejected = client.post(
+                        "/v1/completions",
+                        json={"model": server.config.model_name, "prompt": "A", "max_tokens": 2, "n": 2},
+                    )
+                    assert rejected.status_code == 400
+                    response = active.result()
                     request.capture_router_replay = False
                     plain = stub.Generate(request, timeout=60)
             finally:
