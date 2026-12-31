@@ -68,6 +68,8 @@ from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transie
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
+    CUTOFF_EGRESS_TARGETS,
+    LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutputLost,
@@ -135,7 +137,6 @@ PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
 # Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
 # An address family with no route fails to connect, which counts as closed.
-EGRESS_PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("2606:4700:4700::1111", 443))
 
 
 def egress_probe(targets: tuple[tuple[str, int], ...]) -> str:
@@ -1048,7 +1049,7 @@ async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = 
     try:
         async with asyncio.timeout_at(deadline):
             while True:
-                probe = await _startup_command(sandbox, egress_probe(EGRESS_PROBE_TARGETS))
+                probe = await _startup_command(sandbox, egress_probe(CUTOFF_EGRESS_TARGETS))
                 # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
                 answer = (probe.result.strip().splitlines() or [""])[-1]
                 if probe.exit_code == 0 and answer == PROBE_OPEN:

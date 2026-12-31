@@ -56,6 +56,7 @@ from shellbox.machine import (
     ExitReason,
     GuestPathError,
     HostImage,
+    MachineCapability,
     MachineSpec,
     MachineTerminated,
     Mount,
@@ -63,6 +64,7 @@ from shellbox.machine import (
     PackageSpec,
     Result,
     UnsupportedMachineSpec,
+    finish_setup,
 )
 from shellbox.task import ContainerSpec, ReadinessProbe, ServiceEndpoint, TaskSpec, single_container_task
 from shellbox.transfer import download_files
@@ -1218,6 +1220,64 @@ def test_singleton_network_policy_controls_host_connections(python_factory, netw
         result = asyncio.run(scenario(server.getsockname()[1]))
     assert result.exit_code == 0
     assert (result.stdout.split() == [b"ok"]) == connects
+
+
+LOOPBACK_PROBE = """
+import errno, socket
+
+try:
+    listener = socket.create_server(("127.0.0.1", 0))
+    socket.create_connection(listener.getsockname(), timeout=10).close()
+    print("ok")
+except OSError as error:
+    print(errno.errorcode[error.errno])
+"""
+SETUP_ONLY_NETWORK = replace(
+    SPEC,
+    network=NetworkPolicy.ALLOW,
+    capabilities=MachineCapability.NETWORK | MachineCapability.NETWORK_CUTOFF,
+    offline_after_setup=True,
+)
+
+
+def test_local_factory_advertises_cutting_a_setup_only_network():
+    assert LocalMachineFactory().matches(SETUP_ONLY_NETWORK)
+
+
+def test_a_setup_only_network_is_cut_after_setup_and_keeps_loopback(python_factory):
+    async def scenario(machine: LocalMachine, port: int) -> None:
+        setup = await machine.run(Command(("python3", "-c", ACCESS_PROBE, "connect", str(port))))
+        assert setup.exit_code == 0 and setup.stdout.split() == [b"ok"], setup
+        await finish_setup(machine, machine.spec)
+        offline = await machine.run(Command(("python3", "-c", ACCESS_PROBE, "connect", str(port))))
+        assert offline.exit_code == 0 and offline.stdout.split() == [b"ECONNREFUSED"], offline
+        loopback = await machine.run(Command(("python3", "-c", LOOPBACK_PROBE)))
+        assert loopback.stdout.split() == [b"ok"], loopback
+        # A second cutoff keeps the first.
+        await machine.block_network()
+        repeated = await machine.run(Command(("python3", "-c", ACCESS_PROBE, "connect", str(port))))
+        assert repeated.exit_code == 0 and repeated.stdout.split() == [b"ECONNREFUSED"], repeated
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        on_machine(
+            python_factory,
+            SETUP_ONLY_NETWORK,
+            lambda machine: scenario(machine, server.getsockname()[1]),
+        )
+
+
+def test_a_cut_off_machine_still_transfers_files(python_factory, tmp_path):
+    source = tmp_path / "payload"
+    source.write_text("answer")
+    downloaded = tmp_path / "downloaded"
+
+    async def scenario(machine: LocalMachine) -> None:
+        await machine.block_network()
+        await machine.upload(source, "/app/payload")
+        await machine.download("/app/payload", downloaded)
+
+    on_machine(python_factory, SETUP_ONLY_NETWORK, scenario)
+    assert downloaded.read_text() == "answer"
 
 
 def test_a_transfer_does_not_follow_a_symlink_out_of_the_machine_root(tmp_path, factory, outside_dir):
