@@ -515,17 +515,21 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
 
 
 @pytest.mark.parametrize(
-    "model_axis_size,expert_axis_size,selected_decode",
-    [(1, 1, False), (2, 1, False), (1, 2, False), pytest.param(1, 2, True, id="selected-ep")],
+    "model_axis_size,expert_axis_size,max_tokens_per_round",
+    [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
 )
 @pytest.mark.parametrize("packed_experts", [False, True])
 @pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, selected_decode, packed_experts, n_generations, unroll
+    model_axis_size, expert_axis_size, max_tokens_per_round, packed_experts, n_generations, unroll
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
-    with use_cpu_devices(model_axis_size * expert_axis_size):
-        mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
+    with use_test_devices(model_axis_size * expert_axis_size) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, expert_axis_size, 1, model_axis_size),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
         with jax.set_mesh(mesh):
             reference = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
             model = reference
@@ -537,8 +541,6 @@ def test_snowball_paged_generation_matches_full_forward(
                 assert exported.keys() == state.keys()
                 for name, value in exported.items():
                     np.testing.assert_array_equal(value, state[name])
-            if selected_decode:
-                model = model.with_selected_ep_decode()
             if unroll:
                 model = model.with_unrolled_decode()
             engine = InferenceEngine.from_model_with_config(
@@ -548,7 +550,7 @@ def test_snowball_paged_generation_matches_full_forward(
                     max_seq_len=16,
                     max_pages=16,
                     max_rounds=2,
-                    max_tokens_per_round=expert_axis_size if selected_decode else None,
+                    max_tokens_per_round=max_tokens_per_round,
                     page_size=2,
                     compute_dtype=jnp.float32,
                     max_seqs=4,
@@ -1217,20 +1219,25 @@ def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
                 model = eqx.tree_at(lambda m: m.router_bias, model, jnp.array([10.0, 9.0, -10.0, -10.0]))
                 inputs = jnp.arange(256, dtype=jnp.float32).reshape(4, 8, 8) / 256
                 outputs = eqx.filter_jit(lambda m: m(inputs))(model)
+                packed = inputs.reshape(32, 1, 8)
+                decoded = eqx.filter_jit(lambda m: m.decode(packed, jnp.ones(32, dtype=bool)))(model)
                 _, grad = eqx.filter_jit(eqx.filter_value_and_grad(lambda m: jnp.sum(m(inputs) ** 2)))(model)
-                return [
+                training = [
                     np.asarray(outputs),
                     np.asarray(grad.router),
                     np.asarray(grad.expert_mlp.w_gate),
                     np.asarray(grad.expert_mlp.w_up),
                     np.asarray(grad.expert_mlp.w_down),
                 ]
+                return training, np.asarray(decoded).reshape(inputs.shape)
 
-        reference = run(1, None)
-        for preserved in (run(2, None), run(2, 2)):
+        reference, _ = run(1, None)
+        for preserved, decoded in (run(2, None), run(2, 2)):
+            np.testing.assert_allclose(decoded, reference[0], rtol=1e-5, atol=1e-5)
             for actual, expected in zip(preserved, reference, strict=True):
                 np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
-        dropped = run(2, 1)
+        dropped, decoded = run(2, 1)
+        np.testing.assert_allclose(decoded, reference[0], rtol=1e-5, atol=1e-5)
         assert not np.allclose(dropped[0], reference[0], rtol=1e-5, atol=1e-5)
         assert not np.allclose(dropped[2], reference[2], rtol=1e-5, atol=1e-5)
 

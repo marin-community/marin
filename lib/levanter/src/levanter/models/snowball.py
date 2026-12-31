@@ -711,6 +711,15 @@ class SnowballMoEMLP(eqx.Module):
         assert result.routes is not None
         return result.output, result.routes
 
+    def decode(self, x: Float[Array, "T 1 D"], token_valid: Bool[Array, "T"]) -> Float[Array, "T 1 D"]:
+        """Run dropless experts for packed prompt and generation tokens."""
+        mlp = self
+        if _mesh_axis_size(_current_mesh(), "expert") > 1:
+            # The dispatcher reserves dropless capacity even on the grouped ring fallback.
+            experts = dataclasses.replace(self.expert_mlp, implementation="selected_ep_decode", capacity_factor=None)
+            mlp = dataclasses.replace(self, expert_mlp=experts)
+        return mlp._forward(x, return_routes=False, token_valid=token_valid).output
+
     def _forward(
         self,
         x: Float[Array, "B S D"],
@@ -831,17 +840,6 @@ class SnowballBlock(eqx.Module):
             lambda _: self.attn(attn_in, short_mask, disable_rope=False),
             operand=None,
         )
-        return self._after_attention(x, attn_out, return_routes, token_valid, collect_counts=collect_counts)
-
-    def _after_attention(
-        self,
-        x: Array,
-        attn_out: Array,
-        return_routes: bool,
-        token_valid: Array | None = None,
-        *,
-        collect_counts: bool = False,
-    ) -> MoeForwardOutput:
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
         routed = self.mlp._forward(mlp_in, return_routes, token_valid, collect_counts=collect_counts)
@@ -874,7 +872,9 @@ class SnowballBlock(eqx.Module):
             attn_out, cache = attend(use_long)
         else:
             attn_out, cache = jax.lax.cond(use_long, lambda: attend(True), lambda: attend(False))
-        return self._after_attention(x, attn_out, return_routes=False, token_valid=token_valid).output, cache
+        x = x + attn_out
+        mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
+        return x + (self.mlp.decode(mlp_in, token_valid) + self.shared(mlp_in)), cache
 
 
 def _is_long_attention_layer(index, num_layers: int):
@@ -996,7 +996,6 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _config: SnowballConfig = eqx.field(static=True)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _unroll_decode: bool = eqx.field(static=True, default=False)
-    _selected_ep_decode: bool = eqx.field(static=True, default=False)
 
     def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
         """Select the attention backend for cache-based generation."""
@@ -1010,10 +1009,6 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def with_unrolled_decode(self) -> "SnowballLMHeadModel":
         """Return a model that unrolls its layer loop during token decode."""
         return dataclasses.replace(self, _unroll_decode=True)
-
-    def with_selected_ep_decode(self) -> "SnowballLMHeadModel":
-        """Read only routed experts for eligible one-row-per-shard batches, falling back to ring dispatch."""
-        return dataclasses.replace(self, _selected_ep_decode=True)
 
     @property
     def config(self) -> SnowballConfig:
@@ -1231,15 +1226,11 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             state = initial
             for layer_index, block in enumerate(self.transformer.blocks):
                 use_long = _is_long_attention_layer(layer_index, num_layers)
-                state, _ = layer_step(state, (layer_index, self._inference_block(block), use_long))
+                state, _ = layer_step(state, (layer_index, block, use_long))
             hidden, cache_pages = state
         else:
             stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.transformer.blocks)
-            layer_data = (
-                jnp.arange(num_layers),
-                self._inference_block(stacked),
-                long_attention_layer_mask(num_layers),
-            )
+            layer_data = (jnp.arange(num_layers), stacked, long_attention_layer_mask(num_layers))
             (hidden, cache_pages), _ = jax.lax.scan(layer_step, initial, layer_data)
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
         updated_cache = StackedKvPageCache(hax.named(cache_pages, kv_cache.kv_pages.axes))
@@ -1252,19 +1243,6 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
         )
         return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache
-
-    def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
-        expert_size = _mesh_axis_size(_current_mesh(), "expert")
-        if expert_size <= 1:
-            return block
-        # A receiver can get every sender's assignments. Reserve that worst-case
-        # capacity so expert dispatch cannot drop tokens at serving time.
-        experts = dataclasses.replace(
-            block.mlp.expert_mlp,
-            implementation="selected_ep_decode" if self._selected_ep_decode else "ring",
-            capacity_factor=float(expert_size),
-        )
-        return eqx.tree_at(lambda block: block.mlp.expert_mlp, block, experts)
 
     # --- state dict (bidirectional HF serialization) ---
     def to_state_dict(self, prefix: Optional[str] = None) -> StateDict:
