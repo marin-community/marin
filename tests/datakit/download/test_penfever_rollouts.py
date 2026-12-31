@@ -353,3 +353,21 @@ def test_qwen_handoff_merges_user_requests_after_terminal_protocol_parsing():
         "commands": [],
         "task_complete": True,
     }
+
+
+def test_opencode_plain_conversation_partition_renders_its_own_messages():
+    """A partition of the opencode cohort that carries no prompt ids and no wire protocol keeps
+    its rows: the plain user/assistant turns are the conversation."""
+    transform = row_to_chat_doc(_dataset("qwen35-122b-131k-opencode"))
+    [document] = transform(
+        {
+            "conversations": [
+                {"role": "user", "content": "Fix the failing test."},
+                {"role": "assistant", "content": "Done."},
+            ],
+            "result": "passed",
+        }
+    )
+
+    assert [message["role"] for message in document["messages"]] == ["user", "assistant"]
+    assert document["messages"][0]["content"][0]["text"] == "Fix the failing test."

@@ -49,6 +49,9 @@ CHAT_QUARANTINE_COUNTER_PREFIXES = {
 THINK_TOKENS_BY_COHORT = {
     "minimax-m27-131k": ThinkTokens("<think>", "</think>"),
     "qwen35-122b-32k": ThinkTokens("<think>", "</think>"),
+    # The same Qwen3.5 teacher as the 32k cohort, for the partition of the opencode cohort that
+    # carries plain conversations instead of recorded prompt ids.
+    "qwen35-122b-131k-opencode": ThinkTokens("<think>", "</think>"),
     "glm52-terminus2": None,
 }
 
@@ -1149,6 +1152,7 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
         if not conversations:
             return []
         recovered = None
+        plain_conversations = False
         if dataset.cohort_name == "qwen35-122b-131k-opencode" and not row.get("prompt_token_ids"):
             # One export of this cohort carries no prompt_token_ids: it was written in the plain
             # conversation shape its siblings use, so the row decides the conversion and a
@@ -1159,6 +1163,7 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
             ):
                 counters.pipeline.update_counter(f"{counter_prefix}/no_rendered_prompt_filtered", 1)
                 return []
+            plain_conversations = True
         elif dataset.cohort_name == "qwen35-122b-131k-opencode":
             recovered = _opencode_conversation(row)
             if recovered is None:
@@ -1177,7 +1182,12 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
                 conversations, THINK_TOKENS_BY_COHORT[dataset.cohort_name], mode=TerminusParseMode.STRICT
             )
             if messages is None:
-                return []
+                if not plain_conversations:
+                    return []
+                # This partition's rows are plain chat turns that follow neither wire protocol,
+                # so the row's own messages are the conversation.
+                counters.pipeline.update_counter(f"{counter_prefix}/plain_conversations", 1)
+                messages = [dict(message) for message in conversations]
             metadata = {}
         if dataset.cohort_name == "qwen35-122b-32k":
             merged: list[dict] = []
@@ -1270,7 +1280,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
     {
         # This export carries no prompt_token_ids, so its conversion is chosen by row shape now
         # and only this partition re-keys.
-        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.plain-conversations",
+        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.plain-conversations-2",
     }
 )
 
