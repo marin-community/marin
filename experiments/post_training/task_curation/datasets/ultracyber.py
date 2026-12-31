@@ -201,6 +201,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
+                web_hosts=harbor_cohorts.REGISTRY_HOSTS,
             ),
         )
     ]

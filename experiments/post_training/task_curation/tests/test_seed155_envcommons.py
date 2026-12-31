@@ -154,3 +154,35 @@ def test_enigma_grader_scores_matching_key_one_and_rejects_noop():
     assert enigma_decrypt_grade._score(task, key) == 1.0
     machine = enigma_decrypt_grade.EnigmaMachine(["I", "II", "III"], [1, 1, 1], [1, 1, 1], "UKW-B", [])
     assert machine.encrypt("AAAAAAAAAA") == "BDZGOWCXLT"
+
+
+def _run_shipped_enigma_grader(tmp_path, monkeypatch, meta: dict, submission: dict | None) -> float:
+    meta_path = tmp_path / "meta.json"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    submission_path = tmp_path / "submit_key.json"
+    if submission is not None:
+        submission_path.write_text(json.dumps(submission), encoding="utf-8")
+    else:
+        submission_path.unlink(missing_ok=True)
+    reward_path = tmp_path / "reward.txt"
+    monkeypatch.setattr(enigma_decrypt_grade, "META_PATH", meta_path)
+    monkeypatch.setattr(enigma_decrypt_grade, "SUBMISSION_PATH", submission_path)
+    monkeypatch.setattr(enigma_decrypt_grade, "REWARD_PATH", reward_path)
+    enigma_decrypt_grade.main()
+    return float(reward_path.read_text(encoding="utf-8").strip())
+
+
+def test_enigma_grader_reads_the_meta_payload_its_converter_ships(tmp_path, monkeypatch):
+    task = seed155_envcommons.convert_enigma(_row(_enigma_fixture()), ConversionContext({}, None))
+    meta = json.loads({resource.path: resource_bytes(resource) for resource in task.resources.verifier}["meta.json"])
+    key = {
+        "rotor_order": "I II III",
+        "reflector": "UKW-B",
+        "ring_settings": [1, 1, 1],
+        "initial_positions": [1, 1, 1],
+        "plugboard": [],
+    }
+    matching = {**meta, "plaintext": "AAAAAAAAAA", "ciphertext": "BDZGOWCXLT", "cribs": []}
+    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, matching, key) == 1.0
+    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, matching, None) == 0.0
+    assert _run_shipped_enigma_grader(tmp_path, monkeypatch, matching, {**key, "initial_positions": [2, 3, 4]}) == 0.0
