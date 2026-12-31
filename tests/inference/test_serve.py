@@ -51,6 +51,7 @@ from marin.inference.config import (
     VllmSource,
     normalize_vllm_option,
 )
+from marin.inference.context_compaction import compaction_policy_info
 from marin.inference.dashboard_server import (
     DASHBOARD_HTML,
     ServingInfo,
@@ -1621,6 +1622,7 @@ def test_dashboard_serves_ui_and_reverse_proxies_streaming_without_tool_catalog(
                 "web_search": False,
                 "feedback": False,
                 "audio": None,
+                "context_compaction": compaction_policy_info(info.max_model_len),
             }
             assert requests.get(f"{base}/health", timeout=10).json() == {"status": "ok", "model": "fake-model"}
             assert requests.get(f"{base}/v1/models", timeout=10).json()["data"][0]["id"] == "fake-model"
