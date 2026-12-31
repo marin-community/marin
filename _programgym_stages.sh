@@ -20,6 +20,11 @@ fi
 if [ -n "${CONTEXT_LIMIT_MB:-}" ]; then
   EXTRA_ARGS+=(--context-limit-mb "${CONTEXT_LIMIT_MB}")
 fi
+if [ -n "${ONLY_CONTROLS:-}" ]; then
+  for task_id in ${ONLY_CONTROLS}; do
+    EXTRA_ARGS+=(--only-control "${task_id}")
+  done
+fi
 
 STAGES=(dedup build_env runtime_check qc_review decontaminate commit_db)
 
