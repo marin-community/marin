@@ -191,13 +191,14 @@ async def probe(
                     "bash",
                     "-lc",
                     f"cd {WORKDIR} || exit 1; "
-                    f"git -c safe.directory={WORKDIR} checkout -f {row.base_commit} -- . "
-                    ">/dev/null 2>&1; "
-                    f"if ! git -c safe.directory={WORKDIR} diff --quiet {row.base_commit} -- . 2>/dev/null; then "
+                    f"git -c safe.directory={WORKDIR} -c core.logAllRefUpdates=false "
+                    f"reset --hard {row.base_commit} >/tmp/setup.log 2>&1 || {{ "
                     "rm -rf /tmp/gitdir; cp -a .git /tmp/gitdir && chmod -R u+w /tmp/gitdir; "
                     f"GIT_DIR=/tmp/gitdir GIT_WORK_TREE={WORKDIR} "
                     f"git -c safe.directory={WORKDIR} -c core.logAllRefUpdates=false "
-                    f"reset --hard {row.base_commit} || exit 1; fi",
+                    f"reset --hard {row.base_commit} || {{ tail -5 /tmp/setup.log; exit 1; }}; }}; "
+                    f"git -c safe.directory={WORKDIR} clean -qfd >/dev/null 2>&1 || true; "
+                    f"git -c safe.directory={WORKDIR} status --short | head -3",
                 ),
                 cwd="/",
                 user=ROOT,

@@ -58,7 +58,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 REPO = "ernie-research/MEnvData-SWE"
 REVISION = "edfaa7bf15ada849c3bd63f55a5e3ab9e85359c2"
 FILES = ("swe-images.jsonl",)
-VERSION = "2026.12.30.1"
+VERSION = "2026.12.30.2"
 README_SHA256 = "3584c4d62169dc362d312105b650f1cc69a14ef1b822055ddc51c4d718e6ffa2"
 """The pinned dataset card, whose front matter declares ``license: apache-2.0``."""
 
@@ -74,11 +74,13 @@ SUBMISSION_PATH = "/tmp/submission/model.patch"
 TEST_PATCH = "test_patch.diff"
 GOLD_PATCH = "solution/gold.patch"
 
-CPUS = 2
-MEMORY_MB = 4096
-STORAGE_MB = 10240
-"""The disk ceiling one Daytona sandbox allows; the profiling grid starts at 1 vCPU / 2 GiB / 2 GiB
-and selects the smallest point at which a sampled gold patch passes and a no-op submission fails."""
+CPUS = 1
+MEMORY_MB = 2048
+STORAGE_MB = 2048
+"""The measured requirement: on a seeded two-row sample per language, the smallest grid point at
+which the row's own evaluation script passes its gold patch and an empty submission fails is the
+floor, 1 vCPU / 2 GiB / 2 GiB, in all ten languages. The evidence is
+`s3://marin-us-east-02a/marin/atlas/menvdata-swe/2026.12.30.1/profiling/sizing.json`."""
 
 STARTUP_TIMEOUT = 1800.0
 TURN_TIMEOUT = 1800.0
