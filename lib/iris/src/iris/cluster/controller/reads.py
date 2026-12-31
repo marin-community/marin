@@ -1154,6 +1154,16 @@ def attempt_uid_for(tx: Tx, task_id: JobName, attempt_id: int) -> AttemptUid | N
     return AttemptUid(row.attempt_uid) if row is not None else None
 
 
+def attempt_task_and_state_for_uid(tx: Tx, attempt_uid: str) -> tuple[JobName, int] | None:
+    """Return ``(task_id, state)`` for ``attempt_uid``, or ``None`` when no such attempt exists."""
+    row = tx.execute(
+        select(task_attempts_table.c.task_id, task_attempts_table.c.state).where(
+            task_attempts_table.c.attempt_uid == attempt_uid
+        )
+    ).first()
+    return (row.task_id, int(row.state)) if row is not None else None
+
+
 def attempt_uids_for(tx: Tx, keys: Sequence[tuple[JobName, int]]) -> dict[tuple[JobName, int], AttemptUid]:
     """Bulk ``(task_id, attempt_id) -> attempt_uid`` over the task_attempts PK.
 

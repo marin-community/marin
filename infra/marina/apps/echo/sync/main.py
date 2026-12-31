@@ -10,11 +10,11 @@ serialized repository phase then indexes every configured repository. Setting
 This mirror duplicates what marinmirror itself could push; it is the interim answer
 until marinmirror runs as a service in this project (see README.md).
 
-Runs as a Cloud Run job on the Marina image (``python -m echo.sync.main``): Postgres is
-reached through the Cloud SQL connector as the service account, marinmirror over its
-bearer-token HTTP API. The database environment is the kernel's (see
-``infra/marina/__main__.py``); ``MARINMIRROR_TOKEN`` and the optional
-``ECHO_REPOSITORY_TARGET`` are this job's own.
+Runs as a scheduled job on the Marina image (``python -m echo.sync.main``): Postgres is
+reached through the kernel's configured database URL and mTLS certificates, marinmirror
+over its bearer-token HTTP API. ``MARINMIRROR_TOKEN`` (read from ``/run/rigging/secrets``
+or the environment via ``rigging.secrets``) and the optional ``ECHO_REPOSITORY_TARGET``
+are this job's own.
 """
 
 import hashlib
@@ -34,6 +34,7 @@ from pathlib import Path
 
 import sqlalchemy
 from marina.jobs import job_engine
+from rigging.secrets import require_secret
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -303,11 +304,12 @@ def run_all(engine: sqlalchemy.Engine, token: str, now: datetime | None = None) 
 def main() -> int:
     override = os.environ.get("ECHO_REPOSITORY_TARGET")
     target = repository_identity.configured_repository_target(override) if override else None
+    token = require_secret(MARINMIRROR_TOKEN_ENV)
     engine = job_engine()
     try:
         if target is not None:
-            return run(engine, os.environ[MARINMIRROR_TOKEN_ENV], target)
-        return run_all(engine, os.environ[MARINMIRROR_TOKEN_ENV])
+            return run(engine, token, target)
+        return run_all(engine, token)
     finally:
         engine.dispose()
 

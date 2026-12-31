@@ -29,6 +29,7 @@ from daytona import (
 )
 from daytona_api_client_async import SnapshotState
 from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.backends.daytona.machine import CUTOFF_ALLOW_LIST
 from harbor.agents.terminus_2.tmux_session import (
     TmuxCommandError,
     TmuxKeystrokeBatch,
@@ -711,7 +712,9 @@ def test_host_connection_prevents_sdk_ambient_auth_and_destination_fallback(
 
 
 async def _provider_exec(command, **kwargs):
-    """Stand in for the guest's command probes with an image workdir of `/`."""
+    """Stand in for the guest's command probes with an image workdir of `/` and no egress."""
+    if "/dev/tcp" in command:
+        return SimpleNamespace(exit_code=0, result="CLOSED\n")
     if kwargs.get("cwd") is None:
         return SimpleNamespace(exit_code=0, result="/\n")
     return SimpleNamespace(exit_code=0, result="")
@@ -781,7 +784,8 @@ def test_daytona_adapter_launches_from_the_override_snapshot_request(tmp_path):
     assert client.snapshot_params.name.startswith("shellbox-")
     assert client.sandbox_params is not None
     assert client.sandbox_params.snapshot == client.snapshot_params.name
-    assert client.sandbox_params.network_block_all is True
+    assert client.sandbox_params.network_allow_list == CUTOFF_ALLOW_LIST
+    assert client.sandbox_params.network_block_all is None
     assert client.closed
 
 

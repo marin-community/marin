@@ -54,7 +54,12 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.campaign import CampaignRuntime
-from experiments.post_training.task_curation.harbor_packages import PACKAGE_ARCHIVES, extract_package, package_rows
+from experiments.post_training.task_curation.harbor_packages import (
+    ARCHIVE_SUFFIX,
+    PACKAGE_ARCHIVES,
+    extract_package,
+    package_rows,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     DownloadRequest,
@@ -79,6 +84,8 @@ PI_MAX_OUTPUT_TOKENS = 16384
 """The reply limit Harbor gives Pi when its policy and model state none."""
 FULL_CONTEXT_PROTOCOL = "full-context"
 """Package timeouts and ``FULL_CONTEXT_MAX_OUTPUT_TOKENS`` replies, using the served model's full context window."""
+MINI_SWE_FULL_CONTEXT_PROTOCOL = "mini-swe-agent-full-context"
+"""The ``full-context`` protocol under ``mini-swe-agent`` on datasets whose default ``full-context`` runs Terminus 2."""
 FULL_CONTEXT_MAX_OUTPUT_TOKENS = 32768
 """The reply limit shared by every ``full-context`` agentic protocol."""
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
@@ -106,6 +113,17 @@ class PackageEdit:
         if text.count(self.old) != 1:
             raise ValueError(f"{self.path} must contain the edited text exactly once")
         file.write_text(text.replace(self.old, self.new))
+
+
+@dataclass(frozen=True)
+class ScopedPackageEdit(PackageEdit):
+    """Apply a package edit only when the extracted package directory is named in ``packages``."""
+
+    packages: tuple[str, ...]
+
+    def apply(self, directory: Path) -> None:
+        if directory.name in self.packages:
+            super().apply(directory)
 
 
 @dataclass(frozen=True)
@@ -419,7 +437,7 @@ def lock_images(dataset: HarborDataset) -> dict[str, str]:
         root = Path(directory)
         download_source(DownloadRequest(dataset.source, str(root / "staged")), campaign=CampaignRuntime())
         for archive in sorted(root.glob(f"staged/{PACKAGE_ARCHIVES}")):
-            package = root / "package"
+            package = root / "extracted" / archive.name.removesuffix(ARCHIVE_SUFFIX)
             extract_package(archive.read_bytes(), package)
             edit_package(package, dataset.edits)
             references.update(image_references(package))

@@ -20,7 +20,15 @@ from evalrecords.policy_release import (
     release_tag,
     strip_agent_budgets,
 )
-from evalrecords.records import CuratedAgentRef, EvalRunRecord, PromptFormat, evaluation_identity
+from evalrecords.records import (
+    CuratedAgentRef,
+    EvalRunRecord,
+    PromptFormat,
+    evaluation_identity,
+    read_record,
+    record_path,
+)
+from evalrecords.rollout_results import score_curated_record
 from finestore.reader import ReadView
 from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.filesystem.factory import open_url
@@ -45,7 +53,7 @@ from experiments.evaluation.policy.plan import (
     select_evaluations,
 )
 from experiments.evaluation.policy.schema import Policy
-from experiments.evaluation.policy.verify import newest_compliant
+from experiments.evaluation.policy.verify import newest_compliant, partial_coverage_warnings
 
 EVALUATION_CODE = (
     "experiments/evaluation",
@@ -183,6 +191,22 @@ def release_candidate(
         planned = plan_evaluations(policy, selected, limit=None, records_prefix=records_prefix)
         carried = carried_runs(policy, name, planned, baseline=True, base_release=base_release)
         runs.extend(carried.values())
+        if base_release is not None:
+            for item in planned:
+                carried_run = carried.get(item.name)
+                if carried_run is None:
+                    continue
+                is_agent = item.eval_ref.curated is not None and item.eval_ref.curated.agent is not None
+                base_cap = (
+                    base_release.max_agent_infra_failure_fraction
+                    if is_agent
+                    else base_release.max_chat_infra_failure_fraction
+                )
+                if base_cap > 0.0:
+                    scored = score_curated_record(
+                        read_record(record_path(carried_run.records_prefix, carried_run.run_id))
+                    )
+                    warnings.extend(f"{name} {item.name}: {warning}" for warning in partial_coverage_warnings(scored))
         remaining = tuple(item for item in planned if item.name not in carried)
         runs_by_base = discover_runs(remaining[0].records_prefix, [item.base for item in remaining]) if remaining else {}
         for item in remaining:
@@ -209,6 +233,8 @@ def release_candidate(
         baselines=policy.baselines,
         evaluations=policy_eval_specs(policy),
         runs=tuple(runs),
+        max_chat_infra_failure_fraction=policy.thresholds.max_chat_infra_failure_fraction,
+        max_agent_infra_failure_fraction=policy.thresholds.max_agent_infra_failure_fraction,
     )
     return ReleaseCandidate(release=release, missing=tuple(missing), warnings=tuple(warnings), changes=changes)
 

@@ -25,6 +25,9 @@ _CONTROLLER_URL_RE = re.compile(r"Controller started at (\S+)")
 
 @pytest.mark.integration
 def test_integration_test_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("RIGGING_SECRETS_DIR", raising=False)
     if not os.environ.get("MARIN_CI_S3_PREFIX"):
         # Local checkpoint export uses a vendored tokenizer and can skip the Hub metadata lookup.
         monkeypatch.setenv("HF_HUB_OFFLINE", "1")

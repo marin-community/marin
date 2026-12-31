@@ -140,12 +140,6 @@ class GrafanaObserverRbacSpec(BaseModel):
     usernames: tuple[str, ...] = Field(min_length=1)
 
 
-class LoomSessionRbacSpec(BaseModel):
-    """CoreWeave Managed Auth usernames accepted from Loom sessions."""
-
-    usernames: tuple[str, ...] = Field(min_length=1)
-
-
 NodeConfigurationUpdateStrategy = Literal["Manual", "OnSpecUpdate", "Always"]
 
 
@@ -156,7 +150,6 @@ class CoreweaveProvisioning(BaseModel):
     federation_dns: FederationDnsSpec | None = None
     rbac: RbacSpec = RbacSpec()
     grafana_observer_rbac: GrafanaObserverRbacSpec | None = None
-    loom_session_rbac: LoomSessionRbacSpec | None = None
     node_configuration_update_strategies: dict[str, NodeConfigurationUpdateStrategy] = Field(default_factory=dict)
 
 

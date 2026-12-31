@@ -38,7 +38,6 @@ from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
 from haliax import Axis, NamedArray
-from haliax.jax_utils import named_call
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
@@ -52,7 +51,7 @@ from levanter.grug.attention import (
     attention,
     token_validity_from_attention_mask,
 )
-from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp
+from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp, validate_captured_experts
 from levanter.grug.sharding import (
     Pembed_vocab,
     Plm_head,
@@ -70,6 +69,7 @@ from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
 from levanter.sharding import partition_spec_of
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 
 silence_transformer_nag()
@@ -646,6 +646,13 @@ class MoeForwardStats(eqx.Module):
         return self.sender_dropped + self.receiver_dropped
 
 
+class SnowballRouteReplay(eqx.Module):
+    """Layer-ordered expert IDs and the packed positions with recorded routes."""
+
+    expert_ids: Array  # [layers, *token_axes, top_k]
+    replayed: NamedArray
+
+
 class MoeForwardOutput(NamedTuple):
     """One MoE-bearing forward's output with its optional observers.
 
@@ -1092,6 +1099,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         keys = reshard(keys, P(_BATCH_AXES, None))
         return AttentionMask.causal().with_segment_ids(query, keys)
 
+    def prepare_route_replay(self, expert_ids: Array, replayed: NamedArray) -> SnowballRouteReplay:
+        """Validate recorded expert IDs on the host before a learner JIT."""
+        expected = (self.config.num_layers, *replayed.array.shape, self.config.num_experts_per_token)
+        ids = np.asarray(expert_ids)
+        if ids.shape != expected or ids.dtype.kind not in "iu" or replayed.dtype != jnp.bool_:
+            raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean replay mask")
+        recorded = np.broadcast_to(np.asarray(replayed.array), ids.shape[:-1])
+        validate_captured_experts(ids[recorded], self.config.num_experts)
+        return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), replayed)
+
     def _activations(
         self,
         input_ids: NamedArray,
@@ -1131,8 +1148,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             real_tokens = float(example.tokens.array.size)
         assignments = real_tokens * (self.config.num_experts_per_token * self.config.num_layers)
         return loss, {
-            "moe/dropped_assignment_fraction": Metric.from_value(
-                counts.dropped.sum(dtype=jnp.float32) / jnp.maximum(assignments, 1.0), ReductionType.MEAN
+            "moe/dropped_assignment_fraction": Metric(
+                _value=counts.dropped.sum(dtype=jnp.float32), _count=assignments, reduction=ReductionType.MEAN
             )
         }
 

@@ -9,7 +9,9 @@ the selected compute and storage. Daytona runs also need a credential; see
 [Daytona and verifier credentials](../../docs/tutorials/run-lm-evals.md#daytona-and-verifier-credentials).
 
 For Hugging Face checkpoint preparation, cache placement, and failure behavior,
-see [running evaluations](../../docs/tutorials/run-lm-evals.md).
+see [running evaluations](../../docs/tutorials/run-lm-evals.md). For canonical
+eval-policy runs (`experiments.evaluation.cli policy ...`), see
+[eval policies](policy/README.md).
 
 ## Launch
 
@@ -61,6 +63,13 @@ uv run python -m experiments.evaluation.cli launch \
 | `--version <label>` | Set the cohort label. Labels do not change evaluator settings. |
 | `--records-prefix <URI>` | Choose the root for records and default result paths. |
 | `--run-id <id>` | Set a launch ID that you can reuse to retry failed evaluations. |
+| `--tracking-category <category>` | Tag the orchestrator job with an Iris job category. Default: `evaluation`. |
+| `--tracking-gh-issue <owner>/<repo>#<n>` | Tag the orchestrator job with the GitHub issue the launch is for; the issue URL also works. |
+| `--description <text>` | Note why the launch was run. The evaluation records keep all of it, and its first 1,000 characters become the orchestrator job's description. |
+
+The tags and the description are copied to Finelog and kept permanently, so leave out credentials and sensitive
+content. Child jobs inherit the tags unless a library sets its own: the model servers are `inference`. The categories
+are in [job tags](../../.agents/skills/use-iris/references/job-tags.md).
 
 Use `launch --help` for all options. See the
 [evaluation guide](../../docs/tutorials/run-lm-evals.md) for more command examples.
@@ -268,8 +277,11 @@ source files. Read each command's `--help` before writing to production storage.
 Micro210 uses a [Together serverless judge](judge_config.py) and a
 [content-pinned policy](micro210_policy.py). Scores are not directly comparable
 to the 2026.11.18 MiniMax policy; see [#11818](https://github.com/marin-community/marin/pull/11818)
-for the proposed paired re-score. To launch a run, save `TOGETHER_API_KEY` in
-the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+for the proposed paired re-score. To launch a run on CoreWeave, store `TOGETHER_API_KEY` in OpenBao
+(`uv run iris --cluster=marin secret put together TOGETHER_API_KEY`) and pass
+`--secret-ref secret/tasks/users/me/together` to `experiments.evaluation.cli launch`
+(or save it in the submitter's [job secrets directory](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+with `IRIS_ENABLE_INSECURE_SECRET=1`).
 
 To read a past run's policy, pass the `policy_reference` from its
 `canonical-evaluation.json` to `read_micro210_policy` in the policy module.

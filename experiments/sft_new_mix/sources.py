@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from marin.datakit.chat_normalize import normalize_chat_step
 from marin.datakit.download.huggingface import download_hf_step
+from marin.datakit.download.nemotron_lean_upgrade import LEAN_UPGRADE_VERSION, load_lean_upgrade
 from marin.datakit.download.nemotron_sft_v3 import (
     NEMOTRON_SFT_V3_REPOSITORIES,
     SOURCE_CHAT_SCHEMA,
@@ -29,11 +30,11 @@ from marin.execution.step_spec import StepSpec
 _LEAN_FAMILY = "math_proofs_v1"
 _LEAN_PARTITION = "lean"
 LEAN_SOURCE = f"nemotron_sft_v3/{_LEAN_FAMILY}/{_LEAN_PARTITION}"
-LEAN_EXCLUSION_DATASET_ID = "open-athena/marin-sft-data-audit"
-LEAN_EXCLUSION_REVISION = "d6d0211e8e22cdb0529a77f1668d3ae979e41f42"
-LEAN_EXCLUSION_FILE = "math_proofs_v1_lean/pinned_97229c59/failed_attempts.parquet"
-# The list drops 6.31B of 9.9B tokens.
-_AUDITED_LEAN_TOKEN_COUNT_B = 3.62
+LEAN_UPGRADE_DATASET_ID = "robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1"
+LEAN_UPGRADE_REVISION = "d0de90c015c8ba74bfcb10f14001983cbd179f94"
+LEAN_UPGRADE_FILE = "proofs.jsonl.gz"
+# The kept rows hold 23.0% of the source bytes, about 2.3B of 9.9B tokens.
+_AUDITED_LEAN_TOKEN_COUNT_B = 2.3
 
 _COMPETITIVE_PROGRAMMING_FAMILY = "competitive_programming_v2"
 COMPETITIVE_PROGRAMMING_EXCLUSION_DATASET_ID = "open-athena/marin-sft-data-audit"
@@ -88,25 +89,30 @@ def accepted_science_sources() -> dict[str, DatakitSource]:
 
 
 def audited_lean_source() -> DatakitChatSource:
-    """Build the Lean proof source without the failed proof attempts on the audit list."""
+    """Build the Lean proof source from the rows whose own proof passes on Lean v4.34.1, with the upgrade's renames."""
     download = all_sft_sources()[LEAN_SOURCE].chat_steps[0]
-    exclusions = download_hf_step(
-        f"raw/marin-sft-data-audit/{_LEAN_FAMILY}_{_LEAN_PARTITION}",
-        hf_dataset_id=LEAN_EXCLUSION_DATASET_ID,
-        revision=LEAN_EXCLUSION_REVISION,
-        hf_urls_glob=[LEAN_EXCLUSION_FILE],
+    upgrade = download_hf_step(
+        f"raw/nemotron_{_LEAN_FAMILY}_{_LEAN_PARTITION}_v4_34_1",
+        hf_dataset_id=LEAN_UPGRADE_DATASET_ID,
+        revision=LEAN_UPGRADE_REVISION,
+        hf_urls_glob=[LEAN_UPGRADE_FILE],
     )
     processed = StepSpec(
         name=f"processed-chat/{LEAN_SOURCE}",
-        deps=[download, exclusions],
+        deps=[download, upgrade],
         fn=lambda output_path: transform_chat(
             download.output_path,
             output_path,
             family=_LEAN_FAMILY,
             partition_name=_LEAN_PARTITION,
-            excluded_uuids=load_excluded_uuids(exclusions.output_path, LEAN_EXCLUSION_FILE),
+            lean_upgrade=load_lean_upgrade(upgrade.output_path, LEAN_UPGRADE_FILE),
         ),
-        hash_attrs={"family": _LEAN_FAMILY, "partition": _LEAN_PARTITION, "version": TRANSFORM_VERSION},
+        hash_attrs={
+            "family": _LEAN_FAMILY,
+            "partition": _LEAN_PARTITION,
+            "version": TRANSFORM_VERSION,
+            "lean_upgrade": LEAN_UPGRADE_VERSION,
+        },
     )
     normalized = normalize_chat_step(
         name=f"normalized-chat/{LEAN_SOURCE}",
@@ -115,7 +121,7 @@ def audited_lean_source() -> DatakitChatSource:
     )
     return DatakitChatSource(
         name=LEAN_SOURCE,
-        chat_steps=(download, exclusions, processed, normalized),
+        chat_steps=(download, upgrade, processed, normalized),
         rough_token_count_b=_AUDITED_LEAN_TOKEN_COUNT_B,
     )
 

@@ -23,11 +23,13 @@ from experiments.evaluation.benchmarks.harbor import (
     FULL_CONTEXT_MAX_OUTPUT_TOKENS,
     FULL_CONTEXT_PROTOCOL,
     IMAGE_LOCKS,
+    MINI_SWE_FULL_CONTEXT_PROTOCOL,
     PI_MAX_OUTPUT_TOKENS,
     TMUX_INSTALL,
     HarborDataset,
     PackageCopy,
     PackageEdit,
+    ScopedPackageEdit,
     github_packages,
     harbor_source,
     huggingface_packages,
@@ -55,8 +57,9 @@ VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
-# Bump this version when package edits change how the agent runs or is graded.
+# Bump these versions when package edits change how the agent runs or is graded.
 SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
+OT_TBLITE_VERSION = "2026.12.14"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
 
@@ -85,12 +88,26 @@ SWEBENCH_VERIFIED_100 = HarborDataset(
     version=VERSION,
     images=SWEBENCH_VERIFIED.recipe,
 )
+# SymPy migrated to setuptools-scm on 2026-11-03, which fails in sympy-bug-fix's Dockerfile because it removes
+# .git before build.sh runs `pip install -e .`. Pin the clone to the commit on OpenThoughts-TBLite's release date.
+OT_TBLITE_SYMPY_REVISION = "5a4a2cff21b7da6d3b023ddc2dd4ac5926d5ef37"
+OT_TBLITE_EDITS = (
+    ScopedPackageEdit(
+        "environment/Dockerfile",
+        "RUN git clone https://github.com/sympy/sympy.git /workdir/sympy\n",
+        "RUN git init /workdir/sympy"
+        f" && git -C /workdir/sympy fetch --depth 1 https://github.com/sympy/sympy.git {OT_TBLITE_SYMPY_REVISION}"
+        " && git -C /workdir/sympy checkout FETCH_HEAD\n",
+        packages=("sympy-bug-fix",),
+    ),
+)
 OT_TBLITE = HarborDataset(
     recipe="ot-tblite",
     benchmark="ot-tblite",
     title="OpenThoughts-TBLite",
     source=huggingface_packages("DCAgent/dev_set_v2", "377118ff3031c934f5a647ae2c425eb74eef3b21"),
-    version=VERSION,
+    version=OT_TBLITE_VERSION,
+    edits=OT_TBLITE_EDITS,
 )
 BFCL_PARITY = HarborDataset(
     recipe="bfcl-parity",
@@ -239,8 +256,9 @@ OT_TBLITE_3TRIAL = HarborDataset(
         "f0bb3760be900930f1bfe93d21129bda9a1d8354c9cba5070b330a72f6f4e840",
         root="",
     ),
-    version=VERSION,
+    version=OT_TBLITE_VERSION,
     images=OT_TBLITE.recipe,
+    edits=OT_TBLITE_EDITS,
 )
 DS_1000_MINI_200_PACKAGES = frozenset(
     """
@@ -699,6 +717,15 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
                 protocol=FULL_CONTEXT_PROTOCOL,
                 job=JobSettings(agent_install=TMUX_INSTALL),
+            )
+            for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                protocol=MINI_SWE_FULL_CONTEXT_PROTOCOL,
             )
             for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
         ),

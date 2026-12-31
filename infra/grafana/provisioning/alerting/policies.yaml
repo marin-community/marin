@@ -1,12 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The notification policy tree. severity=critical routes to ops-critical (email,
-# Slack, and Loom). severity=warning remains visible in Grafana but uses the
+# The notification policy tree. severity=critical routes to ops-critical
+# (Slack). severity=warning remains visible in Grafana but uses the
 # always-active dashboard-only mute timing, so it sends no notification. The
-# notification=slack route sends selected warnings to Slack and the default
-# Loom operator channel. Storage and capacity warnings have daily routes.
-# The root receiver handles unlabeled alerts.
+# notification=slack route sends selected warnings to Slack. Storage and
+# capacity warnings have daily routes. The root receiver handles unlabeled
+# alerts.
 apiVersion: 1
 
 policies:

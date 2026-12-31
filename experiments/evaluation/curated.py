@@ -285,6 +285,8 @@ def settings_for(
     return CuratedSettings(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
         max_tokens=run.max_tokens,
+        agent_timeout=run.agent_timeout,
+        max_attempts=run.max_attempts,
         source_limit=limit if limit is not None else run.limit,
         source_rows=run.source_rows,
         seed=explicit_seed if explicit_seed is not None else default_seed,

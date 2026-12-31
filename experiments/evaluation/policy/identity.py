@@ -94,7 +94,6 @@ class PlannedEvaluation:
     inputs_digest: str
     base: str
     protocol_context_window: int | None = None
-    agent_max_input_tokens: int | None = None
 
     @property
     def name(self) -> str:

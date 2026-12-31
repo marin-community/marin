@@ -13,7 +13,7 @@ from cloud.iris.config_cli import verify_checkout
 from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME
 from skyrl_train.callbacks import builtin
 from skyrl_train.callbacks.base import TrainerControl, TrainerState
-from skyrl_train.callbacks.builtin import SELECTION_SCORE_METRIC, BestCheckpointCallback
+from skyrl_train.callbacks.builtin import BEST_WINDOW_FILENAME, SELECTION_SCORE_METRIC, BestCheckpointCallback
 
 verify_checkout(Path(sys.argv[1]), builtin)
 root = Path(sys.argv[2])
@@ -38,14 +38,23 @@ async def main():
     for step, score in zip((3, 6, 9, 12, 15, 18, 24, 27, 30), (0.9, 0.1, 0.2, 0.8, 0.8, 0.1, 1.0, 1.0, 1.0)):
         current["step"] = step
         if step == 15:
-            # A restart rebuilds the callback; the window restores from the persisted history.
+            path = root / BEST_WINDOW_FILENAME
+            history = json.loads(path.read_text())
+            history["scores"] = [*history["scores"][-2:], [18, 1.0]]
+            path.write_text(json.dumps(history))
             callback = BestCheckpointCallback(**params)
         metrics = {
             "eval/all/num_attempted": 200,
             "eval/all/num_scored": 200,
             "eval/all/avg_verifier_score": score,
         }
-        state = TrainerState(global_step=step, epoch=0, total_steps=30, num_steps_per_epoch=30)
+        state = TrainerState(
+            global_step=step,
+            epoch=0,
+            total_steps=30,
+            num_steps_per_epoch=30,
+            checkpoint_resume_step=12 if step >= 15 else None,
+        )
         await callback.on_evaluate_async(state, TrainerControl(), trainer=trainer, metrics=metrics)
         windows.append(metrics.get(SELECTION_SCORE_METRIC))
     selected = json.loads((root / BEST_CHECKPOINT_FILENAME).read_text())

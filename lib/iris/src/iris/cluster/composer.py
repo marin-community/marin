@@ -109,6 +109,7 @@ def make_task_backend(
         # The LocalQueue name is derived from label_prefix, not configured; Kueue is
         # mandatory (checked above), so it is always set.
         local_queue = local_queue_name(label_prefix)
+        broker = config.auth.storage_credentials_broker if config.auth else None
         return K8sTaskProvider(
             descriptor=descriptor,
             kubectl=CloudK8sService(
@@ -125,6 +126,7 @@ def make_task_backend(
                 host_network=kp.host_network,
                 cache_dir=kp.cache_dir or DEFAULT_TASK_CACHE_DIR,
                 controller_address=kp.controller_address or None,
+                storage_broker_enabled=broker is not None and broker.configured,
                 log_server_address=log_server_address or None,
                 managed_label=managed_label,
                 task_env=dict(config.defaults.task_env),

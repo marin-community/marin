@@ -11,7 +11,7 @@ import pulumi_command as command
 import pulumi_coreweave as coreweave
 import pulumi_gcp as gcp
 from iac.buckets import DataBuckets
-from iac.buckets.coreweave import CoreweaveIacStateBucket
+from iac.buckets.coreweave import CoreweaveIacStateBucket, CoreweavePostgresBackupsBucket
 from iac.buckets.r2 import R2PublicBucket
 from iac.config import CLOUDFLARE_OA_DEV_ZONE_ID
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config_from_dirs
@@ -54,6 +54,12 @@ def main() -> None:
         coreweave_provider=coreweave_provider,
     )
     pulumi.export("iacStateBucket", iac_state.bucket.name)
+
+    postgres_backups = CoreweavePostgresBackupsBucket(
+        "postgres-backups",
+        coreweave_provider=coreweave_provider,
+    )
+    pulumi.export("postgresBackupsBucket", postgres_backups.bucket.name)
 
     public = R2PublicBucket(
         "public-r2",

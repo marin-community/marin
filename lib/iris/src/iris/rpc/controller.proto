@@ -488,6 +488,15 @@ message Controller {
     string session_token = 4;
   }
 
+  message MintOpenBaoTokenRequest {}
+
+  message MintOpenBaoTokenResponse {
+    string openbao_jwt = 1;
+    string openbao_addr = 2;
+    string auth_path = 3;
+    repeated string secret_refs = 4;
+  }
+
   message RegisterEndpointResponse {
     string endpoint_id = 1;
     // Lease granted for this endpoint. The registrant re-registers (renews)
@@ -951,6 +960,8 @@ service ControllerService {
   rpc MintEndpointToken(Controller.MintEndpointTokenRequest) returns (Controller.MintEndpointTokenResponse);
   // Mint short-lived CoreWeave S3 credentials for the verified caller (admin/user/task only).
   rpc MintStorageCredentials(Controller.MintStorageCredentialsRequest) returns (Controller.MintStorageCredentialsResponse);
+  // Mint a short-lived (5m) OpenBao workload-identity JWT for the calling task's job (task role only).
+  rpc MintOpenBaoToken(Controller.MintOpenBaoTokenRequest) returns (Controller.MintOpenBaoTokenResponse);
 
   // Autoscaler
   rpc GetAutoscalerStatus(Controller.GetAutoscalerStatusRequest) returns (Controller.GetAutoscalerStatusResponse);

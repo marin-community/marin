@@ -86,6 +86,9 @@ pub struct VerifiedIdentity {
     /// The job_id which owns this token, or None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
+    /// The attempt a task token is bound to, or None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_uid: Option<String>,
     #[serde(skip)]
     pub endpoint: Option<String>,
     #[serde(skip)]
@@ -132,6 +135,8 @@ struct Claims {
     endpoint: Option<String>,
     #[serde(default)]
     job_id: Option<String>,
+    #[serde(default)]
+    attempt_uid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,6 +466,7 @@ impl NativeVerifier {
                         role: "federation-peer".to_string(),
                         audience: None,
                         job_id: None,
+                        attempt_uid: None,
                         endpoint: None,
                         federation_peer: Some(peer_id.clone()),
                         expires_at: token_data.claims.exp,
@@ -492,6 +498,7 @@ impl NativeVerifier {
             role: claims.role,
             audience: claims.endpoint.clone().filter(|_| proxy_scope),
             job_id: claims.job_id.filter(|_| !proxy_scope),
+            attempt_uid: claims.attempt_uid.filter(|_| !proxy_scope),
             endpoint: claims.endpoint.filter(|_| proxy_scope),
             federation_peer: None,
             expires_at: claims.exp,
@@ -612,6 +619,7 @@ impl IapVerifier {
             },
             audience: None,
             job_id: None,
+            attempt_uid: None,
             endpoint: None,
             federation_peer: None,
             expires_at: claims.exp,
@@ -755,6 +763,7 @@ impl CfAccessVerifier {
                     role,
                     audience: None,
                     job_id: None,
+                    attempt_uid: None,
                     endpoint: None,
                     federation_peer: None,
                     expires_at: claims.exp,
@@ -771,6 +780,7 @@ impl CfAccessVerifier {
                         role: entry.role.clone(),
                         audience: None,
                         job_id: None,
+                        attempt_uid: None,
                         endpoint: None,
                         federation_peer: None,
                         expires_at: claims.exp,
@@ -789,6 +799,7 @@ impl CfAccessVerifier {
                     role,
                     audience: None,
                     job_id: None,
+                    attempt_uid: None,
                     endpoint: None,
                     federation_peer: None,
                     expires_at: claims.exp,

@@ -52,7 +52,7 @@ has an independent image and rollout lifecycle:
 - **`infra/loom-cw`** deploys `loom.oa.dev` on `cw-us-east-02a` with VSO-synced
   OpenBao secrets and isolated DinD sessions.
 - **`infra/grafana/k8s/cw-us-east-02a.yaml`** holds the CoreWeave Kubernetes
-  manifest for Grafana (`grafana.oa.dev`, currently turned down).
+  manifest for Grafana (`grafana.oa.dev`).
 
 Small internal web apps under `infra/marina/apps/` release packages with
 `marina release` rather than adding a new Pulumi project.

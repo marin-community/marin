@@ -580,9 +580,10 @@ class ActorConfig:
     the actor. Use >1 for actors that need to handle concurrent calls, e.g.
     coordinators that block while workers call back.
 
-    `max_restarts` overrides the backend default for automatic actor restarts.
-    Set to 0 for actors that must NOT auto-restart on preemption because they
-    require remote initialization beyond __init__.
+    `max_restarts` overrides the backend default for actor restarts after
+    preemption. Iris applies this per-task limit in `BUILDING` and `RUNNING`.
+    Iris retries preempted `ASSIGNED` tasks even when the limit is 0.
+    Use 0 when the actor requires remote initialization beyond __init__.
 
     `max_task_retries` controls how many times a failed task (or actor
     initialisation) is retried before being marked as permanently failed.
@@ -617,6 +618,7 @@ class EnvironmentConfig:
         pip_packages: Additional pip packages to install
         env_vars: Environment variables to set
         secrets: Explicit credentials delivered as files by the Iris backend.
+        secret_refs: OpenBao KV v2 secret refs fetched by Kubernetes tasks at startup.
         secret_behavior: Forward available client secrets, or use only the explicit map.
         extras: Extra dependency groups for uv (e.g., ["tpu", "eval"])
         setup_scripts: Setup scripts run in order before the command. ``None``
@@ -631,6 +633,7 @@ class EnvironmentConfig:
     pip_packages: Sequence[str] = field(default_factory=list)
     env_vars: dict[str, str] = field(default_factory=dict)
     secrets: dict[str, str] = field(default_factory=dict, repr=False)
+    secret_refs: Sequence[str] = field(default_factory=list)
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT
     extras: Sequence[str] = field(default_factory=list)
     setup_scripts: Sequence[str] | None = None
@@ -652,6 +655,7 @@ def create_environment(
     setup_scripts: Sequence[str] | None = None,
     sync_packages: Sequence[str] | None = None,
     secrets: dict[str, str] | None = None,
+    secret_refs: Sequence[str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
 ) -> EnvironmentConfig:
     """Create an EnvironmentConfig with explicit credential delivery."""
@@ -672,6 +676,7 @@ def create_environment(
         pip_packages=list(pip_packages or []),
         env_vars=merged_env_vars,
         secrets=dict(secrets or {}),
+        secret_refs=list(secret_refs or []),
         secret_behavior=secret_behavior,
         extras=list(extras or []),
         setup_scripts=setup_scripts,

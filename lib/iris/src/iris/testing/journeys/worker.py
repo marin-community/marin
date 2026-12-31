@@ -209,28 +209,31 @@ class WorkerJourney:
         self,
         name: str,
         *,
+        tasks: int = 1,
         cpu_millicores: int = 1000,
         priority_band: int = job_pb2.PRIORITY_BAND_BATCH,
         preemption_retries: int = 1,
+        execution_timeout: float | None = None,
         parent: WorkerJob | None = None,
     ) -> WorkerJob:
         job_name = JobName.from_wire(parent.job_id).child(name) if parent is not None else JobName.root("journey", name)
         entrypoint = job_pb2.RuntimeEntrypoint()
         entrypoint.run_command.argv[:] = ["python", "-c", "pass"]
-        response = self.controller.launch_job(
-            controller_pb2.Controller.LaunchJobRequest(
-                name=job_name.to_wire(),
-                entrypoint=entrypoint,
-                environment=job_pb2.EnvironmentConfig(),
-                resources=job_pb2.ResourceSpecProto(
-                    cpu_millicores=cpu_millicores,
-                    memory_bytes=1024**3,
-                ),
-                replicas=1,
-                max_retries_preemption=preemption_retries,
-                priority_band=priority_band,
-            )
+        request = controller_pb2.Controller.LaunchJobRequest(
+            name=job_name.to_wire(),
+            entrypoint=entrypoint,
+            environment=job_pb2.EnvironmentConfig(),
+            resources=job_pb2.ResourceSpecProto(
+                cpu_millicores=cpu_millicores,
+                memory_bytes=1024**3,
+            ),
+            replicas=tasks,
+            max_retries_preemption=preemption_retries,
+            priority_band=priority_band,
         )
+        if execution_timeout is not None:
+            request.timeout.milliseconds = int(execution_timeout * 1000)
+        response = self.controller.launch_job(request)
         return WorkerJob(response.job_id)
 
     def preempt(self, job: WorkerJob) -> None:

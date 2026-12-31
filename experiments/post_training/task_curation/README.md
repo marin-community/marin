@@ -23,6 +23,23 @@ Snowball and Mochi read the Snowball 100K training lock and the EvalLite
 evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
 includes its run evidence.
 
+## Source collapse
+
+The cross-source duplicate map also decides which sources Atlas folds under a
+canonical parent. `experiments/post_training/task_curation/cross_source_dedup.py`
+attributes every duplicate task to the canonical source that holds it, and
+`taskcompendium.source_fingerprints.collapse_contained_sources` folds a source
+under the owner that holds at least `CONTAINMENT_COLLAPSE_THRESHOLD` (0.95) of
+its tasks, electing one canonical parent per containment component. The fold is
+written to `atlas_v2_duplicate_groups`, the table the catalog already nests rows
+with, so a folded source keeps its own row for provenance and stops counting as
+a separate Available source.
+
+Selection consumes the same map through `DuplicateMapIndex`; bind it with
+`task_selection_step(curated, recipe, duplicate_map=step)`. The rule, the API
+surface, the drift `collapsed_sources` bucket and the operational commands are in
+the [Atlas reference](../../../docs/references/rl-data-atlas.md#collapsed-duplicate-sources).
+
 ## Local conversion loop
 
 From the repository root:
@@ -174,28 +191,23 @@ After publication, run the Atlas loader to refresh Postgres; no inference is rep
 
 ### Harbor compatibility view
 
-```bash
-uv run --with-editable './lib/taskcompendium[pipeline]' python \
-  -m experiments.post_training.task_curation.tasktrove.export \
-  --input-root /tmp/task-curation-pass-1/tasktrove-calendar \
-  --output-root /tmp/curation-harbor/calendar \
-  --grader-image '<registry/image>@sha256:<digest>'
-```
+The published TaskTrove Harbor datasets were lowered from normalized curation
+artifacts by the exporter in [`tasktrove/harbor_export.py`](tasktrove/harbor_export.py);
+`tasktrove/compare.py` reuses its payload assembly to compare releases against
+the pinned source. Lowering writes the legacy 12-column `tasks.parquet` and
+`manifest.json`, preserving source, original archive path, task ID and
+rejection accounting. Hidden tests stay private; oracles go in
+`solution_binary`. Unsupported contracts and reference leaks become explicit
+lowering rejections.
 
-The exporter writes the legacy 12-column `tasks.parquet` and `manifest.json`,
-preserving source, original archive path, task ID and rejection accounting.
-Hidden tests stay private; oracles go in `solution_binary`. Unsupported contracts
-and reference leaks become explicit lowering rejections.
+TaskTrove tasks retain the actor's shared Harbor environment and need no
+separate verifier image; other supported tasks use one. The lowering restores
+source actor recipes and bundles Verifyit.
 
-TaskTrove tasks retain the actor's shared Harbor environment and can omit
-`--grader-image`. Other supported tasks use a separate verifier image.
-Export restores source actor recipes and bundles current Verifyit; use
-`--verifyit-package-root` to select its source package.
-
-Export builds no images and runs no graders. Comparisons cover the emitted
+Lowering builds no images and runs no graders. Comparisons cover the emitted
 recipes, files and execution settings; image tags and build-time downloads
 retain the source's reproducibility limits.
-The exporter does not install Harbor or validate every generated `task.toml`
+The lowering does not install Harbor or validate every generated `task.toml`
 against Harbor's schema. The manifest records this limit. After extracting a
 `task.toml` from `task_binary`, check it with the vendored Harbor runtime:
 
@@ -203,9 +215,6 @@ against Harbor's schema. The manifest records this limit. After extracting a
 uv run --project vendor/harbor --extra runtime --frozen python -c \
   'from pathlib import Path; from harbor_config.models.task.config import TaskConfig; TaskConfig.model_validate_toml(Path("task.toml").read_text())'
 ```
-
-[`harbor_export_step`](tasktrove/export.py) binds this export to a normalized
-artifact. It records a hash of verifier files and configuration in `manifest.json`.
 
 Artifact reuse follows explicit versions. Bump the source recipe version when
 conversion or bundled grader code changes, the affected pipeline stage revision
@@ -349,8 +358,10 @@ uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
   --max-workers 128 --worker-cpu 4 --worker-memory 8g --coordinator-memory 8g
 ```
 
-For optional rewrites, pass the credential to the Iris job with
-`--secret GLM_BULK_TOKEN file:/path/to/glm-key` before `--`.
+For optional rewrites, store `GLM_BULK_TOKEN` in OpenBao
+(`iris --cluster=marin secret put glm --from-file GLM_BULK_TOKEN=/path/to/glm-key`) and
+pass `--secret-behavior isolate --secret-ref secret/tasks/users/me/glm` before `--`
+(or set `IRIS_ENABLE_INSECURE_SECRET=1` when using legacy `--secret`).
 The driver prints the final artifact `root` and `paths`; the Atlas manifest is
 `<root>/release.json` after publication. It checks source-manifest hashes before
 processing. The default `--representation direct` skips model rewrites. For rewrite

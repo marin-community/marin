@@ -35,10 +35,6 @@ provisioning:
       hostname: iris-cw-us-west-04a.oa.dev
       target: iris-cw-us-west-04a.208261-marin.coreweave.app
     rbac: { service_account: iris-controller }
-    loom_session_rbac:
-      usernames:
-        - cwtoken-uhBSRqWXRtyV7WWciRtYr-loom-token
-        - cwtoken-umHabiNiEWJbDFZqyTwbP-ops-loom-token
 
 # Request auth. trusted_cidrs is restricted to loopback (kubectl port-forward);
 # in-cluster task pods never gain implicit admin access and must present a bearer.
@@ -53,6 +49,13 @@ auth:
       -----END PUBLIC KEY-----
   allowed_submitters:
     - "*@openathena.ai"
+  openbao_api_addr: https://openbao.oa.dev
+  # Smoke/CI cluster is isolated from production `research` team secrets and user
+  # secrets; OpenBao's `iris-jwt-cw-us-west-04a` mount grants only `smoke` team
+  # secrets and `secret/tasks/users/<email>/smoke/*`.
+  secret_group_members:
+    smoke:
+      - "*@openathena.ai"
 
 platform:
   label_prefix: iris-ci

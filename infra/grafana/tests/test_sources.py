@@ -223,76 +223,6 @@ def test_finelog_ed25519_auth_mints_verifiable_jwt_and_rejects_bad_pem():
 # --- IrisSource ------------------------------------------------------------
 
 
-def test_job_counts_splits_inflight_from_terminal_and_names_states():
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path.endswith("/ExecuteRawQuery")
-        return httpx.Response(
-            200,
-            json={
-                "columns": [{"name": "state", "type": "integer"}, {"name": "n", "type": "integer"}],
-                "rows": ["[3, 5]", "[4, 10]", "[6, 2]", "[99, 1]"],
-            },
-        )
-
-    assert _iris(handler).job_counts() == [
-        {"bucket": "inflight", "state": "running", "count": 5},
-        {"bucket": "last24h", "state": "succeeded", "count": 10},
-        {"bucket": "last24h", "state": "killed", "count": 2},
-        {"bucket": "last24h", "state": "state_99", "count": 1},
-    ]
-
-
-def test_workers_aggregates_healthy_only_per_region():
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "hasMore": False,
-                "workers": [
-                    {
-                        "healthy": True,
-                        "metadata": {
-                            "cpuCount": 4,
-                            "memoryBytes": "100",
-                            "device": {"tpu": {"count": 8}},
-                            "attributes": {"region": {"stringValue": "us-east5"}},
-                        },
-                    },
-                    {
-                        "healthy": True,
-                        "metadata": {"cpuCount": 2, "attributes": {"region": {"stringValue": "us-east5"}}},
-                    },
-                    {"healthy": False, "metadata": {"attributes": {"region": {"stringValue": "us-east5"}}}},
-                    {"healthy": True, "metadata": {"cpuCount": 1}},  # no region -> unknown
-                ],
-            },
-        )
-
-    assert _iris(handler).workers() == [
-        {"region": "unknown", "healthy": 1, "cpu_millicores": 1000, "memory_bytes": 0, "tpu_chips": 0},
-        {"region": "us-east5", "healthy": 2, "cpu_millicores": 6000, "memory_bytes": 100, "tpu_chips": 8},
-    ]
-
-
-def test_workers_follows_pagination():
-    pages = [
-        {"hasMore": True, "workers": [{"healthy": True, "metadata": {"attributes": {"region": {"stringValue": "a"}}}}]},
-        {
-            "hasMore": False,
-            "workers": [{"healthy": True, "metadata": {"attributes": {"region": {"stringValue": "b"}}}}],
-        },
-    ]
-    seen_offsets = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_offsets.append(json.loads(request.content)["query"]["offset"])
-        return httpx.Response(200, json=pages[len(seen_offsets) - 1])
-
-    regions = {row["region"] for row in _iris(handler).workers()}
-    assert regions == {"a", "b"}
-    assert seen_offsets == [0, 1]
-
-
 def test_health_reports_reachable_with_latency():
     result = _iris(lambda request: httpx.Response(200, json={})).health()
     assert result[0]["reachable"] is True
@@ -340,7 +270,7 @@ def test_peers_reports_controller_heartbeat_reachability():
 
 def test_controller_non_200_raises_upstream_error():
     with pytest.raises(UpstreamError) as excinfo:
-        _iris(lambda request: httpx.Response(503)).job_counts()
+        _iris(lambda request: httpx.Response(503)).peers()
     assert excinfo.value.source == "iris"
     assert excinfo.value.status_code == 502
 
@@ -994,11 +924,6 @@ class _FakeIris:
     def target(self):
         return self._target
 
-    def job_counts(self):
-        if self._raises:
-            raise self._raises
-        return self._rows
-
     def peers(self):
         if self._raises:
             raise self._raises
@@ -1012,11 +937,6 @@ def _app(iris_source, github_source: GithubSource | None = None) -> TestClient:
     )
 
 
-def test_iris_endpoint_returns_rows():
-    client = _app(_FakeIris(TARGET, rows=[{"bucket": "inflight", "state": "running", "count": 3}]))
-    assert client.get("/iris/marin/job_counts").json() == [{"bucket": "inflight", "state": "running", "count": 3}]
-
-
 def test_iris_peers_endpoint_returns_heartbeat_rows():
     rows = [{"peer": "cw-a", "state": "unreachable", "value": 1}]
     assert _app(_FakeIris(TARGET, rows=rows)).get("/iris/marin/peers").json() == rows
@@ -1024,13 +944,13 @@ def test_iris_peers_endpoint_returns_heartbeat_rows():
 
 def test_dead_controller_fails_loud_not_empty():
     client = _app(_FakeIris(TARGET, raises=UpstreamError("iris", "controller unreachable", status_code=504)))
-    resp = client.get("/iris/marin/job_counts")
+    resp = client.get("/iris/marin/peers")
     assert resp.status_code == 504
     assert resp.json()["source"] == "iris"
 
 
 def test_unknown_cluster_on_iris_route_is_400():
-    assert _app(_FakeIris(TARGET)).get("/iris/nope/job_counts").status_code == 400
+    assert _app(_FakeIris(TARGET)).get("/iris/nope/peers").status_code == 400
 
 
 def test_nightlies_endpoint_returns_linked_long_cells():

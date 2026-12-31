@@ -28,6 +28,7 @@
       "license": "unverified",
       "rows": 5608,
       "sha256": "ae53e7a3678a3ef05c5364834644d8eefb5bdc258f78f3b4c4d316fa956a0192",
+      "source_id": "princeton-nlp:SWE-bench_Verified",
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/swe-verified-task-spec-setup/2026.11.19.1/agentic-train.parquet",
       "version": "2026.11.19.1"
     }
@@ -42,11 +43,11 @@
     "MarinSkyRL:nemotron_ultra_rlvr1/ultra_sft_step3200_structured_outputs_v2": 2079,
     "MarinSkyRL:openscience": 20790,
     "MarinSkyRL:reasoning_gym": 20800,
+    "princeton-nlp:SWE-bench_Verified": 5608,
     "SnowballV01:structure-closure": 11634,
     "Task Trove:laion__nemotron-gym-agent-calendar-v2": 2699,
     "Task Trove:laion__nemotron-gym-instruction-following-calendar-v3": 5673,
-    "Task Trove:laion__nemotron-gym-instruction-following-structured-v3": 9008,
-    "s3://marin-us-east-02a/marin/rl-data/inputs/swe-verified-task-spec-setup/2026.11.19.1/agentic-train.parquet": 5608
+    "Task Trove:laion__nemotron-gym-instruction-following-structured-v3": 9008
   },
   "sources": {
     "MarinSkyRL:eurus2_code": "nonagentic",

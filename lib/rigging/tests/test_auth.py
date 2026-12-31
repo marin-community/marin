@@ -21,6 +21,7 @@ from rigging.auth import (
     CF_ACCESS_CLIENT_SECRET_ENV,
     CF_ACCESS_CLIENT_SECRET_HEADER,
     CF_ACCESS_TOKEN_HEADER,
+    FINELOG_JWT_AUDIENCE,
     BearerTokenInjector,
     CfAccessLoginRequired,
     CfAccessServiceTokenInjector,
@@ -32,7 +33,9 @@ from rigging.auth import (
     IapRefreshTokenProvider,
     IapServiceAccountTokenProvider,
     RefreshingTokenProvider,
+    finelog_token_provider,
 )
+from rigging.token_authority import JwksVerifier, JwtSigner, generate_ed25519_keypair, signing_key_from_private_pem
 
 
 class FakeProvider:
@@ -234,7 +237,7 @@ def test_iap_id_token_provider_mints_from_wif_external_account_adc(monkeypatch):
             "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
             "token_url": "https://sts.googleapis.com/v1/token",
             "service_account_impersonation_url": (
-                "https://iamcredentials.googleapis.com/v1/" f"projects/-/serviceAccounts/{sa_email}:generateAccessToken"
+                f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{sa_email}:generateAccessToken"
             ),
             "credential_source": {"file": "/tmp/oidc-token.txt"},
         }
@@ -482,3 +485,57 @@ def test_cf_access_service_token_injector_attaches_headers_from_secrets(monkeypa
         CF_ACCESS_CLIENT_ID_HEADER: "svc-id",
         CF_ACCESS_CLIENT_SECRET_HEADER: "svc-secret",
     }
+
+
+def test_finelog_token_provider_mints_caches_and_refreshes_ed25519_jwt(monkeypatch):
+    keypair = generate_ed25519_keypair()
+    signer = JwtSigner(signing_key_from_private_pem(keypair.private_pem), issuer="marina")
+
+    with pytest.raises(ValueError, match="subject"):
+        finelog_token_provider(signer, "")
+
+    now = [1_700_000_000.0]
+    monkeypatch.setattr("rigging.token_authority.time.time", lambda: now[0])
+
+    provider = finelog_token_provider(signer, "marina-sub", ttl_seconds=300, refresh_margin=60, now=lambda: now[0])
+    first = provider.get_token()
+    now[0] += 100.0
+    assert provider.get_token() == first
+
+    header = jwt.get_unverified_header(first)
+    assert header["alg"] == "EdDSA"
+    assert header["kid"] == keypair.kid
+    claims = jwt.decode(
+        first,
+        keypair.public_pem,
+        algorithms=["EdDSA"],
+        audience=FINELOG_JWT_AUDIENCE,
+        options={"verify_exp": False},
+    )
+    assert claims["iss"] == "marina"
+    assert claims["sub"] == "marina-sub"
+    assert claims["aud"] == FINELOG_JWT_AUDIENCE
+
+    now[0] += 150.0  # t + 250s >= exp (t + 300s) - margin (60s)
+    second = provider.get_token()
+    assert second != first
+    second_claims = jwt.decode(
+        second,
+        keypair.public_pem,
+        algorithms=["EdDSA"],
+        audience=FINELOG_JWT_AUDIENCE,
+        options={"verify_exp": False},
+    )
+    assert second_claims["exp"] > claims["exp"]
+
+    # Real wall-clock verification via JwksVerifier.
+    monkeypatch.undo()
+    live_provider = finelog_token_provider(signer, "marina-live")
+    verifier = JwksVerifier(
+        issuers={"marina": [keypair.public_pem]},
+        expected_audiences=frozenset({FINELOG_JWT_AUDIENCE}),
+    )
+    verified = verifier.verify(live_provider.get_token())
+    assert verified.iss == "marina"
+    assert verified.sub == "marina-live"
+    assert verified.aud == FINELOG_JWT_AUDIENCE

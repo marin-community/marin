@@ -16,6 +16,7 @@ KEY_LIKE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Z
 _CLASSIC_GITHUB_PAT_RE = re.compile(r"(?<![A-Za-z0-9_-])ghp_[A-Za-z0-9]{36,}(?![A-Za-z0-9_-])")
 PREFIXED_SECRET_RE = re.compile(
     _CLASSIC_GITHUB_PAT_RE.pattern + r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|(?<![A-Za-z0-9_.-])[sbr]\.[A-Za-z0-9]{24,}(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_-])(?:"
     r"sk-[A-Za-z0-9_-]{20,}"
     r"|AKIA[0-9A-Z]{16}"
@@ -26,6 +27,7 @@ PREFIXED_SECRET_RE = re.compile(
     r"|api_org_[A-Za-z]{34}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|hv[sbr]\.[A-Za-z0-9._-]{16,}"
     r")(?![A-Za-z0-9_-])"
 )
 _GITHUB_CREDENTIAL_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_PAT", "GITHUB_PAT"})
@@ -201,16 +203,14 @@ def _redact_key_like_match(match: re.Match[str]) -> str:
 
 
 def redact_string(value: str) -> str:
-    redacted = PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
+    redacted = redact_prefixed_secrets(value)
     return KEY_LIKE_RE.sub(_redact_key_like_match, redacted)
 
 
-def _redact_string_prefix_only(value: str) -> str:
-    """Strip prefixed secrets only; skip the entropy heuristic.
+def redact_prefixed_secrets(value: str) -> str:
+    """Apply prefix-based redaction to diagnostics and safe identifier values.
 
-    Used for string values under safe identifier keys, where the entropy
-    heuristic produces false positives on legitimate identifiers (job paths,
-    hostnames, etc.).
+    The entropy heuristic can mistake long paths, hostnames, or URLs for secrets.
     """
     return PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
 
@@ -225,7 +225,7 @@ def _redact_under_safe_key(value: object) -> object:
     payload, not to arbitrary nested structures.
     """
     if isinstance(value, str):
-        return _redact_string_prefix_only(value)
+        return redact_prefixed_secrets(value)
     if isinstance(value, list):
         return [_redact_under_safe_key(child) for child in value]
     if isinstance(value, tuple):

@@ -65,7 +65,7 @@ def config(tmp_path, monkeypatch):
 
 
 def test_native_storage_file_authenticates_bucket_routing_and_boto(config, tmp_path, monkeypatch):
-    values = {"CW_KEY_ID": "storage-id", "CW_KEY_SECRET": "storage-secret"}
+    values = {"CW_KEY_ID": "storage-id", "CW_KEY_SECRET": "storage-secret", "CW_SESSION_TOKEN": "storage-session"}
     for name, value in secret_file_contents(values, directory=tmp_path).items():
         (tmp_path / name).write_text(value)
     for name, value in secret_file_environment(values, directory=tmp_path).items():
@@ -79,7 +79,27 @@ def test_native_storage_file_authenticates_bucket_routing_and_boto(config, tmp_p
     native = botocore.session.get_session().get_credentials().get_frozen_credentials()
     assert (filesystem.key, filesystem.secret) == (None, None)
     assert s3_credentials(StoreType.COREWEAVE) == ("storage-id", "storage-secret")
-    assert (native.access_key, native.secret_key) == ("storage-id", "storage-secret")
+    assert (native.access_key, native.secret_key, native.token) == ("storage-id", "storage-secret", "storage-session")
+
+
+def test_shared_profile_session_token_reaches_polars_and_s3fs(config, tmp_path, monkeypatch):
+    profile = tmp_path / "credentials"
+    profile.write_text(
+        "[default]\naws_access_key_id = id\naws_secret_access_key = secret\naws_session_token = session\n"
+    )
+    monkeypatch.delenv("CW_KEY_ID")
+    monkeypatch.delenv("CW_KEY_SECRET")
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(profile))
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    url = "s3://marin-cw/data/run.parquet"
+    assert polars_s3_storage_options(url) == {
+        "aws_access_key_id": "id",
+        "aws_secret_access_key": "secret",
+        "aws_session_token": "session",
+    }
+    filesystem, _ = filesystem_for(url)
+    assert filesystem.token == "session"
 
 
 def test_each_bucket_routes_to_its_own_backend(config, tmp_path):
@@ -238,7 +258,9 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
             )
         )
         helper = secrets_dir / "helper.py"
-        helper.write_text(f"from pathlib import Path\nprint(Path({str(creds_json)!r}).read_text())\n")
+        # The SDK can execute the helper only after the first filesystem lookup.
+        (secrets_dir / "CW_KEY_ID").write_text("launch-key")
+        (secrets_dir / "CW_KEY_SECRET").write_text("launch-secret")
         aws_creds = secrets_dir / AWS_CREDENTIALS_FILENAME
         aws_creds.write_text(f"[default]\ncredential_process = {sys.executable} {helper}\n")
 
@@ -258,6 +280,13 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         s3fs.S3FileSystem.clear_instance_cache()
 
         fs, path = filesystem_for("s3://marin-cw/data/shard.bin")
+        runs = tmp_path / "helper-runs"
+        helper.write_text(
+            "from pathlib import Path\n"
+            f"with Path({str(runs)!r}).open('a') as log:\n"
+            "    log.write('run\\n')\n"
+            f"print(Path({str(creds_json)!r}).read_text())\n"
+        )
         boto_client = botocore.session.get_session().create_client(
             "s3",
             endpoint_url=f"http://127.0.0.1:{port}",
@@ -278,6 +307,7 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
                     "Version": 1,
                     "AccessKeyId": "AKIA_ROTATE_V2",
                     "SecretAccessKey": "SECRET_ROTATE_V2",
+                    "SessionToken": "SESSION_V2",
                     "Expiration": later,
                 }
             )
@@ -289,7 +319,15 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         assert "Credential=AKIA_ROTATE_V2/" in auth_headers[-1]
         boto_client.head_object(Bucket="marin-cw", Key="data/shard.bin")
         assert "Credential=AKIA_ROTATE_V2/" in auth_headers[-1]
-        assert polars_s3_storage_options("s3://marin-cw/data/shard.parquet")["aws_access_key_id"] == "AKIA_ROTATE_V2"
+        # The first scan must refresh V1. Later scans must reuse V2.
+        runs.write_text("")
+        for shard in range(50):
+            assert polars_s3_storage_options(f"s3://marin-cw/data/{shard}.parquet") == {
+                "aws_access_key_id": "AKIA_ROTATE_V2",
+                "aws_secret_access_key": "SECRET_ROTATE_V2",
+                "aws_session_token": "SESSION_V2",
+            }
+        assert len(runs.read_text().splitlines()) == 1
     finally:
         server.shutdown()
         s3fs.S3FileSystem.clear_instance_cache()
