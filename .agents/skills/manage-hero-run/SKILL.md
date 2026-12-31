@@ -54,6 +54,9 @@ Resolve the launch blockers first:
 Before launching, print and validate:
 
 - Exact command line, with secrets scrubbed.
+- [Job tags](../use-iris/references/job-tags.md) on the root job. Use `--tracking-category pre-training`
+  for base or MoE training. If the experiment has an issue, pass it with `--tracking-gh-issue`.
+  Children inherit each unset tag from their parent. A Grug training job sets its category to `training` and inherits the issue.
 - Source git SHA for this launched instance. Avoid dirty trees unless the user explicitly wants one; if dirty is approved, log the diff or patch identity.
 - Pinned durable output root. Mutable and development runs must use a caller-owned
   `users/<username>/...` path below `MARIN_PREFIX`; do not write run data below a cluster's
