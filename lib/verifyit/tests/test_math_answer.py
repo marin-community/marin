@@ -1019,3 +1019,10 @@ def test_strict_final_math_claims_through_the_public_grader(tmp_path, expected, 
     config.write_text(render_spec(spec))
     assert run(config, tmp_path).reward == reward
     assert grade_candidate(spec, reply, {}).reward == reward
+
+
+def test_final_math_answer_exposes_the_expression_in_a_displayed_equation():
+    spec = MathSpec("1/2", reject_conflicting_boxes=True)
+    text = r"\[x = \frac{1}{2}\]"
+    assert grade_math.final_math_answer(spec, text) == r"\frac{1}{2}"
+    assert grade_math.grade_math_text_candidate(spec, text).reward == 1

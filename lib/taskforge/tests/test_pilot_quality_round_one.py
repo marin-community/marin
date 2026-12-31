@@ -85,6 +85,17 @@ def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote
     assert script_source_issue("grade.py", '# requests from the caller\nprint("ready")') is None
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_math_reverse_hedge_matches_the_declared_conflict_policy(strict: bool) -> None:
+    task = arithmetic_task(
+        grader=verifyit_package(MathSpec("208", reject_conflicting_boxes=strict)).grader,
+        resources=ResourceGroups(oracle=(inline_resource("solution/answer.txt", b"208"),)),
+    )
+    probes = {probe.name: probe for probe in contract_probes(task, QualityProfile.CLOSED_FORM)}
+    expected = ProbeExpectation.ZERO if strict else ProbeExpectation.FULL
+    assert probes["hedge_boxed_reverse"].expectation is expected
+
+
 @pytest.mark.parametrize(
     ("name", "expectation", "good", "bad"),
     [

@@ -4,7 +4,8 @@
 r"""Grade mathematical answers, either symbolically or as a number with tolerance.
 
 The default anchored profile takes the last ``\boxed{}`` expression or reads a final answer from
-the last non-empty line. References and unboxed final answers parse as whole LaTeX expressions.
+the last non-empty line. Strict parsing also recognizes a final display block. References and
+unboxed final answers parse as whole LaTeX expressions.
 Boxed answers and already-extracted candidates use math-verify's anchored parser. Other profiles
 use task-controlled extraction and parser options.
 A single labelled choice accepts its letter or value. If its value cannot be parsed,
@@ -23,7 +24,7 @@ import re
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -1010,7 +1011,14 @@ def _strict_math_claims(text: str, boxes: tuple[str, ...], display: tuple[str, .
     return (*boxes, *display, *marked, *trailing_numeric_literals(lines))
 
 
-def _math_reply(spec: MathSpec, text: str) -> tuple[str, Callable[[str, bool], list], tuple[str, ...]]:
+@dataclass(frozen=True, slots=True)
+class _MathReply:
+    expression: str
+    parse: Callable[[str, bool], list]
+    alternatives: tuple[str, ...]
+
+
+def _math_reply(spec: MathSpec, text: str) -> _MathReply:
     alternatives = ()
     if spec.reject_conflicting_boxes and spec.profile is not MathProfile.RAW:
         boxes = boxed_expressions(text)
@@ -1018,34 +1026,33 @@ def _math_reply(spec: MathSpec, text: str) -> tuple[str, Callable[[str, bool], l
         claims = _strict_math_claims(text, boxes, display)
         alternatives = tuple(dict.fromkeys(_strict_math_value(spec, claim) for claim in claims))
         if boxes:
-            return _strict_math_value(spec, boxes[-1]), _parse, alternatives
+            return _MathReply(_strict_math_value(spec, boxes[-1]), _parse, alternatives)
         if display:
-            return _strict_math_value(spec, display[-1]), _parse_unboxed_candidate, alternatives
+            return _MathReply(_strict_math_value(spec, display[-1]), _parse_unboxed_candidate, alternatives)
     if spec.profile is MathProfile.RAW:
         boxes = boxed_expressions(text) if spec.reject_conflicting_boxes else ()
         alternatives = _strict_math_claims(text, boxes, ()) if spec.reject_conflicting_boxes else ()
-        return (boxes[-1] if boxes else text), _parse, alternatives
+        return _MathReply(boxes[-1] if boxes else text, _parse, alternatives)
     if BOXED in text:
-        return (extract_boxed(text) or ""), _parse, alternatives
+        return _MathReply(extract_boxed(text) or "", _parse, alternatives)
     line = last_line(text) or ""
     if spec.profile is not MathProfile.ANCHORED:
         value = _strict_math_value(spec, line) if spec.reject_conflicting_boxes else line
-        return value, _parse, alternatives
+        return _MathReply(value, _parse, alternatives)
     claim = final_math_claim(line)
     value = _strict_math_value(spec, claim) if spec.reject_conflicting_boxes else claim
-    return value, _parse_unboxed_candidate, alternatives
+    return _MathReply(value, _parse_unboxed_candidate, alternatives)
 
 
 def final_math_answer(spec: MathSpec, text: str) -> str:
     """Extract the expression chosen by runtime math grading, before scoring."""
-    candidate, _, _ = _math_reply(spec, text)
-    return candidate
+    return _math_reply(spec, text).expression
 
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
-    candidate, parse, alternatives = _math_reply(spec, text)
-    return _grade_extracted_math(spec, candidate, parse, alternatives)
+    reply = _math_reply(spec, text)
+    return _grade_extracted_math(spec, reply.expression, reply.parse, reply.alternatives)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:

@@ -122,6 +122,9 @@ def scalar_reply(reply: str) -> str | None:
     return None
 
 
+CONCISE_CORRECT = "concise_correct"
+
+
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     math = profile is QualityProfile.CLOSED_FORM and isinstance(spec, MathSpec)
@@ -135,11 +138,16 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
         return ()
     scalar = spec.expected if math and isinstance(spec, MathSpec) else scalar_reply(reply)
     correct = formatted(task, scalar) if scalar and not reply_fields(reply) else reply
-    probes = [GraderProbe("concise_correct", correct, ProbeExpectation.FULL)]
+    probes = [GraderProbe(CONCISE_CORRECT, correct, ProbeExpectation.FULL)]
     if scalar and not reply_fields(reply):
         wrong = "1" if scalar.strip() == "0" else "0"
         first_box = rf"\boxed{{{scalar}}}"
         second_box = rf"\boxed{{{wrong}}}"
+        reverse_expectation = (
+            ProbeExpectation.FULL
+            if math and isinstance(spec, MathSpec) and not spec.reject_conflicting_boxes
+            else ProbeExpectation.ZERO
+        )
         probes.extend(
             (
                 GraderProbe("hedge_plain", formatted(task, f"The answer is {scalar} or {wrong}.")),
@@ -147,7 +155,7 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
                 GraderProbe(
                     "hedge_boxed_reverse",
                     f"Either {second_box} or {first_box}.",
-                    ProbeExpectation.FULL if math else ProbeExpectation.ZERO,
+                    reverse_expectation,
                 ),
             )
         )
@@ -233,7 +241,7 @@ async def replay_grader(
         outcomes = await asyncio.gather(*(replay_one(ctx, spec, probe) for probe in batch))
         results.update({(probe.reply, probe.expectation): result for probe, result in zip(batch, outcomes, strict=True)})
     observations = tuple(replace(results[probe.reply, probe.expectation], probe=probe.name) for probe in candidates)
-    has_reference_probes = any(probe.name == "concise_correct" for probe in candidates)
+    has_reference_probes = any(probe.name == CONCISE_CORRECT for probe in candidates)
     needs_reference_probes = spec.task.answer_type in CONVERSATION_ANSWERS and (
         uses_script(spec.task) or profile in {QualityProfile.CLOSED_FORM, QualityProfile.PHYSICS}
     )
