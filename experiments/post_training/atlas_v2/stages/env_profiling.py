@@ -242,6 +242,33 @@ class SandboxProbe(Protocol):
     def probe(self, request: ProbeRequest) -> ProbeOutcome: ...
 
 
+def sandbox_snapshot_names(request: ProbeRequest) -> tuple[str, ...]:
+    """The Daytona account snapshots a probe of this request boots, for image-backed machines only.
+
+    Daytona builds each distinct (image, cpus, memory, disk) into a named snapshot that persists
+    against the account's quota, so a grid search mints one per probed point. Naming them here lets
+    a backfill delete exactly the snapshots it created and nothing else.
+    """
+    from shellbox.backends.daytona.snapshot import snapshot_request_for_spec  # noqa: PLC0415
+    from shellbox.machine import UnsupportedMachineSpec  # noqa: PLC0415
+    from shellbox.requirements import machine_spec  # noqa: PLC0415
+
+    names: set[str] = set()
+    for task in request.tasks:
+        spec = embedded_taskcompendium_spec(task)
+        if spec is None:
+            continue
+        for role in SandboxRole:
+            environment = sandbox_environment(spec, role)
+            if environment is None or not image_backed(environment):
+                continue
+            try:
+                names.add(snapshot_request_for_spec(machine_spec(environment)).name)
+            except UnsupportedMachineSpec:
+                continue
+    return tuple(sorted(names))
+
+
 @dataclass(frozen=True)
 class ProfileAttempt:
     """One probed grid point of one role."""
