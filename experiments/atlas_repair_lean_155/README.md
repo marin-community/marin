@@ -15,6 +15,7 @@ CPU job step, and each writes its evidence to object storage.
 | `cohort_audit.py` | Compile every reference of a pinned published cohort (`open-athena/seed155-*`), with each task's source evidence. |
 | `dispositions.py` | Join the pool-row and cohort verdicts into one disposition per key: ready, rebuild, no grader, source defect, or unmatched. |
 | `rollout_evidence.py` | Read the recorded rollouts of the cohorts: who graded what, and the grader's reason when a grade failed. |
+| `live_evidence.py` | Read the campaign's per-key evidence parquet: each pool key's outcome and the harness's recorded error. |
 | `show_report.py` | Print part of a written report from an in-region job, so evidence never has to be copied to a workstation. |
 
 The audits answer one question: is the fault in the frozen reference (the source),
