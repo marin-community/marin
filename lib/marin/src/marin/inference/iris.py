@@ -258,6 +258,7 @@ class IrisServiceConfig:
             iris=self.iris,
             instances=self.instances,
             broker=self.broker,
+            audio=self.audio,
         )
 
 

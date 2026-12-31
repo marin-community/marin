@@ -668,8 +668,11 @@ class IrisConfig:
             raise ValueError("Each inference instance must use exactly one Iris task")
         device = self.worker_resources.device
         if geometry is not None:
-            if self.worker_resources.replicas != geometry.task_count:
-                raise ValueError("worker resource replicas must equal serving geometry task_count")
+            if self.worker_resources.replicas not in (geometry.task_count, geometry.task_count + 1):
+                raise ValueError(
+                    "worker resource replicas must equal serving geometry task_count "
+                    "(or task_count + 1 with dedicated audio)"
+                )
             if not isinstance(device, GpuConfig) or device.count != geometry.gpus_per_task:
                 raise ValueError("serving geometry requires matching GPU resources per task")
         if isinstance(device, CpuConfig):
@@ -705,6 +708,13 @@ class RemoteInferenceConfig:
             if self.model.object_store_load_mode is not ObjectStoreLoadMode.STREAM:
                 raise ValueError("multi-host TPU serving requires shared weights with stream loading")
         geometry = self.iris.serving_geometry
+        if geometry is not None and isinstance(resources, ResourceConfig):
+            expected_replicas = geometry.task_count + (1 if (self.audio and self.audio.dedicated_task) else 0)
+            if resources.replicas != expected_replicas:
+                raise ValueError(
+                    f"worker resource replicas ({resources.replicas}) must equal "
+                    f"expected task count ({expected_replicas})"
+                )
         session_routing = isinstance(self.engine, VllmEngineConfig) and self.engine.router is not None
         if (
             geometry is not None
