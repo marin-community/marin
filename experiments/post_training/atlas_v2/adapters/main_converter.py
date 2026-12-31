@@ -220,14 +220,14 @@ def convert_raw_rows_with_main_recipe(
         inputs={name: raw_dir for name in declared_inputs} if raw_dir is not None else {},
         grader_environment=grader_environment,
     )
-    select_fn = recipe.dataset.select if recipe.dataset is not None else None
-    decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
+    select_fn = getattr(recipe.dataset, "select", None) if recipe.dataset is not None else None
+    decode_fn = getattr(recipe.dataset, "decode", None) if recipe.dataset is not None else None
 
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
     golden_control = recipe.controls.golden if recipe.controls is not None else None
 
-    read_fn = recipe.dataset.read if recipe.dataset is not None else None
+    read_fn = getattr(recipe.dataset, "read", None) if recipe.dataset is not None else None
     if read_fn is not None:
         if raw_dir is None:
             raise ValueError(f"Source {source.info.id!r} declares a read over its archived files, not raw rows")
