@@ -350,11 +350,13 @@ class CappedControlExecutor:
         max_sandboxes: int,
         prepare: Callable[[TaskSpec], TaskSpec] | None = None,
         chunk_size: int | None = None,
+        only_tasks: frozenset[str] = frozenset(),
     ) -> None:
         self._inner = inner
         self._cap = max_sandboxes
         self._prepare = prepare
         self._chunk_size = chunk_size
+        self._only_tasks = only_tasks
 
     def run_controls(
         self,
@@ -365,6 +367,10 @@ class CappedControlExecutor:
         control_mode: Any,
         max_concurrency: int,
     ) -> Any:
+        if self._only_tasks:
+            wanted = {task.task_id for task in tasks} & set(self._only_tasks)
+            tasks = [task for task in tasks if task.task_id in wanted]
+            print(f"[controls] restricted to {len(tasks)} tasks: {sorted(wanted)}", flush=True)
         if self._prepare is not None:
             tasks = [self._prepare(task) for task in tasks]
         chunk = self._chunk_size or max(1, self._cap)
@@ -428,6 +434,7 @@ def production_deps(
     with_probe: bool,
     packages: int,
     context_limit_mb: float,
+    only_controls: tuple[str, ...] = (),
 ) -> PerSourceDeps:
     """Wire the production boundaries for one source, as ``atlas_v2.iris_worker`` does."""
     chat_client = OpenAIChatClient(
@@ -463,7 +470,12 @@ def production_deps(
         open_machines=control_context,
         judge_connection=JudgeConnection(LLM_BASE_URL, require_secret("TOGETHER_API_KEY"), default_model=MODEL_ID),
     )
-    capped_executor = CappedControlExecutor(control_executor, max_sandboxes=max_sandboxes, prepare=prepare)
+    capped_executor = CappedControlExecutor(
+        control_executor,
+        max_sandboxes=max_sandboxes,
+        prepare=prepare,
+        only_tasks=frozenset(only_controls),
+    )
     return PerSourceDeps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(raw),
@@ -505,6 +517,12 @@ def production_deps(
 @click.option("--no-start-probes", is_flag=True, help="Skip the Stage 5 live start probe.")
 @click.option("--packages", default=0, show_default=True, type=int, help="Stage only the first N packages; 0 stages all.")
 @click.option(
+    "--only-control",
+    "only_controls",
+    multiple=True,
+    help="Restrict the control sample to these task ids; repeat for each.",
+)
+@click.option(
     "--context-limit-mb",
     default=0.0,
     show_default=True,
@@ -525,6 +543,7 @@ def main(
     no_start_probes: bool,
     packages: int,
     context_limit_mb: float,
+    only_controls: tuple[str, ...],
 ) -> None:
     """Run one phase and record the run catalog and its status under ``results_prefix``."""
     local_dir = Path(tempfile.mkdtemp(prefix="programgym-wave-"))
@@ -558,6 +577,7 @@ def main(
         with_probe=not no_probe,
         packages=packages,
         context_limit_mb=context_limit_mb,
+        only_controls=only_controls,
     )
     if no_start_probes:
         deps = replace(deps, start_prober=None)
