@@ -36,6 +36,10 @@ class CustomGradientAccumulation(eqx.Module):
         """Combines state produced by two gradient evaluations."""
         raise NotImplementedError
 
+    def apply_overwrite(self, other: Self) -> Self:
+        """Apply gradient-carried state to the persisted state."""
+        return other
+
 
 def partition_for_grad_overwrite(grad: T) -> tuple[T, T]:
     """Separate state replaced by gradients from parameters managed by the optimizer."""
@@ -80,6 +84,8 @@ def apply_updates(tree, updates, overwrites):
 
     def _apply_update(tree, update, overwrite):
         if overwrite is not None:
+            if isinstance(tree, CustomGradientAccumulation):
+                return tree.apply_overwrite(overwrite)
             return overwrite
         if update is None:
             return tree

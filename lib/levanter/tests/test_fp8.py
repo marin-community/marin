@@ -16,7 +16,7 @@ from chex import assert_trees_all_close
 import haliax as hax
 from levanter.kernels.fp8 import compute_scale, fp8_scaled_dot_general
 from haliax.nn import Linear
-from levanter.gradients import apply_updates, partition_for_grad_overwrite
+from levanter.gradients import accumulate_gradients, apply_updates, partition_for_grad_overwrite
 from levanter.quantization import (
     Fp8DotGeneralOp,
     QuantizationConfig,
@@ -310,6 +310,29 @@ def test_fp8_forward_matches_reference_under_nonunit_scales():
     ref = lhs @ rhs
     rel = np.linalg.norm(np.asarray(y) - ref) / np.linalg.norm(ref)
     assert rel < 0.1, f"forward rel err {rel} too large"
+
+
+def test_inactive_fp8_layers_keep_state_across_microbatches():
+    op = dataclasses.replace(
+        Fp8DotGeneralOp.init(amax_history_length=4),
+        input_amax_history=jnp.array([2.0, 1.0, 3.0, 4.0]),
+    )
+    layers = jax.tree.map(lambda value: jnp.stack([value, value]), op)
+
+    def loss(states, inputs):
+        # The second projection is bypassed for both microbatches.
+        first = jax.tree.map(lambda value: value[0], states)
+        return jnp.sum(first(inputs, inputs, (((1,), (0,)), ((), ()))))
+
+    active = eqx.filter_grad(loss)(layers, jnp.zeros((4, 4)))
+    inactive = jax.tree.map(jnp.zeros_like, active)
+    for gradient in (active, accumulate_gradients(active, inactive), accumulate_gradients(inactive, active)):
+        updated = apply_updates(layers, None, gradient)
+        for actual, expected in zip(jax.tree.leaves(updated), jax.tree.leaves(op), strict=True):
+            np.testing.assert_array_equal(actual[1], expected)
+        np.testing.assert_array_equal(updated.input_amax_history[0], [0, 3, 4, 2])
+        np.testing.assert_array_equal(updated.input_scale[0], active.input_scale[0])
+        assert updated.input_scale[0, 0] > 0
 
 
 # https://github.com/google/flax/blob/6f2b08e024c2fd2f8cec42a6c82408cb35412319/tests/linen/linen_test.py#L1222
