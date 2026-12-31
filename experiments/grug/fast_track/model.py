@@ -83,7 +83,7 @@ _SKIP_KEEP = "layer_skip_keep"
 # The entropy head's prediction (``entropy_skip_layers``), from the forward to the loss.
 _ENTROPY_PRED = "entropy_pred"
 _ENTROPY_CHUNK = 1024
-# Per-layer branch-output stats, stacked over layers like the router stats.
+# Per-layer sublayer stats (branch inputs and outputs), stacked over layers like the router stats.
 _OUTSTAT_PREFIX = "outstat/"
 # Activation RMS stats read every this many tokens along the sequence: one pass over 1/16 of each sublayer's
 # input and output, so the stats cost a fraction of the pass a full read would take.
