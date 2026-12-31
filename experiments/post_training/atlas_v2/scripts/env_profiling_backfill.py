@@ -650,21 +650,25 @@ def _profile_and_record(
     verdict lands under ``retry/``, so an infrastructure failure can be measured again without
     overwriting a record.
     """
-    prefix = profile_prefix.rstrip("/") if profile_prefix else None
+    # Reading and resuming span every prefix a population was written under; new verdicts land
+    # under the first, so a run never writes a path assembled from several prefixes.
+    prefixes = [candidate.strip().rstrip("/") for candidate in (profile_prefix or "").split(",") if candidate.strip()]
+    prefix = prefixes[0] if prefixes else None
     name = f"{slug(str(item['source_id']))}.json"
     per_source_uri = f"{prefix}/{name}" if prefix else None
     retry_uri = f"{prefix}/retry/{name}" if prefix else None
-    for candidate in (retry_uri, per_source_uri):
-        if candidate is None or not StoragePath(candidate).exists():
-            continue
-        stored = json.loads(StoragePath(candidate).read_bytes().decode("utf-8"))
-        if candidate == per_source_uri and not final_verdict(stored):
-            break
-        print(
-            f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
-            flush=True,
-        )
-        return {**stored, "resumed": True}
+    for read_prefix in prefixes:
+        for candidate in (f"{read_prefix}/retry/{name}", f"{read_prefix}/{name}"):
+            if not StoragePath(candidate).exists():
+                continue
+            stored = json.loads(StoragePath(candidate).read_bytes().decode("utf-8"))
+            if candidate == f"{read_prefix}/{name}" and not final_verdict(stored):
+                continue
+            print(
+                f"ATLAS_ENV_PROFILING_SOURCE {json.dumps({'source_id': stored['source_id'], 'status': 'resumed'})}",
+                flush=True,
+            )
+            return {**stored, "resumed": True}
     result = _logged(
         lambda source: profile_source(
             source,
