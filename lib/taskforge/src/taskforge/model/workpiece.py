@@ -170,4 +170,5 @@ class Workpiece:
             raise ValueError("Cannot revert hardening without the too-easy baseline")
         return self.too_easy_baseline if decision.revert else self.submission
 
+
 WORKPIECE = TypeAdapter(Workpiece)

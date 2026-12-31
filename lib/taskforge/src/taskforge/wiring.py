@@ -58,8 +58,8 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.content_hash import digest
-from taskforge.model.quality import QualityProfile
 from taskforge.model.proposal import PROPOSAL_SUFFIX, TaskProposal
+from taskforge.model.quality import QualityProfile
 from taskforge.model.review import BandOutcome, BandRules, Budget, DifficultyUse
 from taskforge.model.workpiece import Submission, Workpiece
 from taskforge.policy import Policy, load_policy, resolution_lines
