@@ -126,7 +126,7 @@ def _learner_processes(config, process_count):
             child.close()
 
 
-def _worker_config(tmp_path, initializer, process_count):
+def _worker_config(initializer, process_count):
     local_count = jax.local_device_count(backend="cpu")
     count = local_count * process_count
     return {
@@ -170,7 +170,7 @@ def test_native_learner_rejects_anonymous_checkpoint(tmp_path):
     initializer = tmp_path / "initializer"
     initializer.mkdir()
     _hf_initializer(initializer)
-    config = _worker_config(tmp_path, initializer, process_count=1)
+    config = _worker_config(initializer, process_count=1)
     path = tmp_path / "checkpoint"
     checkpoint = {"ckpt_dir": str(path)}
     with _learner_processes(config, 1) as (children, _):
@@ -190,7 +190,7 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
     initializer = tmp_path / "initializer"
     initializer.mkdir()
     _hf_initializer(initializer)
-    config = _worker_config(tmp_path, initializer, process_count)
+    config = _worker_config(initializer, process_count)
     count = config["runtime"]["mesh_axes"]["data"]
     batch_size = config["mini_batch_size"]
     tokens = np.tile(np.array([0, 2, 3, 4, 5, 6], dtype=np.int32), (batch_size, 1))
