@@ -568,20 +568,53 @@ def _synthesize_wav(
     )
 
 
+class _TtsWorkerPool:
+    """Thread-safe pool of one or more TTS engine slots (one per dedicated GPU)."""
+
+    def __init__(self, engines: list[TtsEngine]) -> None:
+        self._slots: list[tuple[TtsEngine, threading.Lock]] = [(e, threading.Lock()) for e in engines]
+        self._rr_lock = threading.Lock()
+        self._next_idx = 0
+
+    @property
+    def primary(self) -> TtsEngine:
+        return self._slots[0][0]
+
+    @property
+    def size(self) -> int:
+        return len(self._slots)
+
+    def acquire_slot(self) -> tuple[TtsEngine, threading.Lock]:
+        """Prefer an idle TTS worker slot; round-robin when all slots are busy."""
+        with self._rr_lock:
+            start = self._next_idx
+            self._next_idx = (self._next_idx + 1) % len(self._slots)
+        for offset in range(len(self._slots)):
+            slot = self._slots[(start + offset) % len(self._slots)]
+            if not slot[1].locked():
+                return slot
+        return self._slots[start]
+
+
 def build_audio_app(
     *,
     tts: TtsEngine | None,
     stt: SttEngine | None,
     device: str,
     stt_device: str | None = None,
+    tts_workers: list[TtsEngine] | None = None,
     max_pending_tts: int = 2,
     tts_target_rtf: float | None = None,
 ) -> Starlette:
     """Create the OpenAI-compatible Starlette application for hosted audio."""
-    effective_stt_device = stt_device or device
-    tts_lock = threading.Lock()
-    # When TTS and STT live on separate GPUs, allow fully concurrent TTS synthesis and STT transcription.
-    stt_lock = threading.Lock() if effective_stt_device != device else tts_lock
+    engines = list(tts_workers) if tts_workers else ([tts] if tts is not None else [])
+    tts_pool = _TtsWorkerPool(engines) if engines else None
+    tts_devices = {d.strip() for d in device.split(",") if d.strip()}
+    effective_stt_device = stt_device or next(iter(tts_devices), device)
+    # When STT lives on a dedicated GPU distinct from TTS GPUs, use an independent lock.
+    stt_lock = (
+        threading.Lock() if (tts_pool is None or effective_stt_device not in tts_devices) else tts_pool._slots[0][1]
+    )
     pending_tts = 0
 
     def _release_tts_slot() -> None:
@@ -589,16 +622,18 @@ def build_audio_app(
         pending_tts = max(0, pending_tts - 1)
 
     async def health(_request: Request) -> Response:
+        primary_tts = tts_pool.primary if tts_pool is not None else None
         return JSONResponse(
             {
                 "status": "ok",
                 "tts": {
-                    "enabled": tts is not None,
-                    "model": tts.model_id if tts else None,
-                    "backend": tts.backend_name if tts else None,
-                    "sample_rate": tts.sample_rate if tts else None,
-                    "default_voice": tts.default_voice if tts else None,
-                    "streaming": tts.supports_streaming if tts else False,
+                    "enabled": primary_tts is not None,
+                    "model": primary_tts.model_id if primary_tts else None,
+                    "backend": primary_tts.backend_name if primary_tts else None,
+                    "sample_rate": primary_tts.sample_rate if primary_tts else None,
+                    "default_voice": primary_tts.default_voice if primary_tts else None,
+                    "streaming": primary_tts.supports_streaming if primary_tts else False,
+                    "workers": tts_pool.size if tts_pool is not None else 0,
                     "max_pending": max_pending_tts,
                     "pending": pending_tts,
                     "target_rtf": tts_target_rtf,
@@ -614,22 +649,23 @@ def build_audio_app(
         )
 
     async def voices(_request: Request) -> Response:
-        if tts is None:
+        if tts_pool is None:
             return JSONResponse({"error": "TTS is not enabled"}, status_code=501)
+        primary_tts = tts_pool.primary
         return JSONResponse(
             {
-                "model": tts.model_id,
-                "backend": tts.backend_name,
-                "sample_rate": tts.sample_rate,
-                "default_voice": tts.default_voice,
-                "streaming": tts.supports_streaming,
-                "voices": [asdict(v) for v in tts.voices()],
+                "model": primary_tts.model_id,
+                "backend": primary_tts.backend_name,
+                "sample_rate": primary_tts.sample_rate,
+                "default_voice": primary_tts.default_voice,
+                "streaming": primary_tts.supports_streaming,
+                "voices": [asdict(v) for v in primary_tts.voices()],
             }
         )
 
     async def speech(request: Request) -> Response:
         nonlocal pending_tts
-        if tts is None:
+        if tts_pool is None:
             return JSONResponse({"error": "TTS is not enabled"}, status_code=501)
         parsed = await _parse_speech_request(request)
         if isinstance(parsed, Response):
@@ -641,11 +677,12 @@ def build_audio_app(
                 headers={"Retry-After": "1"},
             )
         pending_tts += 1
+        worker_tts, worker_lock = tts_pool.acquire_slot()
         if parsed.response_format == "pcm":
             try:
                 return await _stream_pcm_response(
-                    tts,
-                    tts_lock,
+                    worker_tts,
+                    worker_lock,
                     parsed,
                     target_rtf=tts_target_rtf,
                     on_done=_release_tts_slot,
@@ -654,7 +691,7 @@ def build_audio_app(
                 _release_tts_slot()
                 raise
         try:
-            result = await asyncio.to_thread(_synthesize_wav, tts, tts_lock, parsed, target_rtf=tts_target_rtf)
+            result = await asyncio.to_thread(_synthesize_wav, worker_tts, worker_lock, parsed, target_rtf=tts_target_rtf)
         finally:
             _release_tts_slot()
         rtf = (result.gen_ms / result.audio_ms) if result.audio_ms > 0 else 0.0
@@ -713,7 +750,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stt-device", default=None)
     parser.add_argument("--max-pending-tts", type=int, default=2)
     parser.add_argument("--tts-target-rtf", type=float, default=None)
-    parser.add_argument("--tts-chunk-size", type=int, default=2)
+    parser.add_argument("--tts-chunk-size", type=int, default=4)
     parser.add_argument("--cpu-threads", type=int, default=2)
     return parser
 
@@ -728,23 +765,28 @@ def main() -> None:
         except ImportError:
             pass
 
-    tts_engine: TtsEngine | None = None
+    tts_devices = [d.strip() for d in args.device.split(",") if d.strip()] or [args.device]
+    tts_workers: list[TtsEngine] = []
     if args.tts_model:
-        tts_engine = Qwen3TtsEngine(
-            args.tts_model,
-            device=args.device,
-            default_voice=args.tts_voice,
-            chunk_size=args.tts_chunk_size,
-        )
+        for dev in tts_devices:
+            tts_workers.append(
+                Qwen3TtsEngine(
+                    args.tts_model,
+                    device=dev,
+                    default_voice=args.tts_voice,
+                    chunk_size=args.tts_chunk_size,
+                )
+            )
 
-    stt_device = args.stt_device or args.device
+    stt_device = args.stt_device or tts_devices[0]
     stt_engine: SttEngine | None = None
     if args.stt_model:
         stt_engine = WhisperSttEngine(args.stt_model, device=stt_device)
 
     target_rtf = args.tts_target_rtf if args.tts_target_rtf and args.tts_target_rtf > 0 else None
     app = build_audio_app(
-        tts=tts_engine,
+        tts=tts_workers[0] if tts_workers else None,
+        tts_workers=tts_workers,
         stt=stt_engine,
         device=args.device,
         stt_device=stt_device,

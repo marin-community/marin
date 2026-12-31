@@ -282,7 +282,9 @@ DEFAULT_AUDIO_DEVICE = "auto"
 DEFAULT_AUDIO_MAX_PENDING_TTS = 2
 DEFAULT_AUDIO_TTS_TARGET_RTF = 0.85
 DEFAULT_AUDIO_CPU_THREADS = 2
-DEFAULT_AUDIO_TTS_CHUNK_SIZE = 2
+# 4 codec frames (320 ms audio/chunk) gave ~0.34x RTF (~3x real-time) and ~190 ms warm TTFA on GB200;
+# chunk_size=2 doubled vocoder calls and degraded RTF to ~0.71x.
+DEFAULT_AUDIO_TTS_CHUNK_SIZE = 4
 
 
 def resolve_audio_device(device: str, *, gpus_per_task: int) -> str:
