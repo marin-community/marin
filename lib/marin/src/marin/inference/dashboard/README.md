@@ -312,9 +312,9 @@ model can be used by voice.
   caps CPU threads to 2, limits pending requests (`--max-pending-tts 2`), and
   paces steady-state chunks (`--tts-target-rtf 0.85`) after a 1 s full-speed
   burst. Pass `--audio-dedicated-host` on Iris to give audio its own GPU task
-  inside the same job (a 2-GPU TTS pool on `cuda:0,cuda:1` plus hosted Whisper
-  on `cuda:2` when 3+ GPUs are present, with independent per-GPU locks and a
-  16-request pending queue). Evaluated alternatives documented for future consideration:
+  inside the same job (dedicated `cuda:0` for unthrottled TTS at `chunk_size=4`
+  plus dedicated `cuda:1` for hosted Whisper when 2+ GPUs are present, with
+  independent locks and a 16-request pending queue). Evaluated alternatives documented for future consideration:
   `openbmb/VoxCPM2` (Apache 2.0, 48 kHz native streaming, ~5-6 GiB VRAM) and
   `Zyphra/ZONOS3-Mini` (Apache 2.0, 44.1 kHz, 27 voices, non-streaming). The
   dashboard discovers hosted voices from `/info` and routes requests at the same

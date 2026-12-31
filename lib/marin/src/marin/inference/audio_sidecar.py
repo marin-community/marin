@@ -125,17 +125,7 @@ def _subprocess_env_for_device(
         env[var] = thread_str
 
     visible_count = _detect_visible_gpu_count(env)
-    if dedicated_split_stt and visible_count >= 3 and device in ("auto", "cuda:0"):
-        existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
-        if existing:
-            visible = [item.strip() for item in existing.split(",") if item.strip()]
-            env["CUDA_VISIBLE_DEVICES"] = ",".join(visible[:3])
-        else:
-            env["CUDA_VISIBLE_DEVICES"] = "0,1,2"
-        # Two dedicated TTS GPUs (cuda:0,cuda:1) handle pipelined chunks with zero lock wait,
-        # while Whisper STT runs independently on cuda:2.
-        return env, "cuda:0,cuda:1", "cuda:2"
-    if dedicated_split_stt and visible_count == 2 and device in ("auto", "cuda:0"):
+    if dedicated_split_stt and visible_count >= 2 and device in ("auto", "cuda:0"):
         existing = env.get("CUDA_VISIBLE_DEVICES", "").strip()
         if existing:
             visible = [item.strip() for item in existing.split(",") if item.strip()]

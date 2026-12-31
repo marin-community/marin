@@ -216,11 +216,12 @@ class Qwen3TtsEngine:
             except ImportError:
                 logger.info("faster_qwen3_tts not installed; using qwen_tts.Qwen3TTSModel")
             else:
-                self._faster_model = faster_mod.FasterQwen3TTS.from_pretrained(
-                    model_id, device=self._device, dtype=dtype
-                )
-                if hasattr(self._faster_model, "warmup"):
-                    self._faster_model.warmup(prefill_len=100)
+                with torch.cuda.device(self._device):
+                    self._faster_model = faster_mod.FasterQwen3TTS.from_pretrained(
+                        model_id, device=self._device, dtype=dtype
+                    )
+                    if hasattr(self._faster_model, "warmup"):
+                        self._faster_model.warmup(prefill_len=100)
                 self.supports_streaming = hasattr(self._faster_model, "generate_custom_voice_streaming")
                 logger.info(
                     "Loaded FasterQwen3TTS (%s) on %s (streaming=%s)",
@@ -265,25 +266,28 @@ class Qwen3TtsEngine:
             speaker = self.default_voice
 
         if self._faster_model is not None:
-            if self.supports_streaming:
-                for audio_chunk, sr, _timing in self._faster_model.generate_custom_voice_streaming(
+            torch = _import_torch()
+            ctx = torch.cuda.device(self._device) if self._device.startswith("cuda") else contextlib.nullcontext()
+            with ctx:
+                if self.supports_streaming:
+                    for audio_chunk, sr, _timing in self._faster_model.generate_custom_voice_streaming(
+                        text=text,
+                        language="English",
+                        speaker=speaker,
+                        instruct=instruct or "",
+                        chunk_size=self._chunk_size,
+                    ):
+                        self.sample_rate = int(sr)
+                        pcm = _float_audio_to_pcm16(audio_chunk)
+                        if pcm:
+                            yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
+                    return
+                wavs, sr = self._faster_model.generate_custom_voice(
                     text=text,
                     language="English",
                     speaker=speaker,
                     instruct=instruct or "",
-                    chunk_size=self._chunk_size,
-                ):
-                    self.sample_rate = int(sr)
-                    pcm = _float_audio_to_pcm16(audio_chunk)
-                    if pcm:
-                        yield SpeechChunk(pcm16=pcm, sample_rate=self.sample_rate)
-                return
-            wavs, sr = self._faster_model.generate_custom_voice(
-                text=text,
-                language="English",
-                speaker=speaker,
-                instruct=instruct or "",
-            )
+                )
             self.sample_rate = int(sr)
             yield SpeechChunk(pcm16=_float_audio_to_pcm16(wavs[0]), sample_rate=self.sample_rate)
             return

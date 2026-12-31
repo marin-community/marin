@@ -202,11 +202,11 @@ def test_audio_sidecar_command_parses_through_server_cli_and_pins_cuda_device(mo
     assert resolve_audio_device("auto", gpus_per_task=1) == "cuda:0"
     assert resolve_audio_device("auto", gpus_per_task=0) == "cpu"
 
-    # Dedicated 4-GPU host with both TTS and STT exposes 2 TTS GPUs (cuda:0,cuda:1) + 1 STT GPU (cuda:2).
+    # Dedicated multi-GPU host with both TTS and STT exposes 1 dedicated TTS GPU (cuda:0) + 1 STT GPU (cuda:1).
     split_env, split_tts, split_stt = _subprocess_env_for_device("auto", dedicated_split_stt=True)
-    assert split_env["CUDA_VISIBLE_DEVICES"] == "4,5,6"
-    assert split_tts == "cuda:0,cuda:1"
-    assert split_stt == "cuda:2"
+    assert split_env["CUDA_VISIBLE_DEVICES"] == "4,5"
+    assert split_tts == "cuda:0"
+    assert split_stt == "cuda:1"
 
     cmd = build_audio_sidecar_command(
         cfg,
