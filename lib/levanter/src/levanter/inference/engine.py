@@ -1014,6 +1014,9 @@ class InferenceEngine:
         max_prefill_size = self.config.max_prefill_size or self.model.Pos.size
         max_seq_len = decode_state.tokens.axis_size("position")
         max_slots = decode_state.max_seqs
+        # Compact KV admits one choice per prompt, so a prefill needs no extra clone rows.
+        if self.gen_state.window_pages is not None:
+            max_slots = min(max_slots, max_seqs_in_prefill)
         active_choices = Counter(request_id for request_id, _ in self.local_map.values())
         reserved_pages = sum(page_requirements[rid].total(choices) for rid, choices in active_choices.items())
         available_pages = decode_state.page_table.num_pages - reserved_pages
