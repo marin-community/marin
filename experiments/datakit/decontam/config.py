@@ -26,6 +26,9 @@ CUTOFF = 0.6
 # Keys are counted over this many reference shards of every source (seed fixed), as for the validated keys.
 REFERENCE_SHARDS_PER_SOURCE = 2
 REFERENCE_SEED = 11
+# Eval families excluded from the spread key set (set 29 in marin-logbooks#81: their added removals are mostly
+# reused passages or sentences, VARIANT under the rubric, precision 0.00-0.50). Their key-1 matching is unchanged.
+KEY_SET_EXCLUDE_PREFIXES = ("qnli", "wnli", "squad", "Humanity's", "uncheatable")
 FLAGGED_SAMPLE_SIZE = 8
 # Production scores on H100s, about 50 GPU-hours per pass over the whole catalog. The workers sync the gpu extra
 # for the CUDA build of torch, since a driver launched with the cpu extra has the CPU build. One worker per

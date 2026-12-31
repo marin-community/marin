@@ -8,15 +8,14 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from marin.datakit.decon import ITEM_SCHEMA, build_keys
-from marin.datakit.decon_keys import KeyTable, record_pairs
+from marin.datakit.decon import ITEM_SCHEMA, build_keys, load_scan_index
+from marin.datakit.decon_keys import record_pairs
 from marin.datakit.eval_manifests import validate_required_manifest
 from rigging.filesystem import mirror
 from rigging.filesystem.storage_path import prefix_join
@@ -51,13 +50,13 @@ def stage_one_candidates(tmp_path_factory):
             items_dir=str(items),
             reference_shards=[str(reference)],
             output_path=str(root / "keys"),
+            key_set_exclude_prefixes=(),
             worker_resources=ResourceConfig(cpu=1, ram="1g"),
             max_workers=1,
         )
-    locators = pq.read_table(keys.locators_path)
-    table = KeyTable(locators.column("key1_hash").to_numpy(), np.arange(locators.num_rows))
+    index = load_scan_index(keys)
     return {
-        name: {pair.item for pair in record_pairs(f"{name}:copy", sample["text"], table, locators)}
+        name: {pair.item for pair in record_pairs(f"{name}:copy", sample["text"], index)}
         for name, sample in SAMPLES.items()
     }
 
