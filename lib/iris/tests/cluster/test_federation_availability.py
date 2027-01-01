@@ -280,8 +280,8 @@ def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity(holder):
     assert promotion.reserved == {"h100": 8}
 
 
-@pytest.mark.parametrize("requested, expected", [(96_000, "b"), (32_000, "a")])
-def test_cpu_headroom_matters_only_up_to_the_request(requested, expected):
+@pytest.mark.parametrize("requested, expected", [(32_000, "a"), (64_000, "b"), (96_000, "a")])
+def test_cpu_changes_gpu_ranking_only_when_one_peer_has_enough(requested, expected):
     tight, roomy = _backend("a", free=8), _backend("b", free=16)
     tight.amounts["cpu_millicores"] = 32_000
     roomy.amounts["cpu_millicores"] = 64_000

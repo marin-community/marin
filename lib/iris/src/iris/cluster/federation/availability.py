@@ -285,7 +285,7 @@ def assign_queued(
     minus what earlier candidates in this pass took) meets the ``ge`` gate. A legacy
     backend that supplies no metric is matched on shape alone, and ranks behind every
     backend whose capacity the parent can see. Among measured backends, prefer
-    the smallest CPU shortfall, then no GPU preemption, then the tightest GPU fit. For
+    enough CPU, then no GPU preemption, then the tightest GPU fit. For
     ``--reserve`` markers, prefer more effective variant capacity. Each job has a
     stable peer order for otherwise equal placements. A candidate that fits
     nowhere is skipped.
@@ -313,7 +313,7 @@ def assign_queued(
     promotions: list[Promotion] = []
 
     for candidate in candidates:
-        best: tuple[bool, int, bool, float, float, str, str, str] | None = None
+        best: tuple[bool, bool, bool, float, float, str, str, str] | None = None
         for peer in reachable_peers:
             if candidate.pinned_peer_id and candidate.pinned_peer_id != peer.peer_id:
                 continue
@@ -324,7 +324,7 @@ def assign_queued(
                 continue
             ranked = (
                 placement.shape_only,
-                placement.cpu_shortfall,
+                placement.insufficient_cpu,
                 placement.preempts,
                 placement.remaining,
                 placement.marker_capacity_key,
@@ -365,7 +365,7 @@ class _Placement(NamedTuple):
     """Sort key for a candidate on one backend, in preference order."""
 
     shape_only: bool  # True for a backend matched on shape alone: no capacity metric
-    cpu_shortfall: int  # Millicores beyond the peer's free and reclaimable CPU
+    insufficient_cpu: bool
     preempts: bool  # True when the job fits only by reclaiming held work
     remaining: float  # capacity left across the gated tokens after placement
     marker_capacity_key: float  # negated capacity of availability marker variants
@@ -374,7 +374,12 @@ class _Placement(NamedTuple):
 
 def _shape_only_placement(backend_id: str) -> _Placement:
     return _Placement(
-        shape_only=True, cpu_shortfall=0, preempts=False, remaining=0.0, marker_capacity_key=0.0, backend_id=backend_id
+        shape_only=True,
+        insufficient_cpu=False,
+        preempts=False,
+        remaining=0.0,
+        marker_capacity_key=0.0,
+        backend_id=backend_id,
     )
 
 
@@ -399,7 +404,7 @@ def _place_on_peer(
             available_cpu = capacity.available(CPU_MILLICORES, candidate.priority_band)
             option = _Placement(
                 shape_only=False,
-                cpu_shortfall=max(0, candidate.cpu_millicores - available_cpu),
+                insufficient_cpu=available_cpu < candidate.cpu_millicores,
                 preempts=_preempts(capacity, candidate.availability_gate),
                 remaining=_remaining_after(capacity, candidate.availability_gate, candidate.priority_band),
                 marker_capacity_key=_marker_capacity_key(capacity, candidate.shape_constraints, candidate.priority_band),
@@ -417,7 +422,7 @@ def _place_on_peer(
 
 
 def _preempts(capacity: _WorkingCapacity, gate: list[Constraint]) -> bool:
-    """Break CPU shortfall ties in favor of peers with enough idle GPUs."""
+    """Whether the job needs to reclaim GPUs from lower-priority work."""
     return any(capacity.would_preempt(_token(c), int(c.values[0].value)) for c in gate)
 
 
