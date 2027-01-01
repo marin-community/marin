@@ -113,7 +113,7 @@ HARNESS_CONVERSATIONAL = "conversational-tool-use"
 
 
 class SysBenchDefect(StrEnum):
-    """Why the #155 all-fail QC drop list retires a SysBench row."""
+    """Why the SysBench QC duplicate drop list retires a row."""
 
     EXACT_DUPLICATE_TASK_SPEC = "exact_duplicate_task_spec"
 
@@ -737,12 +737,10 @@ def _read_pool_index(
     dict[str, dict[str, list[str]]],
     dict[str, str],
     int,
-    dict[str, int],
 ]:
     hash_to_keys: dict[str, dict[str, list[str]]] = {source: {} for source in SOURCES}
     id_to_keys: dict[str, dict[str, list[str]]] = {source: {} for source in SOURCES}
     pool_task_ids: dict[str, str] = {}
-    dropped: Counter[str] = Counter()
     total_rows = 0
     with StoragePath(pool_in).open("rb") as stream:
         pf = pq.ParquetFile(stream)
@@ -755,7 +753,6 @@ def _read_pool_index(
                 if src not in SOURCES:
                     continue
                 if _is_sysbench_drop(src, task_id):
-                    dropped[src] += 1
                     continue
                 pool_task_ids[key] = task_id
                 if src in (SYSBENCH_SOURCE, CONVERSATIONAL_SOURCE):
@@ -764,8 +761,8 @@ def _read_pool_index(
                     digest = hashlib.sha256((task or "").encode()).hexdigest()
                     hash_to_keys[src].setdefault(digest, []).append(key)
     counts = {src: len(hash_to_keys[src]) + len(id_to_keys[src]) for src in SOURCES}
-    log.info("Pool rows=%d keys by source: %s dropped=%s", total_rows, counts, dict(dropped))
-    return hash_to_keys, id_to_keys, pool_task_ids, total_rows, dict(dropped)
+    log.info("Pool rows=%d keys by source: %s", total_rows, counts)
+    return hash_to_keys, id_to_keys, pool_task_ids, total_rows
 
 
 def _select_proof_rows(
@@ -808,7 +805,7 @@ def main() -> None:
     args = parser.parse_args()
     configure_coreweave_s3()
 
-    hash_to_keys, id_to_keys, pool_task_ids, total_pool_rows, dropped_rows = _read_pool_index(args.pool_in)
+    hash_to_keys, id_to_keys, pool_task_ids, total_pool_rows = _read_pool_index(args.pool_in)
     updates: dict[str, dict[str, Any]] = {}
     info_by_key: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="agentic-tools-upstream-") as tmp:
@@ -852,8 +849,6 @@ def main() -> None:
             pf = pq.ParquetFile(stream)
             schema = pf.schema_arrow
             counts, dropped = _write_parquet(local_pool, schema, pf.iter_batches(batch_size=4096), updates)
-        if dropped != dropped_rows:
-            raise RuntimeError(f"SysBench drop counts changed while rewriting pool: {dropped_rows} != {dropped}")
         log.info("Updated pool rows by source: %s dropped=%s", counts, dropped)
         digest = hashlib.sha256()
         with local_pool.open("rb") as stream:

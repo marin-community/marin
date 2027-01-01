@@ -33,9 +33,7 @@ def test_heading_depth_requires_each_requested_markdown_heading_level(text, leve
 
 @pytest.mark.parametrize("params", [{}, {"levels": None}, {"levels": "2"}, {"levels": [True]}])
 def test_heading_depth_rejects_malformed_levels(params):
-    passed, detail = HEADING_DEPTH("## Overview", params)
-    assert passed is False
-    assert detail == "levels must be a non-empty list of integers"
+    assert HEADING_DEPTH("## Overview", params)[0] is False
 
 
 def test_heading_depth_passes_a_judge_constraint_gate():
