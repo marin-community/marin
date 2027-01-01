@@ -13,8 +13,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from experiments.post_training.task_curation.sources import all_sources
 from marin.datakit.sft_sources import all_sft_sources
+
+from experiments.post_training.task_curation.sources import all_sources
 
 
 def _step_dataset_ids(step: Any) -> set[str]:

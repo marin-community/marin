@@ -290,7 +290,7 @@ def _name_variants(value: str | None) -> set[str]:
 
 
 def _is_multi_dataset_name(name: str) -> bool:
-    """True when a display name enumerates more than one dataset."""
+    """True when a display name separates multiple datasets with `,`, `;` or ` / `."""
     return "," in name or ";" in name or " / " in name
 
 
