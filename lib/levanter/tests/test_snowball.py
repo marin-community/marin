@@ -349,15 +349,18 @@ def test_snowball_moe_capacity_is_a_runtime_setting():
     assert preserve_hf_runtime_settings(reloaded, cfg).moe_capacity_factor == 4.0
 
 
+def _two_expert_mesh(devices: list[jax.Device]) -> Mesh:
+    return Mesh(
+        np.asarray(devices).reshape(1, 1, 2, 1, 1),
+        ("replica_dcn", "data", "expert", "context", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
+    )
+
+
 def test_snowball_training_reports_capacity_drops():
     cfg = _tiny_config(num_layers=2, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
     with use_test_devices(2) as devices:
-        mesh = Mesh(
-            np.asarray(devices).reshape(1, 1, 2, 1, 1),
-            ("replica_dcn", "data", "expert", "context", "model"),
-            axis_types=(AxisType.Explicit,) * 5,
-        )
-        with jax.set_mesh(mesh):
+        with jax.set_mesh(_two_expert_mesh(devices)):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
             biases = tuple(jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100 for _ in range(cfg.num_layers))
             model = eqx.tree_at(
@@ -1349,7 +1352,7 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
 
 def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
     cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
-    with use_test_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+    with use_test_devices(2) as devices, jax.set_mesh(_two_expert_mesh(devices)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
         bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
         model = eqx.tree_at(lambda m: m.transformer.blocks[0].mlp.router_bias, model, bias)

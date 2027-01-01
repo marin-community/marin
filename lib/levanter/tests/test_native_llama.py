@@ -296,7 +296,7 @@ def test_native_local_hf_shards_roundtrip_preserves_gqa_rope_weights_and_loss(tm
         tokens = jnp.arange(config.max_seq_len)[None, :]
         segments = jnp.array([[0, 0, 0, 0, 1, 1, 1, 1]])
         example = jax.vmap(LmExample.causal)(tokens, segment_ids=segments)
-        loss = eqx.filter_jit(lambda m: m.raw_loss(example))
+        loss = eqx.filter_jit(lambda m: m.compute_next_token_loss(example))
         expected_loss = loss(model)
         converter = context.converter.for_export(reference_checkpoint=None)
         converter.save_pretrained(model, str(tmp_path), max_shard_size=65536)
