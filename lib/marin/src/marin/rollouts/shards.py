@@ -147,6 +147,22 @@ CHAT_GENERATION_HARNESSES = frozenset({HARNESS_CHAT_GENERATION, HARNESS_VISION_C
 AGENTIC_HARNESSES = frozenset(EPISODE_HARNESS_REVISIONS)
 # Outcomes that retry in a later shard instead of counting as a written task.
 RETRYABLE_OUTCOMES = frozenset({Outcome.INFRA_ERROR.value, Outcome.UNAVAILABLE.value})
+TRANSPORT_ERROR_CLASSES = frozenset(
+    {
+        "APIConnectionError",
+        "APITimeoutError",
+        "ConnectionError",
+        "ConnectTimeout",
+        "InternalServerError",
+        "NetworkError",
+        "PoolTimeout",
+        "ReadTimeout",
+        "RemoteProtocolError",
+        "TimeoutError",
+        "TransportError",
+        "WriteTimeout",
+    }
+)
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
 SHARD_METRIC = "score"
 # The rollout table's columns, in the plan's order.
@@ -706,9 +722,12 @@ def rollout_row(
     failure = raw.get("failure") or {}
     metrics = raw.get("rollout_metrics") or {}
     outcome = attempt.get("outcome")
+    exception_type = failure.get("exception_type")
+    if exception_type in TRANSPORT_ERROR_CLASSES:
+        outcome = Outcome.INFRA_ERROR.value
     # Retryable and invalid attempts record why they failed; a finished rollout has no error class.
     unfinished = outcome in RETRYABLE_OUTCOMES or outcome == Outcome.INVALID_TASK.value
-    error_class = (failure.get("exception_type") or outcome) if unfinished else None
+    error_class = (exception_type or outcome) if unfinished else None
     return {
         "task_id": row["TASK_ID"],
         "pool_task_key": row[POOL_TASK_KEY],
@@ -730,7 +749,7 @@ def rollout_row(
         "turns": sum(len(conversation.get("steps") or ()) for conversation in raw.get("conversations") or ()),
         "wall_seconds": metrics.get("timing/attempt"),
         "error_class": error_class,
-        "grade": grade.get("reward"),
+        "grade": None if unfinished else grade.get("reward"),
         "grader_version": None,
         "shard_id": shard.shard_id,
         "run_id": run_id,

@@ -387,6 +387,30 @@ def test_a_rollout_merge_keeps_rows_whose_pool_task_keys_share_a_task_id(tmp_pat
     ]
 
 
+@pytest.mark.parametrize(
+    ("outcome", "exception_type", "archived_reward", "packed_outcome", "packed_grade"),
+    [
+        ("infra_error", "APIConnectionError", 1.0, "infra_error", None),
+        ("graded", "RemoteProtocolError", 1.0, "infra_error", None),
+        ("graded", None, 1.0, "graded", 1.0),
+        ("submission_failure", None, 0.0, "submission_failure", 0.0),
+    ],
+)
+def test_packed_grades_require_a_terminal_evaluation(
+    outcome, exception_type, archived_reward, packed_outcome, packed_grade
+):
+    attempt = {"outcome": outcome, "task_id": "fixture:a", "completion_tokens": 340}
+    evidence = {"grade": {"reward": archived_reward}, "failure": {"exception_type": exception_type}}
+    fixture = shard("s3://bucket/pool.parquet", ("fixture:a",))
+
+    row = shards.rollout_row(attempt, evidence, pool_row("fixture:a"), shard=fixture, run_id="run")
+
+    assert row["grade"] == packed_grade
+    assert row["outcome"] == packed_outcome
+    assert row["error_class"] == exception_type
+    assert evidence["grade"]["reward"] == archived_reward
+
+
 def test_a_rollout_row_measures_the_attempt(tmp_path):
     attempt = {
         "task_id": "fixture:a",
