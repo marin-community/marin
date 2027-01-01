@@ -89,7 +89,7 @@ def main() -> None:
     # grading run on the same server starts from the template instead of an already-created relation.
     with rollback_only_transactions(postgresql_utils, *QUERY_MODULES):
         result = evaluate_instance(data, SimpleNamespace(mode="pred"), NullLogger())
-    if result["status"] == INFRASTRUCTURE_STATUS or result.get("evaluation_phase_timeout_error"):
+    if result["status"] == INFRASTRUCTURE_STATUS:
         raise RuntimeError("PostgreSQL grading did not produce a valid verdict")
     passed = result.get("status") == "success"
     REWARD_PATH.write_text("1.0\n" if passed else "0.0\n", encoding="utf-8")

@@ -21,6 +21,8 @@ from logger import NullLogger
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 SOLUTION_PATH = Path("/workspace/solution.sql")
 DATABASE_ROOT = Path("/opt/databases")
+DATABASE_PATH_VARIABLE = "EPHEMERAL_DB_PATH"
+REFERENCE_UNAVAILABLE = "SQLite reference execution is unavailable"
 DATABASE_FAILURES = (
     "unable to open database file",
     "disk i/o error",
@@ -30,6 +32,7 @@ DATABASE_FAILURES = (
     "failed to get database connection",
     "unexpected error:",
     "missing required fields:",
+    REFERENCE_UNAVAILABLE.lower(),
 )
 
 
@@ -44,7 +47,7 @@ def compare_query_results(predicted_sql, reference_sql, database, connection, co
         reference_sql, database, connection
     )
     if expected_failed or expected_timed_out or expected is None:
-        raise ReferenceExecutionError("SQLite reference execution is unavailable")
+        raise ReferenceExecutionError(REFERENCE_UNAVAILABLE)
     if failed or timed_out or results is None:
         return 0
     candidate_rows = sqlite_test_utils.preprocess_results(results)
@@ -54,50 +57,42 @@ def compare_query_results(predicted_sql, reference_sql, database, connection, co
     return int(Counter(candidate_rows) == Counter(reference_rows))
 
 
+def preprocess_database(statements, database, logger, connection) -> None:
+    """Require successful task setup before executing either SQL submission."""
+    if statements:
+        _, failed, timed_out = sqlite_test_utils.execute_queries(statements, database, connection, logger)
+        if failed or timed_out:
+            raise ReferenceExecutionError(REFERENCE_UNAVAILABLE)
+
+
+def evaluate_on_fresh_database(data, template: Path, directory: Path, mode: str) -> bool:
+    """Stage the task template and run one verifier phase."""
+    directory.mkdir()
+    database = directory / f"{data['db_id']}.sqlite"
+    shutil.copy2(template, directory / template.name)
+    shutil.copy2(template, database)
+    os.environ[DATABASE_PATH_VARIABLE] = str(database)
+    verdict = single_instance_eval_sqlite.evaluate_instance(data, SimpleNamespace(mode=mode), NullLogger())
+    errors = str(verdict.get("error_message", "")).lower()
+    if verdict.get("evaluation_phase_timeout_error") or any(marker in errors for marker in DATABASE_FAILURES):
+        raise ReferenceExecutionError("SQLite grading infrastructure failed")
+    return verdict["status"] == "success"
+
+
 def grade_submission(data, template: Path) -> bool:
     """Evaluate the reference and submission from separate copies of the task template."""
-    # The pinned evaluator binds this comparator directly in its authored test scope.
-    original = single_instance_eval_sqlite.ex_base
-    unavailable = False
-
-    def compare(*args, **kwargs):
-        nonlocal unavailable
-        try:
-            return compare_query_results(*args, **kwargs)
-        except ReferenceExecutionError:
-            unavailable = True
-            raise
-
-    def evaluate(mode, workspace):
-        directory = Path(workspace, mode)
-        directory.mkdir()
-        database = directory / f"{data['db_id']}.sqlite"
-        shutil.copy2(template, directory / template.name)
-        shutil.copy2(template, database)
-        os.environ["EPHEMERAL_DB_PATH"] = str(database)
-        verdict = single_instance_eval_sqlite.evaluate_instance(data, SimpleNamespace(mode=mode), NullLogger())
-        errors = str(verdict.get("error_message", "")).lower()
-        if (
-            unavailable
-            or verdict.get("evaluation_phase_timeout_error")
-            or any(marker in errors for marker in DATABASE_FAILURES)
-        ):
-            raise ReferenceExecutionError("SQLite grading infrastructure failed")
-        return verdict["status"] == "success"
-
-    prior = os.environ.get("EPHEMERAL_DB_PATH")
-    single_instance_eval_sqlite.ex_base = compare
+    prior = os.environ.get(DATABASE_PATH_VARIABLE)
     try:
         with TemporaryDirectory(prefix="birdcritic-sqlite-") as workspace:
-            if not evaluate("gold", workspace):
+            root = Path(workspace)
+            if not evaluate_on_fresh_database(data, template, root / "gold", "gold"):
                 raise ReferenceExecutionError("The SQLite reference did not pass its own tests")
-            return evaluate("pred", workspace)
+            return evaluate_on_fresh_database(data, template, root / "pred", "pred")
     finally:
-        single_instance_eval_sqlite.ex_base = original
         if prior is None:
-            os.environ.pop("EPHEMERAL_DB_PATH", None)
+            os.environ.pop(DATABASE_PATH_VARIABLE, None)
         else:
-            os.environ["EPHEMERAL_DB_PATH"] = prior
+            os.environ[DATABASE_PATH_VARIABLE] = prior
 
 
 def main() -> None:
@@ -115,6 +110,9 @@ def main() -> None:
         "selected_database": db_id,
         "pred_sqls": solution,
     }
+    # Each verifier process grades one submission. The evaluator binds the comparator in its test scope.
+    single_instance_eval_sqlite.ex_base = compare_query_results
+    single_instance_eval_sqlite.run_preprocessing = preprocess_database
     passed = grade_submission(data, template)
     REWARD_PATH.write_text("1.0\n" if passed else "0.0\n", encoding="utf-8")
 

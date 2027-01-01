@@ -104,7 +104,8 @@ def check_sql_function_usage(sqls, required_keywords):
 def ex_base(pred_sqls, sol_sqls, db_name, conn):
     """
     Execute predicted SQL list and ground truth SQL list, and compare if the results are identical.
-    Returns 1 if identical, otherwise 0.
+    Return a binary verdict for comparable results. Reference failures raise
+    ReferenceExecutionError.
     """
     # If either list is empty, return 0
     if not pred_sqls or not sol_sqls:

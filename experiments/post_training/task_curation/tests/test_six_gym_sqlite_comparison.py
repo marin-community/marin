@@ -78,7 +78,7 @@ def test_candidate_runs_on_a_fresh_database_copy(grader, monkeypatch, tmp_path):
 
     def evaluate(data, args, logger):
         modes.append(args.mode)
-        candidate = Path(grader.os.environ["EPHEMERAL_DB_PATH"])
+        candidate = Path(grader.os.environ[grader.DATABASE_PATH_VARIABLE])
         assert candidate.read_bytes() == b"fixture"
         candidate.write_bytes(b"mutated")
         return {"status": "success"}
@@ -88,3 +88,8 @@ def test_candidate_runs_on_a_fresh_database_copy(grader, monkeypatch, tmp_path):
     template.write_bytes(b"fixture")
     assert grader.grade_submission({"db_id": "sample"}, template)
     assert modes == ["gold", "pred"]
+
+
+def test_database_setup_failure_produces_no_verdict(grader):
+    with pytest.raises(grader.ReferenceExecutionError):
+        grader.preprocess_database((None, True, False), "test", None, None)

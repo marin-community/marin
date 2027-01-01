@@ -44,8 +44,8 @@ TEST_RESULT = "__test_case_result__"
 
 def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
     """
-    Execute a single test case, capturing AssertionError or other exceptions.
-    Returns True if test passed, False otherwise, and an error message.
+    Execute one authored test and return its verdict and diagnostic message.
+    Reference and connection failures propagate to the evaluation.
     """
     global_env = {
         "perform_query_on_postgresql_databases": perform_query_on_postgresql_databases,
@@ -346,9 +346,12 @@ def evaluate_instance(data, args, logger):
         gc.collect()
 
     # Determine overall status
-    ret_status = "success"
-    if evaluation_phase_execution_error or evaluation_phase_timeout_error or evaluation_phase_assertion_error:
+    if evaluation_phase_timeout_error:
+        ret_status = INFRASTRUCTURE_STATUS
+    elif evaluation_phase_execution_error or evaluation_phase_assertion_error:
         ret_status = "failed"
+    else:
+        ret_status = "success"
 
     # Return results
     return {
