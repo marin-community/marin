@@ -1,5 +1,6 @@
 name: litecoder-terminal-30b-a3b-sft
 location: Lite-Coder/LiteCoder-Terminal-30b-a3b-sft
+revision: 8d326f62c61cb8c9a9d3a5263e1f6acf9ec535f8
 apply_chat_template: true
 resource_hint:
   gpu:

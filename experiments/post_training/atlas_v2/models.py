@@ -74,6 +74,9 @@ class SourceFormat(StrEnum):
     JSONL = "jsonl"
     PARQUET = "parquet"
     HARBOR = "harbor"
+    CSV = "csv"
+    XML = "xml"
+    GENERATED = "generated"
 
 
 class GraderType(StrEnum):

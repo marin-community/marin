@@ -271,6 +271,14 @@ omit one. These fields record the operator's pin; they cannot verify the
 provider's deployment. Endpoint URLs and credentials stay outside the persisted
 run descriptor. Changing judge identity requires a new run.
 
+A rubric can be bound to either a catalog serving model YAML or a hosted
+`JudgeConfig` with `experiments.evaluation.judge_binding.judge_spec(identity,
+rubric)`. The serving side supplies the model name, Hub commit (or export
+identity), serving backend, declared precision, chat template and
+`max_model_len`; the rubric supplies the grading contract and all sampling
+settings. The result is a `verifyit.spec.JudgeSpec` with a content-addressed
+`judge_spec_id`; records reference that id instead of restating the judge.
+
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark
 execution timer. A completion receipt distinguishes finished tests from an early

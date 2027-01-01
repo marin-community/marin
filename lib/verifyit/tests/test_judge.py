@@ -11,6 +11,7 @@ import httpx
 import pytest
 import tomli_w
 from verifyit.grade import GradingInfraError, InvalidTask, Status, grade, run, write_reward
+from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes import grade_judge
 from verifyit.spec import (
     Constraint,
@@ -23,6 +24,7 @@ from verifyit.spec import (
     StripOuterWhitespace,
     StripReasoningBlocks,
     apply_judge_extra_body,
+    judge_spec_id,
     parse_spec,
     render_spec,
     spec_to_table,
@@ -999,6 +1001,35 @@ def test_judge_transport_retries_only_recoverable_failures_and_retains_unscored_
         assert attempts[-1]["outcome"] == "succeeded"
 
 
+def test_judge_spec_id_covers_sampling_and_the_served_identity():
+    base = JudgeSpec(
+        references=("answer",),
+        model="org/judge",
+        endpoint_kind="vllm",
+        model_revision="a" * 40,
+        max_model_len=8192,
+    )
+
+    assert judge_spec_id(base) != judge_spec_id(replace(base, sampling=JudgeSamplingParams(temperature=0.0, top_p=0.9)))
+    assert judge_spec_id(base) != judge_spec_id(replace(base, model_revision="b" * 40))
+    # The hash excludes the verdict id it fills, so recomputing it is stable.
+    assert judge_spec_id(replace(base, judge_spec_id="sha256:" + "0" * 64)) == judge_spec_id(base)
+
+
+def test_bound_judge_spec_rejects_a_stale_content_hash():
+    bound = JudgeSpec(
+        references=("answer",),
+        model="org/judge",
+        endpoint_kind="vllm",
+        model_revision="a" * 40,
+        max_model_len=8192,
+        judge_spec_id="sha256:" + "0" * 64,
+    )
+
+    with pytest.raises(InvalidTask, match="does not match"):
+        validate_judge_spec(bound)
+
+
 def test_direct_candidate_validates_trusted_constraints_before_empty_gate():
     spec = JudgeSpec(references=("answer",), constraints=(Constraint("unknown_instruction", {}),))
     with pytest.raises(InvalidTask):
@@ -1306,6 +1337,7 @@ def test_answers_judge_scores_strictly_with_one_verdict_per_reference(
         assert result.detail["partial_credit"] == partial
         assert [answer["correct"] for answer in result.detail["answers"]] == [True, partial == 1.0]
     assert "temperature" not in fake_judge.requests[0]
+    assert "top_p" not in fake_judge.requests[0]
     assert fake_judge.requests[0]["messages"] == [
         {
             "role": "user",
@@ -1425,10 +1457,10 @@ def test_candidate_steps_rewrite_the_answer_in_order_before_the_prompt(tmp_path,
     assert fake_judge.prompts == [f"A: reference answer\nB: {judged}"]
 
 
-@pytest.mark.parametrize("temperature", [0.0, 0.7, None])
-def test_judge_sampling_round_trips_through_toml_and_sends_only_set_members(tmp_path, fake_judge, temperature):
+@pytest.mark.parametrize(("temperature", "top_p"), [(0.0, None), (0.7, 0.9), (None, None), (None, 0.5)])
+def test_judge_sampling_round_trips_through_toml_and_sends_only_set_members(tmp_path, fake_judge, temperature, top_p):
     fake_judge.replies = ["[[A=B]]"]
-    spec = _label_spec(sampling=JudgeSamplingParams(temperature=temperature))
+    spec = _label_spec(sampling=JudgeSamplingParams(temperature=temperature, top_p=top_p))
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
 
@@ -1441,6 +1473,26 @@ def test_judge_sampling_round_trips_through_toml_and_sends_only_set_members(tmp_
         assert "temperature" not in request
     else:
         assert request["temperature"] == temperature
+    if top_p is None:
+        assert "top_p" not in request
+    else:
+        assert request["top_p"] == top_p
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_judge_sampling_reaches_both_transports(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    spec = _label_spec(
+        model="explicit-model",
+        api=api,
+        label_scan="whole",
+        label_scores={"CORRECT": 1.0},
+        sampling=JudgeSamplingParams(temperature=0.4, top_p=0.75),
+    )
+
+    assert grade_judge.grade_judge_candidate(spec, "candidate").reward == 1.0
+    request = fake_judge.requests[0]
+    assert (request["temperature"], request["top_p"]) == (0.4, 0.75)
 
 
 @pytest.mark.parametrize("strip,temperature,expected", [(True, 0.7, 0.7), (False, "API default", None)])

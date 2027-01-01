@@ -1,5 +1,6 @@
 name: qwen3-30b-a3b-instruct-2507
 location: Qwen/Qwen3-30B-A3B-Instruct-2507
+revision: 0d7cf23991f47feeb3a57ecb4c9cee8ea4a17bfe
 apply_chat_template: true
 resource_hint:
   gpu:
