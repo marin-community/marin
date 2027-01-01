@@ -371,3 +371,48 @@ def test_opencode_plain_conversation_partition_renders_its_own_messages():
 
     assert [message["role"] for message in document["messages"]] == ["user", "assistant"]
     assert document["messages"][0]["content"][0]["text"] == "Fix the failing test."
+
+
+def test_opencode_empty_head_takes_the_prompt_the_row_recorded():
+    """The conversation's head is empty and the row records the prompt it served."""
+    from marin.datakit.download.opencode import opencode_conversation
+
+    conversations = [
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": '<tool_call>{"name": "bash", "arguments": {}}</tool_call>'},
+        {"role": "user", "content": "(no output)"},
+        {"role": "assistant", "content": "Done."},
+    ]
+    prompt = (
+        "<|im_start|>system\nPreamble </IMPORTANT>\nHarness instructions\n<tools>\n"
+        '{"type": "function", "function": {"name": "bash"}}\n'
+        "</tools>\n<|im_end|>\n<|im_start|>user\nFix the test.\n<|im_end|>\n"
+    )
+
+    recovered, tools = opencode_conversation(conversations, prompt)
+
+    assert recovered[1]["role"] == "user"
+    assert recovered[1]["content"].strip() == "Fix the test."
+    assert [tool["function"]["name"] for tool in tools] == ["bash"]
+
+
+def test_opencode_unpaired_calls_keep_their_payload_as_text():
+    """A conversation whose calls outnumber its observations keeps the calls as fenced text."""
+    from marin.datakit.download.penfever_rollouts import fenced_conversation_messages
+
+    messages = fenced_conversation_messages(
+        [
+            {"role": "user", "content": ""},
+            {"role": "user", "content": "Fix the test."},
+            {
+                "role": "assistant",
+                "content": '<think>plan</think>\n<tool_call>{"name": "bash", "arguments": {}}</tool_call>',
+            },
+            {"role": "user", "content": "(no output)"},
+        ]
+    )
+
+    assert [message["role"] for message in messages] == ["user", "assistant", "user"]
+    assert messages[0]["content"] == "Fix the test."
+    assert "```tool_call" in messages[1]["content"]
+    assert "<tool_call>" not in messages[1]["content"]

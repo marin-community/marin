@@ -1178,6 +1178,8 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
         if not conversations:
             return []
         recovered = None
+        messages: list[dict] | None = None
+        metadata: dict = {}
         allow_plain = False
         if dataset.cohort_name == "qwen35-122b-131k-opencode" and not row.get("prompt_token_ids"):
             # One export of this cohort carries no prompt_token_ids: it was written in the plain
