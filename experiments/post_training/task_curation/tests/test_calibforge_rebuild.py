@@ -403,12 +403,15 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
     task_a = "contrastive_solver/optimization_20260617_051646_001"
     task_b = "contrastive_solver/machine-learning_20260601_053159_002"
     task_c = "contrastive_solver/data-querying_20260604_194036_001"
+    tb2 = f"{TB2_BASE}sha256:{'0' * 64}"
+    archive = unpack(native_task(f"FROM {tb2}\nWORKDIR /app\n"))
+    archive["tests/test.sh"] = _TB2_DUCKDB_TEST_SH.encode()
+    rebuilt = rebuild_task(native_task_bytes(archive))
     needs = {
         task_a: grade_time_needs(_TB2_NUMPY_TEST_SH),
         task_b: grade_time_needs(_TB2_NUMPY_TEST_SH),
-        task_c: grade_time_needs(_TB2_DUCKDB_TEST_SH),
+        task_c: grade_time_needs(unpack(rebuilt.task_binary)["tests/test.sh"].decode()),
     }
-    tb2 = "aweaiteam/calibforge:tb2-verifier-base-v1@x"
     bakes = cohort_offline_bakes(
         [
             VerifierBakeInput(task_a, tb2, needs[task_a]),
@@ -416,7 +419,11 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
             VerifierBakeInput(task_c, tb2, needs[task_c]),
         ]
     )
-    bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
+    bake = bakes[tb2]
+    spec = lowered_task_spec(task_c, rebuilt, bake=_task_bake(bake, task_c))
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    assert "pyarrow==26.0.1" in bake.task_venvs[task_c].packages
+    assert b"pyarrow==26.0.1" in staged[f"/tests/{TEST_SOURCE_PATH}"].split()
     assert len({venv.name for venv in bake.task_venvs.values()}) == 2
     assert bake.task_venvs[task_a].name == bake.task_venvs[task_b].name != bake.task_venvs[task_c].name
     for task_id, pin in ((task_a, "numpy==2.2.6"), (task_c, "duckdb==1.2.1")):
