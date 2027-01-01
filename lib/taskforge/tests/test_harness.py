@@ -46,7 +46,7 @@ from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
 from taskforge.harness.tools.finish import FinishTool
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.harness.tools.shell import ShellTool
-from taskforge.harness.tools.submit import SubmitTool
+from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.validate import ValidateRequest, ValidateTool
 from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
 from taskforge.llm.policy import LLMPolicy
@@ -362,8 +362,8 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, d
     await ctx.drain()
 
     assert isinstance(result, Stopped)
+    assert client.requests[3].conversation[-2].role is Role.TOOL
     assert client.requests[3].conversation[-1].role is Role.USER
-    assert "change the draft or candidate" in client.requests[3].conversation[-1].content
     assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
 
 
@@ -478,14 +478,15 @@ async def test_candidate_files_without_task_machine_return_feedback(name: str) -
     await ctx.emit(WriteFile(PurePosixPath("/workspace/controls.json"), CONTROLS.dump_json(controls)))
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"12"))
     settings = LoweringSettings(machine_runtime(), rollout_limits())
+    draft = SubmissionDraft("/workspace/task.json", "/workspace/controls.json", accept)
     tools: dict[str, Tool[object]] = {
         "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
-        "submit": SubmitTool(accept, "/workspace/task.json", "/workspace/controls.json"),
-        "validate": ValidateTool(accept, "/workspace/task.json", "/workspace/controls.json"),
+        "submit": SubmitTool(draft),
+        "validate": ValidateTool(draft),
     }
     args: dict[str, dict[str, object]] = {
         "grade": {"reply": "12", "files": ["/workspace/answer"]},
-        "submit": {"task_path": "/workspace/task.json", "controls_path": "/workspace/controls.json"},
+        "submit": {},
         "validate": {},
     }
     # No grading executor: malformed author data must never reach the executor backstop.
@@ -709,15 +710,17 @@ async def test_draft_gate_and_mixed_return_turn_preserve_all_replies_and_replay(
     await ctx.emit(RunCommand("task", 30))
     await ctx.emit(RunCommand("controls", 30))
     tool_type = SubmitTool if name == "submit" else ValidateTool
-    rejected = await tool_type(
-        lambda _: ("Missing negative controls",), "/workspace/task.json", "/workspace/controls.json"
-    )(ctx, {})
+    rejected_draft = SubmissionDraft(
+        "/workspace/task.json", "/workspace/controls.json", lambda _: ("Missing negative controls",)
+    )
+    rejected = await tool_type(rejected_draft)(ctx, {})
     assert rejected == ToolResult("Missing negative controls")
     mixed = Completion(
         "", (*call(name, {}, "a").tool_calls, *call("shell", {"command": "task", "timeout": 1000}, "b").tool_calls)
     )
     client = FakeInference((mixed, call(name, {}, "c")))
-    tools = {name: tool_type(accept, "/workspace/task.json", "/workspace/controls.json"), "shell": ShellTool(30, 120)}
+    draft = SubmissionDraft("/workspace/task.json", "/workspace/controls.json", accept)
+    tools = {name: tool_type(draft), "shell": ShellTool(30, 120)}
     harness, initial = AgenticHarness(262144, LLMPolicy(), "continue", 20000), Conversation((), ())
     result = await harness.run(ctx, initial, client, tools)
     await ctx.drain()

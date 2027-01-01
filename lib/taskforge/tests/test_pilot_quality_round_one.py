@@ -62,6 +62,7 @@ from taskforge.stages.quality_contract import (
     grader_contract_findings,
     ifbench_content_findings,
     prepare_binary_judge_draft,
+    prepare_ifbench_draft,
     prepare_numeric_fields_draft,
     prepare_proof_draft,
     prepare_research_draft,
