@@ -367,6 +367,38 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, d
     assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
 
 
+@pytest.mark.parametrize("recovers", (False, True))
+async def test_draft_exact_regrade_warns_once_and_allows_a_new_candidate(recovers: bool) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    await ctx.emit(RunCommand("task", 30))
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tools = {
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings, feedback=GradeFeedback.DRAFT),
+        "finish": FinishTool(),
+    }
+
+    async def checked_grade(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 0.0)
+
+    ctx.handle(GradeCandidate, checked_grade)
+    client = FakeInference(
+        (
+            call("grade", {"reply": "11"}, "first"),
+            call("grade", {"reply": "11"}, "repeat"),
+            call("grade", {"reply": "12" if recovers else "11"}, "next"),
+            call("finish", {"reason": "done"}, "finish"),
+        )
+    )
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped)
+    assert client.requests[2].conversation[-1].role is Role.USER
+    assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
+    assert len(client.requests) == (4 if recovers else 3)
+
+
 @pytest.mark.parametrize("exit_tool", ["submit", "report"])
 async def test_repeated_grade_feedback_names_the_available_exit_tool(exit_tool: str) -> None:
     ctx = Context(log=EventLog())

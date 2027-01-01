@@ -121,6 +121,14 @@ class MachineLease(Machine):
             await await_cleanup(own_cleanup(self._pool.release(self._warm)))
 
 
+@dataclass(frozen=True, slots=True)
+class MachinePoolStatistics:
+    created: int
+    reused: int
+    reset_failures: int
+    peak: int
+
+
 class MachinePool(MachineFactory):
     """Reuse exact machine shapes within a single image group's driver."""
 
@@ -231,6 +239,9 @@ class MachinePool(MachineFactory):
                     await entry.machine.close()
                 finally:
                     await self._retire()
+
+    def statistics(self) -> MachinePoolStatistics:
+        return MachinePoolStatistics(self._created, self._reused, self._reset_failures, self._peak)
 
     async def close(self) -> None:
         async with self._condition:
