@@ -92,7 +92,7 @@ def test_prepare_drops_the_private_registry_image_and_moves_test_deps_into_setup
     assert "docker_image" not in (directory / "task.toml").read_text()
     assert 'version = "1.0"' in (directory / "task.toml").read_text()
     dockerfile = (directory / "environment" / "Dockerfile").read_text()
-    assert "python3 -m pip install --break-system-packages --quiet pytest pytest-json-ctrf pandas" in dockerfile
+    assert "python3 -m pip install --break-system-packages --quiet pytest pytest-json-ctrf pandas || true" in dockerfile
     test_script = (directory / "tests" / "test.sh").read_text()
     assert "set -e\n" not in test_script
     assert "pip install --break-system-packages" not in test_script
