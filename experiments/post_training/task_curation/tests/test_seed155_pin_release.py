@@ -39,8 +39,8 @@ def _release(**overrides):
 
 
 def test_release_cohort_declares_its_intended_use():
-    assert _release().config.intended_use is IntendedUse.TRAIN
-    assert _release(intended_use=IntendedUse.EVAL).config.intended_use is IntendedUse.EVAL
+    assert _release().intended_use.value == "train"
+    assert _release(intended_use=IntendedUse.EVAL).intended_use.value == "eval"
 
 
 def test_full_population_declaration_keeps_manifest_subset_as_provenance_only():

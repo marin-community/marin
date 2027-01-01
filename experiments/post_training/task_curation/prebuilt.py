@@ -35,7 +35,7 @@ from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataS
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """A pinned release, its expected row count, and the training use it declares."""
+    """A pinned release, its expected row count, and its declared use."""
 
     name: str
     version: str
