@@ -135,7 +135,7 @@ def release_rows(
 def wave_task(document: str, variant: Variant) -> TaskSpec:
     """The row's task with the selected controller, replayed on its pinned base image."""
     lower = sealed_task if variant is Variant.REPAIRED else published_sealed_task
-    return replay_build_context(lower(document))
+    return replay_build_context(lower(document).task)
 
 
 REPLAY_DIRECTIVE = re.compile(r"^\s*(?P<directive>[A-Z]+)\s+(?P<body>.*)$")

@@ -163,9 +163,19 @@ def dot_general_transpose_lhs(
         ans_batch, _, ans_y = _ranges_like(x_batch, x_kept, y_kept)
     dims = ((ans_y, y_kept), (ans_batch, y_batch))
     x_contract_sorted_by_y = list(np.take(x_contract, np.argsort(y_contract)))
-    out_axes = np.argsort(list(x_batch) + x_kept + x_contract_sorted_by_y)
+    unsorted_axes = list(x_batch) + x_kept + x_contract_sorted_by_y
+    out_axes = np.argsort(unsorted_axes)
+    input_sharding = x.aval.sharding
+    out_sharding = None
+    if not input_sharding.mesh.empty and input_sharding.mesh.are_all_axes_explicit:
+        # The dot produces the cotangent before the final transpose. Preserve the
+        # primal's placement in that intermediate axis order, including reductions.
+        inverse_spec = tuple(input_sharding.spec.partitions[axis] for axis in unsorted_axes)
+        out_sharding = input_sharding.update(spec=input_sharding.spec.update(partitions=inverse_spec))
     x_bar = lax.transpose(
-        lax.dot_general(g, y, dims, precision=precision, preferred_element_type=preferred_element_type),
+        lax.dot_general(
+            g, y, dims, precision=precision, preferred_element_type=preferred_element_type, out_sharding=out_sharding
+        ),
         tuple(out_axes),
     )
     return x_bar
@@ -186,7 +196,7 @@ def dot_general_transpose_rhs(g, x, y, *, dimension_numbers, precision, preferre
     return y_bar
 
 
-@partial(custom_vjp, nondiff_argnums=(8, 9, 10))
+@partial(custom_vjp, nondiff_argnums=(8, 9, 10, 11))
 def quantized_dot(
     lhs,
     q_lhs,
@@ -199,6 +209,7 @@ def quantized_dot(
     dimension_numbers,
     preferred_element_type=None,
     rev_dtype=jnp.float8_e5m2,
+    out_sharding=None,
 ):
     return lax.dot_general(
         q_lhs,
@@ -206,6 +217,7 @@ def quantized_dot(
         dimension_numbers,
         preferred_element_type=preferred_element_type,
         precision=lax.Precision.DEFAULT,
+        out_sharding=out_sharding,
     )
 
 
@@ -221,6 +233,7 @@ def quantized_dot_fwd(
     dimension_numbers,
     preferred_element_type,
     rev_dtype,
+    out_sharding,
 ):
     out = lax.dot_general(
         q_lhs,
@@ -228,12 +241,13 @@ def quantized_dot_fwd(
         dimension_numbers,
         preferred_element_type=preferred_element_type,
         precision=lax.Precision.DEFAULT,
+        out_sharding=out_sharding,
     )
     res = (lhs, q_lhs, lhs_scale, rhs, q_rhs, rhs_scale, out_grad_scale, out_grad_amax_history)
     return out, res
 
 
-def quantized_dot_bwd(dimension_numbers, preferred_element_type, rev_dtype, res, g):
+def quantized_dot_bwd(dimension_numbers, preferred_element_type, rev_dtype, _out_sharding, res, g):
     (lhs, q_lhs, lhs_scale, rhs, q_rhs, rhs_scale, out_grad_scale, out_grad_amax_history) = res
 
     new_out_grad_scale, new_out_grad_amax_history = update_fp8_meta(
@@ -281,6 +295,7 @@ def fp8_scaled_dot_general(
     lhs_amax_history,
     rhs_amax_history,
     grad_amax_history,
+    out_sharding=None,
     quantize_compute_type=jnp.float32,
     fwd_dtype=jnp.float8_e4m3fn,
     rev_dtype=jnp.float8_e5m2,
@@ -290,7 +305,8 @@ def fp8_scaled_dot_general(
     `quantized_dot`'s custom VJP. The scale / amax-history arrays carry the
     delayed-scaling state and are updated through the custom VJP (overwrites).
 
-    `fwd_dtype` / `rev_dtype` default to E4M3 / E5M2."""
+    `fwd_dtype` / `rev_dtype` default to E4M3 / E5M2. `out_sharding`
+    specifies the forward result placement, including when differentiating."""
     if precision is not None:
         warnings.warn(
             'fp8_scaled_dot_general will set the "precision" and disregard any provided "precision" argument.'
@@ -309,6 +325,7 @@ def fp8_scaled_dot_general(
         dimension_numbers,
         preferred_element_type,
         rev_dtype,
+        out_sharding,
     )
     y = out_dq(dq_type=preferred_element_type, lhs_scale=new_lhs_scale, rhs_scale=new_rhs_scale, out=y)
     return y

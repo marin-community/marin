@@ -43,7 +43,8 @@ from levanter.compat.hf_checkpoints import _load_pretrained_model
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
@@ -51,10 +52,11 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Re
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.paged_attention import _tpu_v3_available
 from levanter.layers.attention import AttentionMask
+from levanter.layers.rms_norm import RmsNormImplementation
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
 from levanter.metrics import ReductionType, fold
-from levanter.models.lm_model import LmConfig, LmExample
+from levanter.models.lm_model import LmConfig
 from levanter.models.snowball import (
     GRUG_MOE_ARCHITECTURE,
     GRUG_MOE_MODEL_TYPE,
@@ -77,6 +79,11 @@ from levanter.trainer import TrainerConfig
 from levanter.trainer_state import TrainerState
 from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
+
+
+_PAGED_GENERATION_PROMPTS = ([2, 7, 4, 9, 6], [18, 7, 3])
+_PAGED_GENERATION_TOKENS = 4
+_DROPPED_ASSIGNMENT_FRACTION = "moe/dropped_assignment_fraction"
 
 
 def _tiny_config(**overrides) -> SnowballConfig:
@@ -345,62 +352,66 @@ def test_snowball_moe_capacity_is_a_runtime_setting():
     assert preserve_hf_runtime_settings(reloaded, cfg).moe_capacity_factor == 4.0
 
 
+def _two_expert_mesh(devices: list[jax.Device]) -> Mesh:
+    return Mesh(
+        np.asarray(devices).reshape(1, 1, 2, 1, 1),
+        ("replica_dcn", "data", "expert", "context", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
+    )
+
+
 def test_snowball_training_reports_capacity_drops():
     cfg = _tiny_config(num_layers=2, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
     with use_test_devices(2) as devices:
-        mesh = Mesh(
-            np.asarray(devices).reshape(1, 1, 2, 1, 1),
-            ("replica_dcn", "data", "expert", "context", "model"),
-            axis_types=(AxisType.Explicit,) * 5,
-        )
-        with jax.set_mesh(mesh):
+        with jax.set_mesh(_two_expert_mesh(devices)):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
             biases = tuple(jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100 for _ in range(cfg.num_layers))
             model = eqx.tree_at(
                 lambda m: tuple(block.mlp.router_bias for block in m.transformer.blocks), model, biases
             )
-            axes = (Axis("batch", 2), Axis("position", 8))
-            tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
+            tokens = jnp.arange(16, dtype=jnp.int32).reshape(2, 8)
 
-            def microbatch(length):
-                segments = hax.where(hax.arange(axes[1]) < length, 0, -1)
-                return LmExample(tokens, hax.ones(axes), AttentionMask.causal().with_segment_ids(segments))
+            def microbatch(length: int) -> LmExample:
+                segments = jnp.where(jnp.arange(tokens.shape[-1]) < length, 0, -1)
+                mask = GrugAttentionMask.causal().with_segment_ids(segments)
+                return LmExample(tokens, jnp.ones(tokens.shape), mask)
 
             example = microbatch(8)
             loss_kwargs = dict(reduction=None, logsumexp_weight=1e-4, logit_soft_cap=2.0)
             measure = hax.named_jit(lambda m, e: m.next_token_loss_and_metrics(e, **loss_kwargs))
             loss, metrics = measure(model, example)
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
-            np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
+            np.testing.assert_allclose(loss, plain, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
-            metric = metrics["moe/dropped_assignment_fraction"]
+            metric = metrics[_DROPPED_ASSIGNMENT_FRACTION]
             assert metric.reduction is ReductionType.MEAN
             assert float(metric) == 0.5
 
             # Each layer drops 8 of 16 assignments in the full batch and none of 4 in the short one.
             _, short = measure(model, microbatch(2))
             _, padding = measure(model, microbatch(0))
-            combined = fold(metric, short["moe/dropped_assignment_fraction"])
+            combined = fold(metric, short[_DROPPED_ASSIGNMENT_FRACTION])
             assert float(combined) == pytest.approx(8 / 20)
-            assert float(fold(combined, padding["moe/dropped_assignment_fraction"])) == pytest.approx(8 / 20)
+            assert float(fold(combined, padding[_DROPPED_ASSIGNMENT_FRACTION])) == pytest.approx(8 / 20)
 
 
 def test_snowball_drop_fraction_supports_large_batches():
     # The 32-node SFT batch has 6,979,321,856 possible assignments across the layers.
     config = _tiny_config(num_layers=26, num_experts_per_token=4)
-    tokens = SimpleNamespace(array=jax.ShapeDtypeStruct((256, 262_144), jnp.int32))
-    example = SimpleNamespace(tokens=tokens, attn_mask=None)
 
     @jax.jit
     def fraction(dropped):
+        shape = (256, 262_144)
+        example = LmExample(jnp.zeros(shape, dtype=jnp.int32), jnp.ones(shape))
         # Stub the activation and loss helpers to isolate the large-batch metric.
         model = SimpleNamespace(
             config=config,
+            Pos=config.max_Pos,
             _activations=lambda *args, **kwargs: (None, None, SimpleNamespace(dropped=dropped)),
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )
         _, metrics = SnowballLMHeadModel.next_token_loss_and_metrics(model, example)
-        return metrics["moe/dropped_assignment_fraction"]
+        return metrics[_DROPPED_ASSIGNMENT_FRACTION]
 
     assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
 
@@ -514,16 +525,93 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+def _paged_generation_requests(n_generations: int) -> list[Request]:
+    return [
+        Request(
+            prompt_tokens=prompt,
+            request_id=i,
+            decode_params=replace(
+                SeqDecodingParams.default(),
+                max_num_tokens=jnp.asarray(len(prompt) + _PAGED_GENERATION_TOKENS, dtype=jnp.int32),
+            ),
+            n_generations=n_generations,
+        )
+        for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
+    ]
+
+
+@pytest.mark.multidevice
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("unroll", [False, True])
+def test_snowball_padded_expert_kv_matches_replicated_heads(unroll):
+    cfg = _tiny_config(num_layers=2, num_heads=6, num_kv_heads=3)
+    serving = InferenceEngineConfig(
+        max_seq_len=16,
+        max_pages=16,
+        max_seqs=4,
+        page_size=2,
+        max_rounds=2,
+        max_queued_tokens=8,
+        max_seqs_in_prefill=4,
+        max_prefill_size=12,
+        compute_dtype=jnp.float32,
+    )
+    with use_cpu_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=4)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17)).with_paged_attention(
+            "reference"
+        )
+        if unroll:
+            model = model.with_unrolled_decode()
+        requests = _paged_generation_requests(n_generations=1)
+        replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
+        sharded = InferenceEngine.from_model_with_config(
+            model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
+        )
+        for pages in jax.tree.leaves(sharded.gen_state.cache):
+            assert pages.sharding.spec[3] == "expert"
+            assert pages.shape[3] == 8  # Four padded heads, each containing K and V.
+        expected = replicated.generate(requests)
+        actual = sharded.generate(requests)
+        assert actual.tokens == expected.tokens
+        np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=1e-6, rtol=0)
+
+
+@pytest.mark.multidevice
+def test_snowball_default_kv_heads_follow_model_axis():
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(model_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            config=InferenceEngineConfig(max_seq_len=16, max_pages=8, max_seqs=2, page_size=2),
+            axis_resources={},
+        )
+        for pages in jax.tree.leaves(engine.gen_state.cache):
+            assert pages.sharding.spec[3] == "model"
+
+
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
-@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
-def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations, unroll):
+@pytest.mark.parametrize(
+    "n_generations,configure_decode",
+    [
+        pytest.param(1, None, id="scan"),
+        pytest.param(2, None, id="scan-clone"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, id="unroll"),
+        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, id="split_cache"),
+        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, id="split_cache-clone"),
+    ],
+)
+def test_snowball_paged_generation_matches_full_forward(
+    model_axis_size, expert_axis_size, n_generations, configure_decode
+):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
         mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
-            if unroll:
-                model = model.with_unrolled_decode()
+            if configure_decode is not None:
+                model = configure_decode(model)
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
@@ -539,29 +627,16 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                     max_prefill_size=12,
                 ),
             )
-            prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
-            num_new_tokens = 4
-            requests = [
-                Request(
-                    prompt_tokens=prompt,
-                    request_id=i,
-                    decode_params=replace(
-                        SeqDecodingParams.default(),
-                        max_num_tokens=jnp.asarray(len(prompt) + num_new_tokens, dtype=jnp.int32),
-                    ),
-                    n_generations=n_generations,
-                )
-                for i, prompt in enumerate(prompts)
-            ]
+            requests = _paged_generation_requests(n_generations)
             result = engine.generate(requests)
             assert result.logprobs is not None
             for prompt, generated, scores in zip(
-                [prompt for prompt in prompts for _ in range(n_generations)],
+                [prompt for prompt in _PAGED_GENERATION_PROMPTS for _ in range(n_generations)],
                 result.tokens,
                 result.logprobs,
                 strict=True,
             ):
-                assert len(generated) == num_new_tokens
+                assert len(generated) == _PAGED_GENERATION_TOKENS
                 full_tokens = prompt + generated
                 # The teacher-forced forward uses one copy per batch shard.
                 token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
@@ -571,7 +646,7 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                 np.testing.assert_array_equal(generated, expected)
                 logprobs = jax.nn.log_softmax(next_logits, axis=-1)
                 np.testing.assert_allclose(
-                    scores, logprobs[jnp.arange(num_new_tokens), expected], atol=1e-5, rtol=1e-5
+                    scores, logprobs[jnp.arange(_PAGED_GENERATION_TOKENS), expected], atol=1e-5, rtol=1e-5
                 )
 
 
@@ -949,7 +1024,7 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                     "expert" in spec and ("data", "context") in spec for spec in moment_specs
                 ), moment_specs
             with local_cpu_mesh():
-                examples = [GrugLmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
+                examples = [LmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
             data = LmDataConfig(
                 components={
                     "direct": DirectDatasetComponent(
@@ -963,6 +1038,7 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                     data=data,
                     model=model_cfg,
                     initialize_from_hf=str(hf_path),
+                    token_weighted_accumulation=True,
                     optimizer=AdamConfig(learning_rate=5e-5),
                     trainer=trainer_cfg,
                 )
@@ -1044,7 +1120,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
                 save_reference_code=False,
             )
         with local_cpu_mesh():
-            examples = [GrugLmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
+            examples = [LmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
         main(
             TrainLmConfig(
                 data=LmDataConfig(
@@ -1064,7 +1140,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
         )
         metrics = json.loads((tmp_path / "eval_results.json").read_text())
         assert math.isfinite(metrics["train/loss"])
-        assert 0.0 <= metrics["train/moe/dropped_assignment_fraction"] <= 1.0
+        assert 0.0 <= metrics[f"train/{_DROPPED_ASSIGNMENT_FRACTION}"] <= 1.0
         assert math.isfinite(metrics["eval/loss"])
 
 
@@ -1153,8 +1229,9 @@ def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
                 @eqx.filter_jit(compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
                 def forward(model, tokens, mask):
                     hidden = model.activations(tokens, mask).array
-                    loss = model.compute_next_token_loss(LmExample(tokens, weights, mask), reduction=None)
-                    return hidden, loss.array
+                    attn = GrugAttentionMask.causal() if mask is None else grug_attention_mask_from_named(mask)
+                    loss = model.compute_next_token_loss(LmExample(tokens.array, weights.array, attn), reduction=None)
+                    return hidden, loss
 
                 before = tuple(np.asarray(x) for x in forward(model, ids, packed))
                 repeated = forward(model, ids, packed)
@@ -1299,6 +1376,63 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
         assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
 
 
+def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
+    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6, 0]], dtype=jnp.int32), ("batch", "position"))
+        token_valid = hax.named(jnp.asarray([[True, True, True, True, True, True, False]]), tokens.axes)
+        replayed = hax.named(jnp.asarray([[False, False, True, True, True, False, False]]), tokens.axes)
+        example = LmExample(tokens.array, replayed.array.astype(jnp.float32))
+        _, stats = model.activations_with_stats(tokens, token_valid)
+        recorded = replayed.array[None, ..., None]
+        expert_ids = jnp.where(recorded, stats.routes, -1)
+        capture = model.prepare_route_replay(expert_ids, replayed)
+        switched_ids = jnp.where(recorded, (expert_ids + 1) % cfg.num_experts, expert_ids)
+        switched = model.prepare_route_replay(switched_ids, replayed)
+
+        def score(replay):
+            loss, _ = model.next_token_loss_and_metrics(
+                example, route_replay=replay, token_valid=token_valid, reduction=None
+            )
+            return loss
+
+        compiled = jax.jit(score)
+        expected = compiled(None)
+        replayed_loss = compiled(capture)
+        other = compiled(switched)
+
+    np.testing.assert_allclose(replayed_loss, expected, atol=1e-6, rtol=0)
+    assert np.max(np.abs(np.asarray(other - replayed_loss))) > 1e-3
+
+
+def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
+    cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
+    with use_test_devices(2) as devices, jax.set_mesh(_two_expert_mesh(devices)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+        bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
+        model = eqx.tree_at(lambda m: m.transformer.blocks[0].mlp.router_bias, model, bias)
+        axes = (Axis("batch", 2), Axis("position", 8))
+        tokens = jnp.arange(16, dtype=jnp.int32).reshape(2, 8)
+        example = LmExample(tokens, jnp.ones(tokens.shape))
+        replayed = (hax.arange(axes[1]) == 1).broadcast_to(axes)
+        expert_ids = jnp.full((1, 2, 8, 1), cfg.num_experts - 1, dtype=jnp.int32)
+        replay = model.prepare_route_replay(expert_ids, replayed)
+
+        @eqx.filter_jit
+        def measure(token_valid):
+            _, metrics = model.next_token_loss_and_metrics(example, route_replay=replay, token_valid=token_valid)
+            return metrics[_DROPPED_ASSIGNMENT_FRACTION]
+
+        short = measure((hax.arange(axes[1]) < 2).broadcast_to(axes))
+        full = measure(hax.ones(axes, dtype=jnp.bool_))
+
+    # The overloaded shard can dispatch 8 assignments. The two batches have 4 and 16 valid assignments.
+    assert float(short) == 0.0
+    assert float(full) == 0.5
+    assert float(fold(short, full)) == pytest.approx(8 / 20)
+
+
 @pytest.mark.multidevice
 @pytest.mark.parametrize(
     "is_abstract,has_placement",
@@ -1358,18 +1492,23 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
 
 @pytest.mark.tpu
 @pytest.mark.skipif(not _tpu_v3_available(), reason="BF16 RPA v3 requires v5p or v6e")
-@pytest.mark.parametrize("prefill_width,n_generations", [(32, 2), (64, 1)])
-def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_generations):
-    model_shards = jax.device_count()
+@pytest.mark.parametrize(
+    "prefill_width,n_generations,shard_kv_on_experts", [(32, 2, False), (64, 1, False), (32, 1, True)]
+)
+def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_generations, shard_kv_on_experts):
+    devices = jax.device_count()
+    model_shards = 1 if shard_kv_on_experts else devices
+    expert_shards = devices if shard_kv_on_experts else 1
+    kv_heads = max(1, expert_shards - 1) if shard_kv_on_experts else devices
     cfg = _tiny_config(
         num_layers=2,
         max_seq_len=256,
         sliding_window=8,
-        num_heads=4 * model_shards,
-        num_kv_heads=model_shards,
+        num_heads=4 * kv_heads,
+        num_kv_heads=kv_heads,
         head_dim=128,
     )
-    with jax.set_mesh(compact_grug_mesh(model_axis_size=model_shards)):
+    with jax.set_mesh(compact_grug_mesh(model_axis_size=model_shards, expert_axis_size=expert_shards)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
         model = jmp.get_policy("p=bf16,c=bf16").cast_to_compute(model)
         config = InferenceEngineConfig(
@@ -1378,24 +1517,17 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
             max_rounds=2,
             page_size=128,
             compute_dtype=jnp.bfloat16,
-            max_seqs=4,
-            max_queued_tokens=8,
-            max_seqs_in_prefill=4,
-            max_prefill_size=prefill_width,
+            max_seqs=max(4, expert_shards),
+            max_queued_tokens=max(8, 2 * expert_shards),
+            max_seqs_in_prefill=max(4, expert_shards),
+            max_prefill_size=max(prefill_width, 3 * expert_shards),
         )
-        prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
-        requests = [
-            Request(
-                prompt,
-                request_id=i,
-                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
-                n_generations=n_generations,
-            )
-            for i, prompt in enumerate(prompts)
-        ]
+        requests = _paged_generation_requests(n_generations)
         expected = InferenceEngine.from_model_with_config(
             model.with_paged_attention("reference"), tokenizer=None, config=config
         ).generate(requests)
+        if shard_kv_on_experts:
+            model = model.with_expert_sharded_kv()
         actual = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config).generate(requests)
         explicit = InferenceEngine.from_model_with_config(
             model.with_paged_attention("tpu_rpa_v3"), tokenizer=None, config=config
@@ -1405,3 +1537,22 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "implementation",
+    ["reference", pytest.param("batch_invariant_pallas_tpu", marks=pytest.mark.tpu)],
+)
+def test_snowball_rmsnorm_matches_batch_invariant_reference(implementation: RmsNormImplementation):
+    if implementation == "batch_invariant_pallas_tpu" and jax.default_backend() != "tpu":
+        pytest.skip("requires TPU RMSNorm")
+    cfg = _tiny_config(hidden_dim=128, num_layers=2)
+    with jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        tokens = _device_batched_ids(cfg.vocab_size, 8)
+        forward = eqx.filter_jit(lambda model, tokens: model(tokens))
+        invariant = model.with_rmsnorm("batch_invariant_reference")
+        reference = forward(invariant, tokens)
+        actual = forward(invariant.with_rmsnorm(implementation), tokens)
+
+    np.testing.assert_allclose(actual.array, reference.array, atol=2e-6, rtol=2e-6)
