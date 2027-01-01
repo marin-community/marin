@@ -3,9 +3,11 @@
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import click
 import pytest
+from marin.inference.config import ResolvedModelLocator
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.benchmarks import speed_bench
@@ -13,6 +15,7 @@ from experiments.benchmarks.speed_bench import (
     SETTINGS_FILE,
     Sampling,
     baseline_settings,
+    pinned_draft,
     resolved_target,
     reuse_baseline,
 )
@@ -57,3 +60,41 @@ def test_a_baseline_is_refused_after_its_object_store_checkpoint_is_rewritten(tm
 
     with pytest.raises(click.BadParameter, match="checkpoint_digest"):
         reuse_baseline(earlier, _settings("qwen3-8b", *resolved_target(entry)), tmp_path / "scratch")
+
+
+class _MovingHub:
+    """A Hub whose ``main`` branch points to one commit per lookup."""
+
+    def __init__(self, *commits):
+        self.commits = iter(commits)
+
+    def model_info(self, repo, revision):
+        assert (repo, revision) == ("org/draft", "main")
+        return SimpleNamespace(sha=next(self.commits))
+
+
+def test_a_hub_draft_is_served_and_recorded_at_the_commit_its_branch_names_at_the_start(monkeypatch):
+    hub = _MovingHub("c1" * 20, "c2" * 20)
+    monkeypatch.setattr(speed_bench, "HfApi", lambda: hub)
+
+    first, first_record = pinned_draft("org/draft@main")
+    _, second_record = pinned_draft("org/draft@main")
+
+    assert first == ResolvedModelLocator(uri=f"org/draft@{'c1' * 20}", identity="c1" * 20)
+    assert first_record == {"draft": f"org/draft@{'c1' * 20}", "draft_checkpoint_digest": None}
+    assert second_record["draft"] == f"org/draft@{'c2' * 20}"
+
+
+def test_an_object_store_draft_rewritten_under_the_same_label_gets_a_different_record(tmp_path):
+    directory = tmp_path / "draft"
+    directory.mkdir()
+    (directory / "model.safetensors").write_bytes(b"first export")
+    ref = f"file://{directory}@run-1-final"
+
+    draft, first_record = pinned_draft(ref)
+    (directory / "model.safetensors").write_bytes(b"second export, longer")
+    _, second_record = pinned_draft(ref)
+
+    assert draft == ResolvedModelLocator(uri=f"file://{directory}", identity="run-1-final")
+    assert first_record["draft"] == second_record["draft"] == ref
+    assert first_record["draft_checkpoint_digest"] != second_record["draft_checkpoint_digest"]

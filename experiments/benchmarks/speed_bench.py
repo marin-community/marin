@@ -28,6 +28,7 @@ from tempfile import TemporaryDirectory
 
 import click
 from evalrecords.records import InferenceMetrics
+from huggingface_hub import HfApi
 from iris.cluster.client.job_info import get_job_info
 from iris.rpc.proto_display import priority_band_value
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
@@ -116,6 +117,27 @@ def _split_ref(ref: str, what: str) -> tuple[str, str]:
     if not sep or not name or not pin:
         raise click.BadParameter(f"{what} must be NAME@PIN, got {ref!r}")
     return name, pin
+
+
+def pinned_draft(ref: str) -> tuple[ResolvedModelLocator, dict]:
+    """Locate the draft ``--draft`` names and return it with the fields a result records to identify it.
+
+    A Hub revision (branch, tag or commit) is resolved once to the commit it names now, and the draft is served and
+    recorded at that commit. An object-store draft's identity is free text and its path can be rewritten, so its
+    record also holds a digest of the draft's files. Either way, a draft that changes later cannot share a record
+    with an earlier one.
+    """
+    name, pin = _split_ref(ref, "--draft")
+    if "://" in name:
+        return ResolvedModelLocator(uri=name, identity=pin), {
+            "draft": ref,
+            "draft_checkpoint_digest": checkpoint_digest(name),
+        }
+    commit = HfApi().model_info(name, revision=pin).sha
+    assert commit is not None, f"the Hub returned no commit for {ref}"
+    pinned = f"{name}@{commit}"
+    # The model cache pins and caches the repo at the commit in the URI.
+    return ResolvedModelLocator(uri=pinned, identity=commit), {"draft": pinned, "draft_checkpoint_digest": None}
 
 
 def without_draft(model: ModelConfig) -> ModelConfig:
@@ -363,7 +385,10 @@ def prepare() -> None:
     "--draft",
     "draft_ref",
     required=True,
-    help="DSpark draft as OBJECT_STORE_URI@SOURCE_IDENTITY or Hugging Face NAMESPACE/REPO@COMMIT.",
+    help=(
+        "DSpark draft as OBJECT_STORE_URI@SOURCE_IDENTITY or Hugging Face NAMESPACE/REPO@REVISION, "
+        "which is resolved to its commit."
+    ),
 )
 @click.option("--num-speculative-tokens", type=click.IntRange(min=1), required=True)
 @click.option(
@@ -407,15 +432,12 @@ def run(
     # A catalog entry may ship with its own draft; the baseline arm serves the target alone. Both arms serve the
     # target as resolved here, so they load the same checkpoint and a reused baseline is checked against it.
     baseline, checkpoint = resolved_target(without_draft(catalog[model_name]))
-    draft_uri, draft_identity = _split_ref(draft_ref, "--draft")
-    if "://" not in draft_uri:
-        # A Hub draft's commit is its identity; the model cache pins and caches the repo at that commit.
-        draft_uri = f"{draft_uri}@{draft_identity}"
+    draft, draft_record = pinned_draft(draft_ref)
     drafted = with_draft(
         baseline,
         SpeculativeServingConfig(
             method=SpeculativeMethod.DSPARK,
-            model=ResolvedModelLocator(uri=draft_uri, identity=draft_identity),
+            model=draft,
             num_speculative_tokens=num_speculative_tokens,
         ),
     )
@@ -453,7 +475,7 @@ def run(
         assert spec is not None
         summary = {
             **settings,
-            "draft": draft_ref,
+            **draft_record,
             "num_speculative_tokens": num_speculative_tokens,
             "baseline_from": baseline_from,
             "output_tokens_per_second": throughput,

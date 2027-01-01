@@ -270,8 +270,10 @@ uv run iris --cluster=marin job run --no-wait \
 
 `--model` is a catalog name. `DRAFT_IDENTITY` is the `source_identity` of the
 draft's SkyRL manifest. A draft on the Hugging Face Hub is given as
-`NAMESPACE/REPO@COMMIT` instead. Concurrency 32 and temperature 1.0 follow the SPEED-Bench
-paper's qualitative setting. Each turn may add up to 16,384 new tokens, so
+`NAMESPACE/REPO@REVISION` instead; a branch or tag is resolved to its commit
+when the job starts, and the draft is served and recorded at that commit.
+Concurrency 32 and temperature 1.0 follow the SPEED-Bench paper's qualitative
+setting. Each turn may add up to 16,384 new tokens, so
 reasoning replies seldom reach the cap.
 Each arm's AIPerf artifacts and server counters reach the output directory as
 the arm finishes, beside `settings.json`, so a failed draft arm still leaves a
