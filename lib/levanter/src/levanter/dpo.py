@@ -31,7 +31,8 @@ from levanter.utils.tree_utils import inference_mode
 
 logger = logging.getLogger(__name__)
 
-REFERENCE_LOGPROBS_CACHE_KIND = "dpo_reference_logprobs_v1"
+# v1 included padding targets when user turns were unmasked.
+REFERENCE_LOGPROBS_CACHE_KIND = "dpo_reference_logprobs_v2"
 _REFERENCE_LOGPROBS_EXEMPLAR = {
     "logp_ref_chosen": np.zeros((), dtype=np.float32),
     "logp_ref_rejected": np.zeros((), dtype=np.float32),

@@ -264,8 +264,7 @@ def lm_eval_loss(
 ) -> TokenLoss:
     """Compute per-position losses for tagged evaluation in the model's compute precision."""
     losses = _unweighted_lm_loss(model, batch, EvalBatch, mp)
-    weights = jnp.where(LmExample.causal_loss_mask(batch.tokens.shape[-1]), batch.loss_weight, 0)
-    return TokenLoss(losses=losses, weights=weights, target_ids=next_token_ids(batch.tokens))
+    return TokenLoss(losses=losses, weights=batch.next_token_weights(), target_ids=next_token_ids(batch.tokens))
 
 
 def _default_labeled_lm_eval_loss_fn(

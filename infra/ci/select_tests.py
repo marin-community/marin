@@ -72,6 +72,7 @@ SOURCE_ROOTS: tuple[SourceRoot, ...] = (
     SourceRoot("lib/taskcompendium/src/taskcompendium", "lib/taskcompendium/src"),
     SourceRoot("infra/deploy/src/marin_deploy", "infra/deploy/src"),
     SourceRoot("infra/pulumi/src/iac", "infra/pulumi/src"),
+    SourceRoot("infra/control-plane", "infra/control-plane"),
     SourceRoot("infra/loom", "."),
     SourceRoot("infra/shellsim", "."),
     SourceRoot(EXPERIMENTS_DIR, "."),
@@ -99,11 +100,40 @@ TEST_WORKFLOWS = (
     ".github/workflows/shared-grader-unit.yaml",
     ".github/workflows/unified-unit.yaml",
 )
+_EAST_02A = "lib/iris/config/cw-us-east-02a.yaml"
+_WEST_04A = "lib/iris/config/cw-us-west-04a.yaml"
+_CPU_FLAVOR_CONFIGS = (_EAST_02A, "lib/iris/config/cw-us-east-08a.yaml", "lib/iris/config/cw-rno2a.yaml")
+_IAM_DATA = "infra/pulumi/src/iac/gcp/iam_data.yaml"
+_FORWARDING_TEST = "lib/iris/tests/cluster/controller/test_observability_rows.py"
+
 # Tests that the import graph misses, by scope: a change under one of a test's prefixes selects it.
-# Marin's launch tests read SkyRL's native configuration files, the workflow credential test reads the
-# test workflows, and the grader-interpreter sweep imports every verifyit module at run time rather
-# than through static imports.
+# These include configuration files read at runtime and modules discovered dynamically.
 DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
+    "iris": {
+        "lib/iris/tests/cluster/backends/test_config.py": (
+            "lib/iris/config/marin.yaml",
+            "lib/iris/config/marin-dev.yaml",
+            "lib/iris/config/ci-test.yaml",
+            "lib/iris/config/examples/coreweave.yaml",
+            _WEST_04A,
+        ),
+        "lib/iris/tests/cluster/backends/k8s/test_coreweave.py": (_EAST_02A,),
+        "lib/iris/tests/cluster/backends/test_scaling_group.py": (_WEST_04A,),
+        "lib/iris/tests/cluster/controller/test_openbao_secrets.py": (_EAST_02A, _WEST_04A),
+    },
+    "iac": {
+        "infra/control-plane/tests/test_control_plane.py": (
+            "infra/control-plane/Pulumi.cw-us-east-02a.yaml",
+            "lib/iris/config/marin.yaml",
+            _EAST_02A,
+            _IAM_DATA,
+        ),
+        "infra/pulumi/tests/test_kueue.py": _CPU_FLAVOR_CONFIGS,
+        "infra/pulumi/tests/test_nodepools.py": _CPU_FLAVOR_CONFIGS,
+        "infra/pulumi/tests/test_iam_config.py": (_IAM_DATA,),
+        "infra/pulumi/tests/test_iam_targets.py": (_IAM_DATA,),
+        "infra/pulumi/tests/test_principal_directory.py": (_IAM_DATA,),
+    },
     "marin": {
         "tests/infra/ci/test_workflow_credentials.py": TEST_WORKFLOWS,
         "tests/rl/test_skyrl.py": (
@@ -170,7 +200,7 @@ TEST_DIRS: dict[str, tuple[str, ...]] = {
     "deploy": ("infra/deploy/tests",),
     # The Loom Pulumi program imports iac and runs in its environment. It mixes source
     # and tests, so its non-Python inputs force the scope.
-    "iac": ("infra/pulumi/tests", "infra/loom"),
+    "iac": ("infra/pulumi/tests", "infra/loom", "infra/control-plane/tests"),
     "marin": ("tests", EXPERIMENTS_DIR),
 }
 
@@ -567,6 +597,10 @@ def classify(
             continue
 
         forced.update(scope for scope, inputs in EXTERNAL_TEST_INPUTS.items() if filepath in inputs)
+
+        # The forwarding check discovers every top-level Iris cluster YAML, including new clusters.
+        if PurePosixPath(filepath).match("lib/iris/config/*.yaml") and (repo_root / _FORWARDING_TEST).exists():
+            direct_tests["iris"].append(_FORWARDING_TEST)
 
         for scope, owners in DIRECT_TEST_TRIGGERS.items():
             for owner, prefixes in owners.items():

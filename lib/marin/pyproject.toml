@@ -41,7 +41,7 @@ dependencies = [
     "pandas>=2.0",
     "plotly",
     "pydantic<3",
-    "pyarrow>=23.0.0",
+    "pyarrow>=26.0.1",
     "regex",
     "requests>=2.33.0",
     "resiliparse>=0.17.2",

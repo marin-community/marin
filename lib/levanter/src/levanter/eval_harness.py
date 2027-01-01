@@ -63,9 +63,8 @@ from levanter.tokenizers import MarinTokenizer
 from levanter.utils.background_iterable import BackgroundIterator
 from levanter.utils.py_utils import set_global_rng_seeds
 
-# The pinned lm-eval fork reads attributes such as `transformers.AutoModelForVision2Seq` (removed in
-# transformers>=5) at import time, raising AttributeError rather than ImportError. Catch both so a
-# broken or absent fork degrades to "lm-eval unavailable" instead of crashing the run.
+# Some lm-eval modules evaluate Torch type annotations at import time. If Torch is
+# absent, they raise AttributeError before the optional harness can load.
 try:
     from lm_eval import evaluator
     from lm_eval.api.instance import Instance

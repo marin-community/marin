@@ -101,7 +101,7 @@ It lists the 50 newest retained releases of active apps, including updates.
 Each item shows the version and original publication time. Rollbacks preserve
 those identities and timestamps. Items for named apps open the app's current
 page. Items for UUID apps open the listed revision. Subscribe using a client
-that can authenticate to Marina through Identity-Aware Proxy (IAP).
+that can authenticate to Marina through Cloudflare Access.
 
 ## Frontend and API
 

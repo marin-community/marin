@@ -118,6 +118,10 @@ class LmExample:
     loss_weight: jax.Array
     attn_mask: GrugAttentionMask = GrugAttentionMask.causal()
 
+    def next_token_weights(self) -> jax.Array:
+        """Zero the final weight without slicing a sharded position axis."""
+        return jnp.where(self.causal_loss_mask(self.tokens.shape[-1]), self.loss_weight, 0)
+
     @staticmethod
     def causal(
         tokens: jax.Array,
