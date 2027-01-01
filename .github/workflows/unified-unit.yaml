@@ -112,7 +112,7 @@ jobs:
         env:
           JAX_NUM_CPU_DEVICES: "2"
         run: |
-          uv sync --package marin-levanter --no-dev --no-install-package marin-haliax
+          uv sync --package marin-levanter --no-dev --locked
           uv run --no-sync python lib/levanter/scripts/check_native_llama.py
 
       - env:
