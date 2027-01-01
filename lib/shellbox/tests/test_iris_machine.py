@@ -384,6 +384,27 @@ def test_exec_error_on_a_running_sandbox_is_an_unknown_outcome(tmp_path: Path) -
         asyncio.run(machine.run(Command(("true",))))
 
 
+def test_missing_command_capture_reports_unknown_outcome_without_repeating_the_command(tmp_path: Path) -> None:
+    class MissingCaptureRpc(LocalRpc):
+        def exec_in_container(self, request, timeout_ms):
+            script = request.command[-1]
+            if script.startswith("LC_ALL=C; p=/tmp/.shellbox-") and "wc -c" in script:
+                return SimpleNamespace(exit_code=102, stdout="", stderr="", error="")
+            return super().exec_in_container(request, timeout_ms)
+
+    machine, _ = local_machine(tmp_path, MissingCaptureRpc())
+
+    async def scenario() -> None:
+        try:
+            with pytest.raises(CommandOutcomeUnknown, match="output capture is missing"):
+                await machine.run(Command(("sh", "-c", "printf run >> command-runs")))
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+    assert (tmp_path / "command-runs").read_text() == "run"
+
+
 class FailingCleanupRpc(LocalRpc):
     def exec_in_container(self, request, timeout_ms):
         if request.command[-1].startswith("rm -f /tmp/.shellbox-"):
