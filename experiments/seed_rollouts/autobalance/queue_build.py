@@ -288,8 +288,9 @@ def hublot_remainder_rows(
     assigned_keys: Collection[str],
     unavailable_keys: Collection[str],
     held_sources: Collection[str],
+    target: int = TARGET_TASKS_PER_SHARD,
 ) -> list[dict]:
-    """Keep the unowned, unindexed assignment keys from canonical Hublot shards."""
+    """Keep canonical key order while sizing unowned, unindexed assignments."""
     manifest = {row["shard_id"]: row for row in manifest_rows}
     taken = set(unavailable_keys)
     withheld = set(held_sources) | set(AGGREGATE_ONLY_SOURCES)
@@ -317,9 +318,9 @@ def hublot_remainder_rows(
                 "hublot_parent_shard": shard["shard_id"],
             }
         )
-    rows, children, _ = split_shard_rows(parents)
-    check_split_coverage(parents, children)
-    check_shard_sizes(rows)
+    rows, children, _ = split_shard_rows(parents, target=target)
+    check_split_coverage(parents, children, target=target)
+    check_shard_sizes(rows, target=target)
     return rows
 
 

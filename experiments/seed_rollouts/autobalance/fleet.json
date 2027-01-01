@@ -43,6 +43,7 @@
     }
   ],
   "feeder": {
+    "canonical_tasks_per_shard": {"mistral": 8},
     "receipt_roots": {
       "cw-rno2a": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance/feeder",
       "cw-us-east-02a": "s3://marin-us-east-02a/marin/users/benfeuer/seedtasks/autobalance/feeder",

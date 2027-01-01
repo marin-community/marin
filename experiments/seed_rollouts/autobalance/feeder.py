@@ -1156,6 +1156,7 @@ def publish_hublot_stock(
 ) -> tuple[str, ...]:
     """Reconcile v96 rows against Hublot and current queue and legacy ownership."""
     settings = config["feeder"]["canonical_refill"]
+    target = config["feeder"].get("canonical_tasks_per_shard", {}).get(route.teacher, TARGET_TASKS_PER_SHARD)
     manifest = settings["manifest"]
     version = settings["manifest_version"]
     context = iris_ctx()
@@ -1206,7 +1207,15 @@ def publish_hublot_stock(
         if keys and entry.shard_id not in owned and all(key in key_order for key in keys):
             allowed.append((min(key_order[key] for key in keys), entry.shard_id, row["source"]))
     allowed.sort()
-    chosen = allowed[: HUBLOT_REFILL_BATCH_KEYS // TARGET_TASKS_PER_SHARD]
+    shard_sizes = {entry.shard_id: len(entry.row["task_keys"]) for entry in existing}
+    chosen = []
+    task_count = 0
+    for candidate in allowed:
+        size = shard_sizes[candidate[1]]
+        if chosen and task_count + size > HUBLOT_REFILL_BATCH_KEYS:
+            break
+        chosen.append(candidate)
+        task_count += size
     if not dry_run:
         check_admission(lease)
         stock = StoragePath(config["log_root"]) / "feeder" / HUBLOT_STOCK_DIR / queue.teacher
@@ -1240,11 +1249,12 @@ def publish_hublot_stock(
         assigned_keys=assigned,
         unavailable_keys=blocked | planned,
         held_sources=holds,
+        target=target,
     )
     if not remaining:
         return ()
     # Queue a bounded slab. The next pass can reconsider the remaining canonical rows.
-    remaining = remaining[: HUBLOT_REFILL_BATCH_KEYS // TARGET_TASKS_PER_SHARD]
+    remaining = remaining[: HUBLOT_REFILL_BATCH_KEYS // target]
     release_id = hashlib.sha256("\n".join(row["shard_id"] for row in remaining).encode()).hexdigest()[:12]
     release = f"{HUBLOT_RELEASE_PREFIX}{version}-{release_id}"
     sources = tuple(dict.fromkeys(row["source"] for row in remaining))
@@ -1256,6 +1266,7 @@ def publish_hublot_stock(
         "hublot_refreshed_at": work["refreshed_at"],
         "sources": sources,
         "tasks": sum(len(row["task_keys"]) for row in remaining),
+        "tasks_per_shard": target,
     }
     if not dry_run:
         check_admission(lease)

@@ -64,7 +64,7 @@ WEST_LOAD = AliasLoad(
 
 def test_hublot_refill_preserves_partial_order_and_excludes_owned_or_indexed_keys(tmp_path):
     rows = [
-        {"shard_id": "later", "source": "office", "task_ids": ["4", "5"], "task_keys": ["k4", "k5"]},
+        {"shard_id": "later", "source": "office", "task_ids": ["4", "5", "7"], "task_keys": ["k4", "k5", "k7"]},
         {"shard_id": "partial", "source": "office", "task_ids": ["1", "2", "3"], "task_keys": ["k1", "k2", "k3"]},
         {"shard_id": "held", "source": "postgres", "task_ids": ["6"], "task_keys": ["k6"]},
     ]
@@ -72,16 +72,19 @@ def test_hublot_refill_preserves_partial_order_and_excludes_owned_or_indexed_key
     remaining = hublot_remainder_rows(
         rows,
         canonical,
-        assigned_keys={"k1", "k2", "k3", "k4", "k6"},
+        assigned_keys={"k1", "k2", "k3", "k4", "k6", "k7"},
         unavailable_keys={"k1", "k2"},
         held_sources={"postgres"},
+        target=1,
     )
     queue = TeacherQueue(str(tmp_path), "mistral")
     queue.publish(remaining, release="hublot-v96", source="manifest.v96.parquet")
     assert [(entry.row["task_ids"], entry.row["task_keys"]) for entry in queue.entries()] == [
         (["3"], ["k3"]),
         (["4"], ["k4"]),
+        (["7"], ["k7"]),
     ]
+    assert [entry.row["hublot_parent_shard"] for entry in queue.entries()] == ["partial", "later", "later"]
 
 
 def test_terminal_receipt_releases_a_foreign_manifest_slice_but_a_live_owner_keeps_it():
