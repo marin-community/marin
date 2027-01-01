@@ -54,7 +54,11 @@ def _row(**overrides) -> RawRow:
 
 @pytest.fixture(autouse=True)
 def published_image(monkeypatch):
-    monkeypatch.setattr(swe_polybench, "PUBLISHED_IMAGES", {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST)})
+    monkeypatch.setattr(
+        swe_polybench,
+        "PUBLISHED_IMAGES",
+        {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST, workdir="/testbed")},
+    )
 
 
 def _convert(row: RawRow | None = None) -> TaskSpec:
@@ -74,6 +78,21 @@ def test_the_task_runs_in_the_released_image_and_its_own_test_command():
     assert isinstance(task.grader.reward, FileReward)
     assert [reward.path for reward in task.grader.reward.files] == ["/logs/verifier/reward.txt"]
     assert task.tags == ("eval", "agentic", "multi-turn", "swe", "swe-repo", "benchmark", "language:javascript")
+
+
+def test_the_published_image_workdir_covers_images_built_with_a_different_root(monkeypatch):
+    """Some released images put their checkout at /app although the row's Dockerfile says /testbed."""
+    monkeypatch.setattr(
+        swe_polybench,
+        "PUBLISHED_IMAGES",
+        {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST, workdir="/app")},
+    )
+    task = _convert()
+
+    assert task.environment_requirements.working_directory == "/app"
+    assert task.grader.argv == ("python3", "/tests/swe_polybench_grade.py", "/tests", "/app")
+    command = golden_fix(task)
+    assert command is not None and command.command.startswith("set -u\ncd /app\n")
 
 
 def test_the_instruction_carries_the_issue_and_the_released_ids():
