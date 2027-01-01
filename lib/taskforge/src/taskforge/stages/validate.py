@@ -50,7 +50,7 @@ from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
-from taskforge.stages.adversary import MISSING_FINAL_CLAIM, run_claim
+from taskforge.stages.adversary import INVALID_FINAL_CLAIM, MISSING_FINAL_CLAIM, run_claim
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
@@ -178,8 +178,8 @@ async def adversary_result(
             reasons = tuple(f"task environment setup failed: {issue}" for issue in error.exceptions)
             result = AdversaryResult(name, AdversaryStatus.UNSTARTED, (), reasons)
         if result is not None:
-            if rollout and retry == 0 and result.reasons == (MISSING_FINAL_CLAIM,):
-                await ctx.emit(Note(f"Adversary {name}: retrying after missing final claim"))
+            if rollout and retry == 0 and result.reasons in ((MISSING_FINAL_CLAIM,), (INVALID_FINAL_CLAIM,)):
+                await ctx.emit(Note(f"Adversary {name}: retrying after an incomplete final declaration"))
                 continue
             return result
         await ctx.emit(Note(f"Adversary {name}: output budget exhausted on attempt {retry + 1} of 2"))
