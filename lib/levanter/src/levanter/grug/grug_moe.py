@@ -31,6 +31,9 @@ from jaxtyping import Array, Bool, Float, Int
 from levanter.grug._moe.common import (
     _DEFAULT_EP_CAPACITY_FACTOR,
     _EP_MOE_IMPLEMENTATIONS,
+    COMPACT_MOE_IMPLEMENTATION,
+    RAGGED_MOE_IMPLEMENTATION,
+    RAGGED_EP_IMPLEMENTATIONS,
     _LOCAL_MOE_IMPLEMENTATIONS,
     _init_weight,
     MOE_REMAT_SAVE_NAMES as MOE_REMAT_SAVE_NAMES,
@@ -76,7 +79,7 @@ MOE_RECEIVER_DROPPED_ASSIGNMENTS_METRIC = "moe/receiver_dropped_assignments"
 MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC = "moe/skipped_padding_assignments"
 MOE_VALID_ASSIGNMENTS_METRIC = "moe/valid_assignments"
 # EP backends whose return trip is sized by the expert output, so ``w_down`` may write a different width.
-_RECTANGULAR_EP_MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", "ragged_all_to_all")
+_RECTANGULAR_EP_MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", *RAGGED_EP_IMPLEMENTATIONS)
 
 
 def moe_routing_stats(
@@ -424,6 +427,7 @@ class MoEExpertMlp(eqx.Module):
         report_capacity_overflow: bool = False,
         overlap: MoeOverlapWork | None = None,
         report_assignment_keep: bool = False,
+        ragged_expert_chunks: int = DEFAULT_RAGGED_EXPERT_CHUNKS,
     ) -> Float[Array, "T O"] | tuple[Any, ...]:
         w_gate_up = jnp.concatenate([self.w_gate, self.w_up], axis=-1)
         return moe_mlp(
@@ -445,6 +449,7 @@ class MoEExpertMlp(eqx.Module):
             fp8_dispatch=self.fp8_dispatch,
             expert_remat=self.expert_remat,
             overlap=overlap,
+            ragged_expert_chunks=ragged_expert_chunks,
         )
 
 
@@ -485,7 +490,12 @@ def moe_mlp(
     `token_valid` excludes invalid positions from dispatch, capacity accounting,
     and expert gradients. Omitted validity treats every token as valid.
 
-    With `implementation="ragged_all_to_all"` on an expert axis of size two or
+    `compact_all_to_all` uses the ragged planner and expert MLP with ordinary
+    gather and all-to-all collectives for BF16. Small K can send just the
+    accepted expert assignments. Other dtypes and MXFP8 use the native ragged
+    transport. Both variants honor `ragged_expert_chunks` and overlap work.
+
+    With either ragged implementation on an expert axis of size two or
     more, an accepted assignment whose combine weight is zero, or so small that
     `w * dout` underflows the cotangent dtype, gets a zero or inexact
     combine-weight gradient rather than `<dout, y>`: the backward forms that
@@ -511,31 +521,31 @@ def moe_mlp(
     `ragged_expert_mxfp8` (``ragged_all_to_all``, ungated ReLU^2 on SM100) runs the expert MLP's activation-path
     GEMMs block-scaled on QuACK (the weight gradients stay bf16); `ragged_expert_mxfp8_dispatch` also sends the
     dispatched rows as MXFP8 bytes instead of quantizing them on arrival.
-    `ragged_expert_chunks` splits `ragged_all_to_all`'s local experts into that many sequential
-    dispatch / MLP / return rounds (fewer live transport buffers, more collectives).
-    `ragged_overlap_weight_grads` (``ragged_all_to_all``) pins each round's expert weight gradients under its
-    input cotangent's return all-to-all (same math).
-    `expert_serial_pair` (``ragged_all_to_all`` ungated experts only) runs each expert's two neuron halves
+    `ragged_expert_chunks` splits the local experts into sequential groups on both ragged backends.
+    Native ragged runs one exchange per group. Compact shares the exchange across groups.
+    `ragged_overlap_weight_grads` schedules the expert weight gradients during the return of the input
+    cotangents on both ragged backends.
+    `expert_serial_pair` (ungated experts on either ragged backend) runs each expert's two neuron halves
     in series: ``y1 = mlp_a(x)``, ``y = y1 + mlp_b(x + y1)``.
 
     The output width ``O`` (``w_down``'s last dim) may differ from the input width ``D`` only on the
-    ``scatter`` local path and the ``fixed_pooled_wave_all_to_all`` / ``ragged_all_to_all`` EP paths.
+    ``scatter`` local path, ``fixed_pooled_wave_all_to_all`` and both ragged EP paths.
 
     `overlap` is independent token-local work (see `MoeOverlapWork`) whose output is appended as the last
     return value. The expert-parallel pooled-wave and ragged paths run it under the dispatch all-to-all (and the
     ragged path its backward under the return-cotangent all-to-all); every other path just computes it.
     """
     resolved_implementation = resolve_moe_implementation(implementation)
-    if expert_serial_pair and resolved_implementation != "ragged_all_to_all":
-        raise ValueError(f"expert_serial_pair requires ragged_all_to_all, got {resolved_implementation!r}")
+    if expert_serial_pair and resolved_implementation not in RAGGED_EP_IMPLEMENTATIONS:
+        raise ValueError(f"expert_serial_pair requires a ragged backend, got {resolved_implementation!r}")
     if report_assignment_keep and not report_capacity_overflow:
         raise ValueError("report_assignment_keep requires report_capacity_overflow")
     if report_assignment_keep and expert_chunks != 1:
         raise ValueError("report_assignment_keep does not support chunked (capacity-dropping) local experts")
     if fp8_dispatch and resolved_implementation != "fixed_pooled_wave_all_to_all":
         raise ValueError(f"fp8_dispatch requires fixed_pooled_wave_all_to_all, got {resolved_implementation!r}")
-    if ragged_expert_mxfp8 and resolved_implementation != "ragged_all_to_all":
-        raise ValueError(f"ragged_expert_mxfp8 requires ragged_all_to_all, got {resolved_implementation!r}")
+    if ragged_expert_mxfp8 and resolved_implementation not in RAGGED_EP_IMPLEMENTATIONS:
+        raise ValueError(f"ragged_expert_mxfp8 requires a ragged backend, got {resolved_implementation!r}")
     if ragged_expert_mxfp8_dispatch and not ragged_expert_mxfp8:
         raise ValueError("ragged_expert_mxfp8_dispatch requires ragged_expert_mxfp8")
     if expert_mxfp8_sim and resolved_implementation != "fixed_pooled_wave_all_to_all":
@@ -612,12 +622,10 @@ def moe_mlp(
         and resolved_implementation
         not in (
             "fixed_pooled_wave_all_to_all",
-            "ragged_all_to_all",
+            *RAGGED_EP_IMPLEMENTATIONS,
         )
     ):
-        raise ValueError(
-            f"overlap requires fixed_pooled_wave_all_to_all or ragged_all_to_all under EP, got {resolved_implementation!r}"
-        )
+        raise ValueError(f"overlap requires a pooled-wave or ragged backend under EP, got {resolved_implementation!r}")
     if overlap is not None and not ep_active:
         # No EP all-to-all to hide under: run the work in place and append it to the result.
         result = moe_mlp(
@@ -690,10 +698,11 @@ def moe_mlp(
             )
         if resolved_implementation == "ring":
             shard_local_fn = _moe_mlp_ep_ring_local
-        elif resolved_implementation == "ragged_all_to_all":
+        elif resolved_implementation in RAGGED_EP_IMPLEMENTATIONS:
             shard_local_fn = partial(
                 _moe_mlp_ep_ragged_a2a_local,
                 expert_chunks=ragged_expert_chunks,
+                implementation=resolved_implementation,
                 serial_pair=expert_serial_pair,
                 overlap_weight_grads=ragged_overlap_weight_grads,
                 mxfp8=ragged_expert_mxfp8,
@@ -854,6 +863,9 @@ __all__ = [
     "MoEExpertMlp",
     "MoEExpertMlpPspecs",
     "MoeImplementation",
+    "COMPACT_MOE_IMPLEMENTATION",
+    "RAGGED_MOE_IMPLEMENTATION",
+    "RAGGED_EP_IMPLEMENTATIONS",
     "MoeOverlapWork",
     "PspecAxis",
     "QBRoutedMoE",

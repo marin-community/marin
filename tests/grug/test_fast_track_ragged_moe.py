@@ -8,9 +8,12 @@ import os
 import subprocess
 import sys
 import textwrap
+from unittest.mock import patch
 
 import pytest
+from marin.execution.lazy import StepContext
 
+from experiments.grug.fast_track import belay_ckpt1, belay_s7, launch
 from experiments.grug.fast_track.model import GrugModelConfig
 from experiments.grug.fast_track.train import (
     RAGGED_TRANSPORT_XLA_FLAGS,
@@ -52,6 +55,7 @@ def emulated_ragged_all_to_all(
     return jnp.where(hit.any(axis=(1, 2))[:, None], values.astype(output.dtype), output)
 
 
+native = jax.lax.ragged_all_to_all
 jax.lax.ragged_all_to_all = emulated_ragged_all_to_all
 
 mesh = Mesh(
@@ -75,14 +79,16 @@ x = jax.random.normal(jax.random.key(1), (8, 16, base.hidden_dim), jnp.float32)
 cotangent = jax.random.normal(jax.random.key(2), x.shape, jnp.float32)
 
 
-def loss_and_grads(implementation):
+def loss_and_grads(implementation, dtype=jnp.float32):
     cfg = dataclasses.replace(base, moe_implementation=implementation)
     with jax.set_mesh(mesh):
         mlp = MoEMLP.init(cfg, key=jax.random.key(0))
         assert mlp.expert_mlp.implementation == implementation
         assert mlp.expert_mlp.w_gate is None
-        batch = jax.device_put(x, NamedSharding(mesh, P(("replica_dcn", "data", "expert"), None, None)))
-        ct = jax.device_put(cotangent, NamedSharding(mesh, P(("replica_dcn", "data", "expert"), None, None)))
+        mlp = jax.tree.map(lambda a: a.astype(dtype) if eqx.is_inexact_array(a) else a, mlp)
+        token_layout = NamedSharding(mesh, P(("replica_dcn", "data", "expert"), None, None))
+        batch = jax.device_put(x.astype(dtype), token_layout)
+        ct = jax.device_put(cotangent.astype(dtype), token_layout)
 
         def loss(mlp, x):
             out, stats = mlp(x)
@@ -102,6 +108,23 @@ assert len(flat) == len(reference)
 for (path, grad), ref in zip(flat, reference, strict=True):
     scale = float(jnp.max(jnp.abs(ref))) + 1e-12
     assert float(jnp.max(jnp.abs(grad - ref))) / scale < 1e-5, jax.tree_util.keystr(path)
+
+# Non-BF16 operands must use the original ragged transport. Check both the
+# native call and the numerical result, including the gate gradient.
+calls = []
+def observed_ragged(*args, **kwargs):
+    calls.append(True)
+    return emulated_ragged_all_to_all(*args, **kwargs)
+jax.lax.ragged_all_to_all = observed_ragged
+fallback = loss_and_grads("compact_all_to_all")
+assert calls
+for expected, actual in zip(jax.tree.leaves((ragged_loss, ragged_grads)), jax.tree.leaves(fallback), strict=True):
+    np.testing.assert_array_equal(np.asarray(expected), np.asarray(actual))
+bf16 = loss_and_grads("ragged_all_to_all", jnp.bfloat16)
+jax.lax.ragged_all_to_all = native
+compact = loss_and_grads("compact_all_to_all", jnp.bfloat16)
+for expected, actual in zip(jax.tree.leaves(bf16), jax.tree.leaves(compact), strict=True):
+    np.testing.assert_array_equal(np.asarray(expected), np.asarray(actual))
 """
 
 
@@ -113,6 +136,70 @@ def test_ragged_moe_block_matches_pooled_wave_on_ungated_relu2_latent_experts():
         [sys.executable, "-c", textwrap.dedent(_SCRIPT)], env=env, text=True, capture_output=True, check=False
     )
     assert result.returncode == 0, result.stderr
+
+
+def _resolve_recipe(args):
+    # Capture the plan at the printing boundary so Click applies the same overrides as a real launch.
+    steps = []
+    with patch("marin.experiment.cli._print_plan", steps.extend):
+        launch.main.main(args=[*args, "--run-id", "test-layout"], standalone_mode=False)
+    (step,) = steps
+    return step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
+
+
+@pytest.mark.parametrize(
+    ("ladder", "rung"),
+    [(None, rung) for rung in belay_ckpt1.LADDER_RUNGS]
+    + [(ladder, rung) for ladder in belay_s7.Ladder for rung in belay_s7.RUNGS],
+)
+def test_belay_recipes_select_ragged_transport_by_layout(ladder, rung):
+    args = belay_ckpt1.recipe_args(rung) if ladder is None else belay_s7.recipe_args(ladder, rung)
+    local = _resolve_recipe(args)
+    split = _resolve_recipe([*args, "--process-per-gpu"])
+
+    assert (local.model.moe_implementation, local.ragged_transport, local.processes_per_task) == (
+        "ragged_all_to_all",
+        RaggedTransport.ONE_SHOT,
+        1,
+    )
+    assert (split.model.moe_implementation, split.processes_per_task) == ("compact_all_to_all", 8)
+
+
+@pytest.mark.parametrize(
+    ("extra", "implementation", "replicas"),
+    [
+        ([], "ragged_all_to_all", 4),
+        (["--process-per-gpu"], "compact_all_to_all", 4),
+        (["--expert-axis-size", "16"], "compact_all_to_all", 2),
+        (["--expert-axis-size", "4"], "ragged_all_to_all", 8),
+        (["--ragged-transport", "nccl"], "compact_all_to_all", 4),
+        (["--model-set", "moe_implementation=compact_all_to_all"], "compact_all_to_all", 4),
+        (
+            ["--process-per-gpu", "--ragged-transport", "nccl", "--model-set", "moe_implementation=ragged_all_to_all"],
+            "ragged_all_to_all",
+            4,
+        ),
+    ],
+)
+def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override(extra, implementation, replicas):
+    args = belay_s7.recipe_args(belay_s7.Ladder.S7N_MUONC, "d1536")
+    run = _resolve_recipe([*args, *extra])
+    assert run.model.moe_implementation == implementation
+    assert run.trainer.replica_axis_size == replicas
+    assert run.trainer.expert_axis_size * run.trainer.replica_axis_size == 32
+
+
+@pytest.mark.parametrize(("single_process", "ep"), [(True, 16), (False, 8)])
+def test_explicit_one_shot_rejects_cross_process_expert_groups(single_process, ep):
+    with pytest.raises(ValueError, match="--ragged-transport nccl"):
+        launch.build_h100_ladder_run(
+            run_id="invalid-one-shot",
+            size="d1536",
+            nodes=4,
+            expert_axis_size=ep,
+            single_process=single_process,
+            model_settings={"moe_implementation": "ragged_all_to_all"},
+        )
 
 
 def test_unknown_moe_implementation_is_rejected():

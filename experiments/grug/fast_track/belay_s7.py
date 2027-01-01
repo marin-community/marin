@@ -18,8 +18,9 @@ Three ladders share the model:
   decay at the per-rung ``lambda`` rule and a 5% decay floor, the control-matched AIR matrix LR path, and AdamC on the
   head, router and token embedding.
 
-Rungs: ``d512``, ``d768``, ``d1024`` (one 8xH100 node each) and ``d1280`` (16 layers, batch 1024, four 8xH100
-nodes with experts sharded within each node and data parallel across nodes).
+Rungs: ``d512``, ``d768``, ``d1024`` (one 8xH100 node each) plus ``d1280`` (16 layers) and ``d1536`` (20 layers).
+The two larger models use batch 1024 on four 8xH100 nodes with experts sharded within each node and data parallel
+across nodes. D1536 uses four microbatches per step on H100.
 
     uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n --size d1280 --submit \\
         --run-id my-d1280 --target-cluster cw-rno2a --priority batch \\
@@ -43,7 +44,7 @@ class Ladder(StrEnum):
 
 
 MODEL_SETTINGS = (
-    "moe_implementation=ragged_all_to_all",
+    "moe_implementation=auto_ragged",
     "gpu_attention=gpu_pallas_fa4",
     "sconv_impl=triton_gpu",
     "moe_ungated_relu2=true",
@@ -120,6 +121,22 @@ RUNGS: dict[str, tuple[str, int, tuple[str, ...]]] = {
             "32",
             "--model-set",
             "num_layers=16",
+        ),
+    ),
+    "d1536": (
+        "d1536",
+        35568,
+        (
+            "--nodes",
+            "4",
+            "--expert-axis-size",
+            "8",
+            "--batch-size",
+            "1024",
+            "--grad-accum",
+            "4",
+            "--loader-buffer-batches",
+            "16",
         ),
     ),
 }
