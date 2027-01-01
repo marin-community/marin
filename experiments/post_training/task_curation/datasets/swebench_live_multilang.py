@@ -574,7 +574,13 @@ def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
 
 
 def license_receipt(language: Language) -> LicenseReceipt:
-    """The pinned dataset card's MIT data license, which covers every split."""
+    """The pinned card's MIT data license, and the repository licences that bound what retention embeds.
+
+    The card covers the dataset the splits were published as. Every retained row also carries its
+    upstream repository's patch and test code as oracle and verifier resources, so retention rests on
+    repository-level terms too; the audit's ``banned_repositories`` drops each repository whose
+    licence excludes it, and those bans are what make the embedded code admissible.
+    """
     return LicenseReceipt(
         source_id=language.identifier,
         dataset_id=REPO,
@@ -590,7 +596,7 @@ def license_receipt(language: Language) -> LicenseReceipt:
                 quoted_lines=["license: mit"],
             )
         ],
-        bundled_third_party=False,
+        bundled_third_party=True,
         model_generated_outputs=False,
     )
 

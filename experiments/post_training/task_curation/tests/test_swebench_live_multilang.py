@@ -327,6 +327,9 @@ def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_gol
         receipt = source.info.license_receipt
         assert receipt is not None and receipt.license_ids == ("mit",)
         assert receipt.source_id == source.info.id
+        # Each retained row embeds its upstream repository's patch and test code, so the record must
+        # say it carries third-party material rather than only the card's data licence.
+        assert receipt.bundled_third_party
 
 
 def test_each_language_converter_has_its_own_identity():
