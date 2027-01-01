@@ -59,6 +59,7 @@ class _GradeProgress:
         self.draft_repeat_turns = 0
 
     def repeats(self, grades: list[tuple[str, ToolResult]], tool_calls: int) -> tuple[list[int], int]:
+        """Return per-grade repetition counts and the consecutive exact-only draft turn count."""
         exact_keys = {key for _, outcome in grades if (key := outcome.exact_draft_grade_key) is not None}
         unchanged_draft_turn = (
             bool(exact_keys)
