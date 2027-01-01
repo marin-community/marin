@@ -15,7 +15,11 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from infra.marina.apps.rl_data_catalog.migrate import apply_migrations
-from infra.marina.apps.rl_data_catalog.seed_untracked_candidates import apply_commands, candidate_table
+from infra.marina.apps.rl_data_catalog.seed_untracked_candidates import (
+    apply_commands,
+    candidate_table,
+    require_priorities,
+)
 from infra.marina.apps.rl_data_catalog.server.app import create_api
 from infra.marina.apps.rl_data_catalog.untracked_candidates import (
     INPUT_CANDIDATES,
@@ -172,6 +176,136 @@ def test_distinctive_trailing_name_matches_its_declaration() -> None:
     )
     assert result.candidates == ()
     assert [count.already_in_atlas for count in result.inputs if count.input == INPUT_CANDIDATES] == [1]
+
+
+def test_origin_main_declarations_and_live_pending_or_excluded_rows_filter_candidates() -> None:
+    result = build_candidate_report(
+        atlas_records=(
+            {
+                "source_id": "OrgA:Declared",
+                "upstream_dataset": "declared",
+                "upstream_url": "https://huggingface.co/datasets/orga/declared",
+                "dataset_id": "orga/declared",
+            },
+            {
+                "id": "OrgB:PendingSrc",
+                "status": "Pending",
+                "dataset_id": "https://huggingface.co/datasets/orgb/pending",
+            },
+            {
+                "id": "OrgC:ExcludedSrc",
+                "status": "Excluded",
+                "dataset_id": "orgc/excluded",
+            },
+            {
+                "source_id": "OrgD:UrlOnly",
+                "upstream_url": "https://huggingface.co/datasets/orgd/url-only",
+            },
+            {
+                "source_id": "OrgE:DatasetName",
+                "upstream_dataset": "dataset-name",
+            },
+        ),
+        queue_rows=(
+            {
+                "key": "candidate:declared-by-dataset",
+                "name": "Declared Dataset",
+                "url": "https://huggingface.co/datasets/orga/declared",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+            {
+                "key": "candidate:url-row",
+                "name": "URL Row",
+                "url": "https://huggingface.co/datasets/orgd/url-only",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+            {
+                "key": "candidate:dataset-name",
+                "name": "Dataset Name",
+                "url": "https://huggingface.co/datasets/orge/elsewhere",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+            {
+                "key": "candidate:pending-row",
+                "name": "Pending Source",
+                "url": "https://huggingface.co/datasets/orgb/pending",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+            {
+                "key": "candidate:excluded-row",
+                "name": "Excluded Source",
+                "url": "https://huggingface.co/datasets/orgc/excluded",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P1",
+            },
+            {
+                "key": "candidate:still-untracked",
+                "name": "Still Untracked",
+                "url": "https://huggingface.co/datasets/orgd/untracked",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+                "priority": "P2",
+            },
+        ),
+        pool_sources=(),
+        candidates_markdown="",
+    )
+    assert [candidate.name for candidate in result.candidates] == ["Still Untracked"]
+    queue = next(item for item in result.inputs if item.input == INPUT_QUEUE)
+    assert (queue.rows, queue.already_in_atlas, queue.candidates) == (6, 5, 1)
+
+
+def test_unprioritized_candidates_fail_closed_and_print_rows(capsys) -> None:
+    result = build_candidate_report(
+        atlas_records=(),
+        queue_rows=(
+            {
+                "key": "candidate:needs-priority",
+                "name": "Needs Priority",
+                "url": "https://huggingface.co/datasets/example/needs-priority",
+                "kind": "rl",
+                "category": "queued",
+                "state": "not_started",
+            },
+        ),
+        pool_sources=(),
+        candidates_markdown="",
+    )
+    with pytest.raises(ValueError, match="lack an explicit P0-P3 priority"):
+        require_priorities(result.candidates)
+    printed = capsys.readouterr().out
+    assert result.candidates[0].candidate_id in printed
+    assert "Needs Priority" in printed
+    assert "https://huggingface.co/datasets/example/needs-priority" in printed
+    assert "queued \\u00b7 not_started" in printed
+
+
+def test_markdown_priority_is_seeded_with_the_candidate() -> None:
+    result = build_candidate_report(
+        atlas_records=(),
+        queue_rows=(),
+        pool_sources=(),
+        candidates_markdown=(
+            "| Dataset | Link | Status | Priority |\n|---|---|---|---|\n"
+            "| Markdown Dataset | https://huggingface.co/datasets/example/markdown | Queued | P2 |\n"
+        ),
+    )
+    assert [candidate.priority for candidate in result.candidates] == [CandidatePriority.P2]
 
 
 def test_untracked_candidate_route_serves_only_the_newest_snapshot(database_url: str) -> None:

@@ -3,10 +3,25 @@
 
 """Build and seed the Atlas "Untracked candidates" view.
 
-The script reads the live Atlas catalog and the three ingest inputs, writes the
-candidate report, a Parquet table for ``marina apps table load``, and a shell
-script that applies the snapshot through the app's SQL role. It performs no
-database writes itself.
+The script reads the live Atlas catalog, the source identities declared on
+``origin/main``, and the three ingest inputs, writes the candidate report, a
+Parquet table for ``marina apps table load``, and a shell script that applies
+the snapshot through the app's SQL role. Every surviving candidate must carry an
+explicit ``P0``-``P3`` priority; otherwise it prints the unprioritized rows and
+fails closed before writing a snapshot. It performs no database writes itself.
+
+Export the origin/main declarations first from a clean origin/main checkout:
+
+    uv run --directory <clean-origin-main-checkout> python \
+        <this-checkout>/infra/marina/apps/rl_data_catalog/export_main_sources.py \
+        --out /tmp/main-sources.json
+
+Export the live Atlas v2 source rows through the app's SQL role:
+
+    uv run marina apps sql c9742a15-fb46-4d56-bc88-aa916351ebd3 \
+        "SELECT source_id AS id, status, upstream_json->>'repo' AS dataset_id \
+         FROM atlas_v2_source_registry WHERE status IN ('Available', 'Pending', 'Excluded', 'Deprecated')" \
+        > /tmp/atlas-v2-sources.json
 
 Export the Source queue rows first (the app is private, so its SQL role is the
 supported read path):
@@ -15,13 +30,17 @@ supported read path):
         "SELECT key, name, url, kind, category, priority, state FROM sources ORDER BY id" \
         > /tmp/source-queue.json
 
-Then build the snapshot:
+Then build the snapshot, stamping the new Atlas load id and origin/main commit:
 
     uv run python -m infra.marina.apps.rl_data_catalog.seed_untracked_candidates \
         --app-id c9742a15-fb46-4d56-bc88-aa916351ebd3 \
         --source-queue /tmp/source-queue.json \
         --pool-sources ~/Documents/marin-logbooks-seed-task-rollouts/logbooks/155-seed-task-rollouts/repro/sources.json \
-        --candidates-md ~/Documents/experiments/complete/new-rl-data-ingest/CANDIDATES.md \
+        --candidates-md /path/to/CANDIDATES.md \
+        --main-sources-json /tmp/main-sources.json \
+        --atlas-v2-sources /tmp/atlas-v2-sources.json \
+        --atlas-load-id NEW_LOAD_ID \
+        --atlas-main-commit ORIGIN_MAIN_SHA \
         --out /tmp/untracked-candidates.json \
         --parquet-out /tmp/untracked-candidates.parquet \
         --commands-out /tmp/untracked-candidates.sh
@@ -40,6 +59,7 @@ row rewrite, because the parquet is derived from that same snapshot.
 import argparse
 import json
 import shlex
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
@@ -50,6 +70,7 @@ import pyarrow.parquet as pa_parquet
 from infra.marina.apps.rl_data_catalog.untracked_candidates import (
     CANDIDATES_TABLE,
     LOADS_TABLE,
+    UntrackedCandidate,
     build_candidate_report,
     report_digest,
     report_payload,
@@ -96,6 +117,32 @@ def served_candidate_load_id(url: str) -> str | None:
         return None
     served = load.get("load_id")
     return str(served) if served else None
+
+
+def require_priorities(candidates: Sequence[UntrackedCandidate]) -> None:
+    """Fail closed until every surviving candidate has an explicit P0-P3 priority."""
+    allowed = {"P0", "P1", "P2", "P3"}
+    missing = []
+    for candidate in candidates:
+        priority = candidate.priority
+        if priority is None or getattr(priority, "value", priority) not in allowed:
+            missing.append(
+                {
+                    "candidate_id": candidate.candidate_id,
+                    "name": candidate.name,
+                    "origin_url": candidate.origin_url,
+                    "provenance": [
+                        {
+                            "input": getattr(item.input, "value", str(item.input)),
+                            "detail": item.detail,
+                        }
+                        for item in candidate.provenance
+                    ],
+                }
+            )
+    if missing:
+        print(json.dumps(missing, indent=1))
+        raise ValueError(f"{len(missing)} untracked candidates lack an explicit P0-P3 priority")
 
 
 def candidate_table(payload: dict[str, Any], load_id: str) -> pa.Table:
@@ -181,27 +228,56 @@ def main() -> None:
     parser.add_argument("--source-queue", type=Path, required=True, help="JSON rows exported from the Source queue app")
     parser.add_argument("--pool-sources", type=Path, required=True, help="#155 sources.json")
     parser.add_argument("--candidates-md", type=Path, required=True, help="CANDIDATES.md ingest queue")
+    parser.add_argument(
+        "--main-sources-json",
+        type=Path,
+        required=True,
+        help="Source declarations exported from a clean origin/main checkout",
+    )
     parser.add_argument("--atlas-url", default=DEFAULT_ORIGIN, help="Atlas origin that serves /api")
     parser.add_argument("--atlas-statuses", type=Path, help="Use a saved /api/source-statuses payload")
     parser.add_argument("--atlas-sources", type=Path, help="Use a saved /api/sources payload")
+    parser.add_argument(
+        "--atlas-v2-sources",
+        type=Path,
+        help="Use saved live atlas_v2 source rows (Available, Pending, Excluded, Deprecated)",
+    )
     parser.add_argument("--atlas-load", type=Path, help="Use a saved /api/load-meta payload")
+    parser.add_argument("--atlas-load-id", default="", help="Stamp the snapshot with this Atlas load id")
+    parser.add_argument("--atlas-main-commit", default="", help="Stamp the snapshot with this origin/main commit")
     parser.add_argument("--out", type=Path, required=True, help="Write the candidate report here")
     parser.add_argument("--parquet-out", type=Path, required=True, help="Write the candidate table here")
     parser.add_argument("--commands-out", type=Path, required=True, help="Write the apply commands here")
     args = parser.parse_args()
 
     api = f"{args.atlas_url.rstrip('/')}/a/{args.app_id}/api"
-    statuses = read_rows(args.atlas_statuses) if args.atlas_statuses else source_rows_from_url(f"{api}/source-statuses")
-    sources = read_rows(args.atlas_sources) if args.atlas_sources else source_rows_from_url(f"{api}/sources")
-    atlas_load = json.loads(args.atlas_load.read_text()) if args.atlas_load else fetch_json(f"{api}/load-meta")
+    if args.atlas_v2_sources:
+        live_records = read_rows(args.atlas_v2_sources)
+    else:
+        statuses = (
+            read_rows(args.atlas_statuses) if args.atlas_statuses else source_rows_from_url(f"{api}/source-statuses")
+        )
+        sources = read_rows(args.atlas_sources) if args.atlas_sources else source_rows_from_url(f"{api}/sources")
+        live_records = [*statuses, *sources]
+    main_sources = read_rows(args.main_sources_json)
+    if args.atlas_load:
+        atlas_load = json.loads(args.atlas_load.read_text())
+    elif args.atlas_load_id and args.atlas_main_commit:
+        atlas_load = {}
+    else:
+        atlas_load = fetch_json(f"{api}/load-meta")
     report = build_candidate_report(
-        atlas_records=[*statuses, *sources],
+        atlas_records=[*live_records, *main_sources],
         queue_rows=read_rows(args.source_queue),
         pool_sources=read_rows(args.pool_sources),
         candidates_markdown=args.candidates_md.read_text(),
     )
-    payload = report_payload(report, atlas_load_id=atlas_load.get("load_id"))
-    payload["atlas_main_commit"] = atlas_load.get("main_commit_sha")
+    require_priorities(report.candidates)
+    payload = report_payload(
+        report,
+        atlas_load_id=args.atlas_load_id or atlas_load.get("load_id"),
+    )
+    payload["atlas_main_commit"] = args.atlas_main_commit or atlas_load.get("main_commit_sha")
     load_id = report_digest(payload)
     payload["load_id"] = load_id
 
