@@ -141,3 +141,17 @@ def test_token_counts_that_disagree_are_recorded_with_a_warning(caplog):
 
     assert check == {"aiperf": 4_000_000, "vllm": 4_282_107, "relative_difference": pytest.approx(-0.0659, abs=1e-4)}
     assert "dspark" in caplog.text and "-6.59%" in caplog.text
+
+
+def test_a_baseline_is_refused_after_the_aiperf_lock_changes(tmp_path, monkeypatch):
+    project = tmp_path / "aiperf"
+    project.mkdir()
+    (project / "uv.lock").write_text('[[package]]\nname = "aiperf"\nversion = "0.15.0"\n')
+    monkeypatch.setattr(speed_bench, "AIPERF_PROJECT", project)
+    entry = models()["qwen3-8b"]
+    earlier = _earlier_run(tmp_path, _settings("qwen3-8b", entry, None))
+
+    (project / "uv.lock").write_text('[[package]]\nname = "aiperf"\nversion = "0.16.0"\n')
+
+    with pytest.raises(click.BadParameter, match="aiperf_lock"):
+        reuse_baseline(earlier, _settings("qwen3-8b", entry, None), tmp_path / "scratch")

@@ -49,9 +49,8 @@ from experiments.evaluation.policy.plan import prepare_model
 
 logger = logging.getLogger(__name__)
 
-AIPERF_REQUIREMENT = "aiperf==0.15.0"
-# The Python both the AIPerf tool and the vendored preparation script run under.
-AIPERF_PYTHON = "3.12"
+# The locked project AIPerf and its vendored preparation script run in; its uv.lock pins every dependency.
+AIPERF_PROJECT = Path(__file__).parent / "aiperf"
 # The nvidia/SPEED-Bench commit AIPerf 0.15's own loader pins.
 SPEED_BENCH_REVISION = "fa4e669bee2a4393c56aa8ed05a7c667897f9590"
 # One fixed home for the resolved split: ``mirror://`` does not copy between CoreWeave regions, and a 1.3 MB read
@@ -172,10 +171,17 @@ def qualitative_jsonl(rows: list[dict]) -> str:
     )
 
 
+def _in_aiperf_environment(*command: str) -> list[str]:
+    """Run ``command`` in a fresh environment installed exactly from the AIPerf project's lock, hashes checked."""
+    return ["uv", "run", "--project", str(AIPERF_PROJECT), "--frozen", "--isolated", *command]
+
+
+def aiperf_lock_digest() -> str:
+    return "sha256:" + hashlib.sha256((AIPERF_PROJECT / "uv.lock").read_bytes()).hexdigest()
+
+
 def _aiperf(*args: str) -> None:
-    subprocess.run(
-        ["uv", "tool", "run", "--python", AIPERF_PYTHON, "--from", AIPERF_REQUIREMENT, "aiperf", *args], check=True
-    )
+    subprocess.run(_in_aiperf_environment("aiperf", *args), check=True)
 
 
 def _profile(
@@ -367,7 +373,8 @@ def baseline_settings(
             "prompts_sha256": SPEED_BENCH_SHA256,
             "accelerator": accelerator,
             "sampling": asdict(sampling),
-            "aiperf": AIPERF_REQUIREMENT,
+            # The AIPerf environment, which counts output tokens, as the lock that installs it.
+            "aiperf_lock": aiperf_lock_digest(),
             "inference_build": inference_build,
         }
     )
@@ -399,14 +406,7 @@ def prepare() -> None:
     configure_coreweave_s3()
     with TemporaryDirectory(prefix="speed-bench-prepare-") as directory:
         subprocess.run(
-            [
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                AIPERF_PYTHON,
-                "--with",
-                AIPERF_REQUIREMENT,
+            _in_aiperf_environment(
                 "python",
                 "-m",
                 "aiperf.dataset.loader.vendor.speed_bench_prepare",
@@ -418,7 +418,7 @@ def prepare() -> None:
                 "raw",
                 "--output-dir",
                 directory,
-            ],
+            ),
             check=True,
         )
         with (Path(directory) / "qualitative.jsonl").open() as lines:

@@ -248,10 +248,13 @@ of [SPEED-Bench](https://huggingface.co/datasets/nvidia/SPEED-Bench). It serves 
 [evaluation catalog](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/README.md)
 twice, first without a draft and then with the given draft, and sends every turn
 to each server once through [NVIDIA AIPerf](https://github.com/ai-dynamo/aiperf).
-Follow-up turns carry the server's live reply. Acceptance length per category
-comes from vLLM's per-request speculative-decoding metrics. The speedup is the
-ratio of the two arms' output token throughput as AIPerf measures it at the
-same client concurrency, so report it with the concurrency. AIPerf counts
+AIPerf runs in an environment installed from the lock in
+`experiments/benchmarks/aiperf`, so every run uses the same dependency versions;
+to upgrade it, change the pin in that directory's `pyproject.toml`, run
+`uv lock` there and commit both files. Follow-up turns carry the server's live
+reply. Acceptance length per category comes from vLLM's per-request
+speculative-decoding metrics. The speedup is the ratio of the two arms' output
+token throughput as AIPerf measures it at the same client concurrency, so report it with the concurrency. AIPerf counts
 output tokens by tokenizing the streamed replies, so `summary.json` also records
 each arm's token count from vLLM and the relative difference, and the job logs
 a warning when they differ by more than 1%.
@@ -283,7 +286,7 @@ reusable baseline. When both arms succeed it also receives `summary.json`,
 which records both throughputs, the speedup and the acceptance lengths. To compare another draft against the same baseline, pass that output
 directory as `--baseline-from`: the job copies its no-draft arm instead of
 serving the model again, after checking that the model, accelerator, sampling,
-AIPerf version and vLLM build match. The model is compared as resolved at the
+AIPerf lock and vLLM build match. The model is compared as resolved at the
 start of each run: its Hub revision pinned to a commit and, for an
 object-store checkpoint, a digest of its files, so a moved Hub branch or a
 rewritten checkpoint refuses the earlier baseline.
