@@ -17,52 +17,50 @@ from levanter.data.packing import (
     per_segment_correct,
     per_segment_loss,
 )
-from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.grug.attention import AttentionMask
+from levanter.data.text.examples import LmExample
 from levanter.store.jagged_array import JaggedArrayStore
 
 
 def test_per_segment_loss():
     # Two segments of 3 and 2 tokens, followed by padding
-    Pos = hax.Axis("pos", size=10)
-    tokens = hax.named(jnp.array([1, 2, 3, 4, 5, 0, 0, 0, 0, 0]), Pos)
-    segment_ids = hax.named(jnp.array([0, 0, 0, 1, 1, -1, -1, -1, -1, -1]), Pos)
-    loss_weight = hax.named(jnp.array([1, 1, 1, 1, 1, 0, 0, 0, 0, 0]), Pos)
+    tokens = jnp.array([1, 2, 3, 4, 5, 0, 0, 0, 0, 0])
+    segment_ids = jnp.array([0, 0, 0, 1, 1, -1, -1, -1, -1, -1])
+    loss_weight = jnp.array([1, 1, 1, 1, 1, 0, 0, 0, 0, 0])
 
-    attn_mask = AttentionMask.causal().with_segment_ids(segment_ids=segment_ids)
+    attn_mask = AttentionMask.causal().with_segment_ids(segment_ids)
     packed = LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
 
-    losses = hax.named(jnp.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]), Pos)
+    losses = jnp.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
 
     Segments = hax.Axis("segments", size=3)
 
-    unique_ids, segment_losses = per_segment_loss(packed, losses, max_Segments=Segments)
+    unique_ids, segment_losses = per_segment_loss(packed, losses, max_segments=Segments.size)
 
-    assert list(unique_ids.array) == [-1, 0, 1]
-    assert list(segment_losses.array) == [0.0, 0.6, 0.9]
+    assert list(unique_ids) == [-1, 0, 1]
+    assert list(segment_losses) == [0.0, 0.6, 0.9]
 
 
 def test_segment_correct():
     # Mock segment_ids and loss_weight
-    Pos = hax.Axis("pos", size=10)
-    tokens = hax.named(jnp.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), Pos)
-    segment_ids = hax.named(jnp.array([0, 0, 1, 1, 1, 2, 2, 2, 2, 2]), Pos)
-    loss_weight = hax.named(jnp.array([1, 1, 1, 1, 1, 0, 0, 0, 0, 0]), Pos)
+    tokens = jnp.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    segment_ids = jnp.array([0, 0, 1, 1, 1, 2, 2, 2, 2, 2])
+    loss_weight = jnp.array([1, 1, 1, 1, 1, 0, 0, 0, 0, 0])
 
     # Create a packed example
-    attn_mask = AttentionMask.causal().with_segment_ids(segment_ids=segment_ids)
+    attn_mask = AttentionMask.causal().with_segment_ids(segment_ids)
     packed_example = LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
 
     # Mock correctness array (True for correct, False for incorrect)
-    correct = hax.named(jnp.array([True, True, True, False, True, False, True, True, True, True]), Pos)
+    correct = jnp.array([True, True, True, False, True, False, True, True, True, True])
 
     max_Segments = hax.Axis("segments", size=4)
 
     # Call the function
-    unique_ids, segment_correct = per_segment_correct(packed_example, correct, max_Segments)
+    unique_ids, segment_correct = per_segment_correct(packed_example, correct, max_Segments.size)
 
-    assert list(unique_ids.array) == [0, 1, 2, -1]
-    assert list(segment_correct.array) == [True, False, True, True]
+    assert list(unique_ids) == [0, 1, 2, -1]
+    assert list(segment_correct) == [True, False, True, True]
 
 
 ####################################
@@ -606,9 +604,9 @@ def test_greedy_pack_prompt_completions_simple():
     expected_segment_ids_1 = [0, 0, 0, 1, 1, -1, -1, -1, -1, -1]
     expected_loss_weight_1 = [0, 1, 0, 1, 0, 0, 0, 0, 0, 0]
 
-    np.testing.assert_array_equal(packed_1.tokens.array, expected_tokens_1)
-    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0].array, expected_segment_ids_1)
-    np.testing.assert_array_equal(packed_1.loss_weight.array, expected_loss_weight_1)
+    np.testing.assert_array_equal(packed_1.tokens, expected_tokens_1)
+    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0], expected_segment_ids_1)
+    np.testing.assert_array_equal(packed_1.loss_weight, expected_loss_weight_1)
 
     # Check the second packed example
     packed_2 = results[1]
@@ -616,9 +614,9 @@ def test_greedy_pack_prompt_completions_simple():
     expected_segment_ids_2 = [2, 2, 2, -1, -1, -1, -1, -1, -1, -1]
     expected_loss_weight_2 = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
-    np.testing.assert_array_equal(packed_2.tokens.array, expected_tokens_2)
-    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0].array, expected_segment_ids_2)
-    np.testing.assert_array_equal(packed_2.loss_weight.array, expected_loss_weight_2)
+    np.testing.assert_array_equal(packed_2.tokens, expected_tokens_2)
+    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0], expected_segment_ids_2)
+    np.testing.assert_array_equal(packed_2.loss_weight, expected_loss_weight_2)
 
 
 def test_greedy_pack_prompt_completions_max_segments():
@@ -642,9 +640,9 @@ def test_greedy_pack_prompt_completions_max_segments():
     expected_segment_ids_1 = [0, 0, 0, -1, -1, -1, -1, -1, -1, -1]
     expected_loss_weight_1 = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
-    np.testing.assert_array_equal(packed_1.tokens.array, expected_tokens_1)
-    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0].array, expected_segment_ids_1)
-    np.testing.assert_array_equal(packed_1.loss_weight.array, expected_loss_weight_1)
+    np.testing.assert_array_equal(packed_1.tokens, expected_tokens_1)
+    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0], expected_segment_ids_1)
+    np.testing.assert_array_equal(packed_1.loss_weight, expected_loss_weight_1)
 
     # Check the second packed example
     packed_2 = results[1]
@@ -652,9 +650,9 @@ def test_greedy_pack_prompt_completions_max_segments():
     expected_segment_ids_2 = [1, 1, -1, -1, -1, -1, -1, -1, -1, -1]
     expected_loss_weight_2 = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
-    np.testing.assert_array_equal(packed_2.tokens.array, expected_tokens_2)
-    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0].array, expected_segment_ids_2)
-    np.testing.assert_array_equal(packed_2.loss_weight.array, expected_loss_weight_2)
+    np.testing.assert_array_equal(packed_2.tokens, expected_tokens_2)
+    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0], expected_segment_ids_2)
+    np.testing.assert_array_equal(packed_2.loss_weight, expected_loss_weight_2)
 
     # Check the third packed example
     packed_3 = results[2]
@@ -662,9 +660,9 @@ def test_greedy_pack_prompt_completions_max_segments():
     expected_segment_ids_3 = [2, 2, 2, -1, -1, -1, -1, -1, -1, -1]
     expected_loss_weight_3 = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
-    np.testing.assert_array_equal(packed_3.tokens.array, expected_tokens_3)
-    np.testing.assert_array_equal(packed_3.attn_mask.segment_ids[0].array, expected_segment_ids_3)
-    np.testing.assert_array_equal(packed_3.loss_weight.array, expected_loss_weight_3)
+    np.testing.assert_array_equal(packed_3.tokens, expected_tokens_3)
+    np.testing.assert_array_equal(packed_3.attn_mask.segment_ids[0], expected_segment_ids_3)
+    np.testing.assert_array_equal(packed_3.loss_weight, expected_loss_weight_3)
 
 
 def test_greedy_pack_prompt_completions_too_long():
@@ -687,9 +685,9 @@ def test_greedy_pack_prompt_completions_too_long():
     expected_segment_ids_1 = [0, 0, 0, 0, 0]
     expected_loss_weight_1 = [1, 1, 1, 1, 0]  # Only the last token is not in loss weight
 
-    np.testing.assert_array_equal(packed_1.tokens.array, expected_tokens_1)
-    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0].array, expected_segment_ids_1)
-    np.testing.assert_array_equal(packed_1.loss_weight.array, expected_loss_weight_1)
+    np.testing.assert_array_equal(packed_1.tokens, expected_tokens_1)
+    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0], expected_segment_ids_1)
+    np.testing.assert_array_equal(packed_1.loss_weight, expected_loss_weight_1)
 
     # Check the second packed example
     packed_2 = results[1]
@@ -697,9 +695,9 @@ def test_greedy_pack_prompt_completions_too_long():
     expected_segment_ids_2 = [1, 1, -1, -1, -1]
     expected_loss_weight_2 = [1, 0, 0, 0, 0]
 
-    np.testing.assert_array_equal(packed_2.tokens.array, expected_tokens_2)
-    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0].array, expected_segment_ids_2)
-    np.testing.assert_array_equal(packed_2.loss_weight.array, expected_loss_weight_2)
+    np.testing.assert_array_equal(packed_2.tokens, expected_tokens_2)
+    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0], expected_segment_ids_2)
+    np.testing.assert_array_equal(packed_2.loss_weight, expected_loss_weight_2)
 
 
 def test_greedy_pack_prompt_completions_empty():

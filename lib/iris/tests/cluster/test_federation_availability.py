@@ -64,7 +64,16 @@ def _peer(peer_id: str, backends: list, *, reachable: bool = True) -> PeerAvaila
     return PeerAvailability(peer_id=peer_id, reachable=reachable, backends=backends)
 
 
-def _candidate(name: str, variant: str = "h100", count: int = 8, *, pin: str = "", band: int = 2, ts: int = 0):
+def _candidate(
+    name: str,
+    variant: str = "h100",
+    count: int = 8,
+    *,
+    pin: str = "",
+    band: int = 2,
+    ts: int = 0,
+    cpu_millicores: int = 1000,
+):
     return QueuedCandidate(
         job_id=JobName.from_string(f"/u/{name}"),
         pinned_peer_id=pin,
@@ -72,6 +81,7 @@ def _candidate(name: str, variant: str = "h100", count: int = 8, *, pin: str = "
         submitted_at_ms=ts,
         shape_constraints=_gpu_shape(variant),
         availability_gate=peer_availability_gate(_gpu(variant, count), replicas=1),
+        cpu_millicores=cpu_millicores,
     )
 
 
@@ -243,6 +253,42 @@ def test_a_job_never_reclaims_capacity_at_its_own_band_or_above():
         assign_queued([_candidate("j", count=32, band=_BATCH)], peers, ReservationLedger(), max_per_peer_per_cycle=8)
         == []
     )
+
+
+def test_same_band_cpu_work_does_not_block_the_only_gpu_peer():
+    backend = _backend("a", free=8)
+    backend.amounts["cpu_millicores"] = 64_000
+    backend.held_by_band[_INTERACTIVE] = {"cpu_millicores": 64_000}
+    job = _candidate("train", band=_INTERACTIVE, cpu_millicores=96_000)
+    [promotion] = assign_queued([job], [_peer("a", [backend])], ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == "a"
+    assert promotion.reserved == {"h100": 8}
+
+
+@pytest.mark.parametrize("holder", [_INTERACTIVE, _PRODUCTION])
+def test_free_gpus_with_insufficient_cpu_lose_to_reclaimable_capacity(holder):
+    idle = _backend("a", free=8)
+    idle.amounts["cpu_millicores"] = 64_000
+    idle.held_by_band[holder] = {"cpu_millicores": 64_000}
+    busy = _backend("b", free=0, held={_BATCH: 8})
+    busy.amounts["cpu_millicores"] = 0
+    busy.held_by_band[_BATCH]["cpu_millicores"] = 128_000
+    job = _candidate("train", band=_INTERACTIVE, cpu_millicores=96_000)
+    peers = [_peer("a", [idle]), _peer("b", [busy])]
+    [promotion] = assign_queued([job], peers, ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == "b"
+    assert promotion.reserved == {"h100": 8}
+
+
+@pytest.mark.parametrize("requested, expected", [(32_000, "a"), (64_000, "b"), (96_000, "a")])
+def test_cpu_changes_gpu_ranking_only_when_one_peer_has_enough(requested, expected):
+    tight, roomy = _backend("a", free=8), _backend("b", free=16)
+    tight.amounts["cpu_millicores"] = 32_000
+    roomy.amounts["cpu_millicores"] = 64_000
+    job = _candidate("train", cpu_millicores=requested)
+    peers = [_peer("a", [tight]), _peer("b", [roomy])]
+    [promotion] = assign_queued([job], peers, ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == expected
 
 
 def test_idle_capacity_wins_over_preempting_a_busy_peer():
