@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from dataclasses import replace
 from functools import partial
@@ -432,7 +433,11 @@ def test_cache_skips_and_counts_rows_with_failed_http_images(
 ):
     Image.new("RGB", (4, 4), "red").save(tmp_path / "red.png")
     (tmp_path / "invalid.html").write_text("This response is not an image.")
-    caplog.set_level("INFO", logger="levanter.store.cache")
+    # Local workers can reconfigure root logging during the cache build.
+    cache_logger = logging.getLogger("levanter.store.cache")
+    caplog.set_level("INFO", logger=cache_logger.name)
+    monkeypatch.setattr(cache_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(cache_logger, "propagate", False)
     monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: caption_processor)
     handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
@@ -453,7 +458,11 @@ def test_cache_skips_and_counts_rows_with_failed_http_images(
         first.write_text(json.dumps(missing) + "\n")
         second.write_text("".join(json.dumps(row) + "\n" for row in (invalid, good)))
         config = ImageTextIODatasetConfig(
-            processor="local-test-processor", source=source, cache_dir=str(tmp_path / "cache"), max_length=12
+            processor="local-test-processor",
+            source=source,
+            cache_dir=str(tmp_path / "cache"),
+            max_length=12,
+            pixel_cache_dtype="float32",
         )
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
