@@ -102,6 +102,8 @@ def required_sft_evals() -> dict[SftEvalFamily, SftEvalRequirement]:
 
 
 def registered_download(source: DatakitChatSource, repository: str, revision: str) -> StepSpec:
+    if source.provenance_pin == (repository, revision):
+        return source.chat_steps[0]
     pending = [source.chat_normalized]
     downloads = {}
     seen = set()

@@ -51,6 +51,11 @@ SOURCE_CHAT_SCHEMA = pa.schema(
 logger = logging.getLogger(__name__)
 
 HF_DATASET_ID = "AmazonScience/massive"
+# The Hub entry is a script-only repository whose card carries the dataset's
+# CC-BY-4.0 license; the row bytes come from the versioned tarball below. The
+# registry records this revision as the source's explicit provenance pin, since
+# the staging step reads the tarball rather than a Hub dataset revision.
+HF_REVISION = "ff6bd8e4b27c3543e4f8fe2108f32bb95a6f8740"
 # The upstream v1.1 tarball — the HF script repo just points at this URL.
 MASSIVE_TARBALL_URL = "https://amazon-massive-nlu-dataset.s3.amazonaws.com/amazon-massive-dataset-1.1.tar.gz"
 MASSIVE_VERSION = "1.1"

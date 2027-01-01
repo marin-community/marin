@@ -36,6 +36,8 @@ from marin.datakit.download.magicoder_oss_instruct import SOURCE_NAME as MAGICOD
 from marin.datakit.download.magicoder_oss_instruct import magicoder_oss_instruct_chat_normalize_steps
 from marin.datakit.download.magicoder_rust import SOURCE_NAME as MAGICODER_RUST_SOURCE
 from marin.datakit.download.magicoder_rust import magicoder_rust_chat_normalize_steps
+from marin.datakit.download.massive import HF_DATASET_ID as MASSIVE_SOURCE
+from marin.datakit.download.massive import HF_REVISION as MASSIVE_REVISION
 from marin.datakit.download.massive import massive_chat_normalize_steps
 from marin.datakit.download.matlab_questions_answers import SOURCE_NAME as MATLAB_QUESTIONS_ANSWERS_SOURCE
 from marin.datakit.download.matlab_questions_answers import matlab_questions_answers_chat_normalize_steps
@@ -74,6 +76,13 @@ class DatakitChatSource:
     name: str
     chat_steps: tuple[StepSpec, ...]
     rough_token_count_b: float
+    provenance_pin: tuple[str, str] | None = None
+    """The upstream Hub repository and revision a URL-downloaded source pins as provenance.
+
+    A source whose staging step reads a versioned URL rather than a Hub dataset
+    revision records the Hub card that states its license here. Its first chat
+    step is the staging/download step the registration pins its input files from.
+    """
 
     @property
     def chat_normalized(self) -> StepSpec:
@@ -85,7 +94,9 @@ class DatakitChatSource:
 
     @cached_property
     def normalized(self) -> StepSpec:
-        return normalize_step(name=f"normalized/sft/{self.name}", download=self.rendered)
+        target = NORMALIZE_TARGET_PARTITION_BYTES.get(self.name)
+        options = {"target_partition_bytes": target} if target is not None else {}
+        return normalize_step(name=f"normalized/sft/{self.name}", download=self.rendered, **options)
 
     @property
     def normalize_steps(self) -> tuple[StepSpec, ...]:
@@ -128,8 +139,11 @@ def registered_source_pin(registry_source: str) -> tuple[str, str]:
     revision the source no longer ingests. A source also downloads the exclusion list
     beside its data; that list is provenance, so exactly one other download remains.
     """
+    source = all_sft_sources()[registry_source]
+    if source.provenance_pin is not None:
+        return source.provenance_pin
     pins: set[tuple[str, str]] = set()
-    pending, seen = [all_sft_sources()[registry_source].chat_normalized], set()
+    pending, seen = [source.chat_normalized], set()
     while pending:
         step = pending.pop()
         if id(step) in seen:
@@ -154,7 +168,10 @@ def primary_source_pin(registry_source: str) -> tuple[str, str] | None:
     are provenance, not the source. A source that reads no pinned dataset (its
     download is a plain URL) has no pin here.
     """
-    pending = deque([all_sft_sources()[registry_source].chat_steps[0]])
+    source = all_sft_sources()[registry_source]
+    if source.provenance_pin is not None:
+        return source.provenance_pin
+    pending = deque([source.chat_steps[0]])
     seen: set[int] = set()
     while pending:
         step = pending.popleft()
@@ -1270,6 +1287,11 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/inferredbugs-sandboxes-verifier_b5ee7bb6/receipt.json",
             ),
             SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/llm-verifier-freelancer",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/llm-verifier-freelancer_9fc7e24b/receipt.json",
+            ),
+            SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-32k/mix_h10_reward_binary-v2",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h10_reward_binary-v2_c7335c39/receipt.json",
@@ -1328,6 +1350,11 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-agent-workplace-v2",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-agent-workplace-v2_0b26425c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-competitive-coding",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-competitive-coding_b6d79126/receipt.json",
             ),
             SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-identity-following-v2",
@@ -1402,6 +1429,11 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 registry_source="calibforge-relay/terminus2",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}calibforge-relay/terminus2_a0bc7cc4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="glm-5.2-kernelgym-rollouts",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}glm-5.2-kernelgym-rollouts_e6323d0e/receipt.json",
             ),
         )
     }
@@ -1717,6 +1749,23 @@ _EXCLUDED_CHAT_SOURCES = frozenset(
 )
 _ChatSourceRow = tuple[str, Callable[[], tuple[StepSpec, ...]]]
 
+SOURCE_PROVENANCE_PINS: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "massive_function_calling": (MASSIVE_SOURCE, MASSIVE_REVISION),
+    }
+)
+"""The upstream Hub repository and card revision a URL-downloaded source pins as provenance."""
+
+NORMALIZE_TARGET_PARTITION_BYTES: Mapping[str, int] = MappingProxyType(
+    {
+        # Rendered tool prompts compress ~10x in Parquet, so the default 256 MiB
+        # input partition expands into a ~20 GiB shuffle shard that exceeds a
+        # 32 GiB sort worker; 32 MiB keeps each shard a few GiB.
+        "massive_function_calling": 32 * 1024 * 1024,
+    }
+)
+"""Sources whose rendered text needs a smaller normalized-shard byte target than the default."""
+
 # Sum of the rows' loss_tokens, less the dropped summary replies and the audited
 # answer-seeking turns.
 GOEDEL_ROUGH_TOKEN_COUNTS_B: Mapping[str, float] = MappingProxyType({"iter1": 0.205, "iter2": 0.304})
@@ -1903,6 +1952,7 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
             name=name,
             chat_steps=factory(),
             rough_token_count_b=token_counts[name],
+            provenance_pin=SOURCE_PROVENANCE_PINS.get(name),
         )
         for name, factory in rows
     }

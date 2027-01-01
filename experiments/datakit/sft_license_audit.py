@@ -25,6 +25,7 @@ from typing import Any
 from finestore.rl.licenses import LicenseVerdict, license_verdict
 from huggingface_hub import HfApi
 from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+from marin.datakit.download.massive import HF_REVISION as MASSIVE_REVISION
 from marin.datakit.sft_sources import SFT_REGISTRATIONS, all_sft_sources, primary_source_pin
 from rigging.filesystem.storage_path import StoragePath
 
@@ -32,11 +33,11 @@ DEFAULT_OUT = "s3://marin-us-east-02a/marin/scratch/atlas-manager/sft-251-backfi
 ROW_PREFIX = "AUDIT-ROW "
 SUMMARY_PREFIX = "AUDIT-SUMMARY "
 
-# Sources whose download is a plain URL rather than a pinned Hub dataset: the licence is
-# the upstream dataset's own card, read at its dataset root because the pipeline pins the
-# tarball version rather than a Hub revision.
+# Sources whose download is a plain URL rather than a pinned Hub row dataset: the licence
+# is the upstream dataset's own card, read at the pinned provenance revision because the
+# pipeline pins both the tarball version and the Hub card commit.
 UPSTREAM_ORIGINS: dict[str, tuple[str, str | None]] = {
-    "massive_function_calling": ("AmazonScience/massive", None),
+    "massive_function_calling": ("AmazonScience/massive", MASSIVE_REVISION),
 }
 
 # The generating model each registry family's traces came from, parsed from the
