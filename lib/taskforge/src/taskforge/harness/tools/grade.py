@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import PurePosixPath
@@ -25,6 +26,32 @@ from taskforge.model.controls import Candidate
 from taskforge.model.verdict import grader_checks
 from taskforge.resources.env import ReadFile
 from taskforge.resources.grading import GradeCandidate, candidate_root
+
+STDIO_FAILURES = frozenset({"build_failed", "command_failed", "runtime_error", "timeout"})
+PYTHON_RUNTIME_ERROR = re.compile(
+    r"(?m)^(SyntaxError|IndentationError|TabError|ModuleNotFoundError|ImportError|ValueError|TypeError|"
+    r"UnboundLocalError|NameError|ZeroDivisionError|IndexError|KeyError|EOFError|AssertionError|FileNotFoundError)\b"
+)
+
+
+def stdio_draft_feedback(detail: dict[str, object]) -> dict[str, object]:
+    """Return actionable metadata without disclosing private inputs, outputs or stderr."""
+    reason = detail.get("reason")
+    feedback: dict[str, object] = {
+        "reason": reason if isinstance(reason, str) and reason in STDIO_FAILURES else "output_mismatch",
+    }
+    for name in ("passed", "total"):
+        value = detail.get(name)
+        if isinstance(value, int) and not isinstance(value, bool):
+            feedback[name] = value
+    stderr = detail.get("stderr")
+    if reason == "runtime_error" and isinstance(stderr, str):
+        errors = PYTHON_RUNTIME_ERROR.findall(stderr)
+        if errors:
+            feedback["exception"] = errors[-1]
+            if errors[-1] == "SyntaxError":
+                feedback["submission_format"] = "Use raw source or one enclosing code fence with no surrounding prose."
+    return feedback
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +147,15 @@ class GradeTool(ValidatedTool[CandidateArgs]):
                 f"fix the grader output: {error}"
             )
         feedback: dict[str, object] = {"reward": result.reward, "status": result.status, "grader_checks": checks}
+        if (
+            self.feedback is GradeFeedback.DRAFT
+            and isinstance(task.grader, VerifyitGrader)
+            and task.grader.mode == Mode.STDIO
+            and result.status is Outcome.GRADED
+            and result.reward == 0
+            and result.detail
+        ):
+            feedback["stdio"] = stdio_draft_feedback(result.detail)
         if (
             isinstance(task.grader, VerifyitGrader)
             and task.grader.mode == "ifeval"
