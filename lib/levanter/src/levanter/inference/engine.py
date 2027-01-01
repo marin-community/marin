@@ -315,7 +315,10 @@ class GenState(eqx.Module):
         pos_ids: NamedArray,
         sample_indices: NamedArray | None,
     ) -> tuple["GenState", NamedArray]:
-        """Map writes for the current batch before projecting its sampled rows."""
+        """Return the updated KV cache and window mapping in the generation state, plus logits for sampled rows.
+
+        With no indices, keep all decode rows sharded for local sampling.
+        """
         window_pages = self.window_pages
         if window_pages is None:
             logits, cache = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
