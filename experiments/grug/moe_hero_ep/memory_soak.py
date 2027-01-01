@@ -30,7 +30,7 @@ from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
@@ -102,7 +102,7 @@ def _synthetic_data_config(*, seq_len: int, vocab_size: int, eval_examples: int)
     tokens = np.arange(seq_len, dtype=np.int32) % vocab_size
     loss_weight = np.ones(seq_len, dtype=np.float32)
     loss_weight[-1] = 0
-    example = GrugLmExample(tokens=tokens, loss_weight=loss_weight)
+    example = LmExample(tokens=tokens, loss_weight=loss_weight)
     validation = ListAsyncDataset([example] * eval_examples)
     return LmDataConfig(
         tokenizer="passthrough",
