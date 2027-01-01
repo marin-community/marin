@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import jmp
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef, load_tokenizer
 from levanter.inference.engine import InferenceEngineConfig
-from levanter.inference.openai import InferenceServer, InferenceServerConfig
+from levanter.inference.server import InferenceServer, InferenceServerConfig
 from levanter.models.lm_model import LmHeadModel
 from levanter.trainer import TrainerConfig
 from levanter.utils.mesh import MeshConfig
