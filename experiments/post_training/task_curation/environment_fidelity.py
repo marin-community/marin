@@ -565,9 +565,22 @@ def compile_package_environment(
     stage_workdirs: dict[int, str] = {}
     stage_aliases: dict[str, int] = {}
     execution_user: str | None = None
-    commands = [
-        "#!/bin/sh",
-        "set -eu",
+    # The machine runs this script with the environment's final variables, but a Dockerfile's ENV takes
+    # effect only where it is declared: a step before that point must not see it. The script re-exports
+    # each ENV in place, so it first drops the final values the caller injected.
+    declared_environment = sorted(
+        {
+            name
+            for instruction in instructions
+            if instruction.keyword == "ENV"
+            for name, _ in _parse_overlay_environment(instruction.arguments)
+            if _ENV_NAME.fullmatch(name)
+        }
+    )
+    commands = ["#!/bin/sh", "set -eu"]
+    if declared_environment:
+        commands.append(f"unset {' '.join(shlex.quote(name) for name in declared_environment)} 2>/dev/null || true")
+    commands += [
         "stage=$(mktemp -d /tmp/harbor-overlay.XXXXXXXX)",
         "trap 'rm -rf \"$stage\"' EXIT",
     ]

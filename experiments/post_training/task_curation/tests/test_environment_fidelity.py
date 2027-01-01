@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.environment import dockerfile_instr
 from experiments.post_training.task_curation.environment_fidelity import (
     PINNED_BASES,
     UnlowerableRecipe,
+    compile_package_environment,
     environment_unused,
     lower_environment,
     missing_environment,
@@ -150,3 +151,24 @@ def test_dockerfile_instructions_keep_an_exec_form_heredoc_marker_in_the_argumen
     instructions = dockerfile_instructions(text)
 
     assert instructions == ["FROM", "RUN", "USER"]
+
+
+def test_overlay_drops_an_environment_a_step_declares_later(tmp_path):
+    # The machine runs the overlay with the environment's final variables; a RUN before the ENV that
+    # sets PIP_CONSTRAINT must not see it, exactly as the Docker build would not.
+    text = (
+        "FROM ubuntu:24.04\n"
+        "RUN python3 -m pip install cmake\n"
+        "RUN printf 'pytest<9\\n' > /etc/pip-constraint.txt\n"
+        "ENV PIP_CONSTRAINT=/etc/pip-constraint.txt\n"
+    )
+    (tmp_path / "Dockerfile").write_text(text, encoding="utf-8")
+
+    overlay = compile_package_environment(tmp_path, archive_name="fixtures.tar.gz", script_name="setup.sh")
+
+    lines = overlay.setup_script.splitlines()
+    assert "unset PIP_CONSTRAINT 2>/dev/null || true" in lines
+    assert lines.index("unset PIP_CONSTRAINT 2>/dev/null || true") < next(
+        index for index, line in enumerate(lines) if "pip install cmake" in line
+    )
+    assert "export PIP_CONSTRAINT=/etc/pip-constraint.txt" in lines

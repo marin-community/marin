@@ -28,6 +28,7 @@ its own work needs is deferred instead, because that access cannot be lowered.
 
 import base64
 import io
+import re
 import tarfile
 import tomllib
 from pathlib import Path
@@ -98,6 +99,29 @@ def _offline_network(config: dict[str, Any]) -> str | None:
         _offline_section((config.get("verifier") or {}).get("environment"), "verifier.environment"),
     )
     return next((reason for reason in reasons if reason is not None), None)
+
+
+APT_PIN = re.compile(r"(?<![\w.+-])([A-Za-z0-9][A-Za-z0-9.+-]*)=([0-9][^\s'\"]*)(?=[\s'\"\\]|$)")
+"""An exact Debian revision inside an ``apt-get install`` argument list."""
+
+
+def relax_apt_pins(directory: Path) -> None:
+    """Drop the exact Debian revisions a package pins, keeping every package name.
+
+    The release was built against a mirror that carried those revisions; the current mirror has moved
+    on, so ``apt-get install ca-certificates=20250419~deb12u1`` fails with "version not found" before
+    the task can even grade. The packages themselves are unchanged, and only tooling comes from apt.
+    """
+    for relative in ("environment/Dockerfile", "tests/Dockerfile"):
+        path = directory / relative
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        lines = [
+            APT_PIN.sub(r"\1", line) if ("apt-get install" in line or "apt install" in line) else line
+            for line in text.splitlines(keepends=True)
+        ]
+        path.write_text("".join(lines), encoding="utf-8")
 
 
 def prepare_offline_network(directory: Path) -> None:
@@ -221,6 +245,7 @@ def lower_package(directory: Path, row: RawRow, *, blobs: BlobPublisher | None =
         prepare_offline_network(directory)
     except ValueError as error:
         return unsupported(ALLOWLIST_REASON, f"{row.id}: {error}")
+    relax_apt_pins(directory)
     task = harbor_cohorts.lower_overlay_package(directory, row, blobs=blobs)
     if isinstance(task, ImportRejection) or task.environment_requirements.docker_build is not None:
         return task
