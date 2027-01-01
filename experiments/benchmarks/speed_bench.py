@@ -67,6 +67,8 @@ DRAFT_ARM = "dspark"
 SETTINGS_FILE = "settings.json"
 SERVER_METRICS_FILE = "server_metrics.json"
 REPORT_FILE = "speed_bench_report.csv"
+REPORT_MODEL_COLUMN = "Model"
+REPORT_OVERALL_COLUMN = "Overall"
 PER_REQUEST_SPEC_METRICS = "--per-request-spec-decode-metrics=summary"
 # AIPerf sizes its process pool from the host's CPU count, not the job's CPU request; each process loads the
 # tokenizer, so an uncapped pool on a large node exceeds the job's memory. Each worker drives many requests.
@@ -209,9 +211,6 @@ def _profile(
         f"temperature:{sampling.temperature}",
         "top_p:1.0",
         "top_k:-1",
-        # The scrape backs the acceptance report if the per-request payload is unreadable.
-        "--server-metrics",
-        f"{server_url}/metrics",
         "--export-level",
         "records",
         "--no-gpu-telemetry",
@@ -231,13 +230,37 @@ def _output_tokens_per_second(out: Path) -> float:
     return summary["output_token_throughput"]["avg"]
 
 
-def _accept_lengths(out: Path) -> dict[str, float]:
-    """Return acceptance length per category and ``Overall`` from AIPerf's SPEED-Bench report."""
-    report = out / REPORT_FILE
-    _aiperf("speed-bench-report", str(out), "--source", "auto", "--format", "csv", "--output", str(report))
+def prompt_categories(data: Path) -> frozenset[str]:
+    """Return the categories of the samples in the prompt file."""
+    with data.open() as rows:
+        return frozenset(json.loads(row)["category"] for row in rows)
+
+
+def category_accept_lengths(report: Path, categories: frozenset[str]) -> dict[str, float]:
+    """Return acceptance length per category and ``Overall`` from AIPerf's SPEED-Bench report CSV.
+
+    ``Overall`` averages only the categories present, so a report missing any of ``categories`` fails rather than
+    publish an average over fewer of them.
+    """
     with report.open(newline="") as rows:
         (row,) = csv.DictReader(rows)
-    return {column: float(value) for column, value in row.items() if column != "Model"}
+    lengths = {column: float(value) for column, value in row.items() if column != REPORT_MODEL_COLUMN}
+    reported = lengths.keys() - {REPORT_OVERALL_COLUMN}
+    if reported != categories or REPORT_OVERALL_COLUMN not in lengths:
+        raise RuntimeError(
+            f"{report.name} reports categories {sorted(reported)}, expected all of {sorted(categories)} "
+            f"and {REPORT_OVERALL_COLUMN}"
+        )
+    return lengths
+
+
+def _accept_lengths(out: Path, categories: frozenset[str]) -> dict[str, float]:
+    """Build AIPerf's SPEED-Bench report from the per-request records of ``out`` and read it."""
+    report = out / REPORT_FILE
+    # Records carry each request's category; the server counters AIPerf's auto source can fall back to do not, and
+    # give one value for the whole run.
+    _aiperf("speed-bench-report", str(out), "--source", "records", "--format", "csv", "--output", str(report))
+    return category_accept_lengths(report, categories)
 
 
 def _run_arm(
@@ -483,7 +506,7 @@ def run(
             "server_generation_tokens_per_second": server_throughput,
             "server_speedup": server_throughput[DRAFT_ARM] / server_throughput[BASELINE_ARM],
             "server_mean_acceptance_length": spec.mean_acceptance_length,
-            "accept_length": _accept_lengths(results[DRAFT_ARM].artifacts),
+            "accept_length": _accept_lengths(results[DRAFT_ARM].artifacts, prompt_categories(data)),
         }
         (destination / DRAFT_ARM / REPORT_FILE).write_text((results[DRAFT_ARM].artifacts / REPORT_FILE).read_text())
         (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

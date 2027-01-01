@@ -15,6 +15,7 @@ from experiments.benchmarks.speed_bench import (
     SETTINGS_FILE,
     Sampling,
     baseline_settings,
+    category_accept_lengths,
     pinned_draft,
     resolved_target,
     reuse_baseline,
@@ -98,3 +99,30 @@ def test_an_object_store_draft_rewritten_under_the_same_label_gets_a_different_r
     assert draft == ResolvedModelLocator(uri=f"file://{directory}", identity="run-1-final")
     assert first_record["draft"] == second_record["draft"] == ref
     assert first_record["draft_checkpoint_digest"] != second_record["draft_checkpoint_digest"]
+
+
+CATEGORIES = frozenset({"coding", "math", "writing"})
+
+
+def _report(tmp_path, columns: dict[str, str]):
+    report = tmp_path / "report.csv"
+    report.write_text(",".join(columns) + "\n" + ",".join(columns.values()) + "\n")
+    return report
+
+
+def test_a_report_with_every_category_is_read(tmp_path):
+    report = _report(tmp_path, {"Model": "draft", "coding": "2.7", "math": "2.72", "writing": "1.83", "Overall": "2.42"})
+
+    assert category_accept_lengths(report, CATEGORIES) == {
+        "coding": 2.7,
+        "math": 2.72,
+        "writing": 1.83,
+        "Overall": 2.42,
+    }
+
+
+def test_a_report_missing_a_category_fails(tmp_path):
+    report = _report(tmp_path, {"Model": "draft", "coding": "2.7", "math": "2.72", "Overall": "2.71"})
+
+    with pytest.raises(RuntimeError, match="expected all of"):
+        category_accept_lengths(report, CATEGORIES)
