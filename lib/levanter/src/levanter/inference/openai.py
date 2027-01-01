@@ -775,15 +775,12 @@ def _completion_logprobs(
 def _format_completion_choice(
     tokenizer: MarinTokenizer,
     request: CompletionRequest,
-    prompt: str | list[int],
+    prefix: str,
     generation: InferenceResponse,
     index: int,
     score_mode: LogprobMode,
 ) -> CompletionChoice:
-    choice_text = generation.text
-    if request.echo:
-        prefix = prompt if isinstance(prompt, str) else tokenizer.decode(prompt, skip_special_tokens=False)
-        choice_text = prefix + choice_text
+    choice_text = prefix + generation.text
 
     logprobs = None
     if request.echo and request.logprobs and (generation.tokens or generation.finish_reason != FinishReason.ABORT):
@@ -860,14 +857,18 @@ async def _create_completion(
         total_prompt_tokens = 0
         total_completion_tokens = 0
         prompt_token_lists: List[List[int]] = []
+        prefixes: list[str] = []
         echo_logprobs_top_k = int(request.logprobs) if request.echo and request.logprobs else None
 
         for prompt in prompts:
             if isinstance(prompt, str):
                 prompt_tokens = ctx.tokenizer.encode(prompt, add_special_tokens=False)
+                prefix = prompt if request.echo else ""
             else:
                 prompt_tokens = prompt
                 _validate_generation_prompt(prompt_tokens, request.max_tokens, config, ctx.model.Vocab.size)
+                prefix = ctx.tokenizer.decode(prompt_tokens, skip_special_tokens=False) if request.echo else ""
+            prefixes.append(prefix)
             scored_token_budget = len(prompt_tokens) + request.max_tokens
             if echo_logprobs_top_k is not None and scored_token_budget > config.max_seq_len:
                 raise HTTPException(
@@ -906,10 +907,10 @@ async def _create_completion(
 
         # Format responses
         choice_idx = 0
-        for prompt, result in zip(prompts, results, strict=True):
+        for prefix, result in zip(prefixes, results, strict=True):
             for generation in result:
                 choice = _format_completion_choice(
-                    ctx.tokenizer, request, prompt, generation, choice_idx, config.logprob_mode
+                    ctx.tokenizer, request, prefix, generation, choice_idx, config.logprob_mode
                 )
                 choices.append(choice)
                 total_completion_tokens += generation.completion_tokens
