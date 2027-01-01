@@ -103,7 +103,7 @@ TERMGRADE_REVIEWED_POOL = (
     f"{TERMGRADE_REVIEWED_REVISION}/pool.parquet"
 )
 CUA_DESKTOP_SOURCE = "xlangai/CUA-Gym"
-CUA_DESKTOP_POOL_REVISION = "7872e2e035c65b415054d907f2603e74130303b5ec90e336d0395dd8a148ece2"
+CUA_DESKTOP_POOL_REVISION = "446d2c2da3a4ff15b27677fbed9c2195e5b106c13775fb639f7ddd2a619bb4cf"
 CUA_DESKTOP_POOLS = {
     "cw-rno2a": (
         "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2/"

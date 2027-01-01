@@ -272,3 +272,7 @@ def test_cua_retry_admission_uses_only_the_proved_regional_image_pool():
     assert should_skip(row, region="cw-rno2a")
     assert should_skip({**row, "pool": queue_runner.CUA_DESKTOP_POOLS["cw-rno2a"]}, region="cw-us-east-02a")
     assert should_skip({**row, "pool_revision": "legacy-desktop"}, allow_blocked=True)
+    assert should_skip(
+        {**row, "pool_revision": "7872e2e035c65b415054d907f2603e74130303b5ec90e336d0395dd8a148ece2"},
+        region="cw-us-east-02a",
+    )
