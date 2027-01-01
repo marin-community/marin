@@ -1,12 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""TaskTrove math sources, graded by verifyit's math mode in the grader sandbox.
+"""TaskTrove math sources, graded in process by verifyit's math mode.
 
 Known archive scorer/runner revisions identify the supported typed references. Their code is
 kept as source evidence; it is never run on model text. Verifyit extracts the last boxed answer
 or nonempty line and compares it symbolically. This does not preserve every source parsing rule.
-The solver returns its answer in the reply. Archived oracle scripts still supply golden controls.
+The solver returns its answer in the reply.
 """
 
 import hashlib
@@ -21,30 +21,26 @@ from taskcompendium.models import (
     AnswerType,
     ConversationInput,
     EnvironmentRequirements,
-    GraderMachine,
     PlainText,
     ResourceGroups,
     TaskSpec,
     TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply
-from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import (
     Controls,
-    ControlSubmission,
     ImportRejection,
     IntendedUse,
     NormalizedTask,
-    OracleCommand,
     RawRow,
+    Reply,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.spec import DEFAULT_OUTPUT, MathSpec, MathType
+from verifyit.spec import MathSpec, MathType
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
-    SOLVE_SH,
     VERIFIER_DATA,
     archive_files,
 )
@@ -91,7 +87,7 @@ Check hidden reference consistency; difficulty alone is not a defect and a faile
 is bad.
 
 The typed reference and archived scorer are hidden from the solver. Verifyit's math mode grades the last boxed
-answer or nonempty line in a sandbox; the archived scorer is evidence only. Assess symbolic equivalence and
+answer or nonempty line in process; the archived scorer is evidence only. Assess symbolic equivalence and
 ordered sequence answers under this comparator; distinguish content quality from grading readiness."""
 
 GYM_RUBRIC = f"""
@@ -153,7 +149,7 @@ class MathConverter:
     sections: tuple[str, ...]
     phrases: tuple[tuple[str, str], ...]
 
-    def __call__(self, row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+    def __call__(self, row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
         files = archive_files(row.data).files
         scorer, runner = files.get("tests/verifier.py", b""), files.get("tests/test.sh", b"")
         expected_runner = SCORER_RUNNERS.get(hashlib.sha256(scorer).hexdigest())
@@ -193,7 +189,6 @@ class MathConverter:
                 inline_resource("verifier_data.json", files[VERIFIER_DATA]),
                 inline_resource("source/test.sh", runner),
             ),
-            placement=GraderMachine(environment=required_grader_environment(context)),
         )
         task = TaskSpec(
             id=row.id,
@@ -220,10 +215,8 @@ convert_tasktrove_math = MathConverter(
 convert_openreasoning = MathConverter(sections=(SUBMISSION,), phrases=ANSWER_DELIVERY)
 
 
-def math_golden(task: TaskSpec) -> ControlSubmission:
-    """The source's ``solution/solve.sh`` when it ships one, else its typed reference in a box."""
-    if any(resource.path == SOLVE_SH for resource in task.resources.oracle):
-        return OracleCommand(f"bash /{SOLVE_SH}", answer_file=DEFAULT_OUTPUT)
+def math_golden(task: TaskSpec) -> Reply:
+    """The task's typed reference in a box."""
     data = next(resource for resource in task.resources.verifier if resource.path == "verifier_data.json")
     expected = json.loads(resource_bytes(data))["expected_answer"]
     return answer_reply(task, rf"\boxed{{{expected}}}")
@@ -239,7 +232,7 @@ class MathSource:
     convert: MathConverter
     rubric: str
     info: SourceInfo = field(kw_only=True)
-    version: str = "2"
+    version: str = "3"
     """Recipe version; bumped when a source's conversion is repaired so its variant re-mints."""
 
 
@@ -249,7 +242,7 @@ SOURCES = (
         "laion__nemotron-gym-math-v5",
         convert_tasktrove_math,
         GYM_RUBRIC,
-        version="3",
+        version="4",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="laion__nemotron-gym-math-v5",
@@ -356,7 +349,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
                 controls=MATH_CONTROLS,
-                grader=GRADER_PACKAGES,
             ),
         )
         for source in SOURCES

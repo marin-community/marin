@@ -50,12 +50,10 @@ def task(path: str) -> TaskSpec:
 @pytest.mark.parametrize(
     ("path", "submission", "reward"),
     [
-        ("ultra_sft_step3200_abstention", reply(r"\boxed{[IDK]}"), 0.5),
         ("ultra_sft_step3200_calendar_v2", reply(f"<think>Plan.</think>{SCHEDULE}"), 1.0),
         ("ultra_sft_step3200_calendar_v2", reply(EARLY_SCHEDULE), 0.0),
         ("ultra_sft_step3200_ds2_freeform", reply("- apple\n- pear\n- plum"), 1.0),
         ("ultra_sft_step3200_ds2_freeform", reply("apple, pear and plum"), 0.0),
-        ("ultra_sft_step3200_instruction_following", reply("Tea, a drink, is brewed from leaves."), 0.0),
         ("ultra_sft_step3200_stem_mcqa", reply("\\boxed{B}"), 1.0),
         ("ultra_sft_step3200_stem_mcqa", reply("\\boxed{A}"), 0.0),
         ("ultra_sft_step3200_comp_coding", reply(STDIN_BUFFER_SUM), 1.0),

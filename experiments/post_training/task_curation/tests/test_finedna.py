@@ -7,18 +7,23 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.models import GraderMachine, TaskSpec, VerifyitGrader, task_subset, verifyit_spec
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    TaskSpec,
+    VerifyitGrader,
+    task_subset,
+    verifyit_spec,
+)
 from taskcompendium.pipeline.conversion import row_source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow, Reply, SourceRecipe
 from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
 from taskcompendium.submission import submission_instruction
-from verifyit.grade import grade
-from verifyit.spec import McqSpec
+from verifyit.spec import McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.datasets.finedna import genomeqa, genomeqa_overlap
 from experiments.post_training.task_curation.pipeline import source_recipe
-from experiments.post_training.task_curation.tests.conversion import fixture_context
+from experiments.post_training.task_curation.tests.conversion import fixture_context, grade_reply
 
 
 def genomeqa_recipe() -> tuple[SourceRecipe, ConversionContext]:
@@ -58,9 +63,9 @@ def test_select_and_grade_genomeqa(tmp_path: Path, system: str, suffix: str):
     assert task_subset(task) == "genomeqa/k562_chromatin"
     assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
     assert "ANSWER: <letter>" in submission_instruction(task.answer_format)
-    assert isinstance(task.grader, VerifyitGrader) and isinstance(task.grader.placement, GraderMachine)
+    assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     spec = verifyit_spec(task.grader)
-    assert spec == McqSpec(expected="B", options=3)
+    assert spec == McqSpec(expected="B", options=3, extraction=McqExtraction.FINAL_CHOICE)
     assert recipe.controls and recipe.controls.golden
     golden = recipe.controls.golden(task)
     assert isinstance(golden, Reply) and golden.event.content == "B"
@@ -70,8 +75,8 @@ def test_select_and_grade_genomeqa(tmp_path: Path, system: str, suffix: str):
         ("Answer: **B**", 1),
         ("ANSWER: A", 0),
     ]:
-        (tmp_path / "answer.txt").write_text(reply)
-        assert grade(spec, tmp_path, tmp_path).reward == reward
+        result = grade_reply(task, reply)
+        assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
 
 @pytest.mark.parametrize(("original_index", "eval_rows"), [(3901, (2170,)), (19384, (168, 2338))])

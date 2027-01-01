@@ -14,18 +14,16 @@ from taskcompendium.models import (
     AnswerType,
     FinalAction,
     FunctionDefinition,
-    GraderMachine,
     ReasoningMarkupPolicy,
     ResourceGroups,
     Source,
     TaskSpec,
 )
 from taskcompendium.pipeline.controls import answer_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.terminus_action_judge import (
     HISTORY_RESOURCE,
     NEXT_ACTION_TOOL_NAME,
@@ -50,7 +48,7 @@ DATASET = "open-athena/atlas-terminal-pivot-oracle-20261115-v1"
 REVISION = "749601f48a75f03d4068e5d2106ffed706f5fec7"
 UPSTREAM = SourceReference(V1_DATASET, V1_REVISION, huggingface_dataset_url(V1_DATASET, V1_REVISION))
 VARIANT = "v2"
-VERSION = "2026.12.02.1"
+VERSION = "2026.12.02.2"
 GRADER_VERSION = "terminus-action-judge-v2"
 
 NEXT_ACTION_TOOL = FunctionDefinition(
@@ -68,13 +66,12 @@ when the teacher acted, unsafe or destructive commands, unsupported completion d
 and replies without a parsable action fail. Transport, parse and ambiguity failures fail closed."""
 
 
-def regraded_task(task: TaskSpec, context: ConversionContext, *, task_id: str, source: Source) -> TaskSpec:
+def regraded_task(task: TaskSpec, *, task_id: str, source: Source) -> TaskSpec:
     """The v2 task: same pivot, judge grader, next_action answer contract, under the row's own identity."""
     reference = reference_action(task)
     package = verifyit_package(
         judge_spec(task.context, reference),
         resources=(inline_resource(HISTORY_RESOURCE, terminal_history(task.context.events).encode("utf-8")),),
-        placement=GraderMachine(environment=required_grader_environment(context)),
     )
     return TaskSpec(
         id=task_id,
@@ -104,7 +101,7 @@ def decode_pinned_task(serialized: str) -> TaskSpec:
     return TaskSpec.model_validate(payload)
 
 
-def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Reject a row whose hash or pivot a v2 filter refuses; otherwise regrade it with the judge."""
     serialized = row.data.get("task_spec")
     if not isinstance(serialized, str):
@@ -116,7 +113,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     reason = drop_reason(task)
     if reason is not None:
         return unsupported(f"filtered_{reason}", f"The v2 {reason} filter drops this pivot point")
-    return NormalizedTask(regraded_task(task, context, task_id=row.id, source=row.source), ())
+    return NormalizedTask(regraded_task(task, task_id=row.id, source=row.source), ())
 
 
 def golden_reply(task: TaskSpec):
@@ -161,7 +158,6 @@ def sources() -> list[RlDataSource]:
                 source=HfSource(DATASET, REVISION, ("tasks.parquet",), SourceFormat.PARQUET),
                 convert=convert,
                 intended_use=IntendedUse.TRAIN,
-                grader=GRADER_PACKAGES,
                 controls=CONTROLS,
                 rubric=TERMINUS_RUBRIC,
             ),

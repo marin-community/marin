@@ -1,19 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from pathlib import Path
-
 import pytest
+from taskcompendium.grading_result import Outcome
 from taskcompendium.models import Source, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
 from experiments.post_training.task_curation.datasets.litmus_v03 import v03_row
+from experiments.post_training.task_curation.tests.conversion import grade_reply
 from experiments.post_training.task_curation.tests.litmus_fixtures import (
+    converted_litmus,
     graded_reward,
     litmus_context,
-    staged_litmus,
 )
 
 
@@ -55,14 +55,16 @@ def test_v03_row_flattens_task_config_into_the_nemo_request():
     assert row["match"]["abs_tol"] == 0.02
 
 
-def test_v03_computed_row_grades_through_the_pinned_litmus_scorer(tmp_path: Path):
+def test_v03_computed_row_grades_through_the_pinned_litmus_scorer():
     extraction = {"output_regex": r"<Answer:\s*([-0-9.]+)>", "match": {"rule": "abs_window", "abs_tol": 0.02}}
-    task, tests, workspace = staged_litmus(extraction, tmp_path, row=_row(extraction))
+    task = converted_litmus(extraction, row=_row(extraction))
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, LitmusSpec) and isinstance(task.grader, VerifyitGrader)
-    assert graded_reward(task, tests, workspace, golden(task).event.content) == 1.0
-    assert graded_reward(task, tests, workspace, "<Answer: 0.60>") == 0.0
-    assert graded_reward(task, tests, workspace, "") == 0.0
+    assert task.grader.placement is None
+    assert graded_reward(task, golden(task).event.content) == 1.0
+    assert graded_reward(task, "<Answer: 0.60>") == 0.0
+    empty = grade_reply(task, "")
+    assert (empty.status, empty.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
 
 
 @pytest.mark.parametrize(

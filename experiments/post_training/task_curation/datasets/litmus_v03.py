@@ -20,7 +20,6 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, IntendedUse
 
-from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert, golden
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -100,10 +99,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="nemotron-rl-litmus-bench-v0-3-train",
                 source=HfSource(REPO, REVISION, ("train.jsonl",), SourceFormat.JSONL, decode=decode),
                 convert=convert,
-                version="3",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden),
-                grader=GRADER_PACKAGES,
             ),
         )
     ]

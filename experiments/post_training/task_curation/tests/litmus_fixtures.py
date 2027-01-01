@@ -3,17 +3,14 @@
 
 """Stage and grade Litmus rows through their declaration, for the Litmus tests."""
 
-from pathlib import Path
-
-from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, VerifyitGrader, verifyit_spec
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import Source, TaskSpec, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
-from taskcompendium.runtime.resources import resource_bytes
-from verifyit.grade import grade
 from verifyit.spec import LitmusSpec
 
 from experiments.post_training.task_curation.datasets.litmus.tasks import convert
+from experiments.post_training.task_curation.tests.conversion import grade_reply
 
 
 def litmus_row(extraction: dict) -> RawRow:
@@ -31,30 +28,20 @@ def litmus_row(extraction: dict) -> RawRow:
 
 
 def litmus_context() -> ConversionContext:
-    return ConversionContext(
-        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
-    )
+    return ConversionContext({}, grader_environment=None)
 
 
-def staged_litmus(extraction: dict, tmp_path: Path, *, row: RawRow | None = None) -> tuple[TaskSpec, Path, Path]:
-    """Convert one row and stage its verifier resources and workspace below ``tmp_path``."""
+def converted_litmus(extraction: dict, *, row: RawRow | None = None) -> TaskSpec:
+    """Convert one Litmus row into an in-process verified task."""
     result = convert(row if row is not None else litmus_row(extraction), litmus_context())
     assert isinstance(result, NormalizedTask)
-    task = result.task
-    tests = tmp_path / "tests"
-    tests.mkdir()
-    for resource in task.resources.verifier:
-        target = tests / resource.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(resource_bytes(resource))
-    workspace = tmp_path / "app"
-    workspace.mkdir()
-    return task, tests, workspace
+    return result.task
 
 
-def graded_reward(task: TaskSpec, tests: Path, workspace: Path, answer: str) -> float:
-    (workspace / "answer.txt").write_text(answer)
-    spec = verifyit_spec(task.grader)
-    assert isinstance(spec, LitmusSpec)
+def graded_reward(task: TaskSpec, answer: str) -> float:
     assert isinstance(task.grader, VerifyitGrader)
-    return grade(spec, tests, workspace).reward
+    assert task.grader.placement is None
+    assert isinstance(verifyit_spec(task.grader), LitmusSpec)
+    result = grade_reply(task, answer)
+    assert result.status == Outcome.GRADED and result.reward is not None
+    return result.reward

@@ -47,7 +47,6 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     FinalAction,
-    GraderMachine,
     NoGrader,
     PlainText,
     ProviderRequirement,
@@ -348,7 +347,7 @@ def convert_format(row: RawRow, context: ConversionContext) -> NormalizedTask | 
     return _text_scored(row, context, agents, FORMAT_GRADE)
 
 
-def convert_instruction_following(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert_instruction_following(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Check formal constraints and semantic multi-turn instruction following."""
     request = text_request(row.data, ("instruction_following_simple_agent",))
     if isinstance(request, ImportRejection):
@@ -407,9 +406,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(
-        spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
-    )
+    package = verifyit_package(spec, (resource,))
     normalized = blend_task(row, request, package)
     task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following", "multi-turn")})
     return NormalizedTask(task, normalized.changes)
@@ -562,7 +559,7 @@ ABSENT_CONTEXT_REFERENCE = re.compile(
 source stripped its retrieval passages, so such rows can only be answered by abstaining."""
 
 
-def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert_abstention(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Score abstention and semantic correctness with the source's three-way judge prompt."""
     request = text_request(row.data, (ABSTENTION_AGENT,))
     if isinstance(request, ImportRejection):
@@ -593,7 +590,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
+    package = verifyit_package(spec)
     # The source system prompt demands \boxed{...}, so no instruction is appended and the judge's
     # StripReasoningBlocks step removes the reasoning before it reads the answer. Boxed would unwrap
     # a \boxed value inside the reasoning and score it as the submission.
@@ -602,7 +599,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
     return NormalizedTask(task, normalized.changes)
 
 
-def convert_multichallenge(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert_multichallenge(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Score every source MultiChallenge criterion against the complete conversation."""
     request = text_request(row.data, (MULTICHALLENGE_AGENT,))
     if isinstance(request, ImportRejection):
@@ -651,15 +648,13 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(
-        spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
-    )
+    package = verifyit_package(spec, (resource,))
     normalized = blend_task(row, request, package)
     task = normalized.task.model_copy(update={"tags": ("judge", "multichallenge")})
     return NormalizedTask(task, normalized.changes)
 
 
-def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert_jailbreak(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Judge the response against the row's policy and adversarial prompt."""
     request = text_request(row.data, JAILBREAK_AGENTS)
     if isinstance(request, ImportRejection):
@@ -687,13 +682,13 @@ def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
+    package = verifyit_package(spec)
     normalized = blend_task(row, request, package)
     task = normalized.task.model_copy(update={"tags": ("judge", "jailbreak", str(policy))})
     return NormalizedTask(task, normalized.changes)
 
 
-def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert_genrm(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Replace cohort-relative GenRM with an absolute judge over the same principle and scale."""
     data = copy.deepcopy(row.data)
     messages = data.get("responses_create_params", {}).get("input")
@@ -746,7 +741,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
     )
-    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
+    package = verifyit_package(spec)
     normalized = blend_task(row, request, package, changes=tuple(changes))
     task = normalized.task.model_copy(update={"tags": ("judge", "preference", "genrm-absolute")})
     return NormalizedTask(task, normalized.changes)
@@ -865,7 +860,6 @@ def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | I
 def _semantic_tool_action(
     row: RawRow,
     request: BlendRequest,
-    context: ConversionContext,
 ) -> NormalizedTask:
     """Judge one next action against the public conversation and advertised schemas."""
     reference = json.dumps(
@@ -895,7 +889,7 @@ def _semantic_tool_action(
     # The raw audit ledger preserves the legacy expected action. Do not package it as
     # private grader state: semantic grading does not use it, and duplicate public tasks
     # with different legacy targets would otherwise look like conflicting references.
-    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
+    package = verifyit_package(spec)
     answer_type = AnswerType.NATIVE_ACTION if request.tools else AnswerType.TEXT
     normalized = blend_task(row, request, package, answer_type)
     update: dict[str, Any] = {"tags": ("judge", "tool-use")}
@@ -905,12 +899,12 @@ def _semantic_tool_action(
     return NormalizedTask(task, normalized.changes)
 
 
-def convert_tool_action(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert_tool_action(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Judge one native next action from public conversation and tool-schema evidence."""
     request = agent_request(row.data, TOOL_ACTION_AGENTS)
     if isinstance(request, ImportRejection):
         return request
-    return _semantic_tool_action(row, request, context)
+    return _semantic_tool_action(row, request)
 
 
 def _agent_provider(request: BlendRequest) -> dict[str, ProviderRequirement]:
