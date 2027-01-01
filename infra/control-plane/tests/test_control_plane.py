@@ -5,11 +5,13 @@
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pulumi
 import pulumi_kubernetes as k8s
 import pytest
+import yaml
 from cert_issuers import (  # pyrefly: ignore[missing-import]
     CERT_MANAGER_CONTROLLER_SA,
     CERT_MANAGER_DNS01_SA,
@@ -26,6 +28,9 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareControlPlaneAccess,
 )
 from iac.config import load_iris_config
+from iac.gcp.iam_config import load_iam_config
+from iris.cluster.config import resolve_principal_references
+from iris.rpc import job_pb2
 from iris_hub import (  # pyrefly: ignore[missing-import]
     IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
     IRIS_HUB_CONFIGMAP_NAME,
@@ -896,6 +901,25 @@ def test_cloudflare_access_args_rejects_empty_allowed_idps() -> None:
             traefik_target="control-plane.208261-marin-gpu.coreweave.app",
             iris_allowed_idps=(),
         )
+
+
+def test_external_signins_resolve_to_budgeted_hub_users() -> None:
+    """Catch sign-ins that would fail hub authorization or fall back to the default Interactive budget."""
+    stack = Path(__file__).parents[1] / "Pulumi.cw-us-east-02a.yaml"
+    config = yaml.safe_load(stack.read_text())["config"]
+    directory = {p.principal_id: f"{p.principal_id}@example.org" for p in load_iam_config().principals}
+    hub = load_iris_config("marin")
+    assert hub.auth is not None
+    hub.auth.principal_directory = json.dumps(directory)
+    resolved = resolve_principal_references(hub)
+    assert resolved.auth is not None
+    ceilings = {owner: tier.max_band for tier in resolved.user_budgets for owner in tier.user_ids}
+    for app in ("iris", "marina"):
+        for principal in config[f"marin-control-plane:{app}AllowedPrincipals"]:
+            email = directory[principal]
+            assert resolved.auth.user_roles[email] == "user"
+            if app == "iris":
+                assert ceilings[email] in (job_pb2.PRIORITY_BAND_SCAVENGER, job_pb2.PRIORITY_BAND_BATCH)
 
 
 @pulumi.runtime.test

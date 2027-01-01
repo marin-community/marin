@@ -50,12 +50,12 @@ class _Policy(Stream):
 
     async def _rpc(self, method, update=None):
         if method == "shutdown":
-            return (None,)
+            return None
         version = update["version"]
         if method == "verify":
-            return ({"replicas": asdict(ReplicaReport(0, version, 0, 0))},)
+            return {"replicas": asdict(ReplicaReport(0, version, 0, 0))}
         assert method == "send_weights"
-        return (asdict(self.run(version)),)
+        return asdict(self.run(version))
 
 
 class _ReceivingStream(Stream):
