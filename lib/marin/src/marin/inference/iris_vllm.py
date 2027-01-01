@@ -6,6 +6,7 @@
 import contextlib
 import logging
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -33,7 +34,6 @@ _Read = TypeVar("_Read")
 _TIMEOUT_SECONDS = 30 * 60.0
 _POLL_SECONDS = 1.0
 _MAX_POLL_SECONDS = 30.0
-_MASTER_PORT = 29500
 _VLLM_HOST_IP_ENV = "VLLM_HOST_IP"
 _GLOO_SOCKET_IFNAME_ENV = "GLOO_SOCKET_IFNAME"
 
@@ -47,8 +47,14 @@ class _GangState(StrEnum):
 class VllmCoordinatorActor:
     """Leader-owned, latched lifecycle state for an Iris vLLM gang."""
 
-    def __init__(self, vllm_primary_address: str):
+    def __init__(
+        self,
+        vllm_primary_address: str,
+        *,
+        rendezvous_ports: tuple[int, int] | None = None,
+    ):
         self._vllm_primary_address = vllm_primary_address
+        self._rendezvous_ports = rendezvous_ports
         self._state = _GangState.WAITING
         self._stopped_followers: set[int] = set()
         self._compilation_cache_shared = False
@@ -58,6 +64,11 @@ class VllmCoordinatorActor:
 
     def vllm_primary_address(self) -> str:
         return self._vllm_primary_address
+
+    def vllm_ports(self) -> tuple[int, int]:
+        if self._rendezvous_ports is None:
+            raise RuntimeError("vLLM coordinator has no rendezvous ports configured")
+        return self._rendezvous_ports
 
     def request_start(self) -> None:
         with self._lock:
@@ -143,6 +154,29 @@ class IrisVllmLaunch:
         }
 
 
+def _allocate_rendezvous_ports() -> tuple[int, int]:
+    """Bind two ephemeral TCP sockets simultaneously to pick distinct free ports."""
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as master_sock,
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM) as dp_rpc_sock,
+    ):
+        master_sock.bind(("0.0.0.0", 0))
+        dp_rpc_sock.bind(("0.0.0.0", 0))
+        return int(master_sock.getsockname()[1]), int(dp_rpc_sock.getsockname()[1])
+
+
+def _discover_vllm_ports(coordinator_name: str) -> tuple[int, int]:
+    client = _coordinator_client(coordinator_name)
+    discovered_ports: list[tuple[int, int]] = []
+
+    def read_ports() -> bool:
+        discovered_ports.append(client.vllm_ports())
+        return True
+
+    _wait_until(read_ports, error_message="Timed out reading vLLM rendezvous ports from coordinator")
+    return discovered_ports.pop()
+
+
 @contextlib.contextmanager
 def iris_vllm_launch(geometry: ServingGeometry) -> Iterator[IrisVllmLaunch]:
     """Bootstrap native vLLM pipeline stages or a distributed data-parallel group."""
@@ -155,22 +189,41 @@ def iris_vllm_launch(geometry: ServingGeometry) -> Iterator[IrisVllmLaunch]:
     endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
     coordinator_name = f"{endpoint_namespace}-vllm-coordinator"
     identity = IrisGangCoordinator(coordinator_name, job_info.task_index, job_info.num_tasks)
-    with iris_gang_coordinator(identity, job_info.advertise_host, job_info.advertise_host) as master_addr:
+    leader_ports = _allocate_rendezvous_ports() if job_info.task_index == 0 else None
+    with iris_gang_coordinator(
+        identity,
+        job_info.advertise_host,
+        job_info.advertise_host,
+        rendezvous_ports=leader_ports,
+    ) as master_addr:
+        master_port, dp_rpc_port = leader_ports if leader_ports is not None else _discover_vllm_ports(coordinator_name)
+        logger.info("vLLM gang rendezvous: master=%s:%d dp_rpc_port=%d", master_addr, master_port, dp_rpc_port)
         yield _build_task_launch(
             job_info,
             geometry=geometry,
             master_addr=master_addr,
             coordinator_name=coordinator_name,
+            master_port=master_port,
+            dp_rpc_port=dp_rpc_port,
         )
 
 
 @contextlib.contextmanager
-def iris_gang_coordinator(identity: IrisGangIdentity, advertise_host: str, primary_address: str) -> Iterator[str]:
+def iris_gang_coordinator(
+    identity: IrisGangIdentity,
+    advertise_host: str,
+    primary_address: str,
+    *,
+    rendezvous_ports: tuple[int, int] | None = None,
+) -> Iterator[str]:
     """Register the leader's address or discover it from a follower."""
     with contextlib.ExitStack() as stack:
         if identity.task_index == 0:
             server = ActorServer(host="0.0.0.0", port=0)
-            server.register(identity.coordinator_name, VllmCoordinatorActor(primary_address))
+            server.register(
+                identity.coordinator_name,
+                VllmCoordinatorActor(primary_address, rendezvous_ports=rendezvous_ports),
+            )
             actor_port = server.serve_background()
             actor_address = f"http://{advertise_host}:{actor_port}"
             stack.callback(server.stop)
@@ -468,6 +521,8 @@ def _build_task_launch(
     geometry: ServingGeometry,
     master_addr: str,
     coordinator_name: str,
+    master_port: int,
+    dp_rpc_port: int,
 ) -> IrisVllmLaunch:
     local_dp = geometry.local_data_parallel_size
     args = (
@@ -486,7 +541,7 @@ def _build_task_launch(
         "--master-addr",
         master_addr,
         "--master-port",
-        str(_MASTER_PORT),
+        str(master_port),
         "--device-ids",
         ",".join(str(index) for index in range(geometry.gpus_per_task)),
     )
@@ -498,7 +553,7 @@ def _build_task_launch(
             "--data-parallel-address",
             master_addr,
             "--data-parallel-rpc-port",
-            str(_MASTER_PORT + 1),
+            str(dp_rpc_port),
             "--data-parallel-backend",
             "mp",
         )

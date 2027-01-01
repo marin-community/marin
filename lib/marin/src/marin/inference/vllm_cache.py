@@ -52,6 +52,14 @@ _XLA_CACHE_SUBDIR = "xla"
 _LOCAL_CACHE_SUBDIR = "cache"
 _CHAT_TEMPLATE_ARG = "--chat-template"
 _CHAT_TEMPLATE_DIGEST_ARG = "--chat-template-sha256"
+_RUN_SPECIFIC_VLLM_OPTIONS = frozenset(
+    {
+        "--master-addr",
+        "--master-port",
+        "--data-parallel-address",
+        "--data-parallel-rpc-port",
+    }
+)
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 _CACHE_ALL_ENTRIES = "-1"
 _TRANSFER_HELPER = "from marin.inference.vllm_cache import _transfer_process_main; " "_transfer_process_main()"
@@ -91,7 +99,7 @@ class VllmCompileIdentity(_CacheModel):
         model_name_or_path: str,
         extra_cli_args: tuple[str, ...],
     ) -> "VllmCompileIdentity":
-        """Build an identity without run-specific addresses or chat-template paths."""
+        """Build an identity without run-specific addresses, ports, or chat-template paths."""
         return cls(
             model_name_or_path=model_name_or_path,
             extra_cli_args=_stable_compile_cli_args(extra_cli_args),
@@ -176,7 +184,7 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
     while index < len(extra_cli_args):
         argument = extra_cli_args[index]
         name, separator, _ = argument.partition("=")
-        if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
+        if normalize_vllm_option(name) in _RUN_SPECIFIC_VLLM_OPTIONS:
             index += 1 if separator else 2
             continue
         if argument == _CHAT_TEMPLATE_ARG and index + 1 < len(extra_cli_args):

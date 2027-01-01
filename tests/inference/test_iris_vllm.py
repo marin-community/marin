@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import logging
 import threading
 from dataclasses import replace
@@ -9,7 +10,11 @@ from types import SimpleNamespace
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from iris.actor.resolver import FixedResolver
+from iris.cluster.client.job_info import JobInfo
+from iris.cluster.types import JobName
 from marin.inference import iris_vllm
+from marin.inference.config import ServingGeometry
 from marin.inference.vllm_cache import VllmCompilationCacheReference
 
 
@@ -262,3 +267,61 @@ def test_follower_skips_cache_restore_when_leader_stops_first(monkeypatch):
     monkeypatch.setattr(iris_vllm, "_coordinator_client", lambda _: coordinator)
     assert iris_vllm.restore_iris_vllm_compilation_cache(follower, lambda: None) is None
     assert coordinator.compilation_cache_restores() == {}
+
+
+def _cli_option(args: tuple[str, ...], option: str) -> str:
+    return args[args.index(option) + 1]
+
+
+def test_iris_vllm_launch_propagates_dynamic_rendezvous_ports_to_followers(monkeypatch):
+    endpoints: dict[str, str] = {}
+
+    class _MemoryRegistry:
+        @contextlib.contextmanager
+        def registered(self, name: str, address: str):
+            endpoints[name] = address
+            try:
+                yield
+            finally:
+                endpoints.pop(name, None)
+
+    ctx = SimpleNamespace(registry=_MemoryRegistry(), resolver=FixedResolver(endpoints))
+    monkeypatch.setattr(iris_vllm, "iris_ctx", lambda: ctx)
+    monkeypatch.setattr(iris_vllm, "_node_network", lambda job_info: (job_info.advertise_host, "lo"))
+
+    geometry = ServingGeometry(
+        tensor_parallel_size=1,
+        data_parallel_size=8,
+        pipeline_parallel_size=1,
+        gpus_per_task=4,
+    )
+    leader_info = JobInfo(
+        task_id=JobName.from_string("/user/gang-job").task(0),
+        num_tasks=2,
+        attempt_id=0,
+        advertise_host="127.0.0.1",
+    )
+    follower_info = JobInfo(
+        task_id=JobName.from_string("/user/gang-job").task(1),
+        num_tasks=2,
+        attempt_id=0,
+        advertise_host="127.0.0.1",
+    )
+
+    monkeypatch.setattr(iris_vllm, "get_job_info", lambda: leader_info)
+    with iris_vllm.iris_vllm_launch(geometry) as leader_launch:
+        # Update FixedResolver backing map with the leader's registered ActorServer URL.
+        ctx.resolver = FixedResolver(endpoints)
+        monkeypatch.setattr(iris_vllm, "get_job_info", lambda: follower_info)
+        with iris_vllm.iris_vllm_launch(geometry) as follower_launch:
+            leader_master_port = int(_cli_option(leader_launch.extra_cli_args, "--master-port"))
+            leader_dp_port = int(_cli_option(leader_launch.extra_cli_args, "--data-parallel-rpc-port"))
+            follower_master_port = int(_cli_option(follower_launch.extra_cli_args, "--master-port"))
+            follower_dp_port = int(_cli_option(follower_launch.extra_cli_args, "--data-parallel-rpc-port"))
+
+            assert leader_master_port > 0
+            assert leader_dp_port > 0
+            assert leader_master_port != leader_dp_port
+            assert (follower_master_port, follower_dp_port) == (leader_master_port, leader_dp_port)
+            assert "--headless" not in leader_launch.extra_cli_args
+            assert "--headless" in follower_launch.extra_cli_args
