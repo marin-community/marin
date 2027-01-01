@@ -54,6 +54,7 @@ from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 
 from experiments.seed_rollouts.agentic.daytona_discards import DISCARD_RUNNER, read_discards
 from experiments.seed_rollouts.agentic.queue_runner import (
+    CUA_DESKTOP_SOURCE,
     SourcePin,
     TrialScheduling,
     covered_queue_shards,
@@ -1169,7 +1170,7 @@ def publish_hublot_stock(
         return ()
     url = canonical.url.rstrip("/")
     preferred_sources, held_sources = read_matrix_source_priority(config["feeder"]["out_root"])
-    holds = set(settings["held_sources"]) | {FACET_SOURCE, POSTGRES_HOLD_SOURCE} | held_sources
+    holds = set(settings["held_sources"]) | {CUA_DESKTOP_SOURCE, FACET_SOURCE, POSTGRES_HOLD_SOURCE} | held_sources
     holds.update(settings["teacher_holds"].get(route.teacher, ()))
     unavailable = hublot_reserved_keys(config, route, queue, context.client)
     if unavailable is None:

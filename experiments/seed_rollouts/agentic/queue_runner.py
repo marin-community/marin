@@ -102,6 +102,18 @@ TERMGRADE_REVIEWED_POOL = (
     "s3://marin-us-east-02a/marin/scratch/seed155-lead-v2/termgrade-atlas-1010/"
     f"{TERMGRADE_REVIEWED_REVISION}/pool.parquet"
 )
+CUA_DESKTOP_SOURCE = "xlangai/CUA-Gym"
+CUA_DESKTOP_POOL_REVISION = "7872e2e035c65b415054d907f2603e74130303b5ec90e336d0395dd8a148ece2"
+CUA_DESKTOP_POOLS = {
+    "cw-rno2a": (
+        "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-agentic-v2/"
+        f"control/cua-desktop-repair-0925/{CUA_DESKTOP_POOL_REVISION}/pool.parquet"
+    ),
+    "cw-us-east-02a": (
+        "s3://marin-us-east-02a/marin/scratch/seed155-lead-v2/"
+        f"cua-desktop-repair-0925/{CUA_DESKTOP_POOL_REVISION}/pool.parquet"
+    ),
+}
 PARTIAL_RELEASE_FRACTION = 0.5
 
 
@@ -131,6 +143,15 @@ def should_skip(
     # The matrix hold on SiliconGym covers the broken legacy pool. Its pinned replacement is regional.
     if source == SILICONGYM_SOURCE:
         return revision != SILICONGYM_ATLAS_POOL_REVISION or (region is not None and row.get("region") != region)
+    if source == CUA_DESKTOP_SOURCE:
+        shard_region = row.get("region")
+        approved_pool = CUA_DESKTOP_POOLS.get(shard_region)
+        return (
+            approved_pool is None
+            or revision != CUA_DESKTOP_POOL_REVISION
+            or row.get("pool") != approved_pool
+            or (region is not None and region != shard_region)
+        )
     if source == TERMGRADE_SOURCE:
         return (
             revision != TERMGRADE_REVIEWED_REVISION

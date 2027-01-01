@@ -259,3 +259,16 @@ def test_canonical_claim_order_reaches_new_split_children_before_earlier_appends
         claim = queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, order)
         assert claim is not None and claim.shard_id == expected
         queue.complete(claim, rollout_parquet="fixture.parquet", rows_written=1, region="cw-rno2a")
+
+
+def test_cua_retry_admission_uses_only_the_proved_regional_image_pool():
+    row = {
+        "source": queue_runner.CUA_DESKTOP_SOURCE,
+        "pool_revision": queue_runner.CUA_DESKTOP_POOL_REVISION,
+        "pool": queue_runner.CUA_DESKTOP_POOLS["cw-us-east-02a"],
+        "region": "cw-us-east-02a",
+    }
+    assert not should_skip(row, region="cw-us-east-02a")
+    assert should_skip(row, region="cw-rno2a")
+    assert should_skip({**row, "pool": queue_runner.CUA_DESKTOP_POOLS["cw-rno2a"]}, region="cw-us-east-02a")
+    assert should_skip({**row, "pool_revision": "legacy-desktop"}, allow_blocked=True)
