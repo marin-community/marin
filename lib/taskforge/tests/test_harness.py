@@ -330,13 +330,21 @@ async def test_grading_machine_exhaustion_is_grade_tool_feedback_and_the_session
 
 
 @pytest.mark.parametrize("recovers", (True, False))
-@pytest.mark.parametrize("different_replies", (False, True))
-async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, different_replies: bool) -> None:
+@pytest.mark.parametrize(
+    ("different_replies", "feedback"),
+    ((False, GradeFeedback.VERDICTS), (True, GradeFeedback.VERDICTS), (True, GradeFeedback.DRAFT)),
+)
+async def test_repeated_unchanged_grades_prompt_repair_or_stop(
+    recovers: bool, different_replies: bool, feedback: GradeFeedback
+) -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
     tools = {
         "grade": GradeTool(
-            "/workspace/task.json", ShellboxContext(), LoweringSettings(machine_runtime(), rollout_limits())
+            "/workspace/task.json",
+            ShellboxContext(),
+            LoweringSettings(machine_runtime(), rollout_limits()),
+            feedback=feedback,
         ),
         "shell": ShellTool(30, 120),
         "finish": FinishTool(),

@@ -72,12 +72,10 @@ class _GradeProgress:
             self.calls.clear()
         counts: list[int] = []
         for arguments, outcome in grades:
-            if outcome.exact_draft_grade_key is not None:
-                continue
             if outcome.grade_key is not None:
                 self.evidence[outcome.grade_key] += 1
                 counts.append(self.evidence[outcome.grade_key])
-            elif tool_calls == 1:
+            elif outcome.exact_draft_grade_key is None and tool_calls == 1:
                 key = digest((replay_arguments(arguments), outcome.content))
                 self.calls[key] += 1
                 counts.append(self.calls[key])

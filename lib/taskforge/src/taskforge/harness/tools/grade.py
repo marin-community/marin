@@ -131,9 +131,11 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         content = pretty_json(feedback)
         if result.status is not Outcome.GRADED:
             return ToolResult(content)
-        if self.feedback is GradeFeedback.DRAFT:
-            return ToolResult(content, exact_draft_grade_key=event_digest(request))
         # Equivalent full-credit replies to a machine-free draft add no new grader evidence.
         draft_validated = result.reward == 1 and task.environment_requirements.docker_image is None
-        evidence = task if draft_validated else event_digest(request)
+        exact = event_digest(request)
+        if self.feedback is GradeFeedback.DRAFT:
+            semantic_key = digest((task, content)) if draft_validated else None
+            return ToolResult(content, grade_key=semantic_key, exact_draft_grade_key=exact)
+        evidence = task if draft_validated else exact
         return ToolResult(content, grade_key=digest((evidence, content)))
