@@ -7,7 +7,11 @@ import pytest
 from marin.datakit.chat_normalize import _normalize_chat_record, validate_chat_messages
 from marin.datakit.chat_render import render_chat_record
 from marin.datakit.download.opencode import opencode_conversation, opencode_protocol_messages
-from marin.datakit.download.penfever_rollouts import PenfeverRollout, row_to_chat_doc
+from marin.datakit.download.penfever_rollouts import (
+    PenfeverRollout,
+    fenced_conversation_messages,
+    row_to_chat_doc,
+)
 from marin.datakit.download.rollout_transforms import openai_chat_document, openai_chat_messages
 from marin.datakit.download.terminus import TerminusParseMode, ThinkTokens, terminus_protocol_messages
 
@@ -375,8 +379,6 @@ def test_opencode_plain_conversation_partition_renders_its_own_messages():
 
 def test_opencode_empty_head_takes_the_prompt_the_row_recorded():
     """The conversation's head is empty and the row records the prompt it served."""
-    from marin.datakit.download.opencode import opencode_conversation
-
     conversations = [
         {"role": "user", "content": ""},
         {"role": "assistant", "content": '<tool_call>{"name": "bash", "arguments": {}}</tool_call>'},
@@ -398,8 +400,6 @@ def test_opencode_empty_head_takes_the_prompt_the_row_recorded():
 
 def test_opencode_unpaired_calls_keep_their_payload_as_text():
     """A conversation whose calls outnumber its observations keeps the calls as fenced text."""
-    from marin.datakit.download.penfever_rollouts import fenced_conversation_messages
-
     messages = fenced_conversation_messages(
         [
             {"role": "user", "content": ""},
@@ -412,7 +412,32 @@ def test_opencode_unpaired_calls_keep_their_payload_as_text():
         ]
     )
 
-    assert [message["role"] for message in messages] == ["user", "assistant", "user"]
+    assert [message["role"] for message in messages] == ["user", "assistant"]
     assert messages[0]["content"] == "Fix the test."
     assert "```tool_call" in messages[1]["content"]
     assert "<tool_call>" not in messages[1]["content"]
+
+
+def test_fenced_conversation_becomes_one_alternating_training_record():
+    """Leading assistant turns, adjacent assistant turns and a trailing observation are
+    normalised into the one shape a training record may take."""
+    messages = fenced_conversation_messages(
+        [
+            {"role": "assistant", "content": "orphan reply"},
+            {"role": "user", "content": ""},
+            {"role": "user", "content": "Fix the test."},
+            {"role": "assistant", "content": '<tool_call>{"name": "bash", "arguments": {}}</tool_call>'},
+            {"role": "assistant", "content": "Ran it."},
+            {"role": "user", "content": "(no output)"},
+            {"role": "assistant", "content": "Done."},
+        ]
+    )
+
+    assert [message["role"] for message in messages] == ["user", "assistant", "user", "assistant"]
+    assert messages[0]["content"] == "Fix the test."
+    assert "```tool_call" in messages[1]["content"] and "Ran it." in messages[1]["content"]
+    assert messages[3]["content"] == "Done."
+
+
+def test_fenced_conversation_without_a_reply_renders_nothing():
+    assert fenced_conversation_messages([{"role": "user", "content": "Fix it."}]) == []

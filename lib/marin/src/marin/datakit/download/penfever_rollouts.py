@@ -1151,21 +1151,33 @@ OPENCODE_COHORT = "qwen35-122b-131k-opencode"
 
 
 def fenced_conversation_messages(conversations: list[dict]) -> list[dict]:
-    """Render a conversation whose calls cannot be paired, keeping their payload as text.
+    """Render a conversation whose calls cannot be paired as one training record.
 
-    An opencode export carries its tool observations as user turns, so a conversation whose
-    calls and observations do not line up one-for-one still reads as a conversation once the
-    inline calls are fenced. Empty turns carry no text and are dropped.
+    An opencode export carries its tool observations as user turns, so a trace reads as
+    alternating turns once the inline calls are fenced. Normalization accepts only a record
+    that opens with a user turn, alternates, and ends with an assistant reply, so leading
+    turns before the first prompt and a trailing observation are dropped and adjacent turns
+    of one role are joined. A conversation with no prompt or no reply renders nothing.
     """
-    messages: list[dict] = []
+    merged: list[dict] = []
     for message in conversations:
         role, content = message.get("role"), message.get("content")
-        if role not in {"system", "user", "assistant"} or not isinstance(content, str):
+        if role not in {"user", "assistant"} or not isinstance(content, str):
             continue
         rendered = neutralize_inline_tool_calls(content).strip()
-        if rendered:
-            messages.append({"role": role, "content": rendered})
-    return messages
+        if not rendered:
+            continue
+        if merged and merged[-1]["role"] == role:
+            merged[-1]["content"] = f"{merged[-1]['content']}\n\n{rendered}"
+        else:
+            merged.append({"role": role, "content": rendered})
+    while merged and merged[0]["role"] != "user":
+        merged.pop(0)
+    while merged and merged[-1]["role"] != "assistant":
+        merged.pop()
+    if len(merged) < 2:
+        return []
+    return merged
 
 
 def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
@@ -1238,6 +1250,8 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
                     )
                     for message in conversations
                 ]
+        if messages is None:
+            return []
         if dataset.cohort_name == "qwen35-122b-32k":
             merged: list[dict] = []
             for message in messages:
