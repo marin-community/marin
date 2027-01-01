@@ -18,7 +18,7 @@ from levanter.kernels.pallas.parallax.pallas_gpu import softmax_forward
 
 import experiments.grug.fast_track.test_kda_local as t
 from experiments.grug.fast_track.model import InklingRelPos, LocalMixer
-from experiments.grug.fast_track.testing import fast_cpu_compile
+from experiments.grug.fast_track.testing import run_model_check
 
 _B, _S, _D, _HQ, _HKV, _HEAD = 2, 384, 32, 4, 2, 16
 _WINDOW, _EXTENT, _REL_DIM = 256, 128, 4
@@ -113,7 +113,11 @@ def test_pallas_forward_matches_naive_and_ignores_the_future(window):
         dict(attn_res=True, attn_res_num_blocks=4, scan_layers=True),
     ],
 )
-def test_model_with_gqa_inkling_on_every_layer_is_causal(overrides):
+def test_model_with_gqa_inkling_on_every_layer_is_causal(request, overrides):
+    run_model_check(request, _check_inkling_causality, overrides)
+
+
+def _check_inkling_causality(overrides):
     """Local sliding-window and global GQA layers, all with the Inkling bias (no RoPE): changing the tokens after
     ``cut`` leaves every logit at and before ``cut`` unchanged."""
     seq = 256
@@ -137,14 +141,18 @@ def test_model_with_gqa_inkling_on_every_layer_is_causal(overrides):
     tokens = jax.random.randint(jax.random.PRNGKey(1), (2, seq), 0, t._VOCAB)
     cut = 150
     changed = tokens.at[:, cut + 1 :].set((tokens[:, cut + 1 :] + 7) % t._VOCAB)
-    with jax.set_mesh(mesh), fast_cpu_compile():
+    with jax.set_mesh(mesh):
         logits_fn = eqx.filter_jit(lambda m, x: m.logits(x))
         logits, logits_changed = logits_fn(model, tokens), logits_fn(model, changed)
     np.testing.assert_allclose(np.asarray(logits_changed[:, : cut + 1]), np.asarray(logits[:, : cut + 1]), atol=1e-6)
     assert not np.allclose(np.asarray(logits_changed[:, cut + 1 :]), np.asarray(logits[:, cut + 1 :]))
 
 
-def test_layer_carry_offload_keeps_the_loss_and_gradients():
+def test_layer_carry_offload_keeps_the_loss_and_gradients(request):
+    run_model_check(request, _check_layer_carry_offload)
+
+
+def _check_layer_carry_offload():
     """The plain layer scan with its carry under the offload remat policy computes the same loss and gradients."""
     overrides = dict(
         local_mixer=LocalMixer.SLIDING_WINDOW, attn_res=False, moe_implementation="fixed_pooled_wave_all_to_all"
@@ -154,7 +162,7 @@ def test_layer_carry_offload_keeps_the_loss_and_gradients():
     for offload in (False, True):
         mesh, model = t._model(layer_carry_offload=offload, **overrides)
         loss_fn = eqx.filter_value_and_grad(lambda m, x: m.next_token_loss(x, jnp.ones(x.shape, jnp.float32)))
-        with jax.set_mesh(mesh), fast_cpu_compile():
+        with jax.set_mesh(mesh):
             loss, grads = eqx.filter_jit(loss_fn)(model, tokens)
         results.append((float(loss), [np.asarray(g) for g in jax.tree.leaves(eqx.filter(grads, eqx.is_inexact_array))]))
     (loss, grads), (offload_loss, offload_grads) = results

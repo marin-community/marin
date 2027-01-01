@@ -92,6 +92,14 @@ def cpu_case_pool(session: pytest.Session) -> ProcessPoolExecutor:
     return session.stash[_cpu_pool]
 
 
+def run_model_check(request: pytest.FixtureRequest, check: Callable, *args) -> None:
+    """Share CPU compilation across tests that build a one-device mesh. Run accelerator checks in place."""
+    if jax.default_backend() == "cpu":
+        cpu_case_pool(request.session).submit(check, *args).result()
+    else:
+        check(*args)
+
+
 # Pytest can collect tests outside Python packages. Import by file path
 # once per child so those tests can reuse their module-level JITs.
 @cache

@@ -13,7 +13,7 @@ import pytest
 import experiments.grug.fast_track.test_kda_local as t
 import experiments.grug.fast_track.test_scan_layers as ts
 from experiments.grug.fast_track.model import LocalMixer
-from experiments.grug.fast_track.testing import fast_cpu_compile
+from experiments.grug.fast_track.testing import run_model_check
 
 loss_grads_metrics = ts.loss_grads_metrics
 
@@ -30,12 +30,16 @@ def _loss_and_grads(model, mesh, tokens):
     def loss_fn(m, x):
         return m.next_token_loss(x, jnp.ones(x.shape, jnp.float32))
 
-    with jax.set_mesh(mesh), fast_cpu_compile():
+    with jax.set_mesh(mesh):
         return eqx.filter_jit(eqx.filter_value_and_grad(loss_fn))(model, tokens)
 
 
 @pytest.mark.timeout(240)
-def test_plain_sum_matches_the_standard_residual_model():
+def test_plain_sum_matches_the_standard_residual_model(request):
+    run_model_check(request, _check_plain_sum)
+
+
+def _check_plain_sum():
     mesh, standard = t._model(attn_res=False, **_SLIDING)
     _, plain = t._model(attn_res_plain_sum=True, **_SLIDING)
     plain = _with_params_of(plain, standard)
