@@ -132,6 +132,9 @@ SYSBENCH_DROPPED_TASKS: dict[str, SysBenchDrop] = {
 }
 """SysBench task id suffix to typed drop (``allfail-qc/sysbench/atlas_duplicate_drop_ids.jsonl``)."""
 
+SYSBENCH_BULLET_RELATIONS = {"equal to": "equal", "less_than": "less than"}
+"""VerifIF bullet-count relation spellings mapped to the IFEval relation vocabulary."""
+
 
 IMAGE_LITMUS = (
     "cr.hf.co/open-athena/seedtasks-envs@sha256:1250ffd9bb5121f91a80210430c4aa279bdd0c5d30405f598ab9d2cc4b795de7"
@@ -380,6 +383,15 @@ def _llm_instruction_criterion(instruction: dict[str, Any]) -> str:
     )
 
 
+def _sysbench_constraint(label: str, params: dict[str, Any]) -> Constraint:
+    if label == "detectable_format:number_bullet_lists" and isinstance(params.get("relation"), str):
+        params = {
+            **params,
+            "relation": SYSBENCH_BULLET_RELATIONS.get(params["relation"], params["relation"]),
+        }
+    return Constraint(name=label, params=params)
+
+
 def _sysbench_grader(row: dict[str, Any]) -> Grader:
     constraints = []
     criteria = []
@@ -397,7 +409,7 @@ def _sysbench_grader(row: dict[str, Any]) -> Grader:
         if label in LLM_INSTRUCTIONS:
             criteria.append(_llm_instruction_criterion(instruction))
         else:
-            constraints.append(Constraint(name=label, params=params))
+            constraints.append(_sysbench_constraint(label, params))
     for item in row.get("llm_judge") or []:
         if isinstance(item, dict) and isinstance(item.get("content"), str) and item["content"].strip():
             criteria.append(item["content"].strip())

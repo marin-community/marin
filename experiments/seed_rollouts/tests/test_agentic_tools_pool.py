@@ -7,10 +7,21 @@ import pyarrow.parquet as pq
 from experiments.seed_rollouts.agentic_tools import build_pool
 
 
+def test_sysbench_bullet_relations_use_the_ifeval_vocabulary():
+    assert build_pool._sysbench_constraint(
+        "detectable_format:number_bullet_lists", {"relation": "equal to", "num_bullets": 2}
+    ).params == {"relation": "equal", "num_bullets": 2}
+    assert build_pool._sysbench_constraint(
+        "detectable_format:number_bullet_lists", {"relation": "less_than", "num_bullets": 1}
+    ).params == {"relation": "less than", "num_bullets": 1}
+    assert build_pool._sysbench_constraint(
+        "detectable_format:numbered_list", {"relation": "equal to", "num_numbered_items": 5}
+    ).params == {"relation": "equal to", "num_numbered_items": 5}
+
+
 def test_sysbench_duplicate_drops_are_typed():
     assert {
-        suffix: (drop.duplicate_of, drop.defect.value)
-        for suffix, drop in build_pool.SYSBENCH_DROPPED_TASKS.items()
+        suffix: (drop.duplicate_of, drop.defect.value) for suffix, drop in build_pool.SYSBENCH_DROPPED_TASKS.items()
     } == {
         "55453": ("54265", "exact_duplicate_task_spec"),
         "55230": ("54753", "exact_duplicate_task_spec"),
