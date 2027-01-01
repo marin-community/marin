@@ -72,9 +72,11 @@ uv run infra/marina/apps/echo/cli.py grep "FAILED_PRECONDITION" --source github
 Use `rg` for exact identifiers in the current checkout. Echo's file index
 follows the periodically refreshed GitHub head, so it does not contain
 branch-only or uncommitted files. Use `wiki search --tag <tag>` when tags, rather
-than federated relevance, define the desired synthesis. Authentication reuses
-the shared Marin login via `iris login`; see
-[Echo setup and access](../../../infra/marina/apps/echo/README.md).
+than federated relevance, define the desired synthesis.
+
+Echo uses Marina's Cloudflare Access session or a service token. For interactive
+access to the default origin, run `cloudflared access login https://marina.oa.dev`.
+See [Echo CLI access](../../../infra/marina/apps/echo/README.md#cli) for other origins and CI.
 
 Run this search sequence before adding or editing a wiki note.
 

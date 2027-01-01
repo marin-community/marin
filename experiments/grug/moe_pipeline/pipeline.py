@@ -23,7 +23,7 @@ from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.tree_util import register_dataclass
 from jaxtyping import Array, Float, Int
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.grug.attention import AttentionMask
 from levanter.grug.grug_moe import MOE_REMAT_SAVE_NAMES
 from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss
@@ -226,7 +226,7 @@ class _InitializedMpmdStageState:
 class PreparedAutomaticMpmdStep:
     step: Callable[..., tuple[GrugMoeAutomaticPipelineState, dict[str, jax.Array]]]
     state: GrugMoeAutomaticPipelineState
-    batches: GrugLmExample
+    batches: LmExample
     loss_denominator: jax.Array
 
 
@@ -489,7 +489,7 @@ def make_automatic_pipeline_step(
     mp_policy: jmp.Policy,
     static_stages: tuple[GrugMoePipelineStage, ...],
     sample_state: GrugMoeAutomaticPipelineState,
-    sample_batches: GrugLmExample,
+    sample_batches: LmExample,
     *,
     config: GrugMoePipelineConfig,
     mpmd_mesh,
@@ -508,10 +508,10 @@ def make_automatic_pipeline_step(
 
     def pipeline_step(
         state: GrugMoeAutomaticPipelineState,
-        batches: GrugLmExample,
+        batches: LmExample,
         loss_denominator: jax.Array,
     ):
-        def loss_fn(trainable_stages: tuple[GrugMoePipelineStage, ...], batch: GrugLmExample):
+        def loss_fn(trainable_stages: tuple[GrugMoePipelineStage, ...], batch: LmExample):
             hidden = None
             router_loss = jnp.array(0.0, dtype=jnp.float32)
             next_qb_betas = []
@@ -580,7 +580,7 @@ def make_automatic_pipeline_step(
 def prepare_automatic_mpmd_step(
     step,
     state: GrugMoeAutomaticPipelineState,
-    batches: GrugLmExample,
+    batches: LmExample,
     loss_denominator: jax.Array,
     mpmd_mesh,
     *,

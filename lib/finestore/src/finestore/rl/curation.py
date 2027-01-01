@@ -209,6 +209,7 @@ class SourceOrigin(StrEnum):
     SCALE_AI = "ScaleAI"
     NEWFACADE = "Newfacade"
     SCIENCE_ONE = "ScienceOne"
+    SWE_BENCH_LIVE = "SWE-bench-Live"
     SYNTHLABS = "SynthLabs"
     SYSUSELAB = "SYSUSELab"
     TANKOHA = "Tankoha"
