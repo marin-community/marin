@@ -44,7 +44,7 @@ class Ladder(StrEnum):
 
 
 MODEL_SETTINGS = (
-    "moe_implementation=compact_all_to_all",
+    "moe_implementation=auto_ragged",
     "gpu_attention=gpu_pallas_fa4",
     "sconv_impl=triton_gpu",
     "moe_ungated_relu2=true",

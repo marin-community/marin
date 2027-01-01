@@ -20,9 +20,23 @@ Extra launcher arguments go after the recipe's and override it.
 
 ## BF16 expert communication
 
-Ckpt 1 and all three [S7 ladders](belay_s7.py) use `compact_all_to_all` by default.
-S7 supports d512 through d1536. The d1536 recipe uses 20 layers and four 8-GPU H100 nodes,
-with eight-way expert parallelism and four microbatches per update.
+[Ckpt 1](belay_ckpt1.py) uses top-10 routing. The [S7 ladders](belay_s7.py)
+(`s7l`, `s7n`, `s7n-muonc`) use top-8. S7 spans d512 through d1536. The d1536
+recipe uses 20 layers and four 8-GPU H100 nodes, with eight-way expert parallelism
+and four microbatches per update.
+
+For these recipes the launcher resolves `moe_implementation=auto_ragged` once,
+before it records the run configuration. The default H100 plans use native
+`ragged_all_to_all` with the one-shot kernel. One JAX process owns all eight
+GPUs in each expert group. A group that spans processes uses `compact_all_to_all`.
+Selecting `--ragged-transport nccl` also selects compact under the automatic policy.
+
+Print both d1536 plans locally by changing only the process layout.
+
+```sh
+uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d1536 --run-id inspect-local
+uv run python -m experiments.grug.fast_track.belay_s7 --ladder s7n-muonc --size d1536 --run-id inspect-split --process-per-gpu
+```
 
 The compact path keeps the ragged planner's accepted assignments, per-chunk capacity and
 gate order. It usually sends one copy of each token to every rank in its expert group.
@@ -35,11 +49,15 @@ eight or more ranks or tables with more than 2³¹ − 1 elements, it prefers a 
 all-to-all. See [the exchange planner](../../../lib/levanter/src/levanter/grug/_moe/ep_compact.py)
 for the packet and index bounds.
 
-Both the compact and native ragged exchanges can run without Sonic. Non-BF16 inputs
-or weights and MXFP8 use the native ragged exchange. For a comparison with the previous recipe,
-append `--model-set moe_implementation=ragged_all_to_all` after the recipe arguments.
-When resuming, use a complete checkpoint and recompile the step with the chosen setting.
-The model and optimizer state layouts are unchanged.
+Both exchanges can run without Sonic. Non-BF16 inputs or weights and MXFP8 use
+native ragged exchange. The separate dropless evaluator keeps its local backend.
+
+To pin the exchange, append `--model-set moe_implementation=compact_all_to_all`
+or `--model-set moe_implementation=ragged_all_to_all` after the recipe arguments.
+For native ragged across processes, also pass `--ragged-transport nccl`.
+If the launcher changes the device layout after building the plan, pin the exchange
+for the final layout. To roll back, resume a complete checkpoint with the previous
+setting and recompile the step. The model and optimizer state layouts are unchanged.
 
 The dense baseline has no experts. Basic MoE keeps its pooled-wave exchange, routing and capacity rules.
 

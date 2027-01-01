@@ -30,6 +30,7 @@ from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig
 from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.grug.grug_moe import COMPACT_MOE_IMPLEMENTATION, RAGGED_MOE_IMPLEMENTATION
 from levanter.optim.config import AdamConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
@@ -407,6 +408,7 @@ def build_h100_ladder_run(
     on region-local temporary storage.
     ``ragged_transport`` picks the XLA kernel when ``model_settings`` select ``moe_implementation=ragged_all_to_all``;
     ``single_process`` runs one JAX process owning every GPU of the task, which its peer-writing kernels need.
+    With ``moe_implementation=auto_ragged`` Belay uses one-shot for process-local expert groups and compact otherwise.
     ``nodes`` overrides the rung's node count. ``expert_axis_size`` (default: every device) shards the experts over
     that many devices and replicates them (data parallel, ``replica_dcn``) over the rest, e.g. 8 for expert
     parallelism within each H100 node over NVLink and data parallelism across nodes.
@@ -422,14 +424,33 @@ def build_h100_ladder_run(
     model = dataclasses.replace(_h100_ladder_model(rung, dense=dense), vocab_size=vocab_size)
     if recipe is Recipe.KMA:
         model = _kma_model(model)
-    model = _apply_settings(model, model_settings or {})
     if expert_axis_size is None:
         expert_axis_size = 1 if dense else rung.global_device_count
-    if rung.global_device_count % expert_axis_size != 0:
+    if expert_axis_size <= 0 or rung.global_device_count % expert_axis_size != 0:
         raise ValueError(
             f"expert_axis_size ({expert_axis_size}) must divide global_device_count ({rung.global_device_count})"
         )
     replica_axis_size = 1 if dense else rung.global_device_count // expert_axis_size
+
+    # Record a concrete implementation in the resolved model so every worker uses the same exchange.
+    # One-shot writes peer buffers directly and needs the whole expert group in this process.
+    local_group = single_process and rung.gpus_per_task % expert_axis_size == 0
+    if model_settings and model_settings.get("moe_implementation") == "auto_ragged":
+        native = local_group and ragged_transport is RaggedTransport.ONE_SHOT
+        model_settings = {
+            **model_settings,
+            "moe_implementation": RAGGED_MOE_IMPLEMENTATION if native else COMPACT_MOE_IMPLEMENTATION,
+        }
+    model = _apply_settings(model, model_settings or {})
+    if (
+        model.moe_implementation == RAGGED_MOE_IMPLEMENTATION
+        and ragged_transport is RaggedTransport.ONE_SHOT
+        and not local_group
+    ):
+        raise ValueError(
+            "Native one-shot needs every GPU in the expert group in one process. "
+            "Use --ragged-transport nccl with ragged_all_to_all or select compact_all_to_all."
+        )
 
     # Baseline: the recorded dense/MoE baseline for this size (DENSE_TPP/MOE_TPP at the rung's baseline
     # batch). baseline_active is a FIXED reference (not the candidate's), so an architecture change moves
@@ -808,12 +829,13 @@ def _layer_skip_rule(
     type=click.Choice([t.value for t in RaggedTransport]),
     default=RaggedTransport.ONE_SHOT.value,
     show_default=True,
-    help="XLA kernel for --model-set moe_implementation=ragged_all_to_all. one_shot needs --single-process.",
+    help="XLA kernel for moe_implementation=ragged_all_to_all. Belay auto_ragged selects compact exchange "
+    "unless one_shot can run within one process.",
 )
 @click.option(
-    "--single-process",
-    is_flag=True,
-    help="Run one JAX process owning every GPU (default: one process per GPU), so XLA can write peer buffers.",
+    "--single-process/--process-per-gpu",
+    default=False,
+    help="Use one JAX process per task or one per GPU. The Belay recipes default to one per task.",
 )
 @click.option(
     "--checkpoint-keep",

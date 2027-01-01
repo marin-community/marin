@@ -137,25 +137,41 @@ def test_ragged_moe_block_matches_pooled_wave_on_ungated_relu2_latent_experts():
     assert result.returncode == 0, result.stderr
 
 
-def test_belay_ragged_recipes_select_compact_transport():
+def test_belay_recipes_select_ragged_transport_by_layout():
     for rung in belay_s7.RUNGS:
         for ladder in belay_s7.Ladder:
             args = belay_s7.recipe_args(ladder, rung)
             with launch.main.make_context("belay_s7", [*args, "--run-id", "test-s7"]) as ctx:
                 model = launch._parse_settings(ctx.params["model_set"])
-                assert model["moe_implementation"] == "compact_all_to_all"
+                assert model["moe_implementation"] == "auto_ragged"
                 assert ctx.params["num_steps"] == belay_s7.RUNGS[rung][1]
     for rung, (_, steps) in belay_ckpt1.LADDER_RUNGS.items():
         args = belay_ckpt1.recipe_args(rung)
         with launch.main.make_context("belay_ckpt1", [*args, "--run-id", "test-ckpt1"]) as ctx:
             model = launch._parse_settings(ctx.params["model_set"])
-            assert model["moe_implementation"] == "compact_all_to_all"
+            assert model["moe_implementation"] == "auto_ragged"
             assert ctx.params["num_steps"] == steps
 
 
-def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override():
+@pytest.mark.parametrize(
+    ("extra", "implementation", "ep"),
+    [
+        ([], "ragged_all_to_all", 8),
+        (["--process-per-gpu"], "compact_all_to_all", 8),
+        (["--expert-axis-size", "16"], "compact_all_to_all", 16),
+        (["--expert-axis-size", "4"], "ragged_all_to_all", 4),
+        (["--ragged-transport", "nccl"], "compact_all_to_all", 8),
+        (["--model-set", "moe_implementation=compact_all_to_all"], "compact_all_to_all", 8),
+        (
+            ["--ragged-transport", "nccl", "--model-set", "moe_implementation=ragged_all_to_all"],
+            "ragged_all_to_all",
+            8,
+        ),
+    ],
+)
+def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override(extra, implementation, ep):
     args = belay_s7.recipe_args(belay_s7.Ladder.S7N_MUONC, "d1536")
-    with launch.main.make_context("belay_s7", [*args, "--run-id", "test-d1536"]) as ctx:
+    with launch.main.make_context("belay_s7", [*args, "--run-id", "test-d1536", *extra]) as ctx:
         opts = ctx.params
         step = launch.build_h100_ladder_run(
             run_id=opts["run_id"],
@@ -168,6 +184,7 @@ def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override():
             grad_accum_microbatches=opts["grad_accum_microbatches"],
             loader_buffer_batches=opts["loader_buffer_batches"],
             single_process=opts["single_process"],
+            ragged_transport=RaggedTransport(opts["ragged_transport"]),
             model_settings=launch._parse_settings(opts["model_set"]),
             optimizer_settings=launch._parse_settings(opts["opt_set"]),
         )
@@ -175,23 +192,40 @@ def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override():
 
     m = run.model
     assert (m.num_layers, m.num_heads, m.local_kv_heads, m.global_kv_heads) == (20, 12, 2, 1)
-    assert (m.hidden_dim, m.latent_dim, m.intermediate_dim, m.shared_expert_intermediate_dim) == (1536, 768, 1152, 1152)
+    assert (m.hidden_dim, m.latent_dim, m.intermediate_dim, m.shared_expert_intermediate_dim) == (
+        1536,
+        768,
+        1152,
+        1152,
+    )
     assert m.moe_ungated_relu2 and m.moe_ungated_kernel
     assert (m.num_experts, m.num_experts_per_token, m.moe_ragged_chunks, m.capacity_factor) == (384, 8, 2, 1.05)
-    assert m.moe_implementation == "compact_all_to_all"
+    assert m.moe_implementation == implementation
+    assert run.processes_per_task == (8 if "--process-per-gpu" in extra else 1)
+    assert run.ragged_transport is RaggedTransport(opts["ragged_transport"])
     assert run.trainer.trainer.num_train_steps == run.stop_after_steps == 35568
     assert run.trainer.trainer.train_batch_size == 1024
+    assert opts["expert_axis_size"] == ep
     assert (run.trainer.expert_axis_size, run.trainer.replica_axis_size, run.trainer.grad_accum_microbatches) == (
-        8,
-        4,
+        ep,
+        32 // ep,
         4,
     )
     assert run.trainer.loader_buffer_batches == 16
     assert run.eval is not None and run.eval.eval_batch_size == 32
 
-    override = ["--model-set", "moe_implementation=ragged_all_to_all"]
-    with launch.main.make_context("belay_s7", [*args, "--run-id", "test-d1536", *override]) as ctx:
-        assert launch._parse_settings(ctx.params["model_set"])["moe_implementation"] == "ragged_all_to_all"
+
+@pytest.mark.parametrize(("single_process", "ep"), [(True, 16), (False, 8)])
+def test_explicit_one_shot_rejects_cross_process_expert_groups(single_process, ep):
+    with pytest.raises(ValueError, match="--ragged-transport nccl"):
+        launch.build_h100_ladder_run(
+            run_id="invalid-one-shot",
+            size="d1536",
+            nodes=4,
+            expert_axis_size=ep,
+            single_process=single_process,
+            model_settings={"moe_implementation": "ragged_all_to_all"},
+        )
 
 
 def test_unknown_moe_implementation_is_rejected():

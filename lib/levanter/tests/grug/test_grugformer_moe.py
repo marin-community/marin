@@ -1927,8 +1927,14 @@ def check(ep, k, chunks, gated, tokens):
         assert int(actual[1][-3]) > 0
         assert not np.any(np.asarray(actual[0][2])[::7, 0])
 
-# Local scatter, tiny gathered, multi-replica direct/overflow, sparse two-hop.
-for config in [(1, 2, 1, False, 11), (2, 3, 2, True, 13), (4, 4, 3, False, 65), (8, 1, 2, True, 131)]:
+# Local scatter, small gather, multi-replica overflow, sparse relay and Ckpt 1's top-10 routing.
+for config in [
+    (1, 2, 1, False, 11),
+    (2, 3, 2, True, 13),
+    (4, 4, 3, False, 65),
+    (8, 1, 2, True, 131),
+    (8, 10, 2, False, 41),
+]:
     check(*config)
 """
     )
