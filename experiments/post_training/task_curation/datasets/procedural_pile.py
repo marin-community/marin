@@ -19,9 +19,11 @@ a dedicated grader environment). The row's canonical ``answer`` is the golden co
 """
 
 import hashlib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pyarrow.parquet as pq
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
@@ -117,6 +119,16 @@ def golden_source(task: TaskSpec) -> ControlSubmission | None:
 CONTROLS = Controls(golden=golden_source)
 
 
+def read_procedural_pile(path: Any, context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """Stream one archived train shard, yielding only rows in the deterministic sample."""
+    with path.open("rb") as stream:
+        parquet = pq.ParquetFile(stream)
+        for batch in parquet.iter_batches(batch_size=1024):
+            for row in batch.to_pylist():
+                if selected(row, context):
+                    yield row
+
+
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Bind the release prompt and entry to its shipped scorer."""
     data = dict(row.data)
@@ -173,7 +185,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             config=CurationRecipe(
                 name="procedural-pile-answer-scorer",
-                source=HfSource(REPO, REVISION, TRAIN_FILES, SourceFormat.PARQUET, select=selected),
+                source=HfSource(REPO, REVISION, TRAIN_FILES, SourceFormat.GENERATED, select=selected, read=read_procedural_pile),
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,

@@ -21,6 +21,7 @@ when the gold query has a top-level ORDER BY). The golden control submits the ro
 import json
 import re
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -220,6 +221,33 @@ def golden_source(task: TaskSpec) -> ControlSubmission | None:
 CONTROLS = Controls(golden=golden_source)
 
 
+_PREPARED_ROOTS: set[str] = set()
+
+
+def _ensure_prepared(context: ConversionContext) -> None:
+    """Build per-schema payloads from the archived schema shards when the v2 raw dir has none."""
+    root = context.inputs.get(SCHEMAS_INPUT)
+    if not isinstance(root, Path):
+        return
+    key = str(root)
+    if key in _PREPARED_ROOTS:
+        return
+    prepared = root / SCHEMA_PREPARED_SUBDIR
+    if not (prepared.is_dir() and any(prepared.iterdir())):
+        for shard in sorted((root / "data").glob("train-*-of-00016.parquet")):
+            prepare_schemas(str(shard), None)
+    _PREPARED_ROOTS.add(key)
+
+
+def read_queries(path: Any, context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """Prepare schemas beside the archived inputs and stream the query rows."""
+    _ensure_prepared(context)
+    with path.open("rb") as stream:
+        parquet = pq.ParquetFile(stream)
+        for batch in parquet.iter_batches(batch_size=256):
+            yield from batch.to_pylist()
+
+
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Create one text-to-SQL task over its relevant tables and gold execution contract."""
     data = dict(row.data)
@@ -309,7 +337,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             config=CurationRecipe(
                 name="sqale2-text-to-sql",
-                source=HfSource(REPO, REVISION, (TRAIN_FILE,), SourceFormat.PARQUET),
+                source=HfSource(REPO, REVISION, (TRAIN_FILE,), SourceFormat.GENERATED, read=read_queries),
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
