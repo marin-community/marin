@@ -552,6 +552,17 @@
         "fallback_min_concurrency": 2
       },
       {
+        "name": "inkling-08a",
+        "teacher": "inkling",
+        "cluster": "cw-us-east-08a",
+        "endpoint": "/serve/teacher-inkling-08a-lead-v2-2148",
+        "running_per_worker": 16,
+        "concurrency": 8,
+        "fallback_min_concurrency": 2,
+        "max_starts_per_pass": 1,
+        "trial_scheduling": "continuous"
+      },
+      {
         "name": "muse-08a",
         "teacher": "muse",
         "cluster": "cw-us-east-08a",
