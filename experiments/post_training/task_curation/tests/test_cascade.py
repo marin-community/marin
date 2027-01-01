@@ -6,14 +6,17 @@
 import json
 
 import pytest
-from taskcompendium.models import StatedFormat, format_conversation, verifyit_spec
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements, Source, StatedFormat, format_conversation, verifyit_spec
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.modes.grade_ifeval import grade_ifeval_candidate
 from verifyit.spec import Constraint, IfevalSpec
 
 from experiments.post_training.task_curation.datasets.cascade.tasks import (
     QC155_IF_RL_DROPS,
+    convert,
     sources,
 )
 from experiments.post_training.task_curation.sources import all_sources
@@ -117,27 +120,19 @@ def test_cascade_instruction_following_rejects_unsupported_constraint_ids():
     assert "made_up:constraint" in result.detail
 
 
-def test_qc155_if_rl_drop_table_matches_the_filter_request():
-    assert {defect: len(ids) for defect, ids in QC155_IF_RL_DROPS.items()} == {
-        "ambiguous_approximate_language_checker": 24,
-        "ambiguous_han_start_end_word_tokenization": 59,
-        "contradictory_or_impossible_constraints": 1093,
-        "start_end_word_conflicts_with_trailing_punctuation_or_markup": 26,
-    }
-    ids = [task_id for task_ids in QC155_IF_RL_DROPS.values() for task_id in task_ids]
-    assert len(ids) == len(set(ids)) == 1202
-
-
-@pytest.mark.parametrize(
-    ("task_id", "defect"),
-    [
-        ("1", "contradictory_or_impossible_constraints"),
-        ("65", "ambiguous_han_start_end_word_tokenization"),
-        ("1302", "start_end_word_conflicts_with_trailing_punctuation_or_markup"),
-        ("3622", "ambiguous_approximate_language_checker"),
-    ],
-)
-def test_qc155_if_rl_drops_are_typed_rejections(task_id, defect):
-    result = convert_row(sources()[0].config, {**IF_ROW, "id": task_id})
-    assert isinstance(result, ImportRejection)
-    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, f"qc155_drop_{defect}")
+def test_qc155_if_rl_drops_all_reject_with_their_recorded_defect_class():
+    context = ConversionContext(
+        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
+    )
+    source = Source(dataset="fixture", revision="pin", row="0", importer_revision="1")
+    dropped = 0
+    for defect, task_ids in QC155_IF_RL_DROPS.items():
+        for task_id in task_ids:
+            result = convert(
+                RawRow("row", source, {"agent_ref": {"name": "instruction_following_simple_agent"}, "id": task_id}),
+                context,
+            )
+            assert isinstance(result, ImportRejection)
+            assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, f"qc155_drop_{defect}")
+            dropped += 1
+    assert dropped == 1202

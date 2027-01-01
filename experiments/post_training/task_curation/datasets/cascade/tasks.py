@@ -4,10 +4,11 @@
 """Cascade-2 TRAIN subsets, preserving supported original NeMo grading contracts."""
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import source_defect, unsupported
+from taskcompendium.convert.answers import instruction_constraints, source_defect, unsupported
 from taskcompendium.convert.nemotron_ultra import blend_task, contract_task, text_request
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import StatedFormat
@@ -40,9 +41,11 @@ retained as typed rejections. Flag defects in that contract separately from cand
 workplace environments and empty SWE requests must not be converted into terminal-answer tasks.
 """
 
-# qc155-c Cascade IF-RL BROKEN task ids (task_id suffix is the row's ``id`` field), grouped by
-# the defect class recorded in the qc155 drop request. These rows are task-level drops; the two
-# qc155 HARNESS ids are listed separately and are not drop requests.
+# Cascade IF-RL BROKEN task ids from the qc155-c all-fail review
+# (s3://marin-rno2a/marin/users/benfeuer/seedtasks/agree155/20261231/allfail-qc/qc155-c/
+# nemotron_nemotron_cascade_2_rl_data_if_rl/broken_ids.jsonl, 2026-12-31), grouped by the
+# recorded defect class. The task_id suffix is the row's ``id`` field. The two HARNESS ids
+# in the same review are not part of this drop list.
 QC155_IF_RL_DROPS: dict[str, frozenset[str]] = {
     "ambiguous_approximate_language_checker": frozenset(
         """
@@ -133,7 +136,7 @@ QC155_IF_RL_DROP_REASON: dict[str, str] = {
 }
 
 
-def _if_rl_drop(data: Any) -> ImportRejection | None:
+def _if_rl_drop(data: Mapping[str, Any]) -> ImportRejection | None:
     """Typed drop for a qc155 Cascade IF-RL BROKEN row, recording its defect class."""
     task_id = data.get("id")
     if not isinstance(task_id, (str, int)) or isinstance(task_id, bool):
@@ -153,30 +156,14 @@ def _decode_constraint_field(value: Any, field: str) -> Any:
     return value
 
 
-def _ifeval_constraints(data: Any) -> tuple[Constraint, ...] | ImportRejection:
+def _ifeval_constraints(data: Mapping[str, Any]) -> tuple[Constraint, ...] | ImportRejection:
     """Decode the row's IFEval instruction ids and arguments, rejecting uncovered ids."""
     try:
         names = _decode_constraint_field(data.get("instruction_id_list"), "instruction_id_list")
         parameters = _decode_constraint_field(data.get("kwargs"), "kwargs")
+        constraints = instruction_constraints(names, parameters)
     except ValueError as error:
         return source_defect("invalid_instruction_constraints", str(error))
-    if (
-        not isinstance(names, list)
-        or not isinstance(parameters, list)
-        or len(names) != len(parameters)
-        or not names
-        or not all(
-            isinstance(name, str) and (arguments is None or isinstance(arguments, dict))
-            for name, arguments in zip(names, parameters, strict=True)
-        )
-    ):
-        return source_defect(
-            "invalid_instruction_constraints", "Instruction names and parameter objects must be nonempty and aligned"
-        )
-    constraints = tuple(
-        Constraint(name, {key: value for key, value in (arguments or {}).items() if value is not None})
-        for name, arguments in zip(names, parameters, strict=True)
-    )
     try:
         resolve_checks(constraints)
     except (InvalidTask, ValueError) as error:
@@ -184,7 +171,7 @@ def _ifeval_constraints(data: Any) -> tuple[Constraint, ...] | ImportRejection:
     return constraints
 
 
-def _convert_if_rl(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def _convert_if_rl(row: RawRow) -> NormalizedTask | ImportRejection:
     """Convert an instruction-following row to the Apache-2.0 verifyit IFEval verifier."""
     if (drop := _if_rl_drop(row.data)) is not None:
         return drop
@@ -201,7 +188,7 @@ def _convert_if_rl(row: RawRow, context: ConversionContext) -> NormalizedTask | 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     agent = row.data["agent_ref"]["name"]
     if agent == IF_AGENT:
-        return _convert_if_rl(row, context)
+        return _convert_if_rl(row)
     if agent == "swe_agents_train":
         return unsupported(
             "swe_workspace_reconstruction_required",
