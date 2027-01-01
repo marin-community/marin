@@ -124,8 +124,9 @@ Any authenticated internal Marina user can update an existing application;
 publisher identity is attribution, not ownership. Mode changes, rollback and
 archive use the same shared access policy. Operators are required only for
 initial named registration and host bindings.
-The default origin is `https://marina.oa.dev`, authenticated through cached Marin
-login or ambient IAP credentials.
+For interactive access, run `cloudflared access login https://marina.oa.dev`
+or use the configured Marina origin. Automation uses a Cloudflare Access
+service token via `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
 
 An ad hoc app without a declared `applet_id` or Git repository uses the same command:
 
