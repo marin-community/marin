@@ -66,7 +66,9 @@ from shellbox.backends.daytona.machine import (
     _delete_named_sandbox,
 )
 from shellbox.backends.daytona.snapshot import (
+    SNAPSHOT_BUILD_RETRIES,
     SnapshotRequest,
+    ensure_snapshot,
     list_snapshots,
     purge_stale_snapshots,
     snapshot_name,
@@ -375,19 +377,45 @@ class LocalProcess:
             await process.wait()
 
 
+SNAPSHOT_MISSING = "Snapshot does not exist"
+"""The provider's reply when a snapshot record is gone."""
+
+
 class LocalSnapshots:
-    def __init__(self):
+    """An in-memory snapshot API; ``states`` replaces each record's state on every read, as a build does."""
+
+    def __init__(self, states=(), *, delete_races: bool = False):
         self.snapshots = {}
+        self.states = list(states)
+        self.delete_races = delete_races
+        self.created = 0
+        self.deleted = []
+
+    def _state(self) -> SnapshotState:
+        return self.states.pop(0) if self.states else SnapshotState.ACTIVE
+
+    def _advance(self, snapshot):
+        snapshot.state = self._state()
+        failed = snapshot.state in (SnapshotState.ERROR, SnapshotState.BUILD_FAILED)
+        snapshot.error_reason = "boom" if failed else None
+        return snapshot
 
     async def get(self, name):
         if name not in self.snapshots:
-            raise DaytonaNotFoundError("Snapshot does not exist", status_code=404)
-        return self.snapshots[name]
+            raise DaytonaNotFoundError(SNAPSHOT_MISSING, status_code=404)
+        return self._advance(self.snapshots[name])
 
     async def create(self, params):
-        snapshot = SimpleNamespace(name=params.name, state=SnapshotState.ACTIVE, params=params)
+        self.created += 1
+        snapshot = SimpleNamespace(name=params.name, state=SnapshotState.ACTIVE, params=params, error_reason=None)
         self.snapshots[params.name] = snapshot
-        return snapshot
+        return self._advance(snapshot)
+
+    async def delete(self, snapshot):
+        self.snapshots.pop(snapshot.name, None)
+        self.deleted.append(snapshot)
+        if self.delete_races:
+            raise DaytonaNotFoundError(SNAPSHOT_MISSING, status_code=404)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux execve per-argument limit regression")
@@ -2702,6 +2730,32 @@ def test_daytona_failed_snapshot_closes_client_without_starting_sandbox() -> Non
     assert client.closed
 
 
+def _snapshot_request() -> SnapshotRequest:
+    return SnapshotRequest(source=RegistryImage("ubuntu:24.04"), resources=Resources(cpu=1, memory=1, disk=1))
+
+
+@pytest.mark.parametrize("delete_races", [False, True], ids=["this-caller-deletes", "another-caller-deletes"])
+def test_daytona_failed_snapshot_build_is_deleted_and_rebuilt(delete_races: bool) -> None:
+    """The failed record gives way to a replacement build, whether this caller deletes it or another caller does."""
+    client = LocalDaytona()
+    client.snapshot = LocalSnapshots(
+        [SnapshotState.ERROR, SnapshotState.PENDING, SnapshotState.ACTIVE], delete_races=delete_races
+    )
+    request = _snapshot_request()
+    assert asyncio.run(ensure_snapshot(client, request)) == request.name
+    assert client.snapshot.created == 2  # the failed build, then its replacement
+    assert len(client.snapshot.deleted) == 1
+
+
+def test_daytona_snapshot_that_keeps_failing_is_reported() -> None:
+    client = LocalDaytona()
+    client.snapshot = LocalSnapshots([SnapshotState.ERROR] * (SNAPSHOT_BUILD_RETRIES + 1))
+    with pytest.raises(RuntimeError):
+        asyncio.run(ensure_snapshot(client, _snapshot_request()))
+    assert client.snapshot.created == SNAPSHOT_BUILD_RETRIES + 1
+    assert len(client.snapshot.deleted) == SNAPSHOT_BUILD_RETRIES
+
+
 def _account_snapshot(name: str, *, last_used_at, general: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
         name=name,
@@ -2726,7 +2780,7 @@ class SnapshotAccount:
 
     async def get(self, name):
         if name not in self.snapshots:
-            raise DaytonaNotFoundError("Snapshot does not exist", status_code=404)
+            raise DaytonaNotFoundError(SNAPSHOT_MISSING, status_code=404)
         snapshot = self.snapshots[name]
         if self.used_on_get is not None:
             snapshot.last_used_at = self.used_on_get
