@@ -155,8 +155,9 @@ def test_a_mimo_package_without_a_healthcheck_keeps_no_setup_step():
 
 def test_the_music_source_appends_its_setup_to_the_package_setup():
     convert = _source("fineenvs-mimo-music").config.convert
-    task = convert(_row(mimo_package()), ConversionContext({}, None))
-    code_task = convert_mimo(_row(mimo_package()), ConversionContext({}, None))
+    package = mimo_package(healthcheck="bash /opt/mimo/setup.sh")
+    task = convert(_row(package), ConversionContext({}, None))
+    code_task = convert_mimo(_row(package), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec) and isinstance(code_task, TaskSpec)
     assert task.environment_requirements.setup_commands == (
