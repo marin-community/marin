@@ -889,7 +889,8 @@ def test_daytona_replaces_only_persistently_open_starts(monkeypatch, image_build
         for client in clients[1:]:
             assert isinstance(client.params.image, Image)
             dockerfile = client.params.image.dockerfile()
-            assert "FROM ubuntu:24.04\n" in dockerfile
+            # The retry image is derived from the canonical reference Daytona was handed.
+            assert "FROM docker.io/library/ubuntu:24.04\n" in dockerfile
             retry_dockerfiles.append(dockerfile)
         assert len(set(retry_dockerfiles)) == 2
 
