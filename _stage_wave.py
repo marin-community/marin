@@ -71,7 +71,7 @@ from experiments.post_training.atlas_v2.stages.archive import RemoteFile
 from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.env_profiling import ControlsSandboxProbe
 from experiments.post_training.task_curation.harbor_packages import ARCHIVE_SUFFIX, stage_repository_packages
-from experiments.post_training.task_curation.pipeline import UrlSource
+from experiments.post_training.task_curation.pipeline import HarborRepoSource, UrlSource
 from experiments.post_training.task_curation.sources import all_sources
 from marin.inference.openai_chat import OpenAIChatClient
 
@@ -116,14 +116,16 @@ class HarborRepoUpstreamFetcher:
     reproducible ``tasks/<name>.tar.gz`` per package.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, roots: dict[tuple[str, str], str] | None = None) -> None:
         self._root = Path(tempfile.mkdtemp(prefix="atlas-harbor-repo-"))
+        self._roots = dict(roots or {})
 
     def resolve_and_list(
         self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
     ) -> tuple[str, list[RemoteFile]]:
+        root = self._roots.get((upstream.repo, upstream.subpath or ""), "tasks")
         output = StoragePath(str(self._root / slug(upstream.repo) / upstream.revision))
-        stage_repository_packages(upstream.repo, upstream.revision, output, root="tasks")
+        stage_repository_packages(upstream.repo, upstream.revision, output, root=root)
         archives = sorted((Path(str(output)) / "tasks").glob(f"*{ARCHIVE_SUFFIX}"))
         if not archives:
             raise ValueError(f"{upstream.repo}@{upstream.revision} produced no package archives")
@@ -206,21 +208,12 @@ def upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
         local.unlink(missing_ok=True)
 
 
-def build_deps(
-    storage_root: str,
-    sources: dict[str, Any],
-    daytona_key: str,
-    together_key: str,
-    max_sandboxes: int,
-    image_build: str = "snapshot",
-):
+def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, together_key: str, max_sandboxes: int, control_backend: str = "daytona", snapshot_recorder: list[str] | None = None):
     daytona_client_factory = DaytonaConnection(api_key=daytona_key).client_factory()
     env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
-    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
 
-    daytona_factory = DaytonaMachineFactory(
-        client_factory=daytona_client_factory, image_build=DaytonaImageBuild(image_build)
-    )
+    daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
     start_prober = DaytonaStartProber(daytona_factory)
 
     chat_client = OpenAIChatClient(base_url=TOGETHER_BASE_URL, token=together_key, timeout=300.0)
@@ -236,22 +229,40 @@ def build_deps(
         controls = getattr(getattr(source, "config", None), "controls", None)
         if controls is not None:
             controls_by_source[source_id] = controls
-    control_context = lambda: ShellboxContext((ShellSimMachineFactory(), LocalMachineFactory(), daytona_factory))  # noqa: E731
+    if control_backend == "local":
+        control_context = lambda: ShellboxContext((ShellSimMachineFactory(), LocalMachineFactory()))  # noqa: E731
+    else:
+        control_context = lambda: ShellboxContext((ShellSimMachineFactory(), daytona_factory, LocalMachineFactory()))  # noqa: E731
     executor = TaskCompendiumControlExecutor(
         controls_by_source=controls_by_source,
         open_machines=control_context,
         judge_connection=grader_judge,
     )
+    from experiments.post_training.atlas_v2.scripts.env_profiling_backfill import SnapshotRecordingProbe
+
+    probe = ControlsSandboxProbe(executor.run_controls, backend=control_backend, max_concurrency=max_sandboxes)
+    if control_backend == "daytona":
+        recorded_probe = SnapshotRecordingProbe(probe)
+        probe = recorded_probe
+        if snapshot_recorder is not None:
+            snapshot_recorder.append(recorded_probe)
+    harbor_roots: dict[tuple[str, str], str] = {}
+    for source in sources.values():
+        declared = getattr(getattr(source, "config", None), "source", None)
+        if isinstance(declared, HarborRepoSource):
+            harbor_roots[(declared.repo, source.info.subset or "")] = declared.root
     return PerSourceDeps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(sources),
         upstream_fetcher=HostRoutingUpstreamFetcher(
-            HuggingFaceUpstreamFetcher(), UrlUpstreamFetcher(_url_sources(sources)), HarborRepoUpstreamFetcher()
+            HuggingFaceUpstreamFetcher(),
+            UrlUpstreamFetcher(_url_sources(sources)),
+            HarborRepoUpstreamFetcher(harbor_roots),
         ),
         env_builder=env_builder,
         start_prober=start_prober,
         runtime_runner=_CappedControlExecutor(executor, max_sandboxes=max_sandboxes),
-        sandbox_probe=ControlsSandboxProbe(executor.run_controls, backend="daytona", max_concurrency=max_sandboxes),
+        sandbox_probe=probe,
         triage_judge=triage_judge,
         qc_judge=qc_judge,
         decontaminator=LocalSmokeDecontaminator(),
@@ -271,7 +282,7 @@ def build_deps(
 @click.option("--worker-branch", required=True)
 @click.option("--max-sandboxes", default=8, show_default=True, type=int)
 @click.option("--stop-after", default="runtime_check", show_default=True)
-@click.option("--image-build", type=click.Choice(["snapshot", "declarative"]), default="snapshot", show_default=True)
+@click.option("--control-backend", type=click.Choice(["local", "daytona"]), default="local", show_default=True)
 def main(
     wave: str,
     sources: str,
@@ -283,7 +294,7 @@ def main(
     worker_branch: str,
     max_sandboxes: int,
     stop_after: str,
-    image_build: str,
+    control_backend: str,
 ) -> None:
     gc.callbacks.clear()  # Prevent jax _xla_gc_callback from swallowing math_verify SIGALRM TimeoutException
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(name)s] %(message)s")
@@ -310,7 +321,36 @@ def main(
     if not together_key:
         raise RuntimeError("Missing TOGETHER_API_KEY (pass --secret-ref secret/tasks/users/me/evals)")
 
-    deps = build_deps(storage_root, selected, daytona_key, together_key, max_sandboxes, image_build=image_build)
+    snapshot_recorders: list[Any] = []
+    preexisting_snapshots: set[str] | None = None
+    if control_backend == "daytona":
+        from experiments.post_training.atlas_v2.scripts.env_profiling_backfill import (
+            SNAPSHOT_QUOTA_GATE,
+            _delete_snapshots,
+            _snapshot_inventory,
+            _snapshot_total,
+        )
+
+        total, total_error = _snapshot_total()
+        print(f"[wave:{wave}] daytona snapshot total={total} error={total_error} gate={SNAPSHOT_QUOTA_GATE}", flush=True)
+        if total is None or total >= SNAPSHOT_QUOTA_GATE:
+            raise RuntimeError(
+                f"Daytona snapshot gate blocks this wave: total={total} gate={SNAPSHOT_QUOTA_GATE} error={total_error}"
+            )
+        preexisting_snapshots, inventory_error = _snapshot_inventory()
+        if preexisting_snapshots is None:
+            raise RuntimeError(f"Daytona snapshot inventory failed; refusing to create snapshots: {inventory_error}")
+        print(f"[wave:{wave}] preexisting unreferenced snapshots={len(preexisting_snapshots)}", flush=True)
+
+    deps = build_deps(
+        storage_root,
+        selected,
+        daytona_key,
+        together_key,
+        max_sandboxes,
+        control_backend=control_backend,
+        snapshot_recorder=snapshot_recorders,
+    )
     db = LocalAtlasDb(str(local_db))
     stop_stage = StageName(stop_after)
     db_out_uri = f"{results_prefix.rstrip('/')}/{wave}/atlas_v2.db"
@@ -373,6 +413,25 @@ def main(
         upload_bytes(db_out_uri, local_db.read_bytes())
         upload_bytes(status_uri, json.dumps(state, indent=2, sort_keys=True, default=str).encode())
 
+    if control_backend == "daytona":
+        from experiments.post_training.atlas_v2.scripts.env_profiling_backfill import _delete_snapshots
+
+        recorded = sorted({name for recorder in snapshot_recorders for name in recorder.names})
+        deleted: list[str] = []
+        cleanup_error: str | None = None
+        if recorded and preexisting_snapshots is not None:
+            try:
+                deleted = _delete_snapshots(set(recorded), keep=preexisting_snapshots)
+            except (RuntimeError, OSError, ValueError) as error:
+                cleanup_error = f"{type(error).__name__}: {error}"
+        state["snapshot_recorded"] = recorded
+        state["snapshot_deleted"] = deleted
+        state["snapshot_cleanup_error"] = cleanup_error
+        upload_bytes(status_uri, json.dumps(state, indent=2, sort_keys=True, default=str).encode())
+        print(
+            f"[wave:{wave}] snapshots recorded={len(recorded)} deleted={len(deleted)} cleanup_error={cleanup_error}",
+            flush=True,
+        )
     print(f"[wave:{wave}] COMPLETE done={len(state['done'])} failed={len(state['failed'])}", flush=True)
     print(json.dumps(state, indent=2, sort_keys=True, default=str), flush=True)
 

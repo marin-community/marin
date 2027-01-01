@@ -19,7 +19,7 @@ from pathlib import Path
 
 import fsspec
 
-PREFIX = "s3://marin-us-east-02a/marin/scratch/atlas-manager/burndown-pending-0101/shard-5/results"
+PREFIX = "s3://marin-us-east-02a/marin/scratch/atlas-manager/burndown-pending-4/results"
 
 DEFAULT_WAVES = [
     "pilot-multipl-e-go",
