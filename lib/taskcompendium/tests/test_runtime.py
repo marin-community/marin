@@ -342,6 +342,7 @@ class LocalGradingMachine(ShellboxProcessMachine):
                 self.local(path).mkdir(parents=True, exist_ok=True)
             return EXITED
         if command.argv[:2] == ("tar", "-xf"):
+            assert "--overwrite" in command.argv, "a captured workspace must replace setup fixtures"
             with tarfile.open(self.local(command.argv[2])) as archive:
                 archive.extractall(self.root, filter="data")
             return EXITED
