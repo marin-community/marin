@@ -5,6 +5,7 @@ import asyncio
 import functools
 import logging
 import warnings
+from dataclasses import dataclass
 from typing import List, Mapping, Sequence, Tuple, TypeVar
 
 import jax
@@ -23,6 +24,16 @@ _INTEGER_ALLOCATION_TOLERANCE = 1e-9
 
 
 T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class _Exhaustion:
+    """Where a finite dataset runs out in the mixture's index space."""
+
+    served_end: int
+    """One past the last index that serves one of the dataset's samples."""
+    readable_end: int
+    """``served_end``, or the first index that would read past the dataset's end if that comes earlier."""
 
 
 class StopStrategy(metaclass=StringHolderEnum):
@@ -44,8 +55,9 @@ class MixtureDataset(AsyncDataset[T]):
         datasets: A dict of datasets, where the key is the name of the dataset and the value is the dataset itself
         weights: Weights for each dataset. This can be provided in a list of stages, where each stage is a tuple of (start_seq_index, weights). Note that start_seq_index corresponds to the sequence index at which the weights should change, not the training batch index.
         stop_strategy: strategy for stopping the iteration, by default RESTART_STRATEGY.
-            - FIRST_STOP_STRATEGY: stop when one dataset has been exhausted
-            - ALL_STOP_STRATEGY: stop when all datasets have been exhausted
+            - FIRST_STOP_STRATEGY: stop when one dataset has been exhausted, or earlier if its final shuffled block
+              would otherwise read past its end
+            - ALL_STOP_STRATEGY: stop once every sample of every dataset has been served
             - RESTART_STRATEGY: restart the dataset when it has been exhausted
         key: random key for datasets sampling
         start_offsets: per-dataset index added to every sequence a dataset serves, so a dataset can resume
@@ -366,7 +378,7 @@ class MixtureDataset(AsyncDataset[T]):
             return self._cached_finite_length
 
         lengths = await self._get_dataset_lengths()
-        exhaustion_indices: list[int] = []
+        exhaustions: list[_Exhaustion] = []
 
         for dataset_id, dataset_length in enumerate(lengths):
             if dataset_length is None:
@@ -374,23 +386,23 @@ class MixtureDataset(AsyncDataset[T]):
                     return self._set_finiteness_cache(None)
                 continue
 
-            exhaustion_index = self._first_exhaustion_index_for_dataset(
+            exhaustion = self._exhaustion_for_dataset(
                 dataset_id, dataset_length - int(self._start_offsets[dataset_id])
             )
-            if exhaustion_index is None:
+            if exhaustion is None:
                 if self.stop_strategy == StopStrategy.ALL_STOP_STRATEGY:
                     return self._set_finiteness_cache(None)
                 continue
 
-            exhaustion_indices.append(exhaustion_index)
+            exhaustions.append(exhaustion)
 
         if self.stop_strategy == StopStrategy.FIRST_STOP_STRATEGY:
-            if not exhaustion_indices:
+            if not exhaustions:
                 return self._set_finiteness_cache(None)
-            return self._set_finiteness_cache(min(exhaustion_indices) + 1)
+            return self._set_finiteness_cache(min(e.readable_end for e in exhaustions))
 
         if self.stop_strategy == StopStrategy.ALL_STOP_STRATEGY:
-            return self._set_finiteness_cache(max(exhaustion_indices) + 1)
+            return self._set_finiteness_cache(max(e.served_end for e in exhaustions))
 
         raise ValueError(f"Unknown stop strategy: {self.stop_strategy}")
 
@@ -407,12 +419,15 @@ class MixtureDataset(AsyncDataset[T]):
 
         return self._dataset_lengths
 
-    def _first_exhaustion_index_for_dataset(self, dataset_id: int, target_count: int) -> int | None:
+    def _exhaustion_for_dataset(self, dataset_id: int, target_count: int) -> _Exhaustion | None:
         """
-        Returns the first global index where this dataset has produced `target_count` samples.
+        Locate where this dataset has served `target_count` samples, or None if it never does.
+
+        Blocks shuffle their slots, so the block holding the dataset's last sample can serve it after a slot that
+        reads past `target_count`.
         """
         if target_count <= 0:
-            return -1
+            return _Exhaustion(served_end=0, readable_end=0)
 
         for stage_idx in range(len(self.weight_stages)):
             stage_start_block = int(self._stage_start_blocks[stage_idx])
@@ -436,10 +451,16 @@ class MixtureDataset(AsyncDataset[T]):
 
             block = self._get_block(block_id)
             positions_for_dataset = np.nonzero((block >> 16) == dataset_id)[0]
-            if occurrence_in_block >= len(positions_for_dataset):
+            sample_in_block = block[positions_for_dataset] & 0xFFFF
+            served = positions_for_dataset[sample_in_block <= occurrence_in_block]
+            overrun = positions_for_dataset[sample_in_block > occurrence_in_block]
+            if len(served) != occurrence_in_block + 1:
                 raise RuntimeError("Internal error computing exhaustion position")
 
-            return block_id * self.block_size + int(positions_for_dataset[occurrence_in_block])
+            block_start = block_id * self.block_size
+            served_end = block_start + int(served.max()) + 1
+            readable_end = min(served_end, block_start + int(overrun.min())) if len(overrun) else served_end
+            return _Exhaustion(served_end=served_end, readable_end=readable_end)
 
         return None
 
