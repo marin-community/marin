@@ -487,3 +487,11 @@ def test_fp8ize_stacking():
     assert isinstance(dg, Fp8DotGeneralOp)
     dg = tformer_q.blocks.stacked.down_proj.dot_general
     assert not isinstance(dg, Fp8DotGeneralOp)
+
+    selected = quantize_linear_layers(
+        {"policy": tformer, "reference": tformer},
+        QuantizationConfig(targets=r"policy\.blocks\.stacked\.up_proj$", fp8=True),
+    )
+    assert isinstance(selected["policy"].blocks.stacked.up_proj.dot_general, Fp8DotGeneralOp)
+    assert not isinstance(selected["policy"].blocks.stacked.down_proj.dot_general, Fp8DotGeneralOp)
+    assert not isinstance(selected["reference"].blocks.stacked.up_proj.dot_general, Fp8DotGeneralOp)
