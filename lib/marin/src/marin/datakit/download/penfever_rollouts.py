@@ -1327,9 +1327,21 @@ def penfever_rollouts_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
 
 _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
     {
-        # This export carries no prompt_token_ids, so its conversion is chosen by row shape now
-        # and only this partition re-keys.
-        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.plain-conversations-2",
+        # These exports serve the conversation with an empty head and keep the prompt in
+        # `prompt_token_ids`, so the head is substituted and the calls are fenced where they do not
+        # pair with their observations. Only the partitions this changes re-key.
+        **{
+            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head"
+            for task_source in (
+                "exp_rpt_nemotron-junit",
+                "inferredbugs-sandboxes-verifier",
+                "exp_rle_adversarial",
+                "exp_rpt_crosscodeeval-java",
+                "exp_rpt_nemotron-cpp-v2",
+                "exp_rpt_stack-junit-v6",
+            )
+        },
+        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-2",
     }
 )
 
