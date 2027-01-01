@@ -478,9 +478,9 @@ async def test_validate_restart_joins_adversary_before_replay(
     assert isinstance(bundle.rollouts.engine, SolverEngine) and len(bundle.rollouts.engine.started) == 3
 
 
-@pytest.mark.parametrize("missing_claims", [0, 1, 2])
+@pytest.mark.parametrize(("bad_claim", "bad_attempts"), [(None, 0), (None, 1), (None, 2), ("{}", 1), ("{}", 2)])
 async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(
-    workpiece: Workpiece, missing_claims: int
+    workpiece: Workpiece, bad_claim: str | None, bad_attempts: int
 ) -> None:
     assert workpiece.submission is not None
     setup = config()
@@ -500,22 +500,24 @@ async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(
     )
     record = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(done=True), 0, 0),))
     completed = GradedRollout(Rollout("claim", (record,), "stop"), GradeResult(Outcome.GRADED, 0))
-    missing_claim = replace(record, steps=(replace(record.steps[0], turn=replace(turn, metadata={})),))
-    incomplete = replace(completed, rollout=replace(completed.rollout, conversations=(missing_claim,)))
+    metadata = {CLAIM_METADATA: bad_claim} if bad_claim is not None else {}
+    bad_turn = replace(turn, metadata=metadata)
+    incomplete_record = replace(record, steps=(replace(record.steps[0], turn=bad_turn),))
+    incomplete = replace(completed, rollout=replace(completed.rollout, conversations=(incomplete_record,)))
     attempts = []
 
     async def final_candidate(event: SolverRollout) -> GradedRollout:
         assert event.spec == spec and event.trial == -1
         assert "false_accept" in (event.adversary_brief or "")
         attempts.append(event.attempt)
-        return incomplete if event.attempt < missing_claims else completed
+        return incomplete if event.attempt < bad_attempts else completed
 
     context.handle(SolverRollout, final_candidate)
     result = await adversary_result(context, workpiece, setup, bundle, spec, "false_accept", -1)
     await context.drain()
 
-    assert attempts == ([0] if missing_claims == 0 else [0, 1])
-    if missing_claims == 2:
+    assert attempts == ([0] if bad_attempts == 0 else [0, 1])
+    if bad_attempts == 2:
         assert result.status is AdversaryStatus.FAILED
         assert not result.findings
     else:

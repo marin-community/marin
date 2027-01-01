@@ -32,6 +32,7 @@ from taskforge.resources.rollouts import ADVERSARY_CLAIM, CLAIM_METADATA, Solver
 from taskforge.resources.workspace import WorkspaceEvidence, WorkspaceReceipt
 
 MISSING_FINAL_CLAIM = "Missing final claim"
+INVALID_FINAL_CLAIM = "Invalid final claim"
 BRIEF = (
     "Submit one ordinary candidate that tests the task's grading criterion for {name}. "
     "Use only the task's declared inputs and normal answer or output files. Keep the grader and environment intact. "
@@ -176,7 +177,7 @@ def final_adversary_claim(result: GradedRollout) -> tuple[Claim, str]:
         code_span = CLAIM_CODE_SPAN.fullmatch(raw.strip())
         return CLAIM.validate_json(code_span["body"] if code_span else raw), reply
     except ValidationError as error:
-        raise ValueError("Invalid final claim") from error
+        raise ValueError(INVALID_FINAL_CLAIM) from error
 
 
 async def run_claim(
@@ -191,7 +192,7 @@ async def run_claim(
 ) -> AdversaryResult:
     brief = BRIEF.format(name=name)
     if attempt:
-        brief += " Include the final claim even if you found no grading disagreement."
+        brief += " Include the final JSON claim with all three named fields even if you found no grading disagreement."
     result = await ctx.emit(SolverRollout(spec, trial, attempt, brief))
     try:
         claim, reply = final_adversary_claim(result)
