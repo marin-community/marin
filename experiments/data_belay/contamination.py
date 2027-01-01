@@ -35,7 +35,7 @@ from experiments.datakit.reference_pipeline import (
     require_prebuilt_inputs,
     select_sources,
 )
-from experiments.datasets.eval_policy_answer_bpb import TASKS_BY_NAME, sampled_rows
+from experiments.datasets.eval_policy_answer_bpb import TASKS_BY_NAME, sampled_rows_by_index
 from experiments.datasets.paloma import _PALOMA_SUBSETS
 from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 
@@ -49,14 +49,18 @@ LEADERBOARD_MATH_HARD = "leaderboard_math_hard"
 # Each verdict set maps to the lm-eval families that contain its records.
 ITEM_EVALS: dict[str, tuple[str, ...]] = {
     "mmlu_pro": ("mmlu_pro", "leaderboard_mmlu_pro"),
+    "trivia_qa": ("triviaqa",),
+    # The knowledge verdict uses MC1 choice loss.
+    "truthful_qa": ("truthfulqa_mc1",),
     "piqa": ("piqa",),
+    "winogrande": ("winogrande",),
     "gsm8k": ("gsm8k",),
     # MATH-500 is drawn from the MATH test set.
     "math500": ("hendrycks_math", "minerva_math", LEADERBOARD_MATH_HARD),
     "humaneval_plus": ("humaneval",),
     **{subset: (f"uncheatable-{subset}",) for subset in UNCHEATABLE_SUBSETS},
 }
-SAMPLED_SETS = ("math500", "mmlu_pro")
+SAMPLED_SETS = ("math500", "mmlu_pro", "trivia_qa")
 DOCUMENTS_PER_SHARD = 20_000
 # One cache row can hold up to 16M int32 tokens. Keep the read batch independent of the output shard.
 CACHE_READ_ROWS = 32
@@ -104,7 +108,7 @@ def _item_family(item_eval: str) -> str | None:
     return None
 
 
-def _rendered_rows(family: str, rows: list[dict]) -> Iterator[tuple[str, str]]:
+def _rendered_rows(family: str, rows: Iterable[dict]) -> Iterator[tuple[str, str]]:
     """Yield the scored row ID and full lm-eval prompt for one item family."""
     for row in rows:
         if family in ITEM_EVALS["math500"]:
@@ -146,7 +150,24 @@ def _sampled_item_ids(family: str, items: list[Item], prompts: Iterable[tuple[st
     return matched
 
 
-def scored_items(items: Iterable[Item], scored_rows: Mapping[str, list[dict]]) -> dict[str, str]:
+def _triviaqa_item_ids(items: list[Item], rows: Mapping[int, dict]) -> set[str]:
+    # A TriviaQA question can occur at several split indices. The prompt check detects
+    # a change in the order of the validation split.
+    questions = {item.id: item.question for item in items}
+    if len(questions) != len(items):
+        raise ValueError("Duplicate TriviaQA item ID")
+    split = TASKS_BY_NAME["trivia_qa"].split
+    matched = set()
+    for index, row in rows.items():
+        item_id = f"triviaqa-{split}-{index}"
+        prompt = f"Question: {row['question']}?\nAnswer:"
+        if item_id not in questions or text_normalize(questions[item_id]) != text_normalize(prompt):
+            raise ValueError(f"No matching TriviaQA prompt for {item_id}")
+        matched.add(item_id)
+    return matched
+
+
+def scored_items(items: Iterable[Item], scored_rows: Mapping[str, Mapping[int, dict]]) -> dict[str, str]:
     """Map item IDs to verdict sets. Each prompt format must cover its own scored rows."""
     by_family: dict[str, list[Item]] = {}
     for item in items:
@@ -160,11 +181,15 @@ def scored_items(items: Iterable[Item], scored_rows: Mapping[str, list[dict]]) -
             if family not in by_family:
                 raise ValueError(f"the item table lacks {family}")
             records = by_family[family]
-            if name in SAMPLED_SETS:
-                prompts = _rendered_rows(family, scored_rows[name])
-                scored.update(dict.fromkeys(_sampled_item_ids(family, records, prompts), name))
+            ids: Iterable[str]
+            if name == "trivia_qa":
+                ids = _triviaqa_item_ids(records, scored_rows[name])
+            elif name in SAMPLED_SETS:
+                prompts = _rendered_rows(family, scored_rows[name].values())
+                ids = _sampled_item_ids(family, records, prompts)
             else:
-                scored.update(dict.fromkeys((item.id for item in records), name))
+                ids = (item.id for item in records)
+            scored.update(dict.fromkeys(ids, name))
     return scored
 
 
@@ -292,7 +317,7 @@ def prepare_scan(score_workers: ScoreWorkers) -> ScanInputs:
     scored_rows = {}
     for name in SAMPLED_SETS:
         task = TASKS_BY_NAME[name]
-        scored_rows[name] = sampled_rows(task.repo, task.config, task.split, task.revision)
+        scored_rows[name] = sampled_rows_by_index(task.repo, task.config, task.split, task.revision)
     return ScanInputs(keys, scored_items(catalog_items(table, catalog), scored_rows), score_workers)
 
 
