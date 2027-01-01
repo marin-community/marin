@@ -58,7 +58,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
-from experiments.post_training.task_curation.images.build import compile_lock, runtime_requirements
+from experiments.post_training.task_curation.images.build import built_environment, compile_lock
 from experiments.post_training.task_curation.prebuilt import (
     TASK_SPEC_COLUMN,
     TASK_SPEC_SHA256_COLUMN,
@@ -101,26 +101,26 @@ def _ensure_lock_materialized(grader: Environment, lock_url: str) -> None:
         return
     with TemporaryDirectory(prefix="atlas-grader-lock-") as td:
         lock_file = Path(td) / LOCK_FILE
-        compile_lock(tuple(sorted({*grader.requirements, *runtime_requirements()})), lock_file)
+        compile_lock(grader, lock_file)
         fs.makedirs(str(PurePosixPath(path).parent), exist_ok=True)
         with fs.open(path, "wb") as dst:
             dst.write(lock_file.read_bytes())
 
 
 def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequirements | None:
-    """Resolve ConversionContext.grader_environment for both image-backed and uv-lock environments."""
+    """Resolve ConversionContext.grader_environment for image, built-image and uv-lock environments."""
     if grader is None:
         return None
     if grader.image is not None:
         return environment_requirements(grader)
-    if placement(grader) != Placement.BUILT_IMAGE:
-        lock_url = planned_lock_url(grader)
-        _ensure_lock_materialized(grader, lock_url)
-        return EnvironmentRequirements(
-            command_semantics=CommandSemantics.LINUX_PROCESS,
-            packages_lock=lock_url,
-        )
-    return None
+    if placement(grader) == Placement.BUILT_IMAGE:
+        return environment_requirements(grader, built_environment(grader))
+    lock_url = planned_lock_url(grader)
+    _ensure_lock_materialized(grader, lock_url)
+    return EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        packages_lock=lock_url,
+    )
 
 
 def _atlas_task(
