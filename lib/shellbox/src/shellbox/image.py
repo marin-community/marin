@@ -162,6 +162,16 @@ def digest_reference(reference: str) -> str:
     return f"{repository}{slash}{last.partition(':')[0]}@{digest}"
 
 
+def qualify_registry_reference(reference: str) -> str:
+    """Give Docker Hub short references their canonical registry prefix."""
+    first, separator, _ = reference.partition("/")
+    if not separator:
+        return f"docker.io/library/{reference}"
+    if "." in first or ":" in first or first == "localhost":
+        return reference
+    return f"docker.io/{reference}"
+
+
 def _oci_blob(layout: Path, digest: str) -> Path:
     if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
         raise ValueError("Only sha256 OCI digests are supported")
