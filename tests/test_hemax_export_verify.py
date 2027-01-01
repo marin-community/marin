@@ -115,13 +115,13 @@ def test_build_export_spec_translates_hf_compat_configs() -> None:
     llama_spec = build_export_spec(
         LlamaConfig(max_seq_len=2048, rope=Llama3RotaryEmbeddingsConfig()),
         vocab_size=128256,
-        config_overrides={"architectures": ["LlamaForCausalLM"]},
+        config_overrides={"max_position_embeddings": 4096, "architectures": ["LlamaForCausalLM"]},
         require_tokenizer=False,
         marin_upload=True,
     )
     assert llama_spec.model_type == "llama"
     assert llama_spec.architectures == ("LlamaForCausalLM",)
-    assert llama_spec.max_position_embeddings == 2048
+    assert llama_spec.max_position_embeddings == 4096
     assert llama_spec.rope_theta == 500000.0
     assert llama_spec.vocab_size == 128256
     assert llama_spec.require_tokenizer is False
@@ -140,7 +140,7 @@ def test_build_export_spec_translates_hf_compat_configs() -> None:
     assert mixtral_spec.num_experts_per_tok == 2
 
 
-def test_verify_hf_export_parses_cli_json_and_surfaces_failures(tmp_path: Path) -> None:
+def test_verify_hf_export_parses_cli_json_and_surfaces_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     export_dir = tmp_path / "export"
     export_dir.mkdir()
 
@@ -165,7 +165,10 @@ print(json.dumps({
 }))
 """,
     )
-    result = verify_hf_export_with_hemax(export_dir, spec=HemaxExportSpec(marin_upload=True), hemax_binary=ok_bin)
+    monkeypatch.chdir(tmp_path)
+    result = verify_hf_export_with_hemax(
+        export_dir, spec=HemaxExportSpec(marin_upload=True), hemax_binary=f"./{ok_bin.name}"
+    )
     assert result.passed is True
     assert result.shards == 2
     assert result.tensors == 42

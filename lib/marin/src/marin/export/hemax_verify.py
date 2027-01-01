@@ -85,15 +85,26 @@ def resolve_hemax_binary(hemax_binary: str | Path | None = None) -> Path:
     if hemax_binary is not None:
         candidate = Path(hemax_binary)
         if candidate.is_file():
-            return candidate
+            return candidate.resolve()
         raise FileNotFoundError(f"Configured hemax binary does not exist: {candidate}")
     found = shutil.which("hemax")
     if found is not None:
-        return Path(found)
+        return Path(found).resolve()
     raise FileNotFoundError(
         "hemax binary not found on PATH; install a verified release via "
         "https://github.com/hammer/hemax/blob/main/scripts/install_hemax.sh"
     )
+
+
+def _merge_config_overrides(base: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in overrides.items():
+        existing = merged.get(key)
+        if isinstance(existing, Mapping) and isinstance(value, Mapping):
+            merged[key] = _merge_config_overrides(existing, value)
+        else:
+            merged[key] = value
+    return merged
 
 
 def build_export_spec(
@@ -112,8 +123,9 @@ def build_export_spec(
 
     hf_dict = model_config.to_hf_config(
         vocab_size if vocab_size is not None and vocab_size > 0 else 1,
-        config_overrides=dict(config_overrides) if config_overrides is not None else None,
     ).to_dict()
+    if config_overrides is not None:
+        hf_dict = _merge_config_overrides(hf_dict, config_overrides)
 
     architectures = tuple(str(arch) for arch in hf_dict.get("architectures") or ())
 
