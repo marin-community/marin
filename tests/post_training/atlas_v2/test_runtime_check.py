@@ -46,6 +46,13 @@ from experiments.post_training.atlas_v2.stages.dedup import (
     compute_grading_environment_evidence,
     dedup_fingerprint_and_tag,
 )
+from experiments.post_training.atlas_v2.stages.runtime_check import (
+    ControlFailure,
+    FailureTriageDecision,
+    TriageClassification,
+    TriageSummary,
+    preclassify_dependency_setup_failures,
+)
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
     FakeEphemeralServerFactory,
@@ -360,3 +367,37 @@ def test_playwright_smoke_fails_on_pending_grader_or_not_measured_grading_chips(
     assert report.ok is False
     assert any(".grader-cell" in b and "Pending" in b for b in report.error_banners)
     assert any(".grading-chips" in b and "NOT MEASURED" in b for b in report.error_banners)
+
+
+def test_a_packages_own_dependency_setup_failure_does_not_block_the_source() -> None:
+    # The judge reads a failing apt/dpkg transaction as infrastructure; the package's own Dockerfile
+    # names every dependency and mirror, so the same replay fails on any backend and the row is a
+    # source defect instead of an infra action item.
+    dependency_failure = ControlFailure(
+        task_id="1130",
+        control_kind="infra",
+        reward=None,
+        exit_code=1,
+        stderr=(
+            "Grading environment setup failed: exit=1; stderr_tail=E: Sub-process /usr/bin/dpkg returned an"
+            " error code (1)\nerror: apt-get install of build dependencies failed"
+        ),
+    )
+    network_failure = ControlFailure(
+        task_id="42",
+        control_kind="infra",
+        reward=None,
+        exit_code=1,
+        stderr="Grading environment setup failed: exit=22; curl: (22) The requested URL returned error: 404",
+    )
+    triage = TriageSummary(
+        decisions=[
+            FailureTriageDecision("1130", TriageClassification.INFRA_OR_NON_SOURCE, "apt", "apt broke"),
+            FailureTriageDecision("42", TriageClassification.INFRA_OR_NON_SOURCE, "curl", "upstream gone"),
+        ]
+    )
+
+    reconciled = preclassify_dependency_setup_failures(triage, [dependency_failure, network_failure])
+
+    assert reconciled.source_causal_task_ids == {"1130"}
+    assert [item.signature for item in reconciled.infra_action_items] == ["curl"]

@@ -3,7 +3,8 @@
 
 """Stage 6: runtime_check (no-op + oracle controls at concurrency + mandatory LLM triage)."""
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -65,6 +66,56 @@ class ControlRunResult:
             "failure_count": len(self.failures),
             "failures": [asdict(f) for f in self.failures],
         }
+
+
+DEPENDENCY_SETUP_MARKERS = (
+    "unable to locate package",
+    "has no installation candidate",
+    "returned an error code (1)",
+    "apt-get install of build dependencies failed",
+    "version '",
+)
+"""Wording a package's own dependency replay produces when it fails on the mirror it names."""
+
+
+def names_its_own_dependency_setup(failure: ControlFailure) -> bool:
+    """Whether a failure is the package's own apt/dpkg replay, which fails the same way on any backend."""
+    text = f"{failure.stderr}\n{failure.backend_log}".lower()
+    if "apt" not in text and "dpkg" not in text:
+        return False
+    if "setup" not in text:
+        return False
+    return any(marker in text for marker in DEPENDENCY_SETUP_MARKERS)
+
+
+def preclassify_dependency_setup_failures(
+    triage: "TriageSummary", failures: Sequence[ControlFailure]
+) -> "TriageSummary":
+    """Move a package's deterministic dependency-setup failure out of the infra action list.
+
+    The judge sees a failing apt/dpkg transaction and reads it as infrastructure, but the package's own
+    Dockerfile names every dependency and every mirror setting: the same replay fails on any backend, so
+    the row is a source defect and must not block the source.
+    """
+    deterministic = {failure.task_id for failure in failures if names_its_own_dependency_setup(failure)}
+    if not deterministic:
+        return triage
+    decisions = [
+        (
+            replace(
+                decision,
+                classification=TriageClassification.DETERMINISTIC_SOURCE_CAUSAL,
+                diagnosis=(
+                    f"{decision.diagnosis} [pre-classified: the package's own dependency replay fails "
+                    "deterministically on the mirror it names]"
+                ),
+            )
+            if decision.task_id in deterministic
+            else decision
+        )
+        for decision in triage.decisions
+    ]
+    return TriageSummary(decisions=decisions)
 
 
 @dataclass(frozen=True)
@@ -287,6 +338,7 @@ def run_runtime_check(
         )
 
         triage = triage_judge.judge(failures=results.failures, backend=backend) if results.failures else TriageSummary()
+        triage = preclassify_dependency_setup_failures(triage, results.failures)
         report_uri, report_sha256 = store.write_json_immutable(
             report_path,
             {"controls": results.summary(), "triage": triage.summary()},
