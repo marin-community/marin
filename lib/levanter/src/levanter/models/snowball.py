@@ -1283,16 +1283,37 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         new_tf = eqx.tree_at(lambda t: (t.token_embed, t.output_proj, t.config), self.transformer, (te, op, new_cfg))
         return dataclasses.replace(self, transformer=new_tf, _config=new_cfg)
 
-    def initial_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> StackedKvPageCache | ListCache[KvPageCache]:
-        """Allocate paged KV state on a serving mesh with context parallelism disabled."""
+    def initial_layer_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> KvPageCache:
+        """Allocate interleaved KV pages directly on the model's head sharding."""
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
-        cfg = self.config
-        kv_heads, head_size = Axis(_KV_HEAD_AXIS, _inference_kv_heads(cfg, self._kv_axis)), Axis(
-            "head_size", cfg.inferred_head_dim
+        axes = (
+            Axis("page", spec.num_pages),
+            Axis("slot", spec.page_size),
+            Axis(_KV_HEAD_AXIS, 2 * _inference_kv_heads(self.config, self._kv_axis)),
+            Axis("head_size", self.config.inferred_head_dim),
         )
+        sharding = _current_sharding(P(None, None, self._kv_axis, None))
+        pages = jnp.zeros(tuple(axis.size for axis in axes), dtype, out_sharding=sharding)
+        return KvPageCache(hax.named(pages, axes))
+
+    def layer_cache_specs(self, spec: PageTableSpec, window_cache_pages: int) -> tuple[PageTableSpec, ...]:
+        """Select full-context or sliding-window capacity for each split layer."""
+        layers = len(self.transformer.blocks)
+        if num_long_attention_layers(layers) == layers:
+            raise ValueError("A compact window cache requires sliding-window layers")
+        window_spec = dataclasses.replace(spec, num_pages=window_cache_pages)
+        return tuple(spec if _is_long_attention_layer(i, layers) else window_spec for i in range(layers))
+
+    def initial_cache(
+        self, spec: PageTableSpec, *, dtype: jnp.dtype, window_cache_pages: int | None = None
+    ) -> StackedKvPageCache | ListCache[KvPageCache]:
+        """Allocate paged KV state on a serving mesh with context parallelism disabled."""
+        if window_cache_pages is not None:
+            specs = self.layer_cache_specs(spec, window_cache_pages)
+            return ListCache(tuple(self.initial_layer_cache(layer, dtype=dtype) for layer in specs))
         layer = Axis(_CACHE_LAYER_AXIS, len(self.transformer.blocks))
-        pages = KvPageCache.init(spec, kv_heads, head_size, dtype=dtype).kv_pages
+        pages = self.initial_layer_cache(spec, dtype=dtype).kv_pages
         stacked = pages.broadcast_axis(layer).rearrange((layer, ...))
         # Interleaved K/V heads stay adjacent within each head shard.
         stacked = hax.named(reshard(stacked.array, P(None, None, None, self._kv_axis, None)), stacked.axes)
@@ -1308,13 +1329,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray,
         *,
         logit_positions: NamedArray | None = None,
+        window_batch: PageBatchInfo | None = None,
     ) -> tuple[NamedArray, StackedKvPageCache | ListCache[KvPageCache]]:
         """Update paged KV state and return logits for the requested input rows.
 
         When supplied, logit_positions indexes the flat input array. Its axes
         replace the input position axis in the returned logits.
         """
-        result = self._decode(input_ids, kv_cache, batch_info, pos_ids, logit_positions, capture_routes=False)
+        result = self._decode(
+            input_ids, kv_cache, batch_info, pos_ids, logit_positions, window_batch=window_batch, capture_routes=False
+        )
         return result.logits, result.cache
 
     def decode_with_routes(
@@ -1325,9 +1349,12 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray,
         *,
         sample_indices: NamedArray | None = None,
+        window_batch: PageBatchInfo | None = None,
     ) -> SnowballPagedResult:
         """Capture the selected experts for every query row, including rows without logits."""
-        return self._decode(input_ids, kv_cache, batch_info, pos_ids, sample_indices, capture_routes=True)
+        return self._decode(
+            input_ids, kv_cache, batch_info, pos_ids, sample_indices, window_batch=window_batch, capture_routes=True
+        )
 
     def _decode(
         self,
@@ -1337,10 +1364,11 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray,
         logit_positions: NamedArray | None,
         *,
+        window_batch: PageBatchInfo | None,
         capture_routes: bool,
     ) -> SnowballPagedResult:
         hidden, updated_cache, expert_ids = self._decode_hidden(
-            input_ids, kv_cache, batch_info, pos_ids, capture_routes=capture_routes
+            input_ids, kv_cache, batch_info, pos_ids, window_batch=window_batch, capture_routes=capture_routes
         )
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
 
@@ -1363,6 +1391,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
         *,
+        window_batch: PageBatchInfo | None,
         capture_routes: bool,
     ) -> tuple[jax.Array, StackedKvPageCache | ListCache[KvPageCache], Array | None]:
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
@@ -1379,10 +1408,11 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         token_valid = jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
 
         def decode_layer(block, hidden, cache, use_long):
+            layer_batch = window_batch if window_batch is not None and not use_long else batch_info
             result, cache = block.decode(
                 hidden,
                 cache,
-                batch_info,
+                layer_batch,
                 pos_ids.array,
                 use_long,
                 token_valid,
@@ -1394,7 +1424,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             return result.output, cache, routes
 
         unroll = self._decode_mode is not _DecodeMode.SCAN and batch_info.is_decode
-        if isinstance(kv_cache, ListCache) and unroll:
+        # Full and window layers have different page counts, so they cannot be stacked for prefill.
+        if isinstance(kv_cache, ListCache) and (unroll or window_batch is not None):
             layers = []
             layer_routes = []
             for layer_index, (block, cache) in enumerate(zip(self.transformer.blocks, kv_cache, strict=True)):

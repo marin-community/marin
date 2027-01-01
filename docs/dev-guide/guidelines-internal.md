@@ -15,10 +15,11 @@ procedures and safety constraints.
 Ask the agent:
 
 > Onboard me as an internal Marin developer. Verify my local checkout,
-> development dependencies, GitHub access, GCP access, and Iris access. Fix
-> local setup problems when safe. Do not print secrets, change shared
-> infrastructure, or request accelerator capacity. Ask before submitting a
-> remote smoke job. Report what is ready and which access is missing.
+> development dependencies, GitHub access, Iris access and any CoreWeave
+> storage access my work requires. Fix local setup problems when safe.
+> Do not print secrets, change shared infrastructure, or request accelerator
+> capacity. Ask before submitting a remote smoke job. Report what is ready
+> and which access is missing.
 
 The agent should use the repository's `onboard-marin` skill. Keep the agent in
 the Marin checkout so it can read current project instructions.
@@ -37,8 +38,8 @@ Create a Hugging Face account and accept the licenses for any gated models or
 datasets you need. Follow [Credentials for Iris jobs](../tutorials/installation.md#credentials-for-iris-jobs)
 to set up the named W&B and Hugging Face files and keep workstation logins separate.
 
-GCP project access, Iris access, GitHub access, and external-service access
-are separate grants. The onboarding agent can identify a missing grant. Ask
+Iris, CoreWeave storage, GitHub and external services each require separate
+access. Request GCP permissions only for work on GCP resources. Ask
 your manager or a Marin infrastructure maintainer to route the request.
 
 For CoreWeave jobs, hub login and federation admission are separate checks.
