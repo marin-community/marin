@@ -18,6 +18,7 @@ from marin.datakit.decon import (
     ATTRIBUTE_SCHEMA,
     ITEM_SCHEMA,
     DeconKeys,
+    DeconScores,
     ScoreWorkers,
     _record_scores,
     build_keys,
@@ -189,6 +190,21 @@ def test_marks_follow_the_input_shards_and_flag_only_the_record_holding_an_item(
     assert PLANETS in flagged[0]["text"] and flagged[0]["matched_evals"] == ["planets"]
     assert attributes.counters["decon/contaminated"] == 1
     assert attributes.counters["decon/clean"] == 4
+
+
+def test_mark_source_rejects_stale_partitions_before_publishing_success(tmp_path):
+    root = tmp_path / "marks"
+    _write(root / "outputs" / "main" / "stale.parquet", [{"id": "stale"}])
+    with pytest.raises(RuntimeError, match=r"stale\.parquet"):
+        mark_source(
+            normalized=_source(tmp_path),
+            scores=DeconScores(scores_dir=str(tmp_path / "scores"), counters={}),
+            cutoff=0.5,
+            flagged_sample_size=0,
+            output_path=str(root),
+            worker_resources=RESOURCES,
+            max_workers=1,
+        )
 
 
 def test_a_pair_below_the_cutoff_keeps_the_record_with_its_score(tmp_path):
