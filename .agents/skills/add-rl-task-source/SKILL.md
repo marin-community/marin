@@ -1,6 +1,6 @@
 ---
 name: add-rl-task-source
-description: Add, convert, or canonicalize an RL training task source in Marin's task curation catalog (`experiments/post_training/task_curation/datasets/`). Use when importing or repairing an RL dataset so its grader, execution environment, prompt, answer format, and controls sit at the lowest-overhead canonical TaskCompendium boundary. Pretraining datasets use `add-dataset`; evaluation benchmarks use `add-eval`.
+description: Add or canonicalize an RL training task source in experiments/post_training/task_curation/datasets/. Pretraining uses add-dataset; evals use add-eval.
 ---
 
 # Add or canonicalize an RL task source
@@ -34,26 +34,31 @@ stopping rules, and validation steps an agent needs.
   `verifyit.candidate.supports_in_process(mode)` and any needed spec options
   (such as `IfevalAggregation.FRACTION` or `McqExtraction.FINAL_CHOICE`) in the
   target checkout.
-- Before pairing `VerifyitGrader` with ShellSim (Tier 3), verify that
-  `taskcompendium.runtime` stages `verifyit` and its dependencies on
-  `PackageSpec` machines in the target checkout.
+- Register every new dataset module's `sources()` in `all_sources()`
+  (`experiments/post_training/task_curation/sources.py`).
 - Bump `CurationRecipe.version` (or the family version table entry) whenever
-  conversion, prompt rewrites, grader placement, or bundled scripts change, and
-  keep the family table in
-  [datasets/README.md](../../../experiments/post_training/task_curation/datasets/README.md)
-  in sync.
+  conversion, prompt rewrites, grader placement, or bundled scripts change.
 
 ## Validate
 
 1. **Offline unit tests** under `experiments/post_training/task_curation/tests/`:
    - Assert the converted `TaskSpec` has the expected `grader` type and
-     `placement` (`placement is None` for in-process and host-judge tasks).
-   - Grade positive, negative, and empty submissions through `grade_task` (or
-     `run_controls(..., machines=None)` for in-process controls).
+     `placement` (`placement is None` for in-process and host-judge tasks), and
+     that `verify_task` passes.
+   - Grade positive, negative, and empty submissions through `grade_task`, or
+     `run_controls(task, controls=..., machines=None)` for non-judge in-process
+     controls (`controls` is keyword-only, and `run_controls` raises
+     `ValueError` for judge tasks when `judge_connection=None`).
    - Cover typed `ImportRejection` paths for malformed or unsupported rows.
-   - Follow `TESTING.md`: keep unit tests offline and do not add live ShellSim
-     guest-interpreter acceptance tests to CI.
-2. **Checks:** Run `./infra/pre-commit.py --changed-files --fix`,
+   - Run `test_catalog.py` and `test_source_declaration.py` alongside the family
+     tests.
+   - Keep unit tests offline (`TESTING.md`).
+2. **Local smoke conversion:** Run a `--mode quick --run` pass through
+   `experiments.post_training.task_curation.driver` on the added or changed
+   source (see [local conversion loop](../../../experiments/post_training/task_curation/README.md#local-conversion-loop)).
+   When a source ships no golden oracle solutions, follow
+   [sources without oracle solutions](../../../docs/references/task-curation.md#sources-without-oracle-solutions).
+3. **Checks:** Run `./infra/pre-commit.py --changed-files --fix`,
    `uv run pyrefly check`, and `uv run --no-project infra/ci/run_tests.py`.
-3. **Hand off:** Publish through `manage-pr`. If an LLM judge or custom grader
+4. **Hand off:** Publish through `manage-pr`. If an LLM judge or custom grader
    has questionable calibration, follow `audit-grader`.
