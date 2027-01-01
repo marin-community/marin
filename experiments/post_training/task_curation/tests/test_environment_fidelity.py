@@ -172,3 +172,16 @@ def test_overlay_drops_an_environment_a_step_declares_later(tmp_path):
         index for index, line in enumerate(lines) if "pip install cmake" in line
     )
     assert "export PIP_CONSTRAINT=/etc/pip-constraint.txt" in lines
+
+
+def test_overlay_keeps_the_environment_its_own_script_needs(tmp_path):
+    # Unsetting PATH would break the script itself before it reaches the Dockerfile's own ENV PATH.
+    (tmp_path / "Dockerfile").write_text(
+        "FROM ubuntu:24.04\nENV PATH=/opt/tool/bin:$PATH\nENV LATE=1\nRUN echo hi\n", encoding="utf-8"
+    )
+
+    overlay = compile_package_environment(tmp_path, archive_name="fixtures.tar.gz", script_name="setup.sh")
+
+    unset = next(line for line in overlay.setup_script.splitlines() if line.startswith("unset "))
+    assert "PATH" not in unset.split()
+    assert "LATE" in unset.split()

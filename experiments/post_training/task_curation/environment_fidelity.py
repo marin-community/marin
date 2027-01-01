@@ -53,6 +53,8 @@ ENVIRONMENT_DOCKERFILE = f"{ENVIRONMENT_PREFIX}Dockerfile"
 COPY_GLOB_CHARACTERS = "$*?["
 """Shell glob syntax a Docker COPY treats as a pattern rather than a literal path."""
 SETUP_ROOT = "/setup_files"
+SCRIPT_ENVIRONMENT = frozenset({"PATH", "HOME", "SHELL", "TERM", "USER", "LANG", "LC_ALL", "TMPDIR"})
+"""Variables the overlay script itself needs before a Dockerfile's ENV declares them."""
 CONTEXT_DIR = "context"
 """Where a lowered package stages its build-context files as individual resources."""
 """Where Harbor and TaskCompendium stage per-task setup files."""
@@ -574,7 +576,7 @@ def compile_package_environment(
             for instruction in instructions
             if instruction.keyword == "ENV"
             for name, _ in _parse_overlay_environment(instruction.arguments)
-            if _ENV_NAME.fullmatch(name)
+            if _ENV_NAME.fullmatch(name) and name not in SCRIPT_ENVIRONMENT
         }
     )
     commands = ["#!/bin/sh", "set -eu"]
