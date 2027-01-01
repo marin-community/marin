@@ -26,7 +26,7 @@ from levanter.data.text.datasets import (
     count_corpus_sizes,
     dataset_for_component,
 )
-from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named, named_lm_example_from_grug
+from levanter.data.text.examples import LmExample
 from levanter.data.text.formats import (
     ChatLmDatasetFormat,
     LmDatasetFormatBase,
@@ -36,10 +36,9 @@ from levanter.data.text.formats import (
 )
 from levanter.data.text.preference import PreferenceChatLmDatasetFormat, PreferenceChatProcessor
 from levanter.tokenizers import load_tokenizer
-from levanter.models.lm_model import LmExample
 from levanter.models.loss import maybe_fused_next_token_loss
 from levanter.schedule import BatchSchedule
-from levanter.store.cache import LEDGER_FILE_NAME, CacheCatalog, SerialCacheWriter, write_levanter_cache
+from levanter.store.cache import LEDGER_FILE_NAME, CacheCatalog, SerialCacheWriter, TreeCache, write_levanter_cache
 
 
 def test_dont_blow_up_without_validation_set():
@@ -190,53 +189,31 @@ def test_lm_example_handles_ignore_id():
     ignore_id = 6
     eos_id = 10
 
-    ex_ignore = LmExample.causal(tokens, ignore_id=ignore_id, eos_id=eos_id)
-    ex_no_ignore = LmExample.causal(tokens, eos_id=eos_id)
-    assert ex_ignore.loss_weight[Pos, ignore_id - 1] == 0
+    ex_ignore = LmExample.causal(tokens.array, ignore_id=ignore_id, eos_id=eos_id)
+    ex_no_ignore = LmExample.causal(tokens.array, eos_id=eos_id)
+    assert ex_ignore.loss_weight[ignore_id - 1] == 0
 
     logits = hax.ones((Pos, Embed))
     lm_head = hax.zeros((Embed, Vocab))
     lm_head = lm_head.at[Vocab, ignore_id].set(-100)
 
     ignored_loss = maybe_fused_next_token_loss(
-        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=ex_ignore.loss_weight
+        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=hax.named(ex_ignore.loss_weight, Pos)
     )
     no_ignore_loss = maybe_fused_next_token_loss(
-        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=ex_no_ignore.loss_weight
+        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=hax.named(ex_no_ignore.loss_weight, Pos)
     )
 
     assert no_ignore_loss.item() >= ignored_loss.item() + 100 / Pos.size
 
 
-def test_unnamed_lm_example_parity_with_named():
-    Pos = hax.Axis("position", 10)
-    tokens = hax.arange(Pos, dtype=jnp.int32)
-
-    named = LmExample.causal(tokens, ignore_id=6, eos_id=9)
-    grug_example = GrugLmExample.causal(tokens.array, ignore_id=6, eos_id=9)
-    converted = named_lm_example_from_grug(grug_example, Pos)
-
-    np.testing.assert_array_equal(converted.tokens.array, named.tokens.array)
-    np.testing.assert_array_equal(converted.loss_weight.array, named.loss_weight.array)
-    assert converted.attn_mask.is_causal == named.attn_mask.is_causal
-    assert converted.attn_mask.sliding_window == named.attn_mask.sliding_window
-    np.testing.assert_array_equal(converted.attn_mask.segment_ids[0].array, named.attn_mask.segment_ids[0].array)
-    np.testing.assert_array_equal(converted.attn_mask.segment_ids[1].array, named.attn_mask.segment_ids[1].array)
-
-
-def test_named_unnamed_lm_example_roundtrip():
-    Pos = hax.Axis("position", 8)
-    named = LmExample.causal(hax.arange(Pos, dtype=jnp.int32), eos_id=7)
-
-    grug_example = grug_lm_example_from_named(named)
-    converted_back = named_lm_example_from_grug(grug_example, Pos)
-
-    np.testing.assert_array_equal(converted_back.tokens.array, named.tokens.array)
-    np.testing.assert_array_equal(converted_back.loss_weight.array, named.loss_weight.array)
-    np.testing.assert_array_equal(
-        converted_back.attn_mask.segment_ids[0].array,
-        named.attn_mask.segment_ids[0].array,
+def test_lm_example_masks_packed_boundaries_and_padding():
+    example = LmExample.causal(
+        jnp.arange(6),
+        segment_ids=jnp.array([0, 0, 1, 1, 1, -1]),
+        loss_weight=jnp.array([0.25, 1.0, 0.5, 0.75, 1.0, 1.0]),
     )
+    np.testing.assert_array_equal(example.loss_weight, [0.25, 0, 0.5, 0.75, 0, 0])
 
 
 def test_merge_split_encodings(local_gpt2_marin_tokenizer):
@@ -299,12 +276,8 @@ def test_batch_tokenizer_mixed_lengths_matches_individual_encoding(local_gpt2_ma
 
 
 @pytest.fixture(scope="module")
-def marin_tokenizer_with_bos():
-    """Real marin-tokenizer (Llama-3 BPE, BOS-only TemplateProcessing post-processor)."""
-    try:
-        return load_tokenizer("marin-community/marin-tokenizer")
-    except Exception as e:
-        pytest.skip(f"Cannot load marin-community/marin-tokenizer: {e}")
+def marin_tokenizer_with_bos(public_marin_tokenizer_path):
+    return load_tokenizer(public_marin_tokenizer_path)
 
 
 def test_batch_tokenizer_prepends_bos(marin_tokenizer_with_bos):
@@ -539,7 +512,7 @@ def test_prebuilt_cache_without_loss_weights(tmp_path):
     np.testing.assert_array_equal(np.asarray(example.loss_weight), expected_loss_weight)
 
 
-def test_train_set_last_mile_wraps_to_named(tmp_path):
+def test_train_mixture_preserves_component_tokens_and_weights(tmp_path):
     records = [{"input_ids": [1, 2, 3, 4]}]
     data_path = tmp_path / "prebuilt_train.jsonl"
     with data_path.open("w") as f:
@@ -559,12 +532,10 @@ def test_train_set_last_mile_wraps_to_named(tmp_path):
 
     Pos = hax.Axis("position", 4)
     train_sets = config.train_sets(Pos, initial_batch_size=1, key=jax.random.PRNGKey(0))
-    grug_example = train_sets["prebuilt"].as_sync_dataset()[0]
-    assert isinstance(grug_example, GrugLmExample)
-
-    named_train_set = config.train_set(Pos, BatchSchedule(1), key=jax.random.PRNGKey(0)).as_sync_dataset()
-    named_example = named_train_set[0]
-    assert isinstance(named_example, LmExample)
+    component_example = train_sets["prebuilt"].as_sync_dataset()[0]
+    example = config.train_mixture(Pos, BatchSchedule(1), key=jax.random.PRNGKey(0)).as_sync_dataset()[0]
+    np.testing.assert_array_equal(example.tokens, component_example.tokens)
+    np.testing.assert_array_equal(example.loss_weight, component_example.loss_weight)
 
 
 def test_dataset_for_component_rejects_lookahead_on_prebuilt_format():
@@ -720,7 +691,7 @@ def assert_loss_weight_matches_all_assistants(example, tokenizer):
     # our current chat template inserts a newline after each role
     # (consistent with Olmo's)
     # Unfortunately, if we change the
-    # decoded = tokenizer.decode(ex.tokens.array, skip_special_tokens=False)
+    # decoded = tokenizer.decode(ex.tokens, skip_special_tokens=False)
     # print(decoded)
     # Hello!<|eot_id|>
     # <|start_header_id|>assistant<|end_header_id|>
@@ -774,11 +745,11 @@ def assert_loss_weight_matches_all_assistants(example, tokenizer):
     assert np.array_equal(loss_weight, expected), "loss_weight does not match assistant spans"
 
 
-def test_chat_dataset_build_and_pack(dummy_chat_data):
+def test_chat_dataset_build_and_pack(dummy_chat_data, public_marin_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
         cache_dir = tmpdir
 
-        tokenizer = load_tokenizer("marin-community/marin-tokenizer")
+        tokenizer = load_tokenizer(public_marin_tokenizer_path)
 
         component = DatasetComponent(
             source=UrlDatasetSourceConfig(train_urls=[dummy_chat_data]),
@@ -804,7 +775,8 @@ def test_chat_dataset_build_and_pack(dummy_chat_data):
 
         # these are ProcessedChatDicts
         assert sample["assistant_masks"].shape == sample["input_ids"].shape
-        assert 8 < sample["assistant_masks"].sum() <= 10
+        assistant_ids = tokenizer.encode("Hi there, how can I help?<|eot_id|>", add_special_tokens=False)
+        np.testing.assert_array_equal(sample["input_ids"][sample["assistant_masks"].astype(bool)], assistant_ids)
         # assert sample["input_ids"].shape[0] > 20
         expected_rendered = tokenizer.apply_chat_template(
             [
@@ -876,9 +848,9 @@ def assert_padding_never_contributes_loss(example):
 
 @pytest.mark.parametrize("pack", [False, 1])
 def test_dataset_for_component_chat_unpacked_yields_one_padded_example_per_conversation(
-    dummy_chat_data, tmp_path, pack
+    dummy_chat_data, tmp_path, pack, public_marin_tokenizer_path
 ):
-    tokenizer = load_tokenizer("marin-community/marin-tokenizer")
+    tokenizer = load_tokenizer(public_marin_tokenizer_path)
     component = DatasetComponent(
         source=UrlDatasetSourceConfig(train_urls=[dummy_chat_data]),
         format=ChatLmDatasetFormat(messages_field="messages"),
@@ -906,7 +878,7 @@ def test_dataset_for_component_chat_unpacked_yields_one_padded_example_per_conve
         assert_loss_weight_matches_all_assistants(ex, tokenizer)
 
 
-def test_dataset_for_component_text_unpacked_masks_padding(tmp_path):
+def test_dataset_for_component_text_unpacked_masks_padding(tmp_path, public_marin_tokenizer_path):
     """Regression: one-document-per-example raw text must not train on padding.
 
     PackedTokenDataset supplies loss_weight=1 everywhere for raw text, so without the
@@ -925,7 +897,7 @@ def test_dataset_for_component_text_unpacked_masks_padding(tmp_path):
         cache_dir=str(tmp_path),
         pack=1,
     )
-    tokenizer = load_tokenizer("marin-community/marin-tokenizer")
+    tokenizer = load_tokenizer(public_marin_tokenizer_path)
     cache = _build_train_cache(component, tokenizer)
     Pos = hax.Axis("position", 16)
     ds = dataset_for_component(
@@ -941,6 +913,34 @@ def test_dataset_for_component_text_unpacked_masks_padding(tmp_path):
     for ex in ds:
         assert ex.tokens.shape == (Pos.size,)
         assert_padding_never_contributes_loss(ex)
+
+
+@pytest.mark.parametrize("block_cross_document_attention", [True, False])
+def test_packed_text_loss_respects_document_boundaries(tmp_path, block_cross_document_attention):
+    texts = [[10, 11, 12], [20, 21]]
+    cache_dir = str(tmp_path / "packed")
+    write_levanter_cache(
+        ({"input_ids": np.asarray(tokens, dtype=np.int32)} for tokens in texts),
+        cache_dir,
+        metadata={},
+    )
+    component = DatasetComponent(
+        source=None, cache_dir=cache_dir, flat_cache=True, format=TextLmDatasetFormat(), pack=2
+    )
+    cache = TreeCache.load(cache_dir, exemplar={"input_ids": np.asarray([], dtype=np.int32)})
+    dataset = dataset_for_component(
+        component,
+        hax.Axis("position", 8),
+        cache,
+        eos_id=None,
+        remainder="drop",
+        block_cross_document_attention=block_cross_document_attention,
+    ).as_sync_dataset()
+    assert len(dataset) == 1
+    example = dataset[0]
+    charged = np.flatnonzero(np.asarray(example.loss_weight))
+    expected = [11, 12, 21] if block_cross_document_attention else [11, 12, 20, 21]
+    np.testing.assert_array_equal(np.asarray(example.tokens)[charged + 1], expected)
 
 
 # --- LmDataConfig.build_caches ---------------------------------------------

@@ -2,22 +2,30 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import gzip
+import html
 import io
 import json
 import shutil
 import subprocess
 import tarfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from typing import cast
+from xml.etree import ElementTree as ET
 
+import jwt
 import pytest
 from click.testing import CliRunner
+from cryptography.hazmat.primitives.asymmetric import rsa
 from marina.applets import AppletManifest, AppletNotFound, AppletStore, applet_role, package_applet, read_applet_package
+from marina.auth import CfAccessConfig, build_policy
 from marina.cli import cli
 from marina.database_setup import APPLET_READER_ROLE, ensure_applet_provisioning
 from marina.db import UrlDatabase, grant_read_on_connection
@@ -26,6 +34,7 @@ from marina.server import MarinaConfig, MarinaSurface, create_app
 from marina.table_load import read_table, table_statements
 from marina.testing import isolated_database
 from requests import Response as RequestsResponse
+from rigging.auth import CF_ACCESS_JWT_ASSERTION_HEADER
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from starlette.testclient import TestClient
@@ -63,6 +72,7 @@ def test_directory_lists_all_apps_and_paginates_sorted_releases(tmp_path: Path, 
         first = client.get("/")
         assert first.headers["cache-control"] == "private, no-store"
         links = PageLinks(first.text).links
+        assert any(link["href"] == "/rss.xml" for link in links)
         assert [link["href"] for link in links if link["href"] in paths] == paths[::-1][:50]
         next_url = next(link["href"] for link in links if link.get("rel") == "next")
         last = client.get(next_url)
@@ -423,7 +433,7 @@ def applet_client_and_store(tmp_path: Path, database_url: str) -> tuple[TestClie
     store = AppletStore(database)
     ensure_applet_provisioning(store.engine)
     store.migrate()
-    config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None, database=database)
+    config = MarinaConfig(data_root=str(tmp_path / "data"), database=database)
     return TestClient(create_app(config), client=("127.0.0.1", 40000)), store
 
 
@@ -666,7 +676,6 @@ def test_applet_host_exposes_only_applet_routes(tmp_path: Path, database_url: st
     _client, store = applet_client_and_store(tmp_path, database_url)
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         applet_origin="https://applets.example",
     )
@@ -703,14 +712,12 @@ def test_public_applet_surface_serves_only_public_reads(tmp_path: Path, database
     _publisher, store = applet_client_and_store(tmp_path, database_url)
     publisher_config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         public_applet_origin="https://public.applets.example",
     )
     publisher = TestClient(create_app(publisher_config), client=("127.0.0.1", 40000))
     public_config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         public_applet_origin="https://public.applets.example",
         surface=MarinaSurface.PUBLIC_APPLETS,
@@ -753,6 +760,7 @@ def test_public_applet_surface_serves_only_public_reads(tmp_path: Path, database
     assert public_client.post(f"/a/{applet_id}/query", json={"sql": "SELECT 1"}).status_code == 404
     assert public_client.post(f"{revision_path}api/problems").status_code == 404
     assert public_client.get("/api/marina/applets").status_code == 404
+    assert public_client.get("/rss.xml").status_code == 404
 
     updated = publisher.post(
         f"/api/marina/applets/{applet_id}",
@@ -801,7 +809,6 @@ def test_named_applet_host_pins_revisions_and_isolates_routes(tmp_path: Path, da
     store.bind_host("zephyr.example", uuid.UUID(applet_id))
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         applet_origin="https://applets.example",
         applet_domains=frozenset({"zephyr.example"}),
@@ -847,7 +854,6 @@ def test_public_named_host_serves_its_app_only_while_the_app_is_public(tmp_path:
     store.bind_host("atlas.example", uuid.UUID(applet_id))
     public_config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         public_applet_origin="https://public.applets.example",
         surface=MarinaSurface.PUBLIC_APPLETS,
@@ -909,7 +915,7 @@ def test_named_applet_host_authenticates_rewritten_routes(
     store.bind_host("zephyr.example", uuid.UUID(published["id"]))
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience="test-audience",
+        cf_access=CfAccessConfig(team_domain="test.cloudflareaccess.com", audience="test-audience"),
         database=store.database,
         applet_origin="https://applets.example",
         applet_domains=frozenset({"zephyr.example"}),
@@ -925,7 +931,6 @@ def test_host_binding_changes_reach_running_servers_and_require_operator(tmp_pat
     second = publisher.post("/api/marina/applets", content=package).json()
     config = MarinaConfig(
         data_root=str(tmp_path / "data"),
-        iap_audience=None,
         database=store.database,
         canonical_origin="https://marina.example",
         applet_origin="https://applets.example",
@@ -1001,12 +1006,28 @@ def test_host_migration_preserves_filer_and_does_not_restore_changed_bindings(da
 def test_authenticated_users_share_applet_lifecycle(
     tmp_path: Path, database_url: str, monkeypatch: pytest.MonkeyPatch, named: bool
 ) -> None:
-    # Replace only external signature verification; exercise Marina's real auth
+    # Replace only external JWKS lookup; exercise Marina's real CF Access auth
     # middleware and mutation routes with a remote peer and distinct identities.
-    def verify_assertion(assertion: str, *_args: object, **_kwargs: object) -> dict[str, str]:
-        return {"email": assertion}
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    fake_jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=public_key))
+    team_domain = "test.cloudflareaccess.com"
+    audience = "test-audience"
+    real_build_policy = build_policy
+    monkeypatch.setattr(
+        "marina.server.build_policy",
+        lambda cf_access=None: real_build_policy(cf_access, cf_jwks_client=fake_jwks),
+    )
 
-    monkeypatch.setattr("google.oauth2.id_token.verify_token", verify_assertion)
+    def cf_headers(email: str) -> dict[str, str]:
+        now = int(time.time())
+        token = jwt.encode(
+            {"iss": f"https://{team_domain}", "aud": [audience], "iat": now, "exp": now + 300, "email": email},
+            private_key,
+            algorithm="RS256",
+        )
+        return {CF_ACCESS_JWT_ASSERTION_HEADER: token}
+
     with isolated_database(database_url) as local_url:
         database = UrlDatabase(local_url)
         store = AppletStore(database)
@@ -1014,7 +1035,7 @@ def test_authenticated_users_share_applet_lifecycle(
         store.migrate()
         config = MarinaConfig(
             data_root=str(tmp_path / "data"),
-            iap_audience="test-audience",
+            cf_access=CfAccessConfig(team_domain=team_domain, audience=audience),
             database=database,
             applet_operators=frozenset({"first@example"}),
         )
@@ -1027,8 +1048,8 @@ def test_authenticated_users_share_applet_lifecycle(
         package = package_applet(source)
         applet_id = str(uuid.uuid4())
         endpoint = f"/api/marina/applets/{applet_id}"
-        first = {"x-goog-iap-jwt-assertion": "first@example"}
-        second = {"x-goog-iap-jwt-assertion": "second@example"}
+        first = cf_headers("first@example")
+        second = cf_headers("second@example")
         created = client.post(endpoint, params={"base_version": 0}, headers=first, content=package)
         assert created.status_code == 201, created.text
         updated = client.post(endpoint, params={"base_version": 1}, headers=second, content=package)
@@ -1061,6 +1082,51 @@ def test_authenticated_users_share_applet_lifecycle(
         assert client.delete(endpoint, headers=second).status_code == 204
         assert store.active_applets() == []
         store.engine.dispose()
+
+
+def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path: Path, database_url: str) -> None:
+    with isolated_database(database_url) as local_url:
+        _, store = applet_client_and_store(tmp_path, local_url)
+        config = MarinaConfig(
+            data_root=str(tmp_path / "data"),
+            database=store.database,
+            canonical_origin="https://marina.example",
+            applet_origin="https://applets.example",
+        )
+        package = read_applet_package(package_applet(DEMO_APPLET))
+        first = store.publish(package, "publisher")
+        updated = replace(package.manifest, title="Apps & Tools", description="Compare <draft> & final")
+        second = store.publish(replace(package, manifest=updated), "publisher", first.applet_id, 1)
+        store.rollback(first.applet_id, 1, 2)
+
+        with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
+            feed = client.get("/rss.xml")
+            assert feed.headers["content-type"].split(";")[0] == "application/rss+xml"
+            assert feed.headers["cache-control"] == "private, no-store"
+            rss = ET.fromstring(feed.content)
+            assert rss.attrib["version"] == "2.0"
+            assert rss.findtext("channel/link") == "https://marina.example/"
+            newer, older = rss.findall("channel/item")
+            assert [item.findtext("link") for item in (newer, older)] == [
+                "https://applets.example" + second.path,
+                "https://applets.example" + first.path,
+            ]
+            assert newer.findtext("title") == "Apps & Tools (v2)"
+            assert html.unescape(newer.findtext("description", "")) == updated.description
+            assert older.findtext("title") == f"{package.manifest.title} (v1)"
+            assert newer.findtext("guid") != older.findtext("guid")
+            published_at = store.versions(first.applet_id)[0].published_at
+            assert parsedate_to_datetime(newer.findtext("pubDate", "")) == published_at.replace(microsecond=0)
+            store.archive(first.applet_id)
+            assert ET.fromstring(client.get("/rss.xml").content).findall("channel/item") == []
+
+        store.close()
+
+
+def test_app_release_feed_requires_authentication(tmp_path: Path) -> None:
+    config = MarinaConfig(data_root=str(tmp_path / "data"))
+    with TestClient(create_app(config), client=("10.0.0.7", 40000)) as remote:
+        assert remote.get("/rss.xml").status_code == 401
 
 
 def test_publish_rejects_archive_escape(tmp_path: Path, database_url: str) -> None:
@@ -1315,6 +1381,30 @@ def test_release_dry_run_reports_checks_and_runtime_omissions() -> None:
         "migration_execution",
         "browser",
     ]
+
+
+@pytest.mark.parametrize("release_checkout", ["build"], indirect=True)
+def test_release_build_can_require_publish_only_inputs(release_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    build_script = release_checkout / "build.py"
+    build_script.write_text(
+        "import os\n"
+        "if os.environ.get('MARINA_PRODUCTION_RELEASE') == '1':\n"
+        "    raise SystemExit(12)\n" + build_script.read_text()
+    )
+
+    def http_request(*_args: object, **_kwargs: object) -> RequestsResponse:
+        pytest.fail("An incomplete package must be rejected before upload")
+
+    monkeypatch.setattr("marina.client.requests.request", http_request)
+    runner = CliRunner()
+    args = ["release", str(release_checkout), "--json"]
+    dry_run = runner.invoke(cli, [*args, "--dry-run"])
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "dist/index.html" in json.loads(dry_run.output)["files"]
+
+    publishing = runner.invoke(cli, [*args, "--allow-dirty", "--base-version", "7"])
+    assert publishing.exit_code == 1
+    assert "exit status 12" in publishing.output
 
 
 def test_release_cli_sends_public_mode(release_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:

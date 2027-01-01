@@ -12,7 +12,8 @@ empty submission.
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.spec import Compare, StdioSpec
@@ -45,6 +46,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
     SOLUTION_COMMAND,
     case_files,
+    cases_from_lists,
     hidden_case_rejection,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
@@ -161,7 +163,7 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
         return Rejected(ConvertStatus.NULL_GRADER, "At least one aligned input/output case is required")
     if not all(isinstance(value, str) for value in [*inputs, *outputs]):
         return Rejected(ConvertStatus.NULL_GRADER, "Inputs and outputs must be strings")
-    cases = case_files(inputs, outputs)
+    cases = cases_from_lists(inputs, outputs)
     instruction = task.text(INSTRUCTION)
     rejection = hidden_case_rejection(cases, instruction)
     if rejection is not None:
@@ -172,7 +174,7 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
         dockerfile=task.text(DOCKERFILE),
         tags=("code", "competitive-programming", "stdio", "nemotron"),
         language="python",
-        data_files=cases,
+        data_files=case_files(cases),
     )
 
 
@@ -230,7 +232,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
                 tags=("agentic", "multi-turn", "language:python"),
-                count=8728,
                 notes="Hidden test_data.json, only the first case is shown. Exact-line compare; fine.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
@@ -249,7 +250,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
                 tags=("agentic", "multi-turn", "language:python"),
-                count=10000,
                 notes=(
                     "Keep rows with at least 5 test files; drop the zero-test fallback (currently full "
                     "credit for not crashing)."
@@ -272,7 +272,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
                 tags=("agentic", "multi-turn", "language:python"),
-                count=15713,
                 notes="50 hidden stdin/stdout cases per task. Best competitive source in the corpus.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
@@ -282,7 +281,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "laion__exp_rpt_taco-v2",
             convert_taco_task,
             TACO_RUBRIC,
-            version="2",
+            # Version 3 is the unchecked atlas-env-audit cohort; 4 adds the answer checks.
+            version="4",
             grader=None,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -293,10 +293,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="stdin-stdout",
                 tags=("agentic", "multi-turn", "language:python"),
-                count=10000,
                 notes=(
-                    "Hidden cases plus oracle. Filter to tasks with at least 5 cases and add tolerance-"
-                    "aware compare where the prompt promises one."
+                    "The converter requires an oracle and at least five hidden cases. It reads numeric error limits "
+                    "and checks prompt examples against matching cases. It defers tasks when it detects a choice "
+                    "of outputs, including a choice of letter case."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),

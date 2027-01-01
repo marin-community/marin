@@ -47,32 +47,79 @@ torch, not much interesting here given jetstream. focused on batch inference I t
 
 ### Service Architecture
 The inference server is built around a `GenerationService` that encapsulates:
-- Model loading and initialization via `HFCheckpointConverter`
+- Model loading and initialization via `HfLmCheckpointConverter`
 - Tokenizer management
 - JAX device mesh configuration via `TrainerConfig`
 - KV cache management via `PageTable` and `KvPageCache`
 - Generation loop orchestration via `JitScheduler` and `DecodeState`
 - Sampling via `Sampler`
 
+### Paged KV attention
+
+Use `levanter.layers.paged_attention.ragged_paged_attention_append` to write new keys
+and values and attend to the updated cache. Omit the keys and values to attend
+to an already populated cache. The operation takes the scheduler's
+`PageBatchInfo` and returns attention output and the resulting cache.
+
+TPU v5p and v6e use RPA v3 by default for BF16 queries and cache pages with
+128-wide heads, 128-token pages, and a static attention scale. Select
+`tpu_rpa_v3` to request the same kernel explicitly.
+
+Set a maximum fused query width to enable fused writes. The new positions
+must form a contiguous suffix in private writable pages for each sequence.
+The separate write path uses the scheduler's explicit destinations.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
-- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, `seed` parameters
+- **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
 - **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
 - **Error Handling**: Proper HTTP status codes and error messages
 
-### Exact-token gRPC generation
+### vLLM gRPC generation
 
-Set `InferenceServerConfig.grpc_port` to enable a plaintext gRPC listener on the
-configured serving host. The unary `levanter.inference.v1.Inference/Generate`
-RPC takes prompt token IDs and returns each choice's generated token IDs and
-log probabilities. HTTP and gRPC reject empty and over-limit prompts before
-shared batching. Exact-token requests default to temperature 1 and
-top-p 1, and draw a seed when the caller omits it. Both listeners submit to the
-same inference queue.
-Run the gRPC listener on the private rollout network.
+Set `InferenceServerConfig.grpc_port` to serve the
+[vLLM Rust inference protocol](https://github.com/marin-community/vllm/blob/ea031fb0a6d6d7c75c2273dc1c59813a29633278/rust/proto/inference.proto)
+on the configured host. Keep this plaintext listener on a private network.
+The service shares the OpenAI inference queue. It uses the `vllm.Inference`
+RPCs, which differ from the Python SMG service.
 
-The schema at `lib/levanter/src/levanter/inference/inference.proto` defines the
-request and response. Generate Python bindings from the repo root after editing it.
+Use `Generate` for one sequence. For multiple choices, set
+`sampling.num_sequences` and use `GenerateStream`. It returns one completed
+sequence per message in choice order after the batch finishes. Only the first
+message carries `prompt_info`.
+
+```python
+from levanter.inference import inference_pb2 as pb, inference_pb2_grpc
+
+stub = inference_pb2_grpc.InferenceStub(channel)
+result = stub.Generate(
+    pb.GenerateRequest(
+        token_ids=pb.TokenIds(ids=prompt_ids),
+        temperature=1.0,
+        sampling=pb.RandomSampling(top_p=1.0, seed=17),
+        stopping=pb.StoppingCriteria(max_new_tokens=128),
+        response=pb.ResponseOptions(output_text=False, output_token_ids=True, output_logprobs=True),
+        expected_logprob_mode=pb.LOGPROB_MODE_BEHAVIOR,
+    ),
+    timeout=30,
+)
+```
+
+Send either `text` or `token_ids`. Omitted temperature selects greedy decoding.
+The default output limit is 20 tokens. Seeds must fit an unsigned 32-bit key.
+Request token IDs and sampled log probabilities explicitly. The server omits
+ranks, candidate scores and finish metadata. A disconnected caller leaves
+its generation running.
+
+Levanter fields above tag 50000 carry rollout metadata. The server labels
+`outputs.logprobs` with the configured behavior or raw policy mode and rejects
+a mismatched `expected_logprob_mode`. Each `stopping.stop_token_ids` entry stops
+independently. Use `stopping.stop_sequences` for exact multi-token suffixes.
+The server returns `UNIMPLEMENTED` for unsupported features such as router
+capture, policy ID checks, structured decoding and prompt scoring.
+
+Regenerate the bindings from the repository root after editing the schema.
+Load only one set of `vllm` protobuf bindings in each Python process.
 
 ```sh
 uvx --from grpcio-tools==1.76.0 python -m grpc_tools.protoc \
@@ -80,31 +127,14 @@ uvx --from grpcio-tools==1.76.0 python -m grpc_tools.protoc \
   --grpc_python_out=lib/levanter/src lib/levanter/src/levanter/inference/inference.proto
 ```
 
-Set `expected_policy_id` to require the installed policy to match when the
-request enters generation. A mismatch returns `FAILED_PRECONDITION`.
-Each choice reports the serving `model_version` and includes `policy_id` when
-a policy ID is installed. A running server rejects reuse of an installed ID.
-
-Set `expected_logprob_mode` to require behavior or raw policy log probabilities.
-The response identifies the mode and fills the matching per-choice score field.
-
-To capture Snowball router replay, set `capture_router_replay`. Each choice then
-includes `router_replay`. Both fields use tag 50001 in their respective messages.
-The replay positions index the concatenated prompt and generated tokens. A
-route at position `i` was used to predict token `i + 1`. The validity mask
-marks positions actually processed by the model.
-Expert IDs are a row-major byte buffer of uint8 or little-endian uint16 values.
-Read the element width from `expert_id_dtype`.
-
-For long contexts or multiple choices, size the client's
-`grpc.max_receive_message_length` for the expected route payload. Packed expert
-IDs and the validity mask can exceed gRPC's default 4 MiB receive limit.
-
 ### Performance Considerations
 - **JIT Compilation**: Warmup generation on startup to trigger JIT compilation
 - **Memory Management**: Efficient KV cache page allocation and deallocation
 - **Batching**: Support for concurrent requests with `JitScheduler`
 - **Streaming**: Server-Sent Events (SSE) for real-time token streaming
+
+After the HTTP serving loop exits, shutdown gives the admission and generation workers a shared deadline. The default is 30 seconds and can be set with `InferenceServerConfig.shutdown_timeout`.
+If a worker is still active at the deadline, shutdown raises `TimeoutError`. If serving already failed, its exception propagates and the shutdown timeout is logged.
 
 ## File/Code References
 - `src/levanter/main/sample_lm.py`: `SampleLmConfig`, `_load_model`, `GenState`, `run_generation_loop`, `_one_round`, `extract_outputs`.
@@ -112,7 +142,7 @@ IDs and the validity mask can exceed gRPC's default 4 MiB receive limit.
 - `levanter.inference.page_table.PageTable`, `levanter.layers.kv_cache.KvPageCache`.
 - `levanter.layers.sampler.Sampler`.
 - `levanter.models.llama.LlamaLMHeadModel` and `levanter.models.lm_model.LmHeadModel`.
-- `levanter.compat.hf_checkpoints.HFCheckpointConverter`, `load_tokenizer`.
+- `levanter.compat.hf_checkpoints.HfLmCheckpointConverter`, `load_tokenizer`.
 - `levanter.trainer.TrainerConfig` and `levanter.utils.jax_utils.use_cpu_device`.
 
 ## Implementation Notes
@@ -147,6 +177,14 @@ position, or recomputing it.
 
 ## Strict Snowball policy replay
 
-Call `SnowballConfig.with_zero_kl_replay()` on the same model configuration for serving and learning. The qualified TPUv4 fixture uses a four-device explicit data mesh, four sequence slots of 256 positions, eight 128-token pages, FP32 weights and activations, and BF16 serving KV. Both layer scans set native matmul precision to `highest`. The profile fixes weighted and QK RMSNorm to `pallas_tpu` and rejects conflicting overrides. Set `InferenceEngineConfig.logprob_mode` to `LogprobMode.POLICY` and capture the served expert IDs for replay.
+Use `SnowballConfig.with_zero_kl_replay()` for both serving and teacher-forced
+scoring on the bounded TPUv4 fixture. Set `InferenceEngineConfig.logprob_mode`
+to `LogprobMode.POLICY` so temperature and top-p affect sampling only. Both
+paths use fixed projections, attention, RMSNorm and expert dispatch, with
+`highest` matmul precision in the transformer layers.
 
-With the same model snapshot and token history, the v4-8 regression requires each sampled-token log probability to match bitwise. This yields zero KL between the serving and replayed policies at that snapshot. The objective's KL penalty coefficient remains a separate setting. The 67B 64K serving configuration uses a different precision profile.
+The fixture uses four data shards, four slots of 256 tokens, eight replicated
+128-token BF16 KV pages, and FP32 weights and activations. The regression
+compares all 32 sampled-token log probabilities bitwise at one model snapshot
+with ordinary expert routing. It does not test captured routes, packed
+documents or the 64K profile. The learner's KL penalty is an independent setting.

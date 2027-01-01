@@ -46,12 +46,16 @@ advertised free capacity meets the gate. This mirrors the `availability:<variant
 constraints the scheduler already uses for reservations, but the `available:<token>` metric is
 *numeric* (a count), not a boolean.
 
+Among peers with enough GPUs, Iris prefers those with enough free or reclaimable CPU
+on GPU nodes. When all or none meet the CPU request, the usual GPU ranking applies.
+Iris prefers idle GPUs, then the tightest GPU fit. The ledger reserves only GPUs, so
+multiple jobs can see the same CPU headroom between heartbeats.
+
 A peer reports the resources available per band: alongside `amounts` it reports `held_by_band`,
 what its *admitted* work holds at each priority band. A candidate's effective capacity on a
 backend is that backend's free amount plus everything held **below** its own band — the work
 the peer's scheduler would preempt to admit the job. Placement spends idle capacity first,
-reclaims from the lowest-priority band upward, and prefers a peer that needs no preemption at
-all. A peer that reports no band split
+then reclaims from the lowest-priority band upward. A peer that reports no band split
 (a worker-daemon backend, or one predating the field) reclaims nothing and is gated on its free
 amount alone.
 
@@ -156,15 +160,14 @@ pod holding only S3 credentials.
 
 ## Storage credentials
 
-GCP task Pods use a platform service account. CoreWeave task Pods use the
-submitter's object-storage keys from the job's secret bundle:
+GCP task Pods use a platform service account. On the Marin hub, ordinary CoreWeave jobs receive temporary storage credentials.
 
 | Cluster | Task pods can read |
 | --- | --- |
-| `marin` (GCP) | `gs://` via the `iris-worker` service account |
-| `cw-*` (CoreWeave) | `s3://` via submitted personal CoreWeave credentials, delivered as files |
+| GCP worker | `gs://` via the `iris-worker` service account |
+| `cw-*` (CoreWeave) | `s3://` via controller-issued credentials, delivered as files |
 
-Federation forwards the job environment and secrets, including CoreWeave keys. It does not
+Federation forwards the job environment and secret files. It does not
 translate service-account identity or storage URLs. A CoreWeave job cannot use
 the GCP worker service account to read `gs://`; a GCP job accessing CoreWeave
 storage needs the object-storage keys and endpoint configuration. Keep artifacts

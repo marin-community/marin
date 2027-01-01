@@ -17,7 +17,7 @@ requires-python = ">=3.12"
 # opts uv into development wheels; `scripts/rust_mode.py dev` swaps the
 # [tool.uv.sources] entry below to the local rust/ tree so it builds from source.
 dependencies = [
-    "marin-dupekit-native>=0.1.14.dev44059082845",
+    "marin-dupekit-native>=0.1.15.dev53054813967",
 ]
 
 [project.urls]
@@ -27,7 +27,7 @@ Issues = "https://github.com/marin-community/marin/issues"
 [dependency-groups]
 test = [
     "huggingface-hub",
-    "pyarrow>=23.0.0",
+    "pyarrow>=26.0.1",
     "pytest>=8.3.2",
     "pytest-timeout",
     # unified-unit runs pytest with `-n auto`; finelog's test group carries xdist too.

@@ -14,6 +14,8 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Re
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.kernels.logsumexp import batch_invariant_selected_logprobs
 from levanter.layers.attention import AttentionMask
+from levanter.layers.kv_cache import StackedKvPageCache
+from levanter.main.train_lm import preserve_hf_runtime_settings
 from levanter.layers.sampler import LogprobMode
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.testing.devices import use_cpu_devices
@@ -56,11 +58,32 @@ def test_strict_replay_rejects_mixed_norms_and_an_undersized_mesh():
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
         with pytest.raises(ValueError, match="RMSNorm"):
-            model.with_batch_invariant_rmsnorm("reference")
+            model.with_rmsnorm("reference")
         with pytest.raises(ValueError, match="four-device explicit data mesh"):
             InferenceEngine.from_model_with_config(model, tokenizer=None, config=_engine_config())
         with pytest.raises(ValueError, match="four-device explicit data mesh"):
             model.activations(hax.zeros((hax.Axis("position", 256),), dtype=jnp.int32), AttentionMask.causal())
+
+
+def test_reloaded_strict_profile_allocates_replicated_kv_and_requires_policy_scores():
+    requested = _strict_config()
+    reloaded = SnowballConfig.from_hf_config(requested.to_hf_config(requested.vocab_size))
+    cfg = preserve_hf_runtime_settings(reloaded, requested)
+    assert isinstance(cfg, SnowballConfig)
+    with use_cpu_devices(4), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
+        config = _engine_config()
+        with pytest.raises(ValueError, match="raw policy"):
+            InferenceEngine.from_model_with_config(
+                model, tokenizer=None, config=dataclasses.replace(config, logprob_mode=LogprobMode.BEHAVIOR)
+            )
+        engine = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config)
+        cache = engine.gen_state.cache
+        assert isinstance(cache, StackedKvPageCache)
+        pages = cache.kv_pages.array
+        assert pages.shape == (1, 8, 128, 2, 128)
+        assert pages.dtype == jnp.bfloat16
+        assert pages.sharding.is_fully_replicated
 
 
 @pytest.mark.tpu
@@ -95,33 +118,27 @@ def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
             tokenizer=None,
             config=_engine_config(),
         )
-        result = engine.generate(requests, capture_routes=True)
-        assert result.logprobs is not None and result.expert_routes is not None
+        result = engine.generate(requests)
+        assert result.logprobs is not None
         tokens = np.zeros((4, 256), dtype=np.int32)
-        valid = np.zeros_like(tokens, dtype=np.bool_)
-        experts = np.zeros((cfg.num_layers, 4, 256, cfg.num_experts_per_token), dtype=np.int32)
-        for row, (prompt, generated, capture) in enumerate(
-            zip(prompts, result.tokens, result.expert_routes, strict=True)
-        ):
+        for row, (prompt, generated) in enumerate(zip(prompts, result.tokens, strict=True)):
             assert len(generated) == n_generated
             full = prompt + generated
             tokens[row, : len(full)] = full
-            valid[row, : len(full)] = capture.valid
-            experts[:, row, : len(full)] = capture.expert_ids
-        tokens = hax.named(jnp.asarray(tokens), ("batch", "position"))
-        routes = model.prepare_route_replay(experts, hax.named(jnp.asarray(valid), tokens.axes))
 
         @jax.jit
-        def replay_scores(current, tokens, routes):
-            hidden, _, _ = current._activations(tokens, False, AttentionMask.causal(), route_replay=routes)
+        def replay_scores(current, tokens):
+            hidden = current.activations(tokens, AttentionMask.causal())
             logits = current.project_logits(hidden).array.astype(jnp.float32)
             targets = jnp.roll(tokens.array, -1, axis=-1)
             return batch_invariant_selected_logprobs(logits, targets)
 
-        scores = np.asarray(replay_scores(model, tokens, routes))
+        tokens = hax.named(jnp.asarray(tokens), ("batch", "position"))
+        scores = np.asarray(replay_scores(model, tokens))
 
     for row, (prompt, generated, served) in enumerate(zip(prompts, result.tokens, result.logprobs, strict=True)):
         positions = np.arange(len(prompt) - 1, len(prompt) + len(generated) - 1)
+        assert np.all(np.isfinite(served))
         np.testing.assert_array_equal(
             scores[row, positions].view(np.uint32), np.asarray(served, np.float32).view(np.uint32)
         )

@@ -12,7 +12,10 @@ from typing import Any
 
 import httpx
 import openai
+from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
+from shellbox.machine import Machine as ShellboxMachine
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
@@ -31,7 +34,6 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import (
     GradedRollout,
-    MachineRuntimeSpec,
     Model,
     ModelRequest,
     ModelTurn,
@@ -79,13 +81,11 @@ def arithmetic_task(**update) -> TaskSpec:
 def machine_runtime(**overrides) -> MachineRuntimeSpec:
     return MachineRuntimeSpec.model_validate(
         {
-            "backend": "local",
             "network": NetworkPolicy.DENY,
             "cpus": None,
             "memory_mb": None,
             "storage_mb": None,
             "gpus": 0,
-            "user": None,
             "startup_timeout": None,
             "cleanup_timeout": None,
             **overrides,
@@ -142,14 +142,14 @@ class ModelEngine:
     def check(self, spec: TaskRolloutSpec) -> None:
         self.engine.check(spec)
 
-    async def run_task(self, spec: TaskRolloutSpec, run_id: str | None = None) -> GradedRollout:
-        return await self.engine.run_task(spec, self.model, run_id=run_id)
+    async def run_task(self, spec: TaskRolloutSpec, rollout_id: str | None = None) -> GradedRollout:
+        return await self.engine.run_task(spec, self.model, rollout_id=rollout_id)
 
 
 def engine(model, machine_factories=None, *, harnesses=None, observer=None) -> ModelEngine:
     """Run ``model.complete`` with a shell harness under ``SHELL``, unless ``harnesses`` replaces it."""
     rollout_engine = RolloutEngine(
-        {} if machine_factories is None else machine_factories,
+        ShellboxContext(() if machine_factories is None else machine_factories.values()),
         {SHELL: ShellHarness(command_timeout=None), **({} if harnesses is None else harnesses)},
         observer=observer,
     )
@@ -221,7 +221,7 @@ def without_stream(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 @dataclass
-class ReplayMachine:
+class ReplayMachine(ShellboxMachine):
     """A task machine that answers each command with the next recorded result, and records commands and uploads.
 
     A command exchange has the script that the recorded agent ran inside ``wrapper`` as ``command``, any of

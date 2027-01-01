@@ -56,6 +56,7 @@ class GrugModelProvider(GPTModelProvider):
     grug_sconv_sites: tuple[str, ...] = ()
     grug_hero: bool = False
     grug_checkpoint_cpu_offload: bool = False
+    grug_bounded_sliding_attention: bool = False
     grug_batch_invariant_experts: bool = False
 
     def provide(self, pre_process=None, post_process=None, vp_stage=None) -> GrugGPTModel:
@@ -80,6 +81,22 @@ class GrugModelProvider(GPTModelProvider):
                 raise ValueError("Grug stored, local, and global KV head counts must divide evenly over TP")
         if self.grug_hero and self.moe_shared_expert_overlap:
             raise ValueError("Hero shared experts require moe_shared_expert_overlap=False")
+        if self.grug_bounded_sliding_attention and (
+            not self.grug_hero
+            or self.context_parallel_size != 4
+            or self.tensor_model_parallel_size != 1
+            or not self.bf16
+            or self.fp8
+            or self.window_size != (2047, 0)
+            or self.attention_dropout
+            or self.softmax_type != "vanilla"
+            or self.qk_clip
+            or self.log_max_attention_logit
+        ):
+            raise ValueError(
+                "Bounded sliding attention requires BF16 Hero CP4 TP1, a 2048-token causal window, "
+                "plain softmax, zero dropout and no attention logit tracking or clipping"
+            )
         if self.grug_sconv_sites and self.mlp_chunks_for_training != 1:
             raise ValueError("ShortConv requires an unchunked MLP sequence")
         long_flags = grug_long_layer_flags(self.num_layers, self.grug_global_every)

@@ -3,9 +3,8 @@
 
 """Finelog-backed API for the Zephyr Marina app.
 
-Finelog is the stats endpoint named by ``ZEPHYR_FINELOG_URL`` (with
-``ZEPHYR_IAP_CLUSTER`` for IAP credentials), or else the ``finelog-marin`` VM
-found through GCE and reached by internal IP. The app only reads Finelog.
+Finelog is the stats endpoint named by ``ZEPHYR_FINELOG_URL`` or ``MARINA_FINELOG_URL``,
+authenticated with optional Ed25519 JWTs. The app only reads Finelog.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import threading
 import time
 from collections.abc import Callable
@@ -26,9 +24,7 @@ from fastapi import FastAPI, HTTPException, Query
 from finelog.client import LogClient
 from finelog.types import is_retryable_error
 from marina.apps import RegisteredApi, Services, registered_api
-from marina.discovery import resolve_internal_ip
-from rigging.connect import IapAuth
-from rigging.credentials import iap_provider_for
+from marina.finelog_auth import finelog_jwt_interceptors, finelog_url_from_env
 
 REDUCER_PAGE_SIZE = 20
 EXECUTION_LIMIT = 100
@@ -109,10 +105,6 @@ MAX(payload_bytes) AS max_bytes FROM snapshots WHERE sample_rank = 1"""
 
 logger = logging.getLogger(__name__)
 
-PROJECT = os.environ.get("ZEPHYR_GCP_PROJECT", "hai-gcp-models")
-ZONE = os.environ.get("ZEPHYR_GCP_ZONE", "us-central1-a")
-FINELOG_FILTER = "name = finelog-marin"
-FINELOG_PORT = 10001
 QUERY_TIMEOUT_MS = 12_000
 MAX_ROWS = 20_000
 NAMESPACE_CACHE_TTL = 60.0
@@ -139,41 +131,30 @@ class ExecutionRecord:
 
 
 class _Finelog:
-    """Process-wide Finelog client with GCE-backed endpoint resolution."""
+    """Process-wide Finelog client targeting ``ZEPHYR_FINELOG_URL`` or ``MARINA_FINELOG_URL``."""
 
-    def __init__(self, *, url: str | None, iap_cluster: str | None) -> None:
-        self._url = url
+    def __init__(
+        self,
+        *,
+        url: str | None,
+        jwt_interceptors: tuple = (),
+    ) -> None:
         self._lock = threading.Lock()
-        self._source = ""
+        self._source = url or ""
         self._namespaces: list[str] = []
         self._namespaces_at = 0.0
-        interceptors = tuple(IapAuth(iap_provider_for(iap_cluster)).interceptors()) if iap_cluster else ()
-        self._client = LogClient.connect(
-            url or FINELOG_FILTER,
-            resolver=self._resolve,
-            timeout_ms=QUERY_TIMEOUT_MS,
-            interceptors=interceptors,
+        self._client = (
+            LogClient.connect(url, timeout_ms=QUERY_TIMEOUT_MS, interceptors=jwt_interceptors) if url else None
         )
 
     @property
     def source(self) -> str:
         return self._source
 
-    def _resolve(self, _endpoint: str) -> str:
-        url = self._url
-        if url:
-            source = url
-            address = url
-        else:
-            ip = resolve_internal_ip(PROJECT, ZONE, FINELOG_FILTER, timeout=5.0)
-            source = f"finelog-marin internal {ip}:{FINELOG_PORT}"
-            address = f"http://{ip}:{FINELOG_PORT}"
-        with self._lock:
-            self._source = source
-        return address
-
     def _call[Result](self, operation: Callable[[LogClient], Result]) -> Result:
         """Retry one idempotent read after LogClient invalidates its transport."""
+        if self._client is None:
+            raise RuntimeError("Finelog URL is not configured; set ZEPHYR_FINELOG_URL or MARINA_FINELOG_URL")
         for attempt in range(2):
             try:
                 return operation(self._client)
@@ -267,8 +248,8 @@ def _execution_window_start(record: ExecutionRecord) -> datetime:
 def create_api(_services: Services) -> RegisteredApi:
     api = FastAPI()
     finelog = _Finelog(
-        url=os.environ.get("ZEPHYR_FINELOG_URL"),
-        iap_cluster=os.environ.get("ZEPHYR_IAP_CLUSTER"),
+        url=finelog_url_from_env("ZEPHYR_FINELOG_URL"),
+        jwt_interceptors=finelog_jwt_interceptors(),
     )
 
     def unavailable(error: Exception) -> HTTPException:

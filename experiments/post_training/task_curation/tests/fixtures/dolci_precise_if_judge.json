@@ -1,0 +1,29 @@
+{
+  "mode": "judge",
+  "model": "MiniMaxAI/MiniMax-M3-MXFP8",
+  "rubric": "checklist",
+  "criteria": [
+    "The candidate answers the user's complete request substantively and accurately and satisfies every explicit content, language, formatting and counting constraint in the original user message. Do not infer missing requirements or relax conflicting instructions. If any required condition is unmet, score zero. Evaluate only the candidate's final answer."
+  ],
+  "context": "conversation.json",
+  "question": "Evaluate the candidate as the next assistant response to the original user message.",
+  "exact_gate": false,
+  "temperature": 0.7,
+  "max_completion_tokens": 2048,
+  "chat_template_kwargs": {"thinking_mode": "adaptive"},
+  "request_timeout": 300,
+  "transport_attempts": 6,
+  "transport_budget": 1800,
+  "parse_attempts": 1,
+  "label_scan": "whole",
+  "label_case": "sensitive",
+  "strip_reasoning_blocks": true,
+  "strip_candidate_reasoning_blocks": true,
+  "system_prompt": "",
+  "prompt_template": "",
+  "label_scores": {},
+  "completion_policy": "completed_text",
+  "api": "chat_completions",
+  "context_char_limit": 60000,
+  "max_turns": 1
+}

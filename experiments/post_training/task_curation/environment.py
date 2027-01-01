@@ -9,8 +9,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
-from shellbox.backends.local.machine import SYSTEM_DIRECTORIES
-from taskcompendium.models import DOCKER_IMAGE_PATTERN
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 
 PINNED_IMAGE = re.compile(DOCKER_IMAGE_PATTERN)
 REQUIREMENT_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
@@ -80,10 +79,6 @@ def _under_another(path: str, paths: Iterable[str]) -> bool:
     return any(other != path and PurePosixPath(path).is_relative_to(other) for other in paths)
 
 
-def _within_system_directories(path: str) -> bool:
-    return any(PurePosixPath(path).is_relative_to(directory) for directory in SYSTEM_DIRECTORIES)
-
-
 @dataclass(frozen=True)
 class Environment:
     """What a grader machine must provide; the build resolves it and the pipeline decides where to run it.
@@ -91,10 +86,9 @@ class Environment:
     ``requirements`` are the direct Python requirements, each an exact ``name==version`` pin or a direct
     URL requirement whose URL names a commit; the build compiles them to a hash lock. ``apt`` names
     Debian packages. ``files`` places pinned archive members at absolute paths: the same path in a built
-    image and in the worker, where bubblewrap binds each read-only, so a path cannot lie under the host
-    system directories (``/usr``, ``/etc`` and the rest of ``SYSTEM_DIRECTORIES``), which are
-    already bound read-only. ``env`` sets environment variables for graders in both placements. ``image``
-    is a digest-pinned image used as-is and excludes every other field. ``dockerfile`` is a checked-in,
+    image and in the worker, where Shellbox mounts it read-only. ``env`` sets environment variables
+    for graders in both placements. ``image`` is a digest-pinned image used as-is and excludes every
+    other field. ``dockerfile`` is a checked-in,
     self-contained Dockerfile fragment that installs a toolchain the packages cannot provide, such as
     Lean and Mathlib; the environment's image build runs it after the apt step. It may use only
     ``FRAGMENT_INSTRUCTIONS``.
@@ -106,12 +100,33 @@ class Environment:
     env: Mapping[str, str] = field(default_factory=dict)
     image: str | None = None
     dockerfile: Path | None = None
+    context_files: Mapping[str, Path] = field(default_factory=dict)
+    """Checked-in files placed at absolute paths in a built image's build context."""
+    base_image: str | None = None
+    """Frozen base image for a built recipe; ``None`` uses the pinned iris-task base."""
+    wheelhouse: str | None = None
+    """Absolute path of an offline Python wheel cache to build from the lock, when declared."""
+    exclude_newer: str | None = None
+    """Optional per-recipe uv release cutoff; ``None`` uses the build default."""
+    exclude_newer_package: Mapping[str, str] = field(default_factory=dict)
+    """Upload-date cutoffs that override the recipe cutoff for individual packages."""
 
     def __post_init__(self) -> None:
         if self.image is not None:
             if PINNED_IMAGE.fullmatch(self.image) is None:
                 raise ValueError(f"An environment image must be pinned by digest: {self.image}")
-            if self.requirements or self.apt or self.files or self.env or self.dockerfile is not None:
+            if (
+                self.requirements
+                or self.apt
+                or self.files
+                or self.context_files
+                or self.env
+                or self.dockerfile is not None
+                or self.base_image is not None
+                or self.wheelhouse is not None
+                or self.exclude_newer is not None
+                or self.exclude_newer_package
+            ):
                 raise ValueError(
                     "An environment image is used as-is; declare no requirements, apt, files, env or dockerfile:"
                     f" {self.image}"
@@ -128,15 +143,22 @@ class Environment:
         invalid = [package for package in self.apt if APT_PACKAGE.fullmatch(package) is None]
         if invalid:
             raise ValueError(f"apt entries must be Debian package names: {invalid}")
-        misplaced = [path for path in self.files if _relative_or_escaping(path)]
+        all_paths = {**self.files, **self.context_files}
+        misplaced = [path for path in all_paths if _relative_or_escaping(path)]
         if misplaced:
             raise ValueError(f"files are placed at absolute paths: {misplaced}")
-        system = [path for path in self.files if _within_system_directories(path)]
-        if system:
-            raise ValueError(f"files cannot be placed under the worker's read-only system directories: {system}")
-        nested = [path for path in self.files if _under_another(path, self.files)]
+        nested = [path for path in all_paths if _under_another(path, all_paths)]
         if nested:
             raise ValueError(f"files cannot be placed inside another placed file; the worker mounts each one: {nested}")
+        missing_context = [str(source) for source in self.context_files.values() if not source.is_file()]
+        if missing_context:
+            raise ValueError(f"context files must be checked-in regular files: {missing_context}")
+        if self.base_image is not None and (not self.base_image or self.base_image != self.base_image.strip()):
+            raise ValueError(f"A base image must be a nonempty reference: {self.base_image!r}")
+        if self.wheelhouse is not None and (
+            not self.wheelhouse.startswith("/") or ".." in PurePosixPath(self.wheelhouse).parts
+        ):
+            raise ValueError(f"A wheelhouse path must be an absolute normalized path: {self.wheelhouse!r}")
         invalid_names = [name for name in self.env if VARIABLE_NAME.fullmatch(name) is None]
         if invalid_names:
             raise ValueError(f"env names must be environment variable names: {invalid_names}")
@@ -156,11 +178,22 @@ def dockerfile_instructions(text: str) -> list[str]:
     return [line.split(maxsplit=1)[0].upper() for line in dockerfile_lines(text)]
 
 
+HEREDOC = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+"""A Dockerfile heredoc marker with its optional strip-tabs flag and delimiter."""
+
+
 def dockerfile_lines(dockerfile: str) -> list[str]:
-    """Recipe lines with backslash continuations joined, comments and blanks dropped."""
+    """Recipe lines with backslash continuations joined, comments, blanks and heredoc bodies dropped."""
     lines: list[str] = []
     buffer: str | None = None
+    heredocs: list[tuple[str, bool]] = []
     for raw in dockerfile.splitlines():
+        if heredocs:
+            delimiter, strip_tabs = heredocs[0]
+            candidate = raw.lstrip("\t") if strip_tabs else raw
+            if candidate == delimiter:
+                heredocs.pop(0)
+            continue
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -170,10 +203,16 @@ def dockerfile_lines(dockerfile: str) -> list[str]:
             buffer += line[:-1].rstrip() + " "
             continue
         buffer += line
-        lines.append(buffer.strip())
+        logical = buffer.strip()
+        lines.append(logical)
         buffer = None
+        for match in HEREDOC.finditer(logical):
+            delimiter = match.group(2) or match.group(3) or match.group(4)
+            heredocs.append((delimiter, match.group(1) == "-"))
     if buffer:
         raise ValueError("unterminated Dockerfile continuation")
+    if heredocs:
+        raise ValueError("unterminated Dockerfile heredoc")
     return lines
 
 
@@ -183,18 +222,27 @@ class Placement(StrEnum):
     IMAGE = "image"
     """A sandbox of the declared image."""
     BUILT_IMAGE = "built_image"
-    """A sandbox of the image built for a toolchain fragment or packages the worker image lacks."""
+    """A sandbox of the image built for a fragment, custom base, context files, wheelhouse, or apt packages the
+    worker image lacks."""
     WORKER = "worker"
     """A bubblewrap sandbox on the Zephyr worker, in a uv environment built from the lock."""
 
 
 def placement(environment: Environment) -> Placement:
-    """Use an explicit image, build for a toolchain or missing system packages, or prepare a lock in Local.
+    """Use an explicit image, build for a fragment, custom base, context files, wheelhouse, or missing system
+    packages, or prepare the rest of the environment in Local.
 
-    Local assumes the worker provides WORKER_IMAGE_APT; it does not probe the host.
+    Placed ``files`` ride along with a Local build, so they alone do not select a built image. Local assumes the
+    worker provides WORKER_IMAGE_APT; it does not probe the host.
     """
     if environment.image is not None:
         return Placement.IMAGE
-    if environment.dockerfile is not None or set(environment.apt) - WORKER_IMAGE_APT:
+    if (
+        environment.dockerfile is not None
+        or environment.context_files
+        or environment.base_image is not None
+        or environment.wheelhouse is not None
+        or set(environment.apt) - WORKER_IMAGE_APT
+    ):
         return Placement.BUILT_IMAGE
     return Placement.WORKER

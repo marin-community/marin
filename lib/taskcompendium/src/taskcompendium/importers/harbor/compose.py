@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from shellbox.requirements import SERVICE_NAME_PATTERN, EndpointRequirement, ReadinessRequirement, ServiceRequirement
 
 from taskcompendium.importers.harbor.config import McpServer, McpTransport, UnsupportedHarborFeature
 from taskcompendium.importers.harbor.sources import (
@@ -34,13 +35,7 @@ from taskcompendium.importers.harbor.sources import (
     Pin,
     lower_source,
 )
-from taskcompendium.models import (
-    SERVICE_NAME_PATTERN,
-    EndpointRequirement,
-    ProviderRequirement,
-    ReadinessRequirement,
-    ServiceRequirement,
-)
+from taskcompendium.models import ProviderRequirement
 
 COMPOSE_FILENAMES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
 MAIN_SERVICE = "main"

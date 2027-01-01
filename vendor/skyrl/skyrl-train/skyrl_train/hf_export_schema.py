@@ -27,6 +27,7 @@ class HFExportStatus(StrEnum):
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
     COMPLETE = "complete"
+    FAILED = "failed"
 
 
 @dataclass(frozen=True)

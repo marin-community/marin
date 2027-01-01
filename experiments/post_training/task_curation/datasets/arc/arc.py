@@ -27,6 +27,7 @@ from taskcompendium.models import (
     GraderMachine,
     PlainText,
     ResourceGroups,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -208,7 +209,14 @@ def convert_ultra_arc(row: RawRow, context: ConversionContext) -> NormalizedTask
     rejection = reference_rejection(mode, request.contract)
     if rejection is not None:
         return rejection
-    return blend_task(row, request, arc_package(mode, request.contract, context, answer_path=DEFAULT_OUTPUT))
+    # The source system prompt states its own answer form (fenced ```python code for inductive,
+    # an output grid for transductive); StatedFormat appends no competing instruction.
+    return blend_task(
+        row,
+        request,
+        arc_package(mode, request.contract, context, answer_path=DEFAULT_OUTPUT),
+        answer_format=StatedFormat(),
+    )
 
 
 def grid_text(grid: list[list[int]]) -> str:
@@ -260,7 +268,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="arc-agi",
                 tags=("agentic", "multi-turn", "language:python"),
-                count=10000,
                 notes="Agent writes a transform, graded on held-out grids. One of the best sources here.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
@@ -286,7 +293,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.TASKTROVE,
                 family="arc-agi",
                 tags=("agentic", "multi-turn"),
-                count=10000,
                 notes="Direct grid answer against gold. Subsample; the inductive variant is stronger.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),

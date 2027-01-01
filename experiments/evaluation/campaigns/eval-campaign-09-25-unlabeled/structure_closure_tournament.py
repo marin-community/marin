@@ -12,7 +12,6 @@ import importlib
 import json
 import logging
 import os
-import socket
 import sys
 import time
 import uuid
@@ -49,14 +48,18 @@ from marin.evaluation.runner import (
     EvaluationBatch,
     EvaluationIdentity,
     EvaluationOutcome,
-    LaunchProvenance,
 )
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from transformers import AutoTokenizer
 
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
-from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, _capability_origin, _git_sha, launch_group
+from experiments.evaluation.launch import (
+    EVALUATION_CONTROLLER_CLUSTER,
+    _capability_origin,
+    _launch_provenance,
+    launch_group,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +343,7 @@ def _batch(config_path: Path, modes: list[tuple[str, str]], cluster: str) -> Eva
         capability_origin=_capability_origin(cluster),
         api_model=canonical_served_name(model.name),
         evaluations=tuple(evaluations),
-        provenance=LaunchProvenance(git_sha=_git_sha(), launch_host=socket.gethostname()),
+        provenance=_launch_provenance(),
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
         source_model_config=ModelConfigRef.model_validate(asdict(model)),
     )

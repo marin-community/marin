@@ -77,7 +77,7 @@ class TrainLmOnPodConfig:
     output_path: str | None = None
     """Base output directory for the run. The checkpointer, HF export, and run id derive from it."""
     env_vars: dict[str, str] | None = None
-    """Environment variables to pass to the training task (e.g., WANDB_MODE, WANDB_API_KEY)."""
+    """Environment variables to pass to the training task (e.g., WANDB_MODE, WANDB_PROJECT)."""
     auto_build_caches: bool = False
     """Whether to allow Levanter to build dataset caches on the fly.
 
@@ -85,29 +85,6 @@ class TrainLmOnPodConfig:
     spending time (and money) building it during training. Override to True if
     you explicitly want cache construction.
     """
-
-
-@dataclass(frozen=True)
-class TrainDpoOnPodConfig:
-    """Configuration for DPO training on a pod."""
-
-    train_config: object
-    resources: ResourceConfig
-    output_path: str | None = None
-    """Base output directory for the run. The checkpointer, HF export, and run id derive from it."""
-    env_vars: dict[str, str] | None = None
-    """Environment variables to pass to the training task (e.g., WANDB_MODE, WANDB_API_KEY)."""
-    auto_build_caches: bool = False
-    """Whether to allow Levanter to build dataset caches on the fly.
-
-    Defaults to False so Marin jobs fail fast when a cache is missing instead of
-    spending time (and money) building it during training. Override to True if
-    you explicitly want cache construction.
-    """
-    auto_num_epochs: float | None = None
-    """When set, resolve num_train_steps from the concrete DPO train cache at launch time."""
-    auto_validation_runs: int | None = None
-    """When set, schedule this many validation passes including the initial and final evaluations."""
 
 
 DEFAULT_CHECKPOINTS_PATH = "checkpoints"

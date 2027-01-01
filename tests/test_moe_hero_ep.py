@@ -23,14 +23,13 @@ import numpy as np
 import optax
 import pytest
 from fray.cluster import ResourceConfig
-from haliax.jax_utils import device_kind, gpu_family
 from jax.sharding import AbstractMesh, AxisType, Mesh, NamedSharding, set_mesh, use_abstract_mesh
 from jax.sharding import PartitionSpec as P
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
 from levanter.checkpoint import CheckpointerConfig, discover_checkpoint_candidates, load_checkpoint, save_checkpoint
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask
 from levanter.grug.grug_moe import (
@@ -40,6 +39,7 @@ from levanter.grug.grug_moe import (
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
 )
+from levanter.kernels.device import device_kind, gpu_family
 from levanter.testing.devices import use_test_devices
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.trainer import TrainerConfig
@@ -57,9 +57,47 @@ from experiments.grug.moe_hero_ep.grugmuon_hero import (
     _zeropower_via_newtonschulz_local,
     _zeropower_via_newtonschulz_replicated,
 )
-from experiments.grug.moe_hero_ep.optimizer import ExpertNormalization, GrugMoeMuonHConfig, ScheduleExtension
+from experiments.grug.moe_hero_ep.optimizer import (
+    BankOptimizer,
+    ExpertNormalization,
+    GrugMoeMuonHConfig,
+    ScheduleExtension,
+)
 
 GPU_EXTRA_PYPROJECT = Path(__file__).resolve().parents[1] / "lib/marin/pyproject.toml"
+
+
+@pytest.mark.parametrize(
+    ("config", "bank_group"),
+    [(GrugMoeMuonHConfig(), "muonh"), (GrugMoeMuonHConfig(bank_optimizer=BankOptimizer.ADAM), "adam")],
+    ids=["default", "adam"],
+)
+def test_bank_optimizer_routes_only_scanned_experts(config, bank_group):
+    matrix = jnp.ones((4, 8))
+    bank = jnp.ones((2, 3, 4, 8))
+    params = {
+        "block": {
+            "expert_mlp": {"w_gate": bank, "w_up": bank, "w_down": bank},
+            "dense": matrix,
+            "gated_norm": {"weight": jnp.ones(4)},
+            "router": matrix,
+        },
+        "pipeline_block": {"expert_mlp": {"w_up": bank[0]}},
+        "output_proj": matrix,
+        "token_embed": matrix,
+    }
+
+    assert config.create_mask(params) == {
+        "block": {
+            "expert_mlp": {"w_gate": bank_group, "w_up": bank_group, "w_down": bank_group},
+            "dense": "muonh",
+            "gated_norm": {"weight": "muonh"},
+            "router": "adam",
+        },
+        "pipeline_block": {"expert_mlp": {"w_up": "muonh"}},
+        "output_proj": "adamh",
+        "token_embed": "adam",
+    }
 
 
 @pytest.mark.parametrize("normalization", tuple(ExpertNormalization))
@@ -373,7 +411,7 @@ def test_balance_attention_rows_spreads_long_documents_across_shards(context_siz
 
         def balance(select):
             batch = jax.device_put(
-                GrugLmExample(
+                LmExample(
                     tokens=jnp.asarray(tokens[select], dtype=jnp.int32),
                     loss_weight=jnp.asarray(loss_weight[select]),
                     attn_mask=AttentionMask.causal().with_segment_ids(jnp.asarray(segment_ids[select], dtype=jnp.int32)),
@@ -488,6 +526,7 @@ def _runtime_env_config(
         processes_per_task=processes_per_task,
         max_retries_failure=0,
         max_task_failures=10,
+        termination_grace_seconds=60,
     )
 
 
@@ -1688,7 +1727,7 @@ def test_a_clipping_run_restores_a_checkpoint_saved_without_clipping(tmp_path, m
     def large_gradients(current_params, batch, mp, z_loss):
         del batch, mp, z_loss
         grads = jax.tree.map(lambda p: jnp.full_like(p, 10.0), current_params)
-        return (jnp.array(0.0), {"qb_beta_per_layer": jnp.zeros((1, 1))}), grads
+        return (jnp.array(0.0), {"qb_beta_per_layer": jnp.zeros((cfg.num_layers, cfg.num_experts))}), grads
 
     monkeypatch.setattr(train, "_loss_and_grads", large_gradients)
 

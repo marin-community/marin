@@ -37,10 +37,9 @@ from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_named
+from levanter.data.text.examples import LmExample
 from levanter.eval import TaggedEvaluator, cb_tagged_evaluate
 from levanter.grug.sharding import compact_grug_mesh
-from levanter.models.lm_model import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.schedule import BatchSchedule
 from levanter.trainer import TrainerConfig
@@ -110,17 +109,17 @@ def build_train_dataset(
     max_seq_len: int,
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
-) -> MixtureDataset[GrugLmExample]:
+) -> MixtureDataset[LmExample]:
     return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
 
 
 def build_train_loader(
-    dataset: AsyncDataset[GrugLmExample],
+    dataset: AsyncDataset[LmExample],
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
     batch_pspec: P = P(("replica_dcn", "data")),
-) -> DataLoader[GrugLmExample]:
+) -> DataLoader[LmExample]:
     # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
     axis_resource = batch_pspec[0]
     return DataLoader(
@@ -139,7 +138,7 @@ def build_tagged_evaluator(
     max_seq_len: int,
     mesh: Mesh,
     eval_cfg: GrugEvalConfig,
-) -> TaggedEvaluator[LmExample | GrugLmExample, Transformer] | None:
+) -> TaggedEvaluator[LmExample, Transformer] | None:
     pos = Axis("position", max_seq_len)
     tagged_eval_sets = data_config.tagged_eval_sets(pos)
     if len(tagged_eval_sets) == 0:
@@ -156,12 +155,10 @@ def build_tagged_evaluator(
     eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(batch_axis_resource, None))
 
-    def eval_loss_fn(model: Transformer, batch: LmExample | GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
-        if isinstance(batch, LmExample):
-            batch = grug_lm_example_from_named(batch)
+    def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
         per_pos_loss = model.next_token_loss(
             batch.tokens,
-            batch.loss_weight,
+            loss_weight=None,
             mask=batch.attn_mask,
             reduction="none",
             logsumexp_weight=None,
@@ -229,7 +226,7 @@ def _make_mixture_stage_callback(train_dataset: MixtureDataset, batch_schedule: 
 def _build_backward_flow_graph(
     *,
     params: Transformer,
-    batch: GrugLmExample,
+    batch: LmExample,
     mp: jmp.Policy,
     z_loss_weight: float,
 ) -> BackwardFlowGraph:

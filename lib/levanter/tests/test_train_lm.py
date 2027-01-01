@@ -1,35 +1,50 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import datetime
 import json
 import math
 import os
+import shutil
 import tempfile
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import equinox as eqx
+import haliax as hax
 import jax
 import jax.numpy as jnp
 import jax.random as jrandom
+import numpy as np
 import pytest
+from huggingface_hub import constants as hub_constants
+from jax.sharding import AxisType, Mesh
 from transformers import AutoTokenizer
 from chex import assert_trees_all_close
 
 from haliax import Axis
-from haliax.quantization import QuantizationConfig
+from levanter.quantization import QuantizationConfig
 
+import levanter.main.eval_lm as eval_lm
 import levanter.main.train_lm as train_lm
 from levanter.testing import tiny_corpus
 from levanter.adaptor import LoraAdaptorConfig
-from levanter.checkpoint import CheckpointerConfig, latest_checkpoint_path
+from levanter.checkpoint import CheckpointerConfig, latest_checkpoint_path, load_checkpoint_metadata
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.distributed import DistributedConfig
+from levanter.layers.attention import AttentionBackend
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
+from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.optim.config import AdamConfig
+from levanter.tokenizers import load_tokenizer
 from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer_state import trainables_only
 from levanter.testing.helpers import arrays_only
+from levanter.utils.mesh import MeshConfig
 
 
 def _array_leaves(tree):
@@ -87,12 +102,13 @@ def test_train_lm(local_gpt2_tokenizer_path):
         assert tokenizer.apply_chat_template([{"role": "user", "content": "hello"}], tokenize=False) == "user:hello;"
 
 
-def test_train_lm_fp8():
+def test_train_lm_fp8(local_gpt2_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(
+                reference_checkpoint=None,
                 num_layers=2,
                 num_heads=2,
                 num_kv_heads=2,
@@ -115,12 +131,13 @@ def test_train_lm_fp8():
         _assert_training_recorded(tmpdir)
 
 
-def test_train_lm_with_lora_adapter():
+def test_train_lm_with_lora_adapter(local_gpt2_tokenizer_path):
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(
+                reference_checkpoint=None,
                 num_layers=2,
                 num_heads=2,
                 num_kv_heads=2,
@@ -179,7 +196,7 @@ def test_train_lm_direct_dataset():
         data = []
         for i in range(8):
             tokens = jnp.full((seq_len,), i % vocab_size, dtype=jnp.int32)
-            data.append(GrugLmExample.causal(tokens))
+            data.append(LmExample.causal(tokens))
         dataset = ListAsyncDataset(data)
 
         component = DirectDatasetComponent(datasets={"train": dataset})
@@ -188,6 +205,7 @@ def test_train_lm_direct_dataset():
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(
+                reference_checkpoint=None,
                 num_layers=2,
                 num_heads=2,
                 num_kv_heads=2,
@@ -207,6 +225,76 @@ def test_train_lm_direct_dataset():
         )
         train_lm.main(config)
         _assert_training_recorded(tmpdir)
+
+
+@pytest.mark.multidevice
+def test_train_lm_native_rounds_odd_vocab_for_tensor_parallelism_and_resumes(tmp_path):
+    if len(jax.devices()) != 4:
+        pytest.skip("Requires four devices for DP2/TP2 placement")
+
+    vocab_size = 31
+    seq_len = 16
+    examples = [LmExample.causal((jnp.arange(seq_len) + i) % vocab_size) for i in range(12)]
+    component = DirectDatasetComponent(datasets={"train": ListAsyncDataset(examples)})
+    config = train_lm.TrainLmConfig(
+        data=LmDataConfig(components={"direct": component}, vocab_size=vocab_size, tokenizer="passthrough"),
+        model=NativeLlamaLmConfig(
+            hidden_dim=16,
+            intermediate_dim=24,
+            num_layers=1,
+            num_heads=2,
+            num_kv_heads=2,
+            max_seq_len=seq_len,
+            attn_backend=AttentionBackend.VANILLA,
+        ),
+        trainer=train_lm.TrainerConfig(
+            id="native-odd-vocab",
+            num_train_steps=1,
+            train_batch_size=4,
+            mesh=MeshConfig(axes={"data": 2, "model": 2}),
+            tracker=JsonFileTrackerConfig(output_path=str(tmp_path)),
+            checkpointer=CheckpointerConfig(base_path=str(tmp_path / "checkpoints"), append_run_id_to_base_path=False),
+            require_accelerator=False,
+            distributed=DistributedConfig(initialize_jax_distributed=False),
+            log_dir=tmp_path / "logs",
+        ),
+    )
+    train_lm.main(config)
+    first = latest_checkpoint_path(tmp_path / "checkpoints")
+    metadata = load_checkpoint_metadata(first)
+    assert config.model.checkpoint_vocab_size(metadata) == 32
+    assert len(config.data.the_tokenizer) == vocab_size
+
+    resumed = dataclasses.replace(
+        config,
+        trainer=dataclasses.replace(
+            config.trainer, num_train_steps=2, load_checkpoint=True, load_checkpoint_path=first
+        ),
+    )
+    train_lm.main(resumed)
+    latest = latest_checkpoint_path(tmp_path / "checkpoints")
+    metadata_after_resume = load_checkpoint_metadata(latest)
+    assert metadata_after_resume["step"] == metadata["step"] + 1
+    assert config.model.checkpoint_vocab_size(metadata_after_resume) == 32
+    _assert_training_recorded(str(tmp_path))
+
+    eval_output = tmp_path / "evaluation"
+    eval_lm.main(
+        eval_lm.EvalLmConfig(
+            checkpoint_path=latest,
+            trainer=dataclasses.replace(
+                resumed.trainer,
+                tracker=JsonFileTrackerConfig(output_path=str(eval_output)),
+                max_eval_batches=1,
+            ),
+            data=resumed.data,
+            model=resumed.model,
+            max_eval_length=seq_len,
+            eval_on_train=True,
+        )
+    )
+    metrics = json.loads((eval_output / "eval_results.json").read_text())
+    assert math.isfinite(metrics["eval/loss"])
 
 
 def _frozen_lm_config(tmpdir, data_config, *, out, seed, init_from=None, ckpt_base=None):
@@ -229,7 +317,13 @@ def _frozen_lm_config(tmpdir, data_config, *, out, seed, init_from=None, ckpt_ba
     return train_lm.TrainLmConfig(
         data=data_config,
         model=train_lm.LlamaConfig(
-            num_layers=2, num_heads=2, num_kv_heads=2, max_seq_len=64, hidden_dim=32, attn_backend=None
+            reference_checkpoint=None,
+            num_layers=2,
+            num_heads=2,
+            num_kv_heads=2,
+            max_seq_len=64,
+            hidden_dim=32,
+            attn_backend=None,
         ),
         optimizer=AdamConfig(learning_rate=0.0),
         data_seed=0,
@@ -252,7 +346,34 @@ def _logged_loss(output_path: str) -> float:
         return json.load(f)["train/loss"]
 
 
-def test_train_lm_initialize_model_from_checkpoint():
+def test_train_lm_token_weighted_accumulation_matches_full_batch(tmp_path):
+    device_count = jax.device_count()
+    tokens = jnp.arange(64, dtype=jnp.int32)
+    # A last-position weight cannot supervise a next token, leaving the first microbatch fully masked.
+    last_position_only = jnp.zeros_like(tokens, dtype=jnp.float32).at[-1].set(1.0)
+    masked = LmExample(tokens, last_position_only)
+    # Two supervised microbatches with different total weight and different mean loss, so the batch
+    # total cannot cancel against a single nonzero microbatch weight.
+    lightly_supervised = LmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
+    supervised = LmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
+    examples = [masked, lightly_supervised, supervised]
+    dataset = ListAsyncDataset([example for example in examples for _ in range(device_count)])
+    component = DirectDatasetComponent(datasets={"train": dataset})
+    data = LmDataConfig(components={"direct": component}, vocab_size=128, tokenizer="passthrough", shuffle=False)
+
+    full_batch = str(tmp_path / "full_batch")
+    microbatched = str(tmp_path / "microbatched")
+    for output, parallelism, weighted in [(full_batch, len(examples), False), (microbatched, 1, True)]:
+        config = _frozen_lm_config(str(tmp_path), data, out=output, seed=0)
+        trainer = replace(
+            config.trainer, train_batch_size=len(examples) * device_count, per_device_parallelism=parallelism
+        )
+        train_lm.main(replace(config, trainer=trainer, token_weighted_accumulation=weighted))
+
+    assert _logged_loss(microbatched) == pytest.approx(_logged_loss(full_batch), abs=1e-4)
+
+
+def test_train_lm_initialize_model_from_checkpoint(local_gpt2_tokenizer_path):
     """initialize_model_from_checkpoint_path restores the model weights (fresh optimizer, step 0).
 
     Run once from scratch (seed 0) saving a checkpoint, then again initializing weights-only from it
@@ -261,7 +382,7 @@ def test_train_lm_initialize_model_from_checkpoint():
     logs a different loss, proving the assertion is sensitive to which weights the model started from.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
 
         ref_base = os.path.join(tmpdir, "ref_ckpts")
         out_ref = os.path.join(tmpdir, "ref")
@@ -282,10 +403,10 @@ def test_train_lm_initialize_model_from_checkpoint():
         assert abs(loss_ctrl - loss_ref) > 1e-4, "control run coincidentally matched; test is not sensitive"
 
 
-def test_train_lm_rejects_multiple_init_sources():
+def test_train_lm_rejects_multiple_init_sources(local_gpt2_tokenizer_path):
     """The three weight-init sources are mutually exclusive."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(num_layers=2, num_heads=2, num_kv_heads=2, max_seq_len=64, hidden_dim=32),
@@ -302,11 +423,11 @@ def test_train_lm_rejects_multiple_init_sources():
             train_lm.main(config)
 
 
-def test_train_lm_rejects_weights_only_init_with_trainer_initialize_from():
+def test_train_lm_rejects_weights_only_init_with_trainer_initialize_from(local_gpt2_tokenizer_path):
     """trainer.initialize_from is a full-state resume; combined with the weights-only field it would
     restore step > 0 and silently skip the weights-only init, so reject the combination."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir, tokenizer=local_gpt2_tokenizer_path)
         config = train_lm.TrainLmConfig(
             data=data_config,
             model=train_lm.LlamaConfig(num_layers=2, num_heads=2, num_kv_heads=2, max_seq_len=64, hidden_dim=32),
@@ -321,3 +442,95 @@ def test_train_lm_rejects_weights_only_init_with_trainer_initialize_from():
         )
         with pytest.raises(ValueError, match="trainer.initialize_from"):
             train_lm.main(config)
+
+
+def test_native_export_rejects_passthrough_tokenizer_before_training(tmp_path):
+    config = train_lm.TrainLmConfig(
+        data=LmDataConfig(tokenizer="passthrough", vocab_size=32),
+        model=NativeLlamaLmConfig(),
+        hf_save_path=str(tmp_path / "hf"),
+        trainer=train_lm.TrainerConfig(train_batch_size=1, num_train_steps=1),
+    )
+    with pytest.raises(ValueError, match="PassthroughTokenizer"):
+        train_lm.main(config)
+
+
+@pytest.mark.tpu
+@pytest.mark.parametrize("source", ["scratch", "hf_weights", "hf_config"])
+def test_native_train_lm_exports_local_hf_snapshot(tmp_path, local_gpt2_tokenizer_path, monkeypatch, source):
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+    tokenizer_id = f"fixture/{tmp_path.name}"
+
+    def stage_mirror(name, local_dir):
+        assert name == tokenizer_id
+        shutil.copytree(local_gpt2_tokenizer_path, local_dir, dirs_exist_ok=True)
+        return True
+
+    monkeypatch.setattr("levanter.tokenizers._stage_from_mirror", stage_mirror)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    training_tokenizer = load_tokenizer(tokenizer_id)
+    examples = [
+        LmExample.causal((jnp.arange(8, dtype=jnp.int32) + row) % 128) for row in range(2 * len(jax.devices()))
+    ]
+    data_config = LmDataConfig(
+        components={"direct": DirectDatasetComponent(datasets={"train": ListAsyncDataset(examples)})},
+        tokenizer=tokenizer_id,
+    )
+    config = train_lm.TrainLmConfig(
+        data=data_config,
+        model=NativeLlamaLmConfig(
+            reference_checkpoint=str(tmp_path / "no-reference-checkpoint"),
+            hidden_dim=16,
+            intermediate_dim=24,
+            num_layers=1,
+            num_heads=4,
+            num_kv_heads=2,
+            max_seq_len=8,
+            gradient_checkpointing=False,
+        ),
+        hf_save_path=str(tmp_path / "hf"),
+        hf_save_steps=1,
+        trainer=train_lm.TrainerConfig(
+            id="native-export",
+            num_train_steps=2,
+            train_batch_size=len(jax.devices()),
+            per_device_parallelism=-1,
+            max_eval_batches=1,
+            tracker=JsonFileTrackerConfig(output_path=str(tmp_path)),
+            checkpointer=CheckpointerConfig(base_path=str(tmp_path / "checkpoints")),
+            mesh=MeshConfig(param_mapping={}),
+            require_accelerator=False,
+            load_checkpoint=False,
+            distributed=DistributedConfig(initialize_jax_distributed=False),
+            log_dir=tmp_path / "logs",
+            log_jaxprs=False,
+            log_xla_hlo=False,
+        ),
+    )
+    if source != "scratch":
+        snapshot = tmp_path / "snapshot"
+        mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
+        with jax.set_mesh(mesh), hax.axis_mapping({}):
+            model = config.model.build(Axis("vocab", len(training_tokenizer)), key=jrandom.PRNGKey(12))
+            converter = config.model.hf_checkpoint_converter(tokenizer=training_tokenizer)
+            converter.for_export(reference_checkpoint=None).save_pretrained(model, str(snapshot))
+        (snapshot / "generation_config.json").write_text(json.dumps({"eos_token_id": [3, 7]}))
+
+        # A second lookup of the mutable branch would require Hub access.
+        (snapshot / DEFAULT_COMPLETE_MARKER).touch()
+        monkeypatch.setattr("levanter.model_cache.model_info", Mock(side_effect=[SimpleNamespace(sha="a" * 40)]))
+        monkeypatch.setattr("levanter.model_cache.marin_temp_bucket", lambda days, prefix: str(snapshot))
+        config = replace(config, initialize_from_hf="fixture/model@main", use_hf_model_config=source == "hf_config")
+
+    train_lm.main(config)
+    _assert_training_recorded(str(tmp_path))
+    exported = tmp_path / "hf" / "native-export" / "step-1"
+    metadata = json.loads((exported / "config.json").read_text())
+    assert metadata["num_key_value_heads"] == 2
+    assert list(exported.glob("*.safetensors"))
+    tokenizer = AutoTokenizer.from_pretrained(str(exported), local_files_only=True)
+    assert tokenizer.get_vocab() == training_tokenizer.get_vocab()
+    assert set(tokenizer.all_special_ids) == set(training_tokenizer.all_special_ids)
+    if source != "scratch":
+        generation = json.loads((exported / "generation_config.json").read_text())
+        assert generation["eos_token_id"] == [3, 7, training_tokenizer.eos_token_id]
