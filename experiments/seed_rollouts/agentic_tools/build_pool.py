@@ -19,7 +19,9 @@ import re
 import shutil
 import tempfile
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +110,29 @@ UPSTREAM: dict[str, tuple[str, str, str]] = {
 }
 
 HARNESS_CONVERSATIONAL = "conversational-tool-use"
+
+
+class SysBenchDefect(StrEnum):
+    """Why the #155 all-fail QC drop list retires a SysBench row."""
+
+    EXACT_DUPLICATE_TASK_SPEC = "exact_duplicate_task_spec"
+
+
+@dataclass(frozen=True)
+class SysBenchDrop:
+    """One dropped SysBench task and the kept representative it duplicates."""
+
+    duplicate_of: str
+    defect: SysBenchDefect
+
+
+SYSBENCH_DROPPED_TASKS: dict[str, SysBenchDrop] = {
+    "55453": SysBenchDrop("54265", SysBenchDefect.EXACT_DUPLICATE_TASK_SPEC),
+    "55230": SysBenchDrop("54753", SysBenchDefect.EXACT_DUPLICATE_TASK_SPEC),
+}
+"""SysBench task id suffix to typed drop (``allfail-qc/sysbench/atlas_duplicate_drop_ids.jsonl``)."""
+
+
 IMAGE_LITMUS = (
     "cr.hf.co/open-athena/seedtasks-envs@sha256:1250ffd9bb5121f91a80210430c4aa279bdd0c5d30405f598ab9d2cc4b795de7"
 )
@@ -663,18 +688,34 @@ def _scan_upstream(
         raise RuntimeError(f"No pool rows matched upstream {source}")
 
 
-def _write_parquet(path: Path, schema: pa.Schema, batches: Any, updates: dict[str, dict[str, Any]]) -> dict[str, int]:
+def _task_suffix(task_id: object) -> str:
+    return str(task_id).rsplit(":", 1)[-1]
+
+
+def _is_sysbench_drop(source: object, task_id: object) -> bool:
+    return source == SYSBENCH_SOURCE and _task_suffix(task_id) in SYSBENCH_DROPPED_TASKS
+
+
+def _write_parquet(
+    path: Path, schema: pa.Schema, batches: Any, updates: dict[str, dict[str, Any]]
+) -> tuple[dict[str, int], dict[str, int]]:
     counts: Counter[str] = Counter()
+    dropped: Counter[str] = Counter()
     with pq.ParquetWriter(path, schema, compression="zstd", use_dictionary=True) as writer:
         for batch in batches:
-            rows = batch.to_pylist()
-            for row in rows:
+            rows = []
+            for row in batch.to_pylist():
+                if _is_sysbench_drop(row["SOURCE"], row["TASK_ID"]):
+                    dropped[row["SOURCE"]] += 1
+                    continue
                 update = updates.get(row["POOL_TASK_KEY"])
                 if update:
                     row.update(update)
                     counts[row["SOURCE"]] += 1
-            writer.write_table(pa.Table.from_pylist(rows, schema=schema))
-    return dict(counts)
+                rows.append(row)
+            if rows:
+                writer.write_table(pa.Table.from_pylist(rows, schema=schema))
+    return dict(counts), dict(dropped)
 
 
 def _read_pool_index(
@@ -684,10 +725,12 @@ def _read_pool_index(
     dict[str, dict[str, list[str]]],
     dict[str, str],
     int,
+    dict[str, int],
 ]:
     hash_to_keys: dict[str, dict[str, list[str]]] = {source: {} for source in SOURCES}
     id_to_keys: dict[str, dict[str, list[str]]] = {source: {} for source in SOURCES}
     pool_task_ids: dict[str, str] = {}
+    dropped: Counter[str] = Counter()
     total_rows = 0
     with StoragePath(pool_in).open("rb") as stream:
         pf = pq.ParquetFile(stream)
@@ -699,16 +742,18 @@ def _read_pool_index(
             ):
                 if src not in SOURCES:
                     continue
+                if _is_sysbench_drop(src, task_id):
+                    dropped[src] += 1
+                    continue
                 pool_task_ids[key] = task_id
                 if src in (SYSBENCH_SOURCE, CONVERSATIONAL_SOURCE):
-                    suffix = str(task_id).split(":", 1)[1] if ":" in str(task_id) else str(task_id)
-                    id_to_keys[src].setdefault(suffix, []).append(key)
+                    id_to_keys[src].setdefault(_task_suffix(task_id), []).append(key)
                 else:
                     digest = hashlib.sha256((task or "").encode()).hexdigest()
                     hash_to_keys[src].setdefault(digest, []).append(key)
     counts = {src: len(hash_to_keys[src]) + len(id_to_keys[src]) for src in SOURCES}
-    log.info("Pool rows=%d keys by source: %s", total_rows, counts)
-    return hash_to_keys, id_to_keys, pool_task_ids, total_rows
+    log.info("Pool rows=%d keys by source: %s dropped=%s", total_rows, counts, dict(dropped))
+    return hash_to_keys, id_to_keys, pool_task_ids, total_rows, dict(dropped)
 
 
 def _select_proof_rows(
@@ -751,7 +796,7 @@ def main() -> None:
     args = parser.parse_args()
     configure_coreweave_s3()
 
-    hash_to_keys, id_to_keys, pool_task_ids, total_pool_rows = _read_pool_index(args.pool_in)
+    hash_to_keys, id_to_keys, pool_task_ids, total_pool_rows, dropped_rows = _read_pool_index(args.pool_in)
     updates: dict[str, dict[str, Any]] = {}
     info_by_key: dict[str, dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="agentic-tools-upstream-") as tmp:
@@ -794,8 +839,10 @@ def main() -> None:
         with StoragePath(args.pool_in).open("rb") as stream:
             pf = pq.ParquetFile(stream)
             schema = pf.schema_arrow
-            counts = _write_parquet(local_pool, schema, pf.iter_batches(batch_size=4096), updates)
-        log.info("Updated pool rows by source: %s", counts)
+            counts, dropped = _write_parquet(local_pool, schema, pf.iter_batches(batch_size=4096), updates)
+        if dropped != dropped_rows:
+            raise RuntimeError(f"SysBench drop counts changed while rewriting pool: {dropped_rows} != {dropped}")
+        log.info("Updated pool rows by source: %s dropped=%s", counts, dropped)
         digest = hashlib.sha256()
         with local_pool.open("rb") as stream:
             for chunk in iter(lambda: stream.read(64 << 20), b""):
@@ -857,6 +904,14 @@ def main() -> None:
             "pool_revision": pool_revision,
             "total_rows": total_pool_rows,
             "updated_counts": counts,
+            "dropped_counts": dropped,
+            "dropped_sysbench_tasks": {
+                f"{SYSBENCH_SOURCE}:{suffix}": {
+                    "duplicate_of": drop.duplicate_of,
+                    "defect": drop.defect.value,
+                }
+                for suffix, drop in SYSBENCH_DROPPED_TASKS.items()
+            },
             "grader_kinds": dict(grader_counts),
             "proof_manifest": manifest_uri,
             "proof_rows": {source: [pool_task_ids[key] for key in keys] for source, keys in selected.items()},

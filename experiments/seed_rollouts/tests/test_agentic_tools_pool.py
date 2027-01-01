@@ -1,0 +1,72 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.seed_rollouts.agentic_tools import build_pool
+
+
+def test_sysbench_duplicate_drops_are_typed():
+    assert {
+        suffix: (drop.duplicate_of, drop.defect.value)
+        for suffix, drop in build_pool.SYSBENCH_DROPPED_TASKS.items()
+    } == {
+        "55453": ("54265", "exact_duplicate_task_spec"),
+        "55230": ("54753", "exact_duplicate_task_spec"),
+    }
+
+
+def test_sysbench_duplicate_rows_are_dropped_while_representatives_stay(tmp_path):
+    schema = pa.schema(
+        [
+            ("SOURCE", pa.string()),
+            ("TASK_ID", pa.string()),
+            ("POOL_TASK_KEY", pa.string()),
+            ("TASK", pa.string()),
+        ]
+    )
+    rows = [
+        {
+            "SOURCE": build_pool.SYSBENCH_SOURCE,
+            "TASK_ID": "nvidia_nemotron_rl_sysbench_v1:54265",
+            "POOL_TASK_KEY": "keep",
+            "TASK": "old",
+        },
+        {
+            "SOURCE": build_pool.SYSBENCH_SOURCE,
+            "TASK_ID": "nvidia_nemotron_rl_sysbench_v1:55453",
+            "POOL_TASK_KEY": "drop",
+            "TASK": "duplicate",
+        },
+        {
+            "SOURCE": build_pool.SYSBENCH_SOURCE,
+            "TASK_ID": "nvidia_nemotron_rl_sysbench_v1:54753",
+            "POOL_TASK_KEY": "keep2",
+            "TASK": "old",
+        },
+        {
+            "SOURCE": build_pool.SYSBENCH_SOURCE,
+            "TASK_ID": "nvidia_nemotron_rl_sysbench_v1:55230",
+            "POOL_TASK_KEY": "drop2",
+            "TASK": "duplicate",
+        },
+        {
+            "SOURCE": "nvidia/Nemotron-RL-SysBench-v2",
+            "TASK_ID": "other:55453",
+            "POOL_TASK_KEY": "other",
+            "TASK": "keep",
+        },
+    ]
+    path = tmp_path / "pool.parquet"
+    counts, dropped = build_pool._write_parquet(
+        path,
+        schema,
+        [pa.RecordBatch.from_pylist(rows, schema=schema)],
+        updates={"keep": {"TASK": "repaired"}},
+    )
+    table = pq.read_table(path)
+    assert table["POOL_TASK_KEY"].to_pylist() == ["keep", "keep2", "other"]
+    assert table["TASK"].to_pylist() == ["repaired", "old", "keep"]
+    assert counts == {build_pool.SYSBENCH_SOURCE: 1}
+    assert dropped == {build_pool.SYSBENCH_SOURCE: 2}
