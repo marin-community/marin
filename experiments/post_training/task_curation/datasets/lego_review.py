@@ -41,7 +41,8 @@ RESOLVED_AT = "2027-01-01T15:00:00+00:00"
 CARD_URL = huggingface_dataset_url(REPO, REVISION)
 TASK_TYPES = ("clean", "defect")
 PATCH_CHAR_LIMIT = 60_000
-MAX_CRITERIA = 16
+MAX_CRITERIA = 8
+JUDGE_MAX_COMPLETION_TOKENS = 8192
 CONTEXT_FILE = "conversation.json"
 
 INSTRUCTION = (
@@ -134,7 +135,12 @@ def convert_lego_review(row: RawRow, context: ConversionContext) -> TaskSpec | I
         return unsupported("oversized_patch", f"PR review prompt is {len(prompt)} characters, over {PATCH_CHAR_LIMIT}")
     events = (TextMessage(role="user", content=prompt),)
     package = verifyit_package(
-        standard_judge(criteria=criteria, context=CONTEXT_FILE, question=QUESTION),
+        standard_judge(
+            criteria=criteria,
+            context=CONTEXT_FILE,
+            question=QUESTION,
+            max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        ),
         (inline_resource(CONTEXT_FILE, json.dumps([event.model_dump(mode="json") for event in events]).encode()),),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
