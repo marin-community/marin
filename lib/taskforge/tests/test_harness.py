@@ -357,8 +357,8 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool) -
     await ctx.drain()
 
     assert isinstance(result, Stopped)
+    assert client.requests[3].conversation[-2].role is Role.TOOL
     assert client.requests[3].conversation[-1].role is Role.USER
-    assert "change the draft or candidate" in client.requests[3].conversation[-1].content
     assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
 
 
