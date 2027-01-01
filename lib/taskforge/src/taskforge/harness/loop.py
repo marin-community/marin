@@ -51,6 +51,27 @@ GRADE_PROGRESS_NUDGE = (
 )
 
 
+class _GradeProgress:
+    def __init__(self) -> None:
+        self.evidence: Counter[str] = Counter()
+        self.calls: Counter[str] = Counter()
+
+    def repeats(self, grades: list[tuple[str, ToolResult]], tool_calls: int) -> list[int]:
+        # Only the evidence key can distinguish edits to files from unrelated tool activity.
+        if len(grades) != 1 or tool_calls != 1 or grades[0][1].grade_key is not None:
+            self.calls.clear()
+        counts: list[int] = []
+        for arguments, outcome in grades:
+            if outcome.grade_key is not None:
+                self.evidence[outcome.grade_key] += 1
+                counts.append(self.evidence[outcome.grade_key])
+            elif tool_calls == 1:
+                key = digest((replay_arguments(arguments), outcome.content))
+                self.calls[key] += 1
+                counts.append(self.calls[key])
+        return counts
+
+
 @dataclass(frozen=True, slots=True)
 class AgenticHarness(Harness):
     max_prompt_tokens: int
@@ -69,8 +90,7 @@ class AgenticHarness(Harness):
         prompt_tokens, empty_completions, degenerate_completions = 0, 0, 0
         turns = sum(message.role == Role.ASSISTANT for message in session.messages)
         previous: InferenceRequest | None = None
-        grade_attempts: Counter[str] = Counter()
-        known_grade_attempts: Counter[str] = Counter()
+        grade_progress = _GradeProgress()
         consumed = 0
         schemas = tuple(tool.schema for tool in tools.values())
         session = Conversation(session.messages, schemas)
@@ -114,8 +134,7 @@ class AgenticHarness(Harness):
                 empty_completions = empty_completions + 1 if not result.content and not result.tool_calls else 0
                 if empty_completions == MAX_EMPTY_COMPLETIONS:
                     raise Hold(f"provider returned {MAX_EMPTY_COMPLETIONS} empty completions")
-                current_grade: str | None = None
-                grade_repeats: list[int] = []
+                grades: list[tuple[str, ToolResult]] = []
                 for call in result.tool_calls:
                     await ctx.emit(ToolInvoked(call.id, call.name, call.arguments))
                     try:
@@ -139,11 +158,7 @@ class AgenticHarness(Harness):
                         return Stopped(StopReason.FINISHED, session, outcome.reason, turns)
                     content = outcome.content
                     if call.name == "grade":
-                        if outcome.grade_key is not None:
-                            known_grade_attempts[outcome.grade_key] += 1
-                            grade_repeats.append(known_grade_attempts[outcome.grade_key])
-                        elif len(result.tool_calls) == 1:
-                            current_grade = digest((replay_arguments(call.arguments), content))
+                        grades.append((call.arguments, outcome))
                     if len(content) > self.output_chars:
                         path = PurePosixPath(".tool-output") / f"{digest((call.id, content))}.txt"
                         data = content.encode()
@@ -159,11 +174,7 @@ class AgenticHarness(Harness):
                     session = replace(
                         session, messages=(*session.messages, Message(Role.TOOL, content, tool_call_id=call.id))
                     )
-                if current_grade is None:
-                    grade_attempts.clear()
-                else:
-                    grade_attempts[current_grade] += 1
-                    grade_repeats.append(grade_attempts[current_grade])
+                grade_repeats = grade_progress.repeats(grades, len(result.tool_calls))
                 if max(grade_repeats, default=0) >= MAX_UNCHANGED_GRADES:
                     return Stopped(StopReason.DEGENERATE_OUTPUT, session, "grade kept repeating after feedback", turns)
                 if NUDGE_AFTER_UNCHANGED_GRADES in grade_repeats:
