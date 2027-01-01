@@ -23,6 +23,7 @@ SOLUTION_PATH = Path("/workspace/solution.sql")
 DATABASE_ROOT = Path("/opt/databases")
 DATABASE_PATH_VARIABLE = "EPHEMERAL_DB_PATH"
 REFERENCE_UNAVAILABLE = "SQLite reference execution is unavailable"
+COMPARISON_TIMEOUT = "SQLite candidate comparison exceeded its SQL deadline"
 DEFAULT_RESULT_TEST = """
 def test_case(pred_sqls, sol_sqls, db_path, conn, conditions):
     assert ex_base(pred_sqls, sol_sqls, db_path, conn, conditions) == 1
@@ -37,11 +38,12 @@ DATABASE_FAILURES = (
     "unexpected error:",
     "missing required fields:",
     REFERENCE_UNAVAILABLE.lower(),
+    COMPARISON_TIMEOUT.lower(),
 )
 
 
 class ReferenceExecutionError(RuntimeError):
-    """The SQLite reference could not produce a valid verdict."""
+    """The SQLite verifier could not produce a valid verdict."""
 
 
 def compare_query_results(predicted_sql, reference_sql, database, connection, conditions=None):
@@ -52,7 +54,9 @@ def compare_query_results(predicted_sql, reference_sql, database, connection, co
     )
     if expected_failed or expected_timed_out or expected is None:
         raise ReferenceExecutionError(REFERENCE_UNAVAILABLE)
-    if failed or timed_out or results is None:
+    if timed_out:
+        raise ReferenceExecutionError(COMPARISON_TIMEOUT)
+    if failed or results is None:
         return 0
     candidate_rows = sqlite_test_utils.preprocess_results(results)
     reference_rows = sqlite_test_utils.preprocess_results(expected)

@@ -115,7 +115,9 @@ def ex_base(pred_sqls, sol_sqls, db_name, conn):
     ground_truth_res, gt_execution_error, gt_timeout_error = execute_queries(sol_sqls, db_name, conn, None, "")
     if gt_execution_error or gt_timeout_error:
         raise ReferenceExecutionError("The reference SQL could not finish")
-    if pred_execution_error or pred_timeout_error:
+    if pred_timeout_error:
+        raise ReferenceExecutionError("The candidate comparison exceeded its SQL deadline")
+    if pred_execution_error:
         return 0
     if ground_truth_res is None:
         raise ReferenceExecutionError("The reference SQL did not produce a result set")

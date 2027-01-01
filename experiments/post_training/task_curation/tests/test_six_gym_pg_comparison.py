@@ -54,3 +54,8 @@ def test_reference_execution_failure_is_not_a_candidate_score(comparator, refere
 
 def test_candidate_sql_error_is_a_negative_grade(comparator):
     assert comparator.ex_base([(None, True, False)], [([(1,)], False, False)], "test", None) == 0
+
+
+def test_candidate_comparison_timeout_is_not_a_negative_grade(comparator):
+    with pytest.raises(comparator.ReferenceExecutionError, match="candidate comparison exceeded"):
+        comparator.ex_base([(None, False, True)], [([(1,)], False, False)], "test", None)

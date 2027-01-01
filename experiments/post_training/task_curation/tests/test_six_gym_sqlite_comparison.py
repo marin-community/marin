@@ -59,6 +59,11 @@ def test_candidate_syntax_failure_remains_wrong(grader):
     assert grader.compare_query_results((None, True, False), ([(1,)], False, False), "test", None) == 0
 
 
+def test_candidate_comparison_timeout_is_not_a_negative_grade(grader):
+    with pytest.raises(grader.ReferenceExecutionError, match="candidate comparison exceeded"):
+        grader.compare_query_results((None, False, True), ([(1,)], False, False), "test", None)
+
+
 def test_reference_failure_prevents_candidate_verdict(grader, monkeypatch, tmp_path):
     modes = []
 
