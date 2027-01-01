@@ -1,5 +1,4 @@
 /* Copyright The Marin Authors. SPDX-License-Identifier: Apache-2.0 */
-const ATLAS_BUILD_DATE = '2026-12-26';
 const $ = id => document.getElementById(id);
 function node(tag, value, className) {
   const item = document.createElement(tag);
@@ -32,8 +31,12 @@ for (const navigation of document.querySelectorAll('.atlas-tabs')) {
     return link;
   }));
 }
-for (const dateNode of document.querySelectorAll('#metric-date')) {
-  dateNode.textContent = ATLAS_BUILD_DATE;
+const dateNodes = [...document.querySelectorAll('#metric-date')];
+if (dateNodes.length && location.pathname.split('/').pop() !== 'candidates.html') {
+  json('api/load-meta').then(meta => {
+    const iso = meta?.created_at ? String(meta.created_at).slice(0, 10) : '';
+    if (iso) for (const dateNode of dateNodes) dateNode.textContent = iso;
+  }).catch(() => {});
 }
 
 function qualityExplanationText(explanation) {
