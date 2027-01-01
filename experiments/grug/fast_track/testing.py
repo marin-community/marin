@@ -20,6 +20,9 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+_GEN0_THRESHOLD_MULTIPLIER = 10
+_DISABLE_OPTIMIZATIONS = "jax_disable_most_optimizations"
+
 # The optimization flag itself is not a JIT cache key. Keep these executables
 # separate from code compiled with the process defaults.
 _cpu_test_context = jax.make_user_context()
@@ -28,20 +31,19 @@ _cpu_test_context = jax.make_user_context()
 @contextmanager
 def fast_cpu_compile() -> Iterator[None]:
     """Limit compiler work for small CPU programs that run only once or twice."""
-    flag = "jax_disable_most_optimizations"
     # The isolated test process already uses this setting.
-    if jax.default_backend() != "cpu" or jax.config.read(flag):
+    if jax.default_backend() != "cpu" or jax.config.read(_DISABLE_OPTIMIZATIONS):
         yield
         return
 
     gen0, gen1, gen2 = gc.get_threshold()
     with _cpu_test_context(True):
         try:
-            gc.set_threshold(10 * gen0, gen1, gen2)
-            jax.config.update(flag, True)
+            gc.set_threshold(_GEN0_THRESHOLD_MULTIPLIER * gen0, gen1, gen2)
+            jax.config.update(_DISABLE_OPTIMIZATIONS, True)
             yield
         finally:
-            jax.config.update(flag, False)
+            jax.config.update(_DISABLE_OPTIMIZATIONS, False)
             gc.set_threshold(gen0, gen1, gen2)
 
 
@@ -57,9 +59,9 @@ def configure_cpu_process() -> None:
     # Tracing a layer stack creates thousands of short-lived objects. Collect
     # less often while building the trace, without disabling cyclic GC.
     gen0, gen1, gen2 = gc.get_threshold()
-    gc.set_threshold(10 * gen0, gen1, gen2)
+    gc.set_threshold(_GEN0_THRESHOLD_MULTIPLIER * gen0, gen1, gen2)
 
-    jax.config.update("jax_disable_most_optimizations", True)
+    jax.config.update(_DISABLE_OPTIMIZATIONS, True)
 
 
 def _init_cpu_worker() -> None:
