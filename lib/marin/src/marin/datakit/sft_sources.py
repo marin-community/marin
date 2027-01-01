@@ -4,6 +4,7 @@
 """Canonical registry of Datakit sources that retain structured conversations."""
 
 import re
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -99,6 +100,24 @@ rather than a runtime default; the registry cannot re-resolve it per cluster.
 """
 
 _FULL_REVISION = re.compile(r"[0-9a-f]{40}")
+_COMMIT_REVISION = re.compile(r"[0-9a-f]{7,40}")
+"""A commit the Hub resolves, abbreviated or full.
+
+A registration downloads the revision its source pins, and the Hub answers an
+abbreviated commit exactly as it answers its full form while refusing an ambiguous
+prefix instead of choosing a commit; a branch or tag would move under the pin. An
+exclusion publishes its revision as evidence, so it keeps the full form and drops a
+short one to the dataset root.
+"""
+
+EXCLUSION_DATASETS = frozenset({"Min-Li/marin-sft-data-audit", "ricdomolm/CalibForge-decontaminated"})
+"""Datasets a conversion reads to drop the rows its owner audited out.
+
+The Goedel and Open-SWE conversions read Min Li's audit of their pinned revision, and
+the CalibForge relay reads the pinned list of CalibForge tasks that restate a
+benchmark test. Each list is provenance the conversion applies to its source, so it
+never identifies the source's own dataset.
+"""
 
 
 @cache
@@ -106,7 +125,8 @@ def registered_source_pin(registry_source: str) -> tuple[str, str]:
     """Return the Hugging Face repository and revision a registered source downloads.
 
     The source's own download step owns the pin, so a registration cannot state a
-    revision the source no longer ingests.
+    revision the source no longer ingests. A source also downloads the exclusion list
+    beside its data; that list is provenance, so exactly one other download remains.
     """
     pins: set[tuple[str, str]] = set()
     pending, seen = [all_sft_sources()[registry_source].chat_normalized], set()
@@ -115,12 +135,37 @@ def registered_source_pin(registry_source: str) -> tuple[str, str]:
         if id(step) in seen:
             continue
         seen.add(id(step))
-        if "hf_dataset_id" in step.hash_attrs:
-            pins.add((step.hash_attrs["hf_dataset_id"], step.hash_attrs["revision"]))
+        repository = step.hash_attrs.get("hf_dataset_id")
+        if repository is not None and repository not in EXCLUSION_DATASETS:
+            pins.add((repository, step.hash_attrs["revision"]))
         pending.extend(step.deps)
     if len(pins) != 1:
         raise ValueError(f"A registered SFT source downloads exactly one repository: {registry_source}")
     return pins.pop()
+
+
+@cache
+def primary_source_pin(registry_source: str) -> tuple[str, str] | None:
+    """Return the repository and revision a declared source's own download reads first.
+
+    A source's conversion step reads its source data before anything derived from
+    it, so the first pinned download in dependency order is the dataset the source
+    is about; the audit manifests and reference datasets a repair reads beside it
+    are provenance, not the source. A source that reads no pinned dataset (its
+    download is a plain URL) has no pin here.
+    """
+    pending = deque([all_sft_sources()[registry_source].chat_steps[0]])
+    seen: set[int] = set()
+    while pending:
+        step = pending.popleft()
+        if id(step) in seen:
+            continue
+        seen.add(id(step))
+        repository = step.hash_attrs.get("hf_dataset_id")
+        if repository is not None and repository not in EXCLUSION_DATASETS:
+            return repository, step.hash_attrs["revision"]
+        pending.extend(step.deps)
+    return None
 
 
 @dataclass(frozen=True)
@@ -229,6 +274,1135 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 license="Apache-2.0",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}matlab-questions-answers_17f87f26/receipt.json",
             ),
+            SftRegistration(
+                registry_source="agenttrove",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}agenttrove_c81d0a22/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="agenttrove-glm53-compactions",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}agenttrove-glm53-compactions_c6ff1d66/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="goedel-prover-v3/iter1",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}goedel-prover-v3/iter1_b8c3ff70/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="goedel-prover-v3/iter2",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}goedel-prover-v3/iter2_e9590237/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="gpt-oss-rollouts",
+                license="MIT",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}gpt-oss-rollouts_d954dc30/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron-terminal",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron-terminal_fbd6aceb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="numinamath-1.5",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}numinamath-1.5_53733f2c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="numinamath-tir",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}numinamath-tir_ea59897d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_0/openhands/minimax_m25/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_0/openhands/minimax_m25/swe_rebench_v2_9a7b3552/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_0/openhands/qwen35_122b/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_0/openhands/qwen35_122b/swe_rebench_v2_a3640d35/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_0/sweagent/minimax_m25/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_0/sweagent/minimax_m25/swe_rebench_v2_968664af/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_0/sweagent/qwen35_122b/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_0/sweagent/qwen35_122b/swe_rebench_v2_dcf9a1ff/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/minisweagent/qwen36_27b/scale_swe",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/minisweagent/qwen36_27b/scale_swe_09668447/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/minisweagent/qwen36_27b/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/minisweagent/qwen36_27b/swe_rebench_v2_c6d1d371/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/openhands/deepseek_v4_flash/scale_swe",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/openhands/deepseek_v4_flash/scale_swe_393e893a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/openhands/qwen36_27b/scale_swe",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/openhands/qwen36_27b/scale_swe_0e2527fb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/openhands/qwen36_27b/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/openhands/qwen36_27b/swe_rebench_v2_e14a16d0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/sweagent/qwen36_27b/scale_swe",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/sweagent/qwen36_27b/scale_swe_5e988c84/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_1/sweagent/qwen36_27b/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_1/sweagent/qwen36_27b/swe_rebench_v2_f53888d7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_2/minisweagent/qwen38_27b/scale_swe",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_2/minisweagent/qwen38_27b/scale_swe_785bc1a0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="open_swe_traces/v1_2/minisweagent/qwen38_27b/swe_rebench_v2",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}open_swe_traces/v1_2/minisweagent/qwen38_27b/swe_rebench_v2_fd3f3095/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="openthoughts4-code-glm-5.2-n4",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}openthoughts4-code-glm-5.2-n4_b0e392bd/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="superior-reasoning",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}superior-reasoning_40feaa12/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="swe-rebench-openhands",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}swe-rebench-openhands_6090f989/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="swe-zero-12m",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}swe-zero-12m_b1c2cff1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="synthetic-1",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}synthetic-1_3275666e/receipt.json",
+            ),
+            # Its pinned card states `license: other` with `license_name: openmdw` and ships the
+            # canonical OpenMDW 1.1 LICENSE (sha256 2ab44b68…), so it declares the license the card
+            # names instead of a card id that carries no terms.
+            SftRegistration(
+                registry_source="synthetic-misconceptions-conversations",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}synthetic-misconceptions-conversations_5489dd80/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="wildchat-glm53-format-completions",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}wildchat-glm53-format-completions_b4c53534/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/agentic_v1/interactive_agent",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/agentic_v1/interactive_agent_7ecf410b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/agentic_v1/tool_calling",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/agentic_v1/tool_calling_54594da2/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/agentic_v2/interactive_agent",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/agentic_v2/interactive_agent_47885f53/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/agentic_v2/search",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/agentic_v2/search_2eb0f3b0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/agentic_v2/tool_calling",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/agentic_v2/tool_calling_42ea65fc/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/competitive_programming_v2/competitive_coding_cpp",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/competitive_programming_v2/competitive_coding_cpp_8ecf5e0c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/competitive_programming_v2/competitive_coding_python",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/competitive_programming_v2/competitive_coding_python_44b1c704/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/competitive_programming_v2/exercism",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/competitive_programming_v2/exercism_588df68b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/competitive_programming_v2/text_to_sql",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/competitive_programming_v2/text_to_sql_78c88aa7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/cuda_v1/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/cuda_v1/train_91a25691/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/finance_v1/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/finance_v1/train_02901012/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/instruction_following_chat_v2/reasoning_off",
+                license="ODC-BY",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/instruction_following_chat_v2/reasoning_off_48eb9225/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/instruction_following_chat_v2/reasoning_on",
+                license="ODC-BY",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/instruction_following_chat_v2/reasoning_on_ebb16091/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/instruction_following_chat_v3/chat",
+                license="ODC-BY",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/instruction_following_chat_v3/chat_c70043e6/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/instruction_following_chat_v3/instruction_following",
+                license="ODC-BY",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/instruction_following_chat_v3/instruction_following_036e023f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_proofs_v1/lean",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_proofs_v1/lean_ae52a329/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_proofs_v2/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_proofs_v2/train_7dc8738c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_v2/high",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_v2/high_fa6508e0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_v2/low",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_v2/low_088d643f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_v2/medium",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_v2/medium_b151d059/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_v4/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_v4/train_d5ac44cb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/code_de",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/code_de_8ca54966/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/code_es",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/code_es_05dff6e3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/code_fr",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/code_fr_f10fb1c1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/code_it",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/code_it_b8db3cd8/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/code_ja",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/code_ja_31896d47/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/code_zh",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/code_zh_f8fbb4fb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/math_de",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/math_de_acf444e4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/math_es",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/math_es_486d93d1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/math_fr",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/math_fr_ea69fe3e/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/math_it",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/math_it_2cc2ca0b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/math_ja",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/math_ja_c05baf35/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/math_zh",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/math_zh_4a6b255a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/stem_de",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/stem_de_ed8ba291/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/stem_es",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/stem_es_ffd6f12f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/stem_fr",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/stem_fr_f562c5c0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/stem_it",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/stem_it_993bd22e/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/stem_ja",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/stem_ja_074affe3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v1/stem_zh",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v1/stem_zh_db5cdbe3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/code_hi",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/code_hi_63d277a3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/code_ja",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/code_ja_909b352c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/code_ko",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/code_ko_f95e342e/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/code_pt",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/code_pt_6f0fd61a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/math_hi",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/math_hi_6101acff/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/math_ja",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/math_ja_0e06b83d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/math_ko",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/math_ko_bd1568d0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/math_pt",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/math_pt_14387e80/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/stem_hi",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/stem_hi_3119a571/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/stem_ja",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/stem_ja_b2a26945/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/stem_ko",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/stem_ko_12cfce5d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/multilingual_v2/stem_pt",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/multilingual_v2/stem_pt_bc7c32b5/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/opencode_v1/agent_skills",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/opencode_v1/agent_skills_02009bb4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/opencode_v1/agent_skills_question_tool",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/opencode_v1/agent_skills_question_tool_758f5c19/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/opencode_v1/bash_only_tool",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/opencode_v1/bash_only_tool_540d181f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/opencode_v1/bash_only_tool_skills",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/opencode_v1/bash_only_tool_skills_ee024d2b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/opencode_v1/general",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/opencode_v1/general_33f6b40c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/opencode_v1/question_tool",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/opencode_v1/question_tool_3260c4c4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/safety_v1/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/safety_v1/train_8b831df1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/safety_v2/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/safety_v2/train_d7f2df6c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/science_v2/rqa",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/science_v2/rqa_89dcfec3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/science_v2/so",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/science_v2/so_5e6d5635/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/science_v2/syn_mcq",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/science_v2/syn_mcq_bb9b6ce4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/science_v2/vendor",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/science_v2/vendor_a9ccec9d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/swe_v1/r2e_gym",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/swe_v1/r2e_gym_802fec23/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/swe_v2/agentless",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/swe_v2/agentless_eae37c07/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="nemotron_sft_v3/swe_v2/openhands_swe",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/swe_v2/openhands_swe_26fd5dbd/receipt.json",
+            ),
+            # 66 declarations
+            SftRegistration(
+                registry_source="nemotron_sft_v3/math_v3/train",
+                license="CC-BY-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}nemotron_sft_v3/math_v3/train_7d54887e/receipt.json",
+            ),
+            # 1 declarations
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_crosscodeeval-csharp-v4",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_crosscodeeval-csharp-v4_a1adb4ba/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_curriculum-easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_curriculum-easy_b6f8d302/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_curriculum-medium",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_curriculum-medium_971c93f9/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_e2egit-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_e2egit-large_64c3d751/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_e2egit-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_e2egit-v2_af48e222/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_nemotron-cpp-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_nemotron-cpp-v2_b4853650/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_stack-pytest-large-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_stack-pytest-large-v2_392b1c06/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_stack-pytest-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_stack-pytest-v2_7d838e51/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/exp_rpt_unitsyn-python-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/exp_rpt_unitsyn-python-v3_932ce489/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/nemotron-gym-agent-calendar",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/nemotron-gym-agent-calendar_26f09da6/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/nemotron-gym-instruction-following-structured",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/nemotron-gym-instruction-following-structured_49a00d90/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/nemotron-gym-knowledge-web-search-mcqa",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/nemotron-gym-knowledge-web-search-mcqa_ed1cb581/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/glm52-terminus2/nl2bash-tasks-cleaned-oracle",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/glm52-terminus2/nl2bash-tasks-cleaned-oracle_bc20543c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/code-contests-noblock",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/code-contests-noblock_e7d17f44/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rle_minimal_instructions-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rle_minimal_instructions-v3_6ef884ee/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_codenet-python-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_codenet-python-v2_ef92029c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_crosscodeeval-csharp-v4",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_crosscodeeval-csharp-v4_eb4a166d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_curriculum-easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_curriculum-easy_fc7bb612/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_curriculum-medium",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_curriculum-medium_155d5ab7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_e2egit-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_e2egit-large_e35b133f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_e2egit-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_e2egit-v2_5028eb96/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_ghactions-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_ghactions-v3_8ab4c770/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_methods2test-large-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_methods2test-large-v2_30503cf7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_methods2test-large-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_methods2test-large-v3_ee8eac7d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_nemotron-cpp",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_nemotron-cpp_ad5fbb21/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_nemotron-junit",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_nemotron-junit_75b08a12/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_pr",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_pr_a8d59c0c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_pymethods2test-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_pymethods2test-large_e32a41ff/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_pymethods2test-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_pymethods2test-v3_8e681940/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_stack-bash-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_stack-bash-v3_d584ca67/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_stack-junit-v6",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_stack-junit-v6_935de2ed/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_stack-pytest-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_stack-pytest-large_e8e0fab6/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_stack-pytest-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_stack-pytest-v2_994f76a0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_unitsyn-python-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_unitsyn-python-large_ca078095/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/exp_rpt_unitsyn-python-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/exp_rpt_unitsyn-python-v3_01f63545/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/inferredbugs-sandboxes-verifier",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/inferredbugs-sandboxes-verifier_aa50fbe2/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h10_reward_binary-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h10_reward_binary-v2_847f138f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h10_reward_proportional-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h10_reward_proportional-v2_b3137d73/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h10_reward_staged-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h10_reward_staged-v2_3dca53f3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h11_single_skill_only-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h11_single_skill_only-v2_3a9cade1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h1_struggle_zone-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h1_struggle_zone-v2_276ffd04/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h2_language_balanced-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h2_language_balanced-v2_ac3e4d56/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h2_language_proportional",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h2_language_proportional_c0db3482/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h4_binary_easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h4_binary_easy_07e414a0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/mix_h8_original_tests-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h8_original_tests-v2_7a607c38/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-code-oracle-filtered",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-code-oracle-filtered_284f4f09/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-agent-calendar",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-agent-calendar_a4a91ab9/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-agent-workplace-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-agent-workplace-v2_e602ba45/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-competitive-coding",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-competitive-coding_992dc734/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-identity-following-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-identity-following-v2_f1a4ed09/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-instruction-following-calendar",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-instruction-following-calendar_6d403e7f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-instruction-following-structured",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-instruction-following-structured_b6c4e42e/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-knowledge-web-search-mcqa",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-knowledge-web-search-mcqa_c1eb4b6e/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nemotron-gym-math-advanced-calculations-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nemotron-gym-math-advanced-calculations-v3_65a2fc15/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/nl2bash-tasks-cleaned-oracle",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/nl2bash-tasks-cleaned-oracle_8e61bfa0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/selfinstruct-naive-sandboxes-2-verified",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/selfinstruct-naive-sandboxes-2-verified_ac9f97a5/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/swegym-tasks-patched-validated-v5",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/swegym-tasks-patched-validated-v5_e29c4858/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/code-contests-noblock",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/code-contests-noblock_86fe585f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-csharp-v4",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-csharp-v4_3f48072b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-easy_0c232b73/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-hard",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-hard_4506452b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-medium",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-medium_59db320f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_e2egit-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_e2egit-large_e4ce0d9c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_e2egit-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_e2egit-v2_646923c1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_ghactions-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_ghactions-v3_b1a6a9d5/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_issue",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_issue_0a5eebcd/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pr",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pr_7bc56cb7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-large_4eb8c24a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-v3_59456c2a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-large_f871200d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-v2_eeede579/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-large_7fab2ad4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-v3_1e9c4586/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/mix_h4_binary_easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/mix_h4_binary_easy_40d31384/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nemotron-code-oracle-filtered",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nemotron-code-oracle-filtered_905c6538/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-agent-calendar",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-agent-calendar_dc9d9f79/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-identity-following-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-identity-following-v2_b3778545/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-instruction-following-structured",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-instruction-following-structured_604489ad/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-knowledge-web-search-mcqa",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-knowledge-web-search-mcqa_dacef87f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-math-advanced-calculations-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nemotron-gym-math-advanced-calculations-v3_4ad83315/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/nl2bash-tasks-cleaned-oracle",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/nl2bash-tasks-cleaned-oracle_92abf3ea/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/code-contests-noblock",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/code-contests-noblock_1cd666de/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rle_minimal_instructions-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rle_minimal_instructions-v3_c32ba6a3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_codenet-python-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_codenet-python-v2_0079814c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_crosscodeeval-csharp-v4",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_crosscodeeval-csharp-v4_dc7192eb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_curriculum-easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_curriculum-easy_4da711fb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_curriculum-medium",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_curriculum-medium_2fbe0f92/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_e2egit-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_e2egit-large_9ed80c72/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_e2egit-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_e2egit-v2_7b1fcf88/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_ghactions-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_ghactions-v3_2f105e5d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_methods2test-large-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_methods2test-large-v2_6f5e162b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_methods2test-large-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_methods2test-large-v3_3408d72a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_nemotron-junit",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_nemotron-junit_84b2c3d4/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_pr",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_pr_c440aa64/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_pymethods2test-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_pymethods2test-large_592365af/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_pymethods2test-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_pymethods2test-v3_66db10c0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_stack-bash-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_stack-bash-v3_39b540b2/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_stack-junit-v6",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_stack-junit-v6_11f10f2c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_stack-pytest-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_stack-pytest-large_d337c79f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_stack-pytest-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_stack-pytest-v2_6df61d9f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_unitsyn-python-large",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_unitsyn-python-large_fba08a3b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/exp_rpt_unitsyn-python-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/exp_rpt_unitsyn-python-v3_7be8db82/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/inferredbugs-sandboxes-verifier",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/inferredbugs-sandboxes-verifier_b5ee7bb6/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h10_reward_binary-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h10_reward_binary-v2_c7335c39/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h10_reward_proportional-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h10_reward_proportional-v2_a0102716/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h10_reward_staged-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h10_reward_staged-v2_f79d5e26/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h11_single_skill_only-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h11_single_skill_only-v2_4ede3296/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h1_struggle_zone-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h1_struggle_zone-v2_eea47cd3/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h2_language_balanced-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h2_language_balanced-v2_fdeae832/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h2_language_proportional",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h2_language_proportional_3f3d5834/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h4_binary_easy",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h4_binary_easy_f8b139ef/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/mix_h8_original_tests-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/mix_h8_original_tests-v2_d15c93ed/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-code-oracle-filtered",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-code-oracle-filtered_99a048ca/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-agent-calendar",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-agent-calendar_de809dd1/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-agent-workplace-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-agent-workplace-v2_0b26425c/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-identity-following-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-identity-following-v2_afa9c4a8/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-calendar",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-calendar_b1063e69/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-structured",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-structured_a0b8e295/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-instruction-following-v2_6a445654/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-mcqa",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-mcqa_a4e59531/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-openqa-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-openqa-v2_6a1e9cdb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-web-search-mcqa",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-knowledge-web-search-mcqa_ca750ceb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-math-advanced-calculations-v3",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-math-advanced-calculations-v3_7afd6387/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-gym-safety-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-gym-safety-v2_367aa910/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nemotron-math-oracle-filtered",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nemotron-math-oracle-filtered_a341cfa2/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/nl2bash-tasks-cleaned-oracle",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/nl2bash-tasks-cleaned-oracle_c1c7e12d/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/selfinstruct-naive-sandboxes-2-verified",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/selfinstruct-naive-sandboxes-2-verified_92af9cb0/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-32k/swesmith-oracle-filtered",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-32k/swesmith-oracle-filtered_73dc8900/receipt.json",
+            ),
+            # 128 declarations
+            # Its hosting org's card declares no license and cannot be edited with this project's
+            # token (the Hub answers 403), so the `openmdw-1.1` grant is recorded in the registry and
+            # in atlas-rulings/first-party-openmdw-20261219.md and the source registers under it.
+            SftRegistration(
+                registry_source="calibforge-relay/terminus2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}calibforge-relay/terminus2_a0bc7cc4/receipt.json",
+            ),
         )
     }
 )
@@ -336,8 +1510,131 @@ A source whose rows are model output inherits its teachers' output terms, and a 
 whose license is unclear or non-permissive excludes the source at the dataset level. A
 source with no record here declares no teacher, so the license review publishes that gap
 instead of inferring one; the entry names the generating models whose licenses the
-model-license registry answers for.
+model-license registry answers for. No model-license registry is merged into this tree yet
+(marin-community/marin#13949), so no teacher is recorded here: recording one would publish
+an unresolved verdict rather than a licence.
 """
+
+# First-party exports whose own card establishes no licence yet. A Marin, Open Athena or
+# marin-community export is ours to license, so a missing card or missing LICENSE file is a
+# repair item that keeps the source Pending, never an exclusion (settled ruling,
+# atlas-rulings/first-party-openmdw-20261219.md). The value states the repair the card needs.
+FIRST_PARTY_SFT_REPAIRS: Mapping[str, str] = MappingProxyType(
+    {
+        # The 140 `penfever-traces/*` exports and `glm-5.2-kernelgym-rollouts` carried this repair
+        # until their pins moved onto the repaired cards: every moved head declares
+        # `openmdw-1.1` and ships the canonical LICENSE, so they no longer wait on one.
+        "calibforge-relay/": (
+            "A first-party trace export: our own student worked our CalibForge tasks and the teacher is an "
+            "Apache-2.0 open-weight model, so hosting the traces in the `laion` org does not change their "
+            "provenance. Its pinned card declares no license, and the hosting org's card cannot be edited with "
+            "this project's write token (the Hub answers 403), so the `openmdw-1.1` grant is recorded here and in "
+            "atlas-rulings/first-party-openmdw-20261219.md instead of on the card, and the source registers for "
+            "training under it."
+        ),
+    }
+)
+
+
+def first_party_sft_repair(registry_source: str) -> str | None:
+    """The card repair a first-party SFT export waits on, when the registry source is one."""
+    for prefix, repair in FIRST_PARTY_SFT_REPAIRS.items():
+        if registry_source == prefix.rstrip("/") or registry_source.startswith(
+            prefix if prefix.endswith("/") else f"{prefix}/"
+        ):
+            return repair
+    return None
+
+
+# Third-party sources whose rows carry attributable per-item upstream terms. The 11/27
+# per-item rule repairs them the way the OpenSWE ruling does: keep the items whose own
+# license is accepted and drop the rest, and exclude the source only when no item can be
+# attributed (atlas-rulings/davinci-dev-mixed-per-item-20261229.md). The value states the
+# attribution check the source waits on.
+PER_ITEM_LICENSE_REPAIRS: Mapping[str, str] = MappingProxyType(
+    {
+        "davinci-dev/env-native": (
+            "A third-party source whose card declares `mixed-permissive-and-cc-by-4.0` with no per-task "
+            "license, so it waits on the per-item attribution repair: the in-region check keeps the rows whose "
+            "own upstream repository or item license is on the accepted list and drops the rest, and the source "
+            "is excluded only if no item can be attributed."
+        ),
+    }
+)
+
+
+def per_item_license_repair(registry_source: str) -> str | None:
+    """The per-item attribution repair a mixed-license SFT source waits on, when it waits on one."""
+    return PER_ITEM_LICENSE_REPAIRS.get(registry_source)
+
+
+# Sources whose own pinned card states terms that cannot admit them, with the repository the
+# card was read from. Clearing evidence is a republished card that names an accepted licence
+# (and, for a trace, a model-license record for its teacher).
+UNLICENSED_SFT_SOURCES: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "nemotron_sft/sft_code": (
+            "nvidia/Nemotron-Pretraining-SFT-v1",
+            "The pinned card declares `license: other` under a gated NVIDIA Data Agreement for Model Training, "
+            "which names no accepted licence for the data.",
+        ),
+        "nemotron_sft/sft_general": (
+            "nvidia/Nemotron-Pretraining-SFT-v1",
+            "The pinned card declares `license: other` under a gated NVIDIA Data Agreement for Model Training, "
+            "which names no accepted licence for the data.",
+        ),
+        "nemotron_sft/sft_math": (
+            "nvidia/Nemotron-Pretraining-SFT-v1",
+            "The pinned card declares `license: other` under a gated NVIDIA Data Agreement for Model Training, "
+            "which names no accepted licence for the data.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_no_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_reasoning_and_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/large_tools_no_reasoning": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_no_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_reasoning_and_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_reasoning_no_tools": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "nemotron_sft_v3/arc_agi_v1/small_tools_no_reasoning": (
+            "nvidia/Nemotron-SFT-ARC-AGI-v1",
+            "The pinned card declares `license: other` with `license_name: pending-legal-review`, so the "
+            "publisher has not cleared rights in the data yet.",
+        ),
+        "coderforge": (
+            "togethercomputer/CoderForge-Preview",
+            "The pinned card states no dataset licence: its rows carry a per-row `license` column, which is not a "
+            "dataset-level grant.",
+        ),
+    }
+)
 
 
 @cache
@@ -349,27 +1646,65 @@ def all_sft_registrations() -> dict[str, SftRegistration]:
             raise ValueError(f"SFT registration names an unregistered source: {name}")
         if registration.registry_source != name:
             raise ValueError(f"SFT registration key differs from its source: {name}")
-        if _FULL_REVISION.fullmatch(registration.revision) is None:
-            raise ValueError(f"SFT registration requires an immutable revision: {name}")
+        if _COMMIT_REVISION.fullmatch(registration.revision) is None:
+            raise ValueError(f"SFT registration requires a commit revision, not a moving ref: {name}")
         if not registration.receipt_uri.startswith(SFT_RECEIPT_PREFIX):
             raise ValueError(f"SFT registration receipt is outside the registry prefix: {name}")
     return dict(SFT_REGISTRATIONS)
 
 
 @cache
+def _unlicensed_sft_exclusions() -> dict[str, ExcludedSftSource]:
+    """The declared SFT sources whose own pinned card establishes no permissive dataset license.
+
+    A source is excluded at the dataset level when its own pinned card states no
+    accepted license. The finding is quoted from the pin, and the evidence link is
+    that pin's own page. Only a third-party source reaches this path: a first-party
+    export whose card is missing its license is a repair item, and a mixed-license
+    source waits for its per-item attribution check; both stay Pending.
+    """
+    exclusions: dict[str, ExcludedSftSource] = {}
+    for name in all_sft_sources():
+        if name in SFT_EXCLUSIONS:
+            continue
+        stated = UNLICENSED_SFT_SOURCES.get(name)
+        if stated is None:
+            continue
+        pending_repair = first_party_sft_repair(name) or per_item_license_repair(name)
+        if pending_repair is not None:
+            raise ValueError(f"A repaired SFT source is never excluded before its repair: {name}")
+        repository, detail = stated
+        pin = primary_source_pin(name)
+        revision = pin[1] if pin is not None and pin[0] == repository else None
+        exclusions[name] = ExcludedSftSource(
+            name=name,
+            hf_repo=repository,
+            revision=revision if revision is not None and _FULL_REVISION.fullmatch(revision) else None,
+            exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+            detail=detail,
+        )
+    return exclusions
+
+
+@cache
 def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
     """Return excluded SFT candidates keyed by name, checking their evidence."""
     admitted = {registration.hf_repo for registration in all_sft_registrations().values()}
-    for name, excluded in SFT_EXCLUSIONS.items():
+    exclusions = {**SFT_EXCLUSIONS, **_unlicensed_sft_exclusions()}
+    for name, excluded in exclusions.items():
         if excluded.name != name:
             raise ValueError(f"Excluded SFT source key differs from its name: {name}")
         if excluded.hf_repo in admitted:
             raise ValueError(f"Excluded SFT candidate is registered for training: {name}")
+        if first_party_sft_repair(name) is not None:
+            raise ValueError(f"A first-party SFT export is repaired, never excluded: {name}")
+        if per_item_license_repair(name) is not None:
+            raise ValueError(f"A mixed-license SFT source is repaired before it is excluded: {name}")
         if excluded.exclusion_reason not in REASON_EXPLANATIONS:
             raise ValueError(f"Excluded SFT source carries an unexplained reason: {name}")
         if excluded.revision is not None and _FULL_REVISION.fullmatch(excluded.revision) is None:
             raise ValueError(f"Excluded SFT source pins a partial revision: {name}")
-    return dict(SFT_EXCLUSIONS)
+    return exclusions
 
 
 _EXCLUDED_CHAT_SOURCES = frozenset(

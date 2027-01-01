@@ -23,6 +23,7 @@ labels and sampling) and the endpoint is expected to serve exactly that model.
 """
 
 import json
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -41,14 +42,36 @@ from finestore.sft_qc import (
     verdict_for_counts,
 )
 from finestore.sft_sample import SFT_SAMPLE_SEED
+from rigging.secrets import require_secret
+from rigging.timing import ExponentialBackoff
 from taskcompendium.identity import canonical_sha256
 from verifyit.grade import GradingInfraError
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.spec import RUBRIC_LABELS, JudgePromptFormat, JudgeSamplingParams, JudgeSpec
 
+DEFAULT_JUDGE_BASE_URL = "https://api.together.xyz/v1"
+DEFAULT_JUDGE_KEY = "TOGETHER_API_KEY"
+
+
+def judge_connection(base_url: str = DEFAULT_JUDGE_BASE_URL, key_name: str = DEFAULT_JUDGE_KEY) -> JudgeConnection:
+    """The served reviewer endpoint, read from the job's mounted secrets."""
+    return JudgeConnection(base_url, require_secret(key_name))
+
+
 SFT_QC_JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 """The served reviewer this rubric is pinned to; the endpoint is the caller's."""
+
+SFT_QC_REVIEW_ATTEMPTS = 3
+"""Attempts one conversation gets before its reviewer counts as not answering.
+
+The endpoint answers most conversations first time; a rate limit or a dropped
+connection must not spend one of the five inconclusive answers a hundred-conversation
+panel is allowed.
+"""
+
+SFT_QC_RETRY_BACKOFF = ExponentialBackoff(initial=1.0, maximum=10.0)
+"""The backoff between those attempts."""
 
 SFT_QC_NOTE_CHARACTERS = 400
 """The longest reviewer note a finding repeats."""
@@ -88,10 +111,17 @@ SFT_QC_JUDGE_SPEC = JudgeSpec(
     model=SFT_QC_JUDGE_MODEL,
     sampling=JudgeSamplingParams(temperature=0.0),
     max_completion_tokens=2048,
+    incomplete_retry_tokens=16384,
     reasoning_effort="low",
     request_timeout=300.0,
 )
-"""The pinned SFT content reviewer: one JSON verdict per conversation, sampled at temperature zero."""
+"""The pinned SFT content reviewer: one JSON verdict per conversation, sampled at temperature zero.
+
+A completion that runs out of tokens (a long proof or a long agent transcript, where the
+reviewer reasons past the initial budget) is retried once with ``incomplete_retry_tokens``
+instead of counting as inconclusive; the initial budget, the model, the rubric and the
+sampling stay pinned, and the reviewer's served id hashes only those.
+"""
 
 
 def sft_qc_judge_spec_id(spec: JudgeSpec) -> str:
@@ -159,16 +189,22 @@ class ServeSftQcJudge:
         return sft_qc_judge_spec_id(self.spec)
 
     def review(self, conversation: SftConversation) -> SftQcJudgment:
-        try:
-            reward = grade_judge_candidate(self.spec, conversation.text, connection=self.connection)
-        except GradingInfraError as error:
-            # A reviewer that could not answer concludes nothing; the panel gate decides
-            # whether the review still states a conclusive verdict.
-            return SftQcJudgment(
-                verdict=Verdict.UNKNOWN,
-                note=f"reviewer did not answer: {error}"[:SFT_QC_NOTE_CHARACTERS],
-            )
-        return SftQcJudgment(verdict=Verdict(str(reward.detail["verdict"])), note=_reviewer_note(reward.detail))
+        failure: GradingInfraError | None = None
+        for attempt in range(SFT_QC_REVIEW_ATTEMPTS):
+            if attempt:
+                time.sleep(SFT_QC_RETRY_BACKOFF.next_interval())
+            try:
+                reward = grade_judge_candidate(self.spec, conversation.text, connection=self.connection)
+            except GradingInfraError as error:
+                failure = error
+                continue
+            return SftQcJudgment(verdict=Verdict(str(reward.detail["verdict"])), note=_reviewer_note(reward.detail))
+        # A reviewer that could not answer concludes nothing; the panel gate decides
+        # whether the review still states a conclusive verdict.
+        return SftQcJudgment(
+            verdict=Verdict.UNKNOWN,
+            note=f"reviewer did not answer: {failure}"[:SFT_QC_NOTE_CHARACTERS],
+        )
 
 
 def _reviewer_note(detail: Mapping[str, Any]) -> str:

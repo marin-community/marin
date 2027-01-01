@@ -235,25 +235,35 @@ uv run pytest infra/marina/apps/rl_data_catalog/tests/test_atlas_palette_contras
 ## Untracked candidates
 
 **Untracked candidates** lists sources that no Atlas catalog row holds in any
-status, so Pending, Excluded and Deprecated rows also count as tracked. Each row
-carries the source name, its origin link, the use an input proposes, its priority
-(`P0`–`P3` or unprioritized), and the inputs that name it: the Source queue app
-(`fd307791`), the seed-task rollouts and the ingest queue in `CANDIDATES.md`. A
-source that several inputs name is one row with every input recorded. Every row
-points at exactly one concrete dataset: the build drops tools, harnesses, issues,
-papers, collections and multi-dataset rows, expands FineEnvs list rows to their
-dataset repositories, and validates that no candidate overlaps an Atlas catalog
-row in any status. The per-input counts reconcile each input: how many rows it
-contributed, how many already have an Atlas row, and how many are candidates.
+status, so Pending, Excluded and Deprecated rows also count as tracked. The
+tracked set is the union of the live Atlas v2 source rows (Available, Pending,
+Excluded and Deprecated) and the RL/SFT source identities declared on
+`origin/main` (`all_sources()` and `all_sft_sources()`, matched by source id,
+upstream dataset, upstream URL and dataset id). Each row carries the source name,
+its origin link, the use an input proposes, its priority (`P0`–`P3`), and the
+inputs that name it: the Source queue app (`fd307791`), the seed-task rollouts
+and the ingest queue in `CANDIDATES.md`. A source that several inputs name is one
+row with every input recorded. Every row points at exactly one concrete dataset:
+the build drops tools, harnesses, issues, papers, collections and multi-dataset
+rows, expands FineEnvs list rows to their dataset repositories, and validates
+that no candidate overlaps a tracked source. The per-input counts reconcile each
+input: how many rows it contributed, how many already have a tracked source, and
+how many are candidates.
 
-The list is a seeded snapshot, not a live diff, so it records the Atlas load it
-was diffed against. `seed_untracked_candidates.py` rebuilds it: it reads the three
-inputs and the served catalog, writes the candidate rows and the per-input counts,
-and prints the load commands to review and run. The view serves only the newest
-load, so a rebuild switches after every candidate row is loaded. Priority starts
-from the #12649 Source queue priority; the inline priority selector saves to a
-dedicated override table that a re-seed preserves, so catalog refreshes never
-clobber human priority edits.
+The list is a seeded snapshot, not a live diff, so it records the Atlas load and
+origin/main commit it was diffed against. `seed_untracked_candidates.py` rebuilds
+it: it reads the three inputs, the origin/main declarations exported by
+`export_main_sources.py` from a clean origin/main checkout, and the live Atlas v2
+source rows, writes the candidate rows and the per-input counts, and prints the
+load commands to review and run. Every surviving candidate must carry an explicit
+`P0`–`P3` priority; otherwise the build prints the unprioritized rows and fails
+closed before writing a snapshot. The Atlas release build runs this stage
+automatically after minting/flipping a load, stamped with the new `atlas_load_id`
+and `origin/main` commit. The view serves only the newest load, so a rebuild
+switches after every candidate row is loaded. Priority starts from the input
+priorities (the #12649 Source queue and the `CANDIDATES.md` Priority column); the
+inline priority selector saves to a dedicated override table that a re-seed
+preserves, so catalog refreshes never clobber human priority edits.
 
 Atlas serves the catalog and has no declaration write path, so the page shows the
 declaration step instead of a button: declare the source on main in
@@ -270,11 +280,11 @@ describes the rule, the data it reads and the commands that apply it.
 
 Atlas also lists the Datakit SFT decisions declared in
 [`sft_sources.py`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/datakit/sft_sources.py):
-every registered SFT source and every candidate the source review excluded. SFT
-rows come from that decision registry, not from a TaskSpec curation campaign, so
-they carry no assessment and no cohort summaries. **Quality** stays *Not
-assessed*; for an admitted source, **Independent QC** is the Datakit
-registration receipt, and their **Use** is Training.
+every source the registry declares, every registered SFT source and every
+candidate the source review excluded. SFT rows come from that decision registry,
+not from a TaskSpec curation campaign, so they carry no assessment and no cohort
+summaries. **Quality** stays *Not assessed*; for an admitted source, **Independent
+QC** is the Datakit registration receipt, and their **Use** is Training.
 
 - **Admitted** rows are `Available` with `type=SFT`. They carry the pinned
   Hugging Face revision, the license its pinned card states, the receipt's chat
@@ -282,6 +292,12 @@ registration receipt, and their **Use** is Training.
   source details open in the storage browser. The row's measured count is the
   receipt's training population at that pin. They also carry the receipt's
   mixing summary and the license review that admitted them.
+- **Pending** rows are `Pending` with `type=SFT` at the `Intake queued` stage: the
+  registry declares the source and its rough mixture weight, and no registration
+  receipt covers it yet, so no population, mixing summary, PII scan, curriculum
+  panel or content review is recorded. A shared repository (several Nemotron
+  partitions) publishes one row per partition, and a source whose pipeline reads
+  no single pinned repository publishes no dataset pin rather than a guessed one.
 - **Excluded** rows are `Excluded` with `type=SFT` and typed claims from
   [`finestore.rl.status_taxonomy`](https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/status_taxonomy.py):
   each claim's reason code, its label and canonical explanation, the finding
@@ -289,8 +305,8 @@ registration receipt, and their **Use** is Training.
   candidate's revision stays empty when the review recorded only a short commit
   abbreviation, so the row never publishes a pin the review did not establish.
 
-Both kinds appear in **By source**, and the Type and Status filters select `SFT`
-and `Excluded` directly. A Datakit SFT source has no catalog row, so its
+All three kinds appear in **By source**, and the Type and Status filters select
+`SFT` and `Pending` directly. A Datakit SFT source has no catalog row, so its
 declaration is frozen with the release that published it: the load carries the
 receipt-backed declaration, the load's counters include the decisions, and the
 source detail page reads the registration, mixing, PII and content-QC records
@@ -320,8 +336,14 @@ teacher that is unclear or non-permissive excludes the source too — doubt abou
 a teacher bans the source at the dataset level. A blocked source publishes its
 claims and no population or receipt.
 
-A source the decision registry has not registered yet publishes no row here: no
-card license or population is established for it, so there is nothing to review.
+A source the decision registry has not registered yet publishes as a `Pending`
+`type=SFT` row at the `Intake queued` stage, so a declared source is never
+silently missing from Atlas. The audit that reads every declared source's pinned
+card is `python -m experiments.datakit.sft_license_audit`; it runs beside the
+source bucket and writes one row per source (pin, declared license, policy
+verdict, teacher family) to the audit prefix. A source whose pinned card states
+no accepted license, or that no single pinned card covers, is recorded in
+`SFT_EXCLUSIONS` with the finding at its pin.
 
 ### SFT content QC and PII findings
 

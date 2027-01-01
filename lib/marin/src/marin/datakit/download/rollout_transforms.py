@@ -263,6 +263,27 @@ def openai_chat_document(messages: list[dict], source: str, **metadata: object) 
     return chat_document(openai_chat_messages(messages), source, **metadata)
 
 
+DEGENERATE_REPETITION_RUN = 1_000
+"""A message that repeats one character this many times is a runaway generation."""
+
+_REPEATED_CHARACTER = re.compile(rf"(.)\1{{{DEGENERATE_REPETITION_RUN - 1},}}")
+
+
+def degenerate_repetition(messages: list[dict]) -> bool:
+    """Whether a source conversation holds one character repeated like a runaway generation.
+
+    The pinned tokenizer's Oniguruma regex abandons its match on such a run
+    (``retry-limit-in-match``), so the row breaks every downstream encode. A generation
+    that emits a thousand identical characters has stopped producing text, so the
+    conversion quarantines the row instead of publishing a conversation nothing can
+    tokenize.
+    """
+    return any(
+        isinstance(message.get("content"), str) and _REPEATED_CHARACTER.search(message["content"]) is not None
+        for message in messages
+    )
+
+
 def checked_openai_chat_document(
     messages: list[dict], source: str, *, counter_prefix: str, **metadata: object
 ) -> list[dict]:

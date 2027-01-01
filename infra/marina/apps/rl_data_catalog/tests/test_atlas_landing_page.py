@@ -20,6 +20,7 @@ CHECKS = {
     "dashboard_render_check.mjs": "the tiles and every chart panel render no subtitle, caption or remainder row",
     "dataset_picker_check.mjs": "the dataset chip picker adds, removes and resets the plotted datasets",
     "column_widths_check.mjs": "the source table columns resize with the pointer",
+    "source_table_ui_check.mjs": "the source table drops redundant columns, filters RL/SFT, and renders SFT N/A chips",
 }
 
 

@@ -6,6 +6,7 @@
 import pyarrow as pa
 from fray.types import ResourceConfig
 from rigging.filesystem.storage_path import prefix_join
+from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 
@@ -13,6 +14,7 @@ from marin.datakit.chat_normalize import CHAT_SCHEMA, normalize_chat_step
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.rollout_transforms import (
     checked_openai_chat_document,
+    degenerate_repetition,
     load_parquet_batched,
 )
 from marin.execution.step_spec import StepSpec
@@ -46,6 +48,9 @@ def row_to_chat_doc(row: dict) -> list[dict]:
     """Preserve one native message transcript in the canonical chat schema."""
     messages = row.get("messages")
     if not isinstance(messages, list) or not messages:
+        return []
+    if degenerate_repetition(messages):
+        counters.pipeline.update_counter("openthoughts4_code/chat/quarantined_degenerate_repetition", 1)
         return []
     return checked_openai_chat_document(
         [_repair_reasoning_delimiters(message) for message in messages],
@@ -82,7 +87,7 @@ def openthoughts4_code_chat_normalize_steps() -> tuple[StepSpec, ...]:
         name="processed-chat/openthoughts4-code-glm-5.2-n4",
         deps=[download],
         fn=lambda output_path: transform_chat(download.output_path, output_path),
-        hash_attrs={"version": "2026.09.11.review-fixes"},
+        hash_attrs={"version": "2026.12.30.degenerate-repetition"},
     )
     return processed, normalize_chat_step(
         output_schema=SOURCE_CHAT_SCHEMA, name="normalized-chat/openthoughts4-code-glm-5.2-n4", download=processed

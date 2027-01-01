@@ -1,5 +1,4 @@
 /* Copyright The Marin Authors. SPDX-License-Identifier: Apache-2.0 */
-const ATLAS_BUILD_DATE = '2026-12-26';
 const $ = id => document.getElementById(id);
 function node(tag, value, className) {
   const item = document.createElement(tag);
@@ -32,8 +31,12 @@ for (const navigation of document.querySelectorAll('.atlas-tabs')) {
     return link;
   }));
 }
-for (const dateNode of document.querySelectorAll('#metric-date')) {
-  dateNode.textContent = ATLAS_BUILD_DATE;
+const dateNodes = [...document.querySelectorAll('#metric-date')];
+if (dateNodes.length && location.pathname.split('/').pop() !== 'candidates.html') {
+  json('api/load-meta').then(meta => {
+    const iso = meta?.created_at ? String(meta.created_at).slice(0, 10) : '';
+    if (iso) for (const dateNode of dateNodes) dateNode.textContent = iso;
+  }).catch(() => {});
 }
 
 function qualityExplanationText(explanation) {
@@ -329,7 +332,14 @@ function backendLink(source, cap) {
   return anchor;
 }
 function gradingChips(source) {
-  const group = node('span', undefined, 'enum-chips grading-chips'), census = source.grading_environment;
+  const group = node('span', undefined, 'enum-chips grading-chips');
+  if (source.type === 'SFT') {
+    const chip = node('span', 'N/A', 'chip quality-unassessed');
+    chip.title = 'Not applicable to Datakit SFT sources';
+    group.append(chip);
+    return group;
+  }
+  const census = source.grading_environment;
   if (!census) { group.append(node('span', 'NOT MEASURED', 'chip quality-unassessed')); return group; }
   const problems = Object.entries(census.status_counts).filter(([status, count]) => status !== 'matched' && count > 0).map(([status]) => status.toUpperCase());
   const mismatch = problems.length > 0;
@@ -443,6 +453,11 @@ function remediatedReleaseLink(source) {
 
 const graderLabels = {'llm-judge': 'LLM judge', 'exact-match': 'Exact match', 'math-verify': 'Math verify', 'unit-tests': 'Unit tests', script: 'Script', 'reward-model': 'Reward model', none: 'None', mixed: 'Mixed'};
 function graderChip(source) {
+  if (source.type === 'SFT') {
+    const chip = node('span', 'N/A', 'chip quality-unassessed');
+    chip.title = 'Not applicable to Datakit SFT sources';
+    return chip;
+  }
   const reason = source.derived_contract_pending_reason;
   if (source.grader_type) return node('span', graderLabels[source.grader_type], 'chip quality-good');
   if (reason?.state === 'stale-pin' && reason.last_computed_dataset_revision) {

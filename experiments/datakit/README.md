@@ -190,9 +190,9 @@ The attributes have the input's shard names and row order: `id`, `partition_id`,
 [`decontam/encoder/README.md`](decontam/encoder/README.md).
 
 Each region that runs the stages needs the item table and the models under its `MARIN_PREFIX`; a run fails
-before its first step when the item table is missing. Score workers sync the `gpu` extra for the CUDA build
-of torch. Every `PipelineScale` names its score workers: `GPU_SCORE_WORKERS`, or `CPU_SCORE_WORKERS` on the
-GCP cluster, which has no GPUs.
+before its first step when the item table is missing. Score workers sync the extra that carries their build of
+torch: `gpu` for the CUDA build, `cpu` for the CPU build. Every `PipelineScale` names its score workers:
+`GPU_SCORE_WORKERS`, or `CPU_SCORE_WORKERS` on the GCP cluster, which has no GPUs.
 
 ## Evaluation references
 

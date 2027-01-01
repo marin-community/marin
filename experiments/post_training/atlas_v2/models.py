@@ -75,6 +75,13 @@ class SourceFormat(StrEnum):
     HARBOR = "harbor"
 
 
+class SourceType(StrEnum):
+    RLVR = "RLVR"
+    SFT = "SFT"
+    EVAL = "EVAL"
+    RLHF = "RLHF"
+
+
 class GraderType(StrEnum):
     RULE_BASED = "rule_based"
     UNIT_TEST = "unit_test"
@@ -323,6 +330,27 @@ class RLSource:
     env_spec: EnvSpec | None = None
     modes: StageModes = field(default_factory=StageModes)
     license_sha256: str | None = None
+    source_type: SourceType | None = None
+
+    def resolve_source_type(self) -> SourceType:
+        """Validate and return this source's canonical Atlas type (RLVR, SFT, EVAL, or RLHF)."""
+        if self.source_type is not None:
+            if not isinstance(self.source_type, SourceType):
+                raise ValueError(f"{self.source_id}: invalid source_type {self.source_type!r}")
+            return self.source_type
+        use = self.intended_use.strip().lower()
+        if use == "eval":
+            return SourceType.EVAL
+        if use == "sft":
+            return SourceType.SFT
+        if use in {"rlhf", "alignment"}:
+            return SourceType.RLHF
+        if use in {"rl", "train", "rlvr"}:
+            return SourceType.RLVR
+        raise ValueError(
+            f"{self.source_id}: cannot resolve canonical SourceType (RLVR|SFT|EVAL|RLHF) "
+            f"from intended_use={self.intended_use!r}"
+        )
 
     def component_digests(self) -> "RegistryDigests":
         upstream = self.upstream.to_dict()
@@ -337,6 +365,9 @@ class RLSource:
             {
                 "source_id": self.source_id,
                 "intended_use": self.intended_use,
+                # The canonical type is part of the spec identity: an override that changes what
+                # the source means must invalidate the commit receipt, not ride the fast path.
+                "source_type": self.resolve_source_type().value,
                 "upstream_digest": upstream_digest,
                 "converter_digest": converter_digest,
                 "env_digest": env_digest,

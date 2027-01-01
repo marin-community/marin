@@ -3,12 +3,14 @@
 
 """Prepare and verify completed Datakit artifacts before issuing SFT qualification."""
 
+import functools
 import hashlib
 import json
 import sqlite3
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import closing
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,15 +45,17 @@ from openai_harmony import Message
 from pydantic import Field
 from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath, prefix_join
-from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
+from zephyr.readers import SUPPORTED_EXTENSIONS
 
 from marin.datakit.chat_normalize import (
     ChatSourceData,
+    chat_source_data,
     validate_chat_messages,
     validate_tool_definitions,
 )
 from marin.datakit.chat_render import to_template_messages
 from marin.datakit.decon import ITEMS_SUBDIR, DeconAttributes, DeconKeys, DeconScan, DeconScores
+from marin.datakit.download.quarantined_lines import load_jsonl_rows, quarantined_jsonl_lines
 from marin.datakit.eval_manifests import validate_best_effort_manifest, validate_required_manifest
 from marin.datakit.low_value.model import read_pinned_bytes
 from marin.datakit.normalize import NormalizedData
@@ -62,7 +66,14 @@ from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME,
 from marin.execution.step_status import StatusFile
 
 TRAINING_MANIFEST_FILENAME = "training-manifest.json"
-DOWNLOAD_SUFFIXES = SUPPORTED_EXTENSIONS
+DOWNLOAD_SUFFIXES = tuple(suffix for suffix in SUPPORTED_EXTENSIONS if suffix != ".json")
+"""Suffixes of the row files a source's download holds.
+
+Every source selects Parquet or line-delimited JSON, compressed or not. A bare `.json`
+in a dataset repository is its metadata or tool-definition document — a pretty-printed
+object, not rows — and no conversion reads one, so a registration neither counts it as
+input nor pins it as a source file.
+"""
 _PARQUET_SHARDS = "*.parquet"
 _DECON_STAGES = (
     SftStage.EVAL_ITEMS,
@@ -207,13 +218,15 @@ def _row_ids(files: tuple[SftEvidenceReference, ...]) -> Iterator[str]:
                 yield from batch.column("id").to_pylist()
 
 
-def _stage_rows(
-    plan: SftRegistrationPlan,
-    stage: SftStage,
-    record: ArtifactRecord,
-    schema: type[ChatSourceData] | type[NormalizedData] | type[DeconAttributes],
-) -> Iterator[dict[str, Any]]:
-    value = schema.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+_STAGE_READERS: dict[SftStage, Callable[[dict[str, Any]], ChatSourceData | NormalizedData | DeconAttributes]] = {
+    SftStage.CHAT: chat_source_data,
+    SftStage.NORMALIZE: lambda result: NormalizedData.model_validate(result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}),
+    SftStage.DECONTAM: lambda result: DeconAttributes.model_validate(result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}),
+}
+
+
+def _stage_rows(plan: SftRegistrationPlan, stage: SftStage, record: ArtifactRecord) -> Iterator[dict[str, Any]]:
+    value = _STAGE_READERS[stage](record.result)
     manifest = SftFileManifest.model_validate_json(read_pinned(plan.stage_files[stage]))
     actual = {str(path) for path in (StoragePath(value.main_output_dir) / _PARQUET_SHARDS).glob()}
     if actual != {str(StoragePath(ref.uri)) for ref in manifest.files}:
@@ -241,6 +254,56 @@ def _encode_chat(row: dict[str, Any], processor: ChatProcessor, template: str) -
     actual = processor([{"messages": list(to_template_messages(messages)), "chat_template_kwargs": kwargs}])[0]
     pair = json.dumps([actual["input_ids"].tolist(), actual["assistant_masks"].tolist()], separators=(",", ":")).encode()
     return EncodedChat(actual["input_ids"], actual["assistant_masks"], hashlib.sha256(pair).hexdigest())
+
+
+ENCODE_PROCESSES = 8
+"""Processes one registration encodes chat rows on.
+
+Encoding holds the GIL for the template render and the mask mapping and measures about
+35 rows per second per process, so a source of several hundred thousand conversations
+takes hours on one core; threads buy nothing. The registration job requests eight CPUs,
+and each process binds one of them.
+"""
+ENCODE_MIN_ROWS = 512
+"""The smallest population that pays for a process pool; a fixture encodes in place."""
+
+
+@functools.lru_cache(maxsize=1)
+def _encode_processor(tokenizer_dir: str, template: str) -> ChatProcessor:
+    """The processor an encode process loads once from the staged tokenizer files."""
+    return ChatProcessor(load_tokenizer(tokenizer_dir), chat_template=template)
+
+
+def _encode_in_pool(tokenizer_dir: str, template: str, row: dict[str, Any]) -> EncodedChat:
+    """Encode one row in its process."""
+    return _encode_chat(row, _encode_processor(tokenizer_dir, template), template)
+
+
+def encode_rows(
+    rows: Iterable[dict[str, Any]], *, tokenizer_dir: str, template: str, population: int
+) -> Iterator[tuple[dict[str, Any], EncodedChat]]:
+    """Encode each chat row, in the order given.
+
+    A population large enough to pay for it encodes on ``ENCODE_PROCESSES`` processes; a
+    fixture encodes in place. Rows are handed out in order and resolved in order, so the
+    caller sees no difference beyond the wall clock.
+    """
+    processes = min(ENCODE_PROCESSES, max(1, population // ENCODE_MIN_ROWS))
+    if processes == 1:
+        processor = ChatProcessor(load_tokenizer(tokenizer_dir), chat_template=template)
+        for row in rows:
+            yield row, _encode_chat(row, processor, template)
+        return
+    with ProcessPoolExecutor(max_workers=processes) as pool:
+        pending: deque[tuple[dict[str, Any], Future[EncodedChat]]] = deque()
+        for row in rows:
+            pending.append((row, pool.submit(_encode_in_pool, tokenizer_dir, template, row)))
+            if len(pending) >= 2 * processes:
+                queued, future = pending.popleft()
+                yield queued, future.result()
+        while pending:
+            queued, future = pending.popleft()
+            yield queued, future.result()
 
 
 @dataclass(frozen=True)
@@ -428,7 +491,27 @@ def _validate_evals(plan: SftRegistrationPlan, records: dict[SftStage, ArtifactR
     return ValidatedSftEvals(coverage, policy_sha256, keys_evidence.locators_path, covered)
 
 
-def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
+def verify_download_files(files: tuple[SftEvidenceReference, ...]) -> None:
+    """Check the download still holds the bytes its manifest pinned.
+
+    The filter stage counted the rows of those bytes when it measured the population and the
+    manifest carries that count, so qualification re-reads each file once to prove the bytes
+    are unchanged instead of decoding it a second time to count rows again. A large source's
+    raw file is hundreds of gigabytes, and the second read added hours without adding
+    evidence.
+    """
+    for reference in files:
+        _verify_file(reference)
+
+
+def count_download_rows(
+    download: StoragePath, files: tuple[SftEvidenceReference, ...], *, repository: str, revision: str
+) -> int:
+    """Count the raw rows a pinned download holds, under the source's own quarantine rule.
+
+    A source's conversion skips the lines its revision declares undecodable, so the row
+    count that pins the population skips exactly those lines too.
+    """
     total = 0
     for reference in files:
         _verify_file(reference)
@@ -436,9 +519,9 @@ def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
         if path.name.endswith(".parquet"):
             with path.open() as stream:
                 total += pq.ParquetFile(stream).metadata.num_rows
-        else:
-            with closing(load_file(reference.uri)) as reader:
-                total += sum(1 for _ in reader)
+            continue
+        quarantined = quarantined_jsonl_lines(repository, revision, path.relative_to(download))
+        total += sum(1 for _ in load_jsonl_rows(reference.uri, quarantined))
     return total
 
 
@@ -446,11 +529,18 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
     if set(plan.stages) != set(SftStage):
         raise ValueError("SFT qualification requires all completed Datakit stages")
     inputs = SftFileManifest.model_validate_json(read_pinned(plan.input_manifest))
-    if count_download_rows(inputs.files) != inputs.rows:
-        raise ValueError("SFT input manifest row count differs from its files")
+    records = {stage: ArtifactRecord.model_validate_json(read_pinned(ref)) for stage, ref in plan.stages.items()}
+    download = records[SftStage.DOWNLOAD]
+    download_path = StoragePath(download.output_path)
+    for reference in inputs.files:
+        location = StoragePath(reference.uri)
+        if any(segment in {".", ".."} for segment in location.segments):
+            raise ValueError("SFT input file has an ambiguous storage path")
+        if not location.relative_to(download_path):
+            raise ValueError("SFT input files are outside the pinned download")
+    verify_download_files(inputs.files)
     if plan.stage_files.keys() != SFT_FILE_STAGES:
         raise ValueError("SFT preparation requires content-pinned stage manifests")
-    records = {stage: ArtifactRecord.model_validate_json(read_pinned(ref)) for stage, ref in plan.stages.items()}
     stage_dirs = {stage: _stage_dir(plan, stage) for stage in SftStage}
     for stage, record in records.items():
         stage_dir = stage_dirs[stage]
@@ -467,13 +557,7 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
         plan.input.revision,
     ):
         raise ValueError("SFT download does not match the selected repository and revision")
-    for reference in inputs.files:
-        location = StoragePath(reference.uri)
-        if any(segment in {".", ".."} for segment in location.segments):
-            raise ValueError("SFT input file has an ambiguous storage path")
-        if not location.relative_to(StoragePath(download.output_path)):
-            raise ValueError("SFT input files are outside the pinned download")
-    if dataset_digest(inputs, StoragePath(download.output_path)) != plan.input.data_sha256:
+    if dataset_digest(inputs, download_path) != plan.input.data_sha256:
         raise ValueError("SFT input manifest does not match the dataset variant")
     stage_by_dir = {directory: stage for stage, directory in stage_dirs.items()}
     pending = [stage_dirs[SftStage.TRAINING]]
@@ -505,13 +589,13 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
     return inputs, records
 
 
-def _load_processor(root: Path, files: SftFileManifest, template: str) -> ChatProcessor:
+def _stage_tokenizer(root: Path, files: SftFileManifest) -> None:
+    """Write the pinned tokenizer files under *root*, where every encode process loads them."""
     for reference in files.files:
         name = StoragePath(reference.uri).name
         if not name.startswith(("tokenizer", "special_tokens", "added_tokens", "vocab", "merges", "chat_template")):
             raise ValueError("SFT tokenizer manifest contains a non-tokenizer file")
         (root / name).write_bytes(read_pinned(reference))
-    return ChatProcessor(load_tokenizer(str(root)), chat_template=template)
 
 
 def _contamination_mark(row: dict[str, Any]) -> tuple[str, bool]:
@@ -548,10 +632,8 @@ def _count_contaminated_by_eval(db: sqlite3.Connection, evals: ValidatedSftEvals
     )
 
 
-def _audit_dropped_rows(
-    db: sqlite3.Connection, rows: Iterable[dict[str, Any]], processor: ChatProcessor, template: str
-) -> tuple[int, int]:
-    dropped = duplicate_dropped = 0
+def _unselected_clean_rows(db: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The chat rows the selection did not keep and contamination does not explain."""
     for row in rows:
         if db.execute("SELECT 1 FROM selected WHERE id=?", (row["id"],)).fetchone():
             continue
@@ -559,9 +641,24 @@ def _audit_dropped_rows(
             "SELECT 1 FROM text JOIN marks USING(id) WHERE chat_id=? AND contaminated=1", (row["id"],)
         ).fetchone()
         if contaminated:
-            dropped += 1
             continue
-        encoded = _encode_chat(row, processor, template)
+        yield row
+
+
+def _audit_dropped_rows(
+    db: sqlite3.Connection, rows: Iterable[dict[str, Any]], tokenizer_dir: Path, template: str, population: int
+) -> tuple[int, int]:
+    dropped = sum(
+        1
+        for _ in db.execute(
+            "SELECT 1 FROM text JOIN marks USING(id) LEFT JOIN selected USING(id) "
+            "WHERE marks.contaminated=1 AND selected.id IS NULL"
+        )
+    )
+    duplicate_dropped = 0
+    for _row, encoded in encode_rows(
+        _unselected_clean_rows(db, rows), tokenizer_dir=str(tokenizer_dir), template=template, population=population
+    ):
         if not db.execute("SELECT 1 FROM selected WHERE encoding_sha=?", (encoded.encoding_sha256,)).fetchone():
             raise ValueError("SFT filtering discarded a distinct clean conversation")
         duplicate_dropped += 1
@@ -624,19 +721,19 @@ def _audit_training(
     messages_by_id: dict[str, tuple[dict[str, Any], ...]] = {}
     with tempfile.TemporaryDirectory(prefix="datakit-sft-registration-") as temporary:
         root = Path(temporary)
-        processor = _load_processor(root, tokenizer_files, template)
+        _stage_tokenizer(root, tokenizer_files)
         with sqlite3.connect(root / "selection.sqlite") as db:
             db.execute("CREATE TABLE chat (id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
             db.execute("CREATE TABLE text (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL UNIQUE)")
             db.execute("CREATE TABLE marks (id TEXT PRIMARY KEY, contaminated INTEGER NOT NULL)")
             db.execute("CREATE TABLE hits (id TEXT, item_id TEXT)")
             db.execute("CREATE TABLE selected (id TEXT PRIMARY KEY, encoding_sha TEXT UNIQUE NOT NULL)")
-            for row in _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData):
+            for row in _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT]):
                 db.execute("INSERT INTO chat VALUES (?,?)", (row["id"], _chat_digest(row)))
             chat_rows = db.execute("SELECT COUNT(*) FROM chat").fetchone()[0]
-            for row in _stage_rows(plan, SftStage.NORMALIZE, records[SftStage.NORMALIZE], NormalizedData):
+            for row in _stage_rows(plan, SftStage.NORMALIZE, records[SftStage.NORMALIZE]):
                 db.execute("INSERT INTO text VALUES (?,?)", (row["id"], row["source_id"]))
-            for row in _stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM], DeconAttributes):
+            for row in _stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM]):
                 row_id, contaminated = _contamination_mark(row)
                 db.execute("INSERT INTO marks VALUES (?,?)", (row_id, contaminated))
                 matched_items = row["matched_items"]
@@ -654,7 +751,9 @@ def _audit_training(
                 0,
             ):
                 raise ValueError("SFT decontamination does not cover the complete normalized population")
-            for row in _rows(output.files):
+            for row, encoded in encode_rows(
+                _rows(output.files), tokenizer_dir=str(root), template=template, population=output.rows
+            ):
                 original = db.execute("SELECT digest FROM chat WHERE id=?", (row["id"],)).fetchone()
                 mark = db.execute(
                     "SELECT text.chat_id,marks.contaminated FROM text JOIN marks USING(id) WHERE id=?",
@@ -662,7 +761,6 @@ def _audit_training(
                 ).fetchone()
                 if original != (_chat_digest(row),) or mark != (row["id"], 0):
                     raise ValueError("SFT output changed an original chat or retained unmeasured/contaminated text")
-                encoded = _encode_chat(row, processor, template)
                 if not np.array_equal(encoded.input_ids, row["input_ids"]) or not np.array_equal(
                     encoded.assistant_masks, row["assistant_masks"]
                 ):
@@ -676,7 +774,7 @@ def _audit_training(
                 if row["id"] in panel_id_set:
                     messages_by_id[row["id"]] = tuple(row["messages"])
             dropped, duplicate_dropped = _audit_dropped_rows(
-                db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData), processor, template
+                db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT]), root, template, chat_rows
             )
             if (
                 count != output.rows
@@ -743,9 +841,7 @@ def qualify_sft_variant(
         dropped_rows=training.dropped_rows,
         duplicate_dropped_rows=training.duplicate_dropped_rows,
         chat_rows=training.chat_rows,
-        normalization_counters=ChatSourceData.model_validate(
-            records[SftStage.CHAT].result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
-        ).counters,
+        normalization_counters=chat_source_data(records[SftStage.CHAT].result).counters,
         stage_files=plan.stage_files,
         training_tokens=training.training_tokens,
         supervised_tokens=training.supervised_tokens,
@@ -816,27 +912,34 @@ class PreparationFiles:
     stage_datasets: dict[SftStage, SftFileManifest]
 
 
+def download_row_files(download: StoragePath) -> list[StoragePath]:
+    """The row files a download holds, in a stable order."""
+    return sorted(
+        (
+            file
+            for file in (download / "**/*").glob()
+            if any(file.name.endswith(suffix) for suffix in DOWNLOAD_SUFFIXES)
+            and not any(segment.startswith(".") for segment in file.relative_to(download).split("/"))
+        ),
+        key=str,
+    )
+
+
 def _measure_preparation_files(config: SftPreparationInput, root: StoragePath) -> PreparationFiles:
     download = StoragePath(config.stage_paths[SftStage.DOWNLOAD])
-    files = [
-        file
-        for file in (download / "**/*").glob()
-        if any(file.name.endswith(suffix) for suffix in DOWNLOAD_SUFFIXES)
-        and not any(segment.startswith(".") for segment in file.relative_to(download).split("/"))
-    ]
+    files = download_row_files(download)
     if not files:
         raise ValueError("The selected download has no supported dataset files")
-    references = tuple(pin_file(file) for file in sorted(files, key=str))
-    raw_count = count_download_rows(references)
-    input_manifest = write_file_manifest(root / "input-manifest.json", sorted(files, key=str), raw_count)
-    schemas = {SftStage.CHAT: ChatSourceData, SftStage.NORMALIZE: NormalizedData, SftStage.DECONTAM: DeconAttributes}
+    references = tuple(pin_file(file) for file in files)
+    raw_count = count_download_rows(download, references, repository=config.repository, revision=config.revision)
+    input_manifest = write_file_manifest(root / "input-manifest.json", files, raw_count)
     manifests = {}
     datasets_by_stage = {}
-    for stage, schema in schemas.items():
+    for stage in (SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM):
         record = ArtifactRecord.model_validate_json(
             (StoragePath(config.stage_paths[stage]) / RECORD_FILENAME).read_bytes()
         )
-        result = schema.model_validate(record.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+        result = _STAGE_READERS[stage](record.result)
         paths = sorted((StoragePath(result.main_output_dir) / _PARQUET_SHARDS).glob(), key=str)
         measured = 0
         for path in paths:
@@ -884,6 +987,18 @@ def _append_training_batch(
     return writer
 
 
+def _clean_chat_rows(db: sqlite3.Connection, chat_files: tuple[SftEvidenceReference, ...]) -> Iterator[dict[str, Any]]:
+    """The chat rows a decontamination mark keeps, which are the rows a preparation encodes."""
+    for row in _rows(chat_files):
+        mark = db.execute("SELECT contaminated FROM texts JOIN marks USING(id) WHERE chat_id=?", (row["id"],)).fetchone()
+        if mark is None:
+            continue
+        if mark[0] is None:
+            raise ValueError("SFT preparation has a missing decontamination mark")
+        if not mark[0]:
+            yield row
+
+
 def _write_selected_training(
     config: SftPreparationInput, datasets_by_stage: dict[SftStage, SftFileManifest], destination: StoragePath
 ) -> int:
@@ -893,7 +1008,7 @@ def _write_selected_training(
     selected_count = 0
     with tempfile.TemporaryDirectory(prefix="datakit-sft-prepare-") as temporary:
         local = Path(temporary)
-        processor = _load_processor(local, tokenizer, template)
+        _stage_tokenizer(local, tokenizer)
         with sqlite3.connect(local / "selection.sqlite") as db, destination.open("wb") as stream:
             db.execute("CREATE TABLE texts(id TEXT PRIMARY KEY, chat_id TEXT UNIQUE)")
             db.execute("CREATE TABLE marks(id TEXT PRIMARY KEY, contaminated INTEGER)")
@@ -907,25 +1022,20 @@ def _write_selected_training(
             writer = None
             batch = []
             try:
-                for row in _rows(datasets_by_stage[SftStage.CHAT].files):
-                    mark = db.execute(
-                        "SELECT texts.id,marks.contaminated FROM texts LEFT JOIN marks USING(id) WHERE chat_id=?",
-                        (row["id"],),
-                    ).fetchone()
-                    if mark is None:
-                        continue
-                    if mark[1] is None:
-                        raise ValueError("SFT preparation has a missing decontamination mark")
-                    if mark[1]:
-                        continue
-                    encoded = _encode_chat(row, processor, template)
+                for row, encoded in encode_rows(
+                    _clean_chat_rows(db, datasets_by_stage[SftStage.CHAT].files),
+                    tokenizer_dir=str(local),
+                    template=template,
+                    population=datasets_by_stage[SftStage.CHAT].rows,
+                ):
+                    normalized_id = db.execute("SELECT id FROM texts WHERE chat_id=?", (row["id"],)).fetchone()[0]
                     if db.execute("SELECT 1 FROM encodings WHERE digest=?", (encoded.encoding_sha256,)).fetchone():
                         continue
                     db.execute("INSERT INTO encodings VALUES (?)", (encoded.encoding_sha256,))
                     batch.append(
                         {
                             **row,
-                            "normalized_id": mark[0],
+                            "normalized_id": normalized_id,
                             "input_ids": encoded.input_ids.tolist(),
                             "assistant_masks": encoded.assistant_masks.tolist(),
                         }

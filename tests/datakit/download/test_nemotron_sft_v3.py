@@ -5,7 +5,6 @@ import gzip
 import hashlib
 import json
 
-import msgspec
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -20,7 +19,6 @@ from marin.datakit.download.nemotron_lean_upgrade import load_lean_upgrade
 from marin.datakit.download.nemotron_sft_v3 import (
     INSTRUCTION_FOLLOWING_CHAT_SCHEMA,
     load_excluded_uuids,
-    load_jsonl_with_skips,
     row_to_chat_doc,
     train_messages_from_source,
     transform_chat,
@@ -68,6 +66,68 @@ def test_v3_chat_reconstruction_removes_absent_system_turn():
 
     assert [message["role"] for message in restored["messages"]] == ["user", "assistant"]
     assert restored["metadata"]["train_turns"] == [False, True]
+
+
+def test_v3_chat_reconstruction_matches_the_prompt_the_export_stripped(tmp_path, monkeypatch):
+    """The export hashes the prompt without its surrounding whitespace; the seed keeps it."""
+    prompt = "  Why does useHistory fail?\n"
+    source = tmp_path / "input" / "data" / "chat.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        json.dumps(
+            {
+                "uuid": "stripped-chat",
+                "metadata": {
+                    "seed_dataset": "allenai/WildChat-1M",
+                    "seed_prompt_sha256": hashlib.sha256(prompt.strip().encode()).hexdigest(),
+                },
+                "messages": [{"role": "user", "content": None}, {"role": "assistant", "content": "Answer"}],
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(
+        nemotron_chat_prompts,
+        "load_dataset",
+        lambda _dataset, **_kwargs: [{"conversation": [{"role": "user", "content": prompt}]}],
+    )
+
+    report = nemotron_chat_prompts.restore_chat_prompts(str(tmp_path / "input"), str(tmp_path / "output"))
+
+    restored = json.loads((tmp_path / "output" / "data" / "chat.jsonl").read_text())
+    assert restored["messages"][0]["content"] == prompt
+    assert report["prompts_unavailable"] == {}
+
+
+def test_v3_chat_reconstruction_leaves_a_prompt_the_seeds_no_longer_carry(tmp_path, monkeypatch):
+    """A content-updated seed keeps its rows, withheld, for the chat conversion to filter."""
+    source = tmp_path / "input" / "data" / "chat.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        json.dumps(
+            {
+                "uuid": "removed-chat",
+                "metadata": {"seed_dataset": "allenai/WildChat-1M", "seed_prompt_sha256": "gone"},
+                "messages": [
+                    {"role": "system", "content": None},
+                    {"role": "user", "content": None},
+                    {"role": "assistant", "content": "Answer"},
+                ],
+            }
+        )
+        + "\n"
+    )
+    monkeypatch.setattr(nemotron_chat_prompts, "load_dataset", lambda _dataset, **_kwargs: [])
+
+    report = nemotron_chat_prompts.restore_chat_prompts(str(tmp_path / "input"), str(tmp_path / "output"))
+
+    restored = json.loads((tmp_path / "output" / "data" / "chat.jsonl").read_text())
+    assert [message["content"] for message in restored["messages"]] == [None, None, "Answer"]
+    assert row_to_chat_doc(restored, family="instruction_following_chat_v3", partition_name="chat") == []
+    assert report == {
+        "prompts_needed": {"allenai/WildChat-1M": 1, "lmsys/lmsys-chat-1m": 0},
+        "prompts_unavailable": {"allenai/WildChat-1M": 1},
+    }
 
 
 def test_v3_chat_enrichment_joins_seed_conversations(tmp_path, monkeypatch):
@@ -167,6 +227,21 @@ def test_train_messages_follow_split_assistant_turns():
 def test_train_messages_reject_mismatched_assistant_turns():
     with pytest.raises(ValueError):
         train_messages_from_source(["user", "assistant"], [False, True], ["user", "assistant", "user", "assistant"])
+
+
+def test_a_blank_tools_string_declares_no_tools():
+    """The science_v2 vendor export writes "no tools" as an empty string rather than null."""
+    row = {
+        "messages": [
+            {"role": "user", "content": "A question"},
+            {"role": "assistant", "content": "An answer"},
+        ],
+        "tools": "",
+    }
+
+    [document] = row_to_chat_doc(row, family="science_v2", partition_name="vendor")
+
+    assert document["chat_template_kwargs"] == "{}"
 
 
 def test_v2_anonymized_name_is_retained():
@@ -318,15 +393,6 @@ def test_empty_source_system_prompt_adds_no_system_turn():
 
     assert [message["role"] for message in document["messages"]] == ["user", "assistant"]
     assert document["source_train_turns"] == [False, True]
-
-
-def test_load_jsonl_with_skips_only_ignores_pinned_bad_lines(tmp_path):
-    path = tmp_path / "data.jsonl"
-    path.write_text('{"id": 1}\n{bad json}\n{"id": 2}\n')
-
-    assert list(load_jsonl_with_skips(str(path), frozenset({2}))) == [{"id": 1}, {"id": 2}]
-    with pytest.raises(msgspec.DecodeError):
-        list(load_jsonl_with_skips(str(path), frozenset()))
 
 
 def test_lean_rows_on_the_failed_attempt_list_are_dropped(tmp_path):
