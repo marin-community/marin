@@ -10,6 +10,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from levanter.inference import inference_pb2
+from levanter.inference.policy_replay import RolloutChoice, prepare_rollout_policy_batch
+from levanter.inference.router_replay import write_router_replay
+from levanter.models.lm_model import LmExample
 from levanter.policy import ClippedPolicyConfig, clipped_policy_loss
 from levanter.policy_model import (
     PolicyBatch,
@@ -203,8 +207,8 @@ def test_packed_policy_value_and_gradients_match_unpacked_full_softmax(model_bat
     assert max(float(jnp.max(jnp.abs(g))) for g in jax.tree.leaves(gradient)) > 1e-3
 
 
-def test_packed_snowball_scores_use_the_same_captured_expert_ids():
-    cfg = SnowballConfig(
+def _snowball_config():
+    return SnowballConfig(
         vocab_size=32,
         hidden_dim=16,
         intermediate_dim=16,
@@ -220,6 +224,10 @@ def test_packed_snowball_scores_use_the_same_captured_expert_ids():
         sliding_window=4,
         attention_implementation="reference",
     )
+
+
+def test_packed_snowball_scores_use_the_same_captured_expert_ids():
+    cfg = _snowball_config()
     B, S, R = hax.Axis("batch", 2), hax.Axis("position", 8), hax.Axis("response", 2)
     tokens = hax.named(jnp.asarray([[0, 1, 2, 3, 4, 5, 6, 7], [0, 0, 0, 2, 1, 7, 9, 12]]), (B, S))
     attended = hax.named(jnp.asarray([[0, 1, 1, 1, 1, 1, 1, 1], [0, 0, 0, 1, 1, 1, 1, 1]]), (B, S))
@@ -270,3 +278,63 @@ def test_packed_snowball_scores_use_the_same_captured_expert_ids():
             atol=1e-5,
             rtol=0,
         )
+
+
+def test_grpc_rollout_scores_align_with_padded_learner_targets():
+    cfg = _snowball_config()
+    prompt, generated = [2, 7, 4], [9, 6]
+    inputs = hax.named(jnp.asarray([prompt + generated]), ("batch", "position"))
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(hax.Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(19))
+        _, routes = model.activations_with_routes(inputs, AttentionMask.causal())
+        loss, _ = model.next_token_loss_and_metrics(LmExample(inputs, hax.ones(inputs.axes)), reduction=None)
+        scores = -np.asarray(loss.array[0, len(prompt) - 1 : -1])
+        response = inference_pb2.GenerateResponse(
+            prompt_info=inference_pb2.PromptInfo(num_prompt_tokens=len(prompt), token_ids=prompt),
+            logprob_mode=inference_pb2.LOGPROB_MODE_POLICY,
+            outputs=inference_pb2.SequenceOutput(
+                index=1, num_tokens=len(generated), token_ids=generated, policy_id="step-7", logprobs=scores
+            ),
+        )
+        # The last generated token has no predictor forward in this rollout.
+        write_router_replay(
+            response.outputs.router_replay, np.asarray(routes[:, 0]), np.array([1, 1, 1, 1, 0], dtype=bool)
+        )
+        received = inference_pb2.GenerateResponse.FromString(response.SerializeToString())
+        choices = [RolloutChoice(received, 1)]
+        padded = hax.named(jnp.pad(inputs.array, ((0, 0), (2, 1))), ("batch", "position"))
+        attended = (padded != 0).astype(jnp.int32)
+        active = hax.named(jnp.asarray([[1.0, 1.0, 0.0]]), ("batch", "response"))
+        batch = PolicyBatch(
+            tokens=padded,
+            attention_mask=attended,
+            position_ids=hax.maximum(hax.cumsum(attended, "position") - 1, 0),
+            response_mask=active,
+            advantages=active,
+            policy_weights=active,
+            kl_weights=active,
+            old_logprobs=hax.zeros(active.axes),
+            reference_logprobs=None,
+        )
+        prepared = prepare_rollout_policy_batch(model, batch, choices, policy_id="step-7")
+        np.testing.assert_array_equal(prepared.old_logprobs.array[0], np.append(scores, 0))
+        np.testing.assert_allclose(
+            response_logprobs(model, prepared, block_size=8).array[0, :-1], scores, atol=1e-5, rtol=0
+        )
+        with pytest.raises(ValueError, match="expected policy"):
+            prepare_rollout_policy_batch(model, batch, choices, policy_id="step-8")
+
+        # Keep the tokens in order, but introduce a gap in the attended prompt.
+        gapped = hax.named(padded.array.at[0, 1].set(padded.array[0, 2]).at[0, 2].set(0), padded.axes)
+        mask = (gapped != 0).astype(jnp.int32)
+        for invalid in (
+            dataclasses.replace(batch, position_ids=batch.position_ids + 1),
+            dataclasses.replace(
+                batch,
+                tokens=gapped,
+                attention_mask=mask,
+                position_ids=hax.maximum(hax.cumsum(mask, "position") - 1, 0),
+            ),
+        ):
+            with pytest.raises(ValueError, match="contiguous tokens"):
+                prepare_rollout_policy_batch(model, invalid, choices, policy_id="step-7")

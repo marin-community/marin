@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from dataclasses import replace
 from functools import partial
@@ -432,7 +433,11 @@ def test_cache_skips_and_counts_rows_with_failed_http_images(
 ):
     Image.new("RGB", (4, 4), "red").save(tmp_path / "red.png")
     (tmp_path / "invalid.html").write_text("This response is not an image.")
-    caplog.set_level("INFO", logger="levanter.store.cache")
+    # The first local Zephyr task replaces the root handlers. Capture here exactly once in either test order.
+    cache_logger = logging.getLogger("levanter.store.cache")
+    caplog.set_level(logging.INFO, logger=cache_logger.name)
+    monkeypatch.setattr(cache_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(cache_logger, "propagate", False)
     monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: caption_processor)
     handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
