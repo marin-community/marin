@@ -62,21 +62,48 @@ class ConvertCheckpointStepConfig:
     hemax_binary: str | None = None
 
 
-def convert_checkpoint_to_hf(config: ConvertCheckpointStepConfig) -> None:
-    """
-    Executor entry point that shells into Levanter's export_lm_to_hf utility.
-    """
-    if config.verify_with_hemax and "://" in config.output_path:
+def _validate_hemax_verification_config(config: ConvertCheckpointStepConfig) -> None:
+    if not config.verify_with_hemax:
+        return
+    if "://" in config.output_path:
         raise ValueError(
             "verify_with_hemax requires a local output_path so hemax can audit "
             f"without copying remote shards; got {config.output_path!r}"
         )
-    if config.verify_with_hemax and config.upload_to_hf:
+    if config.upload_to_hf:
         raise ValueError(
             "verify_with_hemax cannot be combined with upload_to_hf because export_lm_to_hf "
             "uploads inside save_pretrained before post-export verification runs; "
             "export locally with verify_with_hemax=True first, then upload."
         )
+
+
+def _verify_exported_checkpoint(config: ConvertCheckpointStepConfig) -> None:
+    audit_spec = build_export_spec(
+        config.model,
+        vocab_size=config.override_vocab_size,
+        config_overrides=config.config_overrides,
+        require_tokenizer=config.save_tokenizer,
+    )
+    audit = verify_hf_export_with_hemax(
+        config.output_path,
+        spec=audit_spec,
+        hemax_binary=config.hemax_binary,
+    )
+    logger.info(
+        "hemax export-check passed for %s (%d shards, %d tensors, %d bytes)",
+        audit.directory,
+        audit.shards,
+        audit.tensors,
+        audit.total_bytes,
+    )
+
+
+def convert_checkpoint_to_hf(config: ConvertCheckpointStepConfig) -> None:
+    """
+    Executor entry point that shells into Levanter's export_lm_to_hf utility.
+    """
+    _validate_hemax_verification_config(config)
 
     default_launch_config = levanter.infra.cli_helpers.load_config()
 
@@ -114,23 +141,7 @@ def convert_checkpoint_to_hf(config: ConvertCheckpointStepConfig) -> None:
     def convert_task():
         export_lm_to_hf.main(convert_config)
         if config.verify_with_hemax:
-            audit_spec = build_export_spec(
-                config.model,
-                vocab_size=config.override_vocab_size,
-                config_overrides=config.config_overrides,
-            )
-            audit = verify_hf_export_with_hemax(
-                config.output_path,
-                spec=audit_spec,
-                hemax_binary=config.hemax_binary,
-            )
-            logger.info(
-                "hemax export-check passed for %s (%d shards, %d tensors, %d bytes)",
-                audit.directory,
-                audit.shards,
-                audit.tensors,
-                audit.total_bytes,
-            )
+            _verify_exported_checkpoint(config)
 
     if isinstance(config.resources.device, TpuConfig):
         assert config.resources.replicas == 1, "Export currently works on single slices at present."

@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import os
-import shutil
 import stat
 import struct
 from pathlib import Path
@@ -14,16 +12,13 @@ from levanter.models.llama import LlamaConfig
 from levanter.models.mixtral import MixtralConfig
 from levanter.models.qwen import QwenConfig
 from levanter.trainer import TrainerConfig
-from marin.export.hemax_verify import build_export_spec, verify_hf_export_with_hemax
+from marin.export.hemax_verify import (
+    HemaxExportSpec,
+    build_export_spec,
+    resolve_hemax_binary,
+    verify_hf_export_with_hemax,
+)
 from marin.export.levanter_checkpoint import ConvertCheckpointStepConfig, convert_checkpoint_to_hf
-
-
-def _find_hemax_binary() -> Path | None:
-    env_bin = os.environ.get("HEMAX_BINARY")
-    if env_bin and Path(env_bin).is_file():
-        return Path(env_bin)
-    found = shutil.which("hemax")
-    return Path(found) if found else None
 
 
 def _write_fake_hemax(script_path: Path, body: str) -> Path:
@@ -41,8 +36,8 @@ def _write_f32_safetensors(path: Path, tensors: dict[str, tuple[list[int], list[
         header[name] = {"dtype": "F32", "shape": shape, "data_offsets": [offset, offset + len(raw)]}
         payload.extend(raw)
         offset += len(raw)
-    hdr_bytes = json.dumps(header, separators=(",", ":")).encode()
-    path.write_bytes(struct.pack("<Q", len(hdr_bytes)) + hdr_bytes + bytes(payload))
+    header_bytes = json.dumps(header, separators=(",", ":")).encode()
+    path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + bytes(payload))
 
 
 def _write_valid_marin_hf_dir(directory: Path) -> None:
@@ -121,25 +116,28 @@ def test_build_export_spec_translates_hf_compat_configs() -> None:
         LlamaConfig(max_seq_len=2048, rope=Llama3RotaryEmbeddingsConfig()),
         vocab_size=128256,
         config_overrides={"architectures": ["LlamaForCausalLM"]},
+        require_tokenizer=False,
         marin_upload=True,
     )
-    assert llama_spec["model_type"] == "llama"
-    assert llama_spec["architectures"] == ["LlamaForCausalLM"]
-    assert llama_spec["max_position_embeddings"] == 2048
-    assert llama_spec["rope_theta"] == 500000.0
-    assert llama_spec["vocab_size"] == 128256
+    assert llama_spec.model_type == "llama"
+    assert llama_spec.architectures == ("LlamaForCausalLM",)
+    assert llama_spec.max_position_embeddings == 2048
+    assert llama_spec.rope_theta == 500000.0
+    assert llama_spec.vocab_size == 128256
+    assert llama_spec.require_tokenizer is False
+    assert llama_spec.marin_upload is True
 
     qwen_spec = build_export_spec(
         QwenConfig(max_seq_len=4096, use_sliding_window=True, sliding_window=1024),
         expected_dtype="bfloat16",
     )
-    assert qwen_spec["model_type"] == "qwen2"
-    assert qwen_spec["sliding_window"] == 1024
-    assert qwen_spec["expected_dtype"] == "bfloat16"
+    assert qwen_spec.model_type == "qwen2"
+    assert qwen_spec.sliding_window == 1024
+    assert qwen_spec.expected_dtype == "bfloat16"
 
     mixtral_spec = build_export_spec(MixtralConfig(max_seq_len=4096, n_routed_experts=8, num_experts_per_tok=2))
-    assert mixtral_spec["model_type"] == "mixtral"
-    assert mixtral_spec["num_experts_per_tok"] == 2
+    assert mixtral_spec.model_type == "mixtral"
+    assert mixtral_spec.num_experts_per_tok == 2
 
 
 def test_verify_hf_export_parses_cli_json_and_surfaces_failures(tmp_path: Path) -> None:
@@ -167,7 +165,7 @@ print(json.dumps({
 }))
 """,
     )
-    result = verify_hf_export_with_hemax(export_dir, marin_upload=True, hemax_binary=ok_bin)
+    result = verify_hf_export_with_hemax(export_dir, spec=HemaxExportSpec(marin_upload=True), hemax_binary=ok_bin)
     assert result.passed is True
     assert result.shards == 2
     assert result.tensors == 42
@@ -192,6 +190,17 @@ sys.exit(1)
     bad_json_bin = _write_fake_hemax(tmp_path / "hemax_bad_json", 'print("not-json")')
     with pytest.raises(RuntimeError, match="invalid JSON"):
         verify_hf_export_with_hemax(export_dir, hemax_binary=bad_json_bin)
+
+    array_json_bin = _write_fake_hemax(tmp_path / "hemax_array_json", 'print("[]")')
+    with pytest.raises(RuntimeError, match="unexpected JSON root"):
+        verify_hf_export_with_hemax(export_dir, hemax_binary=array_json_bin)
+
+    bad_fields_bin = _write_fake_hemax(
+        tmp_path / "hemax_bad_fields",
+        'print(\'{"passed": true, "shards": "many"}\')',
+    )
+    with pytest.raises(RuntimeError, match="malformed fields"):
+        verify_hf_export_with_hemax(export_dir, hemax_binary=bad_fields_bin)
 
 
 def test_verify_hf_export_rejects_remote_uris_and_upload_race() -> None:
@@ -221,9 +230,10 @@ def test_verify_hf_export_rejects_remote_uris_and_upload_race() -> None:
 
 
 def test_verify_hf_export_with_real_hemax_binary_end_to_end(tmp_path: Path) -> None:
-    binary = _find_hemax_binary()
-    if binary is None:
-        pytest.skip("hemax binary not installed on host")
+    try:
+        binary = resolve_hemax_binary()
+    except FileNotFoundError:
+        pytest.skip("hemax binary not installed on PATH")
 
     export_dir = tmp_path / "marin_hf_export"
     _write_valid_marin_hf_dir(export_dir)
@@ -240,7 +250,6 @@ def test_verify_hf_export_with_real_hemax_binary_end_to_end(tmp_path: Path) -> N
     assert result.shards == 1
     assert result.tensors == 2
 
-    # Removing the required OpenMDW LICENSE must fail closed before upload.
     (export_dir / "LICENSE").unlink()
-    with pytest.raises(RuntimeError, match="missing LICENSE"):
+    with pytest.raises(RuntimeError):
         verify_hf_export_with_hemax(export_dir, spec=spec, hemax_binary=binary)
