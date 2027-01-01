@@ -1,5 +1,6 @@
 name: skywork-swe-32b
 location: Skywork/Skywork-SWE-32B
+revision: f39ff4903266ec098e7336a82caac134f7a67355
 apply_chat_template: true
 resource_hint:
   gpu:
