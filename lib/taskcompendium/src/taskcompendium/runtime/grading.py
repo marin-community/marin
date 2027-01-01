@@ -954,9 +954,13 @@ async def _install_grading_archive(
     machine: Machine, archive_path: Path, preparation_timeout: float | None, user: str | None
 ) -> None:
     await machine.upload(archive_path, STAGING_ARCHIVE)
+    # The machine's setup may already hold a path the captured workspace also names (a language cache,
+    # say); the submission is authoritative, so replace it instead of failing with "File exists".
     await _run_checked(
         machine,
-        Command(("tar", "-xf", STAGING_ARCHIVE, "-C", "/"), cwd="/", timeout=preparation_timeout, user=user),
+        Command(
+            ("tar", "-xf", STAGING_ARCHIVE, "-C", "/", "--overwrite"), cwd="/", timeout=preparation_timeout, user=user
+        ),
         "Could not unpack grading inputs",
     )
     # Each grading call stages exactly the inputs it needs; removing the archive
