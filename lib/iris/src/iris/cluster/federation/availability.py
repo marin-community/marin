@@ -36,8 +36,8 @@ A peer reports its capacity per priority band: a free amount plus what its admit
 work holds at each band. A candidate's effective capacity on a backend is that free
 amount plus everything held below its own band, which is what the peer's scheduler
 would preempt to admit the job.
-Placement spends idle capacity first, reclaims from the lowest-priority band upward,
-and prefers a peer that needs no preemption at all.
+Placement spends idle GPU capacity first, then reclaims from the lowest-priority
+band upward. CPU availability only affects peer ranking.
 
 A ``--reserve <variant>`` marker filters peers by shape but adds no numeric capacity
 gate. When other scores tie, placement prefers more effective capacity for that
@@ -52,6 +52,7 @@ from typing import NamedTuple
 from iris.cluster.constraints import (
     AVAILABILITY_PREFIX,
     AVAILABLE_PREFIX,
+    CPU_MILLICORES,
     AttributeValue,
     Constraint,
     evaluate_constraint,
@@ -129,6 +130,7 @@ class QueuedCandidate:
     submitted_at_ms: int
     shape_constraints: list[Constraint]
     availability_gate: list[Constraint]
+    cpu_millicores: int = 0  # Total CPU request for GPU jobs, used only for ranking.
 
 
 @dataclass(frozen=True)
@@ -282,8 +284,8 @@ def assign_queued(
     below the candidate's band, minus reservations already made this generation,
     minus what earlier candidates in this pass took) meets the ``ge`` gate. A legacy
     backend that supplies no metric is matched on shape alone, and ranks behind every
-    backend whose capacity the parent can see. Among measured backends, prefer no
-    preemption, then the tightest fit for the job's numeric capacity gate. For
+    backend whose capacity the parent can see. Among measured backends, prefer
+    enough CPU, then no GPU preemption, then the tightest GPU fit. For
     ``--reserve`` markers, prefer more effective variant capacity. Each job has a
     stable peer order for otherwise equal placements. A candidate that fits
     nowhere is skipped.
@@ -311,7 +313,7 @@ def assign_queued(
     promotions: list[Promotion] = []
 
     for candidate in candidates:
-        best: tuple[bool, bool, float, float, str, str, str] | None = None
+        best: tuple[bool, bool, bool, float, float, str, str, str] | None = None
         for peer in reachable_peers:
             if candidate.pinned_peer_id and candidate.pinned_peer_id != peer.peer_id:
                 continue
@@ -322,6 +324,7 @@ def assign_queued(
                 continue
             ranked = (
                 placement.shape_only,
+                placement.insufficient_cpu,
                 placement.preempts,
                 placement.remaining,
                 placement.marker_capacity_key,
@@ -362,6 +365,7 @@ class _Placement(NamedTuple):
     """Sort key for a candidate on one backend, in preference order."""
 
     shape_only: bool  # True for a backend matched on shape alone: no capacity metric
+    insufficient_cpu: bool
     preempts: bool  # True when the job fits only by reclaiming held work
     remaining: float  # capacity left across the gated tokens after placement
     marker_capacity_key: float  # negated capacity of availability marker variants
@@ -369,7 +373,14 @@ class _Placement(NamedTuple):
 
 
 def _shape_only_placement(backend_id: str) -> _Placement:
-    return _Placement(shape_only=True, preempts=False, remaining=0.0, marker_capacity_key=0.0, backend_id=backend_id)
+    return _Placement(
+        shape_only=True,
+        insufficient_cpu=False,
+        preempts=False,
+        remaining=0.0,
+        marker_capacity_key=0.0,
+        backend_id=backend_id,
+    )
 
 
 def _place_on_peer(
@@ -377,10 +388,7 @@ def _place_on_peer(
 ) -> _Placement | None:
     """Best placement of ``candidate`` on ``peer``, or ``None`` if it fits nowhere there.
 
-    Prefers a shape-matching metric backend with enough effective capacity — idle
-    first, then one that only fits by reclaiming lower-priority work — then a
-    shape-matching legacy backend (shape only). If no backend matches the shape at
-    all, a shapeless candidate (no routing constraints) or a candidate pinned to this
+    If no backend matches the shape, a shapeless candidate or a candidate pinned to this
     peer force-routes with ``backend_id=""`` and no reservation: a job with no routing
     constraints can run on any reachable peer, and a pin selects a peer regardless of
     what it advertises. A candidate is NOT force-routed past a shape-matching metric
@@ -393,8 +401,10 @@ def _place_on_peer(
         if capacity is None:  # legacy backend: no metric, matched on shape alone
             option = _shape_only_placement(backend.backend_id)
         elif _availability_ok(capacity, candidate.availability_gate, candidate.priority_band):
+            available_cpu = capacity.available(CPU_MILLICORES, candidate.priority_band)
             option = _Placement(
                 shape_only=False,
+                insufficient_cpu=available_cpu < candidate.cpu_millicores,
                 preempts=_preempts(capacity, candidate.availability_gate),
                 remaining=_remaining_after(capacity, candidate.availability_gate, candidate.priority_band),
                 marker_capacity_key=_marker_capacity_key(capacity, candidate.shape_constraints, candidate.priority_band),
@@ -412,11 +422,7 @@ def _place_on_peer(
 
 
 def _preempts(capacity: _WorkingCapacity, gate: list[Constraint]) -> bool:
-    """Whether placing the job has to reclaim held capacity for some gated token.
-
-    Ranked ahead of best fit, so an idle peer always beats one that would have to
-    evict work — the parent preempts only where nothing idle fits.
-    """
+    """Whether the job needs to reclaim GPUs from lower-priority work."""
     return any(capacity.would_preempt(_token(c), int(c.values[0].value)) for c in gate)
 
 

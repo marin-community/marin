@@ -9,13 +9,11 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 
 
 @partial(jax.jit, static_argnames=("message_start_id", "assistant_prefix"))
-def mask_serialized_chat(
-    example: GrugLmExample, *, message_start_id: int, assistant_prefix: tuple[int, ...]
-) -> GrugLmExample:
+def mask_serialized_chat(example: LmExample, *, message_start_id: int, assistant_prefix: tuple[int, ...]) -> LmExample:
     """Retain next-token loss only inside assistant message bodies."""
     if not assistant_prefix or assistant_prefix[0] != message_start_id:
         raise ValueError("assistant_prefix must begin with message_start_id")
@@ -37,6 +35,6 @@ def mask_serialized_chat(
         latest_boundary = jax.lax.associative_scan(jnp.maximum, jnp.where(boundary, positions, -1), axis=-1)
         latest_message = jnp.maximum(latest_message, latest_boundary)
     assistant = (latest_assistant >= latest_message) & (positions > latest_assistant) & (latest_assistant >= 0)
-    # GrugLmExample weights index the prediction of the following token.
+    # LmExample weights index the prediction of the following token.
     weights = example.loss_weight * jnp.roll(assistant, -1, axis=-1)
     return replace(example, loss_weight=weights.at[-1].set(0))
