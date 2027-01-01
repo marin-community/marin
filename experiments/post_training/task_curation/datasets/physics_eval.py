@@ -22,8 +22,9 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, Lic
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect
 from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ControlSubmission, Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.spec import RUBRIC_REFERENCE, JudgeSamplingParams, JudgeSpec
 
 from experiments.post_training.task_curation.datasets.judge_reference import reference_golden
@@ -41,7 +42,8 @@ VERSION = "2027.01.01.1"
 README_SHA256 = "cf43791ede2f43ccabe7bea45fbc686417c1d80108a311820eff80e9a48c3b1b"
 README_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md"
 RESOLVED_AT = "2027-01-01T15:30:00+00:00"
-REFERENCE_JUDGE_COMPLETION_TOKENS = 2048
+REFERENCE_JUDGE_COMPLETION_TOKENS = 8192
+REFERENCE_JUDGE_RETRY_TOKENS = 16384
 
 NOTES = (
     "TRAIN split of IUTVanguard/PhysicsEval: 17,647 physics problems with the original statement, "
@@ -97,10 +99,16 @@ def reference_judge(problem: str, references: Sequence[str]) -> JudgeSpec:
         exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=REFERENCE_JUDGE_COMPLETION_TOKENS,
+        incomplete_retry_tokens=REFERENCE_JUDGE_RETRY_TOKENS,
     )
 
 
-CONTROLS = Controls(golden=reference_golden)
+def negative_control(task: TaskSpec) -> ControlSubmission | None:
+    """A plainly wrong answer the reference judge must score zero."""
+    return answer_reply(task, "The answer is purple elephants.")
+
+
+CONTROLS = Controls(golden=reference_golden, negative=negative_control)
 
 
 def _evidence(data: Mapping[str, Any]) -> dict[str, Any]:
