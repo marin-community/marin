@@ -21,13 +21,12 @@ from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, verifyit_spec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ControlSubmission, Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.spec import RUBRIC_REFERENCE, JudgeSamplingParams, JudgeSpec
 
-from experiments.post_training.task_curation.datasets.judge_reference import reference_golden
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -104,12 +103,20 @@ def reference_judge(problem: str, references: Sequence[str]) -> JudgeSpec:
     )
 
 
+def golden_control(task: TaskSpec) -> ControlSubmission | None:
+    """Submit every stored brief answer so multi-part golden controls are complete."""
+    spec = verifyit_spec(task.grader)
+    if isinstance(spec, JudgeSpec) and spec.references:
+        return answer_reply(task, "\n".join(spec.references))
+    return None
+
+
 def negative_control(task: TaskSpec) -> ControlSubmission | None:
     """A plainly wrong answer the reference judge must score zero."""
     return answer_reply(task, "The answer is purple elephants.")
 
 
-CONTROLS = Controls(golden=reference_golden, negative=negative_control)
+CONTROLS = Controls(golden=golden_control, negative=negative_control)
 
 
 def _evidence(data: Mapping[str, Any]) -> dict[str, Any]:

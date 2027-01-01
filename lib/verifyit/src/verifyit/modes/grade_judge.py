@@ -1060,12 +1060,14 @@ def _completed_text(choice) -> str:
 
 
 def _score(reply: str, allowed_scores: tuple[float, ...]) -> float | None:
-    """Accept a complete final score line with a value allowed by this rubric."""
+    """Accept a final score on the last line, including inline after short reasoning."""
     lines = reply.strip().splitlines()
-    match = SCORE_PATTERN.fullmatch(lines[-1].strip()) if lines else None
-    if match is None:
+    if not lines:
         return None
-    score = float(match.group(1))
+    matches = list(SCORE_PATTERN.finditer(lines[-1].strip()))
+    if not matches:
+        return None
+    score = float(matches[-1].group(1))
     return score if score in allowed_scores else None
 
 
