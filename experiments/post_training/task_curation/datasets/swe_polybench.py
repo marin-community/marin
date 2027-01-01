@@ -133,8 +133,7 @@ def _published_images() -> dict[str, PublishedImage]:
     """Read the pinned fixture that [swe_polybench_images](swe_polybench_images.py) resolves in-region."""
     payload = json.loads((HERE / "swe_polybench_images.json").read_text(encoding="utf-8"))
     return {
-        instance: PublishedImage(digest=entry["digest"], workdir=entry["workdir"])
-        for instance, entry in payload.items()
+        instance: PublishedImage(digest=entry["digest"], workdir=entry["workdir"]) for instance, entry in payload.items()
     }
 
 
