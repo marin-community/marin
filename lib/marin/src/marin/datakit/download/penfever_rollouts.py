@@ -1209,10 +1209,8 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
         conversations = row.get("conversations")
         if not conversations:
             return []
-        recovered = None
         messages: list[dict] | None = None
         metadata: dict = {}
-        allow_plain = False
         if dataset.cohort_name == "qwen35-122b-131k-opencode" and not row.get("prompt_token_ids"):
             # One export of this cohort carries no prompt_token_ids: it was written in the plain
             # conversation shape its siblings use, so the row decides the conversion and a
@@ -1229,7 +1227,6 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
             parsed = opencode_protocol_messages(conversations, inline_tool_definitions(conversations))
             if parsed is not None:
                 messages, metadata = parsed
-                recovered = parsed
         elif dataset.cohort_name == "qwen35-122b-131k-opencode":
             recovered = _opencode_conversation(row)
             if recovered is not None:
@@ -1238,38 +1235,22 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
                 converted = opencode_protocol_messages(recovered_conversations, tools)
                 if converted is not None and is_training_record(converted[0]):
                     messages, metadata = converted
-                    recovered = converted
                 else:
                     # Calls that do not pair with their observations keep their payload as text.
                     fenced = fenced_conversation_messages(recovered_conversations)
                     if fenced:
                         counters.pipeline.update_counter(f"{counter_prefix}/calls_fenced", 1)
                         messages, metadata = fenced, {"chat_template_kwargs": {"tools": tools}}
-                        allow_plain = True
-                    recovered = None
             if messages is None:
                 # The row names prompt ids it cannot produce a prompt from, so it carries no
                 # prompt the conversion could render.
                 counters.pipeline.update_counter(f"{counter_prefix}/prompt_ids_unreadable", 1)
                 return []
-        if recovered is None:
+        if messages is None and dataset.cohort_name != OPENCODE_COHORT:
             messages = terminus_protocol_messages(
                 conversations, THINK_TOKENS_BY_COHORT[dataset.cohort_name], mode=TerminusParseMode.STRICT
             )
             metadata = {}
-            if messages is None:
-                if not allow_plain:
-                    return []
-                # The row's own turns are the conversation; its inline calls stay as fenced text.
-                counters.pipeline.update_counter(f"{counter_prefix}/plain_conversations", 1)
-                messages = [
-                    (
-                        {**message, "content": neutralize_inline_tool_calls(message["content"])}
-                        if isinstance(message.get("content"), str)
-                        else dict(message)
-                    )
-                    for message in conversations
-                ]
         if messages is None:
             return []
         if dataset.cohort_name == "qwen35-122b-32k":
@@ -1365,7 +1346,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
         # `prompt_token_ids`, so the head is substituted and the calls are fenced where they do not
         # pair with their observations. Only the partitions this changes re-key.
         **{
-            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head-4"
+            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head-5"
             for task_source in (
                 "exp_rpt_nemotron-junit",
                 "inferredbugs-sandboxes-verifier",
@@ -1375,7 +1356,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
                 "exp_rpt_stack-junit-v6",
             )
         },
-        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-4",
+        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-5",
     }
 )
 

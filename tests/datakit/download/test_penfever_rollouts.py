@@ -6,10 +6,12 @@ import json
 import pytest
 from marin.datakit.chat_normalize import _normalize_chat_record, validate_chat_messages
 from marin.datakit.chat_render import render_chat_record
+from marin.datakit.download import penfever_rollouts
 from marin.datakit.download.opencode import opencode_conversation, opencode_protocol_messages
 from marin.datakit.download.penfever_rollouts import (
     PenfeverRollout,
     fenced_conversation_messages,
+    is_training_record,
     row_to_chat_doc,
 )
 from marin.datakit.download.rollout_transforms import openai_chat_document, openai_chat_messages
@@ -445,8 +447,6 @@ def test_fenced_conversation_without_a_reply_renders_nothing():
 
 def test_a_structured_rendering_that_is_not_a_training_record_is_fenced():
     """A parsed trace whose turns repeat or end on an observation is rendered as text instead."""
-    from marin.datakit.download.penfever_rollouts import is_training_record
-
     assert is_training_record([{"role": "user", "content": "Fix it."}, {"role": "assistant", "content": "Done."}])
     assert not is_training_record(
         [
@@ -457,3 +457,30 @@ def test_a_structured_rendering_that_is_not_a_training_record_is_fenced():
     )
     assert not is_training_record([{"role": "user", "content": ""}, {"role": "assistant", "content": "Done."}])
     assert not is_training_record([{"role": "user", "content": "Fix it."}, {"role": "user", "content": "obs"}])
+
+
+def test_opencode_unpaired_trace_keeps_its_fenced_rendering(monkeypatch):
+    """The fenced rendering is what reaches normalization, not the raw conversation it replaced."""
+    tools = [{"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}}]
+    recovered = [
+        {"role": "system", "content": "Harness instructions."},
+        {"role": "user", "content": "Fix the test."},
+        {
+            "role": "assistant",
+            "content": '<think>plan</think>\n<tool_call>{"name": "bash", "arguments": {"command": "ls"}}</tool_call>',
+        },
+        {"role": "user", "content": "(no output)"},
+        {"role": "assistant", "content": "Done."},
+    ]
+    monkeypatch.setattr(penfever_rollouts, "_opencode_conversation", lambda row: (recovered, tools))
+
+    [document] = penfever_rollouts.row_to_chat_doc(_dataset("qwen35-122b-131k-opencode"))(
+        {"conversations": [{"role": "user", "content": ""}], "prompt_token_ids": [[1, 2, 3]]}
+    )
+
+    roles = [message["role"] for message in document["messages"]]
+    assert roles[0] == "user"
+    assert roles[-1] == "assistant"
+    assert document["messages"][0]["content"][0]["text"] == "Fix the test."
+    assert json.loads(document["chat_template_kwargs"])["tools"] == tools
+    _normalize_chat_record(document, "messages", "id")
