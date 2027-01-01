@@ -17,6 +17,7 @@ from taskcompendium.pipeline.answer_contract import answer_contract_check
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, NormalizedTask
 from taskcompendium.runtime.resources import resource_bytes
 from verifyit.grade import Status, grade
+from verifyit.modes.grade_json_schema import grade_json_schema_candidate
 from verifyit.spec import ScriptSpec, StdioSpec
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
@@ -124,6 +125,10 @@ def structured_row(schema: dict, schema_type: str, instruction: str = STRUCTURED
     return archive(
         instruction, {"tests/verifier_data.json": json.dumps({"schema": schema, "schema_type": schema_type}).encode()}
     )
+
+
+def effective_json_schema(task: TaskSpec) -> dict:
+    return json.loads(resource_map(task.resources.verifier)["format/schema.json"])
 
 
 ROWS: dict[str, dict] = {
@@ -352,6 +357,79 @@ def test_structured_outputs_ask_for_the_answer_in_the_reply():
     assert "Missing data convention" in prompt
     assert "/app/answer.txt" not in prompt
     assert [change.field for change in result.changes] == ["instruction"]
+
+
+def test_structured_outputs_preserve_keyword_named_properties_and_record_both_repairs():
+    schema = {
+        "type": "object",
+        "properties": {"required": {"type": "string"}},
+        "required": {"group": ["required"]},
+        "examples": [{"required": "Ada", "minimum": None}],
+    }
+    result = convert_row(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    assert isinstance(result, NormalizedTask)
+    repair, delivery = result.changes
+    assert repair.field == "schema"
+    assert json.loads(repair.original) == schema
+    assert json.loads(repair.replacement) == {**schema, "required": ["required"]}
+    assert delivery.field == "instruction"
+    assert delivery.replacement == result.task.context.events[0].content
+
+
+def test_structured_outputs_draft4_keeps_integer_constraints():
+    schema = {
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "properties": {"tag": {"type": "integer"}},
+        "dependencies": {"tag": {"properties": {"count": {"type": "integer"}}}},
+    }
+    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    effective = effective_json_schema(task)
+    assert grade_json_schema_candidate(effective, {"tag": "__MISSING__", "count": 2}).reward == 1
+    assert grade_json_schema_candidate(effective, {"tag": 1, "count": "two"}).reward == 0
+    assert grade_json_schema_candidate(effective, {"tag": "one"}).reward == 0
+
+
+def test_structured_outputs_keep_references_into_dependencies():
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {"copy": {"$ref": "#/dependencies/tag/properties/details/properties/count"}},
+        "dependencies": {"tag": {"properties": {"details": {"properties": {"count": {"type": "integer"}}}}}},
+    }
+    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    effective = effective_json_schema(task)
+    assert grade_json_schema_candidate(effective, {"copy": 1}).reward == 1
+    assert grade_json_schema_candidate(effective, {"copy": "one"}).reward == 0
+
+
+def test_structured_outputs_draft7_preserves_extension_data():
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "array",
+        "items": {"type": "number"},
+        "unevaluatedItems": {"properties": [], "required": True},
+        "contentSchema": {"minimum": None},
+    }
+    task = converted_task(RECIPES["tasktrove-structured_outputs"], structured_row(schema, "json"))
+    assert effective_json_schema(task) == schema
+
+
+@pytest.mark.parametrize("draft", ["2019-09", "2020-12"])
+def test_structured_outputs_repair_content_schema_without_a_prompt_edit(draft):
+    schema = {
+        "$schema": f"https://json-schema.org/draft/{draft}/schema",
+        "type": "string",
+        "contentMediaType": "application/json",
+        "contentSchema": {"required": {"group": ["x"]}, "examples": [{"required": "Ada"}]},
+    }
+    row = structured_row(schema, "json", "Return a JSON string.")
+    result = convert_row(RECIPES["tasktrove-structured_outputs"], row)
+    assert isinstance(result, NormalizedTask)
+    (repair,) = result.changes
+    effective = effective_json_schema(result.task)
+    assert effective["contentSchema"] == {"required": ["x"], "examples": [{"required": "Ada"}]}
+    assert json.loads(repair.replacement) == effective
 
 
 def test_structured_outputs_reject_a_required_field_the_schema_forbids():
