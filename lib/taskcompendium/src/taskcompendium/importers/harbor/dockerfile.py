@@ -74,7 +74,9 @@ def _instructions(lines: list[str]) -> list[_Instruction]:
         keyword, _, arguments = " ".join(parts).strip().partition(" ")
         keyword = keyword.upper()
         instructions.append(_Instruction(keyword, arguments.strip(), range(start, index)))
-        if keyword in _HEREDOC_INSTRUCTIONS:
+        # Docker accepts a heredoc only in the shell form; in the exec form the "<<term" sits inside a
+        # JSON string argument (with escaped newlines), and there is no physical terminator line to find.
+        if keyword in _HEREDOC_INSTRUCTIONS and not arguments.lstrip().startswith("["):
             for strip_tabs, _, terminator in _HEREDOC.findall(arguments):
                 while True:
                     if index == len(lines):

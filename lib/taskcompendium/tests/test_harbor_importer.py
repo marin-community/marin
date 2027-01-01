@@ -14,6 +14,7 @@ from shellbox.requirements import EndpointRequirement, ReadinessRequirement, app
 
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeLimits, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
+from taskcompendium.importers.harbor.dockerfile import dockerfile_images
 from taskcompendium.importers.harbor.package import (
     AnswerFile,
     HarborTask,
@@ -786,3 +787,21 @@ def test_directory_resources_publishes_a_large_fixture_and_keeps_a_small_file_in
     assert resources["test.sh"].source.kind == "inline_file"
     assert resources["big.bin"].source.kind == "object_file"
     assert published == [INLINE_RESOURCE_LIMIT + 1]
+
+
+def test_a_json_form_run_keeps_its_embedded_heredoc_marker_inside_the_argument() -> None:
+    # ProgramGym's packages run a python heredoc through the exec form, where the marker and its
+    # terminator both live inside one JSON string with escaped newlines, so there is no body to scan.
+    text = (
+        "FROM ubuntu:22.04\n"
+        'RUN ["bash","-lc","python3 - <<\'PY\' > /tmp/env.sh\\\\nprint(1)\\\\nPY\\\\n"]\n'
+        "USER agent\n"
+    )
+
+    assert dockerfile_images(text) == ("ubuntu:22.04",)
+
+
+def test_a_shell_form_heredoc_still_scans_its_body() -> None:
+    text = "FROM ubuntu:22.04\nRUN <<'PY'\nFROM not-an-image\nPY\n"
+
+    assert dockerfile_images(text) == ("ubuntu:22.04",)
