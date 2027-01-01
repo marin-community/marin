@@ -126,5 +126,7 @@ def matches(root: Path, check: Assertion) -> bool:
 def grade(spec: WorkspaceStateSpec, tests_dir: Path, workspace: Path) -> Reward:
     checks = assertions(tests_dir, spec.manifest)
     root = workdir(spec, workspace)
-    passed = sum(matches(root, check) for check in checks)
-    return scored(float(passed == len(checks)), passed=passed, total=len(checks))
+    verdicts = {str(check.path): matches(root, check) for check in checks}
+    results = [{"name": path, "passed": met, "weight": 1} for path, met in verdicts.items()]
+    passed = sum(verdicts.values())
+    return scored(float(passed == len(checks)), passed=passed, total=len(checks), checks=results)
