@@ -63,20 +63,29 @@ def test_top_p_one_preserves_full_distribution_in_a_mixed_batch():
 
 
 def test_policy_scores_match_unwarped_next_token_loss():
-    position, vocab = hax.Axis("position", 3), hax.Axis("vocab", 4)
+    position, vocab = hax.Axis("position", 4), hax.Axis("vocab", 4)
     logits = hax.named(
-        jnp.array([[1.5, 0.0, -0.5, -1.0], [0.0, 1.75, 1.0, -0.5], [0.0, 0.0, 0.0, 0.0]]),
+        jnp.array(
+            [
+                [1.5, 0.0, -0.5, -1.0],
+                [0.0, 1.75, 1.0, -0.5],
+                [20.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ]
+        ),
         (position, vocab),
     )
     kwargs = dict(top_ps=0.2, key=jax.random.PRNGKey(23))
     behavior_tokens, behavior_scores = Sampler(vocab)(logits, 0.5, **kwargs)
     policy_tokens, policy_scores = Sampler(vocab, logprob_mode=LogprobMode.POLICY)(logits, 0.5, **kwargs)
-    tokens = hax.named(jnp.array([0, policy_tokens.array[0], policy_tokens.array[1]]), position)
+    tokens = hax.named(jnp.roll(policy_tokens.array, 1), position)
     losses = next_token_loss(
         position, vocab, logits, tokens, reduction=None, normalization=CrossEntropyNormalization.BATCH_INVARIANT
     )
 
     np.testing.assert_array_equal(policy_tokens.array, behavior_tokens.array)
-    np.testing.assert_array_equal(behavior_scores.array[:2], jnp.zeros(2))
-    np.testing.assert_array_equal(policy_scores.array[:2], -losses.array[:2])
-    assert jnp.all(policy_scores.array[:2] < 0)
+    np.testing.assert_array_equal(behavior_scores.array[:-1], jnp.zeros(3))
+    np.testing.assert_array_equal(policy_scores.array[:-1], -losses.array[:-1])
+    assert jnp.all(policy_scores.array[:-1] < 0)
+    # Subtracting an absolute FP32 log-normalizer from 20 would round this score to zero.
+    np.testing.assert_allclose(policy_scores.array[2], -np.log1p(3 * np.exp(-20.0)), rtol=1e-6, atol=0)
