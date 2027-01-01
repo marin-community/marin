@@ -8,6 +8,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Protocol
@@ -21,7 +22,7 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import ROOT_IMAGE_USERS, LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, PreparedImage, RegistryImage
+from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, PreparedImage, RegistryImage, TaskResource
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -32,8 +33,8 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
     matches_execution_requirements,
 )
-from shellbox.requirements import MachineRequirements, MachineRuntimeSpec, machine_spec
-from taskcompendium.models import EnvironmentRequirements
+from shellbox.requirements import MachineRequirements, MachineRuntimeSpec, machine_spec, resource_capabilities
+from taskcompendium.models import EnvironmentRequirements, ResourceGroups
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
 from experiments.post_training.atlas_v2.models import (
@@ -154,6 +155,7 @@ class BackendStartTarget:
     machine_spec: MachineSpec
     declared_startup_timeout: float = DEFAULT_STARTUP_TIMEOUT
     sample_task_id: str = ""
+    resources: tuple[TaskResource, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -655,6 +657,17 @@ def _source_image_identifier(spec: MachineSpec, env_dict: Mapping[str, Any]) -> 
     return "host"
 
 
+def _start_probe_resources(resources: ResourceGroups, machine_role: str) -> tuple[TaskResource, ...]:
+    """The task files and setup inputs a live start probe stages before running environment setup."""
+    staged = (*resources.all, *resources.worker)
+    if machine_role == "grader_machine":
+        return (
+            *staged,
+            *(resource.model_copy(update={"path": f"tests/{resource.path}"}) for resource in resources.verifier),
+        )
+    return staged
+
+
 def check_shellbox_admission(
     tasks: Sequence[TaskSpec],
     *,
@@ -671,6 +684,7 @@ def check_shellbox_admission(
         if raw_spec is None:
             continue
 
+        resources = ResourceGroups.model_validate(raw_spec.get("resources") or {})
         task_env = raw_spec.get("environment_requirements")
         grader = raw_spec.get("grader")
         placement = grader.get("placement") if isinstance(grader, Mapping) else None
@@ -719,6 +733,11 @@ def check_shellbox_admission(
                 plat_list = platforms_by_sig.setdefault(sig_digest, [])
                 if profile.platform.value not in plat_list:
                     plat_list.append(profile.platform.value)
+                target_resources = _start_probe_resources(resources, machine_role)
+                target_spec = replace(
+                    admitted.spec,
+                    capabilities=admitted.spec.capabilities | resource_capabilities(target_resources),
+                )
                 existing_target = targets_by_sig.get(sig_digest)
                 if existing_target is None or timeout < existing_target.declared_startup_timeout:
                     targets_by_sig[sig_digest] = BackendStartTarget(
@@ -728,9 +747,10 @@ def check_shellbox_admission(
                         platforms=tuple(plat_list),
                         machine_role=machine_role,
                         requirements=admitted.requirements,
-                        machine_spec=admitted.spec,
+                        machine_spec=target_spec,
                         declared_startup_timeout=timeout,
                         sample_task_id=existing_target.sample_task_id if existing_target is not None else task.task_id,
+                        resources=existing_target.resources if existing_target is not None else target_resources,
                     )
                 else:
                     targets_by_sig[sig_digest] = replace(existing_target, platforms=tuple(plat_list))
@@ -843,10 +863,18 @@ def _probe_admitted_targets(
     targets: Sequence[BackendStartTarget],
     *,
     prober: BackendStartProber,
+    max_workers: int = 1,
 ) -> list[BackendStartProbeResult]:
+    def probe(target: BackendStartTarget) -> BackendStartProbeResult:
+        return _probe_with_infra_retry(prober, target)
+
+    if max_workers <= 1 or len(targets) <= 1:
+        raw_results = [probe(target) for target in targets]
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            raw_results = list(pool.map(probe, targets))
     results: list[BackendStartProbeResult] = []
-    for target in targets:
-        res = _probe_with_infra_retry(prober, target)
+    for res in raw_results:
         if res.status == "ready" and res.declared_startup_timeout < res.startup_seconds * STARTUP_TIMEOUT_SAFETY_FACTOR:
             # The sandbox started, so the measured startup is the environment's own cost.
             res = replace(
@@ -923,8 +951,11 @@ def run_build_env(
     storage_root: str,
     admission_profiles: Sequence[ShellboxAdmissionProfile] = DEFAULT_ADMISSION_PROFILES,
     start_prober: BackendStartProber | None = None,
+    start_probe_concurrency: int = 1,
 ) -> StageReceipt | SourceInfraBlock:
     """Execute Stage 5 (build_env) atomically for a single source."""
+    if start_probe_concurrency < 1:
+        raise ValueError(f"start_probe_concurrency must be positive, got {start_probe_concurrency}")
     with db.stage_lease(
         source_id=source_id,
         stage=StageName.BUILD_ENV,
@@ -1065,7 +1096,11 @@ def run_build_env(
             }
             active_targets = [t for t in admission.admitted_targets if t.signature_digest in retained_sigs]
             if active_targets:
-                probe_results = _probe_admitted_targets(active_targets, prober=start_prober)
+                probe_results = _probe_admitted_targets(
+                    active_targets,
+                    prober=start_prober,
+                    max_workers=start_probe_concurrency,
+                )
                 failed_probes = [r for r in probe_results if r.status not in ("ready", "unprobed")]
                 infra_probes = [r for r in failed_probes if r.is_infra_failure]
                 uniform_failure_class = _uniform_probe_failure_class(probe_results)

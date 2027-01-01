@@ -83,6 +83,7 @@ class PerSourceDeps:
     row_converter: RowConverter | None = None
     sandbox_probe: SandboxProbe | None = None
     start_prober: BackendStartProber | None = None
+    start_probe_concurrency: int = 1
     dedup_version: str = DEFAULT_DEDUP_VERSION
 
 
@@ -257,6 +258,7 @@ def _run_one_stage(
             build_mode=source.modes.build_mode,
             storage_root=ctx.storage_root,
             start_prober=deps.start_prober,
+            start_probe_concurrency=deps.start_probe_concurrency,
         )
     if stage == StageName.RUNTIME_CHECK:
         return run_runtime_check(

@@ -48,19 +48,21 @@ def _task_with_spec(
     task_env: dict[str, Any] | None = None,
     grader: dict[str, Any] | None = None,
     declared_startup_timeout: float = 120.0,
+    resources: dict[str, Any] | None = None,
 ) -> TaskSpec:
+    raw_spec: dict[str, Any] = {
+        "id": task_id,
+        "environment_requirements": task_env if task_env is not None else {},
+        "grader": grader if grader is not None else {"kind": "verifyit", "mode": "math", "placement": None},
+    }
+    if resources is not None:
+        raw_spec["resources"] = resources
     return TaskSpec(
         task_id=task_id,
         prompt="Solve the task.",
         grader_type=GraderType.UNIT_TEST,
         declared_startup_timeout=declared_startup_timeout,
-        grader_config={
-            TASKCOMPENDIUM_SPEC_KEY: {
-                "id": task_id,
-                "environment_requirements": task_env if task_env is not None else {},
-                "grader": grader if grader is not None else {"kind": "verifyit", "mode": "math", "placement": None},
-            }
-        },
+        grader_config={TASKCOMPENDIUM_SPEC_KEY: raw_spec},
     )
 
 
@@ -519,6 +521,47 @@ def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_p
     assert good_receipt.output_ref["start_probes_failed"] == 0
 
 
+def test_stage5_build_env_probes_admitted_targets_concurrently(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source_id = "concurrent/probe"
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=source_id,
+        tasks=[
+            _task_with_spec(
+                task_id="one",
+                task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            ),
+            _task_with_spec(
+                task_id="two",
+                task_env={"command_semantics": "linux_process", "docker_image": _SWE_IMAGE},
+            ),
+        ],
+    )
+    prober = _RecordingStartProber()
+
+    receipt = run_build_env(
+        storage_root=".",
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=source_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=prober,
+        start_probe_concurrency=2,
+    )
+
+    assert receipt.output_ref["disposition"] == "pass"
+    assert receipt.output_ref["start_probes_checked"] == 2
+    assert receipt.output_ref["start_probes_failed"] == 0
+    assert len(prober.probed_targets) == 2
+
+
 def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
@@ -616,6 +659,70 @@ def test_daytona_prober_runs_setup_in_admitted_environment(tmp_path: Path, setup
     assert report.status == ("ready" if setup_exit == 0 else "setup_failed")
     assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "setup ran"
     assert machine.closed
+
+
+def test_daytona_prober_stages_task_resources_before_running_setup(tmp_path: Path) -> None:
+    class ResourceMachine(Machine):
+        uploaded: list[str] = []
+
+        async def upload_resource(self, resource) -> None:
+            target = tmp_path / resource.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(base64.b64decode(resource.source.content_base64))
+            self.uploaded.append(resource.path)
+
+        async def run(self, command: Command) -> Result:
+            completed = subprocess.run(command.argv, cwd=command.cwd, env=command.env, capture_output=True)
+            return Result(completed.returncode, completed.stdout, completed.stderr, False, False, ExitReason.EXITED)
+
+        async def block_network(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            pass
+
+    machine = ResourceMachine()
+
+    class ResourceFactory(MachineFactory):
+        backend = Backend.DAYTONA
+
+        async def create(self, spec: MachineSpec) -> Machine:
+            return machine
+
+    admission = check_shellbox_admission(
+        [
+            _task_with_spec(
+                task_id="staged-resource",
+                task_env={
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "command_semantics": "linux_process",
+                    "required_backend": "daytona",
+                    "network": "allow",
+                    "offline_after_setup": True,
+                    "working_directory": str(tmp_path),
+                    "setup_commands": ["cat setup_files/payload.txt > receipt.txt"],
+                },
+                resources={
+                    "worker": [
+                        {
+                            "path": "setup_files/payload.txt",
+                            "source": {
+                                "content_base64": base64.b64encode(b"staged").decode("ascii"),
+                            },
+                            "mode": "0644",
+                        }
+                    ]
+                },
+            )
+        ],
+    )
+    (target,) = admission.admitted_targets
+
+    report = DaytonaStartProber(ResourceFactory()).probe_start(target)
+
+    assert report.status == "ready"
+    assert machine.uploaded == ["setup_files/payload.txt"]
+    assert (tmp_path / "receipt.txt").read_text(encoding="utf-8") == "staged"
 
 
 def _daytona_target(
