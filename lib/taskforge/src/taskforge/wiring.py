@@ -41,6 +41,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
+from taskforge.harness.protocol import DraftPreparation
 from taskforge.harness.tools import adversary_tools, standard_tools
 from taskforge.harness.tools.submit import SubmissionDraft
 from taskforge.harness.tools.validate import ValidateTool
@@ -359,10 +360,10 @@ def check_physics_draft(task: TaskSpec) -> TaskSpec:
     return prepared
 
 
-def check_research_draft(task: TaskSpec) -> TaskSpec:
-    """Surface research checklist and prompt-only control requirements during authoring."""
-    prepared = prepare_research_draft(task)
-    findings = grader_contract_findings(prepared, QualityProfile.RESEARCH_CHECKLIST)
+def check_grader_draft(task: TaskSpec, *, profile: QualityProfile, prepare: DraftPreparation | None = None) -> TaskSpec:
+    """Surface the family grader requirements while the draft is still editable."""
+    prepared = prepare(task) if prepare is not None else task
+    findings = grader_contract_findings(prepared, profile)
     if findings:
         raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
     return prepared
@@ -380,8 +381,13 @@ def build_config(
         QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
         QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
         QualityProfile.PHYSICS: check_physics_draft,
-        QualityProfile.IFBENCH: prepare_ifbench_draft,
-        QualityProfile.RESEARCH_CHECKLIST: check_research_draft,
+        QualityProfile.IFBENCH: partial(
+            check_grader_draft, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft
+        ),
+        QualityProfile.MRCR: partial(check_grader_draft, profile=QualityProfile.MRCR),
+        QualityProfile.RESEARCH_CHECKLIST: partial(
+            check_grader_draft, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft
+        ),
         QualityProfile.WORKSPACE_STATE: check_workspace_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(

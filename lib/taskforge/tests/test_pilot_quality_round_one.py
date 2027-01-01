@@ -80,7 +80,7 @@ from taskforge.stages.quality_replay import (
     replay_one,
 )
 from taskforge.stages.stdio_samples import sample_replay_task, samples_in_prompt
-from taskforge.wiring import check_physics_draft, check_research_draft
+from taskforge.wiring import check_grader_draft, check_physics_draft
 
 
 @pytest.mark.parametrize(
@@ -536,6 +536,7 @@ def test_mrcr_contract_binds_the_matching_request_and_exact_prefix() -> None:
         }
     )
     assert not grader_contract_findings(task, QualityProfile.MRCR, verifyit_modes=("exact",))
+    assert check_grader_draft(task, profile=QualityProfile.MRCR) == task
     boxed = task.model_copy(update={"answer_format": Boxed()})
     assert grader_contract_findings(boxed, QualityProfile.MRCR) == (
         QualityFinding("mrcr_requires_exact_selected_response_and_prefix", "grader"),
@@ -559,6 +560,8 @@ def test_mrcr_contract_binds_the_matching_request_and_exact_prefix() -> None:
     assert grader_contract_findings(invalid, QualityProfile.MRCR) == (
         QualityFinding("mrcr_needs_matching_requests_and_valid_ordinal", "context"),
     )
+    with pytest.raises(ValueError, match="mrcr_needs_matching_requests_and_valid_ordinal: context"):
+        check_grader_draft(invalid, profile=QualityProfile.MRCR)
 
 
 def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> None:
@@ -634,7 +637,7 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         "research_grader_requires_claim_endorsement",
     }
     with pytest.raises(ValueError, match=RESEARCH_PROMPT_ONLY_FILE):
-        check_research_draft(task)
+        check_grader_draft(task, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft)
     task = prepare_research_draft(task)
     concise = b"The liquid consumed energy as it evaporated."
     task = task.model_copy(
@@ -645,7 +648,7 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         }
     )
     assert not grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
-    assert check_research_draft(task) == task
+    assert check_grader_draft(task, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft) == task
     solver_task = task.model_copy(update={"resources": ResourceGroups()})
     ctx = Context(log=EventLog())
 
@@ -714,6 +717,11 @@ def test_ifbench_requires_its_assigned_native_constraint(constraint: Constraint,
     context = base.context.model_copy(update={"events": (TextMessage(role="user", content=prompt),)})
     task = base.model_copy(update={"context": context, "labels": {**base.labels, "capability_category": capability}})
     assert (not grader_contract_findings(task, QualityProfile.IFBENCH)) is passes
+    if passes:
+        assert check_grader_draft(task, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft) == task
+    else:
+        with pytest.raises(ValueError, match="ifbench_requires_assigned_native_constraint"):
+            check_grader_draft(task, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft)
 
 
 def test_ifbench_writer_assigns_only_namespaces_with_registered_constraints() -> None:
