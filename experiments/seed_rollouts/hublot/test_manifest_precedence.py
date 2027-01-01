@@ -549,3 +549,56 @@ def test_legacy_repeat_preserves_prior_grade_and_admits_new_key(tmp_path: Path) 
     with viewer._connect() as db:
         selected = db.execute("SELECT shard_id, grade FROM rollouts WHERE pool_task_key=?", (KEYS[0],)).fetchone()
     assert tuple(selected) == (independent, 1.0)
+
+
+def test_overview_requires_the_continuing_teachers_assigned_to_each_source(tmp_path: Path) -> None:
+    root = tmp_path / "agentic"
+    image = "datajuicer/VeriSciQA"
+    incomplete_image = "xlangai/CUA-Gym"
+    image_teachers = (
+        "deepseek-v4.1-flash-1214",
+        "inkling-2-small-h100",
+        "mistral-5-flash-preview",
+        "muse-spark-open-816b-a42b-nvfp4-h100",
+    )
+    ergo = "amazon-ergo-1.0"
+    kimi = "kimi-k3.1-pro-reap50-h100"
+    manifest = []
+    for source, roster in (
+        (image, (*image_teachers, kimi)),
+        (incomplete_image, (*image_teachers[:-1], ergo, kimi)),
+        (SOURCE, (*image_teachers, ergo, kimi)),
+    ):
+        keys = [f"{source}:task-{i}" for i in range(3)]
+        for teacher in roster:
+            shard_id = f"v96-overview-{len(manifest)}"
+            manifest.append({"shard_id": shard_id, "source": source, "teacher": teacher, "task_keys": keys})
+            _write_rollout_parquet(
+                root / "rollouts" / f"{shard_id}.parquet",
+                shard_id=shard_id,
+                grade=1.0,
+                outcome="graded",
+                keys=keys,
+                source=source,
+                teacher=teacher,
+            )
+    pq.write_table(pa.Table.from_pylist(manifest), root / "manifest.v96.parquet")
+
+    index = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(root),
+        configure_s3=False,
+    )
+    index.refresh()
+    overview = index.get_overview()
+    sources = {row["source"]: row for row in overview["sources"]}
+    assert sources[image]["planned_teachers"] == sources[image]["required_teachers"] == 4
+    assert sources[image]["fixed_status"] == "LOW-VOLUME"
+    assert sources[image]["retired_teacher_rows"] == 3
+    assert sources[incomplete_image]["planned_teachers"] == 3
+    assert sources[incomplete_image]["fixed_status"] == "TEACHER-GAP"
+    assert image_teachers[-1] in sources[incomplete_image]["fixed_reason"]
+    assert sources[SOURCE]["planned_teachers"] == sources[SOURCE]["required_teachers"] == 5
+    assert sources[SOURCE]["fixed_status"] == "LOW-VOLUME"
+    assert overview["fixed_summary"]["TEACHER-GAP"] == 1

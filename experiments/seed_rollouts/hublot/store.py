@@ -296,6 +296,9 @@ IMAGE_SOURCES: frozenset[str] = frozenset(
     }
 )
 
+# Ergo was never assigned to the image checklist. Retired teachers are omitted by ACTIVE_TEACHERS.
+IMAGE_TEACHERS = tuple(teacher for teacher in ACTIVE_TEACHERS if teacher != "amazon-ergo-1.0")
+
 LEAK_MARKERS: tuple[str, ...] = (
     "\n## Code\n",
     "Official Solution",
@@ -3180,12 +3183,13 @@ class SeedRolloutStore:
             shards_not_started = int(sp.get("shards_not_started") or 0)
             shards_started = shards_complete + shards_running + shards_partial + shards_failed
 
-            required_teachers = 5 if src in IMAGE_SOURCES else len(ACTIVE_TEACHERS)
-            planned_t_set = {t for t in str(sp.get("planned_teacher_list") or "").split(",") if t}
+            required_roster = IMAGE_TEACHERS if src in IMAGE_SOURCES else ACTIVE_TEACHERS
+            required_teachers = len(required_roster)
+            planned_t_set = set(required_roster).intersection(str(sp.get("planned_teacher_list") or "").split(","))
             reporting_t_set = {t for t in str(sr.get("reporting_teacher_list") or "").split(",") if t}
             graded_t_set = {t for t in str(sr.get("graded_teacher_list") or "").split(",") if t}
-            missing_planned = [t for t in ACTIVE_TEACHERS if t not in planned_t_set] if src not in IMAGE_SOURCES else []
-            ungraded_reporting = sorted(reporting_t_set - graded_t_set)
+            missing_planned = [t for t in required_roster if t not in planned_t_set]
+            ungraded_reporting = sorted((reporting_t_set - graded_t_set).intersection(required_roster))
 
             sc = sample_checks_snap.get(src) or {
                 "checked": 0,
@@ -3197,7 +3201,7 @@ class SeedRolloutStore:
             }
             is_sft_source = (src in SFT_ONLY_SOURCES) or (graded == 0 and bool(sc.get("is_sft_nograder")))
 
-            if len(planned_t_set) < required_teachers:
+            if missing_planned:
                 fixed_status = "TEACHER-GAP"
                 miss_str = ", ".join(missing_planned[:3]) + ("…" if len(missing_planned) > 3 else "")
                 fixed_reason = f"planned {len(planned_t_set)}/{required_teachers} teachers" + (
