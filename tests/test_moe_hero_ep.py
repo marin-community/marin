@@ -42,6 +42,7 @@ from marin.execution.lazy import StepContext
 from marin.testing.moe import ragged_ep
 
 from experiments.grug.checkpointing import LEGACY_STATE_KEY, restore_grug_state_from_checkpoint
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.grug.moe_hero_ep import grugmuon_hero, model, train
 from experiments.grug.moe_hero_ep import launch_diagnostics as launch
 from experiments.grug.moe_hero_ep import small_scale_abl_launch as abl
@@ -829,7 +830,7 @@ def test_dropless_local_transform_swaps_moe_backend_and_shares_weights():
         moe_implementation="fixed_all_to_all",
         report_capacity_overflow=True,
     )
-    with set_mesh(mesh):
+    with set_mesh(mesh), fast_cpu_compile():
         m = model.Transformer.init(cfg, key=jax.random.key(0))
     dropless = train._to_dropless_local(m)
 
@@ -909,66 +910,42 @@ def test_odd_depth_config_is_not_silently_rounded():
 
 
 def test_hybrid_kv_branches_agree_on_sharding_when_model_axis_is_wide():
-    env = os.environ.copy()
-    env["JAX_PLATFORMS"] = "cpu"
-    env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=4"
-    script = """
-        import math
-
-        import jax
-        import jax.numpy as jnp
-        import numpy as np
-        from jax.sharding import AxisType, Mesh, set_mesh
-
-        from experiments.grug.moe_hero_ep import model
-
-        mesh = Mesh(
-            np.asarray(jax.devices()).reshape(1, 1, 1, 2, 2),
-            ("replica_dcn", "data", "context", "expert", "model"),
-            axis_types=(AxisType.Explicit,) * 5,
-        )
-        cfg = model.GrugModelConfig(
-            vocab_size=128,
-            hidden_dim=32,
-            intermediate_dim=16,
-            shared_expert_intermediate_dim=16,
-            num_shared_experts=1,
-            num_experts=4,
-            num_experts_per_token=1,
-            num_layers=1,
-            num_heads=4,
-            num_kv_heads=2,
-            local_kv_heads=2,
-            global_kv_heads=1,
-            head_dim=8,
-            max_seq_len=8,
-            sliding_window=4,
-            global_every=2,
-            capacity_factor=1.0,
-            initializer_std=0.5 / math.sqrt(32),
-            qk_mult=1.3,
-            attention_implementation="reference",
-            moe_implementation="fixed_all_to_all",
-            report_capacity_overflow=True,
-        )
-        tokens = jax.ShapeDtypeStruct((2, 8), jnp.int32)
-        with set_mesh(mesh):
-            output = jax.eval_shape(
-                lambda token_ids: model.Transformer.init(cfg, key=jax.random.key(0))(token_ids)[0],
-                tokens,
-            )
-        assert output.shape == (2, 8, 32)
-    """
-
-    result = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)],
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
+    mesh = AbstractMesh(
+        axis_sizes=(1, 1, 1, 2, 2),
+        axis_names=("replica_dcn", "data", "context", "expert", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
     )
-
-    assert result.returncode == 0, result.stderr
+    cfg = model.GrugModelConfig(
+        vocab_size=128,
+        hidden_dim=32,
+        intermediate_dim=16,
+        shared_expert_intermediate_dim=16,
+        num_shared_experts=1,
+        num_experts=4,
+        num_experts_per_token=1,
+        num_layers=1,
+        num_heads=4,
+        num_kv_heads=2,
+        local_kv_heads=2,
+        global_kv_heads=1,
+        head_dim=8,
+        max_seq_len=8,
+        sliding_window=4,
+        global_every=2,
+        capacity_factor=1.0,
+        initializer_std=0.5 / math.sqrt(32),
+        qk_mult=1.3,
+        attention_implementation="reference",
+        moe_implementation="fixed_all_to_all",
+        report_capacity_overflow=True,
+    )
+    tokens = jax.ShapeDtypeStruct((2, 8), jnp.int32)
+    with use_abstract_mesh(mesh):
+        output = jax.eval_shape(
+            lambda token_ids: model.Transformer.init(cfg, key=jax.random.key(0))(token_ids)[0],
+            tokens,
+        )
+    assert output.shape == (2, 8, 32)
 
 
 def _explicit_mesh(*axis_sizes):
@@ -1034,7 +1011,7 @@ def test_block_threads_attention_padding_into_moe_metrics():
         .with_fa4_bounds(jnp.zeros_like(segment_ids), segment_ids >= 0)
     )
 
-    with set_mesh(mesh):
+    with set_mesh(mesh), fast_cpu_compile():
         block = model.Block.init(cfg, key=jax.random.key(58))
         _, metrics = jax.jit(lambda x: block(x, mask))(hidden)
 
@@ -1050,10 +1027,11 @@ def test_moe_qb_estimator_ignores_padding(qb_estimator: model.QbEstimator):
     token_valid = jnp.array([[True, False, True, True, False, False, True, False]])
     valid_indices = jnp.array([0, 2, 3, 6], dtype=jnp.int32)
 
-    with set_mesh(mesh):
+    with set_mesh(mesh), fast_cpu_compile():
         mlp = model.MoEMLP.init(cfg, key=jax.random.key(60))
-        _, padded_stats = mlp(hidden, token_valid)
-        _, compact_stats = mlp(
+        forward = eqx.filter_jit(mlp)
+        _, padded_stats = forward(hidden, token_valid)
+        _, compact_stats = forward(
             hidden[:, valid_indices],
             jnp.ones((1, valid_indices.shape[0]), dtype=jnp.bool_),
         )
@@ -1109,7 +1087,7 @@ def test_latent_moe_hf_config_roundtrip_preserves_the_architecture():
 def test_latent_moe_state_dict_contains_the_projection_state():
     mesh = _explicit_mesh(1, 1, 1, 1, 1)
     cfg = _latent_config(latent_dim=16)
-    with set_mesh(mesh):
+    with set_mesh(mesh), fast_cpu_compile():
         built = model.Transformer.init(cfg, key=jax.random.key(0))
         state_dict = built.to_state_dict()
     block = next(iter(built.stacked_blocks.unstacked()))
@@ -1254,7 +1232,7 @@ def _fake_fa4_forward(q, k, v, lower_bounds, valid, *, sm_scale, kernel_config, 
 @pytest.mark.parametrize("axis_sizes", [(2, 1, 1, 2, 1), (1, 2, 1, 2, 1)])
 def test_fa4_attention_traces_through_hero_loss_and_gradient(monkeypatch, axis_sizes):
     monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
-    monkeypatch.setattr(fa4_cute, "_segmented_kernel_config", lambda head_dim: object())
+    monkeypatch.setattr(fa4_cute, "gpu_compute_capability", lambda: 100)
     monkeypatch.setattr(fa4_cute, "fa4_cute_attention_forward", _fake_fa4_forward)
     mesh = AbstractMesh(
         axis_sizes=axis_sizes,
@@ -1356,7 +1334,7 @@ def test_fp32_host_master_preserves_float32_initialization(monkeypatch):
     mesh = _explicit_mesh(1, 1, 1, 1, 1)
     monkeypatch.setattr(train, "_tree_to_memory_kind", lambda tree, memory_kind: tree)
 
-    with set_mesh(mesh):
+    with set_mesh(mesh), fast_cpu_compile():
         expected = model.Transformer.init(config, key=key)
         state = train.initial_state(
             config,

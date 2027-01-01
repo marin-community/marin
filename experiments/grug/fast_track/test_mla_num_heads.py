@@ -9,9 +9,14 @@ import jax.numpy as jnp
 import numpy as np
 
 import experiments.grug.fast_track.test_kda_local as t
+from experiments.grug.fast_track.testing import run_model_check
 
 
-def test_mla_layers_get_their_own_head_count_and_train():
+def test_mla_layers_get_their_own_head_count_and_train(request):
+    run_model_check(request, _check_mla_heads)
+
+
+def _check_mla_heads():
     mesh, model = t._model(mla=True, mla_kv_latent_dim=16, mla_num_heads=3)
     head_dim = model.config.inferred_head_dim
     assert model.stacked_blocks.stacked.attn.w_q.shape[-1] == 3 * head_dim

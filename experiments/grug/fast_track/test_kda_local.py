@@ -19,6 +19,7 @@ from experiments.grug.fast_track.model import (
     LocalMixer,
     Transformer,
 )
+from experiments.grug.fast_track.testing import run_model_check
 from experiments.grug.fast_track.train import _apply_qb_betas
 from experiments.grug.moe.kda_state_pallas import StateGrads
 
@@ -68,17 +69,31 @@ def _model(**overrides) -> tuple[Mesh, Transformer]:
     return mesh, model
 
 
-def test_kda_replaces_only_the_local_layers():
+# Split all stacks in one trace to avoid compiling a split for each weight.
+@eqx.filter_jit
+def _layers(model):
+    return model.layers()
+
+
+def test_kda_replaces_only_the_local_layers(request):
+    run_model_check(request, _check_kda_layers)
+
+
+def _check_kda_layers():
     """6 layers with global_every=4: layers 3 and 5 stay softmax, 0/1/2/4 become KDA; KDA blocks have no
     branch-output SConv."""
     _, model = _model()
-    layers = model.layers()
+    layers = _layers(model)
     kda, softmax = KimiDeltaAttention, CausalSelfAttention
     assert [type(layer.attn) for layer in layers] == [kda, kda, kda, softmax, kda, softmax]
     assert [layer.sconv_attn is None for layer in layers] == [True, True, True, False, True, False]
 
 
-def test_hybrid_model_is_causal():
+def test_hybrid_model_is_causal(request):
+    run_model_check(request, _check_causality)
+
+
+def _check_causality():
     mesh, model = _model()
     tokens = jax.random.randint(jax.random.PRNGKey(1), (2, _SEQ), 0, _VOCAB)
     perturbed = tokens.at[:, -1].set((tokens[:, -1] + 1) % _VOCAB)
@@ -90,7 +105,11 @@ def test_hybrid_model_is_causal():
     assert not np.allclose(np.asarray(hidden[:, -1]), np.asarray(hidden_perturbed[:, -1]))
 
 
-def test_packed_documents_do_not_see_each_other():
+def test_packed_documents_do_not_see_each_other(request):
+    run_model_check(request, _check_packed_documents)
+
+
+def _check_packed_documents():
     mesh, model = _model()
     tokens = jax.random.randint(jax.random.PRNGKey(3), (2, _SEQ), 0, _VOCAB)
     segment_ids = jnp.asarray(np.repeat([0, 1], [11, 13])[None].repeat(2, 0), jnp.int32)
@@ -104,7 +123,11 @@ def test_packed_documents_do_not_see_each_other():
     assert not np.allclose(np.asarray(hidden[:, 3:11]), np.asarray(hidden_perturbed[:, 3:11]))
 
 
-def test_every_kda_parameter_gets_gradient():
+def test_every_kda_parameter_gets_gradient(request):
+    run_model_check(request, _check_parameter_gradients)
+
+
+def _check_parameter_gradients():
     mesh, model = _model(kda_dt_range=(0.001, 0.1))
     tokens = jax.random.randint(jax.random.PRNGKey(2), (2, _SEQ), 0, _VOCAB)
     weights = jnp.ones(tokens.shape, jnp.float32)
@@ -118,7 +141,11 @@ def test_every_kda_parameter_gets_gradient():
         assert np.abs(grad).max() > 0, name
 
 
-def test_router_stats_and_qb_biases_follow_layer_order():
+def test_router_stats_and_qb_biases_follow_layer_order(request):
+    run_model_check(request, _check_layer_order)
+
+
+def _check_layer_order():
     """Router stats come back in layer order, and QB biases computed per layer land on that layer's
     block in whichever stack holds it."""
     mesh, model = _model()
@@ -129,11 +156,15 @@ def test_router_stats_and_qb_biases_follow_layer_order():
         updated = _apply_qb_betas(model, betas)
     assert metrics["qb_beta_per_layer"].shape == (6, 4)
     expected = np.asarray(-betas - jnp.mean(-betas, axis=-1, keepdims=True))
-    biases = np.stack([np.asarray(layer.mlp.router_bias) for layer in updated.layers()])
+    biases = np.stack([np.asarray(layer.mlp.router_bias) for layer in _layers(updated)])
     np.testing.assert_allclose(biases, expected)
 
 
-def test_kda_kernel_options_keep_the_loss_and_gradients():
+def test_kda_kernel_options_keep_the_loss_and_gradients(request):
+    run_model_check(request, _check_kernel_options)
+
+
+def _check_kernel_options():
     """The KDA speed options (longer fused chunks, on-chip decay / erase gates, fused state cotangents)
     are the same math: loss and gradients match the default model."""
     tokens = jax.random.randint(jax.random.PRNGKey(3), (2, _SEQ), 0, _VOCAB)

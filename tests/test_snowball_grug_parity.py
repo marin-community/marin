@@ -28,6 +28,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 
 import experiments.grug.moe.model as gm
+from experiments.grug.fast_track.testing import fast_cpu_compile
 
 # Batch sharding for the embedding gather (matches both models' `.at[...].get(out_sharding=...)`).
 _EMBED_SPEC = P(("replica_dcn", "data", "expert"))
@@ -106,7 +107,7 @@ def _capture_snowball(model: SnowballLMHeadModel, tokens: jax.Array) -> list[np.
 
 
 def test_snowball_matches_grug_experiment_per_layer_and_logits():
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         exp = gm.Transformer.init(_experiment_config(), key=jax.random.key(7))
         snow = SnowballLMHeadModel.init(Axis("vocab", _COMMON["vocab_size"]), _snowball_config(), key=jax.random.key(0))
         snow = snow.from_state_dict(exp.to_state_dict())
@@ -134,7 +135,7 @@ def test_snowball_matches_grug_experiment_per_layer_and_logits():
 
 @pytest.mark.parametrize("seq_len", [1, 4, 5, 16])
 def test_snowball_matches_grug_across_lengths(seq_len):
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         exp = gm.Transformer.init(_experiment_config(), key=jax.random.key(11))
         snow = SnowballLMHeadModel.init(Axis("vocab", _COMMON["vocab_size"]), _snowball_config(), key=jax.random.key(1))
         snow = snow.from_state_dict(exp.to_state_dict())

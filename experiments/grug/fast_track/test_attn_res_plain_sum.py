@@ -13,6 +13,9 @@ import pytest
 import experiments.grug.fast_track.test_kda_local as t
 import experiments.grug.fast_track.test_scan_layers as ts
 from experiments.grug.fast_track.model import LocalMixer
+from experiments.grug.fast_track.testing import run_model_check
+
+loss_grads_metrics = ts.loss_grads_metrics
 
 _SLIDING = dict(local_mixer=LocalMixer.SLIDING_WINDOW, num_layers=8, attn_res_num_blocks=4)
 
@@ -32,7 +35,11 @@ def _loss_and_grads(model, mesh, tokens):
 
 
 @pytest.mark.timeout(240)
-def test_plain_sum_matches_the_standard_residual_model():
+def test_plain_sum_matches_the_standard_residual_model(request):
+    run_model_check(request, _check_plain_sum)
+
+
+def _check_plain_sum():
     mesh, standard = t._model(attn_res=False, **_SLIDING)
     _, plain = t._model(attn_res_plain_sum=True, **_SLIDING)
     plain = _with_params_of(plain, standard)
@@ -49,9 +56,9 @@ def test_plain_sum_matches_the_standard_residual_model():
 
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize("two_phase", [False, True])
-def test_scanned_plain_sum_matches_the_unrolled_plain_sum(two_phase):
-    loss, grads, _ = ts._loss_grads_metrics(attn_res_plain_sum=True, **_SLIDING)
-    scan_loss, scan_grads, _ = ts._loss_grads_metrics(
+def test_scanned_plain_sum_matches_the_unrolled_plain_sum(two_phase, loss_grads_metrics):
+    loss, grads, _ = loss_grads_metrics(attn_res_plain_sum=True, **_SLIDING)
+    scan_loss, scan_grads, _ = loss_grads_metrics(
         scan_layers=True, attn_res_plain_sum=True, attn_res_two_phase=two_phase, **_SLIDING
     )
     np.testing.assert_allclose(scan_loss, loss, rtol=1e-6)

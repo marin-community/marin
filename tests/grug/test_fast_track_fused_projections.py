@@ -12,6 +12,7 @@ from jax.sharding import AxisType, Mesh
 from levanter.utils.activation import ActivationFunctionEnum
 
 from experiments.grug.fast_track.model import DenseMLP, GrugModelConfig, MoEMLP, moe_and_shared_fused
+from experiments.grug.fast_track.testing import fast_cpu_compile
 
 
 def test_fused_mlp_input_projections_match_per_projection_path():
@@ -46,7 +47,7 @@ def test_fused_mlp_input_projections_match_per_projection_path():
 
         return eqx.filter_jit(eqx.filter_value_and_grad(loss, has_aux=True))((mlp, shared), x)
 
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         keys = jax.random.split(jax.random.key(0), 3)
         mlp = MoEMLP.init(cfg, key=keys[0])
         shared = tuple(DenseMLP.init(cfg.hidden_dim, 8, 0.1, key=k) for k in keys[1:])

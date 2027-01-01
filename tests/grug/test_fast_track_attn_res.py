@@ -29,6 +29,7 @@ from experiments.grug.fast_track.model import (
     LocalMixer,
     Transformer,
 )
+from experiments.grug.fast_track.testing import cpu_case_pool, fast_cpu_compile, run_cpu_test
 from experiments.grug.fast_track.train import _make_train_step, initial_state
 from experiments.grug.moe.kda import chunk_kda
 
@@ -86,15 +87,7 @@ def _config(
     )
 
 
-@pytest.fixture
-def fp32_kda_kernel(monkeypatch):
-    """Run the XLA chunked KDA kernel's intra-chunk GEMMs in fp32 (its default is bf16, ~0.5% relative
-    error by design), so the parity test sees the fp32 rounding differences and not bf16 re-rounding."""
-    monkeypatch.setattr(model_module, "chunk_kda", functools.partial(chunk_kda, matmul_dtype=jnp.float32))
-
-
-@pytest.fixture
-def mesh() -> Mesh:
+def _mesh() -> Mesh:
     return Mesh(
         np.array(jax.devices()[:1], dtype=object).reshape((1, 1, 1, 1)),
         ("replica_dcn", "data", "expert", "model"),
@@ -114,6 +107,7 @@ def _randomize_queries(model: Transformer, key: jax.Array) -> Transformer:
     return jax.tree_util.tree_unflatten(treedef, new_leaves)
 
 
+@eqx.filter_jit
 def _depth_attention(sources: list[jax.Array], query: jax.Array, eps: float) -> jax.Array:
     """softmax_s(q . rms_norm(x_s)) weighted sum of the sources (paper eq., parameter-free key norm)."""
     stacked = jnp.stack([s.astype(jnp.float32) for s in sources])  # [N, B, S, D]
@@ -122,6 +116,7 @@ def _depth_attention(sources: list[jax.Array], query: jax.Array, eps: float) -> 
     return jnp.einsum("nbs,nbsd->bsd", weights, stacked).astype(sources[0].dtype)
 
 
+@eqx.filter_jit
 def _sliced_layers(model: Transformer) -> list:
     """Every layer in layer order, sliced out of its stack."""
     by_index = {}
@@ -157,11 +152,12 @@ def _reference_hidden(model: Transformer, tokens: jax.Array) -> jax.Array:
     return model.final_gated_norm(model.final_norm(hidden))
 
 
-def _assert_matches_reference(cfg: GrugModelConfig, mesh: Mesh) -> None:
+def _assert_matches_reference(model: Transformer, mesh: Mesh) -> None:
     """Loss and every gradient of the model match the straight-line reference, and the AttnRes queries,
     Inkling weights and KDA mixer weights all receive gradient."""
-    with jax.set_mesh(mesh):
-        model = _randomize_queries(Transformer.init(cfg, key=jax.random.key(0)), jax.random.key(1))
+    with jax.set_mesh(mesh), fast_cpu_compile():
+        cfg = model.config
+        model = _randomize_queries(model, jax.random.key(1))
         tokens = jax.random.randint(jax.random.key(2), (_BATCH, _SEQ), 0, cfg.vocab_size)
         cotangent = jax.random.normal(jax.random.key(3), (_BATCH, _SEQ, cfg.hidden_dim), jnp.float32)
 
@@ -171,18 +167,28 @@ def _assert_matches_reference(cfg: GrugModelConfig, mesh: Mesh) -> None:
         def reference_loss(m):
             return jnp.sum(_reference_hidden(m, tokens).astype(jnp.float32) * cotangent)
 
-        loss, grads = eqx.filter_jit(eqx.filter_value_and_grad(model_loss))(model)
-        ref_loss, ref_grads = eqx.filter_jit(eqx.filter_value_and_grad(reference_loss))(model)
+        def loss_and_grads(loss_fn):
+            # The CPU worker reuses the compiled attention and MLP branches
+            # in both loops. Keep the full loss JIT on accelerators.
+            compute = eqx.filter_value_and_grad(loss_fn)
+            if jax.default_backend() != "cpu":
+                compute = eqx.filter_jit(compute)
+            return compute(model)
+
+        loss, grads = loss_and_grads(model_loss)
+        ref_loss, ref_grads = loss_and_grads(reference_loss)
 
     # The loss sums B*S*D terms of either sign, so it can nearly cancel; bound its error per term.
     np.testing.assert_allclose(loss, ref_loss, rtol=1e-5, atol=1e-7 * cotangent.size)
+    # Check tiny leaves on the host to avoid compiling reductions for every shape.
+    grads, ref_grads = jax.device_get((grads, ref_grads))
     flat = jax.tree_util.tree_flatten_with_path(eqx.filter(grads, eqx.is_array))[0]
     ref_flat = jax.tree_util.tree_leaves(eqx.filter(ref_grads, eqx.is_array))
     assert len(flat) == len(ref_flat)
     for (path, grad), ref_grad in zip(flat, ref_flat, strict=True):
         name = jax.tree_util.keystr(path)
-        scale = float(jnp.max(jnp.abs(ref_grad))) + 1e-12
-        max_abs = float(jnp.max(jnp.abs(grad - ref_grad)))
+        scale = float(np.max(np.abs(ref_grad))) + 1e-12
+        max_abs = float(np.max(np.abs(grad - ref_grad)))
         assert max_abs / scale < 1e-4, f"{name}: max|diff|={max_abs:.3e} (scale {scale:.3e})"
     # Grouped by leaf name: layer 0's attention gate sees a single source (the embedding), so its own
     # query gradient is exactly zero.
@@ -191,7 +197,7 @@ def _assert_matches_reference(cfg: GrugModelConfig, mesh: Mesh) -> None:
         name = jax.tree_util.keystr(path)
         if "attn_res_query" in name or ".rel_pos." in name or ("kda_blocks" in name and ".attn." in name):
             leaf = name.rsplit(".", 1)[-1]
-            grad_max[leaf] = max(grad_max.get(leaf, 0.0), float(jnp.max(jnp.abs(grad))))
+            grad_max[leaf] = max(grad_max.get(leaf, 0.0), float(np.max(np.abs(grad))))
     assert grad_max and all(value > 0 for value in grad_max.values()), grad_max
 
 
@@ -208,7 +214,7 @@ def _assert_matches_reference(cfg: GrugModelConfig, mesh: Mesh) -> None:
     ids=["L6N3", "L4N8", "L5N8_save", "L6N3_remat_attention"],
 )
 def test_attn_res_mla_inkling_matches_straight_line_reference(
-    mesh, fp32_kda_kernel, dense, num_layers, num_blocks, layer_backward, remat_attention, local_mixer
+    request, dense, num_layers, num_blocks, layer_backward, remat_attention, local_mixer
 ):
     cfg = _config(
         dense=dense,
@@ -218,18 +224,32 @@ def test_attn_res_mla_inkling_matches_straight_line_reference(
         layer_backward=layer_backward,
         remat_attention=remat_attention,
     )
-    if local_mixer == LocalMixer.KDA:
-        # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
-        with jax.set_mesh(mesh):
-            layers = _sliced_layers(Transformer.init(cfg, key=jax.random.key(0)))
-        expected_kda = [i % 2 == 0 and i != num_layers - 1 for i in range(num_layers)]
-        assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
-    _assert_matches_reference(cfg, mesh)
+    if jax.default_backend() == "cpu":
+        cpu_case_pool(request.session).submit(run_cpu_test, __file__, "_check_mla", cfg).result()
+    else:
+        _check_mla(cfg)
 
 
-def test_kma_optimizer_groups(mesh):
+def _check_mla(cfg: GrugModelConfig):
+    mesh = _mesh()
+    # The XLA KDA kernel normally uses bf16 for intra-chunk GEMMs. Keep fp32
+    # throughout so the comparison measures fp32 rounding differences.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_module, "chunk_kda", functools.partial(chunk_kda, matmul_dtype=jnp.float32))
+        with jax.set_mesh(mesh), fast_cpu_compile():
+            model = Transformer.init(cfg, key=jax.random.key(0))
+            if cfg.local_mixer == LocalMixer.KDA:
+                # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
+                layers = _sliced_layers(model)
+                expected_kda = [i % 2 == 0 and i != cfg.num_layers - 1 for i in range(cfg.num_layers)]
+                assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
+        _assert_matches_reference(model, mesh)
+
+
+def test_kma_optimizer_groups():
+    mesh = _mesh()
     cfg = _config(dense=False, num_layers=4, num_blocks=2)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         model = Transformer.init(cfg, key=jax.random.key(0))
     optimizer = MoeHeuristic().build_optimizer_config(
         num_train_steps=100, batch_size=8, hidden_dim=cfg.hidden_dim, seq_len=_SEQ

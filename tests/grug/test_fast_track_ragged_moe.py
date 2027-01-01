@@ -108,6 +108,7 @@ for (path, grad), ref in zip(flat, reference, strict=True):
 def test_ragged_moe_block_matches_pooled_wave_on_ungated_relu2_latent_experts():
     env = os.environ.copy()
     env["JAX_PLATFORMS"] = "cpu"
+    env["JAX_DISABLE_MOST_OPTIMIZATIONS"] = "1"
     env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=8"
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(_SCRIPT)], env=env, text=True, capture_output=True, check=False
@@ -133,7 +134,12 @@ def test_ragged_transport_flags_replace_conflicting_kernel_flags(transport: Ragg
     monkeypatch = runtime_env
     stray = "--xla_gpu_experimental_ragged_all_to_all_use_device_kernel=maybe"
     monkeypatch.setenv("XLA_FLAGS", f"--xla_dump_to=/tmp/hlo {stray}")
-    _apply_runtime_defaults(inline_watch_enabled=False, ragged_transport=transport, collective_overlap_limit=None)
+    _apply_runtime_defaults(
+        inline_watch_enabled=False,
+        ragged_transport=transport,
+        collective_overlap_limit=None,
+        processes_per_task=1,
+    )
     flags = os.environ["XLA_FLAGS"].split()
     assert stray not in flags
     assert "--xla_dump_to=/tmp/hlo" in flags
@@ -143,5 +149,10 @@ def test_ragged_transport_flags_replace_conflicting_kernel_flags(transport: Ragg
 
 def test_pooled_wave_leaves_ragged_kernel_flags_alone(runtime_env):
     runtime_env.setenv("XLA_FLAGS", "")
-    _apply_runtime_defaults(inline_watch_enabled=False, ragged_transport=None, collective_overlap_limit=None)
+    _apply_runtime_defaults(
+        inline_watch_enabled=False,
+        ragged_transport=None,
+        collective_overlap_limit=None,
+        processes_per_task=1,
+    )
     assert "ragged_all_to_all" not in os.environ["XLA_FLAGS"]
