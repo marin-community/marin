@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import io
 import tarfile
 
@@ -151,3 +152,27 @@ def test_convert_publishes_each_build_context_file_as_a_shared_blob(tmp_path):
     ]
     assert len(scripts) == 2
     assert all(resource.source.kind == "inline_file" for resource in scripts)
+
+
+def test_convert_relaxes_the_exact_debian_revisions_the_package_pins():
+    dockerfile = (
+        f"FROM {BASE}\nWORKDIR /workspace\n"
+        "RUN apt-get update && apt-get install -y --no-install-recommends "
+        'ca-certificates=20250419~deb12u1 git=1:2.39.5-0+deb12u3 -o Dpkg::Options::="--force-confold"\n'
+    )
+    files = {
+        **PACKAGE,
+        "environment/Dockerfile": dockerfile,
+        "tests/Dockerfile": dockerfile.replace("FROM", "FROM", 1),
+    }
+
+    task = programgym.convert(_row(files), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    verifier_script = next(
+        resource for resource in task.resources.verifier if resource.path.endswith(programgym.VERIFIER_OVERLAY_SCRIPT)
+    )
+    script = base64.b64decode(verifier_script.source.content_base64).decode()
+    assert "ca-certificates=20250419~deb12u1" not in script
+    assert "ca-certificates " in script
+    assert 'Dpkg::Options::="--force-confold"' in script
