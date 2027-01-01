@@ -3,13 +3,41 @@
 
 from dataclasses import replace
 
+from taskcompendium.models import CONVERSATION_ANSWERS
+
 from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
-from taskforge.model.quality import QualityStatus
-from taskforge.model.review import Modify
+from taskforge.model.quality import QualityCheck, QualityStatus
+from taskforge.model.review import Accept, Modify, ValidationResult
 from taskforge.model.workpiece import Workpiece
 from taskforge.resources.bundle import Resources
 from taskforge.stages.exits import Decided
+from taskforge.stages.quality import CANONICAL_REPLY_REQUEST, REQUIRE_CANONICAL_REPLY
+from taskforge.stages.quality_contract import ENFORCE_QUALITY
+
+
+def needs_canonical_reply(workpiece: Workpiece, decision: Accept | Modify) -> bool:
+    """Check the authored oracle and replay for the submission selected by review."""
+    submission = workpiece.accepted_submission(decision) if isinstance(decision, Accept) else workpiece.submission
+    if submission is None or submission.task.answer_type not in CONVERSATION_ANSWERS:
+        return False
+    evidence = workpiece.evidence_for(submission)
+    if evidence is None or evidence.quality is None:
+        return True
+    return not any(
+        check.check is QualityCheck.ORACLE and check.status is QualityStatus.PASS for check in evidence.quality.checks
+    )
+
+
+def failed_checks(result: ValidationResult | None) -> tuple[str, ...]:
+    if result is None or result.quality is None:
+        return ()
+    return tuple(
+        f"Quality check {check.check}: {finding.rule} at {finding.location}"
+        for check in result.quality.checks
+        if check.status is QualityStatus.FAIL
+        for finding in check.findings
+    )
 
 
 async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _resources: Resources) -> Decided:
@@ -19,12 +47,24 @@ async def review(_ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, _
     if workpiece.submission is None or result.task_digest != workpiece.submission.digest:
         raise ValueError("Validation evidence does not cover the current submission")
     decision = config.review(workpiece, config.band, config.budget)
-    if isinstance(decision, Modify) and result.quality is not None:
-        findings = tuple(
-            f"Quality check {check.check}: {finding.rule} at {finding.location}"
-            for check in result.quality.checks
-            if check.status is QualityStatus.FAIL
-            for finding in check.findings
-        )
+    discard_baseline = False
+    if (
+        isinstance(decision, (Accept, Modify))
+        and config.policy.setting(REQUIRE_CANONICAL_REPLY, bool)
+        and needs_canonical_reply(workpiece, decision)
+    ):
+        if isinstance(decision, Modify):
+            decision = replace(decision, findings=(*decision.findings, CANONICAL_REPLY_REQUEST), placement=None)
+        elif decision.revert:
+            discard_baseline = True
+            decision = Modify((*decision.reasons, CANONICAL_REPLY_REQUEST))
+        else:
+            decision = Modify((CANONICAL_REPLY_REQUEST,))
+    if isinstance(decision, Accept) and config.policy.setting(ENFORCE_QUALITY, bool):
+        target = workpiece.accepted_submission(decision)
+        selected = workpiece.evidence_for(target) if target is not None else None
+        if blocking := failed_checks(selected):
+            return Decided(Modify(blocking), discard_baseline=decision.revert)
+    if isinstance(decision, Modify) and (findings := failed_checks(result)):
         decision = replace(decision, findings=(*decision.findings, *findings))
-    return Decided(decision)
+    return Decided(decision, discard_baseline=discard_baseline)

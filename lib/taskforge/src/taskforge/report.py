@@ -10,13 +10,18 @@ from dataclasses import asdict
 
 from pydantic import TypeAdapter
 from rigging.filesystem.factory import open_url, url_to_fs
+from rigging.filesystem.storage_path import StoragePath
 
+from taskforge.cohort_quality import FAMILY_POLICIES, FAMILY_QUALITY, summarize_quality
 from taskforge.effects.events import Resolved, ScopeEntered, ScopeExited, StageCompleted
 from taskforge.effects.log import JsonlSink, Status
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
 from taskforge.resources.inference import InferenceRequest
 from taskforge.resources.rollouts import SolverRollout
+from taskforge.stages.quality_cues import QUALITY_JUDGE_SCOPE
+
+REPORT_CONCURRENCY = 32
 
 
 def artifacts(path: str) -> tuple[Status, Workpiece]:
@@ -48,7 +53,7 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
     tokens: dict[str, Counter[str]] = defaultdict(Counter)
     durations: dict[str, list[float]] = defaultdict(list)
     accepted: list[float] = []
-    gate = asyncio.Semaphore(32)
+    gate = asyncio.Semaphore(REPORT_CONCURRENCY)
 
     async def collect(path: str) -> None:
         async with gate:
@@ -85,7 +90,8 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
                         durations[f"event_gap={name}"].append(max(0, stamp - previous))
                     if isinstance(event.request, InferenceRequest):
                         adversary = any(v for k, v in scopes.items() if k.startswith("adversary:"))
-                        role = "judge" if scopes["judge"] else "adversary" if adversary else "author"
+                        judge = scopes["judge"] or scopes[QUALITY_JUDGE_SCOPE]
+                        role = "judge" if judge else "adversary" if adversary else "author"
                         tokens[role].update(asdict(event.value.usage))
                     elif isinstance(event.request, SolverRollout):
                         for conversation in event.value.rollout.conversations:
@@ -118,3 +124,22 @@ async def report(root: str, since_hours: float | None = None) -> tuple[str, ...]
         quantiles = [f"{values[math.ceil(len(values) * q) - 1]:.3f}" if values else "n/a" for q in (0.5, 0.9)]
         lines.append(f"{key} n={len(values)} p50_seconds={quantiles[0]} p90_seconds={quantiles[1]}")
     return tuple(lines)
+
+
+async def quality_report(root: str, manifest: str | None) -> bytes:
+    """Build a family report over stored workpieces using matching validation receipts."""
+    policies = ()
+    if manifest is not None:
+        with open_url(manifest, "rb") as source:
+            policies = FAMILY_POLICIES.validate_json(source.read())
+    paths = await asyncio.to_thread((StoragePath(root) / "**/workpiece.json").glob)
+    if not paths:
+        raise ValueError(f"No workpiece files at {root}")
+    gate = asyncio.Semaphore(REPORT_CONCURRENCY)
+
+    async def collect(path: StoragePath) -> Workpiece:
+        async with gate:
+            return WORKPIECE.validate_json(await asyncio.to_thread(path.read_bytes))
+
+    workpieces = await asyncio.gather(*(collect(path) for path in sorted(paths, key=str)))
+    return FAMILY_QUALITY.dump_json(summarize_quality(workpieces, policies), indent=2)

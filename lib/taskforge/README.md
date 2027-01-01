@@ -54,6 +54,19 @@ For document-grounding runs, set `quality.document_only` in the policy overlay t
 instructions limiting the answer to the supplied material. Put the canonical conversation reply
 in the private oracle resource `solution/answer.txt` in the task's submission format. Validation
 checks the format and records the result of a matching positive replay when one is present.
+Set `quality.require_canonical_reply` in a policy overlay to send conversation tasks back for
+revision when the canonical reply and its passing replay are missing.
+
+The validation receipt also records negative-probe rewards, a semantic cue review when a judge
+or author inference route is available, and the measured first solver prompt length. Set
+`quality.context_min_tokens` to check a long-context run's minimum input length.
+
+Run `python -m taskforge.driver quality-report OUTPUT_ROOT --seed-manifest MANIFEST --output REPORT`
+in the artifact region. The optional seed manifest provides the eligible distinct seed census,
+duplicate sample counts, seed assignments keyed by proposal or source-task ID, category quotas
+and any per-axis concentration limits.
+The JSON report ties findings to workpiece IDs, lists input IDs for missing workpieces, and
+reads quality evidence for each final submission.
 
 ## Repairing tasks from another source
 

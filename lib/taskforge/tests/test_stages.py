@@ -75,6 +75,7 @@ from taskforge.resources.web import FakeWeb
 from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
+from taskforge.stages.quality import CANONICAL_REPLY, task_quality
 from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
@@ -275,9 +276,7 @@ async def test_quality_evidence_round_trips_and_follows_existing_review_reroute(
             "context": task.context.model_copy(
                 update={"events": (TextMessage(role="user", content="You will be graded. What is 7 + 5?"),)}
             ),
-            "resources": task.resources.model_copy(
-                update={"oracle": (inline_resource("solution/answer.txt", b"12\n"),)}
-            ),
+            "resources": task.resources.model_copy(update={"oracle": (inline_resource(CANONICAL_REPLY, b"12\n"),)}),
         }
     )
     submitted = workpiece.with_(submission=replace(workpiece.submission, task=task))
@@ -400,12 +399,15 @@ async def test_author_reference_describes_valid_wire_values_and_supported_enviro
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     ctx = Context(log=EventLog())
     setup = config(harness)
-    setup = replace(setup, policy=setup.policy.overlaid({"sandbox.memory_mb": 16384}))
+    setup = replace(
+        setup, policy=setup.policy.overlaid({"sandbox.memory_mb": 16384, "quality.require_canonical_reply": True})
+    )
     await author(ctx, workpiece, setup, resources(ctx))
     await ctx.drain()
     assert harness.session is not None and workpiece.submission is not None
     system = harness.session.messages[0].content
     assert "memory limit: 16384 MiB" in system and "defaults to 30 seconds per command" in system
+    assert CANONICAL_REPLY in system
     environments, task_environments, schemas = (
         json.loads(block.split("```", 1)[0]) for block in system.split("```json\n")[1:]
     )
@@ -765,6 +767,70 @@ async def test_custom_review_owns_hardening_policy(workpiece: Workpiece) -> None
     setup = replace(config(), review=custom_review)
     ctx = Context(log=EventLog())
     assert (await review(ctx, current, setup, resources(ctx))).decision is expected
+    await ctx.drain()
+
+
+def with_canonical_reply_evidence(workpiece: Workpiece, *, has_artifact: bool) -> Workpiece:
+    assert workpiece.submission is not None
+    original = workpiece.submission
+    artifact = (inline_resource(CANONICAL_REPLY, b"12"),) if has_artifact else ()
+    task = original.task.model_copy(
+        update={"resources": original.task.resources.model_copy(update={"oracle": artifact})}
+    )
+    submission = replace(original, task=task)
+    controls = (
+        ControlResult(0, GradeResult(Outcome.GRADED, 1.0), True),
+        ControlResult(1, GradeResult(Outcome.GRADED, 0.0), True),
+    )
+    result = ValidationResult(
+        task_digest=submission.digest,
+        solver=tuple(
+            TrialResult(index, GradeResult(Outcome.GRADED, reward)) for index, reward in enumerate((1.0, 0.0, 0.0))
+        ),
+        controls=controls,
+        adversary=(),
+        quality=task_quality(submission, controls, document_only=False),
+    )
+    return workpiece.with_(submission=submission, evidence=(result,))
+
+
+@pytest.mark.parametrize(("has_artifact", "require_reply"), [(False, False), (False, True), (True, True)])
+async def test_review_can_require_an_authored_canonical_reply(
+    workpiece: Workpiece, has_artifact: bool, require_reply: bool
+) -> None:
+    current = with_canonical_reply_evidence(workpiece, has_artifact=has_artifact)
+    policy = load_policy(DEFAULTS_DIR).overlaid({"quality.require_canonical_reply": require_reply})
+    setup = build_config(policy, "S", ShellboxContext())
+    ctx = Context(log=EventLog())
+    decision = (await review(ctx, current, setup, resources(ctx))).decision
+    if require_reply and not has_artifact:
+        assert isinstance(decision, Modify)
+        assert any(CANONICAL_REPLY in finding for finding in decision.findings)
+    else:
+        assert isinstance(decision, Accept)
+    await ctx.drain()
+
+
+async def test_canonical_reply_review_discards_an_incomplete_hardening_baseline(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    baseline = workpiece.submission
+    current = with_canonical_reply_evidence(workpiece, has_artifact=True).with_(
+        too_easy_baseline=baseline, session=Conversation((), ())
+    )
+    policy = load_policy(DEFAULTS_DIR).overlaid({"quality.require_canonical_reply": True})
+
+    def prefer_baseline(workpiece: Workpiece, band: BandRules, budget: Budget) -> Accept:
+        assert workpiece.too_easy_baseline is baseline
+        return Accept(BandOutcome.TOO_EASY, ("Prefer the original submission",), revert=True)
+
+    setup = replace(build_config(policy, "S", ShellboxContext()), review=prefer_baseline)
+    ctx = Context(log=EventLog())
+    reviewed = await review(ctx, current, setup, resources(ctx))
+    assert isinstance(reviewed.decision, Modify)
+    assert any(CANONICAL_REPLY in finding for finding in reviewed.decision.findings)
+    revised = decided(current, reviewed, budget=setup.budget, policy=setup.policy)
+    assert revised.too_easy_baseline is None
+    assert revised.submission is current.submission
     await ctx.drain()
 
 

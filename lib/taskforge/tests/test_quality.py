@@ -1,8 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
+import pytest
+from pydantic import JsonValue
 from rolloutengine.test_support import arithmetic_task
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grader import verifyit_package
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
     JsonAnswer,
@@ -12,11 +17,13 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import StructuredExactSpec
 
 from taskforge.model.controls import Candidate, Control, ControlKind, RewardBand
-from taskforge.model.quality import QualityCheck, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityStatus
+from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
-from taskforge.stages.quality import task_quality
+from taskforge.stages.quality import CANONICAL_REPLY, oracle_check, task_quality, visible_leaks
 
 
 def test_script_paths_checked_against_runtime_mounts() -> None:
@@ -71,18 +78,25 @@ def test_oracle_uses_authored_reply_and_checks_the_format() -> None:
         (b"12", QualityStatus.FAIL),
         (b'{"answer":"12"}', QualityStatus.UNMEASURED),
     ]:
-        task = task.model_copy(
-            update={"resources": ResourceGroups(oracle=(inline_resource("solution/answer.txt", reply),))}
-        )
+        task = task.model_copy(update={"resources": ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, reply),))})
         quality = task_quality(Submission(task, (control,), ""), (), document_only=False)
         check = next(item for item in quality.checks if item.check is QualityCheck.ORACLE)
         assert check.status is expected
 
 
+def test_oracle_matches_a_control_with_a_terminal_line_ending() -> None:
+    task = arithmetic_task(resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"12\n"),)))
+    graded = (ControlResult(0, GradeResult(Outcome.GRADED, 1.0), True),)
+    expected = RewardBand(Outcome.GRADED, reward_min=1)
+    for reply, status in (("12\r\n", QualityStatus.PASS), ("12.0\r\n", QualityStatus.UNMEASURED)):
+        control = Control(Candidate(reply), expected, ControlKind.POSITIVE)
+        assert oracle_check(Submission(task, (control,), ""), graded).status is status
+
+
 def test_document_only_is_a_run_policy_and_visible_inputs_are_screened() -> None:
     task = arithmetic_task()
     worker = inline_resource("brief.txt", b"Use only the supplied document. This is an evaluation.")
-    leaked_reply = inline_resource("solution/answer.txt", b"\xff")
+    leaked_reply = inline_resource(CANONICAL_REPLY, b"\xff")
     task = task.model_copy(update={"resources": ResourceGroups(worker=(worker, leaked_reply))})
 
     for document_only, expected in [(False, QualityStatus.FAIL), (True, QualityStatus.NOT_APPLICABLE)]:
@@ -90,4 +104,23 @@ def test_document_only_is_a_run_policy_and_visible_inputs_are_screened() -> None
         by_check = {item.check: item for item in quality.checks}
         assert by_check[QualityCheck.KNOWLEDGE_SCOPE].status is expected
         assert by_check[QualityCheck.EVAL_AWARENESS].findings[0].location == "brief.txt"
-        assert by_check[QualityCheck.VISIBLE_LEAK].findings[0].location == "solution/answer.txt"
+        assert by_check[QualityCheck.VISIBLE_LEAK].findings[0].location == CANONICAL_REPLY
+
+
+@pytest.mark.parametrize(
+    ("visible", "leaks"),
+    [
+        ("Example: [[0,1,1,2,2,0,1,2,1,0,2,2,1,0,0]]", False),
+        ("Example: [[0,1,1,2,2],[0,1,2,1,0],[2,2,1,0,1]]", False),
+        ('Example: {"frame": [[0,1,1,2,2],[0,1,2,1,0],[2,2,1,0,0]]}', True),
+        ("Example:\n0 1 1 2 2\n0 1 2 1 0\n2 2 1 0 0", True),
+    ],
+)
+def test_grid_answer_leak_requires_the_complete_visible_grid(visible: str, leaks: bool) -> None:
+    grid: list[JsonValue] = [[0, 1, 1, 2, 2], [0, 1, 2, 1, 0], [2, 2, 1, 0, 0]]
+    task = arithmetic_task(
+        grader=verifyit_package(StructuredExactSpec(expected=grid)).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, json.dumps(grid).encode()),)),
+    )
+    findings = visible_leaks(task, (("training illustration", visible),)).findings
+    assert findings == ((QualityFinding("canonical_reply_overlap", "training illustration"),) if leaks else ())

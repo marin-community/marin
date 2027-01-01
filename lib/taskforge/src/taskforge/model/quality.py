@@ -6,6 +6,15 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+AUTHORING_SCAFFOLD_RULE = "authoring_scaffold"
+
+
+class QualityProfile(StrEnum):
+    DEFAULT = "default"
+    CLOSED_FORM = "closed_form"
+    PROOF = "proof"
+    PHYSICS = "physics"
+
 
 class QualityCheck(StrEnum):
     EVAL_AWARENESS = "eval_awareness"
@@ -15,10 +24,16 @@ class QualityCheck(StrEnum):
     ORACLE = "oracle"
     OUTPUT_PATH = "output_path"
     RESOURCES = "resources"
+    GRADER_REPLAY = "grader_replay"
+    GRADER_CONTRACT = "grader_contract"
+    FORMULA_SUBSTITUTION = "formula_substitution"
+    SEMANTIC_CUES = "semantic_cues"
+    CONTEXT_LENGTH = "context_length"
 
 
 class QualityStatus(StrEnum):
     PASS = "pass"
+    FLAGGED = "flagged"
     FAIL = "fail"
     UNMEASURED = "unmeasured"
     NOT_APPLICABLE = "not_applicable"
@@ -47,6 +62,16 @@ class ChoiceObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class ReplayObservation:
+    probe: str
+    status: QualityStatus
+    reward: float | None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TaskQuality:
     checks: tuple[QualityResult, ...]
     choice: ChoiceObservation | None = None
+    replay: tuple[ReplayObservation, ...] = ()
+    profile: QualityProfile = QualityProfile.DEFAULT

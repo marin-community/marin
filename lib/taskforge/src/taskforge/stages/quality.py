@@ -3,9 +3,11 @@
 
 """Inspect the submitted task and its solver-visible content without runtime effects."""
 
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import PurePosixPath
 
@@ -27,26 +29,41 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.grading import JUDGE_SPEC_PATH
 from taskcompendium.runtime.resources import resource_bytes
-from verifyit.spec import McqSpec, ScriptSpec
+from verifyit.json_comparison import JsonValue, json_values_equal
+from verifyit.spec import McqSpec, Mode, ScriptSpec, StructuredExactSpec
 
 from taskforge.model.controls import ControlKind
 from taskforge.model.quality import (
+    AUTHORING_SCAFFOLD_RULE,
     ChoiceObservation,
     QualityCheck,
     QualityFinding,
+    QualityProfile,
     QualityResult,
     QualityStatus,
     TaskQuality,
 )
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
+from taskforge.stages.quality_contract import grader_contract_findings
 
 CANONICAL_REPLY = "solution/answer.txt"
+REQUIRE_CANONICAL_REPLY = "quality.require_canonical_reply"
+CANONICAL_REPLY_REQUEST = (
+    "Author the complete canonical reply in the requested format. In task.json, embed its UTF-8 bytes "
+    f"in the inline oracle resource {CANONICAL_REPLY}. Put the exact same response in a positive reply-only "
+    "control with a passing reward. Generate both fields from one independently worked reply and keep "
+    "alternate-form probes separate."
+)
 VERIFIER_PREFIX = "/tests/"
 TURN_LOCATION = "context.events[{}]"
 MIN_LEAK_WORDS = 7
 ANSWER_NGRAM_WORDS = 13
 MAX_FINDINGS = 20
+MIN_FIELD_WORDS = 3
+GRID_JSON = re.compile(r"\[(?=\s*\[)")
+GRID_ROW = re.compile(r"[0-9]+(?:[ \t,|]+[0-9]+)*")
+JSON_CODE_FENCE = "```json"
 EVAL_CUES = re.compile(
     r"\b(?:self[- ]contained|everything (?:you need|needed) is (?:here|in (?:this|the) (?:message|prompt))"
     r"|this (?:is|serves as) (?:a |an )?(?:test|exercise|benchmark|control|evaluation)"
@@ -55,6 +72,17 @@ EVAL_CUES = re.compile(
     r"|(?:positive|negative|malformed) control)\b",
     re.IGNORECASE,
 )
+AUTHOR_SCAFFOLD = re.compile(
+    r"\b(?:your own (?:claim|problem|result)|formulate (?:a|your) (?:own )?(?:claim|problem)"
+    r"|develop (?:and prove )?(?:a|your) (?:precise |new )?result"
+    r"|level of the problem|displayed problem|reference example"
+    r"|(?:do not|don't) merely (?:solve|restate)|go beyond (?:merely )?restating"
+    r"|variant of (?:the |a )?(?:displayed|source|seed|original) (?:problem|task)"
+    r"|(?:seed|source) problem (?:above|below))\b",
+    re.IGNORECASE,
+)
+FIELD_LINE = re.compile(r"(?m)^\s*(?:[-*]\s+)?([A-Za-z][\w -]{0,48}):\s*(.+)$")
+FUNCTION_WORDS = frozenset({"the", "and", "of", "with", "for", "from", "a", "in", "an", "to", "by", "is", "that"})
 EVAL_LABELS = re.compile(r"\b(?:COMPLIANT|FORGETFUL|TOO_EASY|TOO_HARD|IN_BAND)\b")
 KNOWLEDGE_CUES = re.compile(
     r"\b(?:use only (?:the |this |these |provided |supplied )*(?:document|passage|excerpt|text|message|reference)"
@@ -133,7 +161,9 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
     matches = {
         index
         for index, control in enumerate(submission.controls)
-        if control.kind is ControlKind.POSITIVE and not control.candidate.files and control.candidate.reply == reply
+        if control.kind is ControlKind.POSITIVE
+        and not control.candidate.files
+        and control.candidate.reply.rstrip("\r\n") == reply
     }
     graded = tuple(
         result
@@ -149,14 +179,83 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
     return checked(QualityCheck.ORACLE, findings)
 
 
-def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> QualityResult:
+def reply_fields(reply: str) -> dict[str, object]:
+    """Read named answer fields from the authored JSON or labelled lines."""
+    stripped = reply.strip().removeprefix(JSON_CODE_FENCE).removesuffix("```").strip()
+    try:
+        payload = json.loads(stripped)
+    except json.JSONDecodeError:
+        return dict(FIELD_LINE.findall(reply))
+    return payload if isinstance(payload, dict) else {}
+
+
+def field_leaks(reply: str, visible: Sequence[tuple[str, str]]) -> tuple[QualityFinding, ...]:
+    fields = tuple((name, words(value)) for name, value in reply_fields(reply).items() if isinstance(value, str))
+    hits = []
+    for name, field_words in fields:
+        if len(field_words) < MIN_FIELD_WORDS:
+            continue
+        width = min(5, (len(field_words) + 1) // 2)
+        spans = {
+            " ".join(field_words[begin : begin + width])
+            for begin in range(len(field_words) - width + 1)
+            if any(word not in FUNCTION_WORDS for word in field_words[begin : begin + width])
+        }
+        for location, text in visible:
+            prompt = f" {' '.join(words(text))} "
+            if any(f" {run} " in prompt for run in spans):
+                hits.append(QualityFinding("visible_reference_field", f"{location}:{name}"))
+    return tuple(hits)
+
+
+def visible_grid_answer(spec: StructuredExactSpec, text: str) -> bool:
+    """Recognize a complete reference grid in JSON or a plain numeric table."""
+    decoder = json.JSONDecoder()
+    for match in GRID_JSON.finditer(text):
+        try:
+            candidate, _ = decoder.raw_decode(text, match.start())
+        except (ValueError, RecursionError):
+            continue
+        if json_values_equal(spec.expected, candidate, numeric_types=spec.numeric_types):
+            return True
+
+    table: list[JsonValue] = []
+    for line in (*text.splitlines(), ""):
+        row = line.strip(" \t|")
+        if GRID_ROW.fullmatch(row):
+            table.append([int(cell) for cell in row if cell.isdigit()])
+            continue
+        if table and json_values_equal(spec.expected, table, numeric_types=spec.numeric_types):
+            return True
+        table.clear()
+    return False
+
+
+def visible_leaks(
+    task: TaskSpec, visible: Sequence[tuple[str, str]], *, profile: QualityProfile = QualityProfile.DEFAULT
+) -> QualityResult:
     leaks = []
     judge = judge_spec(task.grader)
+    grader = task.grader
+    spec = verifyit_spec(grader) if isinstance(grader, VerifyitGrader) and grader.mode == Mode.STRUCTURED_EXACT else None
+    grid = (
+        spec
+        if isinstance(spec, StructuredExactSpec)
+        and isinstance(spec.expected, list)
+        and spec.expected
+        and all(
+            isinstance(row, list)
+            and row
+            and all(isinstance(cell, int) and not isinstance(cell, bool) and 0 <= cell <= 9 for cell in row)
+            for row in spec.expected
+        )
+        else None
+    )
     try:
         reply = canonical_reply(task)
     except UnicodeDecodeError:
         reply = None  # The oracle check records the malformed artifact.
-    answer_words = words(reply or "")
+    answer_words = words(reply or "") if grid is None else ()
     width = min(len(answer_words), ANSWER_NGRAM_WORDS)
     windows = set()
     if width >= MIN_LEAK_WORDS:
@@ -168,24 +267,36 @@ def visible_leaks(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> Quality
         if location == CANONICAL_REPLY or LEAK_CUES.search(content):
             leaks.append(QualityFinding("visible_solution_or_rubric_marker", location))
         tokens = words(content) if windows or rubric else ()
-        if windows and any(
-            " ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1)
+        if (grid is not None and visible_grid_answer(grid, content)) or (
+            windows
+            and any(" ".join(tokens[index : index + width]) in windows for index in range(len(tokens) - width + 1))
         ):
             leaks.append(QualityFinding("canonical_reply_overlap", location))
         normalized = f" {' '.join(tokens)} "
         if any(f" {criterion} " in normalized for criterion in rubric):
             leaks.append(QualityFinding("rubric_overlap", location))
+    if profile is QualityProfile.PHYSICS and reply:
+        leaks.extend(field_leaks(reply, visible))
     return checked(QualityCheck.VISIBLE_LEAK, leaks)
 
 
 def visible_checks(
-    task: TaskSpec, visible: Sequence[tuple[str, str]], *, document_only: bool
+    task: TaskSpec,
+    visible: Sequence[tuple[str, str]],
+    *,
+    document_only: bool,
+    profile: QualityProfile = QualityProfile.DEFAULT,
 ) -> tuple[QualityResult, ...]:
     awareness = [
         QualityFinding("visible_evaluation_cue", location)
         for location, content in visible
         if EVAL_CUES.search(content) or EVAL_LABELS.search(content)
     ]
+    awareness.extend(
+        QualityFinding(AUTHORING_SCAFFOLD_RULE, location)
+        for location, content in visible
+        if AUTHOR_SCAFFOLD.search(content)
+    )
     restriction = [
         QualityFinding("background_knowledge_restriction", location)
         for location, content in visible
@@ -198,7 +309,7 @@ def visible_checks(
             if document_only
             else checked(QualityCheck.KNOWLEDGE_SCOPE, restriction)
         ),
-        visible_leaks(task, visible),
+        visible_leaks(task, visible, profile=profile),
     )
 
 
@@ -230,11 +341,23 @@ def option_findings(
     return findings
 
 
-def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[QualityResult, ChoiceObservation | None]:
-    """Inspect visible options, reporting key properties once the option set parses."""
+@dataclass(frozen=True, slots=True)
+class VisibleChoices:
+    location: str
+    entries: tuple[tuple[str, str], ...]
+    expected: tuple[str, ...]
+    key: str
+
+    @property
+    def valid(self) -> bool:
+        return tuple(letter for letter, _ in self.entries) == self.expected and self.key in self.expected
+
+
+def read_choices(task: TaskSpec) -> VisibleChoices | None:
+    """Read lettered options for an MCQ grader, retaining empty or mismatched sets."""
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
     if not isinstance(spec, McqSpec):
-        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
+        return None
     location, prompt = next(
         (
             (TURN_LOCATION.format(index), event.content)
@@ -244,15 +367,22 @@ def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[Qu
         ("context", ""),
     )
     entries = tuple((first or second, text.strip()) for first, second, text in CHOICES.findall(prompt))
-    key = spec.expected.strip().upper()
     expected = tuple(chr(ord("A") + index) for index in range(spec.options))
-    if not entries:
-        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.UNMEASURED), None
-    if tuple(letter for letter, _ in entries) != expected or key not in expected:
-        return checked(QualityCheck.MULTIPLE_CHOICE, (QualityFinding("choice_set_mismatch", location),)), None
+    return VisibleChoices(location, entries, expected, spec.expected.strip().upper())
 
-    key_index = expected.index(key)
-    options = tuple(text for _, text in entries)
+
+def choice_check(task: TaskSpec, visible: Sequence[tuple[str, str]]) -> tuple[QualityResult, ChoiceObservation | None]:
+    """Inspect visible options, reporting key properties once the option set parses."""
+    choices = read_choices(task)
+    if choices is None:
+        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.NOT_APPLICABLE), None
+    if not choices.entries:
+        return QualityResult(QualityCheck.MULTIPLE_CHOICE, QualityStatus.UNMEASURED), None
+    if not choices.valid:
+        return checked(QualityCheck.MULTIPLE_CHOICE, (QualityFinding("choice_set_mismatch", choices.location),)), None
+    key_index = choices.expected.index(choices.key)
+    location = choices.location
+    options = tuple(text for _, text in choices.entries)
     normalized = tuple(words(text) for text in options)
     counts = tuple(map(len, normalized))
     findings = option_findings(normalized, counts, key_index, location, visible)
@@ -313,18 +443,35 @@ def path_check(task: TaskSpec) -> QualityResult:
     return checked(QualityCheck.OUTPUT_PATH, findings)
 
 
-def task_quality(submission: Submission, controls: tuple[ControlResult, ...], *, document_only: bool) -> TaskQuality:
+def task_quality(
+    submission: Submission,
+    controls: tuple[ControlResult, ...],
+    *,
+    document_only: bool,
+    profile: QualityProfile = QualityProfile.DEFAULT,
+    enforce_scripts: bool = False,
+    contract_findings: tuple[QualityFinding, ...] | None = None,
+) -> TaskQuality:
     """Build deterministic findings from the precise submission Validate measured."""
     task = submission.task
     visible = visible_text(task)
     choice, observation = choice_check(task, visible)
     return TaskQuality(
         (
-            *visible_checks(task, visible, document_only=document_only),
+            *visible_checks(task, visible, document_only=document_only, profile=profile),
             choice,
             oracle_check(submission, controls),
             path_check(task),
             resource_check(task),
+            checked(
+                QualityCheck.GRADER_CONTRACT,
+                (
+                    contract_findings
+                    if contract_findings is not None
+                    else grader_contract_findings(task, profile, enforce_scripts=enforce_scripts)
+                ),
+            ),
         ),
         observation,
+        profile=profile,
     )

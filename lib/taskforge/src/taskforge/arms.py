@@ -51,14 +51,15 @@ def decided(wp: Workpiece, result: Decided, *, budget: Budget, policy: Policy) -
         decision = Abandon(
             (f"budget.max_modify_rounds exhausted after {wp.modify_rounds} modify rounds", *decision.findings)
         )
-    wp = wp.with_(decisions=(*wp.decisions, decision))
+    wp = wp.with_(
+        decisions=(*wp.decisions, decision),
+        too_easy_baseline=None if result.discard_baseline else wp.too_easy_baseline,
+    )
     match decision:
         case Accept():
-            if decision.revert and wp.too_easy_baseline is None:
-                raise ValueError("Cannot revert hardening without the too-easy baseline")
             return wp.with_(
                 terminal=Terminal.ACCEPTED,
-                submission=wp.too_easy_baseline if decision.revert else wp.submission,
+                submission=wp.accepted_submission(decision),
                 accepted_with=BandOutcome.TOO_EASY if decision.band is BandOutcome.TOO_EASY else None,
             )
         case Reject():
