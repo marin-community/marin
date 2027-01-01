@@ -13,7 +13,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from haliax import Axis
 from levanter.grug.sharding import compact_grug_mesh
+from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel, snowball_to_state_dict
 from levanter.testing.devices import use_cpu_devices
 
 from experiments.grug.moe_hero_ep.launch_hero_sft import sft_model_config
@@ -34,7 +36,7 @@ try:
     from skyrl_train.weight_sync.expert_block.verify_weights import replay
 
     from experiments.post_training.mochi_levanter.publication import MAX_WIRE_BYTES, publication_plan
-    from experiments.post_training.mochi_levanter.transfer import HeroSender, _dense_slices
+    from experiments.post_training.mochi_levanter.transfer import HeroSender, SnowballSender, _dense_slices
     from experiments.post_training.mochi_sft import V2_CAPACITY_FACTOR
 except ModuleNotFoundError as exc:
     if exc.name not in ("torch", "skyrl_train"):
@@ -42,15 +44,15 @@ except ModuleNotFoundError as exc:
     pytest.skip("Gloo publication requires the native learner's SkyRL and Torch dependencies", allow_module_level=True)
 
 
-def _expected(state):
+def _expected(state, router_dtype):
     """Convert the canonical HF state to the receiver's packed TRITON parameter layout."""
     weights = {}
     for name, value in state.items():
         tensor = torch.from_numpy(value)
-        if not name.endswith(".mlp.router.bias"):
-            tensor = tensor.bfloat16()
         if name.endswith(".mlp.router.weight"):
-            tensor = tensor.float()
+            tensor = tensor.to(router_dtype).float()
+        elif not name.endswith(".mlp.router.bias"):
+            tensor = tensor.bfloat16()
         weights[name] = tensor
     expert_maps = {}
     for name in list(weights):
@@ -65,8 +67,8 @@ def _expected(state):
     return weights, expert_maps
 
 
-def _receive(plan, rendezvous, states):
-    expected, maps = _expected(states[0])
+def _receive(plan, rendezvous, states, router_dtype):
+    expected, maps = _expected(states[0], router_dtype)
     params = {name: tensor.clone() for name, tensor in expected.items()}
     groups, stream, _ = bind(
         1, plan, rendezvous, torch.device("cpu"), backend="gloo", parameters=params, expert_maps=maps
@@ -77,7 +79,7 @@ def _receive(plan, rendezvous, states):
             tensor.fill_(torch.nan)
         for version, state in enumerate(states):
             stream.run(version)
-            expected, _ = _expected(state)
+            expected, _ = _expected(state, router_dtype)
             for name, tensor in expected.items():
                 torch.testing.assert_close(params[name], tensor, rtol=0, atol=0)
             assert params["lm_head.weight"][:, 0].argmax().item() == version
@@ -145,20 +147,58 @@ def test_hero_sender_installs_two_versions_and_detects_corruption():
         pytest.skip("The Gloo test needs one CPU device")
     with jax.set_mesh(mesh):
         initial = Transformer.init(cfg, key=jax.random.key(7))
-        # The same hidden state should choose a different token after publication.
-        models = tuple(
-            eqx.tree_at(
-                lambda m: m.output_proj,
-                model,
-                jnp.zeros_like(initial.output_proj).at[0, version].set(1.0, out_sharding=initial.output_proj.sharding),
-            )
-            for version, model in enumerate((initial, jax.tree.map(lambda x: x + 0.12345, initial)))
-        )
+        models = _models(initial, lambda m: m.output_proj)
         states = [
             {k: np.array(v, dtype=np.float32) for k, v in grugmoe_inference_state_dict(model).items()}
             for model in models
         ]
-    sender = HeroSender(initial, mesh)
+    _check_transfer(HeroSender(initial, mesh), models, states, torch.bfloat16)
+
+
+@pytest.mark.timeout(120)
+def test_snowball_sender_installs_two_versions_and_detects_corruption():
+    cfg = SnowballConfig(
+        vocab_size=32,
+        hidden_dim=16,
+        intermediate_dim=24,
+        shared_expert_intermediate_dim=32,
+        num_experts=12,
+        num_experts_per_token=2,
+        num_layers=2,
+        num_heads=2,
+        num_kv_heads=1,
+        head_dim=8,
+        max_seq_len=32,
+        sliding_window=16,
+    )
+    mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
+    if mesh.size != 1 or mesh.devices.flat[0].platform != "cpu":
+        pytest.skip("The Gloo test needs one CPU device")
+    with jax.set_mesh(mesh):
+        initial = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(7))
+        models = _models(initial, lambda m: m.transformer.output_proj)
+        states = [
+            {k: np.array(v, dtype=np.float32) for k, v in snowball_to_state_dict(model.transformer).items()}
+            for model in models
+        ]
+    _check_transfer(SnowballSender(initial, mesh), models, states, torch.float32)
+
+
+def _models(initial, output_projection):
+    # Change every tensor and make a fixed hidden state choose a different token after publication.
+    output = output_projection(initial)
+    return tuple(
+        eqx.tree_at(
+            output_projection,
+            model,
+            jnp.zeros_like(output).at[0, version].set(1.0, out_sharding=output.sharding),
+        )
+        for version, model in enumerate((initial, jax.tree.map(lambda x: x + 0.12345, initial)))
+    )
+
+
+def _check_transfer(sender, models, states, router_dtype):
+    cfg = models[0].config
     (row,) = sender.inventory()
     dense = {name: value.size for name, value in states[0].items() if ".mlp.experts." not in name}
     plan = build_schedule(
@@ -172,10 +212,10 @@ def test_hero_sender_installs_two_versions_and_detects_corruption():
         dense_holders={name: (0,) for name in dense},
         dense_numel=dense,
     )
-    store = RendezvousStore("test-hero", address="127.0.0.1", timeout_seconds=30)
+    store = RendezvousStore("test-learner", address="127.0.0.1", timeout_seconds=30)
     try:
         with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
-            result = pool.submit(_receive, plan, store.rendezvous, states)
+            result = pool.submit(_receive, plan, store.rendezvous, states, router_dtype)
             sender.trainer_init({"schedule": to_wire(plan), "rendezvous": asdict(store.rendezvous), "backend": "gloo"})
             (loaded,) = sender.compare_loaded({"version": 0}, model=models[0], version=0)
             checks = [loaded]
@@ -199,3 +239,5 @@ def test_hero_sender_installs_two_versions_and_detects_corruption():
     finally:
         sender.shutdown()
         store.close()
+    with pytest.raises(ValueError, match="Last sent version"):
+        sender.verify({"version": 1}, model=models[1], version=1)
