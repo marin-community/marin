@@ -12,7 +12,7 @@ from shellbox.context import ShellboxContext
 from taskforge.harness.protocol import Tool
 from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
 from taskforge.harness.tools.finish import FinishTool
-from taskforge.harness.tools.grade import GradeTool
+from taskforge.harness.tools.grade import GradeFeedback, GradeTool
 from taskforge.harness.tools.shell import ShellTool
 from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
@@ -32,7 +32,7 @@ def standard_tools(
         ShellTool(policy.setting("solver.command_timeout", float), policy.setting("solver.tool_timeout", float)),
         ReadFileTool(),
         WriteFileTool(),
-        GradeTool(draft.task_path, machines, settings, engine, draft.prepare_task),
+        GradeTool(draft.task_path, machines, settings, engine, draft.prepare_task, feedback=GradeFeedback.DRAFT),
         SubmitTool(draft),
         FinishTool(),
         WebSearchTool(),
