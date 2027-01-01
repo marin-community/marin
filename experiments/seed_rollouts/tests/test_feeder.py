@@ -1460,13 +1460,34 @@ def test_controller_handoff_keeps_existing_claims_and_bypasses_the_legacy_lease(
     directory = StoragePath(str(tmp_path))
     old = JobName.from_string("/benfeuer/feeder-outgoing")
     new = JobName.from_string("/benfeuer/feeder-incoming")
+    old_child = JobName.from_string(f"{old}/feeder-mistral-rno-data-0123456789ab")
+    new_child = JobName.from_string(f"{new}/feeder-mistral-rno-data-123456789abc")
+    route = {
+        "name": "mistral-rno",
+        "teacher": "mistral",
+        "cluster": "cw-rno2a",
+        "endpoint": "/serve/mistral",
+        "running_per_worker": 16,
+        "concurrency": 8,
+    }
+    config = {"feeder": {"out_root": str(directory), "routes": [route]}}
     client = Mock()
+
+    def list_jobs(*, prefix, state):
+        if state is not JobState.RUNNING:
+            return []
+        return [
+            SimpleNamespace(job_id=root, submitted_at=None)
+            for root in (old_child, new_child)
+            if str(root).startswith(prefix)
+        ]
+
+    client.list_jobs.side_effect = list_jobs
     client.job_state.return_value = JobState.RUNNING
-    record = Mock()
-    monkeypatch.setattr(feeder, "record", record)
+    monkeypatch.setattr(feeder, "record", Mock())
     admission = distributed_lock.create_lock(str(directory / "admission.json"))
     assert admission.try_acquire()
-    first = feeder.claim_controller(client, directory, old, None, admission, directory)
+    first = feeder.claim_controller(client, directory, old, None, admission, directory, config)
     assert first == feeder.ControllerOwnership(str(old))
     legacy = distributed_lock.create_lock(str(directory / "controller.json"))
     assert legacy.try_acquire()
@@ -1477,19 +1498,23 @@ def test_controller_handoff_keeps_existing_claims_and_bypasses_the_legacy_lease(
         release="approved",
         source="approved.parquet",
     )
-    old_claim = queue.claim_next(owner=str(old))
+    old_claim = queue.claim_next(owner=str(old_child))
     assert old_claim is not None and old_claim.shard_id == "leased"
-    assert feeder.claim_controller(client, directory, new, None, admission, directory) == first
+    assert feeder.claim_controller(client, directory, new, None, admission, directory, config) == first
     with pytest.raises(ValueError, match="expected /benfeuer/feeder-unrelated"):
-        feeder.claim_controller(client, directory, new, "/benfeuer/feeder-unrelated", admission, directory)
+        feeder.claim_controller(client, directory, new, "/benfeuer/feeder-unrelated", admission, directory, config)
 
-    transferred = feeder.claim_controller(client, directory, new, str(old), admission, directory)
+    old_stop = queue_runner.stop_marker(str(directory), str(old_child))
+    new_stop = queue_runner.stop_marker(str(directory), str(new_child))
+    assert not old_stop.exists()
+    transferred = feeder.claim_controller(client, directory, new, str(old), admission, directory, config)
+    assert old_stop.exists()
+    assert not new_stop.exists()
     assert transferred == feeder.ControllerOwnership(str(new), (str(old),))
-    assert feeder.claim_controller(client, directory, old, None, admission, directory) == transferred
-    new_claim = queue.claim_next(owner=str(new))
+    assert feeder.claim_controller(client, directory, old, None, admission, directory, config) == transferred
+    new_claim = queue.claim_next(owner=str(new_child))
     assert new_claim is not None and new_claim.shard_id == "unleased"
     assert queue.report().claimed == 2
-    record.assert_called_once()
     legacy.release()
     admission.release()
 

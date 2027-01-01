@@ -967,6 +967,7 @@ def claim_controller(
     predecessor: str | None,
     admission: DistributedLease,
     directory: StoragePath,
+    config: dict,
 ) -> ControllerOwnership | None:
     """Elect a regional admission owner under the existing shared admission lease."""
     path = regional / CONTROLLER_OWNER_FILE
@@ -986,6 +987,8 @@ def claim_controller(
     current = ControllerOwnership(snapshot["active"], tuple(snapshot["retiring"]))
     running = {root for root in (current.active, *current.retiring) if root_running(client, root)}
     proposed = next_controller_owner(current, str(parent), predecessor, running)
+    if proposed.active != current.active and current.active in running:
+        request_claimant_drain(client, config, JobName.from_string(current.active), directory, lease=admission)
     if proposed != current:
         check_admission(admission)
         path.write_text(json.dumps(asdict(proposed)) + "\n")
@@ -999,18 +1002,28 @@ def claim_controller(
     return proposed
 
 
-def drain_controller(client: IrisClient, config: dict, parent: JobName, directory: StoragePath) -> None:
-    """Keep a retired parent alive while its own claimants finish their current shards."""
+def request_claimant_drain(
+    client: IrisClient,
+    config: dict,
+    parent: JobName,
+    directory: StoragePath,
+    *,
+    lease: DistributedLease | None = None,
+) -> bool:
+    """Stop new claims by this controller's children and report whether any are still running."""
     feeder = config["feeder"]
     routes = tuple(Route(**entry) for entry in feeder["routes"])
     out_root = feeder["out_root"]
-    while True:
-        streams = active_streams(client, routes, parent)
-        if not any(streams.values()):
-            return
-        for route, jobs in streams.items():
-            roots = tuple(str(job.job_id) for job, _ in jobs if not stop_marker(out_root, str(job.job_id)).exists())
-            fence_streams(directory, out_root, route, roots, "controller_handoff", dry_run=False)
+    streams = active_streams(client, routes, parent)
+    for route, jobs in streams.items():
+        roots = tuple(str(job.job_id) for job, _ in jobs if not stop_marker(out_root, str(job.job_id)).exists())
+        fence_streams(directory, out_root, route, roots, "controller_handoff", dry_run=False, lease=lease)
+    return any(streams.values())
+
+
+def drain_controller(client: IrisClient, config: dict, parent: JobName, directory: StoragePath) -> None:
+    """Keep a retired parent alive while its own claimants finish their current shards."""
+    while request_claimant_drain(client, config, parent, directory):
         time.sleep(CONTROLLER_LOCK_RETRY)
 
 
@@ -1990,7 +2003,9 @@ def run_controller(
                             ownership = (
                                 ControllerOwnership(str(parent))
                                 if args.dry_run
-                                else claim_controller(client, regional, parent, args.takeover_from, admission, directory)
+                                else claim_controller(
+                                    client, regional, parent, args.takeover_from, admission, directory, config
+                                )
                             )
                             if ownership is not None and str(parent) in ownership.retiring:
                                 return True
