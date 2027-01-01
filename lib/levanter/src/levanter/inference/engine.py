@@ -1260,9 +1260,10 @@ class InferenceEngine:
         """Whether generation can retain this model's selected expert IDs."""
         return isinstance(self.model, SnowballLMHeadModel)
 
-    def _validate_generation_requests(self, requests: Sequence[Request]) -> None:
-        if len({request.request_id for request in requests}) != len(requests):
-            raise ValueError("Request IDs must be unique within a generation batch")
+    def _validate_generation_requests(self, requests: Sequence[Request], seen_ids: set[int]) -> None:
+        ids = {request.request_id for request in requests}
+        if len(ids) != len(requests) or not ids.isdisjoint(seen_ids):
+            raise ValueError("Request IDs must be unique during continuous generation")
         for request in requests:
             if error := self.config.prompt_length_error(len(request.prompt_tokens)):
                 raise ValueError(error)
@@ -1333,7 +1334,8 @@ class InferenceEngine:
         if capture_routes and not self.supports_route_capture:
             raise ValueError("Expert route capture requires a Snowball model")
 
-        self._validate_generation_requests(requests)
+        seen_ids: set[int] = set()
+        self._validate_generation_requests(requests, seen_ids)
         self.reset()
         route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None = (
             {} if capture_routes else None
@@ -1341,13 +1343,10 @@ class InferenceEngine:
         page_requirements: dict[int, _KvPageReservation] = {}
         pending: list[Request] = []
         outstanding: dict[int, Request] = {}
-        seen_ids: set[int] = set()
 
         def admit(incoming: Sequence[Request]) -> None:
             for request in incoming:
                 request_id = request.request_id
-                if request_id in seen_ids:
-                    raise ValueError("Request IDs must be unique during continuous generation")
                 reservation = self._kv_page_reservation(request)
                 if reservation.total(request.n_generations) > self.gen_state.decode_state.page_table.num_pages:
                     raise ValueError("A request and its choices must fit within the KV page table")
@@ -1405,7 +1404,7 @@ class InferenceEngine:
                 available = len(self.free_slots)
                 incoming = poll_requests(available)
                 if incoming:
-                    self._validate_generation_requests(incoming)
+                    self._validate_generation_requests(incoming, seen_ids)
                     if sum(request.n_generations for request in incoming) > available:
                         raise ValueError("The request poll returned more choices than available slots")
                     admit(incoming)
