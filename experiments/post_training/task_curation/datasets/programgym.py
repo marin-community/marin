@@ -69,6 +69,8 @@ VERIFIER_SETUP_ROOT = "/tests"
 VERIFIER_OVERLAY_ARCHIVE = "programgym-verifier-fixtures.tar.gz"
 VERIFIER_OVERLAY_SCRIPT = "programgym-verifier-setup.sh"
 V_FOVERLAY_SETUP = f"sh {VERIFIER_SETUP_ROOT}/{VERIFIER_OVERLAY_SCRIPT}"
+V_WORKSPACE_WRITABLE = "chmod -R u+w /workspace 2>/dev/null || true"
+"""Go writes its module cache 0555; the captured submission must be able to replace those files."""
 SIZE_FIELDS = ("cpus", "memory_mb", "storage_mb")
 
 
@@ -198,7 +200,7 @@ def _overlaid_verifier(task: TaskSpec, overlay: PackageOverlay, blobs: BlobPubli
             )(overlay.base_reference),
             "docker_build": None,
             "working_directory": environment.working_directory or overlay.workdir,
-            "setup_commands": (V_FOVERLAY_SETUP, *environment.setup_commands),
+            "setup_commands": (V_FOVERLAY_SETUP, *environment.setup_commands, V_WORKSPACE_WRITABLE),
             "environment_variables": {**overlay.environment_variables, **environment.environment_variables},
             "network": NetworkPolicy.ALLOW if needs_network else NetworkPolicy.DENY,
             "offline_after_setup": needs_network,
