@@ -24,8 +24,8 @@ import tensorstore as ts
 from jaxtyping import PyTree
 
 from levanter.data.dataset import AsyncDataset
-from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.grug.attention import AttentionMask
+from levanter.data.text.examples import LmExample
 from levanter.store.jagged_array import JaggedArrayStore
 from levanter.utils.jax_utils import tree_broadcast_to
 from levanter.utils.tree_utils import leaf_key_paths
@@ -55,84 +55,29 @@ class PromptCompletion:
             )
 
 
-def per_segment_loss(
-    packed_example: LmExample, losses: hax.NamedArray, max_Segments: hax.Axis
-) -> tuple[hax.NamedArray, hax.NamedArray]:
-    """
-    Returns a pair of arrays of shape (Segments,), where:
-
-    * the first array is segment ids
-    * the second is loss per segment.
-
-    This code is designed to run in a jit-compiled function, meaning we have to careful of shapes
-    """
-
-    Pos = packed_example.tokens.axes[0]
-
-    # mask out padding etc
-    masked_losses = losses * packed_example.loss_weight
-
-    unique_segment_ids, segment_mask = _segment_membership(packed_example, max_Segments)
-
-    segment_losses = hax.dot(segment_mask.astype(masked_losses.dtype), masked_losses, axis=Pos)
-
-    return unique_segment_ids, segment_losses
+def _segment_membership(example: LmExample, max_segments: int) -> tuple[jax.Array, jax.Array]:
+    """Group an unbatched sequence by segment, padding unused slots with -1."""
+    assert example.attn_mask.segment_ids is not None
+    ids = example.attn_mask.segment_ids[0]
+    assert ids.ndim == 1
+    unique_ids = jnp.unique(ids, size=max_segments, fill_value=-1)
+    return unique_ids, unique_ids[:, None] == ids
 
 
-def _unique_segment_ids(max_Segments, segment_ids):
-    # Extract unique segment IDs with padding
-    # TODO: add unique to haliax
-    unique_segment_ids = jnp.unique(segment_ids.array, size=max_Segments.size, fill_value=-1)
-    unique_segment_ids = hax.named(unique_segment_ids, max_Segments)
-    return unique_segment_ids
-
-
-def _segment_membership(packed_example: LmExample, max_Segments: hax.Axis) -> tuple[hax.NamedArray, hax.NamedArray]:
-    """Return the unique segment ids and a boolean ``(max_Segments, Pos)`` membership mask.
-
-    ``segment_mask[s, p]`` is True iff position ``p`` belongs to the ``s``-th unique segment id.
-    Expects ``segment_ids`` to be 1-D; wrap callers in ``hax.vmap`` for batched examples.
-    """
-    assert packed_example.attn_mask.segment_ids is not None, "segment_ids must be set in the AttentionMask"
-
-    segment_ids = packed_example.attn_mask.segment_ids
-    if isinstance(segment_ids, tuple):
-        segment_ids = segment_ids[0]
-
-    assert (
-        segment_ids.ndim == 1
-    ), f"Expected segment_ids to be 1D, got {segment_ids.ndim}. Use vmap if you have multiple examples"
-
-    unique_segment_ids = _unique_segment_ids(max_Segments, segment_ids)
-    segment_mask = unique_segment_ids == segment_ids.broadcast_axis(max_Segments)
-    return unique_segment_ids, segment_mask
+def per_segment_loss(packed_example: LmExample, losses: jax.Array, max_segments: int) -> tuple[jax.Array, jax.Array]:
+    """Sum weighted token losses for each packed completion."""
+    ids, membership = _segment_membership(packed_example, max_segments)
+    weighted = losses * packed_example.loss_weight
+    return ids, membership.astype(weighted.dtype) @ weighted
 
 
 def per_segment_correct(
-    packed_example: LmExample, correct: hax.NamedArray, max_Segments: hax.Axis
-) -> tuple[hax.NamedArray, hax.NamedArray]:
-    """
-    Returns a pair of arrays of shape (max_segments,), where:
-
-    * the first array is segment ids
-    * the second is whether all tokens in the segment are correct.
-
-    This code is designed to run in a jit-compiled function, meaning we have to careful of shapes
-
-    correct is a boolean array of the same shape as the losses array indicating whether the token was correct
-    """
-
-    Pos = packed_example.tokens.axes[0]
-
-    # mask out padding etc
-    valid_positions = packed_example.loss_weight > 0
-    masked_correct = hax.logical_or(correct, hax.logical_not(valid_positions))
-
-    unique_segment_ids, segment_mask = _segment_membership(packed_example, max_Segments)
-
-    segment_correct = hax.all(hax.where(segment_mask, masked_correct, True), axis=Pos)
-
-    return unique_segment_ids, segment_correct
+    packed_example: LmExample, correct: jax.Array, max_segments: int
+) -> tuple[jax.Array, jax.Array]:
+    """Check whether every scored token in each packed completion is correct."""
+    ids, membership = _segment_membership(packed_example, max_segments)
+    scored = membership & (packed_example.loss_weight > 0)
+    return ids, jnp.all(~scored | correct, axis=-1)
 
 
 def greedy_pack_prompt_completions(
@@ -195,13 +140,13 @@ def greedy_pack_prompt_completions(
             concat_loss_weight = concat_loss_weight[-Pos.size :]
             segment_ids = segment_ids[-Pos.size :]
 
-        # Create the LmExample
-        tokens = hax.named(np.array(concat_ids), Pos)
-        loss_weight = hax.named(np.array(concat_loss_weight), Pos)
-        segment_ids = hax.named(np.array(segment_ids), Pos)
-        attn_mask = AttentionMask.causal().with_segment_ids(segment_ids)
-
-        out.append(LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask))
+        out.append(
+            LmExample(
+                tokens=jnp.asarray(concat_ids, dtype=jnp.int32),
+                loss_weight=jnp.asarray(concat_loss_weight, dtype=jnp.float32),
+                attn_mask=AttentionMask.causal().with_segment_ids(jnp.asarray(segment_ids, dtype=jnp.int32)),
+            )
+        )
 
     return out
 
