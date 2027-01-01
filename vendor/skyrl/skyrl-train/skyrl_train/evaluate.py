@@ -113,8 +113,9 @@ class _StepWiseAccumulator:
         for trajectory_id in output_ids:
             if trajectory_id.instance_id not in inputs_by_id:
                 raise ValueError(f"Trajectory ID {trajectory_id.instance_id} not found in input")
-            self.metadata.append(inputs_by_id[trajectory_id.instance_id])
-            self.uids.append(trajectory_id.instance_id)
+            metadata = inputs_by_id[trajectory_id.instance_id]
+            self.metadata.append(metadata)
+            self.uids.append(metadata.uid)
 
 
 async def _collect_evaluation_rollouts(

@@ -219,6 +219,28 @@ async def test_cpu_sampling_preserves_trajectory_rng_and_minimum_tokens(cat_coun
         await engine.teardown()
 
 
+@pytest.mark.asyncio
+async def test_cpu_response_spans_policy_update(cat_count_policy):
+    engine = CPUInferenceEngine(str(cat_count_policy), seed=0)
+    first_forward = asyncio.Event()
+    request = {
+        "prompt_token_ids": [engine.tokenizer.encode("cat", add_special_tokens=False)],
+        "sampling_params": {"temperature": 0.0, "min_tokens": 3, "max_tokens": 3},
+    }
+    try:
+        await engine.resume_generation(policy_step=1)
+        # The decoder yields after it records each token.
+        with engine.model.register_forward_hook(lambda *_: first_forward.set()):
+            async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+                response = tasks.create_task(engine.generate(request))
+                await first_forward.wait()
+                await engine.pause_generation()
+                await engine.resume_generation(policy_step=2)
+        assert response.result()["response_policy_steps"] == [[1, 2, 2]]
+    finally:
+        await engine.teardown()
+
+
 def assert_cpu_learning(positive, root: Path, telemetry):
     before, after = scores(positive)
     assert sum(after) / 2 >= sum(before) / 2 + 0.1
@@ -766,8 +788,9 @@ def test_cat_count_async_resumes_and_converges(tmp_path, cat_count_policy, cat_c
     training = [row for row in resumed if "policy/raw_grad_norm" in row]
     assert [row["trainer/global_step"] for row in training] == list(range(1, 101))
     assert any(row["async/staleness_mean"] > 0 for row in training)
-    # Responses in flight across a weight sync carry both steps.
-    assert any(row["async/staleness_tokens_spanning"] > 0 for row in training)
+    assert all(row["async/staleness_tokens_stamped"] == 1 for row in training)
+    assert any(row["async/staleness_tokens_ratio"] > 0 for row in training)
+    assert all(row["async/staleness_tokens_max"] <= 1 for row in training)
     initial_mean = sum(scores(resumed)[0]) / 2
     assert any(sum(pair) / 2 >= max(0.65, initial_mean + 0.3) for pair in scores(resumed))
     checkpoint = torch.load(root / "ckpts/global_step_100/policy/rank_0.pt", weights_only=False)
