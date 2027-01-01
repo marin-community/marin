@@ -17,13 +17,13 @@ from haliax.partitioning import named_jit
 from rigging.filesystem.storage_path import StoragePath
 
 import levanter
-import levanter.analysis
 import levanter.config
 import levanter.tracker
 import levanter.callbacks
 import levanter.eval
 import levanter.eval_harness
 from levanter import callbacks
+from levanter.analysis.entropy import cb_compute_entropies
 from levanter.callbacks._iris_status import iris_status_reporter
 from levanter.callbacks.labeled_eval import LabeledLmEvalConfig, add_labeled_lm_eval_callbacks
 from levanter.adaptor import AdaptorConfig, AdaptorExportConfig, NoAdaptorConfig
@@ -38,11 +38,10 @@ from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.main.model_init import prepare_model_init_context, resolve_hf_source
 from levanter.model_loading import load_levanter_checkpoint
-from jax.sharding import PartitionSpec as P
 from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
-from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
+from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
 from levanter.utils.jax_utils import parameter_count
@@ -210,7 +209,6 @@ def _load_lm_model_from_configured_source(
 
 def main(config: TrainLmConfig):
     explicit = config.model.owns_parameter_placement
-    explicit_layout = None
     if explicit:
         if config.trainer.quantization is not None or not isinstance(config.adapter, NoAdaptorConfig):
             raise ValueError("llama_native currently supports unquantized models without adapters")
@@ -312,8 +310,6 @@ def main(config: TrainLmConfig):
     placement = ModelPlacement(
         config.trainer.parameter_axis_mapping, config.trainer.compute_axis_mapping, config.trainer.batch_axis_name
     )
-    if explicit:
-        explicit_layout = ExplicitTrainingLayout(config.trainer.device_mesh, P(placement.batch_axes, None))
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
@@ -333,7 +329,7 @@ def main(config: TrainLmConfig):
             config.trainer,
             optimizer,
             loss_function,
-            layout=explicit_layout,
+            layout=config.trainer.array_layout if explicit else None,
         ) as trainer,
         TrainingDashboard(config, trainer.request_checkpoint, config.trainer.id or "unknown"),
     ):
@@ -560,7 +556,7 @@ def main(config: TrainLmConfig):
         if config.log_entropy:
             for name, dataset in config.data.validation_sets(Pos).items():
                 trainer.add_hook(
-                    levanter.analysis.cb_compute_entropies(
+                    cb_compute_entropies(
                         compute_logits,
                         Vocab,
                         dataset,
