@@ -8,10 +8,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import ray
-from ray.util.queue import Queue
 from loguru import logger
 from omegaconf import DictConfig
-from marinskyrl.runtime_options import EvaluationRunner
 
 from skyrl_train.evaluation_profiles import (
     additional_evaluation_metrics,
@@ -21,7 +19,6 @@ from skyrl_train.evaluation_profiles import (
 from skyrl_train.config.rollout_validation import EntrypointOperation
 from skyrl_train.config.driver_validation import validate_generation_driver_config
 from skyrl_train.entrypoints.main_base import BasePPOExp
-from skyrl_train.entrypoints.evaluation_progress import forward_evaluation_progress, wait_for_evaluation
 from skyrl_train.inference_engines.base import NamedWeightsUpdateRequest, lora_disk_load_request
 from skyrl_train.inference_engines.vllm.stats import IntervalReadMode
 from skyrl_train.inference_observability import configured_inference_sinks, trainer_metrics
@@ -32,7 +29,6 @@ from skyrl_train.metric_names import (
 from skyrl_train.utils.utils import initialize_ray
 from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.evaluate import evaluate
-from skyrl_train.trajectory_runners.trajectory_retention import make_trajectory_sink
 from skyrl_train.utils.trainer_utils import build_eval_dataloader
 
 
@@ -45,8 +41,6 @@ async def load_initial_policy_adapter(inference_engine_client: PolicyAdapterClie
     adapter_path = cfg.trainer.policy.model.lora.adapter_path
     if adapter_path is None:
         return
-    if not cfg.generator.run_engines_locally:
-        raise ValueError("evaluation-only LoRA loading requires local inference engines")
     if cfg.generator.backend != "vllm":
         raise ValueError("evaluation-only LoRA loading currently requires the vLLM backend")
     path = Path(adapter_path)
@@ -82,20 +76,7 @@ class EvalOnlyEntrypoint(BasePPOExp):
 
         inference_engine_client = self.create_inference_engine_client(operation=EntrypointOperation.GENERATE)
         await load_initial_policy_adapter(inference_engine_client, self.cfg)
-        evaluation_runner = EvaluationRunner(self.cfg.trainer.evaluation_runner)
-        trajectory_runner = (
-            self.get_trajectory_runner(self.cfg, self.tokenizer, inference_engine_client)
-            if evaluation_runner is EvaluationRunner.TRAINING
-            else self.get_task_runner(
-                self.cfg,
-                inference_engine_client,
-                harbor_config=self.cfg.terminal_bench_config if evaluation_runner is EvaluationRunner.HARBOR else None,
-            )
-        )
-
-        trajectory_sink = make_trajectory_sink(self.cfg.generator, self.tokenizer)
-        trajectory_runner.set_trajectory_sink(trajectory_sink)
-        local_engines = self.cfg.generator.run_engines_locally
+        trajectory_runner = self.get_task_runner(self.cfg, inference_engine_client)
 
         async def publish_engine_stats():
             snapshot = await inference_engine_client.get_stats(read_mode=IntervalReadMode.RESET)
@@ -112,7 +93,6 @@ class EvalOnlyEntrypoint(BasePPOExp):
                 cfg=self.cfg,
                 global_step=None,
                 tokenizer=self.tokenizer,
-                trajectory_sink=trajectory_sink,
             )
             elapsed = time.perf_counter() - started
             tokens = results["eval/all/response_tokens"]
@@ -123,20 +103,19 @@ class EvalOnlyEntrypoint(BasePPOExp):
                     PROMPTS_DROPPED_TOO_LONG_METRIC: self.eval_dataset.prompts_dropped_too_long,
                 }
             )
-            if local_engines:
-                snapshot = await publish_engine_stats()
-                generated_tokens = sum(engine.cumulative.generation_tokens for engine in snapshot.engines)
-                results.update(
-                    {
-                        f"generate/{key}": value
-                        for key, value in trainer_metrics(snapshot).items()
-                        if key.startswith("vllm/")
-                    }
-                )
-                results["generate/vllm/generation_tokens"] = generated_tokens
-                results["generate/tokens_per_second_per_gpu"] = generated_tokens / elapsed / num_rollout_gpus(self.cfg)
+            snapshot = await publish_engine_stats()
+            generated_tokens = sum(engine.cumulative.generation_tokens for engine in snapshot.engines)
+            results.update(
+                {
+                    f"generate/{key}": value
+                    for key, value in trainer_metrics(snapshot).items()
+                    if key.startswith("vllm/")
+                }
+            )
+            results["generate/vllm/generation_tokens"] = generated_tokens
+            results["generate/tokens_per_second_per_gpu"] = generated_tokens / elapsed / num_rollout_gpus(self.cfg)
             for name, profile in profiles.items():
-                profile_cfg = evaluation_profile_config(self.cfg, profile, name)
+                profile_cfg = evaluation_profile_config(self.cfg, profile)
                 dataset = datasets.get(name, self.eval_dataset)
                 profile_results = await evaluate(
                     eval_dataloader=build_eval_dataloader(profile_cfg, dataset),
@@ -145,34 +124,23 @@ class EvalOnlyEntrypoint(BasePPOExp):
                     global_step=None,
                     tokenizer=self.tokenizer,
                     val_set_name=name,
-                    records_export_root=str(self.cfg.trainer.export_path),
-                    trajectory_sink=trajectory_sink,
                 )
                 results.update(additional_evaluation_metrics(profile_results, name))
-            if local_engines and profiles:
+            if profiles:
                 await publish_engine_stats()
         finally:
-            try:
-                await trajectory_runner.shutdown()
-            finally:
-                trajectory_sink.close()
+            await trajectory_runner.shutdown()
 
         return results
 
 
 @ray.remote(num_cpus=1)
-def eval_entrypoint(cfg: DictConfig, progress: Queue) -> dict:
-    exp = EvalOnlyEntrypoint(cfg)
-    with forward_evaluation_progress(progress):
-        return exp.run()
+def eval_entrypoint(cfg: DictConfig) -> dict:
+    return EvalOnlyEntrypoint(cfg).run()
 
 
 def run(cfg: DictConfig) -> None:
     validate_generation_driver_config(cfg)
     initialize_ray(cfg)
-    progress = Queue(maxsize=256, actor_options={"num_cpus": 0})
-    try:
-        metrics = wait_for_evaluation(eval_entrypoint.remote(cfg, progress), progress)
-    finally:
-        progress.shutdown()
+    metrics = ray.get(eval_entrypoint.remote(cfg))
     logger.info(f"Metrics from eval only run: {metrics}")

@@ -4,18 +4,36 @@ import json
 from dataclasses import dataclass
 
 from rigging.filesystem.storage_path import StoragePath
-from marinskyrl.resource_locator import join_resource_path
+
+from .resource_locator import join_resource_path
 
 GLOBAL_STEP_PREFIX = "global_step_"
 LATEST_CHECKPOINT_FILE = "latest_ckpt_global_step.txt"
 HF_EXPORT_REQUEST_FILENAME = "hf_export_request.json"
 BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
+CHECKPOINT_SCORES_DIRECTORY = "checkpoint-scores"
+
+
+def read_latest_checkpoint_step(checkpoint_root: str | StoragePath) -> int:
+    """Read the step named by the native checkpoint marker."""
+    return int((StoragePath(checkpoint_root) / LATEST_CHECKPOINT_FILE).read_text().strip())
 
 
 def policy_export_path(export_root: str, global_step: int) -> str:
     """Return the durable policy export path for one trainer step."""
     return join_resource_path(export_root, f"{GLOBAL_STEP_PREFIX}{global_step}", POLICY_CHECKPOINT_SUBDIRECTORY)
+
+
+def score_export_lease_path(checkpoint_path: str) -> str:
+    """Locate the scoring lease outside the directory it protects."""
+    root = StoragePath(checkpoint_path)
+    return str(root.parent / "score-export-leases" / f"{root.name}.json")
+
+
+def checkpoint_scores_path(run_output: str | StoragePath) -> StoragePath:
+    """Return the checkpoint scoring directory within the training run."""
+    return StoragePath(run_output) / CHECKPOINT_SCORES_DIRECTORY
 
 
 @dataclass(frozen=True)

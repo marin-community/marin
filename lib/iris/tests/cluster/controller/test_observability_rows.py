@@ -34,6 +34,7 @@ from iris.testing.controller import (
     make_direct_job_request,
     make_job_request,
     make_worker_metadata,
+    query_job,
     query_task,
     register_worker,
     submit_job,
@@ -261,6 +262,7 @@ def test_failed_write_commits_and_runs_later_post_commit_hooks(state):
         )
         cur.register(lambda: later_hook_ran.append(True))
 
+    assert query_job(state, job_id) is not None
     assert later_hook_ran == [True]
 
 
@@ -328,16 +330,46 @@ def test_a_replaced_child_gets_its_own_job_key(state):
     assert {(j.job_id, j.submitted_at_ms) for j in rows.jobs} == {(child, 3_000)}
 
 
-_CLUSTER_CONFIGS = sorted((Path(__file__).parents[3] / "config").glob("*.yaml"))
+def test_job_config_rows_carry_inherited_tags_and_each_jobs_own_description(state):
+    rows = _attach(state, "marin")
+    root = make_job_request("train")
+    issue = "https://github.com/marin-community/marin/issues/1"
+    root.tags.CopyFrom(job_pb2.JobTags(category="pre-training", gh_issue=issue))
+    root.description = "Sweep sizes."
+    submit_job(state, "train", root)
+    submit_job(state, "/test-user/train/data", make_job_request("/test-user/train/data"))
+    evaluation = make_job_request("/test-user/train/eval")
+    evaluation.tags.CopyFrom(job_pb2.JobTags(category="evaluation"))
+    evaluation.description = "Score the sweep."
+    submit_job(state, "/test-user/train/eval", evaluation)
+    submit_job(state, "untagged", make_job_request("untagged"))
+
+    tags = {c.job_id: json.loads(c.tags) if c.tags is not None else None for c in rows.job_configs}
+    assert tags == {
+        "/test-user/train": {"category": "pre-training", "gh_issue": issue},
+        "/test-user/train/data": {"category": "pre-training", "gh_issue": issue},
+        "/test-user/train/eval": {"category": "evaluation", "gh_issue": issue},
+        "/test-user/untagged": None,
+    }
+    # A description is the job's own: the child that sets none has none.
+    assert {c.job_id: c.description for c in rows.job_configs} == {
+        "/test-user/train": "Sweep sizes.",
+        "/test-user/train/data": None,
+        "/test-user/train/eval": "Score the sweep.",
+        "/test-user/untagged": None,
+    }
 
 
-@pytest.mark.parametrize("config_path", _CLUSTER_CONFIGS, ids=lambda p: p.stem)
-def test_every_cluster_config_forwards_under_its_own_name_or_not_at_all(config_path):
+_FINELOG_CLUSTER_CONFIGS = [
+    path for path in sorted((Path(__file__).parents[3] / "config").glob("*.yaml")) if load_config(path).finelog.config
+]
+
+
+@pytest.mark.parametrize("config_path", _FINELOG_CLUSTER_CONFIGS, ids=lambda p: p.stem)
+def test_every_finelog_cluster_config_forwards_under_its_own_name_or_not_at_all(config_path):
     # A forwarder ships only rows named for its forwarding.cluster, and the controller
     # names its rows with the cluster config name, so a mismatch would drop them.
     config = load_config(config_path)
-    if not config.finelog.config:
-        return
     forwarding = load_finelog_config(config.finelog.config).forwarding
     assert forwarding is None or forwarding.cluster == config.name
 
@@ -540,6 +572,10 @@ _COLUMNS: dict[str, _Classified] = {
             "fail_if_exists": "fail_if_exists",
             "container_profile": "container_profile",
             "egress_policy": "egress_policy",
+            # The stated exception to "no user-written text": kept for reporting,
+            # copied as written.
+            "tags_json": "tags",
+            "description": "description",
         },
         {
             "name": "duplicate",
@@ -701,18 +737,6 @@ def test_a_controller_with_observability_rows_off_attaches_no_row_tables(make_co
         assert tx.observability_rows is not None
     with off._db.transaction() as tx:
         assert tx.observability_rows is None
-
-
-def test_slow_rows_are_logged_and_counted_in_the_dbs_lock_cost(state, monkeypatch, caplog):
-    monkeypatch.setattr(observability_rows, "SLOW_ROWS_SECONDS", 0.0)
-    monkeypatch.setattr(observability_rows, "_slow_rows_log", RateLimiter(interval_seconds=0))
-    _attach(state, "marin")
-
-    with caplog.at_level(logging.WARNING, logger=observability_rows.__name__):
-        submit_job(state, "train", make_job_request("train"))
-
-    (warning,) = [r.getMessage() for r in caplog.records if "under the write lock" in r.getMessage()]
-    assert "finelog.controller_rows: false" in warning
 
 
 def _emitted(monkeypatch, state) -> list[PendingCost]:

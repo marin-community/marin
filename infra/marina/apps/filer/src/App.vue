@@ -487,7 +487,7 @@ onUnmounted(() => {
         ><input
           v-model="address"
           aria-label="Storage URL"
-          placeholder="Paste an s3:// or gs:// URL to explore…"
+          placeholder="Paste an s3:// URL to explore…"
           spellcheck="false"
         /><button type="submit" :disabled="busy">Open <span>↵</span></button>
       </form>

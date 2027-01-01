@@ -3,9 +3,15 @@
 
 """Tests for writers module."""
 
+import http.server
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import fsspec
@@ -15,6 +21,7 @@ import pyarrow.parquet as pq
 import pytest
 import vortex
 from pyarrow import fs as pa_fs
+from rigging.secrets import secret_file_contents, secret_file_environment
 from zephyr.readers import load_jsonl
 from zephyr.writers import (
     ThreadedBatchWriter,
@@ -224,6 +231,106 @@ def test_write_parquet_file_captures_fields_appearing_after_first_row(tmp_path, 
     assert table.to_pylist() == [{"x": "a", "z": None}] * intro_index + [{"x": "b", "z": 42}]
 
 
+@pytest.mark.parametrize(
+    ("early", "late"),
+    [
+        ({"x": 1}, {"x": 0.5}),
+        ({"x": Decimal("10000000000000000.5")}, {"x": 0.5}),
+        ({"meta": {"x": Decimal("10000000000000000.5")}}, {"meta": {"x": 0.5}}),
+        ({"x": "text"}, {"x": b"bytes"}),
+    ],
+)
+def test_write_parquet_file_rejects_cross_batch_type_coercions(tmp_path, early, late):
+    """Cross-batch type mismatches raise instead of silently truncating, rounding, or retyping."""
+    output_path = str(tmp_path / "test.parquet")
+    with pytest.raises(pa.ArrowTypeError):
+        write_parquet_file([early] * 8 + [late], output_path)
+
+
+@pytest.mark.parametrize(
+    ("early", "late", "early_read_back"),
+    [
+        (
+            {"meta": {"source": "a"}},
+            {"meta": {"source": "b", "license": "cc-by"}},
+            {"meta": {"source": "a", "license": None}},
+        ),
+        (
+            {"spans": [{"start": 0}]},
+            {"spans": [{"start": 1, "label": "x"}]},
+            {"spans": [{"start": 0, "label": None}]},
+        ),
+    ],
+)
+def test_write_parquet_file_captures_nested_fields_appearing_after_first_batch(tmp_path, early, late, early_read_back):
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file([early] * 8 + [late], output_path)
+
+    assert pq.read_table(output_path).to_pylist() == [early_read_back] * 8 + [late]
+
+
+@pytest.mark.parametrize(
+    ("early_tz", "late_tz"),
+    [
+        (UTC, timezone(timedelta(hours=1))),
+        (timezone(timedelta(hours=1)), UTC),
+    ],
+)
+def test_write_parquet_file_keeps_instants_when_a_later_batch_has_another_utc_offset(tmp_path, early_tz, late_tz):
+    records = [{"t": datetime(2026, 1, 1, hour, tzinfo=early_tz)} for hour in range(8)]
+    records.append({"t": datetime(2026, 1, 1, 12, tzinfo=late_tz)})
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file(records, output_path)
+
+    table = pq.read_table(output_path)
+    assert table.schema.field("t").type.tz == "UTC"
+    assert table.column("t").to_pylist() == [record["t"] for record in records]
+
+
+@pytest.mark.parametrize(
+    ("writer_fn", "ext", "exc_type"),
+    [
+        (write_parquet_file, ".parquet", pa.ArrowInvalid),
+        (write_vortex_file, ".vortex", RuntimeError),
+    ],
+)
+@pytest.mark.parametrize(
+    "records",
+    [
+        [{"x": 1}] * 8 + [{"x": 0.5}],
+        [{"meta": {"a": 1}}] * 8 + [{"meta": {"a": 2, "b": "late"}}],
+    ],
+)
+def test_writers_raise_on_widening_after_file_schema_is_fixed(tmp_path, writer_fn, ext, exc_type, records):
+    """Once the first table is written the file schema is fixed; a later widening or type mismatch raises."""
+    with pytest.raises(exc_type, match="after first flush"):
+        writer_fn(records, str(tmp_path / f"test{ext}"), target_buffer_bytes=1)
+
+
+def test_write_parquet_file_fills_missing_optional_fields_after_first_flush(tmp_path):
+    """Post-flush rows missing optional top-level or nested fields still conform to the locked schema."""
+    records = [{"id": i, "meta": {"a": i, "b": "x"}} for i in range(8)]
+    records.extend([{"id": 8, "meta": {"a": 8}}, {"id": 9}])
+    output_path = str(tmp_path / "test.parquet")
+    write_parquet_file(records, output_path, target_buffer_bytes=1)
+
+    table = pq.read_table(output_path)
+    assert table.schema.names == ["id", "meta"]
+    assert table.to_pylist() == [
+        *[{"id": i, "meta": {"a": i, "b": "x"}} for i in range(8)],
+        {"id": 8, "meta": {"a": 8, "b": None}},
+        {"id": 9, "meta": None},
+    ]
+
+
+def test_write_parquet_file_preserves_first_seen_column_order(tmp_path):
+    records = [{"z": 1, "a": 2}, {"a": 3, "m": 4, "z": 5}]
+    output_path = str(tmp_path / "ordered.parquet")
+    write_parquet_file(records, output_path)
+
+    assert pq.read_table(output_path).schema.names == ["z", "a", "m"]
+
+
 def test_write_parquet_file_raises_on_incompatible_type_conflict():
     """Genuine type conflicts (e.g. int vs string) must still raise a clear error."""
     records = [{"x": i} for i in range(8)] + [{"x": "stringy"}]
@@ -332,6 +439,60 @@ def test_s3_filesystem_kwargs_from_fsspec_conf(monkeypatch):
     monkeypatch.delenv("AWS_REGION", raising=False)
     assert "endpoint_override" not in _s3_filesystem_kwargs()
     assert "force_virtual_addressing" not in _s3_filesystem_kwargs()
+
+
+_SIGNED_HEAD_SCRIPT = """
+import sys
+
+import fsspec.config
+from zephyr.writers import _pyarrow_filesystem
+
+fsspec.config.conf["s3"] = {"endpoint_url": sys.argv[1], "client_kwargs": {"region_name": "auto"}}
+fs, path = _pyarrow_filesystem("s3://bucket/data/shard.parquet")
+fs.get_file_info(path)
+"""
+
+
+def test_native_s3_filesystem_signs_with_the_iris_credential_bundle(tmp_path):
+    """Iris delivers CoreWeave keys only as a ``credential_process`` profile. The AWS C++
+    SDK under pyarrow reads that setting only from ``AWS_CONFIG_FILE``; without it, parquet
+    writes went out unsigned and CoreWeave refused them with 403. The SDK reads its config
+    once per process, so the writer runs in a fresh process with the task environment.
+    """
+    auth_headers: list[str] = []
+
+    class _StubS3Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            auth_headers.append(self.headers.get("Authorization", ""))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.send_header("Last-Modified", "Wed, 09 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _StubS3Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    bundle = {"CW_KEY_ID": "AKIA_BUNDLE", "CW_KEY_SECRET": "bundle-secret"}
+    for name, content in secret_file_contents(bundle, directory=tmp_path).items():
+        (tmp_path / name).write_text(content)
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("AWS_", "FSSPEC_"))}
+    env |= secret_file_environment(bundle, directory=tmp_path)
+    env |= {"AWS_PROFILE": "default", "AWS_EC2_METADATA_DISABLED": "true"}
+
+    try:
+        subprocess.run(
+            [sys.executable, "-c", _SIGNED_HEAD_SCRIPT, f"http://127.0.0.1:{server.server_address[1]}"],
+            env=env,
+            check=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+
+    assert "Credential=AKIA_BUNDLE/" in auth_headers[-1]
 
 
 def test_infer_arrow_schema_basic():

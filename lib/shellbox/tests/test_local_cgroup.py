@@ -4,22 +4,26 @@
 """Real resource enforcement and command containment inside delegated cgroups."""
 
 import asyncio
+import os
 import shutil
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from shellbox.backends.local.cgroup import CGROUP_ROOT, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import CGROUP_ROOT, MachineCgroup, cgroup_limits_applied, delegated_cgroup_parent
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.machine import Command, ExitReason, HostImage, MachineSpec, MachineTerminated
 from shellbox.task import ContainerSpec, ReadinessProbe, Task, TaskSpec, single_container_task
 
 pytestmark = [pytest.mark.manual, pytest.mark.asyncio]
+DYING_DESCENDANTS_KEY = "nr_dying_descendants"
+DYING_MEMORY_KEY = "nr_dying_subsys_memory"
 HTTP_CLIENT = "import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())"
 
 
@@ -435,3 +439,76 @@ async def test_local_cancelled_readiness_preserves_helper_until_owner_closes_it(
         if waiting is not None and not waiting.done():
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
+
+
+def _cgroup_counters(path: Path) -> dict[str, int]:
+    return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+
+
+async def _wait_for_dying_cgroups(scope: Path, maximum_dying: int) -> dict[str, int]:
+    # RCU can delay freeing command groups after their processes exit.
+    stats = _cgroup_counters(scope / "cgroup.stat")
+    try:
+        async with asyncio.timeout(10):
+            while stats[DYING_DESCENDANTS_KEY] > maximum_dying:
+                await asyncio.sleep(0.01)
+                stats = _cgroup_counters(scope / "cgroup.stat")
+    except TimeoutError as error:
+        error.add_note(f"Cgroup counters: {stats}")
+        raise
+    return stats
+
+
+@pytest.mark.timeout(60)
+async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
+    delegated_parent, tmp_path, record_property
+):
+    scope = delegated_parent / f"shellbox-reuse-test-{uuid4().hex}"
+    scope.mkdir()
+    cache = tmp_path / "cached-inputs"
+    cache.mkdir()
+    lifetimes = 32
+    page_size = os.sysconf("SC_PAGE_SIZE")
+    factory = LocalMachineFactory(cgroup_parent=scope, read_only=(cache,))
+    try:
+        for index in range(lifetimes):
+            path = cache / f"input-{index}"
+            payload = bytes([index]) * page_size
+            with path.open("wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            memory_mb = 128 if index % 2 else 256
+            machine = await factory.create(MachineSpec(HostImage(), cpus=1, memory_mb=memory_mb))
+            try:
+                [boundary] = list(scope.glob("shellbox-*"))
+                assert cgroup_limits_applied(boundary, cpus=1, memory_mb=memory_mb)
+                result = await machine.run(
+                    Command(
+                        (
+                            "python3",
+                            "-c",
+                            "import pathlib,sys; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+                            str(path),
+                        )
+                    )
+                )
+                assert (result.exit_code, result.stdout) == (0, payload)
+            finally:
+                await machine.close()
+        cache_stats = _cgroup_counters(scope / "memory.stat")
+        record_property("machine_lifetimes", lifetimes)
+        record_property("page_size", page_size)
+        record_property("retained_file_cache_bytes", cache_stats["file"])
+        assert cache_stats["file"] >= page_size, "The fixture did not retain machine-charged file-cache pages"
+        stats = await _wait_for_dying_cgroups(scope, maximum_dying=8)
+        record_property("cgroup_counters", stats)
+        if DYING_MEMORY_KEY in stats:
+            assert stats[DYING_MEMORY_KEY] <= 4
+        [boundary] = scope.glob("shellbox-*")
+        assert not MachineCgroup(boundary).populated
+    finally:
+        for path in scope.glob("shellbox-*"):
+            await MachineCgroup(path).close()
+        scope.rmdir()

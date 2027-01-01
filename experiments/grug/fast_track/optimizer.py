@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import optax
 from levanter.optim.config import OptimizerConfig
 from levanter.optim.util import CoefficientType
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 from experiments.grug.fast_track.adamh import scale_by_adamh
 from experiments.grug.fast_track.grugmuon_stacked import _grug_scale_with_muon, _target_named_sharding

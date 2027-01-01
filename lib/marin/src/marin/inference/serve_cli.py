@@ -23,8 +23,13 @@ from marin.inference.config import (
     VllmSource,
     load_vllm_metric_family_additions,
 )
+from marin.inference.iris_cli import (
+    LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
+    levanter_expert_parallel_option,
+    parse_tokenizer_option,
+    reject_backend_options,
+)
 from marin.inference.iris_cli import main as iris
-from marin.inference.iris_cli import reject_backend_options
 from marin.inference.serve import local_inference
 from marin.inference.vllm_release import load_vllm_gpu_release
 
@@ -45,6 +50,7 @@ _LOCAL_LEVANTER_OPTIONS = {
     "page_size": "--page-size",
     "hbm_utilization": "--hbm-utilization",
     "levanter_profile": "--levanter-profile",
+    "levanter_expert_parallel_size": LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
 }
 
 
@@ -71,7 +77,12 @@ def main() -> None:
 )
 @click.option("--session-router", is_flag=True, help="Route stable X-Session-ID values to native DP ranks.")
 @click.option("--data-parallel-size", type=click.IntRange(min=1), default=None, help="Native DP ranks (default: 1).")
-@click.option("--tokenizer", default=None)
+@click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory; optionally pinned with @revision.",
+)
 @click.option("--host", default="127.0.0.1")
 @click.option("--port", type=int, default=None)
 @click.option("--dtype", default="bfloat16")
@@ -91,6 +102,7 @@ def main() -> None:
 @click.option("--page-size", type=int, default=128)
 @click.option("--hbm-utilization", type=float, default=0.8)
 @click.option("--levanter-profile", type=click.Choice(get_args(LevanterServingProfile)), default="standard")
+@levanter_expert_parallel_option
 def local(
     model: str,
     backend: str,
@@ -115,6 +127,7 @@ def local(
     page_size: int,
     hbm_utilization: float,
     levanter_profile: LevanterServingProfile,
+    levanter_expert_parallel_size: int,
 ) -> None:
     """Start one inference server on the current host."""
 
@@ -135,9 +148,12 @@ def local(
     if source is VllmSource.MARIN_FORK and launcher_type is not VllmLauncherType.CUDA:
         raise click.ClickException("--vllm-source marin-fork requires --launcher cuda")
 
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
+
     model_config = ServedModelConfig(
         weights=model,
-        tokenizer=tokenizer,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
@@ -165,6 +181,7 @@ def local(
             page_size=page_size,
             hbm_utilization=hbm_utilization,
             profile=levanter_profile,
+            expert_parallel_size=levanter_expert_parallel_size,
         )
     if backend == "vllm" and launcher_type is VllmLauncherType.TPU:
         click.echo(f"Using pinned TPU vLLM {VLLM_FORK_REQUIREMENT}")

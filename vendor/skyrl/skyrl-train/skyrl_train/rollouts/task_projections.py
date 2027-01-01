@@ -9,33 +9,44 @@ from typing import Any
 import numpy as np
 from omegaconf import DictConfig
 from transformers import PreTrainedTokenizerBase
+from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
 from skyrl_gym.verification import (
-    VERIFIER_RUNTIME_ERROR,
     RewardResult,
     TrainingDisposition,
     VerificationResult,
 )
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
-from rolloutengine.models import RolloutContractError
+from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
 )
 
 from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.dataset.tasks import TASKCOMPENDIUM_ENVIRONMENT
 from skyrl_train.distillation import INVALID_TOPK_INDEX
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
-from skyrl_train.metric_names import GENERATE_OUTCOME_METRIC_PREFIX, TASK_ROLLOUT_METRIC_PREFIX, TASK_TIMING_KEYS
+from skyrl_train.metric_names import (
+    GENERATE_OUTCOME_METRIC_PREFIX,
+    MASKED_TIMEOUTS_METRIC,
+    TASK_ROLLOUT_METRIC_PREFIX,
+    TASK_TIMING_KEYS,
+    TIMEOUTS_METRIC,
+)
 from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
     get_rollout_metrics,
+    is_truncated_response,
     scalar_reward_token_credit,
 )
 from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
 from skyrl_train.trajectory_runners.types import (
+    ERROR_IDENTITIES_KEY,
+    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     RESPONSE_POLICY_STEPS_KEY,
     RESPONSE_SPAN_TAGS_KEY,
     ROUTED_EXPERTS_KEY,
@@ -45,7 +56,7 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.task_error_handling import (
     DEFAULT_ERROR_HANDLING_CONFIG,
     ErrorHandlingConfig,
-    classify_exception_type,
+    effective_failure_treatment,
     passthrough_logprob_error_type,
     treatment_excludes_from_baseline,
 )
@@ -88,14 +99,62 @@ def rollout_loss_eligible(
     """Return execution eligibility before the final grade is available."""
     if rollout.failure is None:
         return True
-    treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
+    treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
+    return carries_evidence and not treatment_excludes_from_baseline(treatment, verifier_available=graded)
+
+
+def _trainable_evidence(
+    rollout: TrainingRollout,
+    error_handling: ErrorHandlingConfig,
+    logprobs_required: bool,
+) -> tuple[ErrorTreatment, bool]:
+    """Return the record's error treatment and whether its tokens carry aligned evidence."""
+    assert rollout.failure is not None
+    treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
     return (
+        treatment,
         bool(any(rollout.loss_mask))
-        and not treatment_excludes_from_baseline(treatment, verifier_available=graded)
         and missing_logprobs is None
-        and (not rollout.failure.diagnostics.get("timed_out") or error_handling.preserve_logprobs_on_timeout)
+        and (not rollout.failure.diagnostics.get(TIMED_OUT_DIAGNOSTIC) or error_handling.preserve_logprobs_on_timeout),
     )
+
+
+def judgeable_timeout_loss_mask(
+    rollout: TrainingRollout,
+    error_handling: ErrorHandlingConfig,
+    *,
+    logprobs_required: bool,
+    overlong_filtering: bool,
+    eos_token_id: int,
+) -> list[int] | None:
+    """Return the trainable mask a loop verdict may restore on a masked wall-clock timeout.
+
+    Only a failed wall-clock timeout that the run masks and whose record still
+    carries a trainable transcript with the behavior logprobs the run requests
+    qualifies; every other record returns ``None`` and stays exactly as masked
+    as before. A response the run's overlong filter would zero out is not
+    trainable either, so it stays out of the judge's reach.
+    """
+    failure = rollout.failure
+    if failure is None or failure.exception_type != AGENT_TIMEOUT_ERROR:
+        return None
+    if rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON:
+        return None
+    if logprobs_required and rollout.logprobs is None:
+        return None
+    treatment, carries_evidence = _trainable_evidence(rollout, error_handling, logprobs_required)
+    if treatment is not ErrorTreatment.MASK or not carries_evidence:
+        return None
+    if overlong_filtering and is_truncated_response(rollout.response_token_ids, eos_token_id):
+        return None
+    return list(rollout.loss_mask)
+
+
+def masked_timeout_judging_enabled(runner_config: DictConfig) -> bool:
+    """Return whether the run judges masked wall-clock timeouts."""
+    judge = runner_config.get("loop_judge") or {}
+    return bool(judge.get("enabled", False)) and bool(judge.get("judge_masked_timeouts", False))
 
 
 def _failure_policy(
@@ -104,11 +163,7 @@ def _failure_policy(
     logprobs_required: bool,
 ) -> tuple[ErrorTreatment, str | None]:
     assert rollout.failure is not None
-    treatment = (
-        classify_exception_type(rollout.failure.exception_type, error_handling)
-        if error_handling.enable_error_classification
-        else ErrorTreatment.MASK
-    )
+    treatment = effective_failure_treatment(rollout.failure.exception_type, error_handling)
     return (
         treatment,
         passthrough_logprob_error_type(
@@ -184,6 +239,38 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
     )
 
 
+def with_timeout_failure(rollout: TrainingRollout, error_handling: ErrorHandlingConfig) -> TrainingRollout:
+    """Attach the synthetic timeout identity to the record, when the run opts in.
+
+    A run opts in by listing AgentTimeoutError in ``mask_exceptions`` or
+    ``zero_exceptions``. Without an explicit listing the record keeps
+    failure=None — a graded negative that keeps its grade reward,
+    step rewards and teacher token credit. Call this before any consumer
+    splits or filters the record, so eligibility checks, the step split,
+    failure channels and rollout-failure metrics all see the same record
+    shape. The identity reflects the record's episode grade: a group
+    grader that later rewrites the grade does not reclassify it.
+    """
+    # The rolloutengine deadline ends a rollout as a normal record with
+    # stop_reason=total_turn_timeout and failure=None, so this function
+    # supplies the identity error_handling classifies.
+    if (
+        rollout.failure is not None
+        or rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON
+        or AGENT_TIMEOUT_ERROR not in (error_handling.mask_exceptions | error_handling.zero_exceptions)
+    ):
+        return rollout
+    # A timeout that still passes final-state grading keeps its reward and
+    # stays unclassified: agentic tasks can pass at the deadline.
+    graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
+    if not graded or (rollout.grade.reward is None) or rollout.grade.reward > 0:
+        return rollout
+    return replace(
+        rollout,
+        failure=ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR, category=ErrorCategory.AGENT),
+    )
+
+
 def _training_decision(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
@@ -211,8 +298,12 @@ def _training_decision(
         )
     reward = _rollout_rewards(rollout)
     error_treatment = None
-    if rollout.failure is not None:
-        failure = rollout.failure
+    # A failed wall-clock timeout carries the AgentTimeoutError identity only
+    # when the run opted in; the worker attached it before this projection, so
+    # every projected sample classifies through error_handling like a real
+    # failure.
+    failure = rollout.failure
+    if failure is not None:
         treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
         disposition = TrainingDisposition(
             loss_eligible=rollout_loss_eligible(rollout, error_handling, logprobs_required=logprobs_required),
@@ -222,7 +313,7 @@ def _training_decision(
             exception_type=missing_logprobs or failure.exception_type,
         )
         error_treatment = treatment.value
-        diagnostics = {**verification.diagnostics, "exception_type": failure.exception_type, **failure.diagnostics}
+        diagnostics = {**verification.diagnostics, **failure.diagnostics}
         verification = (
             replace(verification, diagnostics=diagnostics)
             if graded
@@ -246,15 +337,26 @@ class WholeTaskProjection:
     runner_config: DictConfig
     tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
-    harbor_error_handling: ErrorHandlingConfig | None = None
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
         required = logprobs_requested(request, self.runner_config)
-        policies = _task_error_policies(request, self.error_handling, self.harbor_error_handling)
         decisions = [
-            _training_decision(rollout, policy, logprobs_required=required)
-            for rollout, policy in zip(rollouts, policies, strict=True)
+            _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
         ]
+        judge_masks = (
+            [
+                judgeable_timeout_loss_mask(
+                    rollout,
+                    self.error_handling,
+                    logprobs_required=required,
+                    overlong_filtering=self.runner_config.apply_overlong_filtering,
+                    eos_token_id=self.tokenizer.eos_token_id,
+                )
+                for rollout in rollouts
+            ]
+            if masked_timeout_judging_enabled(self.runner_config)
+            else None
+        )
         classes = [row.metadata.metric_class for row in request.rows]
         metrics = [
             {key: value for key, value in rollout.metrics.items() if key in TASK_TIMING_KEYS}
@@ -270,8 +372,9 @@ class WholeTaskProjection:
             self.tokenizer,
             classes,
             metrics,
+            judge_timeout_loss_masks=judge_masks,
         )
-        _attach_reasoning_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
+        _attach_structural_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -283,24 +386,22 @@ class StepTaskProjection:
     runner_config: DictConfig
     tokenizer: PreTrainedTokenizerBase
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
-    harbor_error_handling: ErrorHandlingConfig | None = None
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
         trajectory_ids = request.trajectory_ids
         if trajectory_ids is None:
             raise ValueError("Per-turn training samples require trajectory_ids")
         required = logprobs_requested(request, self.runner_config)
-        policies = _task_error_policies(request, self.error_handling, self.harbor_error_handling)
         samples = []
         decisions = []
         projected_ids = []
         final_steps = []
         classes = []
-        for rollout, policy, trajectory_id, row in zip(rollouts, policies, trajectory_ids, request.rows, strict=True):
+        for rollout, trajectory_id, row in zip(rollouts, trajectory_ids, request.rows, strict=True):
             turns = _step_rollouts(rollout)
             for index, sample in enumerate(turns):
                 last = index == len(turns) - 1
-                decision = _training_decision(sample, policy, logprobs_required=required)
+                decision = _training_decision(sample, self.error_handling, logprobs_required=required)
                 if (
                     not last
                     and not sample.steps[0].transition.done
@@ -323,7 +424,7 @@ class StepTaskProjection:
         batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
-        _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
+        _attach_structural_violations(batch, samples, ends_attempt=final_steps)
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -343,6 +444,7 @@ def _training_batch(
     tokenizer: PreTrainedTokenizerBase,
     env_metric_classes: Sequence[str],
     metrics: list[dict[str, Any]],
+    judge_timeout_loss_masks: list[list[int] | None] | None = None,
 ) -> TrajectoryBatch:
     responses = [list(rollout.response_token_ids) or [MASKED_TOKEN_ID] for rollout in rollouts]
     rewards = [decision.reward.to_trainer_reward() for decision in decisions]
@@ -379,11 +481,14 @@ def _training_batch(
         task_outcomes=[rollout.grade.status for rollout in rollouts],
     )
     _attach_reward_channels(batch, decisions)
-    _attach_failure_channels(batch, decisions)
+    _attach_failure_channels(batch, decisions, rollouts)
     _attach_student_topk(batch, rollouts)
     _attach_routed_experts(batch, rollouts)
     _attach_policy_steps(batch, rollouts)
     _attach_span_tags(batch, rollouts)
+    batch["response_turn_spans"] = [_response_turn_spans(rollout) for rollout in rollouts]
+    if judge_timeout_loss_masks is not None:
+        batch[JUDGE_TIMEOUT_LOSS_MASKS_KEY] = judge_timeout_loss_masks
     if any(metrics):
         batch["env_metrics"] = metrics
         batch["env_classes"] = list(env_metric_classes)
@@ -418,7 +523,12 @@ def _attach_reward_channels(batch: TrajectoryBatch, decisions: Sequence[_Trainin
         ]
 
 
-def _attach_failure_channels(batch: TrajectoryBatch, decisions: Sequence[_TrainingDecision]) -> None:
+def _attach_failure_channels(
+    batch: TrajectoryBatch, decisions: Sequence[_TrainingDecision], rollouts: Sequence[TrainingRollout]
+) -> None:
+    failures = [rollout.failure for rollout in rollouts]
+    if any(failure is not None for failure in failures):
+        batch[ERROR_IDENTITIES_KEY] = failures
     exception_types = [decision.disposition.exception_type for decision in decisions]
     if any(value is not None for value in exception_types):
         batch["exception_types"] = exception_types
@@ -514,6 +624,18 @@ def _attach_span_tags(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout
         batch["response_span_tags"] = [row.tolist() for row in tags]
 
 
+def _response_turn_spans(rollout: TrainingRollout) -> list[tuple[int, int]]:
+    """Half-open [start, end) spans of each model turn's own sampled tokens."""
+    if not rollout.steps:
+        return [(0, len(rollout.response_token_ids))] if rollout.response_token_ids else []
+    spans = []
+    for step in rollout.steps:
+        length = len(step.turn.response_token_ids)
+        end = step.response_end + 1
+        spans.append((end - length, end))
+    return spans
+
+
 def _violation_tokens(rollout: TrainingRollout) -> list[int]:
     """Response positions of the violations located on one marker token in the optimized conversation."""
     positions = []
@@ -536,21 +658,90 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
     )
 
 
-def _attach_reasoning_violations(
-    batch: TrajectoryBatch, rows: Sequence[TrainingRollout], ends_attempt: Sequence[bool]
+def _attach_structural_violations(
+    batch: TrajectoryBatch,
+    rows: Sequence[TrainingRollout],
+    ends_attempt: Sequence[bool],
 ) -> None:
     batch["reasoning_span_violations"] = [
         _reasoning_violation_count(row, last) for row, last in zip(rows, ends_attempt, strict=True)
     ]
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
+    if any(
+        step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY)
+        for row in rows
+        for step in row.steps
+    ):
+        batch[CLOSURE_VIOLATIONS_KEY] = [
+            [
+                replace(
+                    StructuralViolation(**error),
+                    token_index=step.response_end
+                    + 1
+                    - len(step.turn.response_token_ids)
+                    + error["token_index"],
+                )
+                for step in row.steps
+                for error in step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY, ())
+            ]
+            for row in rows
+        ]
 
 
-def _task_error_policies(
-    request: TaskRequestBatch, default: ErrorHandlingConfig, harbor: ErrorHandlingConfig | None
-) -> list[ErrorHandlingConfig]:
-    if harbor is None:
-        return [default] * len(request.rows)
-    return [harbor if "harbor" in row.spec.task.tags else default for row in request.rows]
+def _prompt_groups(
+    excluded: Sequence[bool],
+    batch: TrajectoryBatch,
+    rollouts: Sequence[TrainingRollout],
+    request: TaskRequestBatch,
+    final_steps: Sequence[bool],
+) -> list[list[bool]]:
+    """Return each prompt's baseline-exclusion flags for its final rows.
+
+    A GRPO group holds every sample drawn from one prompt, so the mask
+    audit needs per-prompt groups of final rows, not per-trajectory step
+    groups. Each group lists ``excluded`` for that prompt's final rows;
+    ``fully_masked_groups`` counts prompts whose flags are all true.
+    Prompts come from ``trajectory_ids`` when the request carries
+    them and from ``task_id`` otherwise, where one task's repeats form its
+    group. A prompt's repeats are always requested together, so a group
+    never spans two request batches and summing per-batch group counts is
+    exact.
+    """
+    ids = batch.get("trajectory_ids") or request.trajectory_ids
+    prompts = (
+        [identifier.instance_id for identifier in ids]
+        if ids is not None
+        else [rollout.task_id for rollout in rollouts]
+    )
+    groups: dict[str, list[bool]] = {}
+    for masked, last, prompt in zip(excluded, final_steps, prompts, strict=True):
+        if last:
+            groups.setdefault(prompt, []).append(masked)
+    return [flags for _, flags in sorted(groups.items())]
+
+
+def _merge_timeout_audit(
+    metrics: dict[str, float], batch: TrajectoryBatch, excluded: Sequence[bool], final_steps: Sequence[bool]
+) -> None:
+    """Count classified (failed) timeouts and how many of them are masked."""
+    stop_reasons = batch["stop_reasons"]
+    # Only timeouts that failed grading are ever classified; passing timeouts
+    # keep their reward and never enter the masking audit. A final row is a
+    # failed timeout exactly when it carries the synthetic AgentTimeoutError
+    # identity that ``with_timeout_failure`` attached to the record.
+    identities = batch.get(ERROR_IDENTITIES_KEY) or [None] * len(excluded)
+    failed_timeouts = [
+        last
+        and identity is not None
+        and identity.exception_type == AGENT_TIMEOUT_ERROR
+        and stop == TOTAL_TURN_TIMEOUT_STOP_REASON
+        for last, identity, stop in zip(final_steps, identities, stop_reasons, strict=True)
+    ]
+    masked_timeouts = [masked and timeout for masked, timeout in zip(excluded, failed_timeouts, strict=True)]
+    # Counts only: rollout_counter_metrics sums this prefix across batches and
+    # derives the fraction from the summed counts.
+    metrics[MASKED_TIMEOUTS_METRIC] = float(sum(masked_timeouts))
+    metrics[TIMEOUTS_METRIC] = float(sum(failed_timeouts))
 
 
 def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> None:
@@ -560,6 +751,13 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
     metrics.update(
         {f"{GENERATE_OUTCOME_METRIC_PREFIX}{outcome.value}": float(outcomes[outcome]) for outcome in Outcome}
     )
+    # In runs that list AgentTimeoutError, every failed wall-clock timeout
+    # carries the synthetic identity on the record (see
+    # ``with_timeout_failure``), so all of them count as rollout failures
+    # here — masked and opt-in-ZERO treatments alike. That is deliberate: a
+    # wall-clock deadline that failed grading is a generation failure even
+    # when its tokens keep training. Runs that do not list AgentTimeoutError
+    # leave failed timeouts at failure=None, outside this count.
     metrics[f"{GENERATE_OUTCOME_METRIC_PREFIX}rollout_failure"] = float(
         sum(rollout.failure is not None for rollout in rollouts)
     )
@@ -587,6 +785,10 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         "missing_logprob_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts if rollout.logprobs is None),
     }
     metrics.update({f"{TASK_ROLLOUT_METRIC_PREFIX}{name}": float(value) for name, value in counters.items()})
+    _merge_timeout_audit(metrics, batch, excluded, final_steps)
+    metrics[f"{TASK_ROLLOUT_METRIC_PREFIX}fully_masked_groups"] = float(
+        sum(all(group) for group in _prompt_groups(excluded, batch, rollouts, request, final_steps))
+    )
     batch["rollout_metrics"] = metrics
     environments = [row.metadata.metric_class for row in request.rows]
     for rollout, environment in zip(rollouts, environments, strict=True):
@@ -614,7 +816,7 @@ def _step_rollouts(rollout: TrainingRollout) -> list[TrainingRollout]:
         turn = step.turn
         output = replace(
             rollout,
-            messages=step.messages,
+            messages=rollout.messages[: step.message_index + 1],
             prompt_token_ids=turn.prompt_token_ids,
             response_token_ids=turn.response_token_ids,
             loss_mask=(1,) * len(turn.response_token_ids),

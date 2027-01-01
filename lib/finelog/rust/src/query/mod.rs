@@ -21,7 +21,7 @@ pub(crate) mod predicate;
 pub mod provider;
 pub(crate) mod read_scope;
 pub mod string_values;
-pub mod trigram_prune;
+pub(crate) mod trigram_prune;
 pub mod udf;
 
 use std::collections::HashMap;

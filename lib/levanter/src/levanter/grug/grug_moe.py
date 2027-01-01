@@ -17,14 +17,15 @@ Implementation overview:
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
-from typing import NamedTuple, cast
+from typing import cast
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 import numpy as np
-from haliax.jax_utils import is_amd_instinct, named_call
+from levanter.kernels.device import is_amd_instinct
+from levanter.layers.stacked import tree_checkpoint_name
 from jax import shard_map
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
@@ -34,6 +35,7 @@ from levanter.grug._moe.common import (
     _DEFAULT_EP_CAPACITY_FACTOR,
     _EP_MOE_IMPLEMENTATIONS,
     _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
+    _CHECKPOINT_SELECTED_EXPERTS,
     _init_weight,
     MOE_REMAT_SAVE_NAMES as MOE_REMAT_SAVE_NAMES,
     CapacityDrops,
@@ -54,7 +56,11 @@ from levanter.grug._moe.ep_common import (
 from levanter.grug._moe.ep_deepep import _moe_mlp_ep_deepep_local
 from levanter.grug._moe.ep_fixed_all_to_all import _moe_mlp_ep_fixed_a2a_local
 from levanter.grug._moe.ep_fixed_pooled_wave_all_to_all import _moe_mlp_ep_fixed_pooled_wave_a2a_local
-from levanter.grug._moe.ep_ragged_all_to_all import _moe_mlp_ep_ragged_a2a_local
+from levanter.grug._moe.ep_ragged_all_to_all import (
+    OverflowRounds,
+    ShadowExperts,
+    _moe_mlp_ep_ragged_a2a_local,
+)
 from levanter.grug._moe.ep_ring import (
     _gather_dispatch_combine,
     _moe_mlp_ep_ring_local,
@@ -76,8 +82,9 @@ from levanter.grug.sharding import (
     replicate_keeping_reduced,
 )
 from levanter.kernels.pallas.radix_select import radix_select
-from levanter.kernels.pallas.autotune_utils import contains_tracer, named_sharding_of
+from levanter.sharding import partitioned_dims
 from levanter.utils.activation import ActivationFunctionEnum
+from levanter.utils.profiling import named_call
 
 MOE_DROPPED_ASSIGNMENTS_METRIC = "moe/dropped_assignments"
 MOE_SENDER_DROPPED_ASSIGNMENTS_METRIC = "moe/sender_dropped_assignments"
@@ -95,119 +102,12 @@ def _expert_assignment_counts(
     return jnp.sum(one_hot * token_valid.astype(jnp.int32)[:, None, None], axis=(0, 1))
 
 
-class MoERouteCapture(NamedTuple):
-    """The discrete routing policy and validity mask for one MoE layer.
-
-    ``selected_experts`` remains in flattened token order, so callers can
-    retain one capture per layer without losing packed-document alignment.
-    Invalid rows are preserved in the static shape but excluded by
-    ``token_valid``. ``qb_alpha`` is captured only to preserve the QB
-    threshold reference; replay never uses captured combine weights.
-    """
-
-    selected_experts: Int[Array, "T K"]
-    token_valid: Bool[Array, "T"]
-    qb_alpha: Float[Array, "T 1"]
-
-
-class PreparedMoERouteCapture(NamedTuple):
-    """Canonical JIT-safe route data produced by host-side preparation."""
-
-    selected_experts: Int[Array, "T K"]
-    token_valid: Bool[Array, "T"]
-    qb_alpha: Float[Array, "T 1"]
-
-
 def validate_captured_experts(expert_ids: np.ndarray, num_experts: int) -> None:
     """Validate the range and uniqueness of the expert IDs for each token."""
     if np.any((expert_ids < 0) | (expert_ids >= num_experts)):
         raise ValueError("captured expert IDs must be in [0, num_experts)")
     if np.any(np.diff(np.sort(expert_ids, axis=-1), axis=-1) == 0):
         raise ValueError("captured routes must not contain duplicate experts for a token")
-
-
-def prepare_moe_route_capture(
-    capture: MoERouteCapture,
-    token_valid: Bool[Array, "T"],
-    *,
-    num_experts: int,
-    num_experts_per_token: int,
-) -> PreparedMoERouteCapture:
-    """Validate and canonicalize route data before entering a JIT forward.
-
-    This is deliberately a host boundary. It validates concrete arrays once,
-    checks that the replay batch has the same validity mask, and returns only
-    int32/bool/float32 leaves to the traced forward. Callers must prepare a
-    capture against the actual batch mask rather than replacing that mask in
-    the model.
-    """
-    if not isinstance(capture, MoERouteCapture):
-        raise TypeError("route captures must be prepared from MoERouteCapture")
-    selected = np.asarray(capture.selected_experts)
-    captured_valid = np.asarray(capture.token_valid)
-    actual_valid = np.asarray(token_valid)
-    qb_alpha = np.asarray(capture.qb_alpha)
-    if selected.ndim != 2 or selected.shape[1] != num_experts_per_token:
-        raise ValueError("selected_experts must have shape [T, num_experts_per_token]")
-    if captured_valid.shape != (selected.shape[0],) or actual_valid.shape != captured_valid.shape:
-        raise ValueError("token_valid must align with selected_experts")
-    if selected.dtype.kind not in "iu":
-        raise TypeError("selected_experts must have an integer dtype")
-    if captured_valid.dtype != np.bool_ or actual_valid.dtype != np.bool_:
-        raise TypeError("token_valid must have boolean dtype")
-    if qb_alpha.shape != (selected.shape[0], 1) or qb_alpha.dtype.kind != "f":
-        raise TypeError("qb_alpha must have floating dtype and shape [T, 1]")
-    if not np.array_equal(captured_valid, actual_valid):
-        raise ValueError("captured token_valid does not match the actual replay batch mask")
-    validate_captured_experts(selected, num_experts)
-    if not np.all(np.isfinite(qb_alpha)):
-        raise ValueError("qb_alpha must contain finite values")
-    return PreparedMoERouteCapture(
-        selected_experts=jnp.asarray(selected, dtype=jnp.int32),
-        token_valid=jnp.asarray(actual_valid, dtype=jnp.bool_),
-        qb_alpha=jnp.asarray(qb_alpha, dtype=jnp.float32),
-    )
-
-
-def validate_prepared_moe_route_capture(
-    capture: PreparedMoERouteCapture,
-    token_valid: Bool[Array, "T"],
-    *,
-    num_experts: int,
-    num_experts_per_token: int,
-) -> None:
-    """Validate a prepared capture against a concrete replay mask."""
-    if not isinstance(capture, PreparedMoERouteCapture):
-        raise TypeError("replay requires a PreparedMoERouteCapture")
-    prepare_moe_route_capture(
-        MoERouteCapture(*capture),
-        token_valid,
-        num_experts=num_experts,
-        num_experts_per_token=num_experts_per_token,
-    )
-
-
-def validate_moe_route_capture(
-    capture: MoERouteCapture | PreparedMoERouteCapture,
-    *,
-    num_experts: int,
-    num_experts_per_token: int,
-) -> None:
-    """Validate a capture's values before serialization or replay preparation."""
-    if isinstance(capture, PreparedMoERouteCapture):
-        validate_prepared_moe_route_capture(
-            capture,
-            capture.token_valid,
-            num_experts=num_experts,
-            num_experts_per_token=num_experts_per_token,
-        )
-        return
-    prepare_moe_route_capture(
-        capture,
-        capture.token_valid,
-        num_experts=num_experts,
-        num_experts_per_token=num_experts_per_token,
-    )
 
 
 def moe_routing_stats(
@@ -402,42 +302,6 @@ class QBRoutedMoE(eqx.Module):
     # model hyperparameter: selected sigmoid weights are normalized to this sum.
     routing_renorm_sum: float = eqx.field(static=True, default=2.5)
 
-    def _select_experts(self, router_logits, router_bias):
-        biased_logits = router_logits + jax.lax.stop_gradient(router_bias)
-        topk_logits, expert_ids = jax.lax.top_k(biased_logits, self.num_experts_per_token + 1)
-        return expert_ids[:, :-1], topk_logits[:, -1:]
-
-    def capture_routes(
-        self,
-        x: Float[Array, "T D"],
-        token_valid: Bool[Array, "T"],
-        *,
-        router: Float[Array, "D E"],
-        router_bias: Float[Array, "E"],
-    ) -> PreparedMoERouteCapture:
-        """Capture discrete routes without capturing differentiable gate weights.
-
-        The returned arrays are suitable for a later training forward. The
-        capture is intentionally policy data: callers should store one value
-        per layer and ensure that its flattened token order matches the later
-        packed batch.
-        """
-        if x.ndim != 2 or token_valid.shape != (x.shape[0],):
-            raise ValueError("x and token_valid must have shapes [T, D] and [T]")
-        router_logits = jnp.einsum("td,de->te", x, reshard(router, P(None, None))).astype(jnp.float32)
-        selected_experts, qb_alpha = self._select_experts(router_logits, router_bias)
-        capture = MoERouteCapture(
-            selected_experts=jax.lax.stop_gradient(selected_experts.astype(jnp.int32)),
-            token_valid=jax.lax.stop_gradient(token_valid),
-            qb_alpha=jax.lax.stop_gradient(qb_alpha),
-        )
-        return prepare_moe_route_capture(
-            capture,
-            token_valid,
-            num_experts=router.shape[1],
-            num_experts_per_token=self.num_experts_per_token,
-        )
-
     @named_call
     def __call__(
         self,
@@ -449,7 +313,6 @@ class QBRoutedMoE(eqx.Module):
         expert_mlp: "MoEExpertMlp",
         mesh: jax.sharding.AbstractMesh,
         report_capacity_overflow: bool = True,
-        route_capture: PreparedMoERouteCapture | None = None,
     ) -> tuple[Float[Array, "T D"], dict[str, jax.Array]]:
         """Route tokens and return their expert output plus router metrics.
 
@@ -464,41 +327,13 @@ class QBRoutedMoE(eqx.Module):
         if token_valid.ndim != 1 or token_valid.shape[0] != x.shape[0]:
             raise ValueError(f"token_valid must have shape [{x.shape[0]}], got shape={token_valid.shape}")
 
-        if route_capture is not None and not isinstance(route_capture, PreparedMoERouteCapture):
-            raise TypeError("route_capture must be prepared with prepare_moe_route_capture")
-        if route_capture is not None and not contains_tracer(*route_capture, token_valid):
-            validate_prepared_moe_route_capture(
-                route_capture,
-                token_valid,
-                num_experts=router.shape[1],
-                num_experts_per_token=self.num_experts_per_token,
-            )
-
         with jax.named_scope("moe_route"):
             router_logits = jnp.einsum("td,de->te", x, replicate_keeping_reduced(router)).astype(jnp.float32)
+            biased_logits = router_logits + jax.lax.stop_gradient(router_bias)
             router_probs = jax.nn.softmax(router_logits, axis=-1)
-            if route_capture is None:
-                selected_experts, qb_alpha = self._select_experts(router_logits, router_bias)
-            else:
-                if route_capture.selected_experts.shape != (x.shape[0], self.num_experts_per_token):
-                    raise ValueError("route_capture selected_experts must align with x and router K")
-                sharding = named_sharding_of(router_logits)
-                router_token_spec = (
-                    sharding.spec if sharding is not None and sharding.spec else P(self.batch_axes, None)
-                )
-                # Serving captures can arrive as dynamically sharded arguments. Align all
-                # replay leaves with the router-logit token layout before gather and QB
-                # arithmetic; implicit binary/gather sharding otherwise gives AD a
-                # cotangent layout different from the unsharded router operand.
-                selected_experts = reshard(route_capture.selected_experts, P(router_token_spec[0], None))
-                qb_alpha = reshard(route_capture.qb_alpha, router_token_spec)
-                expected_token_valid = reshard(token_valid, P(router_token_spec[0]))
-                captured_token_valid = reshard(route_capture.token_valid, P(router_token_spec[0]))
-                token_valid = eqx.error_if(
-                    expected_token_valid,
-                    jnp.any(captured_token_valid != expected_token_valid),
-                    "route capture token_valid does not match the learner validity mask",
-                )
+            topk_logits, selected_experts = jax.lax.top_k(biased_logits, self.num_experts_per_token + 1)
+            qb_alpha = topk_logits[:, -1:]
+            selected_experts = tree_checkpoint_name(selected_experts[:, :-1], _CHECKPOINT_SELECTED_EXPERTS)
             selected_logits = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
             combine_weights = jax.nn.sigmoid(selected_logits)
             # Keep sigmoid rounding consistent when AD fuses expert-weight renormalization.
@@ -552,6 +387,19 @@ class QBRoutedMoE(eqx.Module):
         return routed, router_stats
 
 
+def validate_ragged_transport_options(
+    implementation: MoeImplementation | None,
+    *,
+    shadow_experts: ShadowExperts | None,
+    overflow_rounds: OverflowRounds | None,
+) -> None:
+    """Validate ragged transport settings that are independent of the mesh."""
+    if overflow_rounds is not None and implementation != "ragged_all_to_all":
+        raise ValueError(f"overflow_rounds requires ragged_all_to_all, got {implementation!r}")
+    if shadow_experts is not None and implementation != "ragged_all_to_all":
+        raise ValueError(f"shadow_experts requires ragged_all_to_all, got {implementation!r}")
+
+
 class MoEExpertMlp(eqx.Module):
     """Expert MLP weights for routed MoE calls."""
 
@@ -561,11 +409,13 @@ class MoEExpertMlp(eqx.Module):
     w_down: jax.Array
     implementation: MoeImplementation = eqx.field(static=True)
     activation: MoeActivation = eqx.field(static=True)
-    capacity_factor: float = eqx.field(static=True)
+    capacity_factor: float | None = eqx.field(static=True)
     pooled_transport_capacity_factor: float | None = eqx.field(static=True, default=None)
     expert_chunks: int = eqx.field(static=True, default=1)
     num_expert_waves: int = eqx.field(static=True, default=1)
     combine_in_fp32: bool = eqx.field(static=True, default=False)
+    shadow_experts: ShadowExperts | None = eqx.field(static=True, default=None)
+    overflow_rounds: OverflowRounds | None = eqx.field(static=True, default=None)
 
     @staticmethod
     def init(
@@ -578,11 +428,13 @@ class MoEExpertMlp(eqx.Module):
         gate_up_initializer_std: float | None = None,
         implementation: MoeImplementation | str | None = None,
         activation: MoeActivation = ActivationFunctionEnum.silu,
-        capacity_factor: float = _DEFAULT_EP_CAPACITY_FACTOR,
+        capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR,
         pooled_transport_capacity_factor: float | None = None,
         expert_chunks: int = 1,
         num_expert_waves: int = 1,
         combine_in_fp32: bool = False,
+        shadow_experts: ShadowExperts | None = None,
+        overflow_rounds: OverflowRounds | None = None,
         pspecs: MoEExpertMlpPspecs = MoEExpertMlpPspecs(),
     ) -> "MoEExpertMlp":
         resolved_implementation = resolve_moe_implementation(implementation)
@@ -601,13 +453,15 @@ class MoEExpertMlp(eqx.Module):
             expert_chunks=expert_chunks,
             num_expert_waves=num_expert_waves,
             combine_in_fp32=combine_in_fp32,
+            shadow_experts=shadow_experts,
+            overflow_rounds=overflow_rounds,
         )
 
     def with_packed_gate_up(self) -> "MoEExpertMlp":
         """Store both projections in the layout consumed by grouped experts."""
         if self.w_up is None:
             return self
-        return replace(self, w_gate=self._gate_up(), w_up=None)
+        return replace(self, w_gate=jnp.concatenate((self.w_gate, self.w_up), axis=-1), w_up=None)
 
     def split_gate_up(self) -> tuple[jax.Array, jax.Array]:
         """Return the separate gate and up weights, in that order."""
@@ -615,9 +469,6 @@ class MoEExpertMlp(eqx.Module):
             return self.w_gate, self.w_up
         gate, up = jnp.split(self.w_gate, 2, axis=-1)
         return gate, up
-
-    def _gate_up(self) -> jax.Array:
-        return self.w_gate if self.w_up is None else jnp.concatenate((self.w_gate, self.w_up), axis=-1)
 
     @named_call
     def __call__(
@@ -630,12 +481,12 @@ class MoEExpertMlp(eqx.Module):
         mesh: jax.sharding.AbstractMesh | None = None,
         report_capacity_overflow: bool = False,
     ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
-        w_gate_up = self._gate_up()
+        gate_up = self.w_gate if self.w_up is None else (self.w_gate, self.w_up)
         return moe_mlp(
             x,
             selected_experts,
             combine_weights,
-            w_gate_up,
+            gate_up,
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,
@@ -647,47 +498,8 @@ class MoEExpertMlp(eqx.Module):
             expert_chunks=self.expert_chunks,
             num_expert_waves=self.num_expert_waves,
             combine_in_fp32=self.combine_in_fp32,
-        )
-
-    @named_call
-    def decode_small_ep(
-        self,
-        x: Float[Array, "T D"],
-        selected_experts: Int[Array, "T K"],
-        combine_weights: Float[Array, "T K"],
-        *,
-        token_valid: Bool[Array, "T"],
-        mesh: jax.sharding.AbstractMesh,
-    ) -> Float[Array, "T D"]:
-        """Return weighted expert outputs for one token per EP shard, with zero output for padding."""
-        ep_size = _mesh_axis_size(mesh, "expert")
-        if ep_size <= 1 or x.shape[0] != ep_size or self.capacity_factor < ep_size:
-            raise ValueError("Small expert decode requires one token row per EP shard and capacity for all routes")
-        if combine_weights.dtype != x.dtype or self.combine_in_fp32:
-            raise ValueError("Small expert decode requires activation-dtype expert combination")
-        if _mesh_axis_size(mesh, "model") > 1:
-            raise ValueError("Small expert decode requires unpartitioned expert matrix dimensions")
-        activation = (
-            self.activation.to_jax_fn() if isinstance(self.activation, ActivationFunctionEnum) else self.activation
-        )
-        token_spec = _token_spec_from_x(x, mesh)
-        expert_spec = P("expert", None, None)
-        gate, up = self.split_gate_up()
-        run = shard_map(
-            partial(_moe_mlp_ep_small_local, activation=activation),
-            mesh=mesh,
-            in_specs=(token_spec, token_spec, token_spec, token_spec, expert_spec, expert_spec, expert_spec),
-            out_specs=token_spec,
-            check_vma=False,
-        )
-        return run(
-            _reshard_for_shard_map(x, mesh, token_spec),
-            _reshard_for_shard_map(selected_experts, mesh, token_spec),
-            _reshard_for_shard_map(combine_weights, mesh, token_spec),
-            _reshard_for_shard_map(token_valid, mesh, token_spec),
-            _reshard_for_shard_map(gate, mesh, expert_spec),
-            _reshard_for_shard_map(up, mesh, expert_spec),
-            _reshard_for_shard_map(self.w_down, mesh, expert_spec),
+            shadow_experts=self.shadow_experts,
+            overflow_rounds=self.overflow_rounds,
         )
 
 
@@ -696,25 +508,36 @@ def moe_mlp(
     x: Float[Array, "T D"],
     selected_experts: Int[Array, "T K"],
     combine_weights: Float[Array, "T K"],
-    w_up_gate: Float[Array, "E D I2"],
+    w_up_gate: Float[Array, "E D I2"] | tuple[Float[Array, "E D I"], Float[Array, "E D I"]],
     w_down: Float[Array, "E I D"],
     *,
     token_valid: Bool[Array, "T"] | None = None,
     activation: MoeActivation = ActivationFunctionEnum.silu,
     implementation: MoeImplementation | str | None = None,
     mesh: jax.sharding.Mesh | jax.sharding.AbstractMesh | None = None,
-    capacity_factor: float = _DEFAULT_EP_CAPACITY_FACTOR,
+    capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR,
     pooled_transport_capacity_factor: float | None = None,
     report_capacity_overflow: bool = False,
     expert_chunks: int = 1,
     num_expert_waves: int = 1,
     combine_in_fp32: bool = False,
+    shadow_experts: ShadowExperts | None = None,
+    overflow_rounds: OverflowRounds | None = None,
 ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
     """Functional routed MoE MLP core used by Grug modules and benchmarks.
 
     This helper handles dispatch/permute/unpermute (+EP collectives) from
     precomputed token-to-expert assignments. Routing logits/top-k selection
-    stays in the caller (e.g. model MLP block).
+    stays in the caller (e.g. model MLP block). Pass packed gate/up weights or
+    the separate `(gate, up)` matrices to defer packing until dispatch.
+
+    Opt in with `implementation="selected_ep_decode"`. It slices resident expert
+    matrices on an expert-only mesh with one token row per shard. The leading
+    dimension of the activations and expert weights must be sharded over
+    `expert`. It requires `expert_chunks=1`, `capacity_factor` at least
+    the expert axis size, and combine weights with the same dtype as `x`, with
+    `combine_in_fp32=False`. Other supported inputs use ring dispatch with
+    expert parallelism or scatter with local experts.
 
     `token_valid` excludes invalid positions from dispatch, capacity accounting,
     and expert gradients. Omitted validity treats every token as valid.
@@ -722,6 +545,10 @@ def moe_mlp(
     `implementation=None` picks `ring_gather_combine` on GPUs and `ring` on other backends. Expert-parallel
     implementations such as these run only on an expert axis of size two or more. Without one they fall back to the
     local `scatter` path, so a single-device call never reaches them.
+
+    `capacity_factor=None` selects dropless capacity from the EP backend and the active mesh.
+    Ragged all-to-all pools all local experts into one receiver sized for every assignment in the EP group.
+    Backends with a separately configured transport cap still require explicit capacity settings.
 
     With `implementation="ragged_all_to_all"` on an expert axis of size two or
     more, SiLU experts with bfloat16 or float32 tokens on an SM100 GPU with
@@ -749,6 +576,15 @@ def moe_mlp(
     `combine_in_fp32=True` weights and sums the expert outputs in float32 (float32 combine weights, and on the
     ring paths a float32 psum-scatter), casting to `x`'s dtype once at the end. Only the `ring`,
     `ring_gather_combine` and local `scatter` paths support it. Off, they cast the weights to `x`'s dtype first.
+
+    `shadow_experts` computes each expert-parallel group's most-loaded experts on every shard of the
+    group, outside the transport and its capacity (`ShadowExperts`). It requires `ragged_all_to_all` on an
+    expert axis of size two or more; callers that leave expert parallelism must clear it.
+
+    `overflow_rounds` requires `ragged_all_to_all` and transports all remaining assignments in
+    additional rounds. `OverflowRounds()` reserves one row per token, with a minimum of one
+    row per local expert. `OverflowRounds(rows_per_token=4)` reserves four rows per token.
+    When reporting dispatch counts, `overflow_round_count` is shared by all expert-parallel groups.
     """
     resolved_implementation = resolve_moe_implementation(implementation)
 
@@ -790,9 +626,11 @@ def moe_mlp(
             sender_dropped=drops.sender_dropped,
             receiver_dropped=drops.receiver_dropped,
             padding_skipped=padding_skipped,
+            overflow_round_count=drops.overflow_round_count,
         )
 
-    num_experts = int(w_up_gate.shape[0])
+    gate_up = w_up_gate if isinstance(w_up_gate, tuple) else (w_up_gate,)
+    num_experts = int(gate_up[0].shape[0])
     if w_down.shape[0] != num_experts:
         raise ValueError(
             f"w_down expert dimension ({w_down.shape[0]}) must match w_up_gate expert dimension ({num_experts})"
@@ -801,6 +639,53 @@ def moe_mlp(
     has_expert_axis = _mesh_has_axis(mesh, "expert")
     expert_axis_size = _mesh_axis_size(mesh, "expert")
     expert_parallel = mesh is not None and not mesh.empty and has_expert_axis and expert_axis_size > 1
+    validate_ragged_transport_options(
+        resolved_implementation, shadow_experts=shadow_experts, overflow_rounds=overflow_rounds
+    )
+    if shadow_experts is not None:
+        if not expert_parallel:
+            raise ValueError(f"shadow_experts requires an expert axis of size two or more, got {expert_axis_size}")
+        if shadow_experts.count > num_experts:
+            raise ValueError(f"shadow_experts.count={shadow_experts.count} exceeds num_experts={num_experts}")
+
+    if resolved_implementation == "selected_ep_decode":
+        if (
+            mesh is not None
+            and expert_parallel
+            and mesh.size == expert_axis_size
+            and x.shape[0] == expert_axis_size
+            and num_experts % expert_axis_size == 0
+            and expert_chunks == 1
+            and (capacity_factor is None or capacity_factor >= expert_axis_size)
+            and not combine_in_fp32
+            and combine_weights.dtype == x.dtype
+            and partitioned_dims(x, mesh) == (("expert",), ())
+            and all(partitioned_dims(weight, mesh) == (("expert",), (), ()) for weight in (*gate_up, w_down))
+        ):
+            token_spec = P("expert")
+            expert_spec = P("expert", None, None)
+            run = shard_map(
+                partial(_moe_mlp_ep_small_local, activation=activation_fn),
+                mesh=mesh,
+                in_specs=(token_spec, token_spec, token_spec, token_spec, (expert_spec,) * len(gate_up), expert_spec),
+                out_specs=token_spec,
+                check_vma=False,
+            )
+            out = run(
+                _reshard_for_shard_map(x, mesh, token_spec),
+                _reshard_for_shard_map(selected_experts, mesh, token_spec),
+                _reshard_for_shard_map(combine_weights, mesh, token_spec),
+                _reshard_for_shard_map(token_valid, mesh, token_spec),
+                tuple(_reshard_for_shard_map(weight, mesh, expert_spec) for weight in gate_up),
+                _reshard_for_shard_map(w_down, mesh, expert_spec),
+            )
+            if report_capacity_overflow:
+                zero = jnp.zeros((), dtype=jnp.int32)
+                return out, dispatch_counts(CapacityDrops(sender_dropped=zero, receiver_dropped=zero))
+            return out
+        resolved_implementation = "ring"
+
+    w_up_gate = jnp.concatenate(w_up_gate, axis=-1) if isinstance(w_up_gate, tuple) else w_up_gate
     if combine_in_fp32 and expert_parallel and resolved_implementation not in ("ring", "ring_gather_combine"):
         raise ValueError(
             "combine_in_fp32 with expert parallelism is implemented only for ring and ring_gather_combine; "
@@ -854,6 +739,17 @@ def moe_mlp(
         ):
             raise ValueError(f"{resolved_implementation} requires pooled_transport_capacity_factor")
 
+        if capacity_factor is None and resolved_implementation != "ragged_all_to_all":
+            if resolved_implementation in ("ring", "ring_gather_combine"):
+                capacity_factor = float(expert_axis_size)
+            elif resolved_implementation == "fixed_all_to_all":
+                # A single expert may get every assignment from a sender.
+                capacity_factor = float(num_experts)
+            elif resolved_implementation == "deepep":
+                capacity_factor = _DEFAULT_EP_CAPACITY_FACTOR  # DeepEP ignores the factor.
+            else:
+                raise ValueError(f"{resolved_implementation} requires an explicit capacity_factor")
+
         if resolved_implementation == "ring":
             shard_local_fn = partial(
                 _moe_mlp_ep_ring_local,
@@ -872,7 +768,9 @@ def moe_mlp(
                 transport_capacity_factor=pooled_transport_capacity_factor,
             )
         elif resolved_implementation == "ragged_all_to_all":
-            shard_local_fn = _moe_mlp_ep_ragged_a2a_local
+            shard_local_fn = partial(
+                _moe_mlp_ep_ragged_a2a_local, shadow_experts=shadow_experts, overflow_rounds=overflow_rounds
+            )
         elif resolved_implementation == "fixed_all_to_all":
             shard_local_fn = _moe_mlp_ep_fixed_a2a_local
         elif resolved_implementation == "fixed_pooled_wave_all_to_all":
@@ -913,7 +811,14 @@ def moe_mlp(
                 w_up_gate_spec,
                 w_down_spec,
             ),
-            out_specs=(token_spec, CapacityDrops(sender_dropped=P(), receiver_dropped=P())),
+            out_specs=(
+                token_spec,
+                CapacityDrops(
+                    sender_dropped=P(),
+                    receiver_dropped=P(),
+                    overflow_round_count=P() if overflow_rounds is not None else None,
+                ),
+            ),
             check_vma=False,
         )
         out, drops = shard_fn(x, selected_experts, combine_weights, token_valid, w_up_gate, w_down)
@@ -1008,6 +913,8 @@ __all__ = [
     "MoeImplementation",
     "PspecAxis",
     "QBRoutedMoE",
+    "OverflowRounds",
+    "ShadowExperts",
     "moe_mlp",
     "moe_routing_stats",
     "moe_routing_stats_local",
@@ -1018,4 +925,5 @@ __all__ = [
     "resolve_moe_implementation",
     "split_moe_w13_output",
     "validate_moe_implementation",
+    "validate_ragged_transport_options",
 ]

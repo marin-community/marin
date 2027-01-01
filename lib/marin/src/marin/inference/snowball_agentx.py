@@ -6,7 +6,7 @@
 import jax
 import jax.numpy as jnp
 from haliax.partitioning import ResourceMapping
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, RepoRef
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.inference.engine import InferenceEngineConfig
 from levanter.inference.snowball_loading import load_snowball_serving_model
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
@@ -49,7 +49,7 @@ def agentx_engine_config(concurrency: int, *, max_rounds: int = 6) -> InferenceE
 
 
 def load_agentx_model(
-    converter: HFCheckpointConverter,
+    converter: HfLmCheckpointConverter,
     ref: RepoRef,
     config: SnowballConfig,
     axis_mapping: ResourceMapping,
@@ -58,5 +58,5 @@ def load_agentx_model(
     model = load_snowball_serving_model(
         converter, ref, config, dtype=jnp.bfloat16, axis_mapping=axis_mapping, pack_expert_weights=True
     )
-    model = model.with_paged_attention("tpu_v3").with_split_decode_cache()
-    return model.with_expert_sharded_kv().with_selected_ep_decode()
+    model = model.with_paged_attention("tpu_rpa_v3").with_split_decode_cache()
+    return model.with_expert_sharded_kv()
