@@ -328,7 +328,8 @@ async def test_grading_machine_exhaustion_is_grade_tool_feedback_and_the_session
 
 
 @pytest.mark.parametrize("recovers", (True, False))
-async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool) -> None:
+@pytest.mark.parametrize("different_replies", (False, True))
+async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, different_replies: bool) -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
     tools = {
@@ -338,7 +339,9 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool) -
         "shell": ShellTool(30, 120),
         "finish": FinishTool(),
     }
-    repeated = tuple(call("grade", {"reply": "12"}, str(index)) for index in range(6))
+    repeated = tuple(
+        call("grade", {"reply": str(index) if different_replies else "12"}, str(index)) for index in range(6)
+    )
     if recovers:
         # An intervening edit gives the author a new opportunity to grade.
         repeated = (
@@ -360,6 +363,40 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool) -
     assert client.requests[3].conversation[-2].role is Role.TOOL
     assert client.requests[3].conversation[-1].role is Role.USER
     assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
+
+
+async def test_equivalent_full_credit_replies_do_not_reset_grade_feedback() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    tools = {
+        "grade": GradeTool(
+            "/workspace/task.json", ShellboxContext(), LoweringSettings(machine_runtime(), rollout_limits())
+        ),
+        "shell": ShellTool(30, 120),
+    }
+    batches = tuple(
+        Completion(
+            "",
+            (
+                *call("grade", {"reply": "12" + " " * index}, f"grade-{index}").tool_calls,
+                *call("shell", {"command": "controls"}, f"shell-{index}").tool_calls,
+            ),
+        )
+        for index in range(6)
+    )
+
+    async def checked_grade(event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, float(event.candidate.reply.strip() == "12"))
+
+    ctx.handle(GradeCandidate, checked_grade)
+    client = FakeInference((call("shell", {"command": "task"}, "create-draft"), *batches))
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped)
+    assert result.reason is StopReason.DEGENERATE_OUTPUT
+    assert client.requests[4].conversation[-1].role is Role.USER
+    assert len(client.requests) == 7
 
 
 async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
