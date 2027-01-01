@@ -3470,6 +3470,7 @@ class SeedRolloutStore:
                         "graded_tasks": graded_tasks,
                         "threshold": threshold,
                         "mean_reward": None,
+                        "observed_mean_reward": round(float(st["mean_reward"]), 4) if st else None,
                         "ci_low": None,
                         "ci_high": None,
                         "ci_half": None,

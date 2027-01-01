@@ -252,7 +252,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
           </span>
           <span className="matrix-legend-item">
             <span className="matrix-swatch-ineligible" />
-            <span className="matrix-legend-label">&lt; min({num.format(data.min_tasks_cap)}, N)</span>
+            <span className="matrix-legend-label">Preliminary · below the ranking threshold</span>
           </span>
           <span className="matrix-legend-item">
             <span className="matrix-swatch-wide-ci" />
@@ -399,7 +399,13 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
             </>
           ) : (
             <div className="matrix-tooltip-grid">
-              <span>Progress</span>
+              {tooltip.cell.observed_mean_reward != null && (
+                <>
+                  <span>Preliminary reward</span>
+                  <strong>{pct1(tooltip.cell.observed_mean_reward)}</strong>
+                </>
+              )}
+              <span>Graded / ranking threshold</span>
               <strong>
                 {num.format(tooltip.cell.graded_tasks)} / {num.format(tooltip.cell.threshold)}
               </strong>
@@ -451,7 +457,14 @@ function AreaSection({ group, visibleTeachers, dark, navigate, onCellEnter, onCe
                   className={`matrix-cell ineligible ${t.retired ? 'retired' : ''}`}
                   onMouseEnter={(e) => onCellEnter(e, row, t, cell, false)}
                   onMouseLeave={onCellLeave}
-                />
+                >
+                  {cell.observed_mean_reward != null && (
+                    <>
+                      <span className="matrix-cell-val">{pct1(cell.observed_mean_reward)}</span>
+                      <span className="matrix-cell-ci">n={num.format(cell.graded_tasks)}</span>
+                    </>
+                  )}
+                </td>
               );
             }
             const wideCi = cell.ci_half != null && cell.ci_half > WIDE_CI_HALF_THRESHOLD;

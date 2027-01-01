@@ -96,6 +96,30 @@ def test_default_eligibility_threshold_is_min_500_or_source_tasks(tmp_path: Path
     assert large["cells"]["glm-5.3-awq-int4"]["mean_reward"] is None
 
 
+def test_preliminary_reward_distinguishes_zero_from_no_grade(tmp_path: Path) -> None:
+    store = _make_store(tmp_path)
+    source = "xlangai/CUA-Gym"
+    teachers = ("deepseek-v4.1-flash-1214", "mistral-5-flash-preview", "inkling-2-small-h100")
+    for teacher in teachers:
+        _insert_shard(store, shard_id=teacher, mode="agentic", teacher=teacher, source=source, n_tasks=32)
+    _insert_rollouts(
+        store,
+        [
+            (f"key:{index}", teacher, "agentic", source, grade)
+            for index, (teacher, grade) in enumerate(zip(teachers, (0.0, 0.7, None), strict=True))
+        ],
+    )
+
+    (row,) = store.get_teacher_matrix()["sources"]
+    zero, positive, missing = (row["cells"][teacher] for teacher in teachers)
+    assert (zero["observed_mean_reward"], zero["graded_tasks"]) == (0.0, 1)
+    assert (positive["observed_mean_reward"], positive["graded_tasks"]) == (0.7, 1)
+    assert (missing["observed_mean_reward"], missing["graded_tasks"]) == (None, 0)
+    assert row["eligible_teachers"] == 0
+    assert row["spread"] is None
+    assert row["best_teachers"] == []
+
+
 def test_eligibility_cap_and_distinct_task_counting(tmp_path: Path) -> None:
     store = _make_store(tmp_path)
     large_src = "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL"
