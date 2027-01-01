@@ -204,7 +204,20 @@ component = DirectDatasetComponent(datasets={"train": train_ds, "validation": va
 config = LmDataConfig(components={"special": component})
 ```
 
-Direct datasets are expected to yield `LmExample` instances that already include any masking/packing behavior.
+Direct datasets yield `levanter.data.text.examples.LmExample` with any masking and packing already applied.
+Use one-dimensional JAX arrays for tokens and loss weights. The loader adds the leading batch dimension.
+Weight `i` scores the prediction of token `i + 1`. The last position has no target.
+
+```python
+import jax.numpy as jnp
+from levanter.data.text.examples import LmExample
+
+example = LmExample.causal(
+    tokens=jnp.array([3, 4, 5, 6]),
+    segment_ids=jnp.array([0, 0, 1, 1]),
+)
+# The two documents contribute one prediction each, with weights [1, 0, 1, 0].
+```
 
 ---
 
