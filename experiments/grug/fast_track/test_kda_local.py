@@ -69,9 +69,9 @@ def _model(**overrides) -> tuple[Mesh, Transformer]:
     return mesh, model
 
 
+# Split all stacks in one trace to avoid compiling a split for each weight.
 @eqx.filter_jit
 def _layers(model):
-    """Split the stacks together instead of compiling splits for individual weights."""
     return model.layers()
 
 
