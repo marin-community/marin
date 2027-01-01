@@ -17,10 +17,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from levanter.data.text.examples import LmExample
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
-from levanter.models.lm_model import LmExample
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 from levanter.testing.devices import use_cpu_devices
 from levanter.testing.helpers import skip_if_no_torch
@@ -911,11 +911,11 @@ def test_binary_snowball_generation_replays_exact_expert_routes(local_gpt2_token
             tokens = hax.named(jnp.asarray(inputs[None]), ("batch", "position"))
             replay = model.prepare_route_replay(jnp.asarray(experts[:, None]), hax.named(valid[None], tokens.axes))
             learner_loss, _ = model.next_token_loss_and_metrics(
-                LmExample(tokens, hax.ones(tokens.axes)), route_replay=replay, reduction=None
+                LmExample(tokens.array, jnp.ones(tokens.array.shape)), route_replay=replay, reduction=None
             )
 
     np.testing.assert_allclose(
-        tensors["choice.0.behavior_logprobs"], -learner_loss.array[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
+        tensors["choice.0.behavior_logprobs"], -learner_loss[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0
     )
     wrong_inputs = inputs.copy()
     wrong_inputs[0] += 1
