@@ -43,6 +43,7 @@ TASK_TYPES = ("clean", "defect")
 PATCH_CHAR_LIMIT = 60_000
 MAX_CRITERIA = 8
 JUDGE_MAX_COMPLETION_TOKENS = 8192
+JUDGE_PARSE_ATTEMPTS = 3
 CONTEXT_FILE = "conversation.json"
 
 INSTRUCTION = (
@@ -140,6 +141,7 @@ def convert_lego_review(row: RawRow, context: ConversionContext) -> TaskSpec | I
             context=CONTEXT_FILE,
             question=QUESTION,
             max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+            parse_attempts=JUDGE_PARSE_ATTEMPTS,
         ),
         (inline_resource(CONTEXT_FILE, json.dumps([event.model_dump(mode="json") for event in events]).encode()),),
         placement=GraderMachine(environment=required_grader_environment(context)),
