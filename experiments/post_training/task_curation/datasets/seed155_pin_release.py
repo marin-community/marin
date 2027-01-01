@@ -12,6 +12,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
@@ -148,6 +149,7 @@ def release(
         repo=repo,
         revision=revision,
         expected_rows=rows,
+        intended_use=IntendedUse.TRAIN,
     )
     info = SourceInfo(
         origin=origin,
