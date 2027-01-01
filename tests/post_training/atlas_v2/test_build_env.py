@@ -143,6 +143,30 @@ def test_clean_room_maps_stage5_backend_gate_exclusions() -> None:
     assert resolve_exclusion_stage("backend-start-failed") == StageName.BUILD_ENV
 
 
+def test_admission_dedups_start_probes_across_per_task_setup_commands() -> None:
+    def task(task_id: str, setup: str) -> TaskSpec:
+        return _task_with_spec(
+            task_id=task_id,
+            task_env={
+                "docker_image": _MATH_TIR_IMAGE,
+                "command_semantics": "linux_process",
+                "required_backend": "daytona",
+                "network": "deny",
+                "setup_commands": [setup],
+            },
+        )
+
+    admission = check_shellbox_admission(
+        [task("first", "printf first > /work/input.txt"), task("second", "printf second > /work/input.txt")]
+    )
+    assert admission.passed is True
+    (target,) = admission.admitted_targets
+    assert target.requirements.setup_commands == ("printf first > /work/input.txt",)
+    assert len(admission.target_digests_by_task["first"]) == 1
+    assert admission.target_digests_by_task["first"] == admission.target_digests_by_task["second"]
+    assert list(admission.target_digests_by_task["first"]) == [target.signature_digest]
+
+
 def test_admission_rejects_local_registry_image_on_arm64_and_admits_daytona() -> None:
     local_pinned = _task_with_spec(
         task_id="math_tir_local",

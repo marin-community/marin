@@ -706,11 +706,15 @@ def check_shellbox_admission(
                     continue
                 assert admitted is not None
                 image = _source_image_identifier(admitted.spec, env_dict)
+                # Per-task setup payloads (for example a task's own staged files) do not make a
+                # distinct start-probe environment: grouping by the full requirements would probe
+                # every task of a source whose setup commands embed per-task content.
+                signature_requirements = admitted.requirements.model_copy(update={"setup_commands": ()})
                 sig_payload = {
                     "backend": admitted.backend.value,
                     "machine_role": machine_role,
                     "image": image,
-                    "requirements": admitted.requirements.model_dump(mode="json"),
+                    "requirements": signature_requirements.model_dump(mode="json"),
                     "cpus": admitted.spec.cpus,
                     "memory_mb": admitted.spec.memory_mb,
                     "storage_mb": admitted.spec.storage_mb,
