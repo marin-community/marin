@@ -46,7 +46,7 @@ from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
 from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.distributed import DistributedConfig
-from levanter.grug.attention import AttentionMask as GrugAttentionMask
+from levanter.grug.attention import AttentionMask as GrugAttentionMask, attention
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
@@ -63,6 +63,7 @@ from levanter.models.snowball import (
     DenseMLP,
     GatedNorm,
     GrugMoeHfConfig,
+    SnowballAttention,
     SnowballConfig,
     SnowballLMHeadModel,
     SnowballMoEMLP,
@@ -449,6 +450,21 @@ def test_hf_reload_keeps_router_and_projection_settings():
     restored = preserve_hf_runtime_settings(reloaded, requested)
     assert restored.router_combine_fp32
     assert restored.projection_implementation == "fixed_schedule"
+
+
+def test_replacing_attention_config_switches_loaded_backend():
+    # The backend parity job swaps the attention implementation without reloading the checkpoint.
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        cfg = _tiny_config()
+        layer = SnowballAttention.init(cfg, key=random.key(3))
+        swapped = replace(layer, cfg=replace(cfg, attention_implementation="torch_order"))
+        q = _bf16(random.key(4), (1, 8, 4, 12), 1.0)
+        k = _bf16(random.key(5), (1, 8, 2, 12), 1.0)
+        v = _bf16(random.key(6), (1, 8, 2, 12), 1.0)
+        mask = GrugAttentionMask.causal()
+        expected = attention(q, k, v, mask, implementation="torch_order")
+        assert not np.array_equal(layer.attend(q, k, v, mask), expected)
+        np.testing.assert_array_equal(swapped.attend(q, k, v, mask), expected)
 
 
 def test_snowball_fp32_activations_is_a_runtime_setting():

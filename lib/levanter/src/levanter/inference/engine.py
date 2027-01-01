@@ -937,7 +937,7 @@ class InferenceEngine:
 
         assert config.max_pages is not None
 
-        if isinstance(model, SnowballLMHeadModel) and model.config.replay_precision == "zero_kl":
+        if isinstance(model, SnowballLMHeadModel) and model.config.strict_replay:
             schedule = FixedScheduleSpec()
             if (config.max_seqs, config.max_seq_len, config.page_size, config.max_pages) != (
                 schedule.max_num_seqs,

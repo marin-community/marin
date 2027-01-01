@@ -13,7 +13,6 @@ from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 from levanter.grug.attention import AttentionMask
 from levanter.models.snowball import (
     SnowballConfig,
-    _fixed_shared_attention,
     _fixed_shared_attention_forward,
     _fixed_shared_attention_with_vjp_bwd,
 )
@@ -32,7 +31,7 @@ def _config() -> SnowballConfig:
         num_kv_heads=1,
         head_dim=128,
         max_seq_len=256,
-        shared_attention_implementation="fixed_schedule",
+        attention_implementation="fixed_schedule",
     )
 
 
@@ -158,8 +157,10 @@ def test_fixed_schedule_compiled_adapter_preserves_primal_and_gradients_on_tpu_v
     with jax.set_mesh(mesh), jax.default_matmul_precision("highest"):
         q, k, v, cotangent = (jax.device_put(value, sharding) for value in _fixture(jnp.float32))
 
+        attend = cfg.init_attention_backend()
+
         def objective(q_: jax.Array, k_: jax.Array, v_: jax.Array) -> tuple[jax.Array, jax.Array]:
-            output = _fixed_shared_attention(q_, k_, v_, mask, cfg=cfg)
+            output = attend(q_, k_, v_, mask)
             return jnp.sum(output * cotangent), output
 
         differentiated = jax.checkpoint(objective) if checkpoint else objective

@@ -184,6 +184,12 @@ paths use fixed projections, attention, RMSNorm and expert dispatch. The
 layer scans use `highest` precision for native matmuls. The fixed attention
 and projection kernels set their own dot precision.
 
+`attention_implementation="fixed_schedule"` selects the same attention
+backend for full and paged calls. The strict profile also sets the projections,
+normalization and routing it needs. Loading the configuration leaves JAX
+uninitialized. Building a block resolves its kernels, and replacing the
+block's configuration reselects them without changing the weights.
+
 The fixture uses four data shards, four slots of 256 tokens, eight replicated
 128-token BF16 KV pages, and FP32 weights and activations. The regression
 compares all 32 sampled-token log probabilities bitwise at one model snapshot
