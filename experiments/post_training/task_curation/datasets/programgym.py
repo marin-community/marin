@@ -31,10 +31,12 @@ import io
 import re
 import tarfile
 import tomllib
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+import httpx
 import tomlkit
 from shellbox.image import InlineFile, TaskResource
 from shellbox.machine import NetworkPolicy
@@ -71,6 +73,8 @@ VERIFIER_OVERLAY_SCRIPT = "programgym-verifier-setup.sh"
 V_FOVERLAY_SETUP = f"sh {VERIFIER_SETUP_ROOT}/{VERIFIER_OVERLAY_SCRIPT}"
 V_WORKSPACE_WRITABLE = "chmod -R u+w /workspace 2>/dev/null || true"
 """Go writes its module cache 0555; the captured submission must be able to replace those files."""
+DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
+"""Why a package whose own download URL is gone is deferred: it cannot set up at all."""
 SIZE_FIELDS = ("cpus", "memory_mb", "storage_mb")
 
 
@@ -101,6 +105,33 @@ def _offline_network(config: dict[str, Any]) -> str | None:
         _offline_section((config.get("verifier") or {}).get("environment"), "verifier.environment"),
     )
     return next((reason for reason in reasons if reason is not None), None)
+
+
+DOWNLOAD_URL = re.compile(r"https?://[^\s'\"<>]+")
+GONE_STATUS_CODES = frozenset({404, 410})
+"""A URL the upstream now answers as gone; a transient error is not a source defect."""
+
+
+@cache
+def url_is_gone(url: str) -> bool:
+    """Whether the upstream answers this URL as gone, so a package that fetches it cannot set up."""
+    try:
+        response = httpx.head(url, timeout=10.0, follow_redirects=True)
+    except httpx.HTTPError:
+        return False
+    return response.status_code in GONE_STATUS_CODES
+
+
+def gone_download_url(directory: Path) -> str | None:
+    """The first URL a package's own download script fetches that the upstream no longer serves."""
+    for relative in ("environment/download.sh", "tests/download.sh"):
+        script = directory / relative
+        if not script.is_file():
+            continue
+        for url in DOWNLOAD_URL.findall(script.read_text(encoding="utf-8", errors="replace")):
+            if url_is_gone(url):
+                return url
+    return None
 
 
 APT_PIN = re.compile(r"(?<![\w.+-])([A-Za-z0-9][A-Za-z0-9.+-]*)=([0-9][^\s'\"]*)(?=[\s'\"\\]|$)")
@@ -248,6 +279,9 @@ def lower_package(directory: Path, row: RawRow, *, blobs: BlobPublisher | None =
     except ValueError as error:
         return unsupported(ALLOWLIST_REASON, f"{row.id}: {error}")
     relax_apt_pins(directory)
+    gone = gone_download_url(directory)
+    if gone is not None:
+        return unsupported(DEPENDENCY_UNAVAILABLE, f"{row.id}: {gone} is gone")
     task = harbor_cohorts.lower_overlay_package(directory, row, blobs=blobs)
     if isinstance(task, ImportRejection) or task.environment_requirements.docker_build is not None:
         return task

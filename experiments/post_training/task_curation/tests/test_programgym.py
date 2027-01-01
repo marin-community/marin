@@ -177,3 +177,24 @@ def test_convert_relaxes_the_exact_debian_revisions_the_package_pins():
     assert "ca-certificates=20250419~deb12u1" not in script
     assert "ca-certificates " in script
     assert 'Dpkg::Options::="--force-confold"' in script
+
+
+def test_convert_defers_a_package_whose_own_download_url_is_gone(monkeypatch):
+    script = "#!/bin/sh\ncurl -fsSL https://example.invalid/gone.tar.gz -o /tmp/gone.tar.gz\n"
+    files = {**PACKAGE, "environment/download.sh": script, "tests/download.sh": script}
+    monkeypatch.setattr(programgym, "url_is_gone", lambda url: url == "https://example.invalid/gone.tar.gz")
+
+    result = programgym.convert(_row(files), ConversionContext({}, None))
+
+    assert isinstance(result, ImportRejection)
+    assert result.kind == ImportFailureKind.UNSUPPORTED
+    assert result.reason == programgym.DEPENDENCY_UNAVAILABLE
+    assert "gone.tar.gz" in result.detail
+
+
+def test_convert_keeps_a_package_whose_download_url_answers(monkeypatch):
+    script = "#!/bin/sh\ncurl -fsSL https://example.test/live.tar.gz -o /tmp/live.tar.gz\n"
+    files = {**PACKAGE, "environment/download.sh": script, "tests/download.sh": script}
+    monkeypatch.setattr(programgym, "url_is_gone", lambda url: False)
+
+    assert isinstance(programgym.convert(_row(files), ConversionContext({}, None)), TaskSpec)
