@@ -49,7 +49,7 @@ Create a run manifest before calling an agent. Record:
 - output URIs, canonical SHA-256 hashes, and retention policy. Canonical JSON uses UTF-8, sorted keys, compact
   separators, and one trailing newline.
 
-The [evaluation policy](https://github.com/marin-community/marin/issues/9193) permits inspection of in-distribution
+The [evaluation policy governance](../../../docs/evaluations/governance.md) permits inspection of in-distribution
 evaluation questions as held-out coverage probes. The manifest lists their IDs and hashes, but only the holistic
 reviewer receives their model-visible instructions. Neither generator receives a paraphrase or other content derived
 from those questions, and no role sees answers, teacher rollouts, or verifier internals. For out-of-distribution

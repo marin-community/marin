@@ -14,8 +14,9 @@ Before launching:
 - Local execution needs prepared images and working bubblewrap namespaces. Shellbox
   also needs a writable part of the worker's cgroup v2 tree to contain task processes.
   Launcher preflight cannot check that permission on a remote worker.
-- BixBench and BFCL standalone Pi policies need prepared Pi images. Changed benchmark
-  policies need a new approved cohort version. See [verified cohorts](https://github.com/marin-community/marin/blob/main/eval_policy/README.md).
+- BixBench and BFCL standalone Pi policies need prepared Pi images. Canonical
+  evaluation policies are declared under `experiments/evaluation/policy/`; see
+  [evaluation policies](evaluations/index.md).
   Historical tasks that install Pi at runtime fail preflight.
 - Use a new results root if the old root has no recorded evaluator identity.
 
@@ -389,8 +390,9 @@ invalidate reuse. A missing source-tree hash prevents reuse. The runtime lock is
 `vendor/harbor/uv.lock`. See the [vendor guide](https://github.com/marin-community/marin/blob/main/vendor/harbor/README.md)
 for direct CLI use and maintenance.
 
-Verified cohort labels fix parsed benchmark policies. To approve a changed policy, add
-a new cohort version and its source digests as described in the
-[cohort guide](https://github.com/marin-community/marin/blob/main/eval_policy/README.md).
-Harbor runtime identity comes from the recorded Marin artifact checkout. A shared cohort
-label alone does not establish identical runtime behavior across checkouts.
+Canonical evaluation policies are defined in code under `experiments/evaluation/policy/`
+and pinned at release time through annotated Git tags and immutable release manifests; see
+[evaluation policies](evaluations/index.md) and
+[eval policy](explanations/eval-policy.md). Harbor runtime identity comes from the recorded
+Marin artifact checkout, so a shared version label alone does not establish identical runtime
+behavior across checkouts.

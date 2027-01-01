@@ -421,7 +421,7 @@ def build_evaluation_batch(
         raise ValueError("--task-evidence applies only to curated evaluations")
     if spec.version in RUNTIME_COMMITS and has_curated_definitions:
         raise ValueError(
-            f"{spec.version} requires its historical Evalchemy checkout; curated runs need a new cohort label"
+            f"{spec.version} requires its historical Evalchemy checkout; curated runs need a new policy version"
         )
     if has_curated_definitions:
         model = pinned_model(model)

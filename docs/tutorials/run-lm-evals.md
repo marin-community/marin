@@ -228,9 +228,12 @@ headline accuracy. Protocol context policies still determine eligibility. Model 
 arguments provide defaults; benchmark arguments take precedence. A benchmark that
 turns thinking off can use the model's `thinking_off_template_kwargs` translation.
 
-Historical verified Evalchemy cohort labels require their recorded historical
-checkout. Curated runs need a new cohort label; they do not attest equivalence to a
-historical evaluator.
+Canonical evaluation policies are defined under `experiments/evaluation/policy/`
+and launched with `experiments.evaluation.cli policy`; see
+[evaluation policies](../evaluations/index.md) and
+[eval policy](../explanations/eval-policy.md). Historical verified Evalchemy
+policy versions require their recorded historical checkout; curated runs need a
+new policy version and do not attest equivalence to a historical evaluator.
 
 ## Daytona and verifier credentials
 
