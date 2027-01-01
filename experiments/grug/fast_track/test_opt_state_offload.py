@@ -33,6 +33,9 @@ mesh = Mesh(np.array(jax.devices(), dtype=object).reshape((1, 2, 2, 1)), ("repli
 
 cfg = t._config(scan_layers=True)
 optimizer = GrugMoeMuonHConfig(learning_rate=0.02, adam_lr=0.01, warmup=0.0).build(STEPS)
+# Each placement brings its state to device before calling the same update.
+# Reuse that trace inside the three independently compiled, donated steps.
+optimizer = optimizer._replace(update=jax.jit(optimizer.update, inline=True))
 mp = jmp.get_policy("params=float32,compute=float32,output=float32")
 modes = (OptStateOffload.ALL, OptStateOffload.NONE, OptStateOffload.EXPERT_DOWN)
 

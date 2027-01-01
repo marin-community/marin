@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.sharding import AxisType, Mesh, set_mesh
 
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.grug.moe_hero_ep import model
 
 
@@ -54,7 +55,7 @@ def test_fused_gated_norm_matches_the_reference_logits_and_parameter_gradients()
         loss = lambda t: jnp.sum(t.logits(tokens) * cotangent)  # noqa: E731
         return eqx.filter_jit(eqx.filter_value_and_grad(loss))(transformer)
 
-    with set_mesh(mesh), jax.default_matmul_precision("highest"):
+    with set_mesh(mesh), jax.default_matmul_precision("highest"), fast_cpu_compile():
         want_loss, want_grads = loss_and_grads(base)
         fused = dataclasses.replace(base, gated_norm_implementation=model.GatedNormImplementation.FUSED)
         got_loss, got_grads = loss_and_grads(fused)

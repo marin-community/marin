@@ -18,6 +18,7 @@ from levanter.kernels.pallas.parallax.pallas_gpu import softmax_forward
 
 import experiments.grug.fast_track.test_kda_local as t
 from experiments.grug.fast_track.model import InklingRelPos, LocalMixer
+from experiments.grug.fast_track.testing import fast_cpu_compile
 
 _B, _S, _D, _HQ, _HKV, _HEAD = 2, 384, 32, 4, 2, 16
 _WINDOW, _EXTENT, _REL_DIM = 256, 128, 4
@@ -136,7 +137,7 @@ def test_model_with_gqa_inkling_on_every_layer_is_causal(overrides):
     tokens = jax.random.randint(jax.random.PRNGKey(1), (2, seq), 0, t._VOCAB)
     cut = 150
     changed = tokens.at[:, cut + 1 :].set((tokens[:, cut + 1 :] + 7) % t._VOCAB)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         logits_fn = eqx.filter_jit(lambda m, x: m.logits(x))
         logits, logits_changed = logits_fn(model, tokens), logits_fn(model, changed)
     np.testing.assert_allclose(np.asarray(logits_changed[:, : cut + 1]), np.asarray(logits[:, : cut + 1]), atol=1e-6)
@@ -153,7 +154,7 @@ def test_layer_carry_offload_keeps_the_loss_and_gradients():
     for offload in (False, True):
         mesh, model = t._model(layer_carry_offload=offload, **overrides)
         loss_fn = eqx.filter_value_and_grad(lambda m, x: m.next_token_loss(x, jnp.ones(x.shape, jnp.float32)))
-        with jax.set_mesh(mesh):
+        with jax.set_mesh(mesh), fast_cpu_compile():
             loss, grads = eqx.filter_jit(loss_fn)(model, tokens)
         results.append((float(loss), [np.asarray(g) for g in jax.tree.leaves(eqx.filter(grads, eqx.is_inexact_array))]))
     (loss, grads), (offload_loss, offload_grads) = results

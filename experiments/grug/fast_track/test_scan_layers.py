@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 import experiments.grug.fast_track.test_kda_local as t
-from experiments.grug.fast_track.testing import fast_cpu_compile
+from experiments.grug.fast_track.testing import cpu_case_pool, fast_cpu_compile
 
 
 # The scan variants share unrolled and float64 references. Define the JIT once per worker.
@@ -53,55 +53,21 @@ def _per_layer_leaves(grads):
     return layers + jax.tree.leaves(eqx.filter(rest, eqx.is_inexact_array))
 
 
-@pytest.mark.timeout(400)
-@pytest.mark.parametrize("fused_source_grads", [False, True])
-def test_static_boundaries_match_the_traced_boundaries(fused_source_grads):
-    # Blocks of 6 layers in units of 4: the traced boundary falls in different unit layers from unit to unit; the
-    # static schedule scans 12-layer units instead, so the boundaries sit at unit layers 0 and 6 in every unit.
-    overrides = dict(
-        num_layers=24, attn_res_num_blocks=4, scan_layers=True, attn_res_fused_source_grads=fused_source_grads
-    )
-    loss, grads, metrics = _loss_grads_metrics(**overrides)
-    static_loss, static_grads, static_metrics = _loss_grads_metrics(attn_res_static_boundaries=True, **overrides)
-    _, exact_grads, _ = _loss_grads_metrics(
-        jnp.float64, num_layers=24, attn_res_num_blocks=4, scan_layers=True, attn_res_static_boundaries=True
-    )
-    np.testing.assert_allclose(static_loss, loss, rtol=1e-6)
-    # XLA fuses the two programs differently, so float32 gradients are compared by their error against float64.
-    for traced, static, exact in zip(grads, static_grads, exact_grads, strict=True):
-        traced_err = np.max(np.abs(traced - exact))
-        assert np.max(np.abs(static - exact)) <= 2 * traced_err + 1e-6 * np.max(np.abs(exact)) + 1e-12
-    gate_logs = sorted(k for k in metrics if k.startswith("train/attn_res/w_g"))
-    assert gate_logs
-    for key in gate_logs:
-        np.testing.assert_allclose(np.asarray(static_metrics[key]), np.asarray(metrics[key]), rtol=1e-5, atol=1e-7)
+@pytest.fixture(scope="session")
+def loss_grads_metrics(request):
+    """Keep the one-device mesh and share the CPU runtime with the expert-parallel tests."""
+    if jax.default_backend() != "cpu":
+        return _loss_grads_metrics
+
+    worker = cpu_case_pool(request.session)
+
+    def compute(dtype=jnp.float32, **overrides):
+        return worker.submit(_loss_grads_metrics, dtype, **overrides).result()
+
+    return compute
 
 
-@pytest.mark.timeout(600)
-def test_split_backward_with_static_boundaries_matches_the_joint_scan():
-    # 12-layer units (blocks of 6), every unit position split.
-    overrides = dict(
-        num_layers=24,
-        attn_res_num_blocks=4,
-        scan_layers=True,
-        attn_res_static_boundaries=True,
-        attn_res_fused_source_grads=True,
-        scan_save_routed_output=True,
-        scan_offload_partials=True,
-    )
-    loss, grads, _ = _loss_grads_metrics(**overrides)
-    split_loss, split_grads, _ = _loss_grads_metrics(scan_split_backward_layers=tuple(range(12)), **overrides)
-    _, exact_grads, _ = _loss_grads_metrics(
-        jnp.float64, num_layers=24, attn_res_num_blocks=4, scan_layers=True, attn_res_static_boundaries=True
-    )
-    assert split_loss == loss
-    # 24 layers of float32 rounding: compared by their error against float64 (a dropped cotangent path is O(1)).
-    for joint, planned, exact in zip(grads, split_grads, exact_grads, strict=True):
-        joint_err = np.max(np.abs(joint - exact))
-        assert np.max(np.abs(planned - exact)) <= 2 * joint_err + 1e-6 * np.max(np.abs(exact)) + 1e-12
-
-
-# Keep both phases of each layout adjacent so a worker can reuse the unrolled references.
+# Keep the two phases adjacent so the same worker can reuse both unrolled references.
 @pytest.mark.parametrize("two_phase", [False, True])
 @pytest.mark.parametrize(
     "overrides",
@@ -126,12 +92,10 @@ def test_split_backward_with_static_boundaries_matches_the_joint_scan():
     ],
 )
 @pytest.mark.timeout(240)  # three compiles per case: float32 unrolled and scanned, float64 unrolled
-def test_scanned_layers_match_the_unrolled_loop(overrides, two_phase):
-    loss, grads, metrics = _loss_grads_metrics(**overrides)
-    scan_loss, scan_grads, scan_metrics = _loss_grads_metrics(
-        scan_layers=True, attn_res_two_phase=two_phase, **overrides
-    )
-    _, exact_grads, _ = _loss_grads_metrics(jnp.float64, **overrides)
+def test_scanned_layers_match_the_unrolled_loop(overrides, two_phase, loss_grads_metrics):
+    loss, grads, metrics = loss_grads_metrics(**overrides)
+    scan_loss, scan_grads, scan_metrics = loss_grads_metrics(scan_layers=True, attn_res_two_phase=two_phase, **overrides)
+    _, exact_grads, _ = loss_grads_metrics(jnp.float64, **overrides)
     np.testing.assert_allclose(scan_loss, loss, rtol=1e-6)
     # The scan accumulates the source cotangents in a different order, so its float32 gradients are not the
     # unrolled loop's bit for bit; they must be as close to the float64 gradients as the unrolled loop's are.
@@ -145,10 +109,20 @@ def test_scanned_layers_match_the_unrolled_loop(overrides, two_phase):
 
 
 @pytest.mark.timeout(240)
-def test_prefetched_partials_match_the_unprefetched_scan():
+def test_released_weight_grads_match_the_barriered_scan(loss_grads_metrics):
     overrides = dict(num_layers=10, attn_res_num_blocks=3, latent_out_full_layers=(9,), scan_layers=True)
-    loss, grads, _ = _loss_grads_metrics(scan_offload_partials=True, **overrides)
-    prefetched_loss, prefetched_grads, _ = _loss_grads_metrics(
+    loss, grads, _ = loss_grads_metrics(**overrides)
+    released_loss, released_grads, _ = loss_grads_metrics(scan_release_weight_grads=True, **overrides)
+    assert released_loss == loss
+    for want, got in zip(grads, released_grads, strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.timeout(240)
+def test_prefetched_partials_match_the_unprefetched_scan(loss_grads_metrics):
+    overrides = dict(num_layers=10, attn_res_num_blocks=3, latent_out_full_layers=(9,), scan_layers=True)
+    loss, grads, _ = loss_grads_metrics(scan_offload_partials=True, **overrides)
+    prefetched_loss, prefetched_grads, _ = loss_grads_metrics(
         scan_offload_partials=True, scan_prefetch_partials=True, **overrides
     )
     assert prefetched_loss == loss
@@ -157,22 +131,12 @@ def test_prefetched_partials_match_the_unprefetched_scan():
 
 
 @pytest.mark.timeout(240)
-def test_device_sources_match_the_offloaded_scan():
+def test_device_sources_match_the_offloaded_scan(loss_grads_metrics):
     overrides = dict(num_layers=10, attn_res_num_blocks=3, latent_out_full_layers=(9,), scan_layers=True)
-    loss, grads, _ = _loss_grads_metrics(scan_offload_partials=True, **overrides)
-    device_loss, device_grads, _ = _loss_grads_metrics(scan_offload_partials=True, scan_device_sources=True, **overrides)
+    loss, grads, _ = loss_grads_metrics(scan_offload_partials=True, **overrides)
+    device_loss, device_grads, _ = loss_grads_metrics(scan_offload_partials=True, scan_device_sources=True, **overrides)
     assert device_loss == loss
     for want, got in zip(grads, device_grads, strict=True):
-        np.testing.assert_array_equal(got, want)
-
-
-@pytest.mark.timeout(240)
-def test_released_weight_grads_match_the_barriered_scan():
-    overrides = dict(num_layers=10, attn_res_num_blocks=3, latent_out_full_layers=(9,), scan_layers=True)
-    loss, grads, _ = _loss_grads_metrics(**overrides)
-    released_loss, released_grads, _ = _loss_grads_metrics(scan_release_weight_grads=True, **overrides)
-    assert released_loss == loss
-    for want, got in zip(grads, released_grads, strict=True):
         np.testing.assert_array_equal(got, want)
 
 
@@ -195,10 +159,10 @@ def test_released_weight_grads_match_the_barriered_scan():
         ),
     ],
 )
-def test_split_backward_matches_the_joint_scan(split, extra):
+def test_split_backward_matches_the_joint_scan(split, extra, loss_grads_metrics):
     overrides = dict(attn_res_num_blocks=3, scan_layers=True, **extra)
-    loss, grads, _ = _loss_grads_metrics(scan_offload_partials=True, **overrides)
-    split_loss, split_grads, _ = _loss_grads_metrics(
+    loss, grads, _ = loss_grads_metrics(scan_offload_partials=True, **overrides)
+    split_loss, split_grads, _ = loss_grads_metrics(
         scan_offload_partials=True, scan_split_backward_layers=split, **overrides
     )
     # The forward is the joint scan's, op for op.
@@ -208,3 +172,52 @@ def test_split_backward_matches_the_joint_scan(split, extra):
     # a dropped cotangent path is O(1)).
     for joint, planned in zip(grads, split_grads, strict=True):
         assert np.max(np.abs(planned - joint)) <= 1e-5 * np.max(np.abs(joint)) + 1e-12
+
+
+# Keep all three 24-layer cases together. They share the same float64 reference.
+@pytest.mark.timeout(400)
+@pytest.mark.parametrize("fused_source_grads", [False, True])
+def test_static_boundaries_match_the_traced_boundaries(fused_source_grads, loss_grads_metrics):
+    # Blocks of 6 layers in units of 4: the traced boundary falls in different unit layers from unit to unit; the
+    # static schedule scans 12-layer units instead, so the boundaries sit at unit layers 0 and 6 in every unit.
+    overrides = dict(
+        num_layers=24, attn_res_num_blocks=4, scan_layers=True, attn_res_fused_source_grads=fused_source_grads
+    )
+    loss, grads, metrics = loss_grads_metrics(**overrides)
+    static_loss, static_grads, static_metrics = loss_grads_metrics(attn_res_static_boundaries=True, **overrides)
+    _, exact_grads, _ = loss_grads_metrics(
+        jnp.float64, num_layers=24, attn_res_num_blocks=4, scan_layers=True, attn_res_static_boundaries=True
+    )
+    np.testing.assert_allclose(static_loss, loss, rtol=1e-6)
+    # XLA fuses the two programs differently, so float32 gradients are compared by their error against float64.
+    for traced, static, exact in zip(grads, static_grads, exact_grads, strict=True):
+        traced_err = np.max(np.abs(traced - exact))
+        assert np.max(np.abs(static - exact)) <= 2 * traced_err + 1e-6 * np.max(np.abs(exact)) + 1e-12
+    gate_logs = sorted(k for k in metrics if k.startswith("train/attn_res/w_g"))
+    assert gate_logs
+    for key in gate_logs:
+        np.testing.assert_allclose(np.asarray(static_metrics[key]), np.asarray(metrics[key]), rtol=1e-5, atol=1e-7)
+
+
+@pytest.mark.timeout(600)
+def test_split_backward_with_static_boundaries_matches_the_joint_scan(loss_grads_metrics):
+    # 12-layer units (blocks of 6), every unit position split.
+    overrides = dict(
+        num_layers=24,
+        attn_res_num_blocks=4,
+        scan_layers=True,
+        attn_res_static_boundaries=True,
+        attn_res_fused_source_grads=True,
+        scan_save_routed_output=True,
+        scan_offload_partials=True,
+    )
+    loss, grads, _ = loss_grads_metrics(**overrides)
+    split_loss, split_grads, _ = loss_grads_metrics(scan_split_backward_layers=tuple(range(12)), **overrides)
+    _, exact_grads, _ = loss_grads_metrics(
+        jnp.float64, num_layers=24, attn_res_num_blocks=4, scan_layers=True, attn_res_static_boundaries=True
+    )
+    assert split_loss == loss
+    # 24 layers of float32 rounding: compared by their error against float64 (a dropped cotangent path is O(1)).
+    for joint, planned, exact in zip(grads, split_grads, exact_grads, strict=True):
+        joint_err = np.max(np.abs(joint - exact))
+        assert np.max(np.abs(planned - exact)) <= 2 * joint_err + 1e-6 * np.max(np.abs(exact)) + 1e-12

@@ -22,6 +22,8 @@ _HIDDEN, _LATENT = 32, 16
 def _two_steps(config: GrugMoeMuonHConfig, params):
     """The second step's updates after two independent random gradients."""
     opt = config.build(10)
+    # Trace the same optimizer update once for both sets of gradients.
+    update = jax.jit(opt.update)
 
     # Generate gradients outside the optimizer trace so repeated leaf shapes
     # share the random sampler instead of compiling it for every parameter.
@@ -38,8 +40,8 @@ def _two_steps(config: GrugMoeMuonHConfig, params):
         # Replicated leaves: the tiny test model's layouts are ambiguous for the stacked Newton-Schulz contraction.
         params = jax.tree.map(lambda p: reshard(p, P(*(None,) * p.ndim)), params)
         state = opt.init(params)
-        _, state = opt.update(first, state, params)
-        updates, _ = opt.update(second, state, params)
+        _, state = update(first, state, params)
+        updates, _ = update(second, state, params)
         return updates
 
     return run(params, gradients(keys[::2]), gradients(keys[1::2]))

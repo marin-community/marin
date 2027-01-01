@@ -19,7 +19,7 @@ import pytest
 from jax.sharding import AxisType, Mesh
 
 from experiments.grug.fast_track.model import Fp8Recipe, GrugModelConfig, MoeDispatch, SharedExpertPlacement, Transformer
-from experiments.grug.fast_track.testing import cpu_case_pool, run_case
+from experiments.grug.fast_track.testing import cpu_case_pool, expert_loss_and_grads, run_case
 
 _UNGATED = dict(moe_ungated_relu2=True, moe_ungated_kernel=True, shared_ungated_relu2=True)
 # The bridge's layer stack: the plain-sum AttnRes scan with the routed output saved for the backward.
@@ -100,18 +100,9 @@ def _run_case(case: str, out_path: str) -> None:
         model = jax.tree.map(lambda a: a.astype(dtype) if eqx.is_inexact_array(a) else a, model)
         tokens = jax.random.randint(jax.random.PRNGKey(1), (2 * len(devices), cfg.max_seq_len), 0, cfg.vocab_size)
 
-        def loss_fn(m, x):
-            return m.next_token_loss(x, jnp.ones(x.shape, dtype))
-
-        loss, grads = eqx.filter_jit(eqx.filter_value_and_grad(loss_fn))(model, tokens)
+        loss, grads = expert_loss_and_grads(model, tokens, dtype)
     leaves = [np.asarray(g, np.float32) for g in jax.tree.leaves(eqx.filter(grads, eqx.is_inexact_array))]
     np.savez(out_path, loss=np.float64(loss), **{f"g{i}": g for i, g in enumerate(leaves)})
-
-
-@pytest.fixture(scope="module")
-def cpu_worker():
-    with cpu_case_pool() as worker:
-        yield worker
 
 
 def _case(case: str, tmp_path, worker=None) -> tuple[float, list[np.ndarray]]:
@@ -140,11 +131,11 @@ def _assert_close(case: str, reference: str, tmp_path, rtol: float, grad_rtol: f
         ("scan_hero", "scan_fused"),
     ],
 )
-def test_hero_dispatch_matches_fast_track_moe(case, reference, tmp_path, cpu_worker):
+def test_hero_dispatch_matches_fast_track_moe(case, reference, tmp_path, request):
     if _on_gpu():
         pytest.skip("float32 CPU value test; the GPU checks are the two tests below")
     # float32 on CPU: the two blocks differ only in summation order.
-    _assert_close(case, reference, tmp_path, rtol=1e-6, grad_rtol=1e-5, worker=cpu_worker)
+    _assert_close(case, reference, tmp_path, rtol=1e-6, grad_rtol=1e-5, worker=cpu_case_pool(request.session))
 
 
 def _require_sm100_gpus():

@@ -25,7 +25,7 @@ from experiments.grug.fast_track.model import (
     SharedExpertPlacement,
     Transformer,
 )
-from experiments.grug.fast_track.testing import cpu_case_pool, run_case
+from experiments.grug.fast_track.testing import cpu_case_pool, expert_loss_and_grads, run_case
 
 _UNGATED = dict(moe_ungated_relu2=True, moe_ungated_kernel=True, shared_ungated_relu2=True)
 # The S4 bridge's layer stack: the plain-sum AttnRes scan with the routed output saved for the backward.
@@ -119,20 +119,11 @@ def _run_case(case: str, out_path: str) -> None:
         model = jax.tree.map(lambda a: a.astype(dtype) if eqx.is_inexact_array(a) else a, model)
         tokens = jax.random.randint(jax.random.PRNGKey(1), (2 * len(devices), cfg.max_seq_len), 0, cfg.vocab_size)
 
-        def loss_fn(m, x):
-            return m.next_token_loss(x, jnp.ones(x.shape, dtype))
-
-        loss, grads = eqx.filter_jit(eqx.filter_value_and_grad(loss_fn))(model, tokens)
+        loss, grads = expert_loss_and_grads(model, tokens, dtype)
     params = jax.tree_util.tree_flatten_with_path(eqx.filter(model, eqx.is_inexact_array))[0]
     layout = np.array([f"{jax.tree_util.keystr(path)}:{tuple(leaf.shape)}" for path, leaf in params])
     leaves = [np.asarray(g, np.float32) for g in jax.tree.leaves(eqx.filter(grads, eqx.is_inexact_array))]
     np.savez(out_path, loss=np.float64(loss), layout=layout, **{f"g{i}": g for i, g in enumerate(leaves)})
-
-
-@pytest.fixture(scope="module")
-def cpu_worker():
-    with cpu_case_pool() as worker:
-        yield worker
 
 
 def _case(case: str, tmp_path, worker=None) -> tuple[float, list[str], list[np.ndarray]]:
@@ -162,10 +153,10 @@ def _assert_close(stack: str, tmp_path, rtol: float, grad_rtol: float, worker=No
 
 @pytest.mark.timeout(900)
 @pytest.mark.parametrize("stack", ["plain", "scan", "blocks"])
-def test_fused_gated_norm_matches_reference_on_cpu(stack, tmp_path, cpu_worker):
+def test_fused_gated_norm_matches_reference_on_cpu(stack, tmp_path, request):
     if _on_gpu():
         pytest.skip("float32 CPU check")
-    _assert_close(stack, tmp_path, rtol=1e-6, grad_rtol=1e-4, worker=cpu_worker)
+    _assert_close(stack, tmp_path, rtol=1e-6, grad_rtol=1e-4, worker=cpu_case_pool(request.session))
 
 
 def _global_error(grads: list[np.ndarray], anchor: list[np.ndarray]) -> float:

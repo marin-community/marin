@@ -108,6 +108,7 @@ for (path, grad), ref in zip(flat, reference, strict=True):
 def test_ragged_moe_block_matches_pooled_wave_on_ungated_relu2_latent_experts():
     env = os.environ.copy()
     env["JAX_PLATFORMS"] = "cpu"
+    env["JAX_DISABLE_MOST_OPTIMIZATIONS"] = "1"
     env["XLA_FLAGS"] = "--xla_force_host_platform_device_count=8"
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(_SCRIPT)], env=env, text=True, capture_output=True, check=False
