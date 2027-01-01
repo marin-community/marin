@@ -1215,6 +1215,13 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
 
         return dataclasses.replace(self, **replacements)  # type: ignore
 
+    def for_export(self, *, reference_checkpoint: RepoRef | None) -> "HfLmCheckpointConverter":
+        """Resolve the tokenizer before training and select the source of export metadata."""
+        tokenizer = _coerce_to_hf_tokenizer(self.tokenizer)
+        if tokenizer.get_vocab() != self.tokenizer.get_vocab():
+            raise ValueError("HF export requires the same token IDs as the training tokenizer.")
+        return dataclasses.replace(self, reference_checkpoint=reference_checkpoint, tokenizer=tokenizer)
+
     def with_tokenizer_padded_to_match_model(
         self, ref: Optional[Union[str, RepoRef]] = None
     ) -> "HfLmCheckpointConverter":
