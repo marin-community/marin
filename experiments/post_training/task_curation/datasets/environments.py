@@ -179,7 +179,7 @@ NETLIST_APT = (
     "yosys",
     "z3",
 )
-CHIP_SYNTHESIS_ENVIRONMENT = Environment(
+CHIP_SYNTHESIS_BUILD_ENVIRONMENT = Environment(
     requirements=(
         # SBY is a Python driver for Yosys' SMT flow and imports click, which no apt package pins.
         "click==8.1.8",
@@ -189,7 +189,7 @@ CHIP_SYNTHESIS_ENVIRONMENT = Environment(
     apt=NETLIST_APT,
     dockerfile=CHIP_FRAGMENTS / "synthesis.Dockerfile",
 )
-"""Chip-design tiers (a) and (b): prove a formal property or an equivalence with SBY over Yosys."""
+"""Chip-design tiers (a) and (b) build recipe: prove a formal property or an equivalence with SBY over Yosys."""
 
 LAYOUT_APT = (
     # OpenROAD's build, the kit's layout, extraction and LVS steps, and the analog simulator. Debian
@@ -213,14 +213,27 @@ LAYOUT_APT = (
     "unzip",
     "zlib1g-dev",
 )
-CHIP_LAYOUT_ENVIRONMENT = Environment(
+CHIP_LAYOUT_BUILD_ENVIRONMENT = Environment(
     requirements=SCIENTIFIC_STACK,
     apt=(*NETLIST_APT, *LAYOUT_APT),
     dockerfile=CHIP_FRAGMENTS / "layout.Dockerfile",
     env={"PDK": "sky130hd", "PDK_ROOT": CHIP_PDK_ROOT},
 )
-"""Chip-design tiers (c) and (d): place and route through OpenROAD on the sky130 kit, or size an
-analog topology until ngspice meets its simulated specs on the same kit."""
+"""Chip-design tiers (c) and (d) build recipe: place and route through OpenROAD on the sky130 kit, or
+size an analog topology until ngspice meets its simulated specs on the same kit."""
+
+CHIP_SYNTHESIS_IMAGE = (
+    "cr.hf.co/open-athena/chip-graders@sha256:" "210bcd5c3a3c1f2e23e6baca1eaf48230727f610c5af2c179e727769cfa277be"
+)
+"""Digest-pinned private HF image built in-region from the synthesis build recipe (linux/amd64)."""
+CHIP_LAYOUT_IMAGE = (
+    "cr.hf.co/open-athena/chip-graders@sha256:" "a4716d80a4d36c857c38af0ad9e7051673ebb0b64af9944c4201392aa79ab0b0"
+)
+"""Digest-pinned private HF image built in-region from the layout build recipe (linux/amd64)."""
+CHIP_SYNTHESIS_ENVIRONMENT = Environment(image=CHIP_SYNTHESIS_IMAGE)
+"""Chip-design tiers (a) and (b), graded in the pinned private HF image."""
+CHIP_LAYOUT_ENVIRONMENT = Environment(image=CHIP_LAYOUT_IMAGE)
+"""Chip-design tiers (c) and (d), graded in the pinned private HF image."""
 
 QUANTUM_SIMULATOR_ENVIRONMENT = Environment(
     requirements=(
@@ -260,6 +273,9 @@ BUILDABLE_ENVIRONMENTS = (
     LEAN_GRADER_PACKAGES,
     LEAN_KERNEL_GRADER_PACKAGES,
     CURRICULUM_EASY_GRADER_PACKAGES,
-    *CHIP_SIM_ENVIRONMENTS.values(),
+    CHIP_LAYOUT_BUILD_ENVIRONMENT,
+    CHIP_SYNTHESIS_BUILD_ENVIRONMENT,
+    PHYSICS_SIMULATOR_ENVIRONMENT,
+    QUANTUM_SIMULATOR_ENVIRONMENT,
 )
 """Explicit environment registrations for the images build CLI."""
