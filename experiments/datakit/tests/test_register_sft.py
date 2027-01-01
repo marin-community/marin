@@ -17,6 +17,13 @@ def test_registration_resolves_download_behind_processed_chat(name):
     assert selected is download
 
 
+def test_registration_resolves_a_url_sources_explicit_provenance_stage():
+    source = all_sft_sources()["massive_function_calling"]
+    assert source.provenance_pin is not None
+    repository, revision = source.provenance_pin
+    assert registered_download(source, repository, revision) is source.chat_steps[0]
+
+
 def test_registration_keys_use_reference_sources_or_prebuilt_keys_not_target_source(monkeypatch, tmp_path):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     source = all_sft_sources()["agenttrove"]

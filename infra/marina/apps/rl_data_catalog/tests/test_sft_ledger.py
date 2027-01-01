@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from finestore.rl.curation import Verdict
+from finestore.rl.curation import Verdict, pinned_dataset_url
 from finestore.rl.status_taxonomy import ExclusionReason, PendingStage, SourceStatus
 from finestore.sft import (
     SFT_FILE_STAGES,
@@ -460,7 +460,9 @@ def inventory_rows() -> list:
 
 
 def test_a_declared_source_without_a_receipt_publishes_as_pending_intake() -> None:
-    unregistered = next(name for name in all_sft_sources() if name not in all_sft_registrations())
+    unregistered = next(
+        name for name in all_sft_sources() if name not in all_sft_registrations() and name not in excluded_sft_sources()
+    )
     row = next(source for source in inventory_rows() if source.declaration.name == unregistered)
     load = {"load_id": LOAD_ID, "created_at": datetime(2026, 12, 29, tzinfo=UTC)}
 
@@ -491,17 +493,17 @@ def test_the_inventory_covers_every_declared_sft_source() -> None:
     assert len({source.id for source in rows}) == len(rows)
 
 
-def test_a_source_without_one_pinned_repository_publishes_no_dataset_pin() -> None:
-    row = next(
-        source
-        for source in inventory_rows()
-        if source.declaration.name in all_sft_sources()
-        and sft_source_identity(source.declaration.name).repository is None
-    )
+def test_a_plain_url_source_publishes_its_pinned_upstream_card() -> None:
+    """A tarball source pins the upstream Hub card that carries its license as provenance."""
+    name = "massive_function_calling"
+    identity = sft_source_identity(name)
+    assert identity.repository == "AmazonScience/massive"
+    assert identity.revision == "ff6bd8e4b27c3543e4f8fe2108f32bb95a6f8740"
 
-    assert row.declaration.dataset_id is None
-    assert row.declaration.dataset_revision is None
-    assert row.declaration.url is None
+    row = next(source for source in inventory_rows() if source.declaration.name == name)
+    assert row.declaration.dataset_id == identity.repository
+    assert row.declaration.dataset_revision == identity.revision
+    assert row.declaration.url == pinned_dataset_url(identity.repository, identity.revision)
 
 
 def test_a_first_party_export_waits_for_its_card_repair_as_pending() -> None:
@@ -510,13 +512,17 @@ def test_a_first_party_export_waits_for_its_card_repair_as_pending() -> None:
     assert first_party
     assert not set(first_party) & set(excluded_sft_sources())
 
+    registrations = all_sft_registrations()
     rows = {source.declaration.name: source for source in inventory_rows()}
     for name, repair in first_party.items():
         declaration = rows[name].declaration
-        assert declaration.status == SourceStatus.PENDING.value
-        assert "openmdw-repair" in declaration.tags
-        assert declaration.notes.endswith(repair)
         assert declaration.exclusion_claims == []
+        if name in registrations:
+            assert declaration.status == SourceStatus.AVAILABLE.value
+        else:
+            assert declaration.status == SourceStatus.PENDING.value
+            assert "openmdw-repair" in declaration.tags
+            assert declaration.notes.endswith(repair)
 
 
 def test_a_mixed_license_source_waits_for_its_attribution_repair_as_pending() -> None:

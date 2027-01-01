@@ -32,3 +32,16 @@ def test_a_conversion_that_reads_an_exclusion_list_pins_its_own_dataset():
         assert chat_chain_datasets(name) & EXCLUSION_DATASETS, name
         assert primary_source_pin(name)[0] == dataset
         assert registered_source_pin(name) == primary_source_pin(name)
+
+
+def test_a_url_downloading_source_pins_its_upstream_license_card():
+    """A source whose staging step reads a tarball records the upstream card revision as provenance."""
+    source = all_sft_sources()["massive_function_calling"]
+    assert source.provenance_pin == ("AmazonScience/massive", "ff6bd8e4b27c3543e4f8fe2108f32bb95a6f8740")
+    assert primary_source_pin(source.name) == source.provenance_pin
+    assert registered_source_pin(source.name) == source.provenance_pin
+
+
+def test_a_compressed_rendered_source_normalizes_into_smaller_shards():
+    source = all_sft_sources()["massive_function_calling"]
+    assert source.normalized.hash_attrs["target_partition_bytes"] == 32 * 1024 * 1024

@@ -563,8 +563,8 @@ PENFEVER_ROLLOUTS = (
         cohort_name="qwen35-122b-32k",
         teacher="Qwen3.5-122B-A10B-FP8",
         task_source="llm-verifier-freelancer",
-        hf_dataset_id="penfever/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
-        revision="d78bdd3",
+        hf_dataset_id="open-athena/llm-verifier-freelancer-qwen3.5-122b-32k-traces",
+        revision="d31831e4eb9c6ad8a9a6908c22d4cf0a6c3f5d63",
     ),
     PenfeverRollout(
         cohort_name="qwen35-122b-32k",
