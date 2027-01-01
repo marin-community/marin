@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
     SOLUTION_COMMAND,
     case_files,
+    cases_from_lists,
     comparison_from_instruction,
     hidden_case_rejection,
 )
@@ -77,16 +78,17 @@ def convert_code_contests(task: TaskFiles) -> ConvertedTask | Rejected:
     inputs, outputs = data.get("inputs", []), data.get("outputs", [])
     if len(inputs) != len(outputs):
         return Rejected(ConvertStatus.NULL_GRADER, f"{len(inputs)} inputs but {len(outputs)} outputs")
-    cases = case_files([str(i) for i in inputs], [str(o) for o in outputs])
+    cases = cases_from_lists([str(i) for i in inputs], [str(o) for o in outputs])
     instruction = task.text(INSTRUCTION)
     rejection = hidden_case_rejection(cases, instruction)
     if rejection is not None:
         return rejection
     compare, float_tolerance = comparison_from_instruction(instruction, Compare.EXACT)
+    data_files = case_files(cases)
     special_judge = None
     if compare == Compare.EXACT:
         special_judge = OUTPUT_CHECKER
-        cases[f"tests/{OUTPUT_CHECKER}"] = OUTPUT_CHECKER_PY.encode()
+        data_files[f"tests/{OUTPUT_CHECKER}"] = OUTPUT_CHECKER_PY.encode()
     return ConvertedTask(
         instruction=instruction,
         spec=StdioSpec(
@@ -99,5 +101,5 @@ def convert_code_contests(task: TaskFiles) -> ConvertedTask | Rejected:
         dockerfile=task.text(DOCKERFILE),
         tags=("code", "competitive-programming", "stdio", "code-contests"),
         language="python",
-        data_files=cases,
+        data_files=data_files,
     )

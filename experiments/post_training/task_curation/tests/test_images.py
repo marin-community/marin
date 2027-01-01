@@ -161,6 +161,10 @@ def test_resolved_base_lock_grades_answers_in_an_isolated_python(tmp_path):
     "change",
     [
         pytest.param(lambda environment, _: replace(environment, requirements=("numpy==2.3.4",)), id="requirements"),
+        pytest.param(
+            lambda environment, _: replace(environment, exclude_newer_package={"numpy": "2026-11-04"}),
+            id="package-cutoff",
+        ),
         pytest.param(lambda environment, _: replace(environment, apt=("build-essential",)), id="apt"),
         pytest.param(
             lambda environment, archive: replace(environment, files={DATA_PATH: replace(archive, member="german")}),

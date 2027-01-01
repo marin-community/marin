@@ -6,14 +6,21 @@ import datetime
 import json
 import math
 import os
+import shutil
 import tempfile
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import equinox as eqx
+import haliax as hax
 import jax
 import jax.numpy as jnp
 import jax.random as jrandom
+import numpy as np
 import pytest
+from huggingface_hub import constants as hub_constants
+from jax.sharding import AxisType, Mesh
 from transformers import AutoTokenizer
 from chex import assert_trees_all_close
 
@@ -27,11 +34,13 @@ from levanter.adaptor import LoraAdaptorConfig
 from levanter.checkpoint import CheckpointerConfig, latest_checkpoint_path, load_checkpoint_metadata
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.distributed import DistributedConfig
 from levanter.layers.attention import AttentionBackend
+from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.optim.config import AdamConfig
+from levanter.tokenizers import load_tokenizer
 from levanter.tracker.json_file import JsonFileTrackerConfig
 from levanter.trainer_state import trainables_only
 from levanter.testing.helpers import arrays_only
@@ -187,7 +196,7 @@ def test_train_lm_direct_dataset():
         data = []
         for i in range(8):
             tokens = jnp.full((seq_len,), i % vocab_size, dtype=jnp.int32)
-            data.append(GrugLmExample.causal(tokens))
+            data.append(LmExample.causal(tokens))
         dataset = ListAsyncDataset(data)
 
         component = DirectDatasetComponent(datasets={"train": dataset})
@@ -225,7 +234,7 @@ def test_train_lm_native_rounds_odd_vocab_for_tensor_parallelism_and_resumes(tmp
 
     vocab_size = 31
     seq_len = 16
-    examples = [GrugLmExample.causal((jnp.arange(seq_len) + i) % vocab_size) for i in range(12)]
+    examples = [LmExample.causal((jnp.arange(seq_len) + i) % vocab_size) for i in range(12)]
     component = DirectDatasetComponent(datasets={"train": ListAsyncDataset(examples)})
     config = train_lm.TrainLmConfig(
         data=LmDataConfig(components={"direct": component}, vocab_size=vocab_size, tokenizer="passthrough"),
@@ -342,11 +351,11 @@ def test_train_lm_token_weighted_accumulation_matches_full_batch(tmp_path):
     tokens = jnp.arange(64, dtype=jnp.int32)
     # A last-position weight cannot supervise a next token, leaving the first microbatch fully masked.
     last_position_only = jnp.zeros_like(tokens, dtype=jnp.float32).at[-1].set(1.0)
-    masked = GrugLmExample(tokens, last_position_only)
+    masked = LmExample(tokens, last_position_only)
     # Two supervised microbatches with different total weight and different mean loss, so the batch
     # total cannot cancel against a single nonzero microbatch weight.
-    lightly_supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
-    supervised = GrugLmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
+    lightly_supervised = LmExample(tokens, jnp.where(tokens < 8, 0.25, 0.0))
+    supervised = LmExample(tokens, jnp.where(tokens < 8, 0.25, 1.0))
     examples = [masked, lightly_supervised, supervised]
     dataset = ListAsyncDataset([example for example in examples for _ in range(device_count)])
     component = DirectDatasetComponent(datasets={"train": dataset})
@@ -433,3 +442,95 @@ def test_train_lm_rejects_weights_only_init_with_trainer_initialize_from(local_g
         )
         with pytest.raises(ValueError, match="trainer.initialize_from"):
             train_lm.main(config)
+
+
+def test_native_export_rejects_passthrough_tokenizer_before_training(tmp_path):
+    config = train_lm.TrainLmConfig(
+        data=LmDataConfig(tokenizer="passthrough", vocab_size=32),
+        model=NativeLlamaLmConfig(),
+        hf_save_path=str(tmp_path / "hf"),
+        trainer=train_lm.TrainerConfig(train_batch_size=1, num_train_steps=1),
+    )
+    with pytest.raises(ValueError, match="PassthroughTokenizer"):
+        train_lm.main(config)
+
+
+@pytest.mark.tpu
+@pytest.mark.parametrize("source", ["scratch", "hf_weights", "hf_config"])
+def test_native_train_lm_exports_local_hf_snapshot(tmp_path, local_gpt2_tokenizer_path, monkeypatch, source):
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+    tokenizer_id = f"fixture/{tmp_path.name}"
+
+    def stage_mirror(name, local_dir):
+        assert name == tokenizer_id
+        shutil.copytree(local_gpt2_tokenizer_path, local_dir, dirs_exist_ok=True)
+        return True
+
+    monkeypatch.setattr("levanter.tokenizers._stage_from_mirror", stage_mirror)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    training_tokenizer = load_tokenizer(tokenizer_id)
+    examples = [
+        LmExample.causal((jnp.arange(8, dtype=jnp.int32) + row) % 128) for row in range(2 * len(jax.devices()))
+    ]
+    data_config = LmDataConfig(
+        components={"direct": DirectDatasetComponent(datasets={"train": ListAsyncDataset(examples)})},
+        tokenizer=tokenizer_id,
+    )
+    config = train_lm.TrainLmConfig(
+        data=data_config,
+        model=NativeLlamaLmConfig(
+            reference_checkpoint=str(tmp_path / "no-reference-checkpoint"),
+            hidden_dim=16,
+            intermediate_dim=24,
+            num_layers=1,
+            num_heads=4,
+            num_kv_heads=2,
+            max_seq_len=8,
+            gradient_checkpointing=False,
+        ),
+        hf_save_path=str(tmp_path / "hf"),
+        hf_save_steps=1,
+        trainer=train_lm.TrainerConfig(
+            id="native-export",
+            num_train_steps=2,
+            train_batch_size=len(jax.devices()),
+            per_device_parallelism=-1,
+            max_eval_batches=1,
+            tracker=JsonFileTrackerConfig(output_path=str(tmp_path)),
+            checkpointer=CheckpointerConfig(base_path=str(tmp_path / "checkpoints")),
+            mesh=MeshConfig(param_mapping={}),
+            require_accelerator=False,
+            load_checkpoint=False,
+            distributed=DistributedConfig(initialize_jax_distributed=False),
+            log_dir=tmp_path / "logs",
+            log_jaxprs=False,
+            log_xla_hlo=False,
+        ),
+    )
+    if source != "scratch":
+        snapshot = tmp_path / "snapshot"
+        mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
+        with jax.set_mesh(mesh), hax.axis_mapping({}):
+            model = config.model.build(Axis("vocab", len(training_tokenizer)), key=jrandom.PRNGKey(12))
+            converter = config.model.hf_checkpoint_converter(tokenizer=training_tokenizer)
+            converter.for_export(reference_checkpoint=None).save_pretrained(model, str(snapshot))
+        (snapshot / "generation_config.json").write_text(json.dumps({"eos_token_id": [3, 7]}))
+
+        # A second lookup of the mutable branch would require Hub access.
+        (snapshot / DEFAULT_COMPLETE_MARKER).touch()
+        monkeypatch.setattr("levanter.model_cache.model_info", Mock(side_effect=[SimpleNamespace(sha="a" * 40)]))
+        monkeypatch.setattr("levanter.model_cache.marin_temp_bucket", lambda days, prefix: str(snapshot))
+        config = replace(config, initialize_from_hf="fixture/model@main", use_hf_model_config=source == "hf_config")
+
+    train_lm.main(config)
+    _assert_training_recorded(str(tmp_path))
+    exported = tmp_path / "hf" / "native-export" / "step-1"
+    metadata = json.loads((exported / "config.json").read_text())
+    assert metadata["num_key_value_heads"] == 2
+    assert list(exported.glob("*.safetensors"))
+    tokenizer = AutoTokenizer.from_pretrained(str(exported), local_files_only=True)
+    assert tokenizer.get_vocab() == training_tokenizer.get_vocab()
+    assert set(tokenizer.all_special_ids) == set(training_tokenizer.all_special_ids)
+    if source != "scratch":
+        generation = json.loads((exported / "generation_config.json").read_text())
+        assert generation["eos_token_id"] == [3, 7, training_tokenizer.eos_token_id]
