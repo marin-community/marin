@@ -625,13 +625,7 @@ def number_bullet_lists(text: str, params: dict) -> tuple[bool, str]:
         return False, "missing num_bullets"
     # A line of only markers, such as the divider "* * *" or "---", is not a bullet point.
     actual = sum(1 for line in text.splitlines() if BULLET.match(line) and not BULLET_ONLY_LINE.match(line))
-    relation = params.get("relation", "exactly")
-    # VerifIF spells equality "equal to"; one source row writes "less_than".
-    if relation == "equal to":
-        relation = "equal"
-    elif relation == "less_than":
-        relation = "less than"
-    return _with_relation(actual, relation, expected, "bullets:")
+    return _with_relation(actual, params.get("relation", "exactly"), expected, "bullets:")
 
 
 @constraint("detectable_format:title")

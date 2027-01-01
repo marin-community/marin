@@ -159,7 +159,7 @@ CASES = [
     ),
     (
         "detectable_format:number_bullet_lists",
-        {"relation": "equal to", "num_bullets": 2},
+        {"relation": "equal", "num_bullets": 2},
         "* one\n* two",
         "* one\n* two\n* three",
     ),
@@ -1280,9 +1280,8 @@ def test_constraint_missing_its_parameters_fails_the_candidate(tmp_path, workspa
         ("at most", 2, "* one\n* two", True),
         ("at most", 2, "* one\n* two\n* three", False),
         ("equal", 2, "* one\n* two", True),
-        ("equal to", 2, "* one\n* two\n* three", False),
+        ("equal", 2, "* one\n* two\n* three", False),
         ("exactly", 2, "* one\n* two", True),
-        ("less_than", 1, "No bullet points here.", True),
         ("around", 1, "* one\n* two", False),
     ],
 )
