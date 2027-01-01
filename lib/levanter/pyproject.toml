@@ -148,7 +148,8 @@ serve = [
 
 lm_eval = [
   "marin-haliax",
-  "lm-eval@git+https://github.com/stanford-crfm/lm-evaluation-harness.git@d5e3391f22cde186c827674d5c3ec7c5f4fe0cab",
+  "torch>=2.7.0",
+  "lm-eval@git+https://github.com/marin-community/lm-evaluation-harness.git@40ee133f7e591d78f1876a952c8b8c0d8c985a8d",
 ]
 
 kernels = [
