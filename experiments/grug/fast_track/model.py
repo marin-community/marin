@@ -350,6 +350,8 @@ class GrugModelConfig:
     the embedding). Empty: every ``num_layers // attn_res_num_blocks``-th layer, at most ``attn_res_num_blocks``
     sources. Otherwise exactly ``attn_res_num_blocks`` strictly increasing layers starting at 0, e.g.
     (0, 2, 4, 6, 8, 10, 12, 13) at 14 layers: two-layer blocks with the last two layers kept apart."""
+    attn_res_scaled_readout: bool = False
+    """Divide AttnRes logits by sqrt(hidden_dim) and RMS-normalize values at every read, including the final gate."""
     attn_res_plain_sum: bool = False
     """Every AttnRes gate (and the final gate) returns the plain sum of its sources instead of a softmax mix: the
     standard residual stream (embedding + every earlier sublayer output), keeping the AttnRes loop's features
@@ -476,6 +478,8 @@ class GrugModelConfig:
             raise ValueError("skip_adapter_dim needs attn_res")
         if self.skip_router_layers and (not self.attn_res or not 0.0 < self.skip_router_frac < 1.0):
             raise ValueError("skip_router_layers needs attn_res and 0 < skip_router_frac < 1")
+        if self.attn_res_scaled_readout and (not self.attn_res or self.attn_res_plain_sum):
+            raise ValueError("attn_res_scaled_readout requires softmax AttnRes")
         if self.attn_res_kv_layers:
             if not self.attn_res:
                 raise ValueError("attn_res_kv_layers needs attn_res")
@@ -1594,15 +1598,27 @@ def _block_logit(block_logits: tuple[jax.Array, ...], queries: jax.Array, gate_i
     return block_logits[gate_index - (queries.shape[0] - len(block_logits))]
 
 
-def _softmax_mix(logits: list[jax.Array], sources: list[jax.Array]) -> tuple[jax.Array, jax.Array]:
-    """Per-token softmax weights ``[N, B, S]`` over ``sources`` and the weighted sum (in float32)."""
-    weights = jax.nn.softmax(jnp.stack(logits), axis=0)
+def _softmax_mix(
+    logits: list[jax.Array], sources: list[jax.Array], *, scaled_readout: bool, eps: float
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Per-token softmax weights ``[N, B, S]`` over ``sources`` and their float32 mix and gate z-loss."""
+    scores = jnp.stack(logits)
+    if scaled_readout:
+        scores = scores * (sources[0].shape[-1] ** -0.5)
+    weights = jax.nn.softmax(scores, axis=0)
+    z = jnp.mean(jnp.square(jax.nn.logsumexp(scores, axis=0)))
     # Per-source rows through ``_logit_rows``: slicing ``weights`` would pad every row's gradient to [N, B, S].
     rows = _logit_rows(weights)
+    if scaled_readout:
+        # Fold the value norm into each scalar coefficient. Keep the residual stream and logged probabilities intact.
+        rows = tuple(
+            weight * jax.lax.rsqrt(jnp.mean(jnp.square(source.astype(jnp.float32)), axis=-1) + eps)
+            for weight, source in zip(rows, sources, strict=True)
+        )
     mixed = rows[0][..., None] * sources[0].astype(jnp.float32)
     for weight, source in zip(rows[1:], sources[1:], strict=True):
         mixed = mixed + weight[..., None] * source.astype(jnp.float32)
-    return weights, mixed
+    return weights, mixed, z
 
 
 def _stream_sum(sources: tuple[jax.Array, ...]) -> jax.Array:
@@ -1618,11 +1634,6 @@ def _residual_stream(blocks: tuple[jax.Array, ...], partial: jax.Array | None) -
     return functools.reduce(jnp.add, [*blocks, *([] if partial is None else [partial])])
 
 
-def _gate_z(logits: list[jax.Array]) -> jax.Array:
-    """Mean over tokens of ``logsumexp(logits)^2`` for one gate."""
-    return jnp.mean(jnp.square(jax.nn.logsumexp(jnp.stack(logits), axis=0)))
-
-
 @named_call
 def _attn_res_mix(
     blocks: tuple[jax.Array, ...],
@@ -1633,6 +1644,7 @@ def _attn_res_mix(
     eps: float,
     *,
     plain_sum: bool,
+    scaled_readout: bool,
 ) -> tuple[Float[Array, "B S D"], jax.Array, jax.Array]:
     """One AttnRes gate: softmax over the completed blocks (+ the running partial) and their weighted sum
     (``plain_sum``: their plain sum, ``attn_res_plain_sum``).
@@ -1653,9 +1665,9 @@ def _attn_res_mix(
     if partial is not None:
         sources.append(partial)
         logits.append(_attn_res_source_logits(partial, queries[gate_index][None], eps)[0])
-    weights, mixed = _softmax_mix(logits, sources)
+    weights, mixed, z = _softmax_mix(logits, sources, scaled_readout=scaled_readout, eps=eps)
     mean_weights = jax.lax.stop_gradient(jnp.mean(weights, axis=tuple(range(1, weights.ndim))))
-    return reshard(mixed.astype(sources[0].dtype), _batch_spec()), _gate_z(logits), mean_weights
+    return reshard(mixed.astype(sources[0].dtype), _batch_spec()), z, mean_weights
 
 
 # ``(layer, blocks, block_logits, partial, queries, extras)``: the differentiable inputs of one AttnRes layer.
@@ -1682,12 +1694,28 @@ def _attn_res_layer(
 
     def mix(p: jax.Array | None, gate_index: int, leading_sources_only: bool = False):
         if not leading_sources_only:
-            return _attn_res_mix(blocks, block_logits, p, queries, gate_index, eps, plain_sum=cfg.attn_res_plain_sum)
+            return _attn_res_mix(
+                blocks,
+                block_logits,
+                p,
+                queries,
+                gate_index,
+                eps,
+                plain_sum=cfg.attn_res_plain_sum,
+                scaled_readout=cfg.attn_res_scaled_readout,
+            )
         # The leading layers' sources: the blocks rolled at layers 0, seg, ... <= the cutoff (each holds only
         # earlier layers); the partial and later blocks are later layers' work.
         keep = sum(start <= cfg.kv_source_layers for start in attn_res_block_starts(cfg))
         return _attn_res_mix(
-            blocks[:keep], block_logits[:keep], None, queries, gate_index, eps, plain_sum=cfg.attn_res_plain_sum
+            blocks[:keep],
+            block_logits[:keep],
+            None,
+            queries,
+            gate_index,
+            eps,
+            plain_sum=cfg.attn_res_plain_sum,
+            scaled_readout=cfg.attn_res_scaled_readout,
         )
 
     h, z_attn, w_attn = mix(partial, 2 * layer_index)
@@ -2116,14 +2144,15 @@ class Transformer(eqx.Module):
         final_index = queries.shape[0] - 1
         logits = [_block_logit(bl, queries, final_index) for bl in block_logits]
         logits.append(_attn_res_source_logits(partial, queries[final_index][None], eps)[0])
-        weights, mixed = _softmax_mix(logits, [*blocks, partial])
+        weights, mixed, z_final = _softmax_mix(
+            logits, [*blocks, partial], scaled_readout=cfg.attn_res_scaled_readout, eps=eps
+        )
         if cfg.attn_res_plain_sum:
             mixed = _stream_sum((*blocks, partial))
             weights = jnp.full_like(weights, 1.0 / weights.shape[0])
         weight_logs[final_index] = (jax.lax.stop_gradient(jnp.mean(weights, axis=tuple(range(1, weights.ndim)))), True)
         max_weight = jax.lax.stop_gradient(jnp.mean(jnp.max(weights, axis=0)))
         entropy = jax.lax.stop_gradient(jnp.mean(-jnp.sum(weights * jnp.log(jnp.maximum(weights, 1e-30)), axis=0)))
-        z_final = _gate_z(logits)
         z_total = (sum(z_out) + z_final) / (len(z_out) + 1)
 
         if self.skip_adapter is not None and layer_skip is not None:
