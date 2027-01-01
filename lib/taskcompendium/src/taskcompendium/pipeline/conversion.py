@@ -50,7 +50,7 @@ def convert_row(row: RawRow, convert: Converter, context: ConversionContext) -> 
         return ImportRejection(kind=ImportFailureKind.CONVERTER_ERROR, reason="invalid_task_spec", detail=str(error))
     if isinstance(result, ImportRejection):
         return result
-    normalized = result if isinstance(result, NormalizedTask) else NormalizedTask(result, ())
+    normalized = result if isinstance(result, NormalizedTask) else NormalizedTask(result)
     if normalized.task.id != row.id or normalized.task.source != row.source:
         raise ValueError("A converter must retain its supplied task identity and source provenance")
     return normalized

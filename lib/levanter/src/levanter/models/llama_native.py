@@ -21,7 +21,7 @@ from jax.sharding import get_abstract_mesh, reshard
 from jaxtyping import Array, Float, Int, PRNGKeyArray
 
 from levanter.grug.attention import AttentionMask, GrugAttentionImplementation, attention, reference_attention
-from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss
+from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss, next_token_ids
 from levanter.layers.linear import INITIALIZER_TRUNCATION_BOUND, Linear
 from levanter.layers.rms_norm import RmsNorm
 from levanter.layers.rotary import (
@@ -498,8 +498,7 @@ class NativeLlamaModel(eqx.Module):
     ) -> jax.Array:
         """Predict next tokens, excluding the final position of each sequence."""
         hidden = self.activations(tokens, mask, pos_ids=pos_ids, key=key)
-        # A roll can drop a unit batch mesh axis on only one of its two slices.
-        labels = jnp.take(tokens, jnp.arange(1, tokens.shape[-1] + 1), axis=-1, mode="wrap")
+        labels = next_token_ids(tokens)
         weights = loss_weight.astype(loss_dtype).at[:, -1].set(0)
         return fused_linear_softmax_cross_entropy_loss(
             hidden,
