@@ -110,6 +110,7 @@ def fineproof_judge(problem: str, rubrics: str) -> JudgeSpec:
         question=judge_question(problem, rubrics),
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
         incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
+        parse_attempts=2,
     )
 
 

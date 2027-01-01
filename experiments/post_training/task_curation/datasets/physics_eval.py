@@ -91,11 +91,12 @@ def brief_answers(value: Any) -> tuple[str, ...]:
 
 
 def reference_judge(problem: str, references: Sequence[str]) -> JudgeSpec:
-    """The standard judge's reference verdict over the problem and its brief answers."""
+    """The standard judge's reference verdict over the problem and all of its brief answers."""
+    combined = "\n".join(str(reference).strip() for reference in references if str(reference).strip())
     return standard_judge(
         rubric=RUBRIC_REFERENCE,
         question=problem,
-        references=tuple(references),
+        references=(combined,),
         exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=REFERENCE_JUDGE_COMPLETION_TOKENS,
