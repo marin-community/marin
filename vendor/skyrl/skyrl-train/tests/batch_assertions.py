@@ -18,11 +18,11 @@ WORKER_OMITTED_METRICS = {
     )
 } | {"policy/rollout_train_prob_diff_std"}
 
-ELAPSED_TIME_METRICS = {
+ELAPSED_TIME_METRICS = (
     "async/dispatch_wait_generation_seconds",
     "async/dispatch_wait_window_seconds",
     "environment/timing/attempt",
-}
+)
 
 
 def assert_metric_parity(actual: dict, expected: dict, *, required: set[str], absent: set[str]):

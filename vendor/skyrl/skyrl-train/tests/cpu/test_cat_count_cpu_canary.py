@@ -107,6 +107,9 @@ def train(
     cfg = cat_count_config(
         root, model, steps=steps, staleness=staleness, resume=resume, eval_interval=eval_interval, seed=seed
     )
+    if staleness:
+        # Groups with identical rewards give no training signal to the async policy.
+        cfg.generator.sampling_params.temperature = 1.3
     if callbacks is not None:
         OmegaConf.update(cfg, "trainer.callbacks", callbacks, force_add=True)
     if flipped:
