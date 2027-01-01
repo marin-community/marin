@@ -61,13 +61,42 @@ def _download_step(source):
     raise ValueError(f"{source.name} declares no pinned download")
 
 
+def _document_shape(document: dict) -> dict:
+    """The fields of one converted record normalization judges, with bounded text."""
+    shaped = []
+    for message in document.get("messages") or []:
+        content = message.get("content")
+        if isinstance(content, list):
+            text = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        else:
+            text = str(content or "")
+        shaped.append(
+            {
+                "role": message.get("role"),
+                "channel": message.get("channel"),
+                "recipient": message.get("recipient"),
+                "text_length": len(text),
+                "text_head": text[:120],
+            }
+        )
+    return {
+        "keys": sorted(document),
+        "chat_template_kwargs": str(document.get("chat_template_kwargs"))[:400],
+        "messages": shaped,
+    }
+
+
 def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> None:
     dumped = [0]
     files = download_row_files(StoragePath(download))
     print(json.dumps({"files": [str(path) for path in files][:5]}), flush=True)
-    dataset = next(rolling for rolling in PENFEVER_ROLLOUTS if rolling.marin_name.endswith("exp_rpt_multifile"))
+    dataset = next(
+        (rolling for rolling in PENFEVER_ROLLOUTS if rolling.marin_name == label),
+        next(rolling for rolling in PENFEVER_ROLLOUTS if rolling.marin_name.endswith("exp_rpt_multifile")),
+    )
     verdicts: Counter[str] = Counter()
     samples = []
+    refused: list[dict] = []
     seen = 0
     for path in files:
         for row in load_file(str(path)):
@@ -96,20 +125,22 @@ def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> 
                     try:
                         _normalize_chat_record(document, "messages", "id")
                         verdicts["normalize=yes"] += 1
-                    except BaseException as error:
+                    except Exception as error:
                         verdicts["normalize=no"] += 1
-                        samples.append(
-                            {
-                                "normalize_error": f"{type(error).__name__}: {error}"[:220],
-                                "roles": [message.get("role") for message in document.get("messages", [])],
-                            }
-                        )
-            except BaseException as error:
+                        if len(refused) < 3:
+                            refused.append(
+                                {
+                                    "row": seen,
+                                    "error": f"{type(error).__name__}: {error}"[:400],
+                                    "document": _document_shape(document),
+                                }
+                            )
+            except Exception as error:
                 verdicts[f"conversion=raised ({type(error).__name__})"] += 1
             try:
                 openai_chat_document(row.get("conversations") or [], dataset.hf_dataset_id)
                 verdicts["openai_document=yes"] += 1
-            except BaseException as error:
+            except Exception as error:
                 verdicts[f"openai_document=no ({type(error).__name__})"] += 1
                 if len(samples) < 3:
                     samples.append({"openai_error": f"{type(error).__name__}: {error}"[:300]})
@@ -146,6 +177,7 @@ def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> 
                 "rows": seen,
                 "verdicts": dict(verdicts),
                 "kept_fraction": round(verdicts.get("conversion=yes", 0) / seen, 3) if seen else None,
+                "refused": refused,
                 "samples": samples[:2],
             }
         ),

@@ -935,6 +935,11 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/inferredbugs-sandboxes-verifier_aa50fbe2/receipt.json",
             ),
             SftRegistration(
+                registry_source="penfever-traces/minimax-m27-131k/llm-verifier-freelancer",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/llm-verifier-freelancer_01fd4870/receipt.json",
+            ),
+            SftRegistration(
                 registry_source="penfever-traces/minimax-m27-131k/mix_h10_reward_binary-v2",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/minimax-m27-131k/mix_h10_reward_binary-v2_847f138f/receipt.json",
@@ -1045,9 +1050,19 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/code-contests-noblock_86fe585f/receipt.json",
             ),
             SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rle_adversarial",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rle_adversarial_06ed0304/receipt.json",
+            ),
+            SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-csharp-v4",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-csharp-v4_3f48072b/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-java",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_crosscodeeval-java_75422c67/receipt.json",
             ),
             SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_curriculum-easy",
@@ -1085,6 +1100,16 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_issue_0a5eebcd/receipt.json",
             ),
             SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_nemotron-cpp-v2",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_nemotron-cpp-v2_ea7ae4ed/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_nemotron-junit",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_nemotron-junit_39e3be00/receipt.json",
+            ),
+            SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pr",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pr_7bc56cb7/receipt.json",
@@ -1098,6 +1123,11 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-v3",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_pymethods2test-v3_59456c2a/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-junit-v6",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-junit-v6_dcdd92db/receipt.json",
             ),
             SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_stack-pytest-large",
@@ -1118,6 +1148,16 @@ SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-v3",
                 license="openmdw-1.1",
                 receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/exp_rpt_unitsyn-python-v3_1e9c4586/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/inferredbugs-sandboxes-verifier",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/inferredbugs-sandboxes-verifier_d3e2ebc2/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="penfever-traces/qwen35-122b-131k-opencode/llm-verifier-freelancer",
+                license="openmdw-1.1",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}penfever-traces/qwen35-122b-131k-opencode/llm-verifier-freelancer_b376e361/receipt.json",
             ),
             SftRegistration(
                 registry_source="penfever-traces/qwen35-122b-131k-opencode/mix_h4_binary_easy",
