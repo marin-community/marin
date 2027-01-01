@@ -1,9 +1,9 @@
 # Snowball model family tree
 
 [Open the Snowball model family tree](https://public.applets.marina.oa.dev/a/d3b5517a-c119-4fd9-999d-362183422bf3/)
-to explore 144 model and run nodes across the 2.7T, 5.7T and 10T cooldown families
+to explore 206 model and run nodes across the 2.7T, 5.7T and 10T cooldown families
 without signing in. This is a curated snapshot of the evidence available on
-November 4, 2026. The stable URL opens the current app revision.
+January 1, 2027. The stable URL opens the current app revision.
 
 The lineage map opens with the whole tree visible and its shared pretrain centered.
 Click a node to expand its summary, algorithms, compute estimate and evidence.
@@ -67,6 +67,25 @@ of v0.1's own answers: the lead candidate A13, the A8a recipe it builds on, the
 fallback A3, and the merge M25 (0.75 A3 + 0.25 A8a), which has an arrow from each
 of its two parents. Each node pins its Hugging Face weight revision; these are
 research checkpoints, not releases.
+
+The January 1, 2027 update expands the tree from 144 to 206 nodes. The
+v0.1/v0.2/v0.25 releases now carry their public lineage: v0.1 and v0 release
+aliases, v0.1/v0.1.1/v0.25 MLX 4-bit builds, the v0.1.1 identity SFT, Packed
+Snowball Arm A SFT (`v0.2-SFT`, step 654), Dr. Doom FTPO Arm A Stage 1 math and
+Stage 2 mixed step 15, v0.2/RLVR step 40 with the
+`snowball-arm-a-doom-rlvr-step40` v0.2 anchor alias, and v0.25 (the M1-d
+inverse Arm A merge from logbook #191) with the twenty other #191 merge
+candidates. The v0.1, v0.2, v0.25, `v0.2-SFT` and 10-05 SFT nodes carry their
+December-policy (`marin-2026-12-10`) 23-benchmark scores from logbooks #222 and
+the December-policy applet. The update also adds the Chat-Aligned Base,
+identity Path B A11 and M49, Identity CD16, Smartie .57 step 8,
+continuation/tool retention, Campaign 4 merges, Lean Snowball Arms 1–3, the
+three SFTScale134 agentic SFT arms, six Datakit SFT reproduction checkpoints,
+the LongLoop plumbing run and rounds 1–6, the LCE r4 262K step 157,916, and the
+Snowball intermediate pretraining repository. The `v0` and `v0.1` checkpoints
+are identical-weight public release aliases recorded in retained entries; the
+unpublished Dr. Doom Stage 1/2 checkpoints and #191 merge candidates are run
+nodes without public Hugging Face model links.
 
 ## Maintain the app
 
