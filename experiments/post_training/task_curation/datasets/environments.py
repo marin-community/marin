@@ -222,9 +222,17 @@ CHIP_LAYOUT_ENVIRONMENT = Environment(
 """Chip-design tiers (c) and (d): place and route through OpenROAD on the sky130 kit, or size an
 analog topology until ngspice meets its simulated specs on the same kit."""
 
+QUANTUM_SCIENTIFIC_STACK = tuple(
+    # Cirq 1.4.1 requires NumPy <2.0 and PennyLane 0.39 requires <2.1, so the quantum tier takes
+    # the newest NumPy both accept while keeping the shared pandas and SciPy pins.
+    "numpy==1.26.4" if requirement.startswith("numpy==") else requirement
+    for requirement in SCIENTIFIC_STACK
+)
 QUANTUM_SIMULATOR_ENVIRONMENT = Environment(
     requirements=(
-        *SCIENTIFIC_STACK,
+        *QUANTUM_SCIENTIFIC_STACK,
+        # PennyLane 0.39 imports NumpyMimic, which autoray dropped after 0.6.12.
+        "autoray==0.6.12",
         # Three circuit front ends, their simulators, and a density-matrix/steady-state stack.
         "cirq==1.4.1",
         "pennylane==0.39.0",
