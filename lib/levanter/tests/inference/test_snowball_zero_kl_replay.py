@@ -87,6 +87,10 @@ def test_reloaded_strict_profile_allocates_replicated_kv_and_requires_policy_sco
             InferenceEngine.from_model_with_config(
                 model, tokenizer=None, config=dataclasses.replace(config, logprob_mode=LogprobMode.BEHAVIOR)
             )
+        with pytest.raises(ValueError, match="BF16 serving KV"):
+            InferenceEngine.from_model_with_config(
+                model, tokenizer=None, config=dataclasses.replace(config, compute_dtype=jnp.float32)
+            )
         engine = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config)
         cache = engine.gen_state.cache
         assert isinstance(cache, StackedKvPageCache)

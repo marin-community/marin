@@ -1399,13 +1399,11 @@ class SnowballTransformer(eqx.Module):
     final_gated_norm: GatedNorm
     config: SnowballConfig = eqx.field(static=True)
 
-    def validate_replay(self, *, cache_dtype: jnp.dtype | None = None) -> None:
+    def validate_replay(self) -> None:
         """Check the strict profile before either forward or allocating the serving cache."""
         if not self.config.strict_replay:
             return
         FixedScheduleSpec().attention_mesh()
-        if cache_dtype is not None and cache_dtype != jnp.bfloat16:
-            raise ValueError("The zero-KL replay profile requires BF16 serving KV")
         if any(x.dtype != jnp.float32 for x in jax.tree.leaves(self) if eqx.is_inexact_array(x)):
             raise ValueError("The zero-KL replay profile requires FP32 parameters")
 
@@ -1828,7 +1826,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         """Allocate interleaved KV pages directly on the model's head sharding."""
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
-        self.transformer.validate_replay(cache_dtype=dtype)
+        self.transformer.validate_replay()
+        if self.config.strict_replay and dtype != jnp.bfloat16:
+            raise ValueError("The zero-KL replay profile requires BF16 serving KV")
         axes = (
             Axis("page", spec.num_pages),
             Axis("slot", spec.page_size),
