@@ -26,8 +26,7 @@ from levanter.data.text.datasets import (
     count_corpus_sizes,
     dataset_for_component,
 )
-from levanter.data.text.examples import GrugLmExample
-from levanter.data.text.named_examples import grug_lm_example_from_named, named_lm_example_from_grug
+from levanter.data.text.examples import LmExample
 from levanter.data.text.formats import (
     ChatLmDatasetFormat,
     LmDatasetFormatBase,
@@ -37,7 +36,6 @@ from levanter.data.text.formats import (
 )
 from levanter.data.text.preference import PreferenceChatLmDatasetFormat, PreferenceChatProcessor
 from levanter.tokenizers import load_tokenizer
-from levanter.models.lm_model import LmExample
 from levanter.models.loss import maybe_fused_next_token_loss
 from levanter.schedule import BatchSchedule
 from levanter.store.cache import LEDGER_FILE_NAME, CacheCatalog, SerialCacheWriter, TreeCache, write_levanter_cache
@@ -191,53 +189,31 @@ def test_lm_example_handles_ignore_id():
     ignore_id = 6
     eos_id = 10
 
-    ex_ignore = LmExample.causal(tokens, ignore_id=ignore_id, eos_id=eos_id)
-    ex_no_ignore = LmExample.causal(tokens, eos_id=eos_id)
-    assert ex_ignore.loss_weight[Pos, ignore_id - 1] == 0
+    ex_ignore = LmExample.causal(tokens.array, ignore_id=ignore_id, eos_id=eos_id)
+    ex_no_ignore = LmExample.causal(tokens.array, eos_id=eos_id)
+    assert ex_ignore.loss_weight[ignore_id - 1] == 0
 
     logits = hax.ones((Pos, Embed))
     lm_head = hax.zeros((Embed, Vocab))
     lm_head = lm_head.at[Vocab, ignore_id].set(-100)
 
     ignored_loss = maybe_fused_next_token_loss(
-        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=ex_ignore.loss_weight
+        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=hax.named(ex_ignore.loss_weight, Pos)
     )
     no_ignore_loss = maybe_fused_next_token_loss(
-        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=ex_no_ignore.loss_weight
+        Pos, Embed, Vocab, logits, lm_head, tokens, loss_weight=hax.named(ex_no_ignore.loss_weight, Pos)
     )
 
     assert no_ignore_loss.item() >= ignored_loss.item() + 100 / Pos.size
 
 
-def test_unnamed_lm_example_parity_with_named():
-    Pos = hax.Axis("position", 10)
-    tokens = hax.arange(Pos, dtype=jnp.int32)
-
-    named = LmExample.causal(tokens, ignore_id=6, eos_id=9)
-    grug_example = GrugLmExample.causal(tokens.array, ignore_id=6, eos_id=9)
-    converted = named_lm_example_from_grug(grug_example, Pos)
-
-    np.testing.assert_array_equal(converted.tokens.array, named.tokens.array)
-    np.testing.assert_array_equal(converted.loss_weight.array, named.loss_weight.array)
-    assert converted.attn_mask.is_causal == named.attn_mask.is_causal
-    assert converted.attn_mask.sliding_window == named.attn_mask.sliding_window
-    np.testing.assert_array_equal(converted.attn_mask.segment_ids[0].array, named.attn_mask.segment_ids[0].array)
-    np.testing.assert_array_equal(converted.attn_mask.segment_ids[1].array, named.attn_mask.segment_ids[1].array)
-
-
-def test_named_unnamed_lm_example_roundtrip():
-    Pos = hax.Axis("position", 8)
-    named = LmExample.causal(hax.arange(Pos, dtype=jnp.int32), eos_id=7)
-
-    grug_example = grug_lm_example_from_named(named)
-    converted_back = named_lm_example_from_grug(grug_example, Pos)
-
-    np.testing.assert_array_equal(converted_back.tokens.array, named.tokens.array)
-    np.testing.assert_array_equal(converted_back.loss_weight.array, named.loss_weight.array)
-    np.testing.assert_array_equal(
-        converted_back.attn_mask.segment_ids[0].array,
-        named.attn_mask.segment_ids[0].array,
+def test_lm_example_masks_packed_boundaries_and_padding():
+    example = LmExample.causal(
+        jnp.arange(6),
+        segment_ids=jnp.array([0, 0, 1, 1, 1, -1]),
+        loss_weight=jnp.array([0.25, 1.0, 0.5, 0.75, 1.0, 1.0]),
     )
+    np.testing.assert_array_equal(example.loss_weight, [0.25, 0, 0.5, 0.75, 0, 0])
 
 
 def test_merge_split_encodings(local_gpt2_marin_tokenizer):
@@ -536,7 +512,7 @@ def test_prebuilt_cache_without_loss_weights(tmp_path):
     np.testing.assert_array_equal(np.asarray(example.loss_weight), expected_loss_weight)
 
 
-def test_train_set_last_mile_wraps_to_named(tmp_path):
+def test_train_mixture_preserves_component_tokens_and_weights(tmp_path):
     records = [{"input_ids": [1, 2, 3, 4]}]
     data_path = tmp_path / "prebuilt_train.jsonl"
     with data_path.open("w") as f:
@@ -556,12 +532,10 @@ def test_train_set_last_mile_wraps_to_named(tmp_path):
 
     Pos = hax.Axis("position", 4)
     train_sets = config.train_sets(Pos, initial_batch_size=1, key=jax.random.PRNGKey(0))
-    grug_example = train_sets["prebuilt"].as_sync_dataset()[0]
-    assert isinstance(grug_example, GrugLmExample)
-
-    named_train_set = config.train_set(Pos, BatchSchedule(1), key=jax.random.PRNGKey(0)).as_sync_dataset()
-    named_example = named_train_set[0]
-    assert isinstance(named_example, LmExample)
+    component_example = train_sets["prebuilt"].as_sync_dataset()[0]
+    example = config.train_mixture(Pos, BatchSchedule(1), key=jax.random.PRNGKey(0)).as_sync_dataset()[0]
+    np.testing.assert_array_equal(example.tokens, component_example.tokens)
+    np.testing.assert_array_equal(example.loss_weight, component_example.loss_weight)
 
 
 def test_dataset_for_component_rejects_lookahead_on_prebuilt_format():
@@ -717,7 +691,7 @@ def assert_loss_weight_matches_all_assistants(example, tokenizer):
     # our current chat template inserts a newline after each role
     # (consistent with Olmo's)
     # Unfortunately, if we change the
-    # decoded = tokenizer.decode(ex.tokens.array, skip_special_tokens=False)
+    # decoded = tokenizer.decode(ex.tokens, skip_special_tokens=False)
     # print(decoded)
     # Hello!<|eot_id|>
     # <|start_header_id|>assistant<|end_header_id|>
