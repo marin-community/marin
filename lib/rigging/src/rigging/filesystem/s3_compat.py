@@ -276,11 +276,11 @@ def _process_profile(
     return _ProcessProfile(ProcessProvider(profile_name=profile, load_config=lambda: config))
 
 
-def _profile_source() -> _S3Credentials | _ProcessProfile | None:
+def _profile_source(store: StoreType) -> _S3Credentials | _ProcessProfile | None:
     """Inspect the selected AWS profile without executing the credential process."""
     shared_file = os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV)
     config_file = os.environ.get(AWS_CONFIG_FILE_ENV)
-    if not shared_file and not config_file:
+    if not (shared_file or config_file or (store == StoreType.COREWEAVE and os.environ.get(_AWS_PROFILE_ENV))):
         return None
     profile = _active_aws_profile()
     if shared_file:
@@ -303,8 +303,8 @@ def _credential_source(store: StoreType) -> _S3Credentials | _ProcessProfile | N
     if override:
         return override
     if store != StoreType.COREWEAVE:
-        return _store_credentials(store, get_secret) or _profile_source()
-    profile = _profile_source()
+        return _store_credentials(store, get_secret) or _profile_source(store)
+    profile = _profile_source(store)
     if isinstance(profile, _ProcessProfile):
         return profile
     return _store_credentials(store, get_secret) or profile
@@ -329,7 +329,7 @@ def _current_credentials(store: StoreType) -> _S3Credentials | None:
     if store == StoreType.COREWEAVE:
         source = _credential_source(store)
     else:
-        source = _store_credentials(store, get_secret) or _aws_credentials(get_secret) or _profile_source()
+        source = _store_credentials(store, get_secret) or _aws_credentials(get_secret) or _profile_source(store)
     return source.current() if isinstance(source, _ProcessProfile) else source
 
 

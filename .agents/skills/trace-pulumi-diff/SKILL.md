@@ -5,7 +5,10 @@ description: Run a read-only preview for a specified Marin infra/pulumi stack an
 
 # Trace a Pulumi diff
 
-Work only with the `marin-iac` project in `infra/pulumi`. Require an explicit stack name.
+Require an explicit stack listed as active in the
+[`marin-iac` project](../../../infra/pulumi/README.md). For the legacy `marin`
+stack, report the [GCP deployment gap](../../../infra/pulumi/README.md#access-requests)
+and stop before preview.
 
 ## Preview current main
 
