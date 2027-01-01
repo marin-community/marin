@@ -6,11 +6,13 @@
 import gc
 import multiprocessing
 import os
+import runpy
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
 import equinox as eqx
@@ -32,15 +34,18 @@ def fast_cpu_compile() -> Iterator[None]:
         yield
         return
 
+    gen0, gen1, gen2 = gc.get_threshold()
     with _cpu_test_context(True):
         try:
+            gc.set_threshold(10 * gen0, gen1, gen2)
             jax.config.update(flag, True)
             yield
         finally:
             jax.config.update(flag, False)
+            gc.set_threshold(gen0, gen1, gen2)
 
 
-def _init_cpu_worker() -> None:
+def configure_cpu_process() -> None:
     # XLA reads these flags at backend startup. Keep them in this child process.
     # Wrapping individual instructions in loop fusions costs extra compilation
     # on these short CPU runs. Ordinary multi-op fusion stays enabled.
@@ -54,9 +59,13 @@ def _init_cpu_worker() -> None:
     gen0, gen1, gen2 = gc.get_threshold()
     gc.set_threshold(10 * gen0, gen1, gen2)
 
+    jax.config.update("jax_disable_most_optimizations", True)
+
+
+def _init_cpu_worker() -> None:
+    configure_cpu_process()
     jax.config.update("jax_platforms", "cpu")
     jax.config.update("jax_num_cpu_devices", 4)
-    jax.config.update("jax_disable_most_optimizations", True)
 
 
 _cpu_pool = pytest.StashKey[ProcessPoolExecutor]()
@@ -71,6 +80,17 @@ def cpu_case_pool(session: pytest.Session) -> ProcessPoolExecutor:
         session.stash[_cpu_pool] = pool
         session.addfinalizer(pool.shutdown)
     return session.stash[_cpu_pool]
+
+
+# Pytest can collect tests outside Python packages. Import by file path
+# once per child so those tests can reuse their module-level JITs.
+@cache
+def _test_module(path: str) -> dict:
+    return runpy.run_path(path)
+
+
+def run_cpu_test(path: str, name: str, *args) -> None:
+    _test_module(path)[name](*args)
 
 
 # Both GatedNorm and dispatch compare against the same plain and scanned models.

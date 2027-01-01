@@ -30,7 +30,7 @@ from experiments.grug.fast_track.model import (
     LocalMixer,
     Transformer,
 )
-from experiments.grug.fast_track.testing import fast_cpu_compile
+from experiments.grug.fast_track.testing import cpu_case_pool, fast_cpu_compile, run_cpu_test
 from experiments.grug.fast_track.train import _make_train_step, initial_state
 from experiments.grug.moe.kda import chunk_kda
 
@@ -88,15 +88,7 @@ def _config(
     )
 
 
-@pytest.fixture
-def fp32_kda_kernel(monkeypatch):
-    """Run the XLA chunked KDA kernel's intra-chunk GEMMs in fp32 (its default is bf16, ~0.5% relative
-    error by design), so the parity test sees the fp32 rounding differences and not bf16 re-rounding."""
-    monkeypatch.setattr(model_module, "chunk_kda", functools.partial(chunk_kda, matmul_dtype=jnp.float32))
-
-
-@pytest.fixture
-def mesh() -> Mesh:
+def _mesh() -> Mesh:
     return Mesh(
         np.array(jax.devices()[:1], dtype=object).reshape((1, 1, 1, 1)),
         ("replica_dcn", "data", "expert", "model"),
@@ -227,7 +219,7 @@ def _assert_matches_reference(model: Transformer, mesh: Mesh) -> None:
     ids=["L6N3", "L4N8", "L5N8_save", "L6N3_remat_attention"],
 )
 def test_attn_res_mla_inkling_matches_straight_line_reference(
-    mesh, fp32_kda_kernel, dense, num_layers, num_blocks, layer_backward, remat_attention, local_mixer
+    request, dense, num_layers, num_blocks, layer_backward, remat_attention, local_mixer
 ):
     cfg = _config(
         dense=dense,
@@ -237,17 +229,30 @@ def test_attn_res_mla_inkling_matches_straight_line_reference(
         layer_backward=layer_backward,
         remat_attention=remat_attention,
     )
-    with jax.set_mesh(mesh), fast_cpu_compile():
-        model = Transformer.init(cfg, key=jax.random.key(0))
-    if local_mixer == LocalMixer.KDA:
-        # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
-        layers = _sliced_layers(jax.device_get(model))
-        expected_kda = [i % 2 == 0 and i != num_layers - 1 for i in range(num_layers)]
-        assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
-    _assert_matches_reference(model, mesh)
+    if jax.default_backend() == "cpu":
+        cpu_case_pool(request.session).submit(run_cpu_test, __file__, "_check_mla", cfg).result()
+    else:
+        _check_mla(cfg)
 
 
-def test_kma_optimizer_groups(mesh):
+def _check_mla(cfg: GrugModelConfig):
+    mesh = _mesh()
+    # The XLA KDA kernel normally uses bf16 for intra-chunk GEMMs. Keep fp32
+    # throughout so the comparison measures fp32 rounding differences.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_module, "chunk_kda", functools.partial(chunk_kda, matmul_dtype=jnp.float32))
+        with jax.set_mesh(mesh), fast_cpu_compile():
+            model = Transformer.init(cfg, key=jax.random.key(0))
+        if cfg.local_mixer == LocalMixer.KDA:
+            # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
+            layers = _sliced_layers(jax.device_get(model))
+            expected_kda = [i % 2 == 0 and i != cfg.num_layers - 1 for i in range(cfg.num_layers)]
+            assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
+        _assert_matches_reference(model, mesh)
+
+
+def test_kma_optimizer_groups():
+    mesh = _mesh()
     cfg = _config(dense=False, num_layers=4, num_blocks=2)
     with jax.set_mesh(mesh), fast_cpu_compile():
         model = Transformer.init(cfg, key=jax.random.key(0))

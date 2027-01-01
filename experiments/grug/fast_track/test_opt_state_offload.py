@@ -22,11 +22,16 @@ from jax.sharding import AxisType, Mesh
 from levanter.data.text.examples import GrugLmExample
 from levanter.grug.attention import AttentionMask
 import experiments.grug.fast_track.test_kda_local as t
+import experiments.grug.fast_track.train as train_module
+from experiments.grug.fast_track.testing import configure_cpu_process
 from experiments.grug.fast_track.optimizer import GrugMoeMuonHConfig
 from experiments.grug.fast_track.train import OptStateOffload, _flat_train_step, _make_train_step, initial_state
 
 # Each placement runs only three small CPU steps.
-jax.config.update("jax_disable_most_optimizations", True)
+configure_cpu_process()
+# All three placements run the same forward and backward. Trace that
+# function once and inline it in each independently compiled step.
+train_module._loss_and_grads = jax.jit(train_module._loss_and_grads, static_argnames=("mp", "z_loss"), inline=True)
 STEPS = 3
 mesh = Mesh(np.array(jax.devices(), dtype=object).reshape((1, 2, 2, 1)), ("replica_dcn", "data", "expert", "model"),
             axis_types=(AxisType.Explicit,) * 4)

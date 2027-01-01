@@ -54,7 +54,8 @@ def _tokens():
 @pytest.mark.parametrize("tail", [(5,), (4, 5)])
 def test_only_the_tail_layers_write_the_full_stream(tail):
     _, model = t._model(latent_out_full_layers=tail)
-    layers = model.layers()
+    with fast_cpu_compile():
+        layers = t._layers(model)
     kda, softmax = KimiDeltaAttention, CausalSelfAttention
     # Layer order and mixer kinds are unchanged by moving layers into the tail stacks.
     assert [type(layer.attn) for layer in layers] == [kda, kda, kda, softmax, kda, softmax]

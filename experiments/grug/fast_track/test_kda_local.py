@@ -69,11 +69,18 @@ def _model(**overrides) -> tuple[Mesh, Transformer]:
     return mesh, model
 
 
+@eqx.filter_jit
+def _layers(model):
+    """Split the stacks together instead of compiling splits for individual weights."""
+    return model.layers()
+
+
 def test_kda_replaces_only_the_local_layers():
     """6 layers with global_every=4: layers 3 and 5 stay softmax, 0/1/2/4 become KDA; KDA blocks have no
     branch-output SConv."""
     _, model = _model()
-    layers = model.layers()
+    with fast_cpu_compile():
+        layers = _layers(model)
     kda, softmax = KimiDeltaAttention, CausalSelfAttention
     assert [type(layer.attn) for layer in layers] == [kda, kda, kda, softmax, kda, softmax]
     assert [layer.sconv_attn is None for layer in layers] == [True, True, True, False, True, False]
@@ -130,7 +137,7 @@ def test_router_stats_and_qb_biases_follow_layer_order():
         updated = _apply_qb_betas(model, betas)
     assert metrics["qb_beta_per_layer"].shape == (6, 4)
     expected = np.asarray(-betas - jnp.mean(-betas, axis=-1, keepdims=True))
-    biases = np.stack([np.asarray(layer.mlp.router_bias) for layer in updated.layers()])
+    biases = np.stack([np.asarray(layer.mlp.router_bias) for layer in _layers(updated)])
     np.testing.assert_allclose(biases, expected)
 
 
