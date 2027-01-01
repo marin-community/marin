@@ -311,6 +311,9 @@ def contains_keyword(text: str, keyword: str, word_boundary: bool = True) -> boo
     return count_keyword(text, keyword) > 0 if word_boundary else keyword.lower() in text.lower()
 
 
+RELATION_EXACT = "exactly"
+
+
 def compare(actual: int, relation: str, expected: int) -> tuple[bool, str] | None:
     """Apply an IFEval ``relation``, or ``None`` when the relation is not one IFEval defines."""
     detail = f"actual={actual} rel={relation} n={expected}"
@@ -320,7 +323,7 @@ def compare(actual: int, relation: str, expected: int) -> tuple[bool, str] | Non
         return actual < expected, detail
     if relation == "at most":
         return actual <= expected, detail
-    if relation in ("equal", "exactly"):
+    if relation in ("equal", RELATION_EXACT):
         return actual == expected, detail
     return None
 
@@ -444,7 +447,7 @@ def keyword_frequency(text: str, params: dict) -> tuple[bool, str]:
 @constraint("keywords:word_count_different_numbers")
 def word_count_different_numbers(text: str, params: dict) -> tuple[bool, str]:
     """The prompt asks for the keyword N times and does not show the stored relation, so the count must be N."""
-    return keyword_frequency(text, {**params, "relation": "exactly"})
+    return keyword_frequency(text, {**params, "relation": RELATION_EXACT})
 
 
 @constraint("keywords:keyword_specific_position")
@@ -625,7 +628,7 @@ def number_bullet_lists(text: str, params: dict) -> tuple[bool, str]:
         return False, "missing num_bullets"
     # A line of only markers, such as the divider "* * *" or "---", is not a bullet point.
     actual = sum(1 for line in text.splitlines() if BULLET.match(line) and not BULLET_ONLY_LINE.match(line))
-    return _with_relation(actual, params.get("relation", "exactly"), expected, "bullets:")
+    return _with_relation(actual, params.get("relation", RELATION_EXACT), expected, "bullets:")
 
 
 @constraint("detectable_format:title")
