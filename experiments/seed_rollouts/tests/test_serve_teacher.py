@@ -12,6 +12,9 @@ from experiments.seed_rollouts.autobalance.serve_teacher import _service_for
 
 ERGO_CONFIG = Path(__file__).resolve().parents[2] / "evaluation/serve/models/Amazon-FMR/Ergo.yaml"
 REGIONAL_COPY = "s3://test-region/models/ergo"
+MISTRAL_CONFIG = (
+    Path(__file__).resolve().parents[2] / "evaluation/serve/models/mistralai/NemoChonk-Flash-422B-A24B-Preview.yaml"
+)
 
 
 def _service(config: Path, model_location: str | None):
@@ -86,3 +89,22 @@ def test_object_store_catalog_uses_explicit_serve_settings(tmp_path, auto_overri
     service, _ = _service(config, None)
     assert service.model.weights == REGIONAL_COPY
     assert service.model.max_model_len == 262144
+
+
+@pytest.mark.usefixtures("forbid_object_store")
+def test_mistral_checkpoint_copy_preserves_the_pinned_tokenizer():
+    regional_copy = "s3://test-region/models/mistral"
+    service, _ = _service_for(
+        MISTRAL_CONFIG,
+        cluster="cw-us-west-01a",
+        endpoint_name="/serve/teacher-mistral-west",
+        instances=1,
+        priority="batch",
+        preemptible=False,
+        secret_refs=(),
+        model_location=regional_copy,
+    )
+
+    assert service.model.weights == regional_copy
+    assert service.model.tokenizer == "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+    assert service.model.effective_tokenizer_revision == "418b84aa0a1f4c912fe220f544f515a44b259389"

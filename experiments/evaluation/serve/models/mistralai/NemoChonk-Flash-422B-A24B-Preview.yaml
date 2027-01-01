@@ -12,6 +12,9 @@
 name: mistral-5-flash-preview
 location: mistralai/NemoChonk-Flash-422B-A24B-Preview
 revision: 418b84aa0a1f4c912fe220f544f515a44b259389
+# A regional weights copy keeps the original pinned tokenizer source.
+tokenizer: mistralai/NemoChonk-Flash-422B-A24B-Preview
+tokenizer_revision: 418b84aa0a1f4c912fe220f544f515a44b259389
 apply_chat_template: true
 generation:
   extra_gen_kwargs:
