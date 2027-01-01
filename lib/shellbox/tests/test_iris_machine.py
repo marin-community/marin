@@ -848,6 +848,28 @@ def test_controller_wire_errors(tmp_path, field, message, kind, detail):
 
 
 @pytest.mark.parametrize(
+    "message,kind",
+    [
+        ("'NoneType' object has no attribute 'decode'", ExecSetupFailed),
+        ("Connection to remote host was lost.", CommandOutcomeUnknown),
+    ],
+)
+def test_file_download_surfaces_kubernetes_exec_transport_errors(tmp_path, message, kind):
+    response = SimpleNamespace(
+        exit_code=0, stdout="", stderr="", error=f"{message}; task state running, attempt state running"
+    )
+    rpc = SimpleNamespace(exec_in_container=Mock(return_value=response))
+    machine, _ = local_machine(tmp_path, rpc, LocalTask(TaskState.RUNNING))
+    target = tmp_path / "downloaded"
+
+    with pytest.raises(kind):
+        asyncio.run(machine.download_file("/workspace/draft.json", target))
+
+    assert not target.exists()
+    rpc.exec_in_container.assert_called_once()
+
+
+@pytest.mark.parametrize(
     "code,message,cancelled",
     [
         (

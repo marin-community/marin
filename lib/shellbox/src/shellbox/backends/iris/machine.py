@@ -172,6 +172,7 @@ DEAD_CONTAINER_MARKERS = (
 # The Kubernetes client raises this when the exec websocket upgrade gets no reply. The client sends the command in
 # the upgrade request, so the command may have run.
 EXEC_SETUP_FAILURE = "'NoneType' object has no attribute 'decode'"
+EXEC_CONNECTION_LOST = "Connection to remote host was lost."
 PARENT_TERMINATED = re.compile(r"Cannot submit job: parent job .+ has terminated \(state=JOB_STATE_\w+\)")
 INACTIVE_SUBMITTER = re.compile(r"(?:task token job|attempt) \S+ is not active")
 
@@ -719,8 +720,12 @@ class IrisMachine(Machine):
             if isinstance(error, ConnectError):
                 self._raise_if_terminated(error)
             raise
-        if response.error == EXEC_SETUP_FAILURE:
+        # The controller appends task and attempt state to Kubernetes backend errors.
+        transport_error = response.error.partition("; task state ")[0]
+        if transport_error == EXEC_SETUP_FAILURE:
             raise ExecSetupFailed(f"Iris exec failed: {response.error}")
+        if transport_error == EXEC_CONNECTION_LOST:
+            raise self._unattributed_outcome(response.error, container_gone=False)
         lines = (response.error or (response.stderr if response.exit_code else "")).splitlines()
         if lines and lines[-1].startswith(UNKNOWN_EXEC_STATUS):
             detail = _exec_status_detail(lines[-1])
