@@ -1419,8 +1419,9 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
             "The local backend requires HostImage, PackageSpec, or a prepared/pinned OCI image, "
             f"not {type(spec.source).__name__}"
         )
-    if spec.storage_mb is not None or spec.gpus:
-        raise UnsupportedMachineSpec("The local backend does not provide disk quotas or GPU allocations")
+    if spec.gpus:
+        raise UnsupportedMachineSpec("The local backend does not provide GPU allocations")
+    # The local backend leaves declared storage_mb unenforced; the pod's ephemeral disk is the limit.
     if spec.memory_mb is not None and spec.memory_mb <= 0:
         raise ValueError("Local memory_mb must be positive")
     if isinstance(spec.source, PreparedImage | RegistryImage) and platform.machine().lower() not in {"amd64", "x86_64"}:
