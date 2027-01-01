@@ -342,9 +342,11 @@ def prompt_limit(policy: Policy, role: str = "author") -> int:
 
 
 def check_workspace_draft(task: TaskSpec) -> TaskSpec:
-    """Give the author staging and oracle errors while the draft is still editable."""
+    """Report staging, oracle, and visible-reference errors while the draft is editable."""
     task = place_workspace_inputs(task)
-    if findings := workspace_contract_findings(task):
+    findings = workspace_contract_findings(task)
+    findings += visible_leaks(task, visible_text(task), profile=QualityProfile.WORKSPACE_STATE).findings
+    if findings:
         raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
     return task
 
@@ -369,6 +371,11 @@ def check_grader_draft(task: TaskSpec, *, profile: QualityProfile, prepare: Draf
     return prepared
 
 
+def check_binary_judge_draft(task: TaskSpec, *, profile: QualityProfile) -> TaskSpec:
+    """Canonicalize and check a binary judge before any candidate is graded."""
+    return check_grader_draft(prepare_binary_judge_draft(task, profile), profile=profile)
+
+
 def build_config(
     policy: Policy, arm: str, machines: ShellboxContext, *, engine: RolloutEngine | None = None
 ) -> TaskforgeConfig:
@@ -378,8 +385,8 @@ def build_config(
     prepare_task = {
         QualityProfile.PROOF: prepare_proof_draft,
         QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
-        QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
-        QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
+        QualityProfile.MULTICHALLENGE: partial(check_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
+        QualityProfile.FACTS_GROUNDING: partial(check_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
         QualityProfile.PHYSICS: check_physics_draft,
         QualityProfile.IFBENCH: partial(
             check_grader_draft, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft

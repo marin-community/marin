@@ -298,6 +298,10 @@ def prepare_short_answer_draft(task: TaskSpec) -> TaskSpec:
     return _prepare_judge_draft(task, QualityProfile.SHORT_ANSWER)
 
 
+def _has_binary_reference(judge: JudgeSpec) -> bool:
+    return len(judge.references) == 1 and bool(judge.references[0].strip())
+
+
 def binary_judge_template(task: TaskSpec, judge: JudgeSpec, profile: QualityProfile) -> JudgeSpec | None:
     """Build a family-level binary JudgeSpec for the actual visible conversation."""
     turns = [
@@ -307,7 +311,7 @@ def binary_judge_template(task: TaskSpec, judge: JudgeSpec, profile: QualityProf
     ]
     if not turns or turns[-1]["role"] != "user" or not turns[-1]["content"].strip():
         return None
-    if len(judge.references) != 1 or not judge.references[0].strip():
+    if not _has_binary_reference(judge):
         return None
     if not judge.criteria or any(not criterion.strip() for criterion in judge.criteria):
         return None
@@ -498,8 +502,11 @@ def grader_contract_findings(
         findings.append(QualityFinding("short_answer_judge_needs_canonical_contract", "grader"))
     elif profile is QualityProfile.SHORT_ANSWER and judge is not None:
         findings.extend(short_answer_findings(judge))
-    if profile in BINARY_JUDGE_REQUIREMENTS and (judge is None or judge != binary_judge_template(task, judge, profile)):
-        findings.append(QualityFinding("binary_judge_needs_canonical_contract", "grader"))
+    if profile in BINARY_JUDGE_REQUIREMENTS:
+        if judge is not None and not _has_binary_reference(judge):
+            findings.append(QualityFinding("binary_judge_needs_canonical_contract", "grader.parameters.references"))
+        elif judge is None or judge != binary_judge_template(task, judge, profile):
+            findings.append(QualityFinding("binary_judge_needs_canonical_contract", "grader"))
     if profile is QualityProfile.PROOF:
         findings.extend(QualityFinding(code, "grader") for code in proof_grader_issues(task))
     if profile is QualityProfile.MRCR:

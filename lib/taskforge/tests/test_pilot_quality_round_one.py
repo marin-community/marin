@@ -82,7 +82,7 @@ from taskforge.stages.quality_replay import (
     replay_one,
 )
 from taskforge.stages.stdio_samples import sample_replay_task, samples_in_prompt
-from taskforge.wiring import check_grader_draft, check_physics_draft
+from taskforge.wiring import check_binary_judge_draft, check_grader_draft, check_physics_draft
 
 
 @pytest.mark.parametrize(
@@ -455,7 +455,11 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": turns})})
     assert any(f.rule == "binary_judge_needs_canonical_contract" for f in grader_contract_findings(task, profile))
 
-    prepared = prepare_binary_judge_draft(task, profile)
+    missing = task.model_copy(update={"grader": verifyit_package(replace(authored, references=())).grader})
+    with pytest.raises(ValueError, match=r"grader\.parameters\.references"):
+        check_binary_judge_draft(missing, profile=profile)
+
+    prepared = check_binary_judge_draft(task, profile=profile)
     spec = judge_spec(prepared.grader)
     assert spec is not None
     assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}

@@ -40,6 +40,7 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     GraderMachine,
     TaskSpec,
+    TextMessage,
     VerifierArtifact,
 )
 from taskcompendium.runtime.resources import inline_resource
@@ -786,6 +787,22 @@ def test_workspace_author_preflight_checks_manifest_against_private_resources(wo
         check_workspace_draft(missing.task)
     good = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
     assert check_workspace_draft(good.task) == good.task
+
+
+def test_workspace_author_draft_rejects_a_reference_copied_into_the_prompt(workpiece: Workpiece) -> None:
+    task = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]').task
+    reply = "The archive yields a total of sixteen complete records in this output."
+    resources = task.resources.model_copy(
+        update={"oracle": (*task.resources.oracle, inline_resource("solution/answer.txt", reply.encode()))}
+    )
+    private = task.model_copy(update={"resources": resources})
+    assert check_workspace_draft(private) == private
+
+    leaked = private.model_copy(
+        update={"context": private.context.model_copy(update={"events": (TextMessage(role="user", content=reply),)})}
+    )
+    with pytest.raises(ValueError, match="canonical_reply_overlap"):
+        check_workspace_draft(leaked)
 
 
 def test_workspace_author_places_fixture_at_its_declared_worker_path(workpiece: Workpiece) -> None:
