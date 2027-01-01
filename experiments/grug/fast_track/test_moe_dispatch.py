@@ -6,11 +6,9 @@ MoE block. On CPU (float32 on the expert-parallel ``fixed_pooled_wave_all_to_all
 ragged all-to-all) against the fused placement, plain and inside the AttnRes layer scan; on SM100 GPUs
 (``ragged_all_to_all``) against the overlap placement the GB200 bridge runs, in bf16 and in its MXFP8 recipe.
 
-Each configuration runs in its own process: on CPU the expert axis needs several host devices, which XLA fixes at
-startup, and on GPU every executable with a ragged all-to-all reserves NCCL symmetric memory."""
+CPU cases share one process with four host devices. GPU cases run in separate processes because each ragged
+all-to-all executable reserves NCCL symmetric memory."""
 
-import os
-import subprocess
 import sys
 
 import equinox as eqx
@@ -21,8 +19,8 @@ import pytest
 from jax.sharding import AxisType, Mesh
 
 from experiments.grug.fast_track.model import Fp8Recipe, GrugModelConfig, MoeDispatch, SharedExpertPlacement, Transformer
+from experiments.grug.fast_track.testing import cpu_case_pool, run_case
 
-_CPU_DEVICES = 4
 _UNGATED = dict(moe_ungated_relu2=True, moe_ungated_kernel=True, shared_ungated_relu2=True)
 # The bridge's layer stack: the plain-sum AttnRes scan with the routed output saved for the backward.
 _SCAN = dict(
@@ -110,27 +108,21 @@ def _run_case(case: str, out_path: str) -> None:
     np.savez(out_path, loss=np.float64(loss), **{f"g{i}": g for i, g in enumerate(leaves)})
 
 
-def _case(case: str, tmp_path) -> tuple[float, list[np.ndarray]]:
-    out = tmp_path / f"{case}.npz"
-    env = dict(os.environ)
-    if not _on_gpu():
-        env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count={_CPU_DEVICES}"
-        env["JAX_PLATFORMS"] = "cpu"
-    result = subprocess.run(
-        [sys.executable, "-m", "experiments.grug.fast_track.test_moe_dispatch", case, str(out)],
-        text=True,
-        capture_output=True,
-        check=False,
-        env=env,
-    )
-    assert result.returncode == 0, result.stderr[-4000:]
-    data = np.load(out)
-    return float(data["loss"]), [data[f"g{i}"] for i in range(len(data.files) - 1)]
+@pytest.fixture(scope="module")
+def cpu_worker():
+    with cpu_case_pool() as worker:
+        yield worker
 
 
-def _assert_close(case: str, reference: str, tmp_path, rtol: float, grad_rtol: float) -> None:
-    loss, grads = _case(reference, tmp_path)
-    hero_loss, hero_grads = _case(case, tmp_path)
+def _case(case: str, tmp_path, worker=None) -> tuple[float, list[np.ndarray]]:
+    out = run_case(_run_case, case, tmp_path, worker)
+    with np.load(out) as data:
+        return float(data["loss"]), [data[f"g{i}"] for i in range(len(data.files) - 1)]
+
+
+def _assert_close(case: str, reference: str, tmp_path, rtol: float, grad_rtol: float, worker=None) -> None:
+    loss, grads = _case(reference, tmp_path, worker)
+    hero_loss, hero_grads = _case(case, tmp_path, worker)
     errors = [
         float(np.linalg.norm(h - g) / max(np.linalg.norm(g), 1e-30)) for h, g in zip(hero_grads, grads, strict=True)
     ]
@@ -148,11 +140,11 @@ def _assert_close(case: str, reference: str, tmp_path, rtol: float, grad_rtol: f
         ("scan_hero", "scan_fused"),
     ],
 )
-def test_hero_dispatch_matches_fast_track_moe(case, reference, tmp_path):
+def test_hero_dispatch_matches_fast_track_moe(case, reference, tmp_path, cpu_worker):
     if _on_gpu():
         pytest.skip("float32 CPU value test; the GPU checks are the two tests below")
     # float32 on CPU: the two blocks differ only in summation order.
-    _assert_close(case, reference, tmp_path, rtol=1e-6, grad_rtol=1e-5)
+    _assert_close(case, reference, tmp_path, rtol=1e-6, grad_rtol=1e-5, worker=cpu_worker)
 
 
 def _require_sm100_gpus():

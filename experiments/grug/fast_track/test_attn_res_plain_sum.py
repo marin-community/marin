@@ -13,6 +13,7 @@ import pytest
 import experiments.grug.fast_track.test_kda_local as t
 import experiments.grug.fast_track.test_scan_layers as ts
 from experiments.grug.fast_track.model import LocalMixer
+from experiments.grug.fast_track.testing import fast_cpu_compile
 
 _SLIDING = dict(local_mixer=LocalMixer.SLIDING_WINDOW, num_layers=8, attn_res_num_blocks=4)
 
@@ -27,7 +28,7 @@ def _loss_and_grads(model, mesh, tokens):
     def loss_fn(m, x):
         return m.next_token_loss(x, jnp.ones(x.shape, jnp.float32))
 
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         return eqx.filter_jit(eqx.filter_value_and_grad(loss_fn))(model, tokens)
 
 

@@ -6,6 +6,7 @@ layers and either sliding-window attention or KDA on the local layers."""
 
 import functools
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import equinox as eqx
@@ -29,6 +30,7 @@ from experiments.grug.fast_track.model import (
     LocalMixer,
     Transformer,
 )
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.grug.fast_track.train import _make_train_step, initial_state
 from experiments.grug.moe.kda import chunk_kda
 
@@ -157,32 +159,49 @@ def _reference_hidden(model: Transformer, tokens: jax.Array) -> jax.Array:
     return model.final_gated_norm(model.final_norm(hidden))
 
 
-def _assert_matches_reference(cfg: GrugModelConfig, mesh: Mesh) -> None:
+@eqx.filter_jit
+@eqx.filter_value_and_grad
+def _model_loss(model: Transformer, tokens: jax.Array, cotangent: jax.Array) -> jax.Array:
+    return jnp.sum(model(tokens)[0].astype(jnp.float32) * cotangent)
+
+
+@eqx.filter_jit
+@eqx.filter_value_and_grad
+def _reference_loss(model: Transformer, tokens: jax.Array, cotangent: jax.Array) -> jax.Array:
+    return jnp.sum(_reference_hidden(model, tokens).astype(jnp.float32) * cotangent)
+
+
+def _assert_matches_reference(model: Transformer, mesh: Mesh) -> None:
     """Loss and every gradient of the model match the straight-line reference, and the AttnRes queries,
     Inkling weights and KDA mixer weights all receive gradient."""
-    with jax.set_mesh(mesh):
-        model = _randomize_queries(Transformer.init(cfg, key=jax.random.key(0)), jax.random.key(1))
+    with jax.set_mesh(mesh), fast_cpu_compile():
+        cfg = model.config
+        model = _randomize_queries(model, jax.random.key(1))
         tokens = jax.random.randint(jax.random.key(2), (_BATCH, _SEQ), 0, cfg.vocab_size)
         cotangent = jax.random.normal(jax.random.key(3), (_BATCH, _SEQ, cfg.hidden_dim), jnp.float32)
 
-        def model_loss(m):
-            return jnp.sum(m(tokens)[0].astype(jnp.float32) * cotangent)
+        loss, grads = _model_loss(model, tokens, cotangent)
 
-        def reference_loss(m):
-            return jnp.sum(_reference_hidden(m, tokens).astype(jnp.float32) * cotangent)
-
-        loss, grads = eqx.filter_jit(eqx.filter_value_and_grad(model_loss))(model)
-        ref_loss, ref_grads = eqx.filter_jit(eqx.filter_value_and_grad(reference_loss))(model)
+        # Only the production backward uses remat_attention. Give the straight-line
+        # reference the same static tree for both settings, retaining the actual weights.
+        ref_model = model
+        if cfg.attn_res_remat_attention:
+            reference_cfg = replace(cfg, attn_res_remat_attention=False)
+            template = eqx.filter_eval_shape(Transformer.init, reference_cfg, key=jax.random.key(0))
+            ref_model = jax.tree.unflatten(jax.tree.structure(template), jax.tree.leaves(model))
+        ref_loss, ref_grads = _reference_loss(ref_model, tokens, cotangent)
 
     # The loss sums B*S*D terms of either sign, so it can nearly cancel; bound its error per term.
     np.testing.assert_allclose(loss, ref_loss, rtol=1e-5, atol=1e-7 * cotangent.size)
+    # Check tiny leaves on the host to avoid compiling reductions for every shape.
+    grads, ref_grads = jax.device_get((grads, ref_grads))
     flat = jax.tree_util.tree_flatten_with_path(eqx.filter(grads, eqx.is_array))[0]
     ref_flat = jax.tree_util.tree_leaves(eqx.filter(ref_grads, eqx.is_array))
     assert len(flat) == len(ref_flat)
     for (path, grad), ref_grad in zip(flat, ref_flat, strict=True):
         name = jax.tree_util.keystr(path)
-        scale = float(jnp.max(jnp.abs(ref_grad))) + 1e-12
-        max_abs = float(jnp.max(jnp.abs(grad - ref_grad)))
+        scale = float(np.max(np.abs(ref_grad))) + 1e-12
+        max_abs = float(np.max(np.abs(grad - ref_grad)))
         assert max_abs / scale < 1e-4, f"{name}: max|diff|={max_abs:.3e} (scale {scale:.3e})"
     # Grouped by leaf name: layer 0's attention gate sees a single source (the embedding), so its own
     # query gradient is exactly zero.
@@ -191,7 +210,7 @@ def _assert_matches_reference(cfg: GrugModelConfig, mesh: Mesh) -> None:
         name = jax.tree_util.keystr(path)
         if "attn_res_query" in name or ".rel_pos." in name or ("kda_blocks" in name and ".attn." in name):
             leaf = name.rsplit(".", 1)[-1]
-            grad_max[leaf] = max(grad_max.get(leaf, 0.0), float(jnp.max(jnp.abs(grad))))
+            grad_max[leaf] = max(grad_max.get(leaf, 0.0), float(np.max(np.abs(grad))))
     assert grad_max and all(value > 0 for value in grad_max.values()), grad_max
 
 
@@ -218,18 +237,19 @@ def test_attn_res_mla_inkling_matches_straight_line_reference(
         layer_backward=layer_backward,
         remat_attention=remat_attention,
     )
+    with jax.set_mesh(mesh), fast_cpu_compile():
+        model = Transformer.init(cfg, key=jax.random.key(0))
     if local_mixer == LocalMixer.KDA:
         # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
-        with jax.set_mesh(mesh):
-            layers = _sliced_layers(Transformer.init(cfg, key=jax.random.key(0)))
+        layers = _sliced_layers(jax.device_get(model))
         expected_kda = [i % 2 == 0 and i != num_layers - 1 for i in range(num_layers)]
         assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
-    _assert_matches_reference(cfg, mesh)
+    _assert_matches_reference(model, mesh)
 
 
 def test_kma_optimizer_groups(mesh):
     cfg = _config(dense=False, num_layers=4, num_blocks=2)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         model = Transformer.init(cfg, key=jax.random.key(0))
     optimizer = MoeHeuristic().build_optimizer_config(
         num_train_steps=100, batch_size=8, hidden_dim=cfg.hidden_dim, seq_len=_SEQ

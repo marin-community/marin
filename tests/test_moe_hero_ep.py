@@ -1052,8 +1052,9 @@ def test_moe_qb_estimator_ignores_padding(qb_estimator: model.QbEstimator):
 
     with set_mesh(mesh):
         mlp = model.MoEMLP.init(cfg, key=jax.random.key(60))
-        _, padded_stats = mlp(hidden, token_valid)
-        _, compact_stats = mlp(
+        forward = eqx.filter_jit(mlp)
+        _, padded_stats = forward(hidden, token_valid)
+        _, compact_stats = forward(
             hidden[:, valid_indices],
             jnp.ones((1, valid_indices.shape[0]), dtype=jnp.bool_),
         )
