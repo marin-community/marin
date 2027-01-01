@@ -458,7 +458,9 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": turns})})
     assert any(f.rule == "binary_judge_needs_canonical_contract" for f in grader_contract_findings(task, profile))
 
-    missing = task.model_copy(update={"grader": verifyit_package(replace(authored, references=())).grader})
+    missing = task.model_copy(
+        update={"grader": verifyit_package(replace(authored, references=(), rubric=RUBRIC_CHECKLIST)).grader}
+    )
     with pytest.raises(ValueError, match=r"grader\.parameters\.references"):
         check_binary_judge_draft(missing, profile=profile)
 
