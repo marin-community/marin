@@ -10,7 +10,7 @@ from typing import override
 from rolloutengine.engine import RolloutEngine
 from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import TaskSpec, VerifyitGrader
+from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, VerifyitGrader
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import Mode
 
@@ -34,7 +34,7 @@ PYTHON_RUNTIME_ERROR = re.compile(
 )
 
 
-def stdio_draft_feedback(detail: dict[str, object]) -> dict[str, object]:
+def stdio_draft_feedback(task: TaskSpec, detail: dict[str, object]) -> dict[str, object]:
     """Return actionable metadata without disclosing private inputs, outputs or stderr."""
     reason = detail.get("reason")
     feedback: dict[str, object] = {
@@ -48,8 +48,13 @@ def stdio_draft_feedback(detail: dict[str, object]) -> dict[str, object]:
     if reason == "runtime_error" and isinstance(stderr, str):
         errors = PYTHON_RUNTIME_ERROR.findall(stderr)
         if errors:
-            feedback["exception"] = errors[-1]
-            if errors[-1] == "SyntaxError":
+            exception = errors[-1]
+            feedback["exception"] = exception
+            if (
+                exception == "SyntaxError"
+                and task.answer_type in CONVERSATION_ANSWERS
+                and isinstance(task.answer_format, PlainText)
+            ):
                 feedback["submission_format"] = "Use raw source or one enclosing code fence with no surrounding prose."
     return feedback
 
@@ -146,7 +151,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             and result.reward == 0
             and result.detail
         ):
-            feedback["stdio"] = stdio_draft_feedback(result.detail)
+            feedback["stdio"] = stdio_draft_feedback(task, result.detail)
         if (
             isinstance(task.grader, VerifyitGrader)
             and task.grader.mode == "ifeval"
