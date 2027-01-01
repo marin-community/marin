@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import jax.random as jrandom
 from haliax import Axis
 from haliax.partitioning import named_jit
+from rigging.filesystem.storage_path import StoragePath
 
 import levanter
 import levanter.analysis
@@ -31,15 +32,14 @@ from levanter.checkpoint import latest_checkpoint_path, load_checkpoint, resolve
 from levanter.compat.hf_checkpoints import HFCompatConfig, build_generation_config
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
-from levanter.main.model_init import prepare_model_init_context
-from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
+from levanter.main.model_init import prepare_model_init_context, resolve_hf_source
+from levanter.model_loading import load_levanter_checkpoint
 from jax.sharding import PartitionSpec as P
-from levanter.models.lm_model import ArrayLmLoss, LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
-from levanter.models.loss import next_token_loss_weight
+from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
@@ -160,12 +160,11 @@ def _load_lm_model_from_configured_source(
     if config.model.owns_parameter_placement:
         if config.initialize_from_hf:
             assert converter is not None
-            model = load_hf_checkpoint(
-                config.model,
-                str(converter.reference_checkpoint),
+            model = converter.load_pretrained(
+                config.model.model_type,
+                config=config.model,
                 axis_mapping=parameter_axis_mapping,
-                tokenizer=converter.tokenizer,
-                compute_dtype=hf_load_dtype(trainer.mp),
+                dtype=jnp.float32,
             )
         else:
             assert config.initialize_model_from_checkpoint_path is not None
@@ -218,7 +217,6 @@ def main(config: TrainLmConfig):
             raise ValueError("llama_native requires an unchanged tokenizer")
         if any(
             (
-                config.hf_save_path,
                 config.hf_upload,
                 config.peft_save_path,
                 config.peft_hf_upload,
@@ -226,7 +224,7 @@ def main(config: TrainLmConfig):
                 config.merged_hf_upload,
             )
         ):
-            raise ValueError("llama_native HF export is not yet supported by this entrypoint")
+            raise ValueError("llama_native supports local full-model HF export without uploads or adapters")
         if config.log_entropy or config.eval_harness is not None:
             raise ValueError("llama_native optional entropy/harness callbacks are not yet supported")
         config = dataclasses.replace(
@@ -272,6 +270,15 @@ def main(config: TrainLmConfig):
         )
         config = dataclasses.replace(config, model=context.model)
         converter = context.converter
+        if config.hf_save_path is not None:
+            assert isinstance(config.model, HFCompatConfig) and converter is not None
+            if StoragePath(config.hf_save_path).is_remote:
+                raise ValueError("llama_native HF export requires a local save path")
+            # Validate the resolved architecture and tokenizer before the first training step.
+            config.model.to_hf_config(converter.Vocab.size)
+            converter = converter.for_export(
+                reference_checkpoint=converter.reference_checkpoint if config.initialize_from_hf else None
+            )
     elif config.initialize_from_hf:
         assert isinstance(config.model, HFCompatConfig)
         converter = config.model.hf_checkpoint_converter()
@@ -308,18 +315,12 @@ def main(config: TrainLmConfig):
         explicit_layout = ExplicitTrainingLayout(config.trainer.device_mesh, P(placement.batch_axes, None))
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
-    def loss_function(model: LmHeadModel, example: LmExample | GrugLmExample, *, key=None):
-        if isinstance(example, GrugLmExample):
-            assert isinstance(model, ArrayLmLoss)
-            loss = model.raw_loss(example, key=key, logsumexp_weight=config.z_loss_weight)
-            if config.token_weighted_accumulation:
-                return loss, LossAux({}, jnp.sum(example.loss_weight[:, :-1], dtype=loss.dtype))
-            return loss, {}
-        loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+    def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
+        loss, metrics = model.next_token_loss_and_metrics(
+            example, key=key, batch_axis=config.trainer.batch_axis_name, logsumexp_weight=config.z_loss_weight
+        )
         if config.token_weighted_accumulation:
-            Pos = example.tokens.resolve_axis(model.Pos.name)
-            weights = next_token_loss_weight(Pos, example.loss_weight).broadcast_to(example.tokens.axes)
-            return loss, LossAux(metrics, hax.sum(weights.astype(loss.dtype)).scalar())
+            return loss, LossAux(metrics, jnp.sum(example.next_token_weights(), dtype=loss.dtype))
         return loss, metrics
 
     # Using the trainer as a context manager does 3 things:
@@ -379,6 +380,15 @@ def main(config: TrainLmConfig):
 
         checkpoint = trainer.checkpoint_to_load
         if explicit:
+            # Architecture inference already pinned its source. Otherwise defer the
+            # lookup so a full-state resume without HF export can stay offline.
+            if (
+                config.initialize_from_hf
+                and not config.use_hf_model_config
+                and (checkpoint is None or config.hf_save_path is not None)
+            ):
+                assert converter is not None
+                converter = resolve_hf_source(converter)
             if checkpoint is not None:
                 Vocab = config.model.checkpoint_vocab(Vocab, checkpoint.metadata)
             elif config.initialize_from_checkpoint_path is not None:
@@ -387,8 +397,7 @@ def main(config: TrainLmConfig):
                 config = replace(config, initialize_from_checkpoint_path=source.path)
 
         # Get the training dataset
-        build_train = config.data.train_mixture if explicit else config.data.train_set
-        train_dataset = build_train(
+        train_dataset = config.data.train_mixture(
             Pos,
             config.trainer.batch_schedule,
             key=data_key,
@@ -396,7 +405,7 @@ def main(config: TrainLmConfig):
         install_tensorstore_metrics_hook_if_enabled(trainer)
 
         # Get the tagged evaluation datasets
-        tagged_eval_datasets = config.data.raw_tagged_eval_sets(Pos) if explicit else config.data.tagged_eval_sets(Pos)
+        tagged_eval_datasets = config.data.tagged_eval_sets(Pos)
 
         adapter_key = jrandom.fold_in(model_key, ord("a"))
         load_source_model = functools.partial(
@@ -545,12 +554,7 @@ def main(config: TrainLmConfig):
         @named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = trainer.mp.cast_to_compute(model)
-            activations, _ = split_activations(
-                model.activations(example.tokens, key=None, attn_mask=example.attn_mask)
-            )
-            head = model.get_lm_head()
-            logits = hax.dot(activations, head, axis=model.Embed)
-            return logits
+            return model.evaluation_logits(example, config.trainer.EvalBatch)
 
         if config.log_entropy:
             for name, dataset in config.data.validation_sets(Pos).items():

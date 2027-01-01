@@ -192,11 +192,10 @@ reference_eval_cache:
   cache_dir: "gs://my-bucket/dpo/reference_eval"
 ```
 
-This cache is eval-only. Training still computes reference log-probs in the
-normal way. The first run pays a one-time build cost; later runs load the
-completed cache and skip the reference forward passes during validation. If a
-job is preempted mid-build, the unfinished cache is ignored and rebuilt on the
-next start.
+Training still computes reference log-probs for each batch. Validation skips
+the reference forward passes when a matching cache exists. Levanter rebuilds
+the cache after an interrupted build or a change to the scoring version.
+Padding targets are excluded even when `mask_user_turns` is false.
 
 ### Generation Config
 
