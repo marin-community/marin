@@ -29,16 +29,18 @@ Then use `exec`, `shell`, `cp-to`, `cp-from`, `status` and `release` with `--nam
 
 ## TPU
 
-Run at most one TPU job at a time on a dev TPU VM. `--tpu-type` is required.
+The Marin hub has no TPU peers. Set `TPU_CONFIG` to a verified GCP cluster
+config with the requested TPU capacity. Stop if none is available. Run at
+most one TPU job at a time on a dev TPU VM. `--tpu-type` is required.
 
 ```bash
-uv run scripts/iris/dev_tpu.py --config lib/iris/config/marin.yaml \
+uv run scripts/iris/dev_tpu.py --config "$TPU_CONFIG" \
   --tpu-name <unique-name> allocate --tpu-type v5p-8
-uv run scripts/iris/dev_tpu.py --config lib/iris/config/marin.yaml \
+uv run scripts/iris/dev_tpu.py --config "$TPU_CONFIG" \
   --tpu-name <unique-name> execute -- <command>
-uv run scripts/iris/dev_tpu.py --config lib/iris/config/marin.yaml \
+uv run scripts/iris/dev_tpu.py --config "$TPU_CONFIG" \
   --tpu-name <unique-name> connect
-uv run scripts/iris/dev_tpu.py --config lib/iris/config/marin.yaml \
+uv run scripts/iris/dev_tpu.py --config "$TPU_CONFIG" \
   --tpu-name <unique-name> release
 ```
 
