@@ -1040,7 +1040,9 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     served_paths = []
     weights = StoragePath(f"memory://pipeline-models/{tmp_path.name}")
     (weights / "config.json").write_text('{"model_type": "fake"}')
-    coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1")
+    coordinator = iris_vllm.VllmCoordinatorActor(
+        iris_vllm.VllmRendezvous(host="127.0.0.1", master_port=41001, dp_rpc_port=41002)
+    )
     if task_index == 0:
         coordinator.follower_stopped(1)
     elif not fail:

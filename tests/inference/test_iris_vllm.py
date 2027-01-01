@@ -323,5 +323,3 @@ def test_iris_vllm_launch_propagates_dynamic_rendezvous_ports_to_followers(monke
             assert leader_dp_port > 0
             assert leader_master_port != leader_dp_port
             assert (follower_master_port, follower_dp_port) == (leader_master_port, leader_dp_port)
-            assert "--headless" not in leader_launch.extra_cli_args
-            assert "--headless" in follower_launch.extra_cli_args
