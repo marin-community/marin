@@ -7,16 +7,18 @@ from typing import override
 
 from rolloutengine.engine import RolloutEngine
 from shellbox.context import ShellboxContext
+from taskcompendium.grading_result import Outcome
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.effects.context import Context
+from taskforge.effects.events import event_digest
 from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetExhausted
 from taskforge.harness.protocol import DraftPreparation, ToolResult
 from taskforge.harness.tools.base import FILE_ERRORS, ValidatedTool
 from taskforge.harness.tools.submit import read_draft_task
 from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidates, lower
-from taskforge.model.content_hash import pretty_json
+from taskforge.model.content_hash import digest, pretty_json
 from taskforge.model.controls import Candidate
 from taskforge.model.verdict import grader_checks
 from taskforge.resources.env import ReadFile
@@ -50,6 +52,11 @@ async def read_candidate(ctx: Context, args: CandidateArgs, task: TaskSpec) -> C
     return Candidate(args.reply, files)
 
 
+def draft_failure(error: Exception, task: TaskSpec | None = None) -> ToolResult:
+    message = f"Cannot grade draft: {error}"
+    return ToolResult(message, grade_key=digest(("draft", task, message)))
+
+
 @dataclass(frozen=True, slots=True)
 class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
@@ -65,6 +72,9 @@ class GradeTool(ValidatedTool[CandidateArgs]):
     async def run(self, ctx: Context, args: CandidateArgs) -> ToolResult:
         try:
             task = await read_draft_task(ctx, self.task_path, self.prepare_task)
+        except (ValueError, *FILE_ERRORS) as error:
+            return draft_failure(error)
+        try:
             candidate = await read_candidate(ctx, args, task)
             check_candidates(task, (candidate,))
         except (ValueError, *FILE_ERRORS) as error:
@@ -72,12 +82,13 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         try:
             spec = lower(task, self.settings, self.machines, engine=self.engine)
         except InvalidTaskSpec as error:
-            return ToolResult(f"Cannot grade draft: {error}")
+            return draft_failure(error, task)
         except (ValueError, NotImplementedError) as error:
             # A host that cannot run a valid draft is not the author's defect; submit's gate holds the same way.
             raise Hold(f"Lowering failed: {error}") from error
+        request = GradeCandidate(spec, candidate)
         try:
-            result = await ctx.emit(GradeCandidate(spec, candidate))
+            result = await ctx.emit(request)
         except OutputBudgetExhausted as error:
             # The grading machine's budget, not the caller's session: raised, it would read as the caller's own
             # exhausted search. The caller may grade another candidate; reproducing this one stays inconclusive.
@@ -91,4 +102,10 @@ class GradeTool(ValidatedTool[CandidateArgs]):
                 "Grader checks must be a list of {name: string, passed: boolean, weight: number}; "
                 f"fix the grader output: {error}"
             )
-        return ToolResult(pretty_json({"reward": result.reward, "status": result.status, "grader_checks": checks}))
+        content = pretty_json({"reward": result.reward, "status": result.status, "grader_checks": checks})
+        if result.status is not Outcome.GRADED:
+            return ToolResult(content)
+        # Equivalent full-credit replies to a machine-free draft add no new grader evidence.
+        draft_validated = result.reward == 1 and task.environment_requirements.docker_image is None
+        evidence = task if draft_validated else event_digest(request)
+        return ToolResult(content, grade_key=digest((evidence, content)))
