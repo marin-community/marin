@@ -16,7 +16,7 @@ import itertools
 import math
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import equinox as eqx
 import jax
@@ -345,11 +345,11 @@ class GrugModelConfig:
     # softmax over the RMS-normalized residual-block history (embedding, block sums, running partial).
     attn_res: bool = False
     attn_res_num_blocks: int = 8
-    attn_res_block_starts: tuple[int, ...] = ()
+    attn_res_block_starts: Literal["balanced"] | tuple[int, ...] = ()
     """Layers at which Block AttnRes closes the running partial into a new history source (layer 0 rolls in
-    the embedding). Empty: every ``num_layers // attn_res_num_blocks``-th layer, at most ``attn_res_num_blocks``
-    sources. Otherwise exactly ``attn_res_num_blocks`` strictly increasing layers starting at 0, e.g.
-    (0, 2, 4, 6, 8, 10, 12, 13) at 14 layers: two-layer blocks with the last two layers kept apart."""
+    the embedding). The empty tuple leaves leftover layers in the final block. ``"balanced"`` spreads them
+    across blocks. Explicit starts must give ``attn_res_num_blocks`` strictly increasing layers starting at 0,
+    e.g. (0, 2, 4, 6, 8, 10, 12, 13) at 14 layers to keep the last two layers apart."""
     attn_res_scaled_readout: bool = False
     """Divide AttnRes logits by sqrt(hidden_dim) and RMS-normalize values at every read, including the final gate."""
     attn_res_plain_sum: bool = False
@@ -1837,6 +1837,9 @@ def _unstack_layers(stacked: ArrayStacked[Block]) -> list[Block]:
 def attn_res_block_starts(cfg: GrugModelConfig) -> tuple[int, ...]:
     """The layers at which Block AttnRes rolls the partial into a new source (``attn_res_block_starts``)."""
     num_blocks = cfg.attn_res_num_blocks
+    if cfg.attn_res_block_starts == "balanced":
+        blocks = min(num_blocks, cfg.num_layers)
+        return tuple(k * cfg.num_layers // blocks for k in range(blocks))
     if not cfg.attn_res_block_starts:
         seg = max(1, cfg.num_layers // num_blocks)
         return tuple(k * seg for k in range(num_blocks) if k * seg < cfg.num_layers)

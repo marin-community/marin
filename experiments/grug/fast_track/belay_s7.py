@@ -19,6 +19,8 @@ The S7 ladders share the same backbone:
   head, router and token embedding.
 - ``s7n-muonc-m``: X0281 with AttnRes scores divided by sqrt(hidden_dim) and RMS-normalized values.
   Both changes apply at every read. The optimizer and residual accumulation stay the same.
+- ``s7n-muonc-m-balanced``: M with block lengths that differ by at most one layer. At D1024 the eight blocks
+  alternate between one and two layers. The other S7 rungs already have equal block lengths.
 
 Rungs: ``d512``, ``d768``, ``d1024`` (one 8xH100 node each) and ``d1280`` (16 layers, batch 1024, four 8xH100
 nodes with experts sharded within each node and data parallel across nodes).
@@ -43,6 +45,7 @@ class Ladder(StrEnum):
     S7N = "s7n"
     S7N_MUONC = "s7n-muonc"
     S7N_MUONC_M = "s7n-muonc-m"
+    S7N_MUONC_M_BALANCED = "s7n-muonc-m-balanced"
 
 
 MODEL_SETTINGS = (
@@ -145,6 +148,9 @@ def recipe_args(ladder: Ladder, rung: str) -> list[str]:
     )
     for setting in settings:
         args += ["--model-set", setting]
+    if ladder == Ladder.S7N_MUONC_M_BALANCED:
+        args += ["--model-set", "attn_res_block_starts=balanced"]
+        ladder = Ladder.S7N_MUONC_M
     if ladder == Ladder.S7N_MUONC_M:
         args += ["--model-set", "attn_res_scaled_readout=true"]
         ladder = Ladder.S7N_MUONC
