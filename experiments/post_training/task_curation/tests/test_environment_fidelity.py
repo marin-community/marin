@@ -138,3 +138,15 @@ def test_dockerfile_instructions_skip_heredoc_bodies():
     text = "FROM ubuntu:24.04\nRUN python3 - <<'PY'\nfrom pathlib import Path\nPY\nUSER root\n"
 
     assert dockerfile_instructions(text) == ["FROM", "RUN", "USER"]
+
+
+def test_dockerfile_instructions_keep_an_exec_form_heredoc_marker_in_the_argument():
+    text = (
+        "FROM ubuntu:24.04\n"
+        'RUN ["bash","-lc","python3 - <<\'PY\' > /tmp/env.sh\\\\nprint(1)\\\\nPY\\\\n"]\n'
+        "USER root\n"
+    )
+
+    instructions = dockerfile_instructions(text)
+
+    assert instructions == ["FROM", "RUN", "USER"]

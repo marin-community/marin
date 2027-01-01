@@ -203,6 +203,11 @@ def dockerfile_lines(dockerfile: str) -> list[str]:
         logical = buffer.strip()
         lines.append(logical)
         buffer = None
+        keyword, _, arguments = logical.partition(" ")
+        # An exec-form instruction carries any "<<term" inside one JSON string, with escaped
+        # newlines; Docker has no heredoc body to consume there.
+        if keyword.upper() in {"RUN", "COPY", "ADD"} and arguments.lstrip().startswith("["):
+            continue
         for match in HEREDOC.finditer(logical):
             delimiter = match.group(2) or match.group(3) or match.group(4)
             heredocs.append((delimiter, match.group(1) == "-"))

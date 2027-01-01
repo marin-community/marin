@@ -189,7 +189,9 @@ def parse_dockerfile_instructions(text: str) -> tuple[DockerfileInstruction, ...
         keyword, _, arguments = logical.partition(" ")
         keyword = keyword.upper()
         bodies: list[str] = []
-        if keyword in {"RUN", "COPY", "ADD"}:
+        # A heredoc exists only in the shell form; an exec-form argument carries its "<<term" (and its
+        # terminator) inside one JSON string, with escaped newlines, and has no body to collect.
+        if keyword in {"RUN", "COPY", "ADD"} and not arguments.lstrip().startswith("["):
             for match in HEREDOC.finditer(arguments):
                 dash, single, double, bare = match.groups()
                 marker = single or double or bare
