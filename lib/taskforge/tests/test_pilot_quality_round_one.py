@@ -80,7 +80,7 @@ from taskforge.stages.quality_replay import (
     replay_one,
 )
 from taskforge.stages.stdio_samples import sample_replay_task, samples_in_prompt
-from taskforge.wiring import check_physics_draft
+from taskforge.wiring import check_physics_draft, check_research_draft
 
 
 @pytest.mark.parametrize(
@@ -633,6 +633,8 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         "research_checklist_needs_prompt_only_control",
         "research_grader_requires_claim_endorsement",
     }
+    with pytest.raises(ValueError, match=RESEARCH_PROMPT_ONLY_FILE):
+        check_research_draft(task)
     task = prepare_research_draft(task)
     concise = b"The liquid consumed energy as it evaporated."
     task = task.model_copy(
@@ -643,6 +645,7 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         }
     )
     assert not grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
+    assert check_research_draft(task) == task
     solver_task = task.model_copy(update={"resources": ResourceGroups()})
     ctx = Context(log=EventLog())
 
