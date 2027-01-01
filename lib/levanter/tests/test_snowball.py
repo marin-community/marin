@@ -620,20 +620,18 @@ def test_snowball_default_kv_heads_follow_model_axis():
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize(
-    "model_axis_size,expert_axis_size,max_tokens_per_round",
-    [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
-)
-@pytest.mark.parametrize(
-    "n_generations,configure_decode,window_pages,packed_experts",
+    "max_tokens_per_round,n_generations,configure_decode,window_pages,packed_experts",
     [
-        pytest.param(1, None, None, False, id="scan"),
-        pytest.param(2, None, None, True, id="scan-clone-packed"),
-        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, None, False, id="unroll"),
-        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, None, True, id="unroll-packed"),
-        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, None, False, id="split_cache"),
-        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, None, True, id="split_cache-clone-packed"),
-        pytest.param(1, None, 22, True, id="compact_window-packed"),
+        # On two expert shards, widths 2 and 4 exercise selected and grouped dispatch respectively.
+        pytest.param(2, 1, None, None, False, id="scan"),
+        pytest.param(4, 2, None, None, True, id="scan-clone-packed"),
+        pytest.param(4, 1, SnowballLMHeadModel.with_unrolled_decode, None, False, id="unroll"),
+        pytest.param(2, 1, SnowballLMHeadModel.with_unrolled_decode, None, True, id="unroll-packed"),
+        pytest.param(4, 1, SnowballLMHeadModel.with_split_decode_cache, None, False, id="split_cache"),
+        pytest.param(2, 2, SnowballLMHeadModel.with_split_decode_cache, None, True, id="split_cache-clone-packed"),
+        pytest.param(2, 1, None, 22, True, id="compact_window-packed"),
     ],
 )
 def test_snowball_paged_generation_matches_full_forward(
