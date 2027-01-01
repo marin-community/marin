@@ -5,9 +5,10 @@
 
 Serves one evaluation-catalog model twice, first as its catalog entry describes it without any draft and then with
 the given DSpark draft, and sends every turn of all 880 SPEED-Bench samples to each server once. The speedup is the
-ratio of the two arms' output token throughput as AIPerf measures it, at the same client concurrency; vLLM's own
-generation throughput is recorded beside it as a cross-check. Acceptance length per category comes from vLLM's
-per-request speculative-decoding metrics through ``aiperf speed-bench-report``.
+ratio of the two arms' output token throughput as AIPerf measures it, at the same client concurrency. AIPerf counts
+output tokens by tokenizing the streamed replies, so each arm also records vLLM's own count and the difference as a
+cross-check. Acceptance length per category comes from vLLM's per-request speculative-decoding metrics through
+``aiperf speed-bench-report``.
 Run it as an Iris CPU job, as ``docs/recipes/offline-dspark.md`` shows; it starts each server as a child job. The
 output directory receives each arm's AIPerf artifacts as the arm finishes, the settings a reused baseline must
 match, the acceptance report, and ``summary.json``.
@@ -69,6 +70,8 @@ SERVER_METRICS_FILE = "server_metrics.json"
 REPORT_FILE = "speed_bench_report.csv"
 REPORT_MODEL_COLUMN = "Model"
 REPORT_OVERALL_COLUMN = "Overall"
+# The largest relative difference between AIPerf's and vLLM's output token counts that passes without a warning.
+OUTPUT_TOKEN_TOLERANCE = 0.01
 PER_REQUEST_SPEC_METRICS = "--per-request-spec-decode-metrics=summary"
 # AIPerf sizes its process pool from the host's CPU count, not the job's CPU request; each process loads the
 # tokenizer, so an uncapped pool on a large node exceeds the job's memory. Each worker drives many requests.
@@ -91,6 +94,7 @@ class ArmResult:
 
     artifacts: Path
     output_tokens_per_second: float
+    output_tokens: int
     server: InferenceMetrics
 
 
@@ -221,13 +225,38 @@ def _profile(
     )
 
 
-def _output_tokens_per_second(out: Path) -> float:
-    """Return AIPerf's output token throughput after checking that every turn completed."""
+def _arm_result(out: Path, server: InferenceMetrics) -> ArmResult:
+    """Read AIPerf's output token throughput and count for the arm in ``out`` after checking every turn completed."""
     summary = json.loads((out / "profile_export_aiperf.json").read_text())
     completed = summary["request_count"]["avg"]
     if completed != SPEED_BENCH_TURNS:
         raise RuntimeError(f"{out.name} completed {completed} requests, expected {SPEED_BENCH_TURNS}")
-    return summary["output_token_throughput"]["avg"]
+    return ArmResult(
+        artifacts=out,
+        output_tokens_per_second=summary["output_token_throughput"]["avg"],
+        # Output and reasoning tokens; the throughput above divides this count by AIPerf's benchmark duration.
+        output_tokens=int(summary["total_osl"]["avg"]),
+        server=server,
+    )
+
+
+def output_token_check(arm: str, aiperf_tokens: int, vllm_tokens: int) -> dict:
+    """Compare AIPerf's output token count for ``arm`` with vLLM's, warning when they differ by more than the tolerance.
+
+    AIPerf counts tokens by tokenizing the streamed text, which need not give back the tokens vLLM generated; a
+    difference in either arm moves the speedup by at most the ratio of the two arms' ``1 + relative_difference``.
+    """
+    relative_difference = aiperf_tokens / vllm_tokens - 1
+    if abs(relative_difference) > OUTPUT_TOKEN_TOLERANCE:
+        logger.warning(
+            "AIPerf counted %d output tokens in the %s arm and vLLM generated %d (%+.2f%%); the speedup relies on "
+            "AIPerf's count",
+            aiperf_tokens,
+            arm,
+            vllm_tokens,
+            100 * relative_difference,
+        )
+    return {"aiperf": aiperf_tokens, "vllm": vllm_tokens, "relative_difference": relative_difference}
 
 
 def prompt_categories(data: Path) -> frozenset[str]:
@@ -300,8 +329,7 @@ def _run_arm(
         server = window.finish()
     (out / SERVER_METRICS_FILE).write_text(server.model_dump_json(indent=2) + "\n")
     (destination / name).upload_from(str(out), recursive=True)
-    throughput = _output_tokens_per_second(out)
-    return ArmResult(artifacts=out, output_tokens_per_second=throughput, server=server)
+    return _arm_result(out, server)
 
 
 def _json_value(value: dict) -> dict:
@@ -355,7 +383,7 @@ def reuse_baseline(source: StoragePath, settings: dict, scratch: Path) -> ArmRes
     (source / BASELINE_ARM).download_to(str(scratch), recursive=True)
     out = scratch / BASELINE_ARM
     server = InferenceMetrics.model_validate_json((out / SERVER_METRICS_FILE).read_text())
-    return ArmResult(artifacts=out, output_tokens_per_second=_output_tokens_per_second(out), server=server)
+    return _arm_result(out, server)
 
 
 @click.group()
@@ -493,7 +521,6 @@ def run(
             DRAFT_ARM: _run_arm(DRAFT_ARM, drafted, accelerator, band, data, sampling, arms, destination),
         }
         throughput = {arm: result.output_tokens_per_second for arm, result in results.items()}
-        server_throughput = {arm: result.server.generation_tokens_per_second for arm, result in results.items()}
         spec = results[DRAFT_ARM].server.speculative_decoding
         assert spec is not None
         summary = {
@@ -503,8 +530,10 @@ def run(
             "baseline_from": baseline_from,
             "output_tokens_per_second": throughput,
             "speedup": throughput[DRAFT_ARM] / throughput[BASELINE_ARM],
-            "server_generation_tokens_per_second": server_throughput,
-            "server_speedup": server_throughput[DRAFT_ARM] / server_throughput[BASELINE_ARM],
+            "output_tokens": {
+                arm: output_token_check(arm, result.output_tokens, result.server.generation_tokens)
+                for arm, result in results.items()
+            },
             "server_mean_acceptance_length": spec.mean_acceptance_length,
             "accept_length": _accept_lengths(results[DRAFT_ARM].artifacts, prompt_categories(data)),
         }

@@ -16,6 +16,7 @@ from experiments.benchmarks.speed_bench import (
     Sampling,
     baseline_settings,
     category_accept_lengths,
+    output_token_check,
     pinned_draft,
     resolved_target,
     reuse_baseline,
@@ -126,3 +127,17 @@ def test_a_report_missing_a_category_fails(tmp_path):
 
     with pytest.raises(RuntimeError, match="expected all of"):
         category_accept_lengths(report, CATEGORIES)
+
+
+def test_matching_token_counts_are_recorded_without_a_warning(caplog):
+    check = output_token_check("dspark", aiperf_tokens=4_278_970, vllm_tokens=4_282_107)
+
+    assert check["relative_difference"] == pytest.approx(-0.000733, abs=1e-6)
+    assert not caplog.records
+
+
+def test_token_counts_that_disagree_are_recorded_with_a_warning(caplog):
+    check = output_token_check("dspark", aiperf_tokens=4_000_000, vllm_tokens=4_282_107)
+
+    assert check == {"aiperf": 4_000_000, "vllm": 4_282_107, "relative_difference": pytest.approx(-0.0659, abs=1e-4)}
+    assert "dspark" in caplog.text and "-6.59%" in caplog.text

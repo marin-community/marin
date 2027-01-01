@@ -251,8 +251,10 @@ to each server once through [NVIDIA AIPerf](https://github.com/ai-dynamo/aiperf)
 Follow-up turns carry the server's live reply. Acceptance length per category
 comes from vLLM's per-request speculative-decoding metrics. The speedup is the
 ratio of the two arms' output token throughput as AIPerf measures it at the
-same client concurrency, so report it with the concurrency. `summary.json` also
-records the same ratio from vLLM's token counters as a cross-check.
+same client concurrency, so report it with the concurrency. AIPerf counts
+output tokens by tokenizing the streamed replies, so `summary.json` also records
+each arm's token count from vLLM and the relative difference, and the job logs
+a warning when they differ by more than 1%.
 
 The job itself needs only a CPU; it starts each server as a child job on the
 slice the catalog entry asks for.
