@@ -48,6 +48,7 @@ from shellbox.backends.daytona.connection import Account
 
 from experiments.seed_rollouts.agentic.daytona_discards import record_discards
 from experiments.seed_rollouts.agentic.runner import (
+    CUA_DESKTOP_SOURCE,
     PI_INSTALL,
     QueueRow,
     resolve_endpoint,
@@ -102,7 +103,6 @@ TERMGRADE_REVIEWED_POOL = (
     "s3://marin-us-east-02a/marin/scratch/seed155-lead-v2/termgrade-atlas-1010/"
     f"{TERMGRADE_REVIEWED_REVISION}/pool.parquet"
 )
-CUA_DESKTOP_SOURCE = "xlangai/CUA-Gym"
 CUA_DESKTOP_POOL_REVISION = "446d2c2da3a4ff15b27677fbed9c2195e5b106c13775fb639f7ddd2a619bb4cf"
 CUA_DESKTOP_POOLS = {
     "cw-rno2a": (
@@ -343,6 +343,8 @@ def claim_next_shard(
             entry.shard_id not in covered_shards
             and entry.shard_id not in excluded
             and (not sources or source in sources)
+            # The verified CUA snapshot is staged in DATA.
+            and (source != CUA_DESKTOP_SOURCE or arguments.sandbox_org == Account.DATA)
             and (
                 not arguments.release_prefix
                 or entry.shard_id in canonical_shards

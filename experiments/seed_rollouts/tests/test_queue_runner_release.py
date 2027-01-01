@@ -276,3 +276,35 @@ def test_cua_retry_admission_uses_only_the_proved_regional_image_pool():
         {**row, "pool_revision": "7872e2e035c65b415054d907f2603e74130303b5ec90e336d0395dd8a148ece2"},
         region="cw-us-east-02a",
     )
+
+
+def test_cua_snapshot_claim_uses_its_prepared_account(tmp_path):
+    queue = TeacherQueue(str(tmp_path), "fixture-teacher")
+    queue.publish(
+        [
+            {
+                "shard_id": "cua",
+                "source": queue_runner.CUA_DESKTOP_SOURCE,
+                "region": "cw-us-east-02a",
+                "pool_revision": queue_runner.CUA_DESKTOP_POOL_REVISION,
+                "pool": queue_runner.CUA_DESKTOP_POOLS["cw-us-east-02a"],
+                "task_keys": ["a"],
+            }
+        ],
+        release="fixture",
+        source="fixture.parquet",
+    )
+    args = Namespace(
+        only_source=[],
+        release_prefix=None,
+        prioritize_sources=False,
+        allow_blocked_source=False,
+        region="cw-us-east-02a",
+        out_root=str(tmp_path),
+        sandbox_org="eval",
+    )
+    assert queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {}) is None
+    args.sandbox_org = "data"
+    claim = queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {})
+    assert claim is not None and claim.shard_id == "cua"
+    claim.release()
