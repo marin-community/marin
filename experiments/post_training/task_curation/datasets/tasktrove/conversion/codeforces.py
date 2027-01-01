@@ -28,7 +28,8 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
     Rejected,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
-    case_files_from_dirs,
+    case_files,
+    cases_from_dirs,
     comparison_from_instruction,
     hidden_case_rejection,
 )
@@ -81,24 +82,23 @@ main()
 
 
 def convert_codeforces(task: TaskFiles) -> ConvertedTask | Rejected:
-    data_files = case_files_from_dirs(task)
+    cases = cases_from_dirs(task)
     instruction = task.text(INSTRUCTION)
     for source, replacement in _SUBMISSION_REPLACEMENTS.items():
         instruction = instruction.replace(source, replacement)
-    rejection = hidden_case_rejection(data_files, instruction)
+    rejection = hidden_case_rejection(cases, instruction)
     if rejection is not None:
         return rejection
 
+    data_files = case_files(cases)
     checker = task.files.get(CHECKER_PATH)
     special_judge = None
     if checker is not None:
         data_files[JUDGE_PATH] = _JUDGE_PY.encode()
         data_files[CHECKER_PATH] = checker
         special_judge = "judge.py"
-    else:
-        outputs = [v for path, v in data_files.items() if path.rsplit("/", 1)[-1].startswith("output_")]
-        if outputs and all(not v.split() for v in outputs):
-            return Rejected(ConvertStatus.NULL_GRADER, "every expected output is empty and there is no special judge")
+    elif all(not case.output.split() for case in cases):
+        return Rejected(ConvertStatus.NULL_GRADER, "every expected output is empty and there is no special judge")
 
     tags = ("code", "competitive-programming", "stdio", "codeforces")
     if special_judge is not None:

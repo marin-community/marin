@@ -80,6 +80,9 @@ from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
+_DROPPED_ASSIGNMENT_FRACTION = "moe/dropped_assignment_fraction"
+
+
 def _tiny_config(**overrides) -> SnowballConfig:
     base = dict(
         vocab_size=48,
@@ -374,16 +377,16 @@ def test_snowball_training_reports_capacity_drops():
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
             np.testing.assert_allclose(loss, plain, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
-            metric = metrics["moe/dropped_assignment_fraction"]
+            metric = metrics[_DROPPED_ASSIGNMENT_FRACTION]
             assert metric.reduction is ReductionType.MEAN
             assert float(metric) == 0.5
 
             # Each layer drops 8 of 16 assignments in the full batch and none of 4 in the short one.
             _, short = measure(model, microbatch(2))
             _, padding = measure(model, microbatch(0))
-            combined = fold(metric, short["moe/dropped_assignment_fraction"])
+            combined = fold(metric, short[_DROPPED_ASSIGNMENT_FRACTION])
             assert float(combined) == pytest.approx(8 / 20)
-            assert float(fold(combined, padding["moe/dropped_assignment_fraction"])) == pytest.approx(8 / 20)
+            assert float(fold(combined, padding[_DROPPED_ASSIGNMENT_FRACTION])) == pytest.approx(8 / 20)
 
 
 def test_snowball_drop_fraction_supports_large_batches():
@@ -402,7 +405,7 @@ def test_snowball_drop_fraction_supports_large_batches():
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )
         _, metrics = SnowballLMHeadModel.next_token_loss_and_metrics(model, example)
-        return metrics["moe/dropped_assignment_fraction"]
+        return metrics[_DROPPED_ASSIGNMENT_FRACTION]
 
     assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
 
@@ -517,15 +520,26 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
 
 
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
-@pytest.mark.parametrize("n_generations,unroll", [(1, False), (2, False), (1, True)])
-def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations, unroll):
+@pytest.mark.parametrize(
+    "n_generations,configure_decode",
+    [
+        pytest.param(1, None, id="scan"),
+        pytest.param(2, None, id="scan-clone"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, id="unroll"),
+        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, id="split_cache"),
+        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, id="split_cache-clone"),
+    ],
+)
+def test_snowball_paged_generation_matches_full_forward(
+    model_axis_size, expert_axis_size, n_generations, configure_decode
+):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
         mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
-            if unroll:
-                model = model.with_unrolled_decode()
+            if configure_decode is not None:
+                model = configure_decode(model)
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
@@ -1067,7 +1081,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
         )
         metrics = json.loads((tmp_path / "eval_results.json").read_text())
         assert math.isfinite(metrics["train/loss"])
-        assert 0.0 <= metrics["train/moe/dropped_assignment_fraction"] <= 1.0
+        assert 0.0 <= metrics[f"train/{_DROPPED_ASSIGNMENT_FRACTION}"] <= 1.0
         assert math.isfinite(metrics["eval/loss"])
 
 
@@ -1301,6 +1315,63 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
             assert weight.sharding == want, (name, weight.sharding, want)
 
         assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
+
+
+def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
+    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6, 0]], dtype=jnp.int32), ("batch", "position"))
+        token_valid = hax.named(jnp.asarray([[True, True, True, True, True, True, False]]), tokens.axes)
+        replayed = hax.named(jnp.asarray([[False, False, True, True, True, False, False]]), tokens.axes)
+        example = LmExample(tokens.array, replayed.array.astype(jnp.float32))
+        _, stats = model.activations_with_stats(tokens, token_valid)
+        recorded = replayed.array[None, ..., None]
+        expert_ids = jnp.where(recorded, stats.routes, -1)
+        capture = model.prepare_route_replay(expert_ids, replayed)
+        switched_ids = jnp.where(recorded, (expert_ids + 1) % cfg.num_experts, expert_ids)
+        switched = model.prepare_route_replay(switched_ids, replayed)
+
+        def score(replay):
+            loss, _ = model.next_token_loss_and_metrics(
+                example, route_replay=replay, token_valid=token_valid, reduction=None
+            )
+            return loss
+
+        compiled = jax.jit(score)
+        expected = compiled(None)
+        replayed_loss = compiled(capture)
+        other = compiled(switched)
+
+    np.testing.assert_allclose(replayed_loss, expected, atol=1e-6, rtol=0)
+    assert np.max(np.abs(np.asarray(other - replayed_loss))) > 1e-3
+
+
+def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
+    cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
+    with use_test_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+        bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
+        model = eqx.tree_at(lambda m: m.transformer.blocks[0].mlp.router_bias, model, bias)
+        axes = (Axis("batch", 2), Axis("position", 8))
+        tokens = jnp.arange(16, dtype=jnp.int32).reshape(2, 8)
+        example = LmExample(tokens, jnp.ones(tokens.shape))
+        replayed = (hax.arange(axes[1]) == 1).broadcast_to(axes)
+        expert_ids = jnp.full((1, 2, 8, 1), cfg.num_experts - 1, dtype=jnp.int32)
+        replay = model.prepare_route_replay(expert_ids, replayed)
+
+        @eqx.filter_jit
+        def measure(token_valid):
+            _, metrics = model.next_token_loss_and_metrics(example, route_replay=replay, token_valid=token_valid)
+            return metrics[_DROPPED_ASSIGNMENT_FRACTION]
+
+        short = measure((hax.arange(axes[1]) < 2).broadcast_to(axes))
+        full = measure(hax.ones(axes, dtype=jnp.bool_))
+
+    # The overloaded shard can dispatch 8 assignments. The two batches have 4 and 16 valid assignments.
+    assert float(short) == 0.0
+    assert float(full) == 0.5
+    assert float(fold(short, full)) == pytest.approx(8 / 20)
 
 
 @pytest.mark.multidevice

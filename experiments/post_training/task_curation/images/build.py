@@ -127,6 +127,8 @@ def environment_identity(environment: Environment) -> dict[str, Any]:
         "runtime_requirements": runtime_requirements(),
         "placement": placement(environment).value,
     }
+    if environment.exclude_newer_package:
+        identity["exclude_newer_package"] = dict(sorted(environment.exclude_newer_package.items()))
     if environment.context_files:
         identity["context_files"] = {
             path: {
@@ -173,12 +175,16 @@ def environment_artifact(
     )
 
 
-def compile_lock(requirements: tuple[str, ...], output: Path, *, exclude_newer: str = EXCLUDE_NEWER) -> None:
+def compile_lock(environment: Environment, output: Path) -> None:
     """Compile exact pins into a lock with hashes for the workers' Python version and platform.
 
-    Transitive packages resolve to the newest release before ``exclude_newer``, so two builds of one
-    identity resolve the same lock.
+    Each package resolves against its own upload-date cutoff or the recipe cutoff.
     """
+    requirements = sorted({*environment.requirements, *runtime_requirements()})
+    package_cutoffs = [
+        f"--exclude-newer-package={package}={cutoff}"
+        for package, cutoff in sorted(environment.exclude_newer_package.items())
+    ]
     with TemporaryDirectory() as directory:
         source = Path(directory) / "requirements.in"
         source.write_text("".join(f"{requirement}\n" for requirement in requirements))
@@ -191,7 +197,8 @@ def compile_lock(requirements: tuple[str, ...], output: Path, *, exclude_newer: 
                 "--generate-hashes",
                 "--no-header",
                 "--exclude-newer",
-                exclude_newer,
+                environment.exclude_newer or EXCLUDE_NEWER,
+                *package_cutoffs,
                 "--python-version",
                 PYTHON_VERSION,
                 "--python-platform",
@@ -303,11 +310,7 @@ def write_context(environment: Environment, directory: Path) -> None:
     The files lie under ``files/`` at their guest paths, so ``COPY files/ /`` places them.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    compile_lock(
-        tuple(sorted({*environment.requirements, *runtime_requirements()})),
-        directory / LOCK_FILE,
-        exclude_newer=environment.exclude_newer or EXCLUDE_NEWER,
-    )
+    compile_lock(environment, directory / LOCK_FILE)
     for path, archive in environment.files.items():
         materialize(archive, directory / FILES_DIRECTORY / path.removeprefix("/"))
     for path, source in environment.context_files.items():
