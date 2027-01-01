@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.datasets.seed155_pin_release import (
     ReductionReason,
@@ -35,6 +36,11 @@ def _release(**overrides):
     )
     values.update(overrides)
     return release(**values)
+
+
+def test_release_cohort_declares_its_intended_use():
+    assert _release().config.intended_use is IntendedUse.TRAIN
+    assert _release(intended_use=IntendedUse.EVAL).config.intended_use is IntendedUse.EVAL
 
 
 def test_full_population_declaration_keeps_manifest_subset_as_provenance_only():

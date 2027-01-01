@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
+from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
@@ -14,6 +15,7 @@ def test_bioreason_source_is_declared_runnable_with_permissive_receipt():
     cohort = source.config
     assert isinstance(cohort, PrebuiltCohort)
     assert cohort.expected_rows > 0
+    assert cohort.intended_use is IntendedUse.TRAIN
     assert cohort.dataset.name == cohort.repo
     assert cohort.dataset.revision == cohort.revision
     receipt = source.info.license_receipt

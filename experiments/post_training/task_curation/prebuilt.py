@@ -35,17 +35,14 @@ from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataS
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """A pinned release and its expected row count."""
+    """A pinned release, its expected row count, and the training use it declares."""
 
     name: str
     version: str
     repo: str
     revision: str
     expected_rows: int
-
-    @property
-    def intended_use(self) -> IntendedUse:
-        return IntendedUse.TRAIN
+    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
