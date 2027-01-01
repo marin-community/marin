@@ -15,8 +15,27 @@ from pathlib import Path
 import pytest
 from shellbox.backends.local.images import prepare_local_image
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
-from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
+from shellbox.image import (
+    DockerfileSource,
+    ImageCache,
+    PreparedImage,
+    RegistryImage,
+    digest_reference,
+    image_source_key,
+    prepared_image_workdir,
+)
 from shellbox.machine import UnsupportedMachineSpec
+
+
+def test_digest_reference_drops_a_redundant_tag():
+    digest = "sha256:" + "a" * 64
+    tagged = RegistryImage(f"registry.test:5000/org/image:release@{digest}")
+    plain = RegistryImage(f"registry.test:5000/org/image@{digest}")
+
+    assert digest_reference(tagged.reference) == plain.reference
+    assert digest_reference(plain.reference) == plain.reference
+    assert digest_reference("registry.test:5000/org/image:release") == "registry.test:5000/org/image:release"
+    assert image_source_key(tagged) == image_source_key(plain)
 
 
 @pytest.mark.parametrize("working_directory,expected", [("/task workspace", "/task workspace"), ("", "/")])
