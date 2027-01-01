@@ -37,6 +37,7 @@ from jax.sharding import get_abstract_mesh, reshard
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
+from haliax.partitioning import ResourceMapping
 from haliax import Axis, NamedArray
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
@@ -84,6 +85,7 @@ GRUG_MOE_ARCHITECTURE = "GrugMoeForCausalLM"
 GRUG_MOE_ATTENTION_MODE = "production"
 GRUG_MOE_ARTIFACT_SCHEMA_VERSION_KEY = "grugmoe_artifact_schema_version"
 GRUG_MOE_ARTIFACT_SCHEMA_VERSION = 1
+_KV_HEAD_AXIS = "kv_head"
 
 # A published config.json carries exactly one spelling per field. ``from_hf_config`` deliberately
 # accepts more spellings than the exporter may write, so the two lists are not interchangeable:
@@ -144,7 +146,6 @@ def validate_single_name_config(serialized: dict, config: Any) -> None:
 
 _GATED_NORM_RANK = 128
 _CACHE_LAYER_AXIS = "layer"
-_STACKED_CACHE_SHARDING = P(None, None, None, "model", None)
 _FUSED_APPEND_MAX_TOKENS = 32
 # June recipe: every _LONG_ATTENTION_INTERVAL-th layer and the last layer run full-causal attention.
 _LONG_ATTENTION_INTERVAL = 4
@@ -454,6 +455,16 @@ class GatedNorm(eqx.Module):
         return x * gate.astype(x.dtype)
 
 
+def _inference_kv_heads(config: SnowballConfig, kv_axis: str) -> int:
+    if kv_axis == "model":
+        return config.num_kv_heads
+    mesh = _current_mesh()
+    if _mesh_axis_size(mesh, "model") != 1:
+        raise ValueError("Expert-sharded KV requires model_axis_size=1")
+    expert_size = _mesh_axis_size(mesh, "expert")
+    return (config.num_kv_heads + expert_size - 1) // expert_size * expert_size
+
+
 class SnowballAttention(eqx.Module):
     """GQA + half-RoPE + XSA + per-head sigmoid gate (pinned production attention).
 
@@ -557,15 +568,23 @@ class SnowballAttention(eqx.Module):
         *,
         mode: Literal["short", "long"],
         implementation: PagedAttentionImplementation | None = None,
+        kv_axis: Literal["model", "expert"] = "model",
     ) -> tuple[jax.Array, KvPageCache]:
         """Write the new keys and values, then attend over each request's cached prefix."""
         cfg = self.cfg
         head_dim = cfg.inferred_head_dim
         q, k, v = self._project_qkv(x, disable_rope=mode == "long", position_ids=pos_ids[:, None])
-        cache_k = reshard(k[:, 0], P(None, "model", None))
-        cache_v = reshard(v[:, 0], P(None, "model", None))
+        kv_heads = _inference_kv_heads(cfg, kv_axis)
+        extra_heads = kv_heads - cfg.num_kv_heads
+        cache_k, cache_v = k[:, 0], v[:, 0]
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
-        q = reshard(q, P(None, "model", None, None))
+        if extra_heads:
+            cache_k = jnp.pad(cache_k, ((0, 0), (0, extra_heads), (0, 0)))
+            cache_v = jnp.pad(cache_v, ((0, 0), (0, extra_heads), (0, 0)))
+            q = jnp.pad(q, ((0, 0), (0, extra_heads), (0, 0), (0, 0)))
+        cache_k = reshard(cache_k, P(None, kv_axis, None))
+        cache_v = reshard(cache_v, P(None, kv_axis, None))
+        q = reshard(q, P(None, kv_axis, None, None))
         # The scheduler assigns contiguous suffixes to exclusive writers.
         out, pages = ragged_paged_attention_append(
             q,
@@ -578,6 +597,8 @@ class SnowballAttention(eqx.Module):
             implementation=implementation,
             max_fused_append_tokens=_FUSED_APPEND_MAX_TOKENS,
         )
+        if kv_axis == "expert":
+            out = reshard(out, P(_BATCH_AXES, None, None, None))[:, : cfg.num_kv_heads]
         out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
         return self._project_output(x, out, v), KvPageCache(hax.named(pages, cache.kv_pages.axes))
 
@@ -863,6 +884,7 @@ class SnowballBlock(eqx.Module):
         token_valid: Array,
         *,
         implementation: PagedAttentionImplementation | None = None,
+        kv_axis: Literal["model", "expert"] = "model",
     ) -> tuple[Array, KvPageCache]:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
 
@@ -874,6 +896,7 @@ class SnowballBlock(eqx.Module):
                 pos_ids,
                 mode="long" if long_context else "short",
                 implementation=implementation,
+                kv_axis=kv_axis,
             )
 
         if isinstance(use_long, bool):
@@ -1024,6 +1047,15 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _config: SnowballConfig = eqx.field(static=True)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _decode_mode: _DecodeMode = eqx.field(static=True, default=_DecodeMode.SCAN)
+    _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
+
+    @property
+    def inference_cache_axis_resources(self) -> ResourceMapping:
+        return {_KV_HEAD_AXIS: self._kv_axis}
+
+    def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":
+        """Shard paged KV heads across the expert axis during generation."""
+        return dataclasses.replace(self, _kv_axis="expert")
 
     def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
         """Select the attention backend for cache-based generation."""
@@ -1241,14 +1273,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
         cfg = self.config
-        kv_heads, head_size = Axis("kv_head", cfg.num_kv_heads), Axis("head_size", cfg.inferred_head_dim)
+        kv_heads, head_size = Axis(_KV_HEAD_AXIS, _inference_kv_heads(cfg, self._kv_axis)), Axis(
+            "head_size", cfg.inferred_head_dim
+        )
         layer = Axis(_CACHE_LAYER_AXIS, len(self.transformer.blocks))
         pages = KvPageCache.init(spec, kv_heads, head_size, dtype=dtype).kv_pages
         stacked = pages.broadcast_axis(layer).rearrange((layer, ...))
-        # Interleaved K/V heads stay adjacent within each tensor-parallel shard.
-        stacked = hax.named(reshard(stacked.array, _STACKED_CACHE_SHARDING), stacked.axes)
+        # Interleaved K/V heads stay adjacent within each head shard.
+        stacked = hax.named(reshard(stacked.array, P(None, None, None, self._kv_axis, None)), stacked.axes)
         cache = StackedKvPageCache(stacked)
-        return _split_layer_cache(cache) if self._decode_mode is _DecodeMode.SPLIT_CACHE else cache
+        return _split_layer_cache(cache, self._kv_axis) if self._decode_mode is _DecodeMode.SPLIT_CACHE else cache
 
     @named_call
     def decode(
@@ -1299,7 +1333,14 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         def decode_layer(block, hidden, cache, use_long):
             return block.decode(
-                hidden, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
+                hidden,
+                cache,
+                batch_info,
+                pos_ids.array,
+                use_long,
+                token_valid,
+                implementation=self._paged_attention,
+                kv_axis=self._kv_axis,
             )
 
         unroll = self._decode_mode is not _DecodeMode.SCAN and batch_info.is_decode
@@ -1311,7 +1352,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                 layers.append(cache)
             return hidden, ListCache(tuple(layers))
 
-        stacked_cache = _stack_layer_cache(kv_cache) if isinstance(kv_cache, ListCache) else kv_cache
+        stacked_cache = _stack_layer_cache(kv_cache, self._kv_axis) if isinstance(kv_cache, ListCache) else kv_cache
         cache_axes = stacked_cache.kv_pages.axes[1:]
 
         def layer_step(carry, layer_data):
@@ -1339,7 +1380,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             )
             (hidden, cache_pages), _ = jax.lax.scan(layer_step, initial, layer_data)
         updated_cache = StackedKvPageCache(hax.named(cache_pages, stacked_cache.kv_pages.axes))
-        return hidden, _split_layer_cache(updated_cache) if isinstance(kv_cache, ListCache) else updated_cache
+        return hidden, (
+            _split_layer_cache(updated_cache, self._kv_axis) if isinstance(kv_cache, ListCache) else updated_cache
+        )
 
     def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
         expert_size = _mesh_axis_size(_current_mesh(), "expert")
@@ -1359,9 +1402,9 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         return dataclasses.replace(self, transformer=new_tf)
 
 
-def _split_layer_cache(cache: StackedKvPageCache) -> ListCache[KvPageCache]:
+def _split_layer_cache(cache: StackedKvPageCache, kv_axis: str) -> ListCache[KvPageCache]:
     pages = cache.kv_pages
-    layer_sharding = P(*_STACKED_CACHE_SHARDING[1:])
+    layer_sharding = P(None, None, kv_axis, None)
     return ListCache(
         tuple(
             KvPageCache(hax.named(reshard(layer, layer_sharding), pages.axes[1:]))
@@ -1370,10 +1413,10 @@ def _split_layer_cache(cache: StackedKvPageCache) -> ListCache[KvPageCache]:
     )
 
 
-def _stack_layer_cache(caches: ListCache[KvPageCache]) -> StackedKvPageCache:
+def _stack_layer_cache(caches: ListCache[KvPageCache], kv_axis: str) -> StackedKvPageCache:
     layer = Axis(_CACHE_LAYER_AXIS, len(caches))
     pages = hax.stack(layer, [cache.kv_pages for cache in caches])
-    return StackedKvPageCache(hax.named(reshard(pages.array, _STACKED_CACHE_SHARDING), pages.axes))
+    return StackedKvPageCache(hax.named(reshard(pages.array, P(None, None, None, kv_axis, None)), pages.axes))
 
 
 def _resize_axis(arr: jax.Array, axis: int, new_size: int, std: float, key) -> jax.Array:
