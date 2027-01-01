@@ -18,7 +18,9 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO, NamedTuple
 
-from huggingface_hub import snapshot_download
+from concurrent.futures import ThreadPoolExecutor
+
+from huggingface_hub import hf_hub_download, snapshot_download
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
 
@@ -116,6 +118,32 @@ def _stage_snapshot(repo: str, revision: str, directory: Path) -> Path:
     return Path(snapshot_download(repo, repo_type="dataset", revision=revision, local_dir=str(directory)))
 
 
+def _materialize_lfs_pointers(repo: str, revision: str, checkout: Path, pointers: list[Path]) -> bool:
+    """Download only the files git left as LFS pointers and replace them in ``checkout``."""
+    cache_root = checkout.parent / "lfs-cache"
+
+    def fetch(path: Path) -> bool:
+        relative = path.relative_to(checkout).as_posix()
+        try:
+            downloaded = Path(
+                hf_hub_download(
+                    repo,
+                    relative,
+                    repo_type="dataset",
+                    revision=revision,
+                    cache_dir=str(cache_root),
+                )
+            )
+            shutil.copyfile(downloaded, path)
+            return not path.read_bytes().startswith(LFS_POINTER)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("LFS download of %s failed: %s", relative, error)
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return all(pool.map(fetch, pointers))
+
+
 def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -> Path:
     """A git checkout of the pin, or the Hub snapshot when git cannot serve a usable tree."""
     checkout = directory / "repository"
@@ -123,6 +151,8 @@ def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -
         package_root = (checkout / root).resolve()
         pointers = _lfs_pointers(package_root) if package_root.is_relative_to(checkout.resolve()) else []
         if not pointers:
+            return checkout
+        if _materialize_lfs_pointers(repo, revision, checkout, pointers):
             return checkout
         logger.warning(
             "%s@%s leaves %d package file(s) as LFS pointers (e.g. %s); downloading the Hub snapshot",
