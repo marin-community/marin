@@ -772,7 +772,7 @@ def _grade_with_deadlines(
         if verdict.reward == 1.0:
             for box in other_claims:
                 if box != candidate and (not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0):
-                    return scored(0.0, reason="conflicting_boxed_answers", expected=spec.expected)
+                    return scored(0.0, reason="conflicting_final_answers", expected=spec.expected)
         return verdict
     except _ComparisonDeadline:
         # A reply SymPy cannot compare in time is not shown equal to the reference.
