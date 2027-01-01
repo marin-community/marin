@@ -27,7 +27,7 @@ async def test_click_reaches_task_display(initial_state, display) -> None:
         Command(
             ("xdotool", "mousemove", "40", "60", "click", "1"),
             env={"DISPLAY": display},
-            timeout=20,
+            timeout=45,
             output_limit_bytes=900_000,
         )
     )

@@ -14,6 +14,7 @@ from shellbox.machine import Command, Machine
 from taskcompendium.models import FunctionDefinition, ImageInput, ProviderRequirement
 
 INTERFACE = "office-desktop-v1"
+DESKTOP_COMMAND_TIMEOUT = 45
 
 
 class OfficeDesktopState(BaseModel):
@@ -83,10 +84,13 @@ class OfficeDesktopSession:
         except ValidationError:
             return ToolCallResult("Use the arguments declared for this desktop operation.")
         output = await self.machine.run(
-            Command(command, env={"DISPLAY": self.display}, timeout=20, output_limit_bytes=900_000)
+            Command(command, env={"DISPLAY": self.display}, timeout=DESKTOP_COMMAND_TIMEOUT, output_limit_bytes=900_000)
         )
         if output.exit_code != 0 or output.stdout_truncated:
-            raise RuntimeError(f"Office desktop operation {name!r} failed: {output.reason}")
+            raise RuntimeError(
+                f"Office desktop operation {name!r} failed: {output.reason}, "
+                f"exit_code={output.exit_code}, stdout_truncated={output.stdout_truncated}"
+            )
         if name != "screenshot":
             return ToolCallResult("Desktop action completed.")
         image = ImageInput(media_type="image/jpeg", file=InlineFile(content_base64=b64encode(output.stdout).decode()))
