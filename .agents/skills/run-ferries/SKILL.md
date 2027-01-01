@@ -15,27 +15,38 @@ and record run details in the associated issue.
 ### Canary lane (steady-state run)
 Launch the existing canary script as-is and monitor it. Get explicit requester approval before launch unless they explicitly waived it.
 
-Launch (TPU):
-```bash
-uv run iris --config=lib/iris/config/marin.yaml \
-  job run --memory=16G --disk=16G --cpu=1 --extra=tpu \
-  -- python -m experiments.ferries.canary_ferry
-```
+If the run has an issue, add [`--tracking-gh-issue <owner>/<repo>#<n>`](../use-iris/references/job-tags.md) before `--`.
 
-Launch (GPU / CoreWeave):
+The [Marin hub](../../../lib/iris/config/marin.yaml) has only CoreWeave peers.
+For a GPU canary, explicitly override the script's TPU default and match the
+target cluster to the S3 prefix.
+
 ```bash
-uv run iris --cluster=cw-us-east-02a \
-  job run --memory=16G --disk=16G --cpu=1 --extra=cpu \
+uv run iris --cluster=marin \
+  job run --enable-extra-resources --memory=16G --disk=16G --cpu=1 --extra=cpu \
+  --target-cluster cw-us-east-02a --tracking-category ci-testing \
+  --description "Run the GPU training canary" \
   -e MARIN_PREFIX s3://marin-us-east-02a/marin \
   -e CANARY_ACCELERATOR gpu \
   -- python -m experiments.ferries.canary_ferry
 ```
 
-If canary fails: triage and identify root cause, only then open a focused PR if a canary script/config change is necessary, relaunch and monitor to terminal state.
+For a requested TPU canary, set `TPU_CONFIG` to a verified GCP cluster config
+with TPU capacity and local data. Stop if unavailable. Do not substitute a GPU run.
+
+```bash
+uv run iris --config "$TPU_CONFIG" \
+  job run --enable-extra-resources --memory=16G --disk=16G --cpu=1 --extra=tpu \
+  --tracking-category ci-testing --description "Run the TPU training canary" \
+  -- python -m experiments.ferries.canary_ferry
+```
+
+If the canary fails, identify the root cause. Open a focused PR only if a
+script or configuration fix is necessary. Confirm authorization before
+relaunching and monitor through terminal state.
 
 #### Canary profiling triage
-- The full `profile_summary.json` is in the workflow logs (default params: `--warmup-steps 5`, `--breakdown-mode exclusive_per_track`, `--hot-op-limit 25`). The step summary has pointers to the raw trace artifact and W&B run.
-- The log summary is ephemeral and not published. To re-analyze with different parameters, fetch the raw trace via `--run-target` — see `.agents/skills/profile-training/SKILL.md`.
+- If the run uploaded a W&B trace, use [profile-training](../profile-training/SKILL.md#ingest-to-structured-summary) with `--run-target` to generate `profile_summary.json`.
 - If the canary failed early, the profile may only cover warmup steps — check `step_time.all_steps.count` before drawing conclusions from steady-state stats.
 - `exclusive_per_track` (the default) can hide device stalls that overlap across tracks. Use `exclusive_global` when investigating stall-heavy profiles.
 

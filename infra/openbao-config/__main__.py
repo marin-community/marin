@@ -42,7 +42,7 @@ def main() -> None:
     if not os.environ.get("VAULT_TOKEN"):
         raise ValueError(
             "marin-openbao-config requires VAULT_TOKEN in the operator environment "
-            "(run `BAO_ADDR=http://127.0.0.1:8200 bao login -method=oidc -role=operator` "
+            "(run `BAO_ADDR=http://127.0.0.1:8200 bao login -method=oidc role=operator` "
             'and `export VAULT_TOKEN="$(bao print token)"`)'
         )
 

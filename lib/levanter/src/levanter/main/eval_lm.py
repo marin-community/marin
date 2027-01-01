@@ -16,7 +16,7 @@ from haliax.partitioning import round_axis_for_partitioning
 import levanter
 import levanter.config
 import levanter.tracker
-from levanter.analysis.entropy import compute_entropy_histogram
+from levanter.analysis.entropy import compute_entropy_histogram, compute_top2_gap_histogram
 from levanter.analysis.tree_stats import summary_statistics_for_tree
 from levanter.compat.hf_checkpoints import RepoRef
 from levanter.data.loader import DataLoader
@@ -182,7 +182,7 @@ def main(config: EvalLmConfig):
                 loader = DataLoader(
                     dataset, batch_size=config.trainer.eval_batch_size, axis_resources=compute_axis_mapping
                 )
-                top2_gap_hist = levanter.analysis.compute_top2_gap_histogram(
+                top2_gap_hist = compute_top2_gap_histogram(
                     model,
                     Vocab,
                     compute_logits,

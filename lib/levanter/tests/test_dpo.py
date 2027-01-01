@@ -67,7 +67,7 @@ from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig
 from levanter.optim.model_averaging import ModelAveraging
-from levanter.store.cache import SerialCacheWriter
+from levanter.store.cache import CacheMetadata, SerialCacheWriter
 from levanter.tokenizers import MarinTokenizer, load_tokenizer as load_marin_tokenizer
 from levanter.trainer_state import TrainerState, saveable_training_mask, trainables_only
 from levanter.trainer import Trainer, TrainerHooks
@@ -487,11 +487,13 @@ def test_load_reference_eval_cache_rejects_metadata_mismatch(tmp_path: Path):
         load_reference_eval_cache(str(cache_dir), metadata=mismatched_metadata)
 
 
-def test_build_or_load_reference_eval_cache_matches_direct_logps(tmp_path: Path):
+def test_build_or_load_reference_eval_cache_replaces_scores_that_include_padding(tmp_path: Path):
     config = _tiny_gpt2_config()
     reference_model = inference_mode(_build_policy_model(config), True)
 
-    examples = [_make_dpo_example(key=jrandom.PRNGKey(i)) for i in range(3)]
+    tokens = jnp.array([1, 2, 3, 0, 0, 0, 0, 0])
+    padded = LmExample.causal(tokens, segment_ids=jnp.where(tokens == 0, -1, 0))
+    examples = [DpoExample(chosen=padded, rejected=LmExample.causal(jnp.arange(8))), _make_dpo_example()]
     dataset = ListAsyncDataset(examples)
     spec = ValidationDatasetSpec(
         name="val",
@@ -504,6 +506,17 @@ def test_build_or_load_reference_eval_cache_matches_direct_logps(tmp_path: Path)
         spec, reference_identity=reference_identity, seq_len=8, cache_dir=str(tmp_path / "cache")
     )
     metadata = reference_eval_cache_metadata(spec, reference_identity=reference_identity, seq_len=8)
+
+    # A v1 cache scored the padding tokens when user turns were unmasked.
+    assert metadata.preprocessor_metadata is not None
+    legacy = CacheMetadata({**metadata.preprocessor_metadata, "kind": "dpo_reference_logprobs_v1"})
+    legacy_examples = [dataclasses.replace(examples[0], chosen=LmExample.causal(tokens)), examples[1]]
+    scores = {
+        "logp_ref_chosen": np.asarray([logp_sum(reference_model, ex.chosen) for ex in legacy_examples]),
+        "logp_ref_rejected": np.asarray([logp_sum(reference_model, ex.rejected) for ex in legacy_examples]),
+    }
+    with SerialCacheWriter(cache_dir, {name: values[0] for name, values in scores.items()}, metadata=legacy) as writer:
+        writer.write_batch(scores)
 
     with local_cpu_mesh() as mesh, hax.axis_mapping({"batch": ResourceAxis.DATA}):
         loader = DataLoader(

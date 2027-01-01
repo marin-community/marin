@@ -19,7 +19,7 @@ from iris.cluster.client.job_info import get_job_info
 from rigging.timing import ExponentialBackoff, RateLimiter
 
 from zephyr import counters as stage_counters
-from zephyr.coordinator import CoordinatorUnreachable, PullStatus, PullTask
+from zephyr.coordinator import DEFAULT_HEARTBEAT_TIMEOUT, CoordinatorUnreachable, PullStatus, PullTask
 from zephyr.stage_io import ShardTask, StageRunner, TaskResult, ZephyrTaskResources
 from zephyr.stats import (
     WORKER_STATS_INTERVAL,
@@ -116,6 +116,8 @@ class ZephyrWorker:
         stage_runner_factory: Callable[[], StageRunner],
         total_resources: ZephyrTaskResources,
         stats_config: StatsConfig | None = None,
+        *,
+        heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT,
     ):
         self._coordinator = coordinator_handle
         self._stage_runner_factory = stage_runner_factory
@@ -152,6 +154,7 @@ class ZephyrWorker:
         self._heartbeat_thread = threading.Thread(
             target=self._heartbeat_loop,
             args=(coordinator_handle, WORKER_STATS_INTERVAL),
+            kwargs={"heartbeat_timeout": heartbeat_timeout},
             daemon=True,
             name=f"zephyr-hb-{self._worker_id}",
         )
@@ -482,7 +485,12 @@ class ZephyrWorker:
         return snapshots or None
 
     def _heartbeat_loop(
-        self, coordinator: ActorHandle, interval: float = 5.0, max_consecutive_failures: int = 5
+        self,
+        coordinator: ActorHandle,
+        interval: float = 5.0,
+        max_consecutive_failures: int = 5,
+        *,
+        heartbeat_timeout: float,
     ) -> None:
         logger.debug("[%s] Heartbeat loop starting", self._worker_id)
         heartbeat_count = 0
@@ -490,12 +498,17 @@ class ZephyrWorker:
         while not self._shutdown_event.is_set():
             try:
                 snapshots = self._heartbeat_counter_snapshots()
-                coordinator.heartbeat.remote(self._worker_id, snapshots).result()
+                coordinator.heartbeat.remote(self._worker_id, snapshots).result(timeout=heartbeat_timeout)
                 heartbeat_count += 1
                 consecutive_failures = 0
                 if heartbeat_count % 10 == 1:
                     logger.debug("[%s] Sent heartbeat #%d", self._worker_id, heartbeat_count)
                 self._report_worker_iris_status()
+            except TimeoutError as exc:
+                logger.warning("[%s] Heartbeat timed out, shutting down: %s", self._worker_id, exc)
+                self._actor_ctx.fail(CoordinatorUnreachable("Coordinator heartbeat timed out"))
+                self._shutdown_event.set()
+                break
             except Exception as e:
                 consecutive_failures += 1
                 logger.warning(

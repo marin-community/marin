@@ -24,6 +24,7 @@ export function backendCapacities(b: BackendSummary): VariantCapacity[] {
     ...Object.keys(availability.amounts ?? {}),
     ...Object.keys(availability.totalAmounts ?? {}),
   ])
+  tokens.delete('cpu_millicores')
   return [...tokens].sort().map((token) => ({
     token,
     free: Number(availability.amounts?.[token] ?? '0'),
