@@ -91,6 +91,13 @@ def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> 
             try:
                 converted = row_to_chat_doc(dataset)(row)
                 verdicts[f"conversion={'yes' if converted else 'no'}"] += 1
+                for document in converted:
+                    try:
+                        _normalize_chat_record(document, "messages", "id")
+                        verdicts["normalize=yes"] += 1
+                    except BaseException as error:
+                        verdicts["normalize=no"] += 1
+                        samples.append({"normalize_error": f"{type(error).__name__}: {error}"[:220]})
             except BaseException as error:
                 verdicts[f"conversion=raised ({type(error).__name__})"] += 1
             try:
