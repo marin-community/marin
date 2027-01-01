@@ -229,9 +229,10 @@ def _levanter_train_config(
         initialize_from_hf=initialize_from_hf,
         initialize_model_from_checkpoint_path=initialize_model_from_checkpoint_path,
         use_hf_model_config=use_hf_model_config,
-        # A converted checkpoint emits a tokenizer already padded to its model vocab. Native init
-        # has no HF reference from which the generic padding helper could re-derive that vocab.
-        pad_tokenizer_to_match_model=initialize_model_from_checkpoint_path is None,
+        # Explicit models load the source vocabulary separately and require unchanged token IDs.
+        pad_tokenizer_to_match_model=(
+            initialize_model_from_checkpoint_path is None and not model_config.owns_parameter_placement
+        ),
         # One HF export: the trainer's forced end-of-run hook pass. A period equal to the run
         # length would also fire on the last step and export the same step twice.
         hf_save_steps=num_train_steps + 1,
