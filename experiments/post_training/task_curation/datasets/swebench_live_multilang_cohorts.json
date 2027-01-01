@@ -31,45 +31,6 @@
    }
   },
   {
-   "split": "cpp",
-   "tag": "language:cpp",
-   "suffixes": [
-    ".cc",
-    ".cpp",
-    ".cxx",
-    ".c++",
-    ".hpp",
-    ".hh",
-    ".hxx",
-    ".h",
-    ".inl",
-    ".ipp",
-    ".tpp",
-    ".C"
-   ],
-   "contributor_candidates": 121,
-   "raw_rows": 142,
-   "language_rows": 121,
-   "retained_rows": 99,
-   "banned_repositories": {
-    "CleverRaven/Cataclysm-DDA": "Creative Commons share-alike or non-commercial terms in LICENSE.txt",
-    "OpenRCT2/OpenRCT2": "GPL copyleft or source-available terms in licence.txt",
-    "TrenchBroom/TrenchBroom": "GPL copyleft or source-available terms in LICENSE.txt",
-    "canonical/multipass": "GPL copyleft or source-available terms in LICENSE",
-    "dragonflydb/dragonfly": "BUSL copyleft or source-available terms in LICENSE.md",
-    "esphome/esphome": "GPL copyleft or source-available terms in LICENSE",
-    "musescore/MuseScore": "GPL copyleft or source-available terms in LICENSE.txt",
-    "root-project/root": "LGPL in LICENSE"
-   },
-   "offline_unrunnable": {},
-   "environment": {
-    "cpus": 6,
-    "memory_mb": 24576,
-    "storage_mb": null,
-    "required_backend": "local"
-   }
-  },
-  {
    "split": "rust",
    "tag": "language:rust",
    "suffixes": [

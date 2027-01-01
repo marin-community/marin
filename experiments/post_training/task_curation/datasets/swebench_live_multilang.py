@@ -6,13 +6,14 @@
 Every row of ``SWE-bench-Live/MultiLang`` names one Docker image built at its ``base_commit``, a
 hidden test patch, the repository's rebuild and test commands, a Python parser for that repository's
 test log, and the ``FAIL_TO_PASS``/``PASS_TO_PASS`` ids that decide resolution. This module declares
-one source per language split and shares a single converter between them.
+one source per language split and shares a single converter between them, except ``cpp``:
+``swebench_live_cpp`` already declares that split from the cohort it reviewed, so a split's id is
+declared once.
 
 A row is kept when its repository's licence at the pinned ``base_commit`` is permissive and its
 reference patch changes a source file of the split's own language. The language test rejects the
-cross-language rows these splits carry: a ``c`` row whose fix only touches headers is not a C repair,
-and a ``cpp`` row whose fix only rewrites a dictionary data file is not a C++ repair. A row that fails
-either test is rejected with its reason rather than dropped silently.
+cross-language rows these splits carry: a ``c`` row whose fix only touches headers is not a C repair.
+A row that fails that test is rejected with its reason rather than dropped silently.
 
 Grading follows SWE-bench-Live's own evaluator: apply the hidden test patch, apply the submitted
 patch, rebuild, run the row's test command, print the log, and resolve every declared id from the

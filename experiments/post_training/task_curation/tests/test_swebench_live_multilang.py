@@ -15,7 +15,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets import swebench_live_multilang
+from experiments.post_training.task_curation.datasets import swebench_live_cpp, swebench_live_multilang
 from experiments.post_training.task_curation.datasets.swebench_live_multilang import (
     LANGUAGES,
     LANGUAGES_BY_SPLIT,
@@ -25,7 +25,7 @@ from experiments.post_training.task_curation.datasets.swebench_live_multilang im
 from experiments.post_training.task_curation.datasets.swebench_live_multilang_grade import evaluate
 
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-GOLD_PATCH = "diff --git a/src/a.cpp b/src/a.cpp\n"
+GOLD_PATCH = "diff --git a/src/a.c b/src/a.c\n"
 TEST_PATCH = "diff --git a/test/t.cc b/test/t.cc\n"
 PARSER = "def parser(log):\n    return {'buffer.move': 'PASSED', 'format.round': 'PASSED'}\n"
 TEST_FILE_PATCH = (
@@ -54,7 +54,7 @@ def _row(**overrides: Any) -> RawRow:
 
 
 def _convert(**overrides: Any):
-    return convert(_row(**overrides), ConversionContext({}, None), language=LANGUAGES_BY_SPLIT["cpp"])
+    return convert(_row(**overrides), ConversionContext({}, None), language=LANGUAGES_BY_SPLIT["c"])
 
 
 def _task(monkeypatch: pytest.MonkeyPatch, **overrides: Any):
@@ -118,9 +118,9 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
     assert environment.offline_after_setup is not True
     assert environment.required_backend == "local"
     assert environment.storage_mb is None
-    assert environment.cpus == LANGUAGES_BY_SPLIT["cpp"].environment.cpus
-    assert environment.memory_mb == LANGUAGES_BY_SPLIT["cpp"].environment.memory_mb
-    assert environment.storage_mb == LANGUAGES_BY_SPLIT["cpp"].environment.storage_mb
+    assert environment.cpus == LANGUAGES_BY_SPLIT["c"].environment.cpus
+    assert environment.memory_mb == LANGUAGES_BY_SPLIT["c"].environment.memory_mb
+    assert environment.storage_mb == LANGUAGES_BY_SPLIT["c"].environment.storage_mb
     assert any("cmake --build build --parallel 2" in command for command in setup)
     assert any(command.endswith("|| true") for command in setup)
     bookkeeping = next(command for command in setup if command.startswith("if git -C /testbed rev-parse"))
@@ -134,16 +134,16 @@ def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tr
 @pytest.mark.parametrize(
     ("repo", "instance_id"),
     [
-        ("dragonflydb/dragonfly", "dragonflydb__dragonfly-7422"),
-        ("CleverRaven/Cataclysm-DDA", "CleverRaven__Cataclysm-DDA-86096"),
-        ("root-project/root", "root-project__root-22854"),
+        ("capstone-engine/capstone", "capstone-engine__capstone-1868"),
+        ("redis/redis", "redis__redis-13011"),
+        ("rizinorg/rizin", "rizinorg__rizin-5130"),
     ],
 )
 def test_a_license_banned_repository_is_rejected_with_its_license(repo, instance_id):
     rejection = _convert(instance_id=instance_id, repo=repo)
     assert isinstance(rejection, ImportRejection)
     assert rejection.reason == "license_banned_repo"
-    assert LANGUAGES_BY_SPLIT["cpp"].banned_repositories[repo] in rejection.detail
+    assert LANGUAGES_BY_SPLIT["c"].banned_repositories[repo] in rejection.detail
 
 
 def test_a_reference_patch_outside_the_split_language_is_rejected_with_what_it_touches():
@@ -162,7 +162,6 @@ def test_a_reference_patch_outside_the_split_language_is_rejected_with_what_it_t
         ("cs", "diff --git a/src/App.cs b/src/App.cs\n"),
         ("go", "diff --git a/server.go b/server.go\n"),
         ("js", "diff --git a/lib/index.js b/lib/index.js\n"),
-        ("cpp", "diff --git a/src/detail.hpp b/src/detail.hpp\n"),
     ],
 )
 def test_each_language_accepts_its_own_source_suffixes(language: str, patch: str):
@@ -254,7 +253,7 @@ def test_a_busy_registry_fails_the_stage_rather_than_dropping_the_row(monkeypatc
 
 def test_a_row_whose_tests_need_the_network_is_dropped_with_its_measurement():
     language = dataclasses.replace(
-        LANGUAGES_BY_SPLIT["cpp"],
+        LANGUAGES_BY_SPLIT["c"],
         offline_unrunnable=(("fmtlib__fmt-4490", "the test connects to a server it starts"),),
     )
     rejection = convert(_row(), ConversionContext({}, None), language=language)
@@ -280,8 +279,8 @@ def test_a_row_the_grader_could_not_run_is_a_source_defect(overrides):
 
 
 def test_every_language_records_ordered_counts_and_one_source_per_split():
-    assert len(LANGUAGES) == 7
-    assert [language.split for language in LANGUAGES] == ["c", "cpp", "rust", "java", "cs", "go", "js"]
+    assert len(LANGUAGES) == 6
+    assert [language.split for language in LANGUAGES] == ["c", "rust", "java", "cs", "go", "js"]
     for language in LANGUAGES:
         assert language.raw_rows >= language.language_rows >= language.retained_rows > 0
         assert language.banned_rows == language.language_rows - language.retained_rows
@@ -289,26 +288,18 @@ def test_every_language_records_ordered_counts_and_one_source_per_split():
         assert language.suffixes and all(suffix.startswith(".") for suffix in language.suffixes)
 
 
-def test_the_declared_bans_reproduce_the_cpp_cohort_reviewed_for_the_earlier_declaration():
-    """The generalised screen must not silently gain or lose a C++ ban against the reviewed list."""
-    assert set(LANGUAGES_BY_SPLIT["cpp"].banned_repositories) == {
-        "CleverRaven/Cataclysm-DDA",
-        "OpenRCT2/OpenRCT2",
-        "TrenchBroom/TrenchBroom",
-        "canonical/multipass",
-        "dragonflydb/dragonfly",
-        "esphome/esphome",
-        "musescore/MuseScore",
-        "root-project/root",
-    }
-    assert LANGUAGES_BY_SPLIT["cpp"].retained_rows == 99
+def test_the_cpp_split_stays_with_the_module_that_reviewed_its_cohort():
+    """A split's id is declared once, so the C++ module keeps ownership of ``cpp``."""
+    cpp_ids = {source.info.id for source in swebench_live_cpp.sources()}
+    assert cpp_ids == {"SWE-bench-Live:SWE-bench-Live/MultiLang/cpp"}
+    assert "cpp" not in LANGUAGES_BY_SPLIT
+    assert not cpp_ids & {source.info.id for source in sources()}
 
 
 def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_golden_control():
     declared = {source.info.id: source for source in sources()}
     assert set(declared) == {
         "SWE-bench-Live:SWE-bench-Live/MultiLang/c",
-        "SWE-bench-Live:SWE-bench-Live/MultiLang/cpp",
         "SWE-bench-Live:SWE-bench-Live/MultiLang/rust",
         "SWE-bench-Live:SWE-bench-Live/MultiLang/java",
         "SWE-bench-Live:SWE-bench-Live/MultiLang/cs",
@@ -380,7 +371,7 @@ def fixture_repository(tmp_path: Path) -> Path:
     repository = tmp_path / "testbed"
     (repository / "src").mkdir(parents=True)
     (repository / "test").mkdir()
-    (repository / "src" / "a.cpp").write_text("broken\n")
+    (repository / "src" / "a.c").write_text("broken\n")
     (repository / "test" / "t.cc").write_text("original\n")
     for command in (
         ("git", "init", "-q"),
@@ -420,7 +411,7 @@ def _stage(
 def _model_patch(tmp_path: Path, before: str = "broken", after: str = "fixed") -> Path:
     patch = tmp_path / "model.patch"
     patch.write_text(
-        "diff --git a/src/a.cpp b/src/a.cpp\n--- a/src/a.cpp\n+++ b/src/a.cpp\n" f"@@ -1 +1 @@\n-{before}\n+{after}\n"
+        "diff --git a/src/a.c b/src/a.c\n--- a/src/a.c\n+++ b/src/a.c\n" f"@@ -1 +1 @@\n-{before}\n+{after}\n"
     )
     return patch
 
@@ -444,8 +435,8 @@ def test_collect_takes_the_agents_changes_and_not_the_images_own_output(tmp_path
     preexisting = tmp_path / "preexisting.txt"
     (fixture_repository / "test-output.log").write_text("from the image build\n")
     preexisting.write_text("test-output.log\n")
-    (fixture_repository / "src" / "a.cpp").write_text("fixed\n")
-    (fixture_repository / "src" / "added.cpp").write_text("added\n")
+    (fixture_repository / "src" / "a.c").write_text("fixed\n")
+    (fixture_repository / "src" / "added.c").write_text("added\n")
     patch = tmp_path / "model.patch"
     script = swebench_live_multilang.COLLECT_PATCH.replace(
         "/tmp/taskcompendium/preexisting-untracked.txt", str(preexisting)
@@ -458,7 +449,7 @@ def test_collect_takes_the_agents_changes_and_not_the_images_own_output(tmp_path
     )
     assert result.returncode == 0, result.stderr
     collected = patch.read_text()
-    assert "src/a.cpp" in collected and "src/added.cpp" in collected
+    assert "src/a.c" in collected and "src/added.c" in collected
     assert "test-output.log" not in collected
 
 
@@ -486,7 +477,7 @@ def test_the_rendered_grader_passes_an_applied_patch_whose_ids_resolve(tmp_path,
     )
     result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
     assert result.returncode == 0, result.stderr
-    assert (fixture_repository / "src" / "a.cpp").read_text() == "fixed\n"
+    assert (fixture_repository / "src" / "a.c").read_text() == "fixed\n"
     assert (fixture_repository / "test" / "t.cc").read_text() == "updated\n"
 
 
@@ -495,8 +486,7 @@ def test_the_rendered_grader_fails_when_the_submitted_patch_does_not_apply(tmp_p
     tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
     patch = tmp_path / "model.patch"
     patch.write_text(
-        "diff --git a/src/absent.cpp b/src/absent.cpp\n--- a/src/absent.cpp\n+++ b/src/absent.cpp\n"
-        "@@ -1 +1 @@\n-x\n+y\n"
+        "diff --git a/src/absent.c b/src/absent.c\n--- a/src/absent.c\n+++ b/src/absent.c\n" "@@ -1 +1 @@\n-x\n+y\n"
     )
     result = _run_grader(tmp_path, fixture_repository, tests, script, patch)
     assert result.returncode != 0
