@@ -8,8 +8,8 @@ plus SkyRL's pinned loguru. Use --cpu on the module in a local Torch CPU environ
 to exercise the same sharding, receiver and byte checks through Gloo.
 
 uv run --locked --package marin-iris iris --cluster=marin job run \
-  --job-name snowball-dlpack-ep2-nccl-0ebece36-0101 \
-  --enable-extra-resources --gpu H100x3 --cpu 9 --memory 48GB --disk 80GB \
+  --job-name snowball-dlpack-ep2-gb200-0ebece36-0101-b \
+  --enable-extra-resources --gpu GB200x3 --target-cluster cw-us-east-08a --cpu 9 --memory 48GB --disk 80GB \
   --priority batch --timeout 600 --max-retries 0 --no-wait \
   --tracking-category inference --description "Tiny Snowball two-shard DLPack correctness and 2 NCCL installs" \
   --secret-behavior isolate --sync-package marin-levanter --extra gpu \
@@ -141,6 +141,7 @@ def _learner(rank: int, port: int, coordinator: str, cpu: bool):
                     sender.verify({"version": 1}, model=model, version=1)
             finally:
                 sender.shutdown()
+                print(f"Learner {rank} groups released", flush=True)
     finally:
         jax.distributed.shutdown()
 
@@ -215,24 +216,29 @@ def _run(cpu: bool):
         groups, stream, _ = bind(
             _LEARNERS, plan, rendezvous.rendezvous, device, backend=backend, parameters=params, expert_maps=maps
         )
-        stack.callback(destroy_groups, groups)
-        for version, expected in enumerate((reference, updated)):
-            installed = stream.run(version)
-            for name, tensor in expected.items():
-                torch.testing.assert_close(
-                    params[name].cpu(), tensor, rtol=0, atol=0, msg=lambda msg, name=name: f"{name}: {msg}"
+        # NCCL teardown is collective. Release receiver groups before waiting for learner exit.
+        try:
+            for version, expected in enumerate((reference, updated)):
+                installed = stream.run(version)
+                for name, tensor in expected.items():
+                    torch.testing.assert_close(
+                        params[name].cpu(), tensor, rtol=0, atol=0, msg=lambda msg, name=name: f"{name}: {msg}"
+                    )
+                report = replay(stream, version)
+                sent = [json.loads(store.get(f"report/{version}/{rank}")) for rank in range(_LEARNERS)]
+                assert sum(item["wire_bytes"] for item in sent) == installed.wire_bytes
+                assert report.compared_bytes == report.parameter_bytes == installed.wire_bytes
+                assert report.mismatched_bytes == 0
+                print(
+                    json.dumps({"backend": backend, "params": len(params), "sent": sent, "replay": asdict(report)}),
+                    flush=True,
                 )
-            report = replay(stream, version)
-            sent = [json.loads(store.get(f"report/{version}/{rank}")) for rank in range(_LEARNERS)]
-            assert sum(item["wire_bytes"] for item in sent) == installed.wire_bytes
-            assert report.compared_bytes == report.parameter_bytes == installed.wire_bytes
-            assert report.mismatched_bytes == 0
-            print(
-                json.dumps({"backend": backend, "params": len(params), "sent": sent, "replay": asdict(report)}),
-                flush=True,
-            )
-        params["model.embed_tokens.weight"].view(torch.uint8)[0, 0] ^= 1
-        assert replay(stream, 1).mismatched_bytes == 1
+            params["model.embed_tokens.weight"].view(torch.uint8)[0, 0] ^= 1
+            assert replay(stream, 1).mismatched_bytes == 1
+            print("Corruption probe detected exactly one mismatched byte", flush=True)
+        finally:
+            destroy_groups(groups)
+        print("Receiver groups released", flush=True)
         for child in children:
             assert child.wait(timeout=_TIMEOUT) == 0
         print("PASS two versions with one deliberately corrupted byte detected", flush=True)
