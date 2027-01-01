@@ -5,6 +5,7 @@
 
 import concurrent.futures
 import copy
+import json
 import os
 import socket
 import sys
@@ -174,6 +175,24 @@ def _worker_config(tmp_path, initializer, process_count):
     }
 
 
+def test_native_learner_rejects_anonymous_checkpoint(tmp_path):
+    initializer = tmp_path / "initializer"
+    initializer.mkdir()
+    _hf_initializer(initializer)
+    config = _worker_config(tmp_path, initializer, process_count=1)
+    path = tmp_path / "checkpoint"
+    checkpoint = {"ckpt_dir": str(path)}
+    with _learner_processes(config, 1) as (children, _):
+        child = children[0]
+        child.request("save_checkpoint", checkpoint)
+        metadata_path = path / "metadata.json"
+        metadata = json.loads(metadata_path.read_text())
+        del metadata["policy_id"]
+        metadata_path.write_text(json.dumps(metadata))
+        with pytest.raises(RuntimeError, match="invalid policy ID"):
+            child.request("load_checkpoint", checkpoint)
+
+
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize("process_count", [1, pytest.param(2, marks=pytest.mark.multidevice)])
 def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process_count):
@@ -249,7 +268,7 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
 
 @pytest.mark.timeout(180)
 @use_cpu_devices(1)
-def test_served_snowball_rollout_updates_and_publishes_in_learner_worker(tmp_path):
+def test_served_snowball_rollout_updates_learner_and_republishes_checkpoint(tmp_path):
     initializer = tmp_path / "initializer"
     initializer.mkdir()
     model = _hf_initializer(initializer)
