@@ -39,7 +39,6 @@ from levanter.tracker.tracker import NoopConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.utils.mesh import MeshConfig
 
-from marin.rl.levanter_publication import SnowballPublication
 from marin.rl.levanter_worker_protocol import read_frame, write_frame
 
 
@@ -101,13 +100,12 @@ def _state_fingerprint(tree) -> dict:
 
 
 class NativePolicyRuntime:
-    """Own the native model, Adam state, RNG and publication snapshot."""
+    """Own the native model, Adam state and RNG."""
 
     def __init__(self):
         self.trainer = None
         self.state = None
         self.learner = None
-        self.publisher = None
         self.version = 0
         self.source_identity = None
 
@@ -225,7 +223,6 @@ class NativePolicyRuntime:
             else {"path": source["path"], "revision": source["revision"]}
         )
         self.frozen_router_bias = _router_bias_fingerprint(self.state.model)
-        self.publisher = SnowballPublication(self.trainer.mp.cast_to_compute(self.state.model), self.trainer.device_mesh)
         return {
             "process_id": jax.process_index(),
             "global_devices": jax.device_count(),
@@ -358,19 +355,6 @@ class NativePolicyRuntime:
             },
         }
 
-    def publication(self, method: str, payload: dict):
-        if method == "inventory":
-            return self.publisher.inventory(self.version)
-        if method == "begin":
-            if payload["version"] != self.version:
-                raise ValueError(f"Requested policy version {payload['version']} differs from learner {self.version}")
-            return self.publisher.begin(self.trainer.mp.cast_to_compute(self.state.model), self.version)
-        if method == "next":
-            return self.publisher.next()
-        if method == "end":
-            return self.publisher.end()
-        raise ValueError(f"Unknown publication operation {method}")
-
     def close(self) -> None:
         if self.trainer is not None:
             self.trainer.__exit__(None, None, None)
@@ -389,8 +373,6 @@ class NativePolicyRuntime:
             return self.checkpoint(method, payload)
         if method == "state_fingerprints":
             return self.state_fingerprints()
-        if method == "publication":
-            return self.publication(payload["method"], payload["payload"])
         if method == "barrier":
             multihost_utils.sync_global_devices("skyrl-policy-barrier")
             return {"version": self.version}
