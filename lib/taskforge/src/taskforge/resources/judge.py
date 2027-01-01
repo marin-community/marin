@@ -123,7 +123,7 @@ class JudgeEngine:
             nonlocal pending
             if closed:
                 raise asyncio.CancelledError
-            # VerifyIt runs in asyncio.to_thread; the owning loop alone executes/logs effects.
+            # VerifyIt runs in a separate judge executor; the owning loop alone records effects.
             pending = asyncio.run_coroutine_threadsafe(
                 request(json.loads(wire.content), wire.url.path.endswith("/responses")), loop
             )

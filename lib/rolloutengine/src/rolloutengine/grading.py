@@ -6,7 +6,9 @@
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
+from contextvars import copy_context
 from dataclasses import replace
 from typing import Any
 
@@ -36,6 +38,10 @@ from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, Jud
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _attempt_machine
 from rolloutengine.models import TaskRolloutSpec
+
+# A host judge can block while its transport awaits the rollout loop. Keep the
+# default executor available for the loop's own I/O, including effect receipts.
+_HOST_JUDGE_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="verifyit-host-judge")
 
 
 def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
@@ -123,7 +129,9 @@ async def _grade_rollout(
     grader = task.grader
     assert not isinstance(grader, NoGrader)
     if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
-        return await asyncio.to_thread(grade_remote_judge_answer, task, attempt, judge_connection(spec))
+        return await asyncio.get_running_loop().run_in_executor(
+            _HOST_JUDGE_EXECUTOR, copy_context().run, grade_remote_judge_answer, task, attempt, judge_connection(spec)
+        )
     placement = grader.placement
     if placement is None:
         return await asyncio.to_thread(grade_answer, task, attempt)

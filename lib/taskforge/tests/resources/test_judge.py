@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -18,7 +20,7 @@ from verifyit.spec import JudgeSpec
 from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
 from taskforge.effects.issues import Restart
-from taskforge.effects.log import EventLog
+from taskforge.effects.log import EventLog, JsonlSink
 from taskforge.lowering import InvalidTaskSpec, lower, lowering_settings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
 from taskforge.model.llm import Completion, Role
@@ -28,6 +30,37 @@ from taskforge.resources.grading import GradeCandidate, GradingResource
 from taskforge.resources.inference import FakeInference, InferenceRequest
 from taskforge.resources.judge import JudgeEngine
 from taskforge.wiring import install
+
+
+async def test_host_judge_can_write_effects_with_one_default_worker(tmp_path: Path) -> None:
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+    sink = JsonlSink(str(tmp_path / "events.jsonl"))
+    ctx = Context(log=EventLog(sink=sink))
+    client = FakeInference((Completion("PASS"),))
+    grader = verifyit_package(
+        JudgeSpec(
+            rubric="labels",
+            references=("12",),
+            label_scores={"PASS": 1.0, "FAIL": 0.0},
+            system_prompt="Evaluate the candidate's arithmetic.",
+            prompt_template="Reference: {reference}; candidate: {candidate}",
+            exact_gate=False,
+        )
+    ).grader
+    task = arithmetic_task(grader=grader)
+    machines = ShellboxContext()
+    policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})
+    spec = lower(task, lowering_settings(policy), machines)
+    engine = JudgeEngine(rollout_engine(machines, command_timeout=None), ctx, client)
+    result = await asyncio.wait_for(
+        GradingResource(engine, "judge").grade(GradeCandidate(spec, Candidate("Twelve"))), timeout=5
+    )
+    await ctx.drain()
+    assert result.status is Outcome.GRADED and result.reward == 1.0
+    assert any(
+        isinstance(record.event, Resolved) and isinstance(record.event.request, InferenceRequest)
+        for record in await sink.read()
+    )
 
 
 async def test_cancel_host_judge_cancels_recorded_inference() -> None:
