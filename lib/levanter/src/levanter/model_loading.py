@@ -80,6 +80,12 @@ def load_levanter_checkpoint(
     return hax.shard_with_axis_mapping(model, axis_mapping)
 
 
+def resolve_hf_checkpoint(checkpoint: str, *, cache_ttl_days: int = _DEFAULT_HF_CACHE_TTL_DAYS) -> RepoRef:
+    """Resolve a model source once for loading weights, architecture and generation settings."""
+    resolved = resolve_cached_model_path(checkpoint, cache_ttl_days=cache_ttl_days, cache_prefix=_HF_CACHE_PREFIX)
+    return RepoRef.from_string(resolved)
+
+
 def load_hf_checkpoint(
     model_config: LmConfig,
     checkpoint: str,
@@ -110,8 +116,7 @@ def load_hf_checkpoint(
     if not isinstance(model_config, HFCompatConfig):
         raise ValueError("Model config does not have an HF checkpoint converter. Can't load HF checkpoint.")
 
-    resolved = resolve_cached_model_path(checkpoint, cache_ttl_days=cache_ttl_days, cache_prefix=_HF_CACHE_PREFIX)
-    ref = RepoRef.from_string(resolved)
+    ref = resolve_hf_checkpoint(checkpoint, cache_ttl_days=cache_ttl_days)
     converter = model_config.hf_checkpoint_converter_for_source(ref, tokenizer)
     model = converter.load_pretrained(
         model_config.model_type,
