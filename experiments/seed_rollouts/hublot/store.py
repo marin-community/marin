@@ -282,7 +282,11 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 )
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
-CANONICAL_ROLLOUT_SCHEMA_VERSION = 3
+CANONICAL_ROLLOUT_SCHEMA_VERSION = 4
+EXCLUDED_LEGACY_KIMI_CHAT_SHARDS = (
+    "v94-kimi-parity-p1-nvidia_when2call__deepseek-v4.1-flash-1214__chat__shard__001",
+    "v94-kimi-parity-p1-ricdomolm_caselawqa_8k__deepseek-v4.1-flash-1214__chat__shard__001",
+)
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -2240,8 +2244,9 @@ class SeedRolloutStore:
                AND quarantine.source = r.source
             WHERE quarantine.shard_id IS NULL AND r.training_exclusion_reason IS NULL
               AND (failures.parquet_path IS NULL OR r.reward IS NOT NULL)
+              AND NOT (r.mode = 'chat' AND r.teacher = 'kimi-k3.1-pro-reap50-h100' AND r.shard_id IN (?, ?))
             """,
-            tuple(sorted(LENGTH_STOP_REASONS)),
+            (*sorted(LENGTH_STOP_REASONS), *EXCLUDED_LEGACY_KIMI_CHAT_SHARDS),
         )
         conn.execute("DROP TABLE verified_chat_children")
         conn.execute("DROP TABLE audited_training_exclusions")

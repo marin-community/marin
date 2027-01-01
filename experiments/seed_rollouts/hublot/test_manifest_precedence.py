@@ -37,6 +37,7 @@ def _write_rollout_parquet(
     keys: list[str] | None = None,
     source: str = SOURCE,
     harness: str = "pi",
+    teacher: str = TEACHER,
     training_exclusion_reason: str | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,7 +50,7 @@ def _write_rollout_parquet(
             "source": pa.array([source] * n, type=pa.string()),
             "harness": pa.array([harness] * n, type=pa.string()),
             "shard_id": pa.array([shard_id] * n, type=pa.string()),
-            "teacher_repo": pa.array([TEACHER] * n, type=pa.string()),
+            "teacher_repo": pa.array([teacher] * n, type=pa.string()),
             "stop_reason": pa.array(["stop"] * n, type=pa.string()),
             "outcome": pa.array([outcome] * n, type=pa.string()),
             "grade": pa.array([grade] * n, type=pa.float64()),
@@ -462,6 +463,52 @@ def test_quarantined_rows_keep_raw_grades_and_are_excluded_from_production(tmp_p
         visible = conn.execute("SELECT pool_task_key, grade FROM rollouts").fetchall()
     assert raw == {historical_key: (1.0, None), "future-key": (1.0, REASON), "clean-key": (1.0, None)}
     assert [tuple(row) for row in visible] == [("clean-key", 1.0)]
+
+
+def test_excluded_kimi_chat_shards_drop_from_production_but_preserve_archive(tmp_path: Path) -> None:
+    chat = tmp_path / "chat"
+    kimi = "kimi-k3.1-pro-reap50-h100"
+    fixtures = (
+        (
+            "when2call",
+            "nvidia/When2Call",
+            kimi,
+            "v94-kimi-parity-p1-nvidia_when2call__deepseek-v4.1-flash-1214__chat__shard__001",
+        ),
+        (
+            "caselaw",
+            "ricdomolm/caselawqa-8k",
+            kimi,
+            "v94-kimi-parity-p1-ricdomolm_caselawqa_8k__deepseek-v4.1-flash-1214__chat__shard__001",
+        ),
+        ("historic-caselaw", "ricdomolm/caselawqa-8k", kimi, "older-caselaw-shard"),
+        ("other-teacher", "nvidia/When2Call", TEACHER, "other-teacher-shard"),
+    )
+    for key, source, teacher, shard in fixtures:
+        _write_rollout_parquet(
+            chat / "rollouts" / f"{key}.parquet",
+            shard_id=shard,
+            grade=1.0,
+            outcome="graded",
+            keys=[key],
+            source=source,
+            harness="chat",
+            teacher=teacher,
+        )
+    index = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(chat),
+        agentic_root=str(tmp_path / "agentic"),
+        configure_s3=False,
+    )
+    index.refresh()
+
+    with index._connect() as conn:
+        raw = {tuple(row) for row in conn.execute("SELECT pool_task_key, grade FROM rollout_rows")}
+        visible = {tuple(row) for row in conn.execute("SELECT pool_task_key, grade FROM rollouts")}
+    assert raw == {(key, 1.0) for key, _, _, _ in fixtures}
+    assert visible == {("historic-caselaw", 1.0), ("other-teacher", 1.0)}
+    assert all((chat / "rollouts" / f"{key}.parquet").is_file() for key, _, _, _ in fixtures)
 
 
 def test_legacy_repeat_preserves_prior_grade_and_admits_new_key(tmp_path: Path) -> None:
