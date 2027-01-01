@@ -72,10 +72,12 @@ The separate write path uses the scheduler's explicit destinations.
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
-- **Response Schema**: Each choice reports `finish_reason` in OpenAI completion responses
-  and in the metadata from `POST /v1/levanter/generate`. A sampled EOS, a chat
+- **Response Schema**: Each OpenAI choice reports `finish_reason`. A sampled EOS, a chat
   turn-boundary token, or a matched stop sequence reports `stop`, including on
   the final allowed token. Budget exhaustion reports `length`.
+- **Exact token IDs**: Send token IDs in `prompt` to `/v1/completions`. Set `return_token_ids: true`
+  for sampled IDs, model version and policy identity. With echo disabled, `logprobs: 0` returns
+  one sampled score per token. A stale `expected_policy_id` returns HTTP 409.
 - **Cancellation**: Send an `X-Request-ID` header on generation, then post
   `{"request_ids": ["<id>"]}` to `/abort`. Unfinished choices return `abort` with their
   sampled tokens and scores so far. Queued choices return zero completion tokens.
@@ -84,9 +86,61 @@ The separate write path uses the scheduler's explicit destinations.
   `/pause_generation` to abort active requests and discard queued work. The
   server clears its cache state before returning. Requests received while
   paused return zero completion tokens with reason `abort`. Post to
-  `/resume_generation` to reopen admission. A binary client can append returned
+  `/resume_generation` to reopen admission. A completion client can append returned
   token IDs to the prompt and request the rest of its token budget.
 - **Error Handling**: Proper HTTP status codes and error messages
+
+### vLLM gRPC generation
+
+Set `InferenceServerConfig.grpc_port` to serve the
+[vLLM Rust inference protocol](https://github.com/marin-community/vllm/blob/ea031fb0a6d6d7c75c2273dc1c59813a29633278/rust/proto/inference.proto)
+on the configured host. Keep this plaintext listener on a private network.
+The service shares the OpenAI inference queue. It uses the `vllm.Inference`
+RPCs, which differ from the Python SMG service.
+
+Use `Generate` for one sequence. For multiple choices, set
+`sampling.num_sequences` and use `GenerateStream`. It returns one completed
+sequence per message in choice order after the batch finishes. Only the first
+message carries `prompt_info`.
+
+```python
+from levanter.inference import inference_pb2 as pb, inference_pb2_grpc
+
+stub = inference_pb2_grpc.InferenceStub(channel)
+result = stub.Generate(
+    pb.GenerateRequest(
+        token_ids=pb.TokenIds(ids=prompt_ids),
+        temperature=1.0,
+        sampling=pb.RandomSampling(top_p=1.0, seed=17),
+        stopping=pb.StoppingCriteria(max_new_tokens=128),
+        response=pb.ResponseOptions(output_text=False, output_token_ids=True, output_logprobs=True),
+        expected_logprob_mode=pb.LOGPROB_MODE_BEHAVIOR,
+    ),
+    timeout=30,
+)
+```
+
+Send either `text` or `token_ids`. Omitted temperature selects greedy decoding.
+The default output limit is 20 tokens. Seeds must fit an unsigned 32-bit key.
+Request token IDs and sampled log probabilities explicitly. The server omits
+ranks, candidate scores and finish metadata. A disconnected caller leaves
+its generation running.
+
+Levanter fields above tag 50000 carry rollout metadata. The server labels
+`outputs.logprobs` with the configured behavior or raw policy mode and rejects
+a mismatched `expected_logprob_mode`. Each `stopping.stop_token_ids` entry stops
+independently. Use `stopping.stop_sequences` for exact multi-token suffixes.
+The server returns `UNIMPLEMENTED` for unsupported features such as router
+capture, policy ID checks, structured decoding and prompt scoring.
+
+Regenerate the bindings from the repository root after editing the schema.
+Load only one set of `vllm` protobuf bindings in each Python process.
+
+```sh
+uvx --from grpcio-tools==1.76.0 python -m grpc_tools.protoc \
+  -I lib/levanter/src --python_out=lib/levanter/src --pyi_out=lib/levanter/src \
+  --grpc_python_out=lib/levanter/src lib/levanter/src/levanter/inference/inference.proto
+```
 
 ### Performance Considerations
 - **JIT Compilation**: Warmup generation on startup to trigger JIT compilation
