@@ -131,8 +131,15 @@ def check_authored(task: TaskSpec) -> None:
             require_submission_compatibility(task)
     except (ValueError, InvalidTask) as error:
         raise InvalidTaskSpec(str(error)) from error
-    if SHELL_CAPABILITY not in task.environment_requirements.capabilities and (reason := task_machine_reason(task)):
+    environment = task.environment_requirements
+    if SHELL_CAPABILITY in environment.capabilities:
+        if environment.command_semantics is None:
+            raise InvalidTaskSpec("The task machine needs explicit environment_requirements.command_semantics")
+    elif reason := task_machine_reason(task):
         raise InvalidTaskSpec(reason)
+    grader = grading_environment(task)
+    if grader is not None and grader.command_semantics is None:
+        raise InvalidTaskSpec("The grader machine needs explicit placement.environment.command_semantics")
 
 
 def requirements(
