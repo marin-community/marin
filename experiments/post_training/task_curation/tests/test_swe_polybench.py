@@ -19,6 +19,7 @@ from experiments.post_training.task_curation.datasets.swe_polybench import conve
 
 INSTANCE = "sveltejs__svelte-416"
 DIGEST = "sha256:" + "0" * 64
+GRADER_PREFIX = ("python3", "/tests/swe_polybench_grade.py", "/tests")
 RELEASED_TEST = "packages/svelte/tests/runtime-runes/suite/a.test.js"
 TEST_PATCH = (
     f"diff --git a/{RELEASED_TEST} b/{RELEASED_TEST}\n"
@@ -74,7 +75,7 @@ def test_the_task_runs_in_the_released_image_and_its_own_test_command():
     subprocess.run(("bash", "-n", "-c", environment.setup_commands[0]), check=True)
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, AgentMachine)
-    assert task.grader.argv == ("python3", "/tests/swe_polybench_grade.py", "/tests", "/testbed")
+    assert task.grader.argv == (*GRADER_PREFIX, "/testbed")
     assert isinstance(task.grader.reward, FileReward)
     assert [reward.path for reward in task.grader.reward.files] == ["/logs/verifier/reward.txt"]
     assert task.tags == ("eval", "agentic", "multi-turn", "swe", "swe-repo", "benchmark", "language:javascript")
@@ -93,7 +94,7 @@ def test_the_published_image_workdir_covers_images_built_with_a_different_root(m
     task = _convert()
 
     assert task.environment_requirements.working_directory == str(tmp_path)
-    assert task.grader.argv == ("python3", "/tests/swe_polybench_grade.py", "/tests", str(tmp_path))
+    assert task.grader.argv == (*GRADER_PREFIX, str(tmp_path))
     command = golden_fix(task)
     assert command is not None
     subprocess.run(("bash", "-lc", command.command), cwd=tmp_path, check=True)
