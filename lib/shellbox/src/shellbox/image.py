@@ -149,10 +149,11 @@ def validate_image_platform(config: dict[str, Any]) -> None:
         raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
 
 
-def _skopeo_reference(reference: str) -> str:
-    """Drop the tag from a digest-pinned reference: Skopeo rejects a tag and a digest together.
+def digest_reference(reference: str) -> str:
+    """Drop the tag from a digest-pinned reference: the digest alone selects the same image.
 
-    The digest alone selects the same image, so ``python:3.10-slim@sha256:...`` becomes ``python@sha256:...``.
+    Some consumers reject or mishandle a tag and a digest together, so ``python:3.10-slim@sha256:...`` becomes
+    ``python@sha256:...``.
     """
     name, separator, digest = reference.partition("@")
     if not separator:
@@ -205,7 +206,7 @@ def prepared_image_workdir(image: PreparedImage) -> str:
 def image_source_key(source: RegistryImage | DockerfileSource) -> str:
     """Identify a registry reference or the current contents of a build context."""
     if isinstance(source, RegistryImage):
-        return f"registry:{source.reference}"
+        return f"registry:{digest_reference(source.reference)}"
     context = source.context.resolve()
     dockerfile = source.dockerfile.resolve()
     digest = hashlib.sha256()
@@ -317,7 +318,7 @@ def prepare_image(
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
-            source_ref = f"docker://{_skopeo_reference(source.reference)}"
+            source_ref = f"docker://{digest_reference(source.reference)}"
         else:
             tag = f"harbor-image-build:{uuid.uuid4().hex}"
             try:
