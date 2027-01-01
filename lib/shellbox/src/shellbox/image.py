@@ -150,11 +150,7 @@ def validate_image_platform(config: dict[str, Any]) -> None:
 
 
 def digest_reference(reference: str) -> str:
-    """Drop the tag from a digest-pinned reference: the digest alone selects the same image.
-
-    Some consumers reject or mishandle a tag and a digest together, so ``python:3.10-slim@sha256:...`` becomes
-    ``python@sha256:...``.
-    """
+    """Drop a tag from a digest-pinned reference; some registries reject ``tag@digest``."""
     name, separator, digest = reference.partition("@")
     if not separator:
         return reference
