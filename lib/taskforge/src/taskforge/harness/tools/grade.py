@@ -8,7 +8,7 @@ from typing import override
 from rolloutengine.engine import RolloutEngine
 from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, VerifyitGrader
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.effects.context import Context
@@ -102,7 +102,17 @@ class GradeTool(ValidatedTool[CandidateArgs]):
                 "Grader checks must be a list of {name: string, passed: boolean, weight: number}; "
                 f"fix the grader output: {error}"
             )
-        content = pretty_json({"reward": result.reward, "status": result.status, "grader_checks": checks})
+        feedback: dict[str, object] = {"reward": result.reward, "status": result.status, "grader_checks": checks}
+        if (
+            isinstance(task.grader, VerifyitGrader)
+            and task.grader.mode == "ifeval"
+            and result.detail is not None
+            and "constraints" in result.detail
+        ):
+            feedback["constraint_verdicts"] = [
+                {"name": check["name"], "passed": check["passed"]} for check in result.detail["constraints"]
+            ]
+        content = pretty_json(feedback)
         if result.status is not Outcome.GRADED:
             return ToolResult(content)
         # Equivalent full-credit replies to a machine-free draft add no new grader evidence.
