@@ -327,6 +327,41 @@ async def test_grading_machine_exhaustion_is_grade_tool_feedback_and_the_session
     assert client.requests[2].conversation[-1].content.startswith("Grading this candidate failed and produced no grade")
 
 
+@pytest.mark.parametrize("recovers", (True, False))
+async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    tools = {
+        "grade": GradeTool(
+            "/workspace/task.json", ShellboxContext(), LoweringSettings(machine_runtime(), rollout_limits())
+        ),
+        "shell": ShellTool(30, 120),
+        "finish": FinishTool(),
+    }
+    repeated = tuple(call("grade", {"reply": "12"}, str(index)) for index in range(6))
+    if recovers:
+        # An intervening edit gives the author a new opportunity to grade.
+        repeated = (
+            *repeated[:3],
+            call("shell", {"command": "task"}, "edit"),
+            *repeated[3:],
+            call("finish", {"reason": "done"}, "finish"),
+        )
+
+    async def checked_grade(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 1.0)
+
+    ctx.handle(GradeCandidate, checked_grade)
+    client = FakeInference(repeated)
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped)
+    assert client.requests[3].conversation[-1].role is Role.USER
+    assert "change the draft or candidate" in client.requests[3].conversation[-1].content
+    assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
+
+
 async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
