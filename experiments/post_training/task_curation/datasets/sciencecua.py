@@ -98,7 +98,8 @@ def sources() -> list[RlDataSource]:
                 license_receipt=_sciencecua_license(),
                 dataset=SourceReference(SCIENCECUA_REPO, SCIENCECUA_REVISION, SCIENCECUA_TREE_URL),
                 notes=(
-                    "Pending environment repair, not a licence or data defect. ScienceBoard-Verified is the "
+                    "Served as Inventory pending an environment repair, not excluded for a licence or data "
+                    "defect. ScienceBoard-Verified is the "
                     "audited computer-use benchmark released with ScienceCUA: its task definitions drive six "
                     "GUI applications (Celestia, ChimeraX, GRASS GIS, KAlgebra, Lean 4 in VS Code, TeXstudio) "
                     "through a GNOME desktop, and its graders read the running application over the guest's "
@@ -111,7 +112,8 @@ def sources() -> list[RlDataSource]:
                     "staff manual and the ChimeraX fixture structures (PDB, AlphaFold, UniProt) bundled in "
                     "the repository. Iris serves registry images and the desktop-v1 provider runs an X "
                     "display inside a container, so no Daytona image can host this appliance today; the "
-                    "source is declared Pending with this repair instead of being excluded for it. Repair, "
+                    "source is declared with no recipe, so the catalog serves it as Inventory pending this "
+                    "repair rather than excluding it for the missing environment. Repair, "
                     "in order: build the guest as OCI images per application family that carry the guest "
                     "server, the application build and the task fixtures; lower tasks/VM/<app>/<id>.json "
                     "into TaskSpecs whose grader runs the released sci/<app>/task.py against that image; "

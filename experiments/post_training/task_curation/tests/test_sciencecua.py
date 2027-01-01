@@ -16,4 +16,7 @@ def test_the_declaration_stays_out_of_campaign_execution():
     """A source whose guest environment is not servable is visible in the catalog and never launched."""
     source = all_sources()[sciencecua.SCIENCECUA_SOURCE_ID]
     assert source.declaration.pipeline is None
+    # The projection derives the status, so a recipe-less source serves Inventory and the note may
+    # not promise a pending label the catalog cannot produce.
+    assert source.declaration.status == "Inventory"
     assert source.name not in runnable_sources()
