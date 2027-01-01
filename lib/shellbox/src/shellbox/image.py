@@ -149,8 +149,8 @@ def validate_image_platform(config: dict[str, Any]) -> None:
         raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
 
 
-def digest_reference(reference: str) -> str:
-    """Drop a tag from a digest-pinned reference; some registries reject ``tag@digest``."""
+def strip_redundant_tag(reference: str) -> str:
+    """Drop the tag from a digest-pinned reference; a tag-only reference stays unchanged."""
     name, separator, digest = reference.partition("@")
     if not separator:
         return reference
@@ -202,7 +202,7 @@ def prepared_image_workdir(image: PreparedImage) -> str:
 def image_source_key(source: RegistryImage | DockerfileSource) -> str:
     """Identify a registry reference or the current contents of a build context."""
     if isinstance(source, RegistryImage):
-        return f"registry:{digest_reference(source.reference)}"
+        return f"registry:{strip_redundant_tag(source.reference)}"
     context = source.context.resolve()
     dockerfile = source.dockerfile.resolve()
     digest = hashlib.sha256()
@@ -314,7 +314,7 @@ def prepare_image(
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
-            source_ref = f"docker://{digest_reference(source.reference)}"
+            source_ref = f"docker://{strip_redundant_tag(source.reference)}"
         else:
             tag = f"harbor-image-build:{uuid.uuid4().hex}"
             try:
