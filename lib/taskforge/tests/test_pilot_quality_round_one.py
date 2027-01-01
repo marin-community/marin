@@ -80,6 +80,7 @@ from taskforge.stages.quality_replay import (
     replay_one,
 )
 from taskforge.stages.stdio_samples import sample_replay_task, samples_in_prompt
+from taskforge.wiring import check_physics_draft
 
 
 @pytest.mark.parametrize(
@@ -578,6 +579,8 @@ def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> N
         "numeric_field_precision_missing",
         "numeric_field_precision_missing",
     ]
+    with pytest.raises(ValueError, match="numeric_field_precision_missing"):
+        check_physics_draft(base)
     question = "Return a JSON object.\nratio: six significant digits.\nrate: 3 decimal places."
     task = base.model_copy(
         update={"context": base.context.model_copy(update={"events": (TextMessage(role="user", content=question),)})}
@@ -588,11 +591,30 @@ def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> N
     ]
     prepared = prepare_numeric_fields_draft(task)
     assert not grader_contract_findings(prepared, QualityProfile.PHYSICS)
+    assert check_physics_draft(task) == prepared
     probe = next(
         item for item in contract_probes(prepared, QualityProfile.PHYSICS) if item.name == "rounded_numeric_fields"
     )
     assert json.loads(probe.reply) == {"ratio": "1.02857", "rate": "0.111", "trend": "The rate rises."}
     assert probe.expectation is ProbeExpectation.FULL
+
+    trend = "The upward heat flux becomes weaker at the outer boundary."
+    leaked = task.model_copy(
+        update={
+            "context": task.context.model_copy(
+                update={"events": (TextMessage(role="user", content=f"{question}\n{trend}"),)}
+            ),
+            "resources": ResourceGroups(
+                oracle=(
+                    inline_resource(
+                        CANONICAL_REPLY, json.dumps({"ratio": "36/35", "rate": "1/9", "trend": trend}).encode()
+                    ),
+                )
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="visible_reference_field"):
+        check_physics_draft(leaked)
 
 
 async def test_research_checklist_replays_prompt_only_reply_without_exposing_oracle_files() -> None:

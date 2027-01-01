@@ -76,8 +76,10 @@ from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.stages.quality import visible_leaks, visible_text
 from taskforge.stages.quality_contract import (
     QUALITY_PROFILE,
+    grader_contract_findings,
     prepare_binary_judge_draft,
     prepare_ifbench_draft,
     prepare_numeric_fields_draft,
@@ -346,6 +348,17 @@ def check_workspace_draft(task: TaskSpec) -> TaskSpec:
     return task
 
 
+def check_physics_draft(task: TaskSpec) -> TaskSpec:
+    """Give the author physics grader and leaked-field findings while editing."""
+    prepared = prepare_numeric_fields_draft(task)
+    profile = QualityProfile.PHYSICS
+    findings = grader_contract_findings(prepared, profile)
+    findings += visible_leaks(prepared, visible_text(prepared), profile=profile).findings
+    if findings:
+        raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
+    return prepared
+
+
 def build_config(
     policy: Policy, arm: str, machines: ShellboxContext, *, engine: RolloutEngine | None = None
 ) -> TaskforgeConfig:
@@ -357,7 +370,7 @@ def build_config(
         QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
         QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
         QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
-        QualityProfile.PHYSICS: prepare_numeric_fields_draft,
+        QualityProfile.PHYSICS: check_physics_draft,
         QualityProfile.IFBENCH: prepare_ifbench_draft,
         QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
         QualityProfile.WORKSPACE_STATE: check_workspace_draft,
