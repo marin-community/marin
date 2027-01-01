@@ -35,8 +35,9 @@ from levanter.inference.jit_scheduler import (
 )
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.utils import INVALID, is_valid
+from levanter.inference.window_page_map import WindowPageMap
 from levanter.layers.attention import AttentionMask
-from levanter.layers.kv_cache import PageCache
+from levanter.layers.kv_cache import ListCache, PageCache
 from levanter.layers.sampler import LogprobMode, Sampler
 from levanter.models.lm_model import LmHeadModel
 from levanter.models.snowball import SnowballLMHeadModel
@@ -85,6 +86,9 @@ class InferenceEngineConfig:
 
     max_pages: Optional[int] = None
     """Total number of KV pages available. If None, inferred from :attr:`hbm_utilization`."""
+
+    window_cache_max_pages: int | None = None
+    """Page capacity for Snowball sliding-window layers. Setting it uses separate layer buffers."""
 
     compute_dtype: jnp.dtype = jnp.bfloat16
     """KV cache dtype. Default bfloat16 for performance/accuracy balance."""
@@ -189,10 +193,13 @@ def _infer_max_pages_from_hbm(
         if num_pages <= 0:
             raise ValueError("num_pages must be positive when sizing the KV cache.")
 
-        def initial_cache(pages: int) -> int:
+        def initial_cache(pages: int) -> PageCache:
             table = PageTable.init(pages, config.max_seqs, config.page_size, max_pages_per_seq)
-            cache_shape = model.initial_cache(table.spec(), dtype=config.compute_dtype)
-            return cache_shape
+            if config.window_cache_max_pages is not None and isinstance(model, SnowballLMHeadModel):
+                return model.initial_cache(
+                    table.spec(), dtype=config.compute_dtype, window_cache_pages=config.window_cache_max_pages
+                )
+            return model.initial_cache(table.spec(), dtype=config.compute_dtype)
 
         cache_shape = eqx.filter_eval_shape(initial_cache, num_pages)
 
@@ -297,12 +304,50 @@ class GenState(eqx.Module):
 
     cache: PageCache
     decode_state: DecodeState
+    window_pages: WindowPageMap | None = None
 
     def reset(self):
         return GenState(
             cache=self.cache.reset(),
             decode_state=self.decode_state.reset(),
+            window_pages=None if self.window_pages is None else self.window_pages.reset(),
         )
+
+    def decode_batch(
+        self,
+        model: LmHeadModel,
+        decode_state: DecodeState,
+        batch: PageBatchInfo,
+        tokens: NamedArray,
+        pos_ids: NamedArray,
+        sample_indices: NamedArray,
+        slot_ids: NamedArray,
+        routes: _CapturedRoutes | None,
+    ) -> tuple["GenState", NamedArray, _CapturedRoutes | None]:
+        """Update KV state and optional expert routes, returning logits for sampled rows."""
+        window_pages = self.window_pages
+        window_batch = None
+        if window_pages is not None:
+            window_pages, window_batch = window_pages.remap(decode_state.sequences, batch)
+
+        if routes is not None:
+            if not isinstance(model, SnowballLMHeadModel):
+                raise ValueError("Expert route capture requires a Snowball model")
+            result = model.decode_with_routes(
+                tokens, self.cache, batch, pos_ids, sample_indices=sample_indices, window_batch=window_batch
+            )
+            logits, cache = result.logits, result.cache
+            assert result.routes is not None
+            routes = routes.append(result.routes, slot_ids, pos_ids, batch.num_new_tokens)
+        elif window_batch is not None:
+            assert isinstance(model, SnowballLMHeadModel)
+            logits, cache = model.decode(
+                tokens, self.cache, batch, pos_ids, logit_positions=sample_indices, window_batch=window_batch
+            )
+        else:
+            logits, cache = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
+        state = dataclasses.replace(self, cache=cache, window_pages=window_pages)
+        return state, hax.shard(logits, {}), routes
 
     def clone_sequence(
         self,
@@ -435,27 +480,6 @@ def _capture_buffer(model: LmHeadModel, capacity: int) -> _CapturedRoutes:
     return _CapturedRoutes.init(capacity, config.num_layers, config.num_experts_per_token, _route_dtype(model))
 
 
-def _decode_for_sampling(
-    model: LmHeadModel,
-    cache: PageCache,
-    binfo: PageBatchInfo,
-    tokens: NamedArray,
-    positions: NamedArray,
-    slots: NamedArray,
-    sample_indices: NamedArray,
-    routes: _CapturedRoutes | None,
-) -> tuple[NamedArray, PageCache, _CapturedRoutes | None]:
-    if routes is None:
-        logits, cache = model.decode(tokens, cache, binfo, positions, logit_positions=sample_indices)
-        return logits, cache, None
-    if not isinstance(model, SnowballLMHeadModel):
-        raise ValueError("Expert route capture requires a Snowball model")
-    result = model.decode_with_routes(tokens, cache, binfo, positions, sample_indices=sample_indices)
-    assert result.routes is not None
-    routes = routes.append(result.routes, slots, positions, binfo.num_new_tokens)
-    return result.logits, result.cache, routes
-
-
 def _prefill_kernel(
     gen_state: GenState,
     model: LmHeadModel,
@@ -487,10 +511,9 @@ def _prefill_kernel(
     #     lens=decode_state.seq_lens.array,
     # )
     route_buffer = _capture_buffer(model, tokens.size) if capture_routes else None
-    logits_at_samples, cache, routes = _decode_for_sampling(
-        model, gen_state.cache, batch_info, tokens, pos_ids, slot_ids, sample_indices, route_buffer
+    gen_state, logits_at_samples, routes = gen_state.decode_batch(
+        model, decode_state, batch_info, tokens, pos_ids, sample_indices, slot_ids, route_buffer
     )
-    logits_at_samples = hax.shard(logits_at_samples, {})
 
     num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
     # jax.debug.print(
@@ -526,7 +549,7 @@ def _prefill_kernel(
         with_logprobs=True,
     )
     outputs = outputs.append(new_tokens, new_slot_ids, log_probs, num_new_tokens, decode_state.finish_reasons)
-    gen_state = dataclasses.replace(gen_state, cache=cache, decode_state=decode_state)
+    gen_state = dataclasses.replace(gen_state, decode_state=decode_state)
 
     def sample_clones(state_and_outputs):
         state, prefill_outputs = state_and_outputs
@@ -771,11 +794,10 @@ def _run_generation_loop(
 
         # Decode logits and sample new tokens
         binfo = dataclasses.replace(binfo, is_decode=True)
-        logits_at_samples, cache, routes = _decode_for_sampling(
-            model, gen_state.cache, binfo, tokens, pos_ids, slot_ids, sample_indices, outputs.routes
+        gen_state, logits_at_samples, routes = gen_state.decode_batch(
+            model, decode_state, binfo, tokens, pos_ids, sample_indices, slot_ids, outputs.routes
         )
         outputs = dataclasses.replace(outputs, routes=routes)
-        logits_at_samples = hax.shard(logits_at_samples, {})
 
         num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
         new_slot_ids = slot_ids["position", sample_indices]
@@ -793,7 +815,7 @@ def _run_generation_loop(
         decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
 
         # Update the gen_state with all the new components
-        new_gen_state = dataclasses.replace(gen_state, cache=cache, decode_state=decode_state)
+        new_gen_state = dataclasses.replace(gen_state, decode_state=decode_state)
         # Append non-stateful outputs for host-side extraction
         outputs = outputs.append(new_tokens, new_slot_ids, log_probs, num_new_tokens, decode_state.finish_reasons)
 
@@ -908,6 +930,7 @@ class InferenceEngine:
         decode_state: DecodeState,
         sampler: Sampler,
         config: InferenceEngineConfig,
+        window_pages: WindowPageMap | None = None,
     ) -> None:
         """
         Args:
@@ -921,7 +944,7 @@ class InferenceEngine:
         self.model = model
         self.tokenizer = tokenizer
         self.sampler = sampler
-        self.gen_state: GenState = GenState(cache=cache, decode_state=decode_state)
+        self.gen_state: GenState = GenState(cache=cache, decode_state=decode_state, window_pages=window_pages)
         self._initial_decode_state = decode_state
         # Impute max_prefill_size if not set
         if config.max_prefill_size is None:
@@ -964,9 +987,29 @@ class InferenceEngine:
         assert config.max_pages is not None
 
         table = PageTable.init(config.max_pages, config.max_seqs, config.page_size, max_pages_per_seq)
-        cache = hax.named_jit(model.initial_cache, axis_resources=axis_resources)(
-            table.spec(), dtype=config.compute_dtype
-        )
+        window_pages = None
+        window_capacity = config.window_cache_max_pages
+        if window_capacity is not None:
+            if not isinstance(model, SnowballLMHeadModel):
+                raise ValueError("A compact window cache requires a Snowball model")
+            page_size = table.page_size
+            window = model.config.sliding_window
+            prefill_size = config.max_prefill_size or table.max_len_per_seq
+            # Pin one tail per active request and budget all writes during the largest prefill.
+            tail_pages = (window + page_size - 1) // page_size + 1
+            prefill_pages = (prefill_size + page_size - 1) // page_size + config.max_seqs_in_prefill
+            min_pages = config.max_seqs * tail_pages + prefill_pages
+            if not min_pages <= window_capacity < table.num_pages:
+                raise ValueError(f"Compact window cache capacity must be in [{min_pages}, {table.num_pages})")
+            window_pages = WindowPageMap.init(table.num_pages, window_capacity, window)
+            # Allocate one layer at a time and keep the KV head placement specified by Snowball.
+            initialize_layer = eqx.filter_jit(model.initial_layer_cache)
+            specs = model.layer_cache_specs(table.spec(), window_capacity)
+            cache = ListCache(tuple(initialize_layer(spec, dtype=config.compute_dtype) for spec in specs))
+        else:
+            cache = hax.named_jit(model.initial_cache, axis_resources=axis_resources)(
+                table.spec(), dtype=config.compute_dtype
+            )
         decode_state = DecodeState.init(
             table,
             generation_stop_ids=(
@@ -985,6 +1028,7 @@ class InferenceEngine:
             decode_state=decode_state,
             sampler=sampler,
             config=config,
+            window_pages=window_pages,
         )
 
     def reset(self) -> None:
@@ -1041,6 +1085,9 @@ class InferenceEngine:
         max_prefill_size = self.config.max_prefill_size or self.model.Pos.size
         max_seq_len = decode_state.tokens.axis_size("position")
         max_slots = decode_state.max_seqs
+        # Compact KV admits one choice per prompt, so a prefill needs no extra clone rows.
+        if self.gen_state.window_pages is not None:
+            max_slots = min(max_slots, max_seqs_in_prefill)
         active_choices = Counter(request_id for request_id, _ in self.local_map.values())
         reserved_pages = sum(page_requirements[rid].total(choices) for rid, choices in active_choices.items())
         available_pages = decode_state.page_table.num_pages - reserved_pages
@@ -1213,6 +1260,8 @@ class InferenceEngine:
 
         page_table = self.gen_state.decode_state.page_table
         max_needed = max(int(r.n_generations) for r in requests)
+        if self.gen_state.window_pages is not None and max_needed != 1:
+            raise ValueError("A compact window cache requires one generation per request")
         if max_needed > page_table.max_seqs:
             raise ValueError(
                 f"A request asks for {max_needed} generations, exceeding max_seqs ({page_table.max_seqs})."
