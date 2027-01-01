@@ -37,6 +37,7 @@ from marin.inference.backend import ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    SNOWBALL_AGENTX_LIBTPU_INIT_ARGS,
     IrisConfig,
     LevanterEngineConfig,
     ObjectStoreLoadMode,
@@ -927,6 +928,12 @@ def test_resolve_serving_plan_picks_the_worker_extras_the_backend_needs(override
     assert plan.worker_extras == worker_extras
 
 
+def test_native_snowball_agentx_plan_rejects_incompatible_tpu():
+    engine = LevanterEngineConfig(profile="snowball_agentx_v5p")
+    with pytest.raises(click.ClickException):
+        _plan(backend="levanter", tpu="v6e-8", levanter=engine)
+
+
 def test_gpu_plan_defaults_to_upstream_launcher():
     plan = _plan(gpu="H100x8")
     assert plan.engine == VllmEngineConfig(
@@ -1221,6 +1228,50 @@ def _invoke_iris_serve(monkeypatch, *args: str, model: str = "Qwen/Qwen3-0.6B"):
 
     result = CliRunner().invoke(main, [model, "--name", "serve-test", *args])
     return result, client, services, mint
+
+
+@pytest.mark.parametrize("brokered", [False, True])
+def test_agentx_tpu_flags_reach_only_the_serving_process(monkeypatch, brokered):
+    result, client, services, _ = _invoke_iris_serve(
+        monkeypatch,
+        "--backend",
+        "levanter",
+        "--tpu",
+        "v5p-8",
+        "--levanter-profile",
+        "snowball_agentx_v5p",
+        "--max-seqs",
+        "128",
+        "--no-wait",
+        *(["--broker"] if brokered else []),
+    )
+    assert result.exit_code == 0, result.output
+    assert services[0].engine.expert_parallel_size == 4
+    outer = client.submit.call_args.kwargs["environment"].env_vars or {}
+    if brokered:
+        assert "LIBTPU_INIT_ARGS" not in outer
+        assert "JAX_PLATFORMS" not in outer
+    serving = services[0].iris.worker_environment.env_vars if brokered else outer
+    assert serving["JAX_PLATFORMS"] == "tpu"
+    assert serving["LIBTPU_INIT_ARGS"] == SNOWBALL_AGENTX_LIBTPU_INIT_ARGS
+
+
+def test_agentx_rejects_excess_concurrency_before_submission(monkeypatch):
+    result, client, _, _ = _invoke_iris_serve(
+        monkeypatch,
+        "--backend",
+        "levanter",
+        "--tpu",
+        "v5p-8",
+        "--levanter-profile",
+        "snowball_agentx_v5p",
+        "--max-seqs",
+        "256",
+        "--no-wait",
+    )
+    assert result.exit_code != 0
+    assert "128 concurrent sequences" in (result.output + str(result.exception))
+    client.submit.assert_not_called()
 
 
 def test_iris_serve_mints_capability(monkeypatch):

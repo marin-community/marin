@@ -43,6 +43,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import get_args
 
 import click
 import requests
@@ -76,6 +77,8 @@ from rigging.timing import Duration
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
     DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
+    SNOWBALL_AGENTX_LIBTPU_INIT_ARGS,
+    SNOWBALL_AGENTX_PROFILE,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     WORKER_PYTHON_VERSION,
     BrokerConfig,
@@ -83,6 +86,7 @@ from marin.inference.config import (
     InferenceWorkerConfig,
     IrisConfig,
     LevanterEngineConfig,
+    LevanterServingProfile,
     ServedModelConfig,
     ServingGeometry,
     VllmEngineConfig,
@@ -145,6 +149,7 @@ _LEVANTER_ONLY_OPTIONS = {
     "max_seqs": "--max-seqs",
     "page_size": "--page-size",
     "hbm_utilization": "--hbm-utilization",
+    "levanter_profile": "--levanter-profile",
     "levanter_expert_parallel_size": LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
 }
 
@@ -201,6 +206,11 @@ def _resolve_serving_plan(
         raise click.ClickException("--vllm-source marin-fork requires --gpu with the vLLM backend.")
     if vllm.router is not None and backend != "vllm":
         raise click.ClickException("--session-router requires the vLLM backend")
+    if backend == "levanter" and levanter.profile == SNOWBALL_AGENTX_PROFILE:
+        if gpu is not None or tpu != "v5p-8":
+            raise click.ClickException("The Snowball AgentX profile requires --tpu v5p-8")
+        if not in_checkout:
+            raise click.ClickException("Run the Snowball AgentX profile from a Marin checkout")
     if gpu is not None:
         if not in_checkout:
             raise click.ClickException(
@@ -512,6 +522,7 @@ def _wait_and_report_endpoint(
 )
 @click.option("--max-seqs", type=int, default=16, help="Levanter backend: concurrent sequence slots.")
 @click.option("--page-size", type=int, default=128, help="Levanter backend: tokens per KV-cache page.")
+@click.option("--levanter-profile", type=click.Choice(get_args(LevanterServingProfile)), default="standard")
 @levanter_expert_parallel_option
 @click.option(
     "--hbm-utilization",
@@ -662,6 +673,7 @@ def main(
     max_seqs: int,
     page_size: int,
     hbm_utilization: float,
+    levanter_profile: LevanterServingProfile,
     levanter_expert_parallel_size: int,
     tensor_parallel_size: int | None,
     data_parallel_size: int | None,
@@ -762,6 +774,7 @@ def main(
             page_size=page_size,
             hbm_utilization=hbm_utilization,
             expert_parallel_size=levanter_expert_parallel_size,
+            profile=levanter_profile,
         ),
         extras=extras,
     )
@@ -823,10 +836,16 @@ def main(
     setup_scripts = None
     if workspace_dir is None:
         setup_scripts = [_checkout_free_setup_script(_marin_core_version(), plan.worker_extras)]
+    agentx_environment = (
+        {"JAX_PLATFORMS": "tpu", "LIBTPU_INIT_ARGS": SNOWBALL_AGENTX_LIBTPU_INIT_ARGS}
+        if isinstance(plan.engine, LevanterEngineConfig) and plan.engine.profile == SNOWBALL_AGENTX_PROFILE
+        else None
+    )
     worker_environment = create_environment(
         workspace=str(workspace_dir or Path.cwd()),
         extras=plan.worker_extras,
         setup_scripts=setup_scripts,
+        env_vars=agentx_environment,
         secret_refs=secret_refs,
     )
     model_config = ServedModelConfig(
@@ -878,9 +897,11 @@ def main(
             secret_refs=secret_refs,
         )
     else:
+        # A direct job runs inference itself. A broker delegates TPU initialization to its workers.
         environment = EnvironmentSpec(
             extras=() if brokered else plan.worker_extras,
             secrets=secrets,
+            env_vars=None if brokered else agentx_environment,
             secret_behavior=secret_behavior,
             secret_refs=secret_refs,
         )

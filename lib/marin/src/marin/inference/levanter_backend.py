@@ -17,6 +17,7 @@ from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef, loa
 from levanter.inference.engine import InferenceEngineConfig
 from levanter.inference.openai import InferenceServer, InferenceServerConfig
 from levanter.models.lm_model import LmHeadModel
+from levanter.models.snowball import SnowballConfig
 from levanter.trainer import TrainerConfig
 from levanter.utils.mesh import MeshConfig
 from transformers import PreTrainedTokenizerBase
@@ -24,6 +25,8 @@ from transformers import PreTrainedTokenizerBase
 from marin.inference.backend import ModelSpec
 from marin.inference.config import (
     DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
+    SNOWBALL_AGENTX_EXPERT_SHARDS,
+    SNOWBALL_AGENTX_PROFILE,
     LevanterEngineConfig,
     levanter_data_parallel_size,
 )
@@ -33,6 +36,13 @@ from marin.inference.model_preparation import (
     read_attention_heads,
     select_tensor_parallel_size,
     tool_chat_template,
+)
+from marin.inference.snowball_agentx import (
+    AGENTX_BATCH_TIMEOUT,
+    AGENTX_CONTEXT,
+    agentx_engine_config,
+    load_agentx_model,
+    require_agentx_devices,
 )
 from marin.inference.vllm_server import (
     JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECONDS,
@@ -110,7 +120,20 @@ class LevanterBackend:
     port: int = 0
     name: str = "levanter"
 
+    @property
+    def _uses_native_agentx_profile(self) -> bool:
+        return self.config.profile == SNOWBALL_AGENTX_PROFILE
+
     def _resolved_spec(self, spec: ModelSpec) -> ModelSpec:
+        if self._uses_native_agentx_profile:
+            require_agentx_devices()
+            if spec.num_chips not in (None, SNOWBALL_AGENTX_EXPERT_SHARDS) or spec.tensor_parallel_size not in (None, 1):
+                raise ValueError("Native Snowball AgentX uses four expert shards and one tensor shard")
+            if spec.dtype != "bfloat16" or spec.max_model_len not in (None, AGENTX_CONTEXT):
+                raise ValueError("Native Snowball AgentX uses BF16 weights and a 65536-token context")
+            return replace(
+                spec, num_chips=SNOWBALL_AGENTX_EXPERT_SHARDS, tensor_parallel_size=1, max_model_len=AGENTX_CONTEXT
+            )
         num_chips = spec.num_chips or jax.device_count()
         tensor_parallel_size = spec.tensor_parallel_size
         tp_limit = levanter_tensor_parallel_limit(num_chips, self.config.expert_parallel_size)
@@ -176,13 +199,18 @@ class LevanterBackend:
         )
 
         with trainer.use_device_mesh():
-            model = converter.load_pretrained(
-                model_config.model_type,
-                ref=checkpoint_ref,
-                config=model_config,
-                dtype=trainer.mp.compute_dtype,
-                axis_mapping=trainer.parameter_axis_mapping,
-            )
+            if self._uses_native_agentx_profile:
+                if not isinstance(model_config, SnowballConfig):
+                    raise ValueError("Native Snowball AgentX requires a Snowball checkpoint")
+                model = load_agentx_model(converter, checkpoint_ref, model_config, trainer.parameter_axis_mapping)
+            else:
+                model = converter.load_pretrained(
+                    model_config.model_type,
+                    ref=checkpoint_ref,
+                    config=model_config,
+                    dtype=trainer.mp.compute_dtype,
+                    axis_mapping=trainer.parameter_axis_mapping,
+                )
             yield LoadedLevanterModel(
                 model=model,
                 trainer=trainer,
@@ -212,20 +240,27 @@ class LevanterBackend:
             chat_template_content = tool_chat_template(loaded.tokenizer)
             # InferenceServer.create must build the engine on-mesh, so it runs inside load_model's
             # device-mesh context; the serve loop below then runs off-mesh, as before.
-            server = InferenceServer.create(
-                InferenceServerConfig(
-                    trainer=loaded.trainer,
-                    tokenizer=tokenizer_ref,
-                    model_name=spec.api_model,
-                    service=InferenceEngineConfig(
-                        max_seq_len=loaded.max_seq_len,
-                        max_seqs=self.config.max_seqs,
-                        page_size=self.config.page_size,
-                        hbm_utilization=self.config.hbm_utilization,
-                        max_queued_tokens=max(_MIN_QUEUED_TOKENS, self.config.max_seqs),
-                        compute_dtype=jnp.dtype(loaded.compute_dtype),
-                    ),
+            server_config = InferenceServerConfig(
+                trainer=loaded.trainer,
+                tokenizer=tokenizer_ref,
+                model_name=spec.api_model,
+                service=InferenceEngineConfig(
+                    max_seq_len=loaded.max_seq_len,
+                    max_seqs=self.config.max_seqs,
+                    page_size=self.config.page_size,
+                    hbm_utilization=self.config.hbm_utilization,
+                    max_queued_tokens=max(_MIN_QUEUED_TOKENS, self.config.max_seqs),
+                    compute_dtype=jnp.dtype(loaded.compute_dtype),
                 ),
+            )
+            if self._uses_native_agentx_profile:
+                server_config = dataclasses.replace(
+                    server_config,
+                    service=agentx_engine_config(self.config.max_seqs),
+                    batch_timeout=AGENTX_BATCH_TIMEOUT,
+                )
+            server = InferenceServer.create(
+                server_config,
                 model=loaded.model,
                 tokenizer=loaded.tokenizer,
             )

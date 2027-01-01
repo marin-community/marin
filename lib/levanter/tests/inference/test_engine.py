@@ -322,3 +322,42 @@ def test_generate_reuses_kv_reservation_when_one_choice_stops(monkeypatch):
 
     assert result.tokens == [[1], [0] * 4, [0] * 4]
     assert rounds == [0, 1, 2]
+
+
+class BucketWidthModel(DummyModel):
+    """Emit the number of kernel input positions as the sampled token."""
+
+    def decode(self, input_ids, kv_cache, batch_info, pos_ids, *, logit_positions=None):
+        positions = input_ids.resolve_axis("position")
+        logits = hax.nn.one_hot(positions.size, self.Vocab, dtype=jnp.float32)
+        return logits.broadcast_axis(positions if logit_positions is None else logit_positions.axes), kv_cache
+
+
+def test_generation_uses_prefill_and_decode_buckets():
+    mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
+    with hax.partitioning.set_mesh(mesh):
+        engine = InferenceEngine.from_model_with_config(
+            model=BucketWidthModel(vocab_size=10),  # type: ignore
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=8,
+                max_pages=8,
+                page_size=4,
+                max_seqs=4,
+                max_queued_tokens=8,
+                max_prefill_size=8,
+                prefill_bucket_sizes=(2, 4, 6),
+                decode_bucket_sizes=(1, 2),
+                max_seqs_in_prefill=2,
+                max_rounds=1,
+            ),
+        )
+        params = SeqDecodingParams.default()
+        requests = [
+            Request([1, 2], 0, replace(params, max_num_tokens=jnp.asarray(5)), n_generations=1),
+            Request([2, 1], 1, replace(params, max_num_tokens=jnp.asarray(3)), n_generations=1),
+        ]
+        result = engine.generate(requests)
+
+    # Four prompt tokens share the prefill. Only the first request continues decoding.
+    assert result.tokens == [[4, 1, 1], [4]]

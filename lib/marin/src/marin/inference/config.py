@@ -13,7 +13,7 @@ import tomllib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
 from iris.cluster.types import JobCategory
@@ -466,6 +466,11 @@ class VllmEngineConfig:
 
 
 DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE = 1
+LevanterServingProfile = Literal["standard", "snowball_agentx_v5p"]
+SNOWBALL_AGENTX_PROFILE: LevanterServingProfile = "snowball_agentx_v5p"
+SNOWBALL_AGENTX_EXPERT_SHARDS = 4
+SNOWBALL_AGENTX_MAX_CONCURRENCY = 128
+SNOWBALL_AGENTX_LIBTPU_INIT_ARGS = "--xla_tpu_scoped_vmem_limit_kib=50000 --xla_tpu_use_enhanced_launch_barrier=true"
 
 
 def levanter_data_parallel_size(num_chips: int, tensor_parallel_size: int, expert_parallel_size: int) -> int:
@@ -486,8 +491,18 @@ class LevanterEngineConfig:
     page_size: int = 128
     hbm_utilization: float = 0.8
     expert_parallel_size: int = DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE
+    profile: LevanterServingProfile = "standard"
 
     def __post_init__(self) -> None:
+        if self.profile == SNOWBALL_AGENTX_PROFILE:
+            if self.max_seqs > SNOWBALL_AGENTX_MAX_CONCURRENCY:
+                raise ValueError(f"AgentX supports at most {SNOWBALL_AGENTX_MAX_CONCURRENCY} concurrent sequences")
+            if self.page_size != 128 or self.hbm_utilization != 0.8:
+                raise ValueError("The native Snowball AgentX profile uses 128-token pages and fixed KV capacity")
+            if self.expert_parallel_size not in (DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE, SNOWBALL_AGENTX_EXPERT_SHARDS):
+                raise ValueError("The native Snowball AgentX profile uses four expert shards")
+            # Resolve before Iris derives tensor parallelism and reports placement.
+            object.__setattr__(self, "expert_parallel_size", SNOWBALL_AGENTX_EXPERT_SHARDS)
         if self.expert_parallel_size < 1:
             raise ValueError("expert_parallel_size must be positive")
         if self.max_seqs <= 0:
