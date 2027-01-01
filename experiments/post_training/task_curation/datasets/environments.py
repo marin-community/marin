@@ -130,12 +130,11 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
 CURRICULUM_EASY_TEST_IMPORTS = (
-    # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER
-    # and resolve to the same versions on Linux aarch64 and x86_64, so both use one lock.
+    # TaskTrove curriculum-easy tests need these imports on Linux aarch64 and x86_64.
     "boto3==1.43.108",
     "gensim==4.4.0",  # the whatlies language task (5e030af33c00) imports it
     "pscript==0.8.1",  # the bokeh-like FuncTickFormatter task (02ba41a8ce8a) compares py2js output
-    "pyarrow==26.0.0",
+    "pyarrow==26.0.1",
     "pytest-asyncio==1.4.0",
     "rasterio==1.5.2",  # the rio_cogeo task (55c14d5b441d)
     "shapely==2.2.0",
@@ -147,6 +146,8 @@ CURRICULUM_EASY_TEST_IMPORTS = (
 
 CURRICULUM_EASY_GRADER_PACKAGES = replace(
     GRADER_PACKAGES,
+    # The first PyArrow wheels with the Brotli fix shipped after the shared grader cutoff.
+    exclude_newer_package={"pyarrow": "2026-11-04"},
     requirements=(
         *GRADER_PACKAGES.requirements,
         *CURRICULUM_EASY_TEST_IMPORTS,
@@ -165,7 +166,9 @@ CHIP_PDK_ROOT = "/opt/pdk"
 
 NETLIST_APT = (
     # Netlist simulation and synthesis, plus the SMT and word-level solvers: what both chip families
-    # share, so an equivalence check of a placed netlist runs in the image that produced it.
+    # share, so an equivalence check of a placed netlist runs in the image that produced it. Debian
+    # trixie, the pinned base image's distribution, has no `yices2` package; Boolector and Z3 cover the
+    # SMT engines SBY drives.
     "boolector",
     "build-essential",
     "ca-certificates",
@@ -173,7 +176,6 @@ NETLIST_APT = (
     "git",
     "iverilog",
     "verilator",
-    "yices2",
     "yosys",
     "z3",
 )
@@ -190,18 +192,25 @@ CHIP_SYNTHESIS_ENVIRONMENT = Environment(
 """Chip-design tiers (a) and (b): prove a formal property or an equivalence with SBY over Yosys."""
 
 LAYOUT_APT = (
-    # OpenROAD's build, the kit's layout, extraction and LVS steps, and the analog simulator.
+    # OpenROAD's build, the kit's layout, extraction and LVS steps, and the analog simulator. Debian
+    # trixie, the pinned base image's distribution, has no `magic` package and open_pdks requires Magic
+    # to generate the sky130 cell views, so the fragment builds Magic from source; these are the
+    # libraries that build needs.
     "bison",
     "flex",
     "klayout",
     "libboost-all-dev",
+    "libcairo2-dev",
     "libeigen3-dev",
+    "libncurses-dev",
     "libreadline-dev",
-    "magic",
+    "libx11-dev",
     "netgen-lvs",
     "ngspice",
     "swig",
     "tcl-dev",
+    "tk-dev",
+    "unzip",
     "zlib1g-dev",
 )
 CHIP_LAYOUT_ENVIRONMENT = Environment(
