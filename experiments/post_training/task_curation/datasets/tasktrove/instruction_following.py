@@ -159,7 +159,26 @@ Do not invent a reference answer: the marker check certifies citation compliance
 when the question, the required parts, and the markers agree; report uncertainty only for a specific defect.
 """
 
-CITATION_REWRITE_REASON = "Remove the source's shell answer-file preamble and grade the reply's citations"
+CITATION_REWRITE_REASON = "Disclose required citation markers after removing the shell answer-file preamble"
+CITATION_REQUIRED = (
+    "\n\nRequired citations: your answer must include all of these citation markers: {markers}. "
+    "Cite only document parts listed above; an equivalent citation marker for the same part number is also accepted."
+)
+CITATION_NEEDLE_REPAIRS: dict[str, tuple[str, ...]] = {
+    "nemotron-rl-instruction-following-citation-formatting-v1-fe2eda26eb14.tar.gz": ("[web:1]", "[web:4]"),
+    "nemotron-rl-instruction-following-citation-formatting-v1-29c266d0e062.tar.gz": (
+        "[web:1]",
+        "[web:4]",
+        "[web:5]",
+        "[web:6]",
+    ),
+}
+"""Reviewed repairs for the two source rows whose needles name parts the document does not offer.
+
+The first row's needles name quiz items 2 and 30, which live in parts 1 and 4. The second row repeats the
+leading digit of a valid part 1 marker as ``[web:11]``. Both repairs match the supporting parts and the
+stored teacher answers.
+"""
 INVALID_VERIFIER_DATA = "invalid_verifier_data"
 PART_HEADING = re.compile(rf"^[ \t]*{PART_MARKER.pattern}", re.MULTILINE)
 """A supplied part's heading: a ``[Part N]`` label that opens its own line."""
@@ -290,12 +309,17 @@ def convert_citation(row: RawRow, _context: ConversionContext) -> TaskSpec | Nor
     needles = data.get("needles")
     if not isinstance(needles, list):
         return source_defect(INVALID_VERIFIER_DATA, "Needles must be a list of marker strings")
-    spec = CitationSpec(tuple(needles), part_count(prompt))
+    repaired = CITATION_NEEDLE_REPAIRS.get(row.data.get("path"))
+    needles = tuple(repaired if repaired is not None else needles)
+    count = part_count(prompt)
+    spec = CitationSpec(needles, count)
     try:
         validate_citation(spec)
     except InvalidTask as error:
         return source_defect(INVALID_VERIFIER_DATA, str(error))
-    task = answer_task(row, prompt=prompt.strip(), spec=spec)
+    markers = ", ".join(f"`{needle}`" for needle in needles)
+    disclosed = f"{prompt.strip()}{CITATION_REQUIRED.format(markers=markers)}"
+    task = answer_task(row, prompt=disclosed, spec=spec)
     task = task.model_copy(update={"tags": ("instruction-following", "citation", "nemotron")})
     return rewritten_task(task, original=instruction, reason=CITATION_REWRITE_REASON)
 
@@ -364,10 +388,10 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 family="instruction-following",
                 tags=("agentic", "instruction-following"),
                 notes=(
-                    "Answers cite the document parts the source requires. verifyit's citation mode accepts "
-                    "every documented marker carrying the same part and fails closed on a required part no "
-                    "marker cites, a part the document does not offer, and a citation-shaped token outside "
-                    "the accepted set."
+                    "Answers cite the document parts the source requires, and the prompt discloses every "
+                    "required marker. verifyit's citation mode accepts every documented marker carrying the "
+                    "same part and fails closed on a required part no marker cites, a part the document does "
+                    "not offer, and a citation-shaped token outside the accepted set."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
@@ -375,7 +399,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-citation",
                 source=tasktrove_source(CITATION_CONFIG),
                 convert=TaskTroveConverter(CITATION_CONFIG, convert_citation),
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=CITATION_RUBRIC,
                 controls=Controls(),

@@ -36,7 +36,7 @@ MENTIONED_PARTS = (
 """A three-part document whose instructions and question mention higher part numbers it never supplies."""
 
 
-def citation_row(needles=("[ref:2]",), mode="all_of", case_sensitive=True, body=BODY) -> dict:
+def citation_row(needles=("[ref:2]",), mode="all_of", case_sensitive=True, body=BODY, path="fixture-task") -> dict:
     return tasktrove_row(
         {
             "instruction.md": (WRAPPER + body).encode(),
@@ -45,8 +45,21 @@ def citation_row(needles=("[ref:2]",), mode="all_of", case_sensitive=True, body=
             "tests/verifier_data.json": (
                 json.dumps({"mode": mode, "needles": list(needles), "case_sensitive": case_sensitive}).encode()
             ),
-        }
+        },
+        path=path,
     )
+
+
+def parts_body(count: int, instruction: str = "Cite a source part after each sentence.") -> str:
+    parts = "\n\n".join(f"[Part {number}]:\nText {number}." for number in range(1, count + 1))
+    return (
+        f"Read the following document parts and answer the question. {instruction}\n\n"
+        f"{parts}\n\nQuestion: What does the document say?"
+    )
+
+
+SEVEN_PARTS = parts_body(7)
+SIX_PARTS = parts_body(6)
 
 
 def test_a_citation_row_converts_to_the_verifyit_citation_mode():
@@ -66,9 +79,47 @@ def test_the_converted_task_keeps_the_question_and_drops_the_answer_file_wrapper
     events = result.task.context.events
     assert len(events) == 1
     assert isinstance(events[0], TextMessage)
-    assert events[0].content == BODY
+    assert events[0].content.startswith(BODY)
     assert "/app/answer.txt" not in events[0].content
     assert result.changes[0].original.startswith(WRAPPER)
+
+
+def test_the_prompt_discloses_every_required_marker_and_limits_citations_to_listed_parts():
+    needles = ("[web:1]", "[web:2]", "[web:3]", "[web:4]")
+    task = converted_task(CITATION, citation_row(needles=needles, body=parts_body(4)))
+    prompt = task.context.events[0].content
+    disclosure = prompt.split("Required citations:", 1)[1]
+    for needle in needles:
+        assert needle in disclosure
+    assert "Cite only document parts listed above" in disclosure
+
+
+@pytest.mark.parametrize(
+    "path, body, needles, expected",
+    [
+        (
+            "nemotron-rl-instruction-following-citation-formatting-v1-fe2eda26eb14.tar.gz",
+            SEVEN_PARTS,
+            ("[web:2]", "[web:30]"),
+            CitationSpec(("[web:1]", "[web:4]"), part_count=7),
+        ),
+        (
+            "nemotron-rl-instruction-following-citation-formatting-v1-29c266d0e062.tar.gz",
+            SIX_PARTS,
+            ("[web:4]", "[web:5]", "[web:6]", "[web:11]"),
+            CitationSpec(("[web:1]", "[web:4]", "[web:5]", "[web:6]"), part_count=6),
+        ),
+    ],
+    ids=("quiz_item_numbers", "repeated_digit"),
+)
+def test_reviewed_malformed_needles_repair_to_offered_parts(path, body, needles, expected):
+    task = converted_task(CITATION, citation_row(needles=needles, body=body, path=path))
+    assert verifyit_spec(task.grader) == expected
+    disclosure = task.context.events[0].content.split("Required citations:", 1)[1]
+    for needle in expected.needles:
+        assert needle in disclosure
+    for needle in set(needles) - set(expected.needles):
+        assert needle not in disclosure
 
 
 def test_the_converted_task_carries_no_shipped_grader_script():
