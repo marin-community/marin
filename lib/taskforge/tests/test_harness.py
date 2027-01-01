@@ -22,7 +22,7 @@ from shellbox.machine import CommandSemantics
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements, VerifyitGrader, verifyit_spec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.modes.grade_ifeval import grade_ifeval_candidate
 from verifyit.spec import Constraint, IfevalSpec, NumericSpec
@@ -44,7 +44,7 @@ from taskforge.harness.protocol import (
 from taskforge.harness.tools.adversary import AdversaryReport, ReportTool
 from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
 from taskforge.harness.tools.finish import FinishTool
-from taskforge.harness.tools.grade import GradeTool
+from taskforge.harness.tools.grade import GradeFeedback, GradeTool
 from taskforge.harness.tools.shell import ShellTool
 from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.validate import ValidateRequest, ValidateTool
@@ -613,31 +613,46 @@ async def test_malformed_grader_checks_return_feedback_and_corrected_checks_are_
     assert json.loads(corrected.content)["grader_checks"] == [{"name": "A", "passed": False, "weight": 1}]
 
 
-async def test_grade_tool_reports_ifeval_constraint_verdicts_for_an_invalid_reference() -> None:
+async def test_grade_tool_explains_a_missing_ifeval_parameter_and_regrades_the_fix() -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
     await ctx.emit(RunCommand("task", 30))
-    spec = IfevalSpec((Constraint("count:lowercase_counting", {"N": 2}), Constraint("punctuation:no_comma")))
-    task = arithmetic_task(grader=verifyit_package(spec).grader)
-    await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), task.model_dump_json().encode()))
+    path = PurePosixPath("/workspace/task.json")
+    draft = IfevalSpec((Constraint("count:lowercase_counting"), Constraint("punctuation:no_comma")))
+    fixed = IfevalSpec((Constraint("count:lowercase_counting", {"N": 2}), Constraint("punctuation:no_comma")))
+    task = arithmetic_task(grader=verifyit_package(draft).grader)
+    await ctx.emit(WriteFile(path, task.model_dump_json().encode()))
 
     async def grade_reply(event: GradeCandidate) -> GradeResult:
+        grader = event.spec.task.grader
+        assert isinstance(grader, VerifyitGrader)
+        spec = verifyit_spec(grader)
+        assert isinstance(spec, IfevalSpec)
         return grade_result(spec, grade_ifeval_candidate(spec, event.candidate.reply))
 
     ctx.handle(GradeCandidate, grade_reply)
-    tool = GradeTool("/workspace/task.json", ShellboxContext(), LoweringSettings(machine_runtime(), rollout_limits()))
-    wrong = await tool(ctx, {"reply": "ab,"})
-    correct = await tool(ctx, {"reply": "ab"})
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tool = GradeTool(str(path), ShellboxContext(), settings, feedback=GradeFeedback.DRAFT)
+    wrong = await tool(ctx, {"reply": "clear reply"})
+    adversary_tool = GradeTool(str(path), ShellboxContext(), settings)
+    blind = await adversary_tool(ctx, {"reply": "clear reply"})
+    corrected = task.model_copy(update={"grader": verifyit_package(fixed).grader})
+    await ctx.emit(WriteFile(path, corrected.model_dump_json().encode()))
+    correct = await tool(ctx, {"reply": "clear reply"})
     await ctx.drain()
 
+    assert isinstance(blind, ToolResult)
+    assert json.loads(blind.content)["constraint_verdicts"][0] == {"name": "count:lowercase_counting", "passed": False}
     assert isinstance(wrong, ToolResult) and isinstance(correct, ToolResult)
-    assert json.loads(wrong.content)["reward"] == 0
-    assert json.loads(wrong.content)["constraint_verdicts"] == [
-        {"name": "count:lowercase_counting", "passed": True},
-        {"name": "punctuation:no_comma", "passed": False},
+    failed = json.loads(wrong.content)
+    assert failed["reward"] == 0
+    assert failed["constraint_verdicts"] == [
+        {"name": "count:lowercase_counting", "passed": False, "detail": "missing N"},
+        {"name": "punctuation:no_comma", "passed": True},
     ]
-    assert json.loads(correct.content)["reward"] == 1
-    assert all(verdict["passed"] for verdict in json.loads(correct.content)["constraint_verdicts"])
+    passed = json.loads(correct.content)
+    assert passed["reward"] == 1
+    assert all(verdict["passed"] and "detail" not in verdict for verdict in passed["constraint_verdicts"])
 
 
 def iris_env(ctx: Context, workdir: Path, controller: LocalController) -> ShellboxEnv:

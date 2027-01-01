@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import override
 
@@ -57,6 +58,11 @@ def draft_failure(error: Exception, task: TaskSpec | None = None) -> ToolResult:
     return ToolResult(message, grade_key=digest(("draft", task, message)))
 
 
+class GradeFeedback(StrEnum):
+    VERDICTS = "verdicts"
+    DRAFT = "draft"
+
+
 @dataclass(frozen=True, slots=True)
 class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
@@ -64,6 +70,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
     settings: LoweringSettings
     engine: RolloutEngine | None = None
     prepare_task: DraftPreparation | None = None
+    feedback: GradeFeedback = GradeFeedback.VERDICTS
     name = "grade"
     description = "Grade a candidate reply and workspace files against the current task draft."
     args_type = CandidateArgs
@@ -110,7 +117,16 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             and "constraints" in result.detail
         ):
             feedback["constraint_verdicts"] = [
-                {"name": check["name"], "passed": check["passed"]} for check in result.detail["constraints"]
+                {
+                    "name": check["name"],
+                    "passed": check["passed"],
+                    **(
+                        {"detail": check["detail"]}
+                        if self.feedback is GradeFeedback.DRAFT and not check["passed"]
+                        else {}
+                    ),
+                }
+                for check in result.detail["constraints"]
             ]
         content = pretty_json(feedback)
         if result.status is not Outcome.GRADED:
