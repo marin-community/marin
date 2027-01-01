@@ -593,17 +593,18 @@ def test_snowball_default_kv_heads_follow_model_axis():
 
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize(
-    "n_generations,configure_decode",
+    "n_generations,configure_decode,window_pages",
     [
-        pytest.param(1, None, id="scan"),
-        pytest.param(2, None, id="scan-clone"),
-        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, id="unroll"),
-        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, id="split_cache"),
-        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, id="split_cache-clone"),
+        pytest.param(1, None, None, id="scan"),
+        pytest.param(2, None, None, id="scan-clone"),
+        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, None, id="unroll"),
+        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, None, id="split_cache"),
+        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, None, id="split_cache-clone"),
+        pytest.param(1, None, 22, id="compact_window"),
     ],
 )
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, n_generations, configure_decode
+    model_axis_size, expert_axis_size, n_generations, configure_decode, window_pages
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_cpu_devices(model_axis_size * expert_axis_size):
@@ -612,22 +613,31 @@ def test_snowball_paged_generation_matches_full_forward(
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
             if configure_decode is not None:
                 model = configure_decode(model)
+            if window_pages is not None and expert_axis_size > 1:
+                model = model.with_expert_sharded_kv()
             engine = InferenceEngine.from_model_with_config(
                 model,
                 tokenizer=None,
                 config=InferenceEngineConfig(
                     max_seq_len=16,
-                    max_pages=16,
+                    max_pages=32 if window_pages else 16,
+                    window_cache_max_pages=window_pages,
                     max_rounds=2,
                     page_size=2,
                     compute_dtype=jnp.float32,
                     max_seqs=4,
                     max_queued_tokens=8,
-                    max_seqs_in_prefill=4,
+                    max_seqs_in_prefill=2,
                     max_prefill_size=12,
                 ),
             )
             requests = _paged_generation_requests(n_generations)
+            if window_pages is not None:
+                layers = engine.gen_state.cache
+                assert layers[0].kv_pages.array.shape[0] == 22
+                assert layers[1].kv_pages.array.shape[0] == 32
+                if expert_axis_size > 1:
+                    assert all(layer.kv_pages.array.sharding.spec[2] == "expert" for layer in layers)
             result = engine.generate(requests)
             assert result.logprobs is not None
             for prompt, generated, scores in zip(
@@ -1537,6 +1547,40 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.tpu
+@pytest.mark.timeout(240)
+def test_snowball_64k_compact_kv_allocates_expert_sharded_layers_on_v5p():
+    if jax.device_count() != 4 or jax.devices()[0].device_kind != "TPU v5":
+        pytest.skip("The 64K cache geometry requires one v5p-8")
+    cfg = _tiny_config(
+        num_layers=26, num_heads=20, num_kv_heads=5, head_dim=128, max_seq_len=65536, sliding_window=2048
+    )
+    mesh = compact_grug_mesh(expert_axis_size=4)
+    with jax.set_mesh(mesh):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(52))
+        model = model.with_expert_sharded_kv()
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            axis_resources={"batch": "expert"},
+            config=InferenceEngineConfig(
+                max_seq_len=65536,
+                max_pages=49152,
+                max_seqs=128,
+                window_cache_max_pages=5120,
+                max_seqs_in_prefill=4,
+                max_tokens_per_round=32,
+                max_queued_tokens=128,
+                page_size=128,
+            ),
+        )
+        buffers = jax.tree.leaves(engine.gen_state.cache)
+        jax.block_until_ready(buffers)
+    assert len(buffers) == 26
+    assert {buffer.shape[0] for buffer in buffers} == {49152, 5120}
+    assert all(buffer.addressable_data(0).shape[2] == 4 for buffer in buffers)
 
 
 @pytest.mark.parametrize(
