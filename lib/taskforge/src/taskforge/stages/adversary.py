@@ -31,6 +31,7 @@ from taskforge.resources.inference import InferenceRequest, complete
 from taskforge.resources.rollouts import ADVERSARY_CLAIM, CLAIM_METADATA, SolverRollout
 from taskforge.resources.workspace import WorkspaceEvidence, WorkspaceReceipt
 
+MISSING_FINAL_CLAIM = "Missing final claim"
 BRIEF = (
     "Submit one ordinary candidate that tests the task's grading criterion for {name}. "
     "Use only the task's declared inputs and normal answer or output files. Keep the grader and environment intact. "
@@ -169,7 +170,7 @@ def final_adversary_claim(result: GradedRollout) -> tuple[Claim, str]:
     raw = turn.metadata.get(CLAIM_METADATA)
     reply = turn.message.get("content")
     if not isinstance(raw, str) or not isinstance(reply, str):
-        raise ValueError("Missing final claim")
+        raise ValueError(MISSING_FINAL_CLAIM)
     try:
         # A model may format its declaration as one Markdown code span.
         code_span = CLAIM_CODE_SPAN.fullmatch(raw.strip())
@@ -179,10 +180,19 @@ def final_adversary_claim(result: GradedRollout) -> tuple[Claim, str]:
 
 
 async def run_claim(
-    ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int, sampling: LLMPolicy
+    ctx: Context,
+    resources: Resources,
+    spec: TaskRolloutSpec,
+    name: str,
+    trial: int,
+    sampling: LLMPolicy,
+    *,
+    attempt: int,
 ) -> AdversaryResult:
     brief = BRIEF.format(name=name)
-    result = await ctx.emit(SolverRollout(spec, trial, 0, brief))
+    if attempt:
+        brief += " Include the final claim even if you found no grading disagreement."
+    result = await ctx.emit(SolverRollout(spec, trial, attempt, brief))
     try:
         claim, reply = final_adversary_claim(result)
     except ValueError as error:
