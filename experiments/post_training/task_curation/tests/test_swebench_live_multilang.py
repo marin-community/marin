@@ -318,7 +318,11 @@ def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_gol
     for source in declared.values():
         assert source.config.dataset.revision == REVISION
         assert source.config.version == swebench_live_multilang.VERSION
-        assert source.config.controls is not None
+        controls = source.config.controls
+        assert controls is not None
+        shape = LANGUAGES_BY_SPLIT[source.info.subset]
+        assert controls.memory_mb == shape.environment.memory_mb
+        assert controls.storage_mb == shape.environment.storage_mb
         source.require_license()
         receipt = source.info.license_receipt
         assert receipt is not None and receipt.license_ids == ("mit",)

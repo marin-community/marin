@@ -71,7 +71,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2026.12.30.13"
+VERSION = "2027.01.01.1"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -638,7 +638,14 @@ def _source(language: Language) -> RlDataSource[CurationRecipe]:
             convert=functools.partial(convert, language=language),
             version=VERSION,
             intended_use=IntendedUse.TRAIN,
-            controls=Controls(golden=golden_control, memory_mb=CONTROL_MEMORY_MB, storage_mb=CONTROL_STORAGE_MB),
+            # The control trial runs a machine of the same shape as the task. A disk request here
+            # would put back the quota a local-backend split deliberately leaves unset, and the
+            # backend refuses the machine before the control ever starts.
+            controls=Controls(
+                golden=golden_control,
+                memory_mb=language.environment.memory_mb,
+                storage_mb=language.environment.storage_mb,
+            ),
             resource_budget_bytes=RESOURCE_BUDGET_BYTES,
             web_hosts=REGISTRY_HOSTS,
         ),
