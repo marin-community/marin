@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -21,10 +22,35 @@ from taskcompendium.models import GraderMachine, ScriptGrader, StdoutReward
 
 from taskforge import wiring
 from taskforge.driver import eligible, input_bucket, input_key, inputs, run_policy, seed, source_images
+from taskforge.driver_pool import WorkpiecePool
 from taskforge.lowering import requirements
 from taskforge.model.proposal import Environment, TaskProposal, Verification
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
+
+
+async def test_short_cohort_lends_its_workpiece_permit_to_a_backlogged_cohort() -> None:
+    started: asyncio.Queue[str] = asyncio.Queue()
+    release = {name: asyncio.Event() for name in ("short", "long-1", "long-2", "long-3")}
+    active: set[str] = set()
+
+    async def execute(name: str) -> None:
+        active.add(name)
+        started.put_nowait(name)
+        await release[name].wait()
+        active.remove(name)
+
+    async with WorkpiecePool(3).running() as pool, asyncio.TaskGroup() as batches:
+        batches.create_task(pool.run(iter(("short",)), execute))
+        batches.create_task(pool.run(iter(("long-1", "long-2", "long-3")), execute))
+
+        observed = {await started.get() for _ in range(3)}
+        assert observed == {"short", "long-1", "long-2"}
+        release["short"].set()
+        assert await started.get() == "long-3"
+        assert active == {"long-1", "long-2", "long-3"} and pool.peak == 3
+        for event in release.values():
+            event.set()
 
 
 @pytest.mark.parametrize("verification", list(Verification))

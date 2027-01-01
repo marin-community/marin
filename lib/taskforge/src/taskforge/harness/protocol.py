@@ -56,6 +56,7 @@ class ToolResult:
     content: str
     # The same key means another grade call produced no new evidence.
     grade_key: str | None = None
+    exact_draft_grade_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

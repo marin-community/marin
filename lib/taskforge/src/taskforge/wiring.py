@@ -4,7 +4,7 @@
 """Bind real adapters and executable policy at the process boundary."""
 
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -72,7 +72,7 @@ from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.ids import Ids, NewId, new_id
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
 from taskforge.resources.judge import JudgeEngine
-from taskforge.resources.machine_pool import MachinePool
+from taskforge.resources.machine_pool import MachinePool, MachinePoolStatistics
 from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
@@ -494,13 +494,19 @@ def model_admissions(policy: Policy) -> dict[str, ModelAdmission]:
 
 
 @asynccontextmanager
-async def pooled_machines(policy: Policy, capacity: int) -> AsyncIterator[ShellboxContext]:
+async def pooled_machines(
+    policy: Policy, capacity: int, *, report_statistics: Callable[[MachinePoolStatistics], None] | None = None
+) -> AsyncIterator[ShellboxContext]:
     """Share an Iris pool and Shellbox deployment across workpieces in a driver."""
     pool = MachinePool(IrisMachineFactory(scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT), capacity)
     shellsim = ShellSimMachineFactory(output=policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024)
-    async with AsyncExitStack() as owned:
-        owned.push_async_callback(pool.close)
-        yield await owned.enter_async_context(ShellboxContext((pool, shellsim)))
+    try:
+        async with AsyncExitStack() as owned:
+            owned.push_async_callback(pool.close)
+            yield await owned.enter_async_context(ShellboxContext((pool, shellsim)))
+    finally:
+        if report_statistics is not None:
+            report_statistics(pool.statistics())
 
 
 @asynccontextmanager
