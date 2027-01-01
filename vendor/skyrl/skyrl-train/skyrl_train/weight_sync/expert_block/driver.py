@@ -145,11 +145,8 @@ class ExpertBlockSync:
     async def _policy(self, method: str, *args) -> list:
         refs = self.policy_model.async_run_ray_method("pass_through", "expert_block_rpc", method, *args)
         if method in ("send_weights", "verify"):
-            replies = await gather_rank_transfers(method, *refs)
-        else:
-            replies = await asyncio.gather(*refs)
-        # Each policy actor can own several logical trainer ranks.
-        return [row for rows in replies for row in rows]
+            return await gather_rank_transfers(method, *refs)
+        return list(await asyncio.gather(*refs))
 
     async def _receivers(self, method: str, *args) -> list:
         """Call a receiver method on every worker. Returns one reply per worker, in engine then worker order."""
@@ -181,8 +178,6 @@ class ExpertBlockSync:
                 )
             receivers.extend(zip(rows, engine.worker_placements, strict=True))
         if self.colocated:
-            if any("host" not in row or "gpu_uuid" not in row for row in policy_rows):
-                raise ValueError("Colocated expert-block sync requires verified trainer GPU placements")
             policy_gpus = {(row["host"], row["gpu_uuid"]) for row in policy_rows}
             receiver_gpus = {(placement.worker.host, placement.worker.gpu_uuid) for _, placement in receivers}
             if len(policy_gpus) != len(policy_rows) or policy_gpus != receiver_gpus:
