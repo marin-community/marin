@@ -358,6 +358,7 @@ async def _control(
                 return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
     if (
         grades_with_judge(task.grader)
+        and name != "empty"
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in (grade.detail or {})
     ):

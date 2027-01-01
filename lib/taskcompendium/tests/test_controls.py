@@ -26,12 +26,14 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.machine import Machine as ShellboxMachine
-from verifyit.spec import SchemaFormat
+from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import JudgeSpec, SchemaFormat
 
 from taskcompendium.convert.answers import (
     json_schema_task,
     numeric_answer_task,
 )
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
@@ -114,8 +116,16 @@ class RecordingImages(DockerMachineFactory):
         return machine
 
 
-def checks(task: TaskSpec, controls: Controls, machines: ShellboxContext | None = None) -> dict[str, CheckStatus]:
-    return {check.check: check.status for check in run_controls(task, controls=controls, machines=machines).checks}
+def checks(
+    task: TaskSpec,
+    controls: Controls,
+    machines: ShellboxContext | None = None,
+    judge_connection: JudgeConnection | None = None,
+) -> dict[str, CheckStatus]:
+    return {
+        check.check: check.status
+        for check in run_controls(task, controls=controls, machines=machines, judge_connection=judge_connection).checks
+    }
 
 
 def in_process_task(kind: str) -> TaskSpec:
@@ -535,6 +545,23 @@ def test_task_machine_empty_control_reports_setup_failure_and_unavailable_machin
     assert checks(build_task(), Controls(), ShellboxContext((UnavailableImages(),))) == {
         "empty": CheckStatus.INFRA_ERROR
     }
+
+
+def _judge_task() -> TaskSpec:
+    task = in_process_task("numeric")
+    return task.model_copy(update={"grader": verifyit_package(JudgeSpec(references=("7",))).grader})
+
+
+def test_judge_empty_control_accepts_the_verifiers_empty_policy():
+    judge = JudgeConnection("http://unused.invalid/v1", "secret")
+    assert checks(_judge_task(), Controls(), judge_connection=judge) == {"empty": PASS}
+
+
+def test_judge_golden_control_requires_a_remote_verdict():
+    judge = JudgeConnection("http://unused.invalid/v1", "secret")
+    task = _judge_task()
+    controls = Controls(golden=lambda _: answer_reply(task, ""))
+    assert checks(task, controls, judge_connection=judge) == {"golden": FAIL}
 
 
 def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_that_stays_online():
