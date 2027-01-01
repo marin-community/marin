@@ -7,6 +7,7 @@ import hashlib
 from argparse import Namespace
 
 import pytest
+from marin.rollouts import shard_queue
 from marin.rollouts.shard_queue import TeacherQueue
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents import bundle as node_bundle
@@ -144,7 +145,7 @@ def test_held_sources_accept_only_rebuilt_pool(source, digest):
 
 @pytest.mark.parametrize(
     "source",
-    ["ricdomolm/caselawqa-8k", "harness-hub/automation-adapter-envs", "cyberagent/AdTEC (fuzzed)"],
+    ["ricdomolm/caselawqa-8k", "nvidia/When2Call", "harness-hub/automation-adapter-envs", "cyberagent/AdTEC (fuzzed)"],
 )
 def test_atlas_exclusion_does_not_depend_on_the_priority_receipt(source):
     assert should_skip({"source": source}, allow_blocked=True, held_sources=frozenset())
@@ -171,6 +172,40 @@ def test_a_tikz_row_is_skipped_until_its_pool_revision_is_accepted(monkeypatch):
     assert should_skip(row), "a row built from the broken pool stays out even when a repair exists"
     assert not should_skip({**row, "pool_revision": "repaired-digest"})
     assert not should_skip({"source": "Goedel v3", "pool_revision": "old-base-digest"})
+
+
+def test_unfiltered_claim_never_acquires_a_source_excluded_lease(tmp_path, monkeypatch):
+    queue = TeacherQueue(str(tmp_path), "fixture-teacher", worker_id="claim-exclusion-test")
+    queue.publish(
+        [
+            {"shard_id": "caselaw", "source": "ricdomolm/caselawqa-8k", "task_keys": ["a"]},
+            {"shard_id": "sft", "source": "nvidia/When2Call", "task_keys": ["b"]},
+            {"shard_id": "eligible", "source": "fixture/graded", "task_keys": ["c"]},
+        ],
+        release="fixture",
+        source="fixture.parquet",
+    )
+    original_create_lock = shard_queue.create_lock
+
+    def create_lock(path, *args, **kwargs):
+        assert not path.endswith(("/caselaw.json", "/sft.json"))
+        return original_create_lock(path, *args, **kwargs)
+
+    monkeypatch.setattr(shard_queue, "create_lock", create_lock)
+    args = Namespace(
+        only_source=[],
+        release_prefix=None,
+        prioritize_sources=False,
+        allow_blocked_source=True,
+        region="cw-rno2a",
+        out_root=str(tmp_path),
+    )
+    claim = queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {})
+
+    assert claim is not None
+    assert claim.shard_id == "eligible"
+    assert set(queue.live_claims()) == {"eligible"}
+    claim.release()
 
 
 def test_canonical_claim_order_reaches_new_split_children_before_earlier_appends(tmp_path):

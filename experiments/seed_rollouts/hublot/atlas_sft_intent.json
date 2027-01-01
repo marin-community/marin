@@ -1,0 +1,258 @@
+{
+  "revision": 77,
+  "catalog_url": "https://atlas.oa.dev/v/77/api/sources?projection=table",
+  "catalog_load_id": "65d53294eb927e5c15af63fa19f9e6897ddba8f44b90f0666ac587391e5ad8c7",
+  "catalog_sha256": "0110cc8d7f76c2f1a91f1a0615e8492acb42f2b8051bf23910be99db0dbfaba1",
+  "atlas_sources": [
+    {
+      "ids": [
+        "ALEXJMATHEW/adaption-sonar-dsp-instructions",
+        "Datakit:ALEXJMATHEW/adaption-sonar-dsp-instructions"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "ALEXJMATHEW/hydroacoustic-instruct-rahab",
+        "Datakit:ALEXJMATHEW/hydroacoustic-instruct-rahab"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "AmareshHebbar/leetcode-codegen-javascript",
+        "Datakit:AmareshHebbar/leetcode-codegen-javascript"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Convence/Rust-Coder",
+        "Datakit:Convence/Rust-Coder"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:EmAllen-TW/MatLab-Questions-Answers",
+        "EmAllen-TW/MatLab-Questions-Answers"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:Fortytwo-Network/Strandset-Rust-v1",
+        "Fortytwo-Network/Strandset-Rust-v1"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:HPC-Forran2Cpp/HPC_Fortran_CPP",
+        "HPC-Forran2Cpp/HPC_Fortran_CPP"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:LLM4Binary/decompile-bench",
+        "LLM4Binary/decompile-bench"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:MCES10-Software/SwiftUI-Code-Examples",
+        "MCES10-Software/SwiftUI-Code-Examples"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:MnemicAI/Ling-Coder-SFT-English-Clean",
+        "MnemicAI/Ling-Coder-SFT-English-Clean"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:Multilingual-Multimodal-NLP/McEval-Instruct",
+        "Multilingual-Multimodal-NLP/McEval-Instruct"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:WrittenWithRust/Magicoder-OSS-Instruct-Rust-cleaned-3.9K",
+        "WrittenWithRust/Magicoder-OSS-Instruct-Rust-cleaned-3.9K"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:codeparrot/xlcost-text-to-code",
+        "codeparrot/xlcost-text-to-code"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:gauravsirola/sas_to_python_base_dataset",
+        "gauravsirola/sas_to_python_base_dataset"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:ise-uiuc/Magicoder-OSS-Instruct-75K",
+        "ise-uiuc/Magicoder-OSS-Instruct-75K"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:kdrapel/csharp-dotnet-reviewing-reasoning-traces",
+        "kdrapel/csharp-dotnet-reviewing-reasoning-traces"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:m-a-p/CodeFeedback-Filtered-Instruction",
+        "m-a-p/CodeFeedback-Filtered-Instruction"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:murodbek/mceval_asm",
+        "murodbek/mceval_asm"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:open-r1/codeforces-submissions",
+        "open-r1/codeforces-submissions"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    },
+    {
+      "ids": [
+        "Datakit:smcleod/golang-coder",
+        "smcleod/golang-coder"
+      ],
+      "type": "SFT",
+      "method_tags": [
+        "SFT-viable"
+      ],
+      "grader": null
+    }
+  ],
+  "legacy_roster": "#155 roster grade-volume audit v92 plus published NoGrader evidence",
+  "legacy_sources": [
+    {
+      "source": "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B",
+      "archived_rows": 122856,
+      "archived_grades": 0,
+      "sampled_packs": 2,
+      "typed_no_grader": 256,
+      "other_or_missing": 0,
+      "sampled_numeric_grades": 0
+    },
+    {
+      "source": "nvidia/Nemotron-SFT-Finance-Document-Grounded-Reasoning-v1",
+      "archived_rows": 124296,
+      "archived_grades": 0,
+      "sampled_packs": 2,
+      "typed_no_grader": 256,
+      "other_or_missing": 0,
+      "sampled_numeric_grades": 0
+    },
+    {
+      "source": "nvidia/When2Call",
+      "archived_rows": 125002,
+      "archived_grades": 0,
+      "sampled_packs": 2,
+      "typed_no_grader": 256,
+      "other_or_missing": 0,
+      "sampled_numeric_grades": 0
+    }
+  ]
+}

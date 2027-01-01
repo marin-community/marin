@@ -18,7 +18,8 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 
-from experiments.seed_rollouts.source_holds import CHAT_ADMISSION_BLOCKED_SOURCES
+from experiments.seed_rollouts.agentic.teachers import is_retired_teacher
+from experiments.seed_rollouts.source_holds import ROLLOUT_ADMISSION_BLOCKED_SOURCES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -110,6 +111,9 @@ def main() -> None:
     slot_queue = read_json(queue_path)
     rows = {row.shard_id: row for row in shards.read_shard_manifest(manifest)}
     shard_state_root = str(StoragePath(state_root) / slot)
+    if is_retired_teacher(slot_queue["teacher"]):
+        logger.warning("slot %s has a retired teacher", slot)
+        return
     judge_api_key = require_secret("TOGETHER_API_KEY")
 
     logger.info(
@@ -123,9 +127,12 @@ def main() -> None:
         revision[:12],
     )
 
-    def work(entry: dict, sweep: int) -> bool:
+    def work(entry: dict, sweep: int) -> bool | None:
         shard_id = entry["shard_id"]
         shard = rows[shard_id]
+        if shard.source in ROLLOUT_ADMISSION_BLOCKED_SOURCES or is_retired_teacher(shard.teacher):
+            logger.warning("slot %s skipped held shard %s", slot, shard_id)
+            return None
         state_path = str(StoragePath(shard_state_root) / f"{shard_id}.json")
         previous = read_json(state_path) if StoragePath(state_path).exists() else {}
         document = {
@@ -245,16 +252,15 @@ def main() -> None:
     for index, entry in enumerate(slot_queue["shards"], start=1):
         if handed_off():
             return
-        if rows[entry["shard_id"]].source in CHAT_ADMISSION_BLOCKED_SOURCES:
-            logger.warning("slot %s skipped held shard %s", slot, entry["shard_id"])
-            continue
         done = work(entry, 1)
-        seconds = read_json(str(StoragePath(shard_state_root) / f"{entry['shard_id']}.json")).get("wall_seconds") or 0
-        fast_failures = 0 if done else fast_failures + (1 if seconds < FAST_FAILURE_SECONDS else 0)
-        if done:
-            incomplete.pop(entry["shard_id"], None)
-        else:
-            incomplete[entry["shard_id"]] = entry
+        if done is not None:
+            state_path = str(StoragePath(shard_state_root) / f"{entry['shard_id']}.json")
+            seconds = read_json(state_path).get("wall_seconds") or 0
+            fast_failures = 0 if done else fast_failures + (1 if seconds < FAST_FAILURE_SECONDS else 0)
+            if done:
+                incomplete.pop(entry["shard_id"], None)
+            else:
+                incomplete[entry["shard_id"]] = entry
         if fast_failures >= FAST_FAILURE_LIMIT:
             logger.error(
                 "slot %s: %d shards failed in a row in under %d s; stopping the queue.",
@@ -267,12 +273,12 @@ def main() -> None:
             for shard_id, retry in list(incomplete.items()):
                 if handed_off():
                     return
-                if work(retry, 2):
+                if work(retry, 2) is not False:
                     incomplete.pop(shard_id)
     for shard_id, entry in list(incomplete.items()):
         if handed_off():
             return
-        if work(entry, 3):
+        if work(entry, 3) is not False:
             incomplete.pop(shard_id)
     logger.info("slot %s: queue drained, %d shards need a requeue: %s", slot, len(incomplete), sorted(incomplete)[:20])
 

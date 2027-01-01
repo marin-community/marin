@@ -6,6 +6,8 @@
 from collections.abc import Iterable
 from itertools import chain
 
+from experiments.seed_rollouts.hublot.source_intent import SFT_ONLY_SOURCES
+
 SILICONGYM_SOURCE = "silicon-evol/SiliconGym-Data"
 SILICONGYM_ATLAS_POOL_REVISION = "1784bc078b8f8e707411934bc3434920f5056e2ec7c36446fda39261913a16ea"
 SILICONGYM_TASK_PREFIX = "silicon_evol_silicongym_data:"
@@ -31,11 +33,7 @@ ATLAS_EXCLUDED_SOURCES = (
     "ricdomolm/caselawqa-8k",
 )
 
-CHAT_ADMISSION_BLOCKED_SOURCES = (
-    *AGGREGATE_ONLY_SOURCES,
-    *ATLAS_EXCLUDED_SOURCES,
-    "OpenMed/Medical-Reasoning-SFT-Qwen3-Next-80B",
-)
+ROLLOUT_ADMISSION_BLOCKED_SOURCES = SFT_ONLY_SOURCES.union(ATLAS_EXCLUDED_SOURCES, AGGREGATE_ONLY_SOURCES)
 
 
 def includes_legacy_silicongym_tasks(

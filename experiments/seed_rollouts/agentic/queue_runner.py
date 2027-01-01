@@ -57,8 +57,7 @@ from experiments.seed_rollouts.agentic.runner import (
 )
 from experiments.seed_rollouts.agentic.teachers import Teacher, is_retired_teacher, teachers
 from experiments.seed_rollouts.source_holds import (
-    AGGREGATE_ONLY_SOURCES,
-    ATLAS_EXCLUDED_SOURCES,
+    ROLLOUT_ADMISSION_BLOCKED_SOURCES,
     SILICONGYM_ATLAS_POOL_REVISION,
     SILICONGYM_SOURCE,
     includes_legacy_silicongym_tasks,
@@ -119,7 +118,7 @@ def should_skip(
         return True
     source = str(row.get("source") or "")
     revision = row.get("pool_revision")
-    if source in AGGREGATE_ONLY_SOURCES or source in ATLAS_EXCLUDED_SOURCES:
+    if source in ROLLOUT_ADMISSION_BLOCKED_SOURCES:
         return True
     if includes_legacy_silicongym_tasks(row.get("task_ids") or (), row.get("task_keys") or (), pool_revision=revision):
         return True
@@ -344,12 +343,9 @@ def claim_next_shard(
                 exclusive_pool_keys=exclusive_pool_keys,
             )
         if claim is None:
-            filter_sources = (
-                sources or covered_shards or source_pins or arguments.release_prefix or held_sources or excluded
-            )
             claim = queue.claim_next(
                 owner=claimant,
-                eligible=eligible if filter_sources else None,
+                eligible=eligible,
                 priority=ordering,
                 exclusive_pool_keys=exclusive_pool_keys,
             )
