@@ -104,7 +104,7 @@ async def test_checklist_cue_review_requires_a_verdict_for_each_criterion() -> N
     )
     for response, finding in cases:
         ctx = Context(log=EventLog())
-        judge = FakeInference((Completion(json.dumps(response)),))
+        judge = FakeInference((Completion(json.dumps(response)), Completion(json.dumps(response))))
         result = await semantic_cues(
             ctx, task, prompt, judge, document_only=False, profile=QualityProfile.RESEARCH_CHECKLIST
         )
@@ -117,6 +117,26 @@ async def test_checklist_cue_review_requires_a_verdict_for_each_criterion() -> N
             {"index": 1, "private_criterion": criteria[0]},
             {"index": 2, "private_criterion": criteria[1]},
         ]
+
+
+async def test_multichallenge_retries_a_malformed_review_without_bypassing_any_verdict() -> None:
+    prompt = load_policy(DEFAULTS_DIR).prompt("quality.cue_review")
+    user = TextMessage(role="user", content="Recommend a book set on an island.")
+    task = arithmetic_task(
+        context={"events": (user,)},
+        grader=verifyit_package(JudgeSpec(rubric=RUBRIC_CHECKLIST, criteria=("The book is set on an island.",))).grader,
+    )
+    responses = (
+        Completion("```json\n[]\n```"),
+        Completion('[{"index":1,"rule":"criterion_requested"},{"index":2,"rule":"family_fit"}]'),
+    )
+    ctx = Context(log=EventLog())
+    judge = FakeInference(responses)
+    result = await semantic_cues(ctx, task, prompt, judge, document_only=False, profile=QualityProfile.MULTICHALLENGE)
+    await ctx.drain()
+    assert result.status is QualityStatus.PASS
+    assert judge.requests[0].messages[-1] == judge.requests[1].messages[-1]
+    assert "exactly one family-fit verdict at index 2" in judge.requests[1].messages[0].content
 
 
 def test_cohort_reducer_uses_final_digest_and_reports_excess_modes() -> None:

@@ -104,35 +104,54 @@ async def semantic_cues(
             }
         )
     instructions = prompt.render(document_only=str(document_only).lower(), profile=profile)
-    request = InferenceRequest(
-        (
-            Message(Role.SYSTEM, instructions),
-            Message(Role.USER, json.dumps(indexed)),
-        ),
-        (),
-        LLMPolicy(
-            max_tokens=2048, reasoning_effort=ReasoningEffort.LOW, temperature=0.0, top_p=1.0, max_continuations=0
-        ),
-    )
-    completion = None
+    payload = Message(Role.USER, json.dumps(indexed))
     reason = "incomplete_review"
-    try:
-        async with ctx.scope(QUALITY_JUDGE_SCOPE):
-            ctx.resource(client, client.fingerprint)
-            ctx.handle(InferenceRequest, partial(complete, notify=ctx.emit), uses=(client,))
-            completion = await ctx.emit(request)
-    except* ContextExceeded:
-        reason = "review_context_limit"
-    except* (Hold, Restart, Transient):
-        reason = "review_model_unavailable"
-    if completion is None or completion.finish_reason is not FinishReason.STOP:
+    for attempt in range(2 if required else 1):
+        request = InferenceRequest(
+            (Message(Role.SYSTEM, instructions), payload),
+            (),
+            LLMPolicy(
+                max_tokens=4096 if attempt else 2048,
+                reasoning_effort=ReasoningEffort.LOW,
+                temperature=0.0,
+                top_p=1.0,
+                max_continuations=0,
+            ),
+        )
+        completion = None
+        try:
+            async with ctx.scope(QUALITY_JUDGE_SCOPE):
+                ctx.resource(client, client.fingerprint)
+                ctx.handle(InferenceRequest, partial(complete, notify=ctx.emit), uses=(client,))
+                completion = await ctx.emit(request)
+        except* ContextExceeded:
+            reason = "review_context_limit"
+        except* (Hold, Restart, Transient):
+            reason = "review_model_unavailable"
+        if completion is None:
+            return unmeasured_cues(reason, required=required)
+        if completion.finish_reason is not FinishReason.STOP:
+            reason = "incomplete_review"
+        else:
+            try:
+                findings = CUE_FINDINGS.validate_json(completion.content)
+            except ValidationError:
+                reason = "invalid_review_json"
+            else:
+                problem = cue_response_problem(findings, len(visible), len(passages), fit_index=fit_index)
+                if problem is None:
+                    break
+                reason = problem
+        instructions += (
+            f"\n\nThe previous review could not be used ({reason}). Review the same question again. "
+            "Return only a JSON array, without code fences or prose. "
+            "Include exactly one checklist verdict at each of these indices: "
+            f"{list(range(len(visible), len(passages)))}."
+        )
+        if fit_index is not None:
+            instructions += f" Include exactly one family-fit verdict at index {fit_index}."
+    else:
         return unmeasured_cues(reason, required=required)
-    try:
-        findings = CUE_FINDINGS.validate_json(completion.content)
-    except ValidationError:
-        return unmeasured_cues("invalid_review_json", required=required)
-    if problem := cue_response_problem(findings, len(visible), len(passages), fit_index=fit_index):
-        return unmeasured_cues(problem, required=required)
     return checked(
         QualityCheck.SEMANTIC_CUES,
         tuple(
