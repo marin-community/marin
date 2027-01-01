@@ -906,6 +906,15 @@ def _generate_policy_zero(client, ids, request_id, max_tokens=4):
     return response.json()["choices"][0]
 
 
+def _assert_exact_continuation(client, prompt, partial):
+    resumed = _generate_policy_zero(client, prompt + partial["token_ids"], "resumed", max_tokens=3)
+    uninterrupted = _generate_policy_zero(client, prompt, "uninterrupted")
+    assert uninterrupted["finish_reason"] == "length"
+    assert partial["token_ids"] + resumed["token_ids"] == uninterrupted["token_ids"]
+    scores = partial["logprobs"]["token_logprobs"] + resumed["logprobs"]["token_logprobs"]
+    assert scores == uninterrupted["logprobs"]["token_logprobs"]
+
+
 def test_openai_abort_preserves_exact_running_output_and_cancels_queued_work(gated_server):
     client, started, release, registered, _, _ = gated_server
     prompt = [18, 7, 3, 18]
@@ -932,11 +941,7 @@ def test_openai_abort_preserves_exact_running_output_and_cancels_queued_work(gat
     assert partial["policy_id"] == "policy-0"
     assert partial["model_version"] == 0
     assert partial["token_ids"] == [3]
-    resumed = _generate_policy_zero(client, prompt + partial["token_ids"], "resumed", max_tokens=3)
-    uninterrupted = _generate_policy_zero(client, prompt, "uninterrupted")
-    assert partial["token_ids"] + resumed["token_ids"] == uninterrupted["token_ids"]
-    scores = partial["logprobs"]["token_logprobs"] + resumed["logprobs"]["token_logprobs"]
-    assert scores == uninterrupted["logprobs"]["token_logprobs"]
+    _assert_exact_continuation(client, prompt, partial)
 
 
 def test_openai_disconnect_releases_running_generation(gated_server):
@@ -1018,12 +1023,7 @@ def test_pause_discards_queued_work_and_resumes_from_exact_partial_ids(gated_ser
     assert partial["finish_reason"] == "abort"
     assert partial["policy_id"] == "policy-0"
     assert partial["token_ids"] == [3]
-    resumed = _generate_policy_zero(client, prompt + partial["token_ids"], "resumed", max_tokens=3)
-    uninterrupted = _generate_policy_zero(client, prompt, "uninterrupted")
-    assert uninterrupted["finish_reason"] == "length"
-    assert partial["token_ids"] + resumed["token_ids"] == uninterrupted["token_ids"]
-    scores = partial["logprobs"]["token_logprobs"] + resumed["logprobs"]["token_logprobs"]
-    assert scores == uninterrupted["logprobs"]["token_logprobs"]
+    _assert_exact_continuation(client, prompt, partial)
 
 
 @pytest.mark.parametrize(
