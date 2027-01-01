@@ -133,11 +133,14 @@ def check_authored(task: TaskSpec) -> None:
     if SHELL_CAPABILITY in environment.capabilities:
         if environment.command_semantics is None:
             raise InvalidTaskSpec("The task machine needs explicit environment_requirements.command_semantics")
+        if environment.command_semantics is CommandSemantics.LINUX_PROCESS and not any(
+            (environment.docker_image, environment.docker_build, environment.packages_lock, environment.package_spec)
+        ):
+            raise InvalidTaskSpec(
+                "A Linux task machine needs a pinned image, build context, package lock, or package spec"
+            )
     elif reason := task_machine_reason(task):
         raise InvalidTaskSpec(reason)
-    grader = grading_environment(task)
-    if grader is not None and grader.command_semantics is None:
-        raise InvalidTaskSpec("The grader machine needs explicit placement.environment.command_semantics")
 
 
 def requirements(

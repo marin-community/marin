@@ -12,7 +12,6 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
-from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -26,7 +25,7 @@ from taskcompendium.models import (
     StdoutReward,
     grader_environment,
 )
-from verifyit.spec import Constraint, IfevalSpec, JudgeSpec
+from verifyit.spec import JudgeSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
@@ -57,18 +56,19 @@ def test_authored_linux_packages_follow_shellbox_admission() -> None:
     lower(task, settings, ShellboxContext((LocalMachineFactory(),)))
 
 
-def test_missing_grader_execution_semantics_is_an_authored_contract_error() -> None:
-    spec = IfevalSpec((Constraint("punctuation:no_comma"),))
-    environment = EnvironmentRequirements(docker_image=GRADER_BASE_IMAGE, capabilities=("shell",))
-    grader = verifyit_package(spec, placement=GraderMachine(environment=environment)).grader
-    task = arithmetic_task(grader=grader)
-    with pytest.raises(InvalidTaskSpec, match=r"grader machine.*placement.environment.command_semantics"):
-        lower(task, LoweringSettings(machine_runtime(), rollout_limits()), ShellboxContext())
-
-
-def test_missing_worker_execution_semantics_is_an_authored_contract_error() -> None:
-    task = arithmetic_task(environment_requirements=EnvironmentRequirements(capabilities=("shell",)))
-    with pytest.raises(InvalidTaskSpec, match=r"task machine.*environment_requirements.command_semantics"):
+@pytest.mark.parametrize(
+    ("semantics", "finding"),
+    [
+        (None, "environment_requirements.command_semantics"),
+        (CommandSemantics.LINUX_PROCESS, "Linux task machine needs a pinned image"),
+    ],
+)
+def test_missing_worker_execution_requirements_are_authored_contract_errors(
+    semantics: CommandSemantics | None, finding: str
+) -> None:
+    environment = EnvironmentRequirements(capabilities=("shell",), command_semantics=semantics)
+    task = arithmetic_task(environment_requirements=environment)
+    with pytest.raises(InvalidTaskSpec, match=finding):
         lower(task, LoweringSettings(machine_runtime(), rollout_limits()), ShellboxContext())
 
 
