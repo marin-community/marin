@@ -10,11 +10,6 @@ from finestore.rl.licenses import LicenseCheckVerdict, LicenseClass, check_licen
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts, terminal_p1
-from experiments.post_training.task_curation.datasets.terminal_p1 import (
-    ENDLESS_TERMINALS_REVISION,
-    LEGOFLOW_SWE_REVISION,
-    SETA_ENV_REVISION,
-)
 from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar
@@ -71,19 +66,30 @@ def package_row(files: Mapping[str, str], name: str = "task_000010") -> dict:
 
 
 def test_the_four_sources_declare_pinned_runnable_harbor_recipes():
-    sources = {source.info.id: source for source in terminal_p1.sources()}
-    assert sorted(sources) == [
-        "Lego-X:LegoFlow-SWE",
-        "camel-ai:SETA-Env/SETA_Evolve",
-        "camel-ai:SETA-Env/SETA_Synth",
-        "obiwan96:endless-terminals",
-    ]
     expected_pins = {
-        "obiwan96:endless-terminals": ("obiwan96/endless-terminals", ENDLESS_TERMINALS_REVISION, ""),
-        "Lego-X:LegoFlow-SWE": ("Lego-X/LegoFlow-SWE", LEGOFLOW_SWE_REVISION, "tasks"),
-        "camel-ai:SETA-Env/SETA_Synth": ("camel-ai/SETA-Env", SETA_ENV_REVISION, "SETA_Synth"),
-        "camel-ai:SETA-Env/SETA_Evolve": ("camel-ai/SETA-Env", SETA_ENV_REVISION, "SETA_Evolve"),
+        "obiwan96:endless-terminals": (
+            "obiwan96/endless-terminals",
+            "26ecf78458e7f756e4d06780d5fbf3dd78e91815",
+            "",
+        ),
+        "Lego-X:LegoFlow-SWE": (
+            "Lego-X/LegoFlow-SWE",
+            "dd2d1e26f0ded68424557b4db9cfe5b2f2c9cc2f",
+            "tasks",
+        ),
+        "camel-ai:SETA-Env/SETA_Synth": (
+            "camel-ai/SETA-Env",
+            "3c3bc8975b05826bf41769bd6b2da76ad1b6dd42",
+            "SETA_Synth",
+        ),
+        "camel-ai:SETA-Env/SETA_Evolve": (
+            "camel-ai/SETA-Env",
+            "3c3bc8975b05826bf41769bd6b2da76ad1b6dd42",
+            "SETA_Evolve",
+        ),
     }
+    sources = {source.info.id: source for source in terminal_p1.sources()}
+    assert sorted(sources) == sorted(expected_pins)
     for source_id, source in sources.items():
         dataset, revision, root = expected_pins[source_id]
         assert source.config.intended_use is IntendedUse.TRAIN

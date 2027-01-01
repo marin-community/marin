@@ -91,9 +91,12 @@ def prepare_nemotron_terminal(directory: Path) -> None:
 
     The pinned task.toml names a private registry image; dropping that field lowers the package's
     public Dockerfile instead. Its tests/test.sh installs pytest and the task's test requirements
-    with pip during grading, which the Atlas offline grading contract cannot reach; the packages
-    move into a Dockerfile RUN (executed online during environment setup), and test.sh stops
-    failing on the skipped pip calls while keeping its reward-writing contract.
+    with pip during grading, which the Atlas offline grading contract cannot reach. The packages
+    move into a best-effort Dockerfile RUN executed online during environment setup, so a test
+    requirement missing from the public image does not fail the whole build and any failure is
+    visible in the build log. test.sh replaces its first ``set -e`` with ``set +e`` (so errexit
+    stays off for the rest of the script) and turns the online pip calls into no-ops, letting it
+    reach its reward-writing contract offline.
     """
     config = directory / "task.toml"
     document = tomlkit.parse(config.read_text())

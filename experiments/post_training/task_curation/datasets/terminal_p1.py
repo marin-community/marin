@@ -12,6 +12,7 @@ per-task setup overlay, so tasks that rebuild the same base share one sandbox im
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,9 @@ from finestore.rl.licenses import (
     LicenseReceipt,
 )
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
@@ -182,12 +185,18 @@ def prepare_seta_env(directory: Path) -> None:
         path.unlink()
 
 
-def _rejecting_convert(row: Any, context: Any, *, prepare: Any = None) -> Any:
-    """Lower one package, turning an unresolvable image reference into a row-level source defect."""
+def _rejecting_convert(
+    row: RawRow, context: ConversionContext, *, prepare: Callable[[Path], None] | None = None
+) -> TaskSpec | ImportRejection:
+    """Lower one package, turning an unresolvable image reference into a row-level source defect.
+
+    The Harbor image resolver raises ``RuntimeError("Cannot resolve image ...")`` when a registry
+    does not serve the package's local image; that is a defect of the row, not of the conversion run.
+    """
     try:
         return convert_package_with_shared_bases(row, context, prepare=prepare)
     except RuntimeError as error:
-        if "Cannot resolve image" in str(error):
+        if str(error).startswith("Cannot resolve image"):
             return ImportRejection(
                 kind=ImportFailureKind.SOURCE_DEFECT,
                 reason="unresolvable_image",
