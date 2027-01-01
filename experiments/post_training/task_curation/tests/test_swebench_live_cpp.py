@@ -1,0 +1,425 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from taskcompendium.models import AnswerType, GraderMachine, ScriptGrader, Source
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportRejection, RawRow
+from taskcompendium.runtime.resources import resource_bytes
+
+from experiments.post_training.task_curation.datasets import swebench_live_cpp
+from experiments.post_training.task_curation.datasets.swebench_live_cpp import (
+    BANNED_REPOS,
+    COHORT,
+    RETAINED,
+    convert,
+    sources,
+)
+from experiments.post_training.task_curation.datasets.swebench_live_cpp_grade import evaluate, load_parser
+
+REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
+GOLD_PATCH = "diff --git a/src/a.cpp b/src/a.cpp\n"
+TEST_PATCH = "diff --git a/test/t.cc b/test/t.cc\n"
+PARSER = "def parser(log):\n    return {'buffer.move': 'PASSED', 'format.round': 'PASSED'}\n"
+TEST_FILE_PATCH = (
+    "diff --git a/test/t.cc b/test/t.cc\n--- a/test/t.cc\n+++ b/test/t.cc\n" "@@ -1 +1 @@\n-original\n+updated\n"
+)
+
+
+def _row(**overrides: Any) -> RawRow:
+    data: dict[str, Any] = {
+        "instance_id": "fmtlib__fmt-4490",
+        "repo": "fmtlib/fmt",
+        "base_commit": "ae8cb1e8e6b788aaaaf45db829a37e319ee0c169",
+        "docker_image": "starryzhang/sweb.eval.x86_64.fmtlib_1776_fmt-4490",
+        "patch": GOLD_PATCH,
+        "test_patch": TEST_PATCH,
+        "problem_statement": "A memory buffer is not movable.",
+        "rebuild_cmds": ["cmake --build build --parallel 2"],
+        "test_cmds": ["ctest --test-dir build -V"],
+        "print_cmds": ["cat test-output.log"],
+        "log_parser": PARSER,
+        "FAIL_TO_PASS": ["buffer.move"],
+        "PASS_TO_PASS": ["format.round"],
+    }
+    data.update(overrides)
+    return RawRow("row-1", Source(dataset="fixture", revision="pin", row="0", importer_revision="1"), data)
+
+
+def _task(monkeypatch: pytest.MonkeyPatch, **overrides: Any):
+    monkeypatch.setattr(swebench_live_cpp, "_pinned_image", lambda reference: f"{reference}@sha256:" + "1" * 64)
+    task = convert(_row(**overrides), ConversionContext({}, None))
+    assert not isinstance(task, ImportRejection), task
+    return task
+
+
+def _resources(task) -> dict[str, bytes]:
+    return {item.path: resource_bytes(item) for item in (*task.resources.verifier, *task.resources.oracle)}
+
+
+def test_conversion_binds_the_row_image_and_the_workspace_patch_path(monkeypatch):
+    task = _task(monkeypatch)
+    image = "starryzhang/sweb.eval.x86_64.fmtlib_1776_fmt-4490@sha256:" + "1" * 64
+    assert task.id == "fmtlib__fmt-4490"
+    assert task.environment_requirements.docker_image == image
+    assert task.answer_type is AnswerType.WORKSPACE_STATE
+    assert task.output_paths == (swebench_live_cpp.SUBMISSION_PATH,)
+    assert isinstance(task.grader, ScriptGrader)
+    assert task.grader.argv == ("bash", "/tests/evaluate.sh", swebench_live_cpp.SUBMISSION_PATH)
+    assert task.grader.timeout == swebench_live_cpp.GRADER_TIMEOUT
+    assert task.grader.reward.kind == "exit_code"
+    assert isinstance(task.grader.placement, GraderMachine)
+    collect = task.grader.placement.collect[0].argv
+    assert collect[0] == "bash"
+    script = collect[collect.index("-c") + 1]
+    assert "git add -u" in script
+    assert "preexisting-untracked" in script
+
+
+def test_conversion_ships_the_hidden_patch_the_ids_and_the_rows_own_parser(monkeypatch):
+    resources = _resources(_task(monkeypatch))
+    assert resources["test_patch.diff"] == TEST_PATCH.encode()
+    assert resources["log_parser.py"] == PARSER.encode()
+    assert json.loads(resources["config.json"]) == {
+        "FAIL_TO_PASS": ["buffer.move"],
+        "PASS_TO_PASS": ["format.round"],
+    }
+
+
+def test_the_oracle_submits_the_gold_patch_where_a_collected_patch_lands(monkeypatch):
+    task = _task(monkeypatch)
+    assert set(_resources(task)) == {
+        "evaluate.sh",
+        "grade.py",
+        "log_parser.py",
+        "test_patch.diff",
+        "config.json",
+        "solution/gold.patch",
+    }
+    control = swebench_live_cpp.golden_control(task)
+    assert control.files == {swebench_live_cpp.SUBMISSION_PATH: GOLD_PATCH.encode()}
+
+
+def test_setup_replays_the_rebuild_with_the_network_on_and_resets_the_tracked_tree(monkeypatch):
+    task = _task(monkeypatch)
+    environment = task.environment_requirements
+    setup = environment.setup_commands
+    assert environment.network == "allow"
+    assert environment.offline_after_setup is True
+    assert any("cmake --build build --parallel 2" in command for command in setup)
+    assert any(command.endswith("|| true") for command in setup)
+    assert "git -C /testbed reset --hard HEAD" in setup
+    assert setup[-1] == "git -C /testbed update-ref refs/taskcompendium/base HEAD"
+    assert any("ls-files --others --exclude-standard" in command for command in setup)
+
+
+@pytest.mark.parametrize(
+    ("repo", "instance_id"),
+    [
+        ("dragonflydb/dragonfly", "dragonflydb__dragonfly-7422"),
+        ("CleverRaven/Cataclysm-DDA", "CleverRaven__Cataclysm-DDA-86096"),
+        ("root-project/root", "root-project__root-22854"),
+    ],
+)
+def test_a_license_banned_repository_is_rejected_with_its_license(repo, instance_id):
+    rejection = convert(_row(instance_id=instance_id, repo=repo), ConversionContext({}, None))
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "license_banned_repo"
+    assert BANNED_REPOS[repo] in rejection.detail
+
+
+def test_an_id_outside_the_contributor_cohort_is_rejected():
+    rejection = convert(_row(instance_id="acme__widget-7"), ConversionContext({}, None))
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "outside_declared_cohort"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"test_patch": ""}, "empty_test_patch"),
+        ({"FAIL_TO_PASS": []}, "no_fail_to_pass"),
+        ({"log_parser": "def other(log):\n    return {}\n"}, "unsupported_log_parser"),
+        ({"base_commit": "HEAD"}, "invalid_base_commit"),
+        ({"test_cmds": "ctest"}, "malformed_swebench_live_row"),
+    ],
+)
+def test_a_row_the_grader_could_not_run_is_a_source_defect(overrides, reason):
+    rejection = convert(_row(**overrides), ConversionContext({}, None))
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason in (reason, "malformed_swebench_live_row")
+
+
+def test_the_declared_cohort_drops_the_banned_repositories_rows():
+    assert len(COHORT) == 121
+    assert len(RETAINED) == 99
+    assert COHORT - RETAINED == frozenset(swebench_live_cpp.BANNED_INSTANCES)
+    owner_prefixes = {repo.split("/")[0].lower() for repo in BANNED_REPOS}
+    for instance_id in swebench_live_cpp.BANNED_INSTANCES:
+        assert instance_id.split("__")[0].lower() in owner_prefixes
+
+
+def test_the_declaration_pins_the_upstream_revision_the_card_license_and_the_golden_control():
+    source = sources()[0]
+    assert source.info.id == "SWE-bench-Live:SWE-bench-Live/MultiLang/cpp"
+    assert source.config.dataset.revision == REVISION
+    assert source.config.controls is not None
+    source.require_license()
+    receipt = source.info.license_receipt
+    assert receipt is not None and receipt.license_ids == ("mit",)
+
+
+def test_a_rebuild_job_count_is_capped_to_what_the_sandbox_holds():
+    capped = swebench_live_cpp._bounded_parallelism("cmake --build build --parallel 8")
+    assert capped == "cmake --build build --parallel 2"
+    assert swebench_live_cpp._bounded_parallelism("cmake --build build --parallel") == "cmake --build build --parallel 2"
+    assert swebench_live_cpp._bounded_parallelism("cmake --build build --parallel ; ctest") == (
+        "cmake --build build --parallel 2 ; ctest"
+    )
+    assert (
+        swebench_live_cpp._bounded_parallelism("cmake --build build --parallel 1") == "cmake --build build --parallel 1"
+    )
+
+
+def test_the_grader_resolves_a_row_whose_ids_all_pass():
+    config = {"FAIL_TO_PASS": ["buffer.move"], "PASS_TO_PASS": ["format.round"]}
+    parser = lambda _: {"buffer.move": "PASSED", "format.round": "PASSED"}  # noqa: E731
+    assert evaluate(config, "", parser)["resolved"] is True
+
+
+def test_the_grader_fails_a_row_whose_declared_id_did_not_run():
+    config = {"FAIL_TO_PASS": ["buffer.move"], "PASS_TO_PASS": ["format.round"]}
+    parser = lambda _: {"buffer.move": "PASSED"}  # noqa: E731
+    report = evaluate(config, "", parser)
+    assert report["resolved"] is False
+    assert report["pass_to_pass"]["unresolved"] == ["format.round"]
+
+
+def test_the_grader_fails_a_row_whose_regression_test_failed():
+    config = {"FAIL_TO_PASS": ["buffer.move"], "PASS_TO_PASS": ["format.round"]}
+    parser = lambda _: {"buffer.move": "PASSED", "format.round": "FAILED"}  # noqa: E731
+    report = evaluate(config, "", parser)
+    assert report["resolved"] is False
+    assert report["pass_to_pass"]["failure"] == ["format.round"]
+
+
+def test_a_parser_with_modern_annotations_loads_on_an_old_interpreter(tmp_path):
+    (tmp_path / "log_parser.py").write_text("def parser(log: str) -> dict[str, str]:\n    return {'a': 'PASSED'}\n")
+    assert load_parser(str(tmp_path))("") == {"a": "PASSED"}
+
+
+def test_a_legacy_id_resolves_only_when_its_matches_agree():
+    agreeing = lambda _: {"test_x[a b]": "PASSED"}  # noqa: E731
+    disagreeing = lambda _: {"test_x[a b]": "PASSED", "test_x[a c]": "FAILED"}  # noqa: E731
+    config = {"FAIL_TO_PASS": ["test_x[a"], "PASS_TO_PASS": []}
+    assert evaluate(config, "", agreeing)["resolved"] is True
+    assert evaluate(config, "", disagreeing)["resolved"] is False
+
+
+@pytest.fixture
+def fixture_repository(tmp_path: Path) -> Path:
+    repository = tmp_path / "testbed"
+    (repository / "src").mkdir(parents=True)
+    (repository / "test").mkdir()
+    (repository / "src" / "a.cpp").write_text("broken\n")
+    (repository / "test" / "t.cc").write_text("original\n")
+    for command in (
+        ("git", "init", "-q"),
+        ("git", "config", "user.name", "Fixture"),
+        ("git", "config", "user.email", "fixture@example.test"),
+        ("git", "add", "."),
+        ("git", "commit", "-qm", "base"),
+    ):
+        subprocess.run(command, cwd=repository, check=True, capture_output=True)
+    return repository
+
+
+def _stage(
+    tmp_path: Path,
+    task,
+    *,
+    rebuild: str = "",
+    test: str = "true",
+    print_log: str = "true",
+    test_patch: str = "",
+    parser: str = PARSER,
+) -> tuple[Path, Path]:
+    """Lay out the grader's /tests directory beside a fixture repository."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name, data in _resources(task).items():
+        if not name.startswith("solution/"):
+            (tests / name).write_bytes(data)
+    (tests / "test_patch.diff").write_text(test_patch)
+    (tests / "log_parser.py").write_text(parser)
+    (tests / "config.json").write_text(json.dumps({"FAIL_TO_PASS": ["buffer.move"], "PASS_TO_PASS": []}))
+    script = tests / "evaluate.sh"
+    script.write_text(swebench_live_cpp._eval_script(rebuild, test, print_log))
+    return tests, script
+
+
+def _model_patch(tmp_path: Path, before: str = "broken", after: str = "fixed") -> Path:
+    patch = tmp_path / "model.patch"
+    patch.write_text(
+        "diff --git a/src/a.cpp b/src/a.cpp\n--- a/src/a.cpp\n+++ b/src/a.cpp\n" f"@@ -1 +1 @@\n-{before}\n+{after}\n"
+    )
+    return patch
+
+
+def test_the_rendered_grader_tolerates_a_file_the_image_already_wrote(tmp_path, fixture_repository, monkeypatch):
+    """The images were built by running the tests, so an upstream patch collides with their output."""
+    task = _task(monkeypatch)
+    (fixture_repository / "test-output.log").write_text("from the image build\n")
+    tests, script = _stage(
+        tmp_path,
+        task,
+        test_patch="diff --git a/test-output.log b/test-output.log\nnew file mode 100644\n--- /dev/null\n"
+        "+++ b/test-output.log\n@@ -0,0 +1 @@\n+from the patch\n",
+    )
+    result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert (fixture_repository / "test-output.log").read_text() == "from the image build\n"
+
+
+def test_the_rendered_collector_takes_the_agents_changes_and_not_the_images_own_output(
+    tmp_path, fixture_repository, monkeypatch
+):
+    preexisting = tmp_path / "preexisting.txt"
+    (fixture_repository / "test-output.log").write_text("from the image build\n")
+    preexisting.write_text("test-output.log\n")
+    (fixture_repository / "src" / "a.cpp").write_text("fixed\n")
+    (fixture_repository / "src" / "added.cpp").write_text("added\n")
+    patch = tmp_path / "model.patch"
+    script = swebench_live_cpp.COLLECT_PATCH.replace("/tmp/taskcompendium/preexisting-untracked.txt", str(preexisting))
+    result = subprocess.run(
+        ("bash", "-c", script, "collect-patch", str(patch), "HEAD"),
+        cwd=fixture_repository,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    collected = patch.read_text()
+    assert "src/a.cpp" in collected and "src/added.cpp" in collected
+    assert "test-output.log" not in collected
+
+
+def _run_grader(tmp_path: Path, repository: Path, tests: Path, script: Path, patch: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(script), str(patch)],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SWEBENCH_WORKDIR": str(repository),
+            "SWEBENCH_TESTS": str(tests),
+            "SWEBENCH_LOG": str(tmp_path / "log.txt"),
+        },
+    )
+
+
+def test_the_rendered_grader_passes_an_applied_patch_whose_ids_resolve(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(
+        tmp_path,
+        task,
+        test_patch=TEST_FILE_PATCH,
+    )
+    result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "fixed\n"
+    assert (fixture_repository / "test" / "t.cc").read_text() == "updated\n"
+
+
+def test_the_rendered_grader_prefers_a_supplied_patch_over_the_collected_diff(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
+    collected = tmp_path / "collected.patch"
+    collected.write_text("not a patch\n")
+    patch = _model_patch(tmp_path)
+    result = subprocess.run(
+        ["bash", str(script), str(patch)],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SWEBENCH_WORKDIR": str(fixture_repository),
+            "SWEBENCH_TESTS": str(tests),
+            "SWEBENCH_LOG": str(tmp_path / "log.txt"),
+            "SWEBENCH_COLLECTED": str(collected),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "fixed\n"
+
+
+def test_the_rendered_grader_falls_back_to_the_collected_diff(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
+    collected = _model_patch(tmp_path)
+    result = subprocess.run(
+        ["bash", str(script), str(tmp_path / "absent.patch")],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "SWEBENCH_WORKDIR": str(fixture_repository),
+            "SWEBENCH_TESTS": str(tests),
+            "SWEBENCH_LOG": str(tmp_path / "log.txt"),
+            "SWEBENCH_COLLECTED": str(collected),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "fixed\n"
+
+
+def test_the_rendered_grader_fails_when_the_submitted_patch_does_not_apply(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(tmp_path, task, test_patch=TEST_FILE_PATCH)
+    patch = tmp_path / "model.patch"
+    patch.write_text(
+        "diff --git a/src/absent.cpp b/src/absent.cpp\n--- a/src/absent.cpp\n+++ b/src/absent.cpp\n"
+        "@@ -1 +1 @@\n-x\n+y\n"
+    )
+    result = _run_grader(tmp_path, fixture_repository, tests, script, patch)
+    assert result.returncode != 0
+    assert not (tmp_path / "log.txt").exists()
+
+
+def test_the_rendered_grader_fails_when_the_hidden_test_patch_does_not_apply(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(
+        tmp_path,
+        task,
+        test_patch="diff --git a/test/absent.cc b/test/absent.cc\n--- a/test/absent.cc\n+++ b/test/absent.cc\n"
+        "@@ -1 +1 @@\n-x\n+y\n",
+    )
+    result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
+    assert result.returncode != 0
+    assert (fixture_repository / "src" / "a.cpp").read_text() == "broken\n"
+
+
+def test_the_rendered_grader_fails_when_the_rebuild_fails(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(tmp_path, task, rebuild="exit 7", test_patch=TEST_FILE_PATCH)
+    result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
+    assert result.returncode != 0
+    assert not (tmp_path / "log.txt").exists()
+
+
+def test_the_rendered_grader_fails_when_the_row_does_not_resolve(tmp_path, fixture_repository, monkeypatch):
+    task = _task(monkeypatch)
+    tests, script = _stage(
+        tmp_path,
+        task,
+        test_patch=TEST_FILE_PATCH,
+        parser="def parser(log):\n    return {'buffer.move': 'FAILED'}\n",
+    )
+    result = _run_grader(tmp_path, fixture_repository, tests, script, _model_patch(tmp_path))
+    assert result.returncode != 0
+    assert json.loads(result.stdout.strip().splitlines()[-1])["resolved"] is False

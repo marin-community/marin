@@ -43,14 +43,8 @@ requirement. See the source Jupiter runbook below for that workflow.
 
 ## Purge idle sandboxes
 
-`shellbox-daytona-stale` lists every sandbox page in the selected accounts.
-It uses the freshest valid activity or update timestamp. Sandboxes without a
-timezone-aware timestamp are skipped. Sandboxes in `destroying` or `destroyed`
-are also skipped. Other states use the same idle threshold, which defaults to
-60 minutes. Cleanup is account-wide and includes sandboxes created outside
-Shellbox. The command does not change snapshots.
-
-Use named credential files for the accounts you intend to inspect:
+`shellbox-daytona-stale` deletes account-wide sandboxes idle past `--threshold`
+minutes (default 60) to reclaim quota, including sandboxes created outside Shellbox.
 
 ```bash
 uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-stale \
@@ -61,18 +55,11 @@ uv run --project lib/shellbox --frozen --extra daytona shellbox-daytona-stale \
 ```
 
 `--all` reads `DAYTONA_EVAL_API_KEY`, `DAYTONA_RL_API_KEY` and
-`DAYTONA_DATA_API_KEY`. Use `--api-key-env DAYTONA_RL_API_KEY` to select one account.
-Deletion rechecks activity by exact ID, then waits for provider confirmation.
-Requests are sequential with a one-second pause between sandboxes per account.
-The ledger appends and flushes candidate requests and outcomes, including
-skips on recheck and errors. Errors produce a nonzero exit status; the
-remaining IDs and accounts still run.
-Activity can change between the final check and deletion; use the command
-when that brief race is acceptable for the selected workload. The idle rule
-uses provider timestamps. Whether Daytona updates activity timestamps while
-long, silent commands run has not been verified. Until that behavior is
-confirmed, set `--threshold` above the longest command timeout for those
-workloads.
+`DAYTONA_DATA_API_KEY`; `--api-key-env DAYTONA_RL_API_KEY` selects one account.
+`--delete` requires `--ledger`, which records each decision after rechecking
+activity by exact ID. Keep `--threshold` above the longest command timeout used
+in the account; Daytona has not been verified to refresh activity during long
+silent commands.
 
 ## Pi HTTP idle timeout
 
