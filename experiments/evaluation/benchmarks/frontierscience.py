@@ -41,8 +41,8 @@ RESEARCH_METRICS = (
 def benchmarks() -> list[EvaluationBenchmark]:
     sources: list[RlDataSource[EvaluationCorpusRecipe]] = []
     for track, convert, metrics, scorer_revision, grader, version in (
-        ("olympiad", convert_olympiad, (Metrics.ACCURACY,), None, None, "2026.12.17"),
-        ("research", convert_research, RESEARCH_METRICS, RESEARCH_SCORER_REVISION, JUDGE_GRADER, "2026.12.06"),
+        ("olympiad", convert_olympiad, (Metrics.ACCURACY,), None, None, "2026.12.30"),
+        ("research", convert_research, RESEARCH_METRICS, RESEARCH_SCORER_REVISION, JUDGE_GRADER, "2026.12.30"),
     ):
         name = f"frontierscience-{track}"
         sources.append(

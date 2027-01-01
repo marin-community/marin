@@ -272,9 +272,11 @@ provider's deployment. Endpoint URLs and credentials stay outside the persisted
 run descriptor. Changing judge identity requires a new run.
 
 Each benchmark importer or Harbor rule declares its judge request settings, including
-`on_length_stop` and any retry budget. The fail-closed default, `unscored`, leaves a
-length-stopped reply unscored. A judge retries only when its definition sets
-`retry_then_unscored` with a retry budget larger than its initial completion budget.
+`on_length_stop` and any retry budget. For a judge configured with provider-default
+sampling, the request omits temperature. Plain-label graders that scan the final line
+reject conflicting labels. The fail-closed default, `unscored`, leaves a length-stopped
+reply unscored. A judge retries only when its definition sets `retry_then_unscored` with
+a retry budget larger than its initial completion budget.
 
 Source grading programs and private tests are packaged with their pinned grader
 environment. Source program builders prepare tests and apply the benchmark

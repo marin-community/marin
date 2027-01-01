@@ -54,9 +54,6 @@ from experiments.post_training.task_curation.source import RlDataSource
 logger = logging.getLogger(__name__)
 
 VERSION = "2026.11.17.2"
-# The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
-# does not cover the rendered judge, so a change to it bumps this version.
-JUDGED_VERSION = "2026.11.23"
 # Bump these versions when package edits change how the agent runs or is graded.
 SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 OT_TBLITE_VERSION = "2026.12.14"
@@ -171,7 +168,7 @@ FINANCEAGENT = HarborDataset(
     benchmark="financeagent",
     title="FinanceAgent",
     source=huggingface_packages("DCAgent/financeagent_terminal", "86f788bc2fe544de818f26a71e7f91c247dd39e9"),
-    version=JUDGED_VERSION,
+    version="2026.12.30",
     rule=financeagent_answer,
     requires_judge=True,
     edits=FINANCEAGENT_EDITS,
@@ -207,7 +204,7 @@ SIMPLEQA_AGENT = HarborDataset(
         "89165b1b7221a6c588880ffd761eb959008b468f25f7864c00a73777b85a30c0",
         root="datasets/simpleqa",
     ),
-    version=JUDGED_VERSION,
+    version="2026.12.30",
     rule=simpleqa_answer,
     requires_judge=True,
 )
@@ -355,7 +352,7 @@ BIXBENCH = HarborDataset(
         "0a5edab87016e32c6760f813cca681d8215ac9e48f271608516eb61656766658",
         root="datasets/bixbench-cli-marin-corrections-1",
     ),
-    version=JUDGED_VERSION,
+    version="2026.12.30",
     rule=bixbench_answer,
     requires_judge=True,
 )
