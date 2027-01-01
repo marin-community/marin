@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 RELEASE_VERSION = "2026.12.24.2"
 REPIN_RELEASE_VERSION = "2026.12.25.2"
-PROGRAMGYM_VERSION = "2026.12.31.1"
+PROGRAMGYM_VERSION = "2027.01.01.1"
 RESOLVED_AT = "2026-12-25T05:05:00+00:00"
 BUILD_PATH = "Pinned repaired #155 rollout TaskSpec release"
 
