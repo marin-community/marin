@@ -106,6 +106,20 @@ def artifacts(
     return prepared, replace(draft, name=f"{draft.name}/{fingerprint}", expected_fingerprint=fingerprint)
 
 
+def _mix(data: str, prefix: str) -> ArtifactStep:
+    """Bind the mix a JSON recipe trains on.
+
+    A recipe on a preset's mix binds that preset's mix step, so it shares the preset's prepared data and Mochi
+    activation cache; any other mix is adopted from its path. A cache built through a JSON recipe before a preset
+    existed for its mix is keyed on the adopted name, so the preset does not reuse it.
+    """
+    for preset in PRESETS.values():
+        _, mix = preset(prefix)
+        if data.rstrip("/") == mix.path(prefix).rstrip("/"):
+            return mix
+    return _adopt_input(data)
+
+
 def _resolve_recipe(config: str | None, preset: str | None, prefix: str) -> tuple[OfflineDSpark, ArtifactStep]:
     if (config is None) == (preset is None):
         raise click.UsageError("Specify exactly one of --config and --preset")
@@ -113,7 +127,7 @@ def _resolve_recipe(config: str | None, preset: str | None, prefix: str) -> tupl
         return PRESETS[preset](prefix)
     assert config is not None
     recipe = draccus.decode(OfflineDSpark, json.loads(StoragePath(config).read_text()))
-    return recipe, _adopt_input(recipe.data)
+    return recipe, _mix(recipe.data, prefix)
 
 
 def _preflight(recipe: OfflineDSpark, teacher: ArtifactStep, prefix: str) -> dict:
