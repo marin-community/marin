@@ -28,6 +28,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -63,7 +64,7 @@ from experiments.post_training.task_curation.swesmith_shellsim import (
 )
 
 BATCH_ROWS = 16
-EXPECTED = {Control.EMPTY: 0.0, Control.ORACLE: 1.0, Control.INCORRECT: 0.0}
+EXPECTED = MappingProxyType({Control.EMPTY: 0.0, Control.ORACLE: 1.0, Control.INCORRECT: 0.0})
 SCHEMA = pa.schema([(TASK_SPEC_COLUMN, pa.string()), (TASK_SPEC_SHA256_COLUMN, pa.string())])
 
 
@@ -194,7 +195,7 @@ async def _migrate_task(
 
 
 def record_compatibility(impacts: dict[str, Impact], task_id: str, repository: str, results: list[Replay]) -> None:
-    """Count ShellSim errors and zero rewards when Docker returned the expected score."""
+    """Count distinct tasks per ShellSim-only diagnostic when Docker scored as expected."""
     references = {
         r.control: r.signals
         for r in results
