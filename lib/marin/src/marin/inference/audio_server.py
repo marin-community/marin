@@ -46,7 +46,6 @@ from typing import Any, Protocol
 
 import httpx
 import numpy as np
-import requests
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -744,7 +743,7 @@ class SupervisedTtsPool:
 
     def _refresh_metadata(self, slot: _SupervisedWorkerSlot) -> None:
         try:
-            health = requests.get(f"{slot.base_url}/health", timeout=5.0).json()
+            health = httpx.get(f"{slot.base_url}/health", timeout=5.0).json()
             tts_info = health.get("tts") or {}
             self.model_id = tts_info.get("model") or self.model_id
             self.backend_name = tts_info.get("backend") or self.backend_name
@@ -752,10 +751,10 @@ class SupervisedTtsPool:
             self.default_voice = tts_info.get("default_voice") or self.default_voice
             self.supports_streaming = bool(tts_info.get("streaming", True))
             slot.gpu_memory = health.get("gpu_memory")
-            voices_resp = requests.get(f"{slot.base_url}/v1/audio/voices", timeout=5.0)
+            voices_resp = httpx.get(f"{slot.base_url}/v1/audio/voices", timeout=5.0)
             if voices_resp.status_code == 200:
                 self._cached_voices = list(voices_resp.json().get("voices") or [])
-        except requests.RequestException:
+        except (httpx.HTTPError, ValueError):
             logger.warning("Failed to refresh metadata from %s", slot.worker_id, exc_info=True)
 
     def _launch_worker(self, slot: _SupervisedWorkerSlot, is_restart: bool) -> None:
@@ -790,7 +789,7 @@ class SupervisedTtsPool:
                     return
                 try:
                     t0 = time.perf_counter()
-                    resp = requests.get(f"{slot.base_url}/health", timeout=2.0)
+                    resp = httpx.get(f"{slot.base_url}/health", timeout=2.0)
                     if resp.status_code == 200:
                         data = resp.json()
                         slot.gpu_memory = data.get("gpu_memory")
@@ -806,7 +805,7 @@ class SupervisedTtsPool:
                             slot.restarts,
                         )
                         return
-                except requests.RequestException:
+                except (httpx.HTTPError, ValueError):
                     pass
                 if time.monotonic() >= deadline:
                     slot.state = "unhealthy"
@@ -840,7 +839,7 @@ class SupervisedTtsPool:
             return
         try:
             t0 = time.perf_counter()
-            resp = requests.post(
+            resp = httpx.post(
                 f"{slot.base_url}/v1/audio/speech",
                 json={"input": "ok", "response_format": "wav"},
                 timeout=self._probe_timeout_s,
@@ -851,13 +850,13 @@ class SupervisedTtsPool:
                     slot, f"synthetic probe failed: HTTP {resp.status_code} ({len(resp.content)} bytes)"
                 )
                 return
-            health_resp = requests.get(f"{slot.base_url}/health", timeout=3.0)
+            health_resp = httpx.get(f"{slot.base_url}/health", timeout=3.0)
             if health_resp.status_code == 200:
                 slot.gpu_memory = health_resp.json().get("gpu_memory")
             slot.last_probe_ok_at = time.time()
             slot.last_probe_ms = elapsed_ms
             slot.last_error = None
-        except requests.RequestException as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             self.trigger_restart(slot, f"synthetic probe error: {exc}")
 
     def _watchdog_loop(self) -> None:

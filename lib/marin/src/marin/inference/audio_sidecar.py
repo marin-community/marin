@@ -39,7 +39,6 @@ _BASE_AUDIO_REQUIREMENTS: tuple[str, ...] = (
     "uvicorn>=0.32",
     "python-multipart>=0.0.12",
     "httpx>=0.27",
-    "requests>=2.31",
     "numpy>=1.26",
     "soundfile>=0.12",
 )
