@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 from levanter.grug._moe.common import _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS
-from levanter.grug.grug_moe import MoeImplementation, moe_mlp
+from levanter.grug.grug_moe import MoeDispatchConfig, MoeImplementation, moe_mlp
 from levanter.testing.devices import use_test_devices
 
 
@@ -75,9 +75,7 @@ def test_portable_ep_backends_match_dense_cross_shard_value_and_gradients(
         w_down = jax.device_put(w_down, expert_sharding)
         cotangent = jax.device_put(cotangent, batch_sharding)
 
-        extra = {}
-        if implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS:
-            extra["pooled_transport_capacity_factor"] = 4.0
+        transport_capacity = 4.0 if implementation in _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS else None
 
         def backend_output(x, w_up_gate, w_down):
             return moe_mlp(
@@ -88,11 +86,13 @@ def test_portable_ep_backends_match_dense_cross_shard_value_and_gradients(
                 w_down,
                 token_valid=token_valid,
                 activation=jax.nn.silu,
-                implementation=implementation,
+                dispatch=MoeDispatchConfig(
+                    implementation=implementation,
+                    capacity_factor=4.0,
+                    pooled_transport_capacity_factor=transport_capacity,
+                ),
                 mesh=mesh,
-                capacity_factor=4.0,
                 report_capacity_overflow=True,
-                **extra,
             )
 
         with jax.set_mesh(mesh):
@@ -159,9 +159,8 @@ def test_ring_gather_combine_matches_scatter_combine_with_drops(token_valid: lis
                 w_down,
                 token_valid=token_valid,
                 activation=jax.nn.silu,
-                implementation=implementation,
+                dispatch=MoeDispatchConfig(implementation=implementation, capacity_factor=0.5),
                 mesh=mesh,
-                capacity_factor=0.5,
                 report_capacity_overflow=True,
             )
             return jnp.sum(out * cotangent), counts.dropped

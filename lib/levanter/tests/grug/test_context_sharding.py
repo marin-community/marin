@@ -6,7 +6,7 @@
 
 import pytest
 from levanter.testing.devices import use_test_devices
-from levanter.grug.grug_moe import MoEExpertMlp
+from levanter.grug.grug_moe import MoeDispatchConfig, MoEExpertMlp
 from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss
 
 import itertools
@@ -70,8 +70,7 @@ def test_drop_totals_count_each_assignment_once_when_tokens_skip_the_context_axi
                     intermediate_dim=8,
                     initializer_std=0.1,
                     key=jax.random.key(0),
-                    implementation="fixed_all_to_all",
-                    capacity_factor=0.5,
+                    dispatch=MoeDispatchConfig(implementation="fixed_all_to_all", capacity_factor=0.5),
                 )
 
                 def call(experts, tokens, selected, weights):

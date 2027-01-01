@@ -45,6 +45,7 @@ from levanter.grug.grug_moe import (
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
     MoeActivation,
+    MoeDispatchConfig,
     MoEExpertMlp,
     MoeImplementation,
     QBRoutedMoE,
@@ -747,10 +748,11 @@ class MoEMLP(eqx.Module):
                 intermediate_dim=cfg.intermediate_dim,
                 initializer_std=cfg.initializer_std,
                 key=k_expert,
-                implementation=cfg.moe_implementation,
-                activation=ActivationFunctionEnum.silu,
-                capacity_factor=cfg.capacity_factor,
-                expert_chunks=cfg.expert_chunks,
+                dispatch=MoeDispatchConfig(
+                    implementation=cfg.moe_implementation,
+                    capacity_factor=cfg.capacity_factor,
+                    expert_chunks=cfg.expert_chunks,
+                ),
             ),
             routed_moe=QBRoutedMoE(
                 num_experts_per_token=cfg.num_experts_per_token,

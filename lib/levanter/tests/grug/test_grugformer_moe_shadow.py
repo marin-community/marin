@@ -14,7 +14,7 @@ from jax.sharding import PartitionSpec as P
 
 from levanter.grug._moe import ep_ragged_all_to_all
 from levanter.grug._moe.ep_ragged_all_to_all import _shadow_routing, capacity_block_experts
-from levanter.grug.grug_moe import OverflowRounds, ShadowExperts, moe_mlp
+from levanter.grug.grug_moe import MoeDispatchConfig, OverflowRounds, ShadowExperts, moe_mlp
 
 # The cases below sit on drop boundaries of this exact layout, so it must not follow the device count.
 _SHARDS = 4
@@ -195,10 +195,10 @@ def test_overflow_preserves_identical_tokens_across_senders(expert_mesh: Mesh):
             weights,
             w13,
             w2,
-            implementation="ragged_all_to_all",
+            dispatch=MoeDispatchConfig(
+                implementation="ragged_all_to_all", capacity_factor=1.625, overflow_rounds=OverflowRounds()
+            ),
             mesh=expert_mesh,
-            capacity_factor=1.625,
-            overflow_rounds=OverflowRounds(),
             report_capacity_overflow=True,
         )
 
@@ -293,12 +293,14 @@ def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function
             w13,
             w2,
             token_valid=token_valid,
-            implementation="ragged_all_to_all",
+            dispatch=MoeDispatchConfig(
+                implementation="ragged_all_to_all",
+                capacity_factor=capacity_factor,
+                shadow_experts=shadow,
+                overflow_rounds=overflow_rounds,
+            ),
             mesh=expert_mesh,
-            capacity_factor=capacity_factor,
             report_capacity_overflow=True,
-            shadow_experts=shadow,
-            overflow_rounds=overflow_rounds,
         )
 
     # TPU megablox rejects "highest" on bf16 operands.
@@ -388,11 +390,11 @@ def test_ragged_shadow_experts_change_nothing_when_nothing_is_dropped(expert_mes
                 weights,
                 w13,
                 w2,
-                implementation="ragged_all_to_all",
+                dispatch=MoeDispatchConfig(
+                    implementation="ragged_all_to_all", capacity_factor=16.0, shadow_experts=shadow
+                ),
                 mesh=expert_mesh,
-                capacity_factor=16.0,
                 report_capacity_overflow=True,
-                shadow_experts=shadow,
             )
 
         with jax.set_mesh(expert_mesh):

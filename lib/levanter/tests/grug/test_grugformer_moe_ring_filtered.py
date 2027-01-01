@@ -14,7 +14,7 @@ from levanter.kernels.ragged_dot import ragged_dot
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 from levanter.grug._moe import ep_ring, ep_ring_filtered
 from levanter.grug._moe.ep_ring_filtered import destination_hit_fraction
-from levanter.grug.grug_moe import MOE_REMAT_SAVE_NAMES, moe_mlp
+from levanter.grug.grug_moe import MoeDispatchConfig, MOE_REMAT_SAVE_NAMES, MoeImplementation, moe_mlp
 from levanter.testing.devices import use_test_devices
 
 
@@ -128,10 +128,12 @@ def test_ring_filtered_matches_ring_and_dense_with_drops(
                     w_down,
                     token_valid=token_valid_sharded,
                     activation=jax.nn.silu,
-                    implementation=implementation,
+                    dispatch=MoeDispatchConfig(
+                        implementation=implementation,
+                        capacity_factor=capacity_factor,
+                        pooled_transport_capacity_factor=transport_capacity_factor,
+                    ),
                     mesh=mesh,
-                    capacity_factor=capacity_factor,
-                    pooled_transport_capacity_factor=transport_capacity_factor,
                     report_capacity_overflow=True,
                 )
                 return jnp.sum(out * cotangent_sharded), (out, counts)
@@ -191,7 +193,7 @@ def _ragged_dot_with_unwritten_rows(fill: float) -> Callable[..., jax.Array]:
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize("implementation", ["ring", "ring_gather_combine", "ring_filtered"])
 @pytest.mark.multidevice
-def test_ring_paths_never_read_the_padding_rows_past_the_groups(implementation: str, monkeypatch):
+def test_ring_paths_never_read_the_padding_rows_past_the_groups(implementation: MoeImplementation, monkeypatch):
     """The ring paths leave unused dispatch capacity outside every ragged_dot group, where the kernels' output is
     unspecified. NaN there instead of zero must leave every output and gradient finite and unchanged up to the
     rounding of a different compiled program."""
@@ -233,10 +235,10 @@ def test_ring_paths_never_read_the_padding_rows_past_the_groups(implementation: 
                     w_down,
                     token_valid=token_valid,
                     activation=jax.nn.silu,
-                    implementation=implementation,
+                    dispatch=MoeDispatchConfig(
+                        implementation=implementation, capacity_factor=2.0, pooled_transport_capacity_factor=2.0
+                    ),
                     mesh=mesh,
-                    capacity_factor=2.0,
-                    pooled_transport_capacity_factor=2.0,
                     report_capacity_overflow=True,
                 )
                 return jnp.sum(out * cotangent), out
@@ -302,10 +304,10 @@ def _ring_filtered_loss(*, hidden, dtype, experts, mesh, shards=4, tokens_per_sh
             w_down,
             token_valid=token_valid,
             activation=jax.nn.silu,
-            implementation="ring_filtered",
+            dispatch=MoeDispatchConfig(
+                implementation="ring_filtered", capacity_factor=0.3, pooled_transport_capacity_factor=0.5
+            ),
             mesh=mesh,
-            capacity_factor=0.3,
-            pooled_transport_capacity_factor=0.5,
             report_capacity_overflow=True,
         )
         return jnp.sum((out * cotangent).astype(jnp.float32)), (out, counts)

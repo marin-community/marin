@@ -32,6 +32,7 @@ from levanter.grug.attention import (
 )
 from levanter.grug.grug_moe import (
     MoeActivation,
+    MoeDispatchConfig,
     MoEExpertMlp,
 )
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
@@ -517,12 +518,11 @@ class MoEMLP(eqx.Module):
                 intermediate_dim=cfg.intermediate_dim,
                 initializer_std=cfg.initializer_std,
                 key=k_expert,
-                implementation="fixed_pooled_wave_all_to_all",
-                activation=ActivationFunctionEnum.silu,
-                capacity_factor=cfg.capacity_factor,
-                pooled_transport_capacity_factor=cfg.pooled_transport_capacity_factor,
-                expert_chunks=1,
-                num_expert_waves=1,
+                dispatch=MoeDispatchConfig(
+                    implementation="fixed_pooled_wave_all_to_all",
+                    capacity_factor=cfg.capacity_factor,
+                    pooled_transport_capacity_factor=cfg.pooled_transport_capacity_factor,
+                ),
             ),
             cfg=cfg,
         )

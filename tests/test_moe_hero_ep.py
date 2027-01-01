@@ -967,9 +967,9 @@ def test_dropless_local_transform_swaps_moe_backend_and_shares_weights():
 
     original = m.stacked_blocks.stacked.mlp.expert_mlp
     swapped = dropless.stacked_blocks.stacked.mlp.expert_mlp
-    assert original.implementation == "fixed_all_to_all"  # input model left untouched
-    assert swapped.implementation == "sonic_cute"
-    assert swapped.expert_chunks == 1
+    assert original.dispatch.implementation == "fixed_all_to_all"  # input model left untouched
+    assert swapped.dispatch.implementation == "sonic_cute"
+    assert swapped.dispatch.expert_chunks == 1
     orig_leaves = jax.tree_util.tree_leaves(original)
     swapped_leaves = jax.tree_util.tree_leaves(swapped)
     assert len(orig_leaves) == len(swapped_leaves)

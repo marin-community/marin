@@ -50,6 +50,7 @@ from levanter.grug.grug_moe import (
     MOE_SENDER_DROPPED_ASSIGNMENTS_METRIC,
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
+    MoeDispatchConfig,
     MoeImplementation,
 )
 from levanter.grug.sharding import _axis_names, compact_grug_mesh
@@ -646,17 +647,9 @@ def _move_tree_to_eval_mesh(tree, train_mesh: Mesh):
 def _to_dropless_local(
     model: Transformer, *, implementation: MoeImplementation = DEFAULT_DROPLESS_MOE_IMPLEMENTATION
 ) -> Transformer:
-    """Swap the scanned block's MoE expert backend to the selected dropless local path.
-
-    ``implementation``/``expert_chunks`` are static fields shared across the whole stacked block,
-    so one replacement covers every layer. The forward reads ``self.expert_mlp.implementation``
-    (not the model config), so this alone routes the eval dropless. Must run on an expert-collapsed
-    mesh: the local backend raises when the mesh expert axis is larger than one.
-    """
+    """Use local dispatch for every layer on the expert-collapsed evaluation mesh."""
     expert_mlp = model.stacked_blocks.stacked.mlp.expert_mlp
-    dropless = dataclasses.replace(
-        expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None, overflow_rounds=None
-    )
+    dropless = dataclasses.replace(expert_mlp, dispatch=MoeDispatchConfig(implementation=implementation))
     return eqx.tree_at(lambda m: m.stacked_blocks.stacked.mlp.expert_mlp, model, dropless)
 
 
