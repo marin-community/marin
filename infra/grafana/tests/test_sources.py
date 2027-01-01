@@ -345,8 +345,8 @@ def test_preemptible_capacity_counts_priority_bands_by_cluster(cluster, chip_typ
     availability = {
         "version": 3,
         "observationEpochMs": str(now_ms),
-        "amounts": {chip_type: "10"},
-        "totalAmounts": {chip_type: "100"},
+        "amounts": {chip_type: "10", "cpu_millicores": "96000"},
+        "totalAmounts": {chip_type: "100", "cpu_millicores": "128000"},
         "heldByBand": [
             {"band": "PRIORITY_BAND_BATCH", "amounts": {chip_type: "25"}},
             {"band": "PRIORITY_BAND_SCAVENGER", "amounts": {chip_type: "10"}},
