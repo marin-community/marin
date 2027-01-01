@@ -12,7 +12,8 @@ import os
 import subprocess
 import sys
 import traceback
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -30,12 +31,14 @@ from taskcompendium.models import TaskSpec
 from taskforge.checkpoint import CheckpointSink
 from taskforge.config import WorkspaceHydration
 from taskforge.coordinator import reasons, run_workpiece
+from taskforge.driver_pool import WorkpiecePool
 from taskforge.effects.events import StageCompleted
 from taskforge.effects.issues import Hold, LogFailure, Restart, Transient
 from taskforge.effects.log import EventLog, JsonlSink, Status, fold
+from taskforge.llm.glm_client import EndpointSource
 from taskforge.lowering import check_candidates, grading_environment
 from taskforge.model.content_hash import digest
-from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, CONTROLS, Control
+from taskforge.model.controls import CONTROLS, Control
 from taskforge.model.proposal import PROPOSAL_SUFFIX, TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Difficulty, Incomplete
 from taskforge.model.workpiece import WORKPIECE, Generated, Repaired, Submission, Terminal, Workpiece
@@ -49,9 +52,10 @@ from taskforge.policy import (
     parse_overlay,
 )
 from taskforge.report import quality_report, report
+from taskforge.resources.machine_pool import MachinePoolStatistics
 from taskforge.resources.provider import ModelAdmission
 from taskforge.stages.classify import replayable_grade
-from taskforge.stages.validate import adversary_attempts
+from taskforge.stages.validate import adversary_attempts, uses_adversary_rollouts
 from taskforge.wiring import (
     endpoint_source,
     install,
@@ -289,8 +293,8 @@ async def one(
     *,
     machines: ShellboxContext | None = None,
     admissions: Mapping[str, ModelAdmission] | None = None,
+    source: EndpointSource | None = None,
 ) -> None:
-    configure_coreweave_s3()
     _, policy = run_policy(args.policy)
     initial = seed(args.inputs, policy)
     if initial is None:
@@ -323,23 +327,24 @@ async def one(
         checkpoints = CheckpointSink(sink, destination, WORKPIECE.dump_json(wp))
         log = EventLog(sink=checkpoints, replay_from=previous, replayable=replayable_grade)
         async with checkpoints.running():
-            relay = os.environ.get("GLM_RELAY_JOB")
-            key = (
-                (get_secret("GLM_API_KEY") or "unused")
-                if relay and is_serve_alias(relay)
-                else require_secret("GLM_API_KEY")
-            )
-            source = endpoint_source(
-                os.environ.get("GLM_BASE_URL"),
-                relay,
-                key,
-                policy.setting("author.model", str),
-                policy.setting("provider.pool", str),
-            )
+            if source is None:
+                relay = os.environ.get("GLM_RELAY_JOB")
+                key = (
+                    (get_secret("GLM_API_KEY") or "unused")
+                    if relay and is_serve_alias(relay)
+                    else require_secret("GLM_API_KEY")
+                )
+                source = endpoint_source(
+                    os.environ.get("GLM_BASE_URL"),
+                    relay,
+                    key,
+                    policy.setting("author.model", str),
+                    policy.setting("provider.pool", str),
+                )
             open_runtime = (
                 partial(runtime, shared_machines=machines, admissions=admissions) if machines is not None else runtime
             )
-            if policy.setting("sandbox.agent_harness", str) != CANDIDATE_REPLAY_HARNESS:
+            if uses_adversary_rollouts(policy):
                 open_runtime = partial(open_runtime, workspace_root=prefix_join(destination, "workspace-evidence"))
             async with open_runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (
                 config,
@@ -378,34 +383,71 @@ def bucket_inputs(args: argparse.Namespace) -> Iterator[str]:
     return (path for path in inputs(args.inputs, args.ranks) if start <= input_bucket(path, args.buckets) < end)
 
 
-async def run_pool(args: argparse.Namespace) -> None:
-    """Run one image group with a shared machine pool and bounded concurrency."""
-    configure_coreweave_s3()
+@dataclass(frozen=True, slots=True)
+class SharedDriverPool:
+    workpieces: WorkpiecePool
+    machines: ShellboxContext
+    machine_capacity: int
+
+
+@asynccontextmanager
+async def shared_driver_pool(
+    policy: Policy,
+    slots: int,
+    machine_capacity: int,
+    *,
+    report_statistics: Callable[[MachinePoolStatistics], None] | None = None,
+) -> AsyncIterator[SharedDriverPool]:
+    """Share both workpiece permits and sandbox leases across cohorts in one phase."""
+    async with (
+        pooled_machines(policy, machine_capacity, report_statistics=report_statistics) as machines,
+        WorkpiecePool(slots).running() as workpieces,
+    ):
+        yield SharedDriverPool(workpieces, machines, machine_capacity)
+
+
+async def run_pool(
+    args: argparse.Namespace,
+    *,
+    shared: SharedDriverPool | None = None,
+    source: EndpointSource | None = None,
+) -> None:
+    """Run a cohort using its own workers or a shared phase pool."""
+    if shared is None:
+        configure_coreweave_s3()
     _, policy = run_policy(args.policy)
     # Allow parallel solvers or the adversary roster, with room for a staged verifier and control replays.
     adversaries = len(policy.setting("adversary.roster", tuple)) * adversary_attempts(policy)
     width = max(policy.setting("solver.k", int), adversaries + 2) + 2
-    concurrency = min(args.concurrency, args.pool // width)
-    if concurrency < 1:
-        raise ValueError(f"The pool needs at least {width} slots for a workpiece")
-    pending = bucket_inputs(args)
     admissions = model_admissions(policy)
     failures = []
-    async with pooled_machines(policy, args.pool) as machines:
 
-        async def worker() -> None:
-            for path in pending:
-                try:
-                    await one(
-                        argparse.Namespace(**{**vars(args), "inputs": path}), machines=machines, admissions=admissions
-                    )
-                except Exception:
-                    logging.exception("Workpiece failed: %s", path)
-                    failures.append(path)
+    async def dispatch(pool: SharedDriverPool) -> None:
+        if pool.workpieces.slots * width > pool.machine_capacity:
+            raise ValueError(f"The pool needs {width} machines for each of its {pool.workpieces.slots} workpieces")
 
-        async with asyncio.TaskGroup() as group:
-            for _ in range(concurrency):
-                group.create_task(worker())
+        async def execute(path: str) -> None:
+            try:
+                await one(
+                    argparse.Namespace(**{**vars(args), "inputs": path}),
+                    machines=pool.machines,
+                    admissions=admissions,
+                    source=source,
+                )
+            except Exception:
+                logging.exception("Workpiece failed: %s", path)
+                failures.append(path)
+
+        await pool.workpieces.run(bucket_inputs(args), execute)
+
+    if shared is None:
+        concurrency = min(args.concurrency, args.pool // width)
+        if concurrency < 1:
+            raise ValueError(f"The pool needs at least {width} slots for a workpiece")
+        async with shared_driver_pool(policy, concurrency, args.pool) as pool:
+            await dispatch(pool)
+    else:
+        await dispatch(shared)
     if failures:
         raise RuntimeError(f"{len(failures)} workpieces failed: {failures}")
 
@@ -505,6 +547,7 @@ def main() -> None:
             sys.stdout.buffer.write(result + b"\n")
     else:
         if args.command == "one":
+            configure_coreweave_s3()
             asyncio.run(one(args))
         else:
             asyncio.run(run(args) if args.pool is None else run_pool(args))

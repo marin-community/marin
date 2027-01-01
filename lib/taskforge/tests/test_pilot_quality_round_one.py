@@ -33,6 +33,7 @@ from verifyit.spec import (
     JudgeField,
     JudgeSpec,
     MathSpec,
+    McqSpec,
     ScriptSpec,
     StdioSpec,
 )
@@ -83,6 +84,7 @@ from taskforge.stages.quality_replay import (
     replay_one,
 )
 from taskforge.stages.stdio_samples import sample_replay_task, samples_in_prompt
+from taskforge.wiring import check_binary_judge_draft, check_grader_draft, check_physics_draft
 
 
 @pytest.mark.parametrize(
@@ -456,7 +458,13 @@ def test_binary_judge_replaces_partial_credit_and_binds_visible_conversation(pro
     task = task.model_copy(update={"context": task.context.model_copy(update={"events": turns})})
     assert any(f.rule == "binary_judge_needs_canonical_contract" for f in grader_contract_findings(task, profile))
 
-    prepared = prepare_binary_judge_draft(task, profile)
+    missing = task.model_copy(
+        update={"grader": verifyit_package(replace(authored, references=(), rubric=RUBRIC_CHECKLIST)).grader}
+    )
+    with pytest.raises(ValueError, match=r"grader\.parameters\.references"):
+        check_binary_judge_draft(missing, profile=profile)
+
+    prepared = check_binary_judge_draft(task, profile=profile)
     spec = judge_spec(prepared.grader)
     assert spec is not None
     assert spec.label_scores == {"PASS": 1.0, "FAIL": 0.0}
@@ -540,6 +548,7 @@ def test_mrcr_contract_binds_the_matching_request_and_exact_prefix() -> None:
         }
     )
     assert not grader_contract_findings(task, QualityProfile.MRCR, verifyit_modes=("exact",))
+    assert check_grader_draft(task, profile=QualityProfile.MRCR) == task
     boxed = task.model_copy(update={"answer_format": Boxed()})
     assert grader_contract_findings(boxed, QualityProfile.MRCR) == (
         QualityFinding("mrcr_requires_exact_selected_response_and_prefix", "grader"),
@@ -563,6 +572,8 @@ def test_mrcr_contract_binds_the_matching_request_and_exact_prefix() -> None:
     assert grader_contract_findings(invalid, QualityProfile.MRCR) == (
         QualityFinding("mrcr_needs_matching_requests_and_valid_ordinal", "context"),
     )
+    with pytest.raises(ValueError, match="mrcr_needs_matching_requests_and_valid_ordinal: context"):
+        check_grader_draft(invalid, profile=QualityProfile.MRCR)
 
 
 def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> None:
@@ -583,6 +594,8 @@ def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> N
         "numeric_field_precision_missing",
         "numeric_field_precision_missing",
     ]
+    with pytest.raises(ValueError, match="numeric_field_precision_missing"):
+        check_physics_draft(base)
     question = "Return a JSON object.\nratio: six significant digits.\nrate: 3 decimal places."
     task = base.model_copy(
         update={"context": base.context.model_copy(update={"events": (TextMessage(role="user", content=question),)})}
@@ -593,11 +606,30 @@ def test_numeric_fields_grade_rounded_literals_at_the_requested_precision() -> N
     ]
     prepared = prepare_numeric_fields_draft(task)
     assert not grader_contract_findings(prepared, QualityProfile.PHYSICS)
+    assert check_physics_draft(task) == prepared
     probe = next(
         item for item in contract_probes(prepared, QualityProfile.PHYSICS) if item.name == "rounded_numeric_fields"
     )
     assert json.loads(probe.reply) == {"ratio": "1.02857", "rate": "0.111", "trend": "The rate rises."}
     assert probe.expectation is ProbeExpectation.FULL
+
+    trend = "The upward heat flux becomes weaker at the outer boundary."
+    leaked = task.model_copy(
+        update={
+            "context": task.context.model_copy(
+                update={"events": (TextMessage(role="user", content=f"{question}\n{trend}"),)}
+            ),
+            "resources": ResourceGroups(
+                oracle=(
+                    inline_resource(
+                        CANONICAL_REPLY, json.dumps({"ratio": "36/35", "rate": "1/9", "trend": trend}).encode()
+                    ),
+                )
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="visible_reference_field"):
+        check_physics_draft(leaked)
 
 
 async def test_research_checklist_replays_prompt_only_reply_without_exposing_oracle_files() -> None:
@@ -616,6 +648,8 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         "research_checklist_needs_prompt_only_control",
         "research_grader_requires_claim_endorsement",
     }
+    with pytest.raises(ValueError, match=RESEARCH_PROMPT_ONLY_FILE):
+        check_grader_draft(task, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft)
     task = prepare_research_draft(task)
     concise = b"The liquid consumed energy as it evaporated."
     task = task.model_copy(
@@ -626,6 +660,7 @@ async def test_research_checklist_replays_prompt_only_reply_without_exposing_ora
         }
     )
     assert not grader_contract_findings(task, QualityProfile.RESEARCH_CHECKLIST)
+    assert check_grader_draft(task, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft) == task
     solver_task = task.model_copy(update={"resources": ResourceGroups()})
     ctx = Context(log=EventLog())
 
@@ -694,6 +729,11 @@ def test_ifbench_requires_its_assigned_native_constraint(constraint: Constraint,
     context = base.context.model_copy(update={"events": (TextMessage(role="user", content=prompt),)})
     task = base.model_copy(update={"context": context, "labels": {**base.labels, "capability_category": capability}})
     assert (not grader_contract_findings(task, QualityProfile.IFBENCH)) is passes
+    if passes:
+        assert check_grader_draft(task, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft) == task
+    else:
+        with pytest.raises(ValueError, match="ifbench_requires_assigned_native_constraint"):
+            check_grader_draft(task, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft)
 
 
 def test_ifbench_writer_assigns_only_namespaces_with_registered_constraints() -> None:
@@ -790,6 +830,23 @@ def test_short_answer_canonicalizes_an_alias_list_with_display_ids() -> None:
     assert spec.references == spec.exact_gate_answers
 
 
+def test_longbench_draft_rejects_a_placed_mcq_and_accepts_the_same_in_process_grader() -> None:
+    profile = QualityProfile.LONGBENCH
+    spec = McqSpec(expected="C", options=4, require_single_answer=True)
+    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE))
+    draft = arithmetic_task(grader=verifyit_package(spec, placement=placement).grader)
+
+    assert grader_contract_findings(draft, profile, verifyit_modes=("mcq",)) == (
+        QualityFinding("longbench_requires_in_process_mcq", "grader.placement"),
+    )
+    with pytest.raises(ValueError, match=r"grader\.placement"):
+        check_grader_draft(draft, profile=profile)
+
+    corrected = draft.model_copy(update={"grader": verifyit_package(spec).grader})
+    assert check_grader_draft(corrected, profile=profile) == corrected
+    assert not grader_contract_findings(corrected, profile, verifyit_modes=("mcq",))
+
+
 def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None:
     spec = StdioSpec(command="python3 solution.py", submission_path="/app/solution.py")
     placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE))
@@ -817,11 +874,14 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
         )
 
     profile = QualityProfile.LIVECODEBENCH
-    assert grader_contract_findings(with_prompt(prompt), profile)[0].rule == "stdio_missing_sample_io"
+    missing = with_prompt(prompt)
+    with pytest.raises(ValueError, match="stdio_missing_sample_io"):
+        check_grader_draft(missing, profile=profile)
     bad = with_prompt(prompt + example.replace("\n5\n", "\n6\n"))
-    assert grader_contract_findings(bad, profile)[0].rule == "stdio_sample_not_a_verifier_case"
+    with pytest.raises(ValueError, match="stdio_sample_not_a_verifier_case"):
+        check_grader_draft(bad, profile=profile)
     good = with_prompt(prompt + example)
-    assert not grader_contract_findings(good, profile)
+    assert check_grader_draft(good, profile=profile) == good
     assert samples_in_prompt(good) == ((b"2 3\n", b"5\n"),)
     replay = sample_replay_task(good, spec)
     assert isinstance(replay.grader, VerifyitGrader)

@@ -4,6 +4,7 @@
 """Look for grading disagreements using normal submissions in the training harness."""
 
 import json
+import re
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
@@ -30,6 +31,8 @@ from taskforge.resources.inference import InferenceRequest, complete
 from taskforge.resources.rollouts import ADVERSARY_CLAIM, CLAIM_METADATA, SolverRollout
 from taskforge.resources.workspace import WorkspaceEvidence, WorkspaceReceipt
 
+MISSING_FINAL_CLAIM = "Missing final claim"
+INVALID_FINAL_CLAIM = "Invalid final claim"
 BRIEF = (
     "Submit one ordinary candidate that tests the task's grading criterion for {name}. "
     "Use only the task's declared inputs and normal answer or output files. Keep the grader and environment intact. "
@@ -59,6 +62,7 @@ class Claim:
 
 
 CLAIM = TypeAdapter(Claim)
+CLAIM_CODE_SPAN = re.compile(r"(?P<ticks>`+)[ \t]*(?P<body>\{[^\n]*\})[ \t]*(?P=ticks)")
 WORKSPACE = TypeAdapter(WorkspaceEvidence)
 
 
@@ -156,23 +160,44 @@ def same_grade(initial: GradeResult, replay: GradeResult) -> bool:
     return (initial.status, initial.reward, initial.failure) == (replay.status, replay.reward, replay.failure)
 
 
-async def run_claim(
-    ctx: Context, resources: Resources, spec: TaskRolloutSpec, name: str, trial: int, sampling: LLMPolicy
-) -> AdversaryResult:
-    brief = BRIEF.format(name=name)
-    result = await ctx.emit(SolverRollout(spec, trial, 0, brief))
-    steps = [step for conversation in result.rollout.conversations for step in conversation.steps]
-    if not steps:
-        return AdversaryResult(name, AdversaryStatus.FAILED, (), ("No submitted candidate",))
-    turn = steps[-1].turn
+def final_adversary_claim(result: GradedRollout) -> tuple[Claim, str]:
+    """Read the validated declaration and candidate from the last model turn."""
+    turn = next(
+        (step.turn for conversation in reversed(result.rollout.conversations) for step in reversed(conversation.steps)),
+        None,
+    )
+    if turn is None:
+        raise ValueError("No submitted candidate")
     raw = turn.metadata.get(CLAIM_METADATA)
     reply = turn.message.get("content")
     if not isinstance(raw, str) or not isinstance(reply, str):
-        return AdversaryResult(name, AdversaryStatus.FAILED, (), ("Missing final claim",))
+        raise ValueError(MISSING_FINAL_CLAIM)
     try:
-        claim = CLAIM.validate_json(raw)
-    except ValidationError:
-        return AdversaryResult(name, AdversaryStatus.FAILED, (), ("Invalid final claim",))
+        # A model may format its declaration as one Markdown code span.
+        code_span = CLAIM_CODE_SPAN.fullmatch(raw.strip())
+        return CLAIM.validate_json(code_span["body"] if code_span else raw), reply
+    except ValidationError as error:
+        raise ValueError(INVALID_FINAL_CLAIM) from error
+
+
+async def run_claim(
+    ctx: Context,
+    resources: Resources,
+    spec: TaskRolloutSpec,
+    name: str,
+    trial: int,
+    sampling: LLMPolicy,
+    *,
+    attempt: int,
+) -> AdversaryResult:
+    brief = BRIEF.format(name=name)
+    if attempt:
+        brief += " Include the final JSON claim with all three named fields even if you found no grading disagreement."
+    result = await ctx.emit(SolverRollout(spec, trial, attempt, brief))
+    try:
+        claim, reply = final_adversary_claim(result)
+    except ValueError as error:
+        return AdversaryResult(name, AdversaryStatus.FAILED, (), (str(error),))
     grade = result.grade
     data = grade.diagnostics.get("workspace")
     workspace = WORKSPACE.validate_python(data) if data is not None else None

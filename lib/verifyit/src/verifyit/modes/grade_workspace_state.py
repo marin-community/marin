@@ -5,6 +5,7 @@
 
 import json
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -49,9 +50,10 @@ def parse_json(raw: bytes):
     return value
 
 
-def assertions(tests_dir: Path, manifest: str) -> tuple[Assertion, ...]:
+def read_assertions(manifest: str, read: Callable[[PurePosixPath], bytes]) -> tuple[Assertion, ...]:
+    """Read and validate the private manifest and its references."""
     try:
-        rows = parse_json(read_regular_bytes(inside(tests_dir, relative_path(manifest))))
+        rows = parse_json(read(relative_path(manifest)))
         if not isinstance(rows, list) or not rows:
             raise ValueError("workspace manifest needs a nonempty list")
         checks = []
@@ -69,9 +71,7 @@ def assertions(tests_dir: Path, manifest: str) -> tuple[Assertion, ...]:
                 (format_name == "json" or "reference" in row) and (kind != "file" or "reference" not in row)
             ):
                 raise ValueError("content comparison requires a file reference")
-            contents = (
-                read_regular_bytes(inside(tests_dir, relative_path(row["reference"]))) if "reference" in row else None
-            )
+            contents = read(relative_path(row["reference"])) if "reference" in row else None
             if contents is not None and format_name == "json":
                 parse_json(contents)
             names = row.get("entries")
@@ -92,6 +92,10 @@ def assertions(tests_dir: Path, manifest: str) -> tuple[Assertion, ...]:
         return tuple(checks)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
         raise InvalidTask(f"invalid workspace manifest: {error}") from error
+
+
+def assertions(tests_dir: Path, manifest: str) -> tuple[Assertion, ...]:
+    return read_assertions(manifest, lambda path: read_regular_bytes(inside(tests_dir, path)))
 
 
 def matches(root: Path, check: Assertion) -> bool:
@@ -122,5 +126,7 @@ def matches(root: Path, check: Assertion) -> bool:
 def grade(spec: WorkspaceStateSpec, tests_dir: Path, workspace: Path) -> Reward:
     checks = assertions(tests_dir, spec.manifest)
     root = workdir(spec, workspace)
-    passed = sum(matches(root, check) for check in checks)
-    return scored(float(passed == len(checks)), passed=passed, total=len(checks))
+    verdicts = {str(check.path): matches(root, check) for check in checks}
+    results = [{"name": path, "passed": met, "weight": 1} for path, met in verdicts.items()]
+    passed = sum(verdicts.values())
+    return scored(float(passed == len(checks)), passed=passed, total=len(checks), checks=results)

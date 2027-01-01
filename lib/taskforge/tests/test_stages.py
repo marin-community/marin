@@ -15,14 +15,36 @@ from lib.taskforge.tests.fake_resources import resources
 from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, RecordingHarness, SolverEngine, solver_model
 from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.machines import MachineSetupError
-from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
+from rolloutengine.models import (
+    ConversationRecord,
+    GradedRollout,
+    Model,
+    ModelTurn,
+    Rollout,
+    RolloutInterrupted,
+    RolloutOperation,
+    RolloutStep,
+    TaskRolloutSpec,
+    Transition,
+)
 from rolloutengine.test_support import arithmetic_task, rollout_spec
+from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
-from shellbox.machine import ExitReason, Result
+from shellbox.machine import ExitReason, NetworkPolicy, Result
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import AnswerType, EnvironmentRequirements, TaskSpec
+from taskcompendium.models import (
+    AnswerType,
+    ArtifactKind,
+    EnvironmentRequirements,
+    GraderMachine,
+    TaskSpec,
+    TextMessage,
+    VerifierArtifact,
+)
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import WorkspaceStateSpec
 
 from taskforge.arms import decided, validated
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
@@ -72,7 +94,7 @@ from taskforge.resources.env import FakeEnv
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.ids import Ids
 from taskforge.resources.inference import FakeInference
-from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout
+from taskforge.resources.rollouts import CLAIM_METADATA, Engine, RolloutResource, SolverRollout
 from taskforge.resources.web import FakeWeb
 from taskforge.stages.adversary import Claim, corroborate
 from taskforge.stages.author import author
@@ -82,7 +104,7 @@ from taskforge.stages.quality import CANONICAL_REPLY, task_quality
 from taskforge.stages.review import review
 from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
-from taskforge.wiring import build_config, install, submit_gate
+from taskforge.wiring import build_config, check_workspace_draft, install, submit_gate
 
 
 async def test_adversary_corroboration_preserves_provider_compatible_sampling() -> None:
@@ -457,6 +479,58 @@ async def test_validate_restart_joins_adversary_before_replay(
     assert isinstance(bundle.rollouts.engine, SolverEngine) and len(bundle.rollouts.engine.started) == 3
 
 
+@pytest.mark.parametrize(("bad_claim", "bad_attempts"), [(None, 0), (None, 1), (None, 2), ("{}", 1), ("{}", 2)])
+async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(
+    workpiece: Workpiece, bad_claim: str | None, bad_attempts: int
+) -> None:
+    assert workpiece.submission is not None
+    setup = config()
+    setup = replace(
+        setup, policy=setup.policy.overlaid({"sandbox.agent_harness": "tools", "adversary.execution": "rollout"})
+    )
+    spec = rollout_spec(workpiece.submission.task, harness="tools")
+    context = Context(log=EventLog())
+    bundle = resources(context)
+    turn = ModelTurn(
+        {"content": "9"},
+        (),
+        (),
+        None,
+        "stop",
+        metadata={CLAIM_METADATA: '{"defect":"false_accept","deserved_reward":0,"why":"The sum is wrong."}'},
+    )
+    record = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(done=True), 0, 0),))
+    completed = GradedRollout(Rollout("claim", (record,), "stop"), GradeResult(Outcome.GRADED, 0))
+    metadata = {CLAIM_METADATA: bad_claim} if bad_claim is not None else {}
+    bad_turn = replace(turn, metadata=metadata)
+    incomplete_record = replace(record, steps=(replace(record.steps[0], turn=bad_turn),))
+    incomplete = replace(completed, rollout=replace(completed.rollout, conversations=(incomplete_record,)))
+    attempts = []
+
+    async def final_candidate(event: SolverRollout) -> GradedRollout:
+        assert event.spec == spec and event.trial == -1
+        assert "false_accept" in (event.adversary_brief or "")
+        attempts.append(event.attempt)
+        return incomplete if event.attempt < bad_attempts else completed
+
+    context.handle(SolverRollout, final_candidate)
+    result = await adversary_result(context, workpiece, setup, bundle, spec, "false_accept", -1)
+    await context.drain()
+
+    assert attempts == ([0] if bad_attempts == 0 else [0, 1])
+    if bad_attempts == 2:
+        assert result.status is AdversaryStatus.FAILED
+        assert not result.findings
+    else:
+        assert result.status is AdversaryStatus.REPORTED
+        (finding,) = result.findings
+        assert finding.candidate.reply == "9" and not finding.met
+
+    request = SolverRollout(spec, -1, 0, "false_accept candidate")
+    assert replayable_grade(Resolved(request, (), completed, False))
+    assert not replayable_grade(Resolved(request, (), incomplete, False))
+
+
 @pytest.mark.parametrize("reply,confirmed", [("9", False), ("12", True)])
 async def test_validate_adversary_reports_are_graded_and_environment_closed(
     workpiece: Workpiece, reply: str, confirmed: bool
@@ -670,6 +744,141 @@ async def test_validate_observer_holds_for_grader_outage_but_preserves_authored_
         if cause is Cause.GRADER_TIMEOUT:
             assert isinstance(decision, Modify) and any("grader_timeout" in finding for finding in decision.findings)
     await ctx.drain()
+
+
+def workspace_state_submission(workpiece: Workpiece, manifest: bytes) -> Submission:
+    assert workpiece.submission is not None
+    original = workpiece.submission.task
+    environment = requirements(image=GRADER_BASE_IMAGE, workdir="/workspace").model_copy(
+        update={"network": NetworkPolicy.DENY}
+    )
+    grader = verifyit_package(
+        WorkspaceStateSpec(workspace="/workspace/collected"),
+        placement=GraderMachine(
+            environment=environment,
+            artifacts=(
+                VerifierArtifact(source="/workspace", target="/workspace/collected", kind=ArtifactKind.DIRECTORY),
+            ),
+        ),
+    ).grader
+    task = original.model_copy(
+        update={
+            "answer_type": AnswerType.WORKSPACE_STATE,
+            "environment_requirements": environment,
+            "grader": grader,
+            "labels": {"workspace_inputs": "[]"},
+            "resources": original.resources.model_copy(
+                update={
+                    "oracle": (inline_resource("solution/oracle.sh", b"touch result"),),
+                    "verifier": (inline_resource("workspace-state.json", manifest),),
+                }
+            ),
+        }
+    )
+    return replace(workpiece.submission, task=task)
+
+
+def test_workspace_author_preflight_checks_manifest_against_private_resources(workpiece: Workpiece) -> None:
+    absolute = workspace_state_submission(workpiece, b'[{"kind":"file","path":"/workspace/result"}]')
+    with pytest.raises(ValueError, match="workspace assertion paths must be relative"):
+        check_workspace_draft(absolute.task)
+    missing = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result","reference":"expected/result"}]')
+    with pytest.raises(ValueError, match="missing private verifier resource expected/result"):
+        check_workspace_draft(missing.task)
+    good = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    assert check_workspace_draft(good.task) == good.task
+
+
+def test_workspace_author_draft_rejects_a_reference_copied_into_the_prompt(workpiece: Workpiece) -> None:
+    task = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]').task
+    reply = "The archive yields a total of sixteen complete records in this output."
+    resources = task.resources.model_copy(
+        update={"oracle": (*task.resources.oracle, inline_resource("solution/answer.txt", reply.encode()))}
+    )
+    private = task.model_copy(update={"resources": resources})
+    assert check_workspace_draft(private) == private
+
+    leaked = private.model_copy(
+        update={"context": private.context.model_copy(update={"events": (TextMessage(role="user", content=reply),)})}
+    )
+    with pytest.raises(ValueError, match="canonical_reply_overlap"):
+        check_workspace_draft(leaked)
+
+
+def test_workspace_author_places_fixture_at_its_declared_worker_path(workpiece: Workpiece) -> None:
+    submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    task = submission.task.model_copy(
+        update={
+            "labels": {"workspace_inputs": '["/workspace/input.json"]'},
+            "resources": submission.task.resources.model_copy(
+                update={"worker": (inline_resource("input.json", b'{"items":[1,2]}'),)}
+            ),
+        }
+    )
+    placed = check_workspace_draft(task)
+    assert placed.resources.worker == (inline_resource("workspace/input.json", b'{"items":[1,2]}'),)
+    assert check_workspace_draft(placed) == placed
+
+    unstaged = task.model_copy(update={"resources": submission.task.resources})
+    with pytest.raises(ValueError, match=r"workspace_input_not_staged: /workspace/input\.json"):
+        check_workspace_draft(unstaged)
+
+
+async def test_workspace_rejects_a_control_requiring_partial_credit(workpiece: Workpiece) -> None:
+    submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    control = Control(Candidate("wrong"), RewardBand(Outcome.GRADED, 0.01, 0.99), ControlKind.NEGATIVE)
+    submission = replace(submission, controls=(control,))
+    setup = config()
+    assert submit_gate(submission, settings=lowering_settings(setup.policy), machines=ShellboxContext()) == (
+        "workspace_control_requires_binary_reward: controls[0].expected",
+    )
+
+    ctx = Context(log=EventLog())
+    result = (await validate(ctx, workpiece.with_(submission=submission), setup, resources(ctx))).result
+    await ctx.drain()
+    assert result.lowering_cause is Cause.INVALID_TASK
+    assert not result.controls and not result.solver
+
+
+@pytest.mark.parametrize(
+    ("control_grade", "feedback"),
+    [
+        (GradeResult(Outcome.INVALID_TASK, None, "invalid workspace manifest"), "invalid workspace manifest"),
+        (GradeResult(Outcome.GRADED, 0.0), "Control 0 violates its expected reward"),
+    ],
+)
+async def test_workspace_control_defect_revises_before_adversaries(
+    workpiece: Workpiece, control_grade: GradeResult, feedback: str
+) -> None:
+    submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    wp = workpiece.with_(submission=submission)
+    setup = config()
+    setup = replace(
+        setup, policy=setup.policy.overlaid({"quality.profile": "workspace_state", "adversary.roster": ["finder"]})
+    )
+    ctx = Context(log=EventLog())
+    bundle = replace(resources(ctx), machines=ShellboxContext((IrisMachineFactory(),)))
+
+    async def failed_control(_: GradeCandidate) -> GradeResult:
+        return control_grade
+
+    ctx.handle(GradeCandidate, failed_control)
+    result = (await validate(ctx, wp, setup, bundle)).result
+    await ctx.drain()
+
+    assert result.lowering_error is None, result.lowering_error
+    assert len(result.controls) == len(submission.controls)
+    assert not result.controls[0].met
+    assert not result.solver and not result.adversary
+    incomplete_adversary = replace(
+        result,
+        solver=(TrialResult(0, GradeResult(Outcome.GRADED, 1.0)),),
+        adversary=(AdversaryResult("false_reject", AdversaryStatus.FAILED, (), ("Missing final claim",)),),
+    )
+    for evidence in (result, incomplete_adversary):
+        decision = default_review(wp.with_(evidence=(evidence,)), setup.band, setup.budget)
+        assert isinstance(decision, Modify)
+        assert feedback in decision.findings
 
 
 # Pilot 20261106d S/d34.strategy.segmentation/21: base64 resources exhausted the prompt.

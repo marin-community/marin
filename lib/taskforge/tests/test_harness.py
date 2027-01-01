@@ -16,14 +16,17 @@ from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris
 from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
+from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.grader import verifyit_package
+from taskcompendium.grading import grade_result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, VerifyitGrader, verifyit_spec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
-from verifyit.spec import NumericSpec
+from verifyit.modes.grade_ifeval import grade_ifeval_candidate
+from verifyit.spec import Constraint, IfevalSpec, NumericSpec, StdioSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
@@ -42,7 +45,7 @@ from taskforge.harness.protocol import (
 from taskforge.harness.tools.adversary import AdversaryReport, ReportTool
 from taskforge.harness.tools.files import ReadFileTool, WriteFileTool
 from taskforge.harness.tools.finish import FinishTool
-from taskforge.harness.tools.grade import GradeTool
+from taskforge.harness.tools.grade import GradeFeedback, GradeTool
 from taskforge.harness.tools.shell import ShellTool
 from taskforge.harness.tools.submit import SubmissionDraft, SubmitTool
 from taskforge.harness.tools.validate import ValidateRequest, ValidateTool
@@ -327,6 +330,139 @@ async def test_grading_machine_exhaustion_is_grade_tool_feedback_and_the_session
     assert client.requests[2].conversation[-1].content.startswith("Grading this candidate failed and produced no grade")
 
 
+@pytest.mark.parametrize("recovers", (True, False))
+@pytest.mark.parametrize("different_replies", (False, True))
+async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, different_replies: bool) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    tools = {
+        "grade": GradeTool(
+            "/workspace/task.json", ShellboxContext(), LoweringSettings(machine_runtime(), rollout_limits())
+        ),
+        "shell": ShellTool(30, 120),
+        "finish": FinishTool(),
+    }
+    repeated = tuple(
+        call("grade", {"reply": str(index) if different_replies else "12"}, str(index)) for index in range(6)
+    )
+    if recovers:
+        # An intervening edit gives the author a new opportunity to grade.
+        repeated = (
+            *repeated[:3],
+            call("shell", {"command": "task"}, "edit"),
+            *repeated[3:],
+            call("finish", {"reason": "done"}, "finish"),
+        )
+
+    async def checked_grade(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 1.0)
+
+    ctx.handle(GradeCandidate, checked_grade)
+    client = FakeInference(repeated)
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped)
+    assert client.requests[3].conversation[-2].role is Role.TOOL
+    assert client.requests[3].conversation[-1].role is Role.USER
+    assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
+
+
+@pytest.mark.parametrize("recovers", (False, True))
+async def test_draft_exact_regrade_warns_once_and_allows_a_new_candidate(recovers: bool) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    await ctx.emit(RunCommand("task", 30))
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tools = {
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings, feedback=GradeFeedback.DRAFT),
+        "finish": FinishTool(),
+    }
+
+    async def checked_grade(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 0.0)
+
+    ctx.handle(GradeCandidate, checked_grade)
+    client = FakeInference(
+        (
+            call("grade", {"reply": "11"}, "first"),
+            call("grade", {"reply": "11"}, "repeat"),
+            call("grade", {"reply": "12" if recovers else "11"}, "next"),
+            call("finish", {"reason": "done"}, "finish"),
+        )
+    )
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped)
+    assert client.requests[2].conversation[-1].role is Role.USER
+    assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
+    assert len(client.requests) == (4 if recovers else 3)
+
+
+@pytest.mark.parametrize("exit_tool", ["submit", "report"])
+async def test_repeated_grade_feedback_names_the_available_exit_tool(exit_tool: str) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tools: dict[str, Tool[object]] = {
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
+        "finish": FinishTool(),
+    }
+    if exit_tool == "submit":
+        tools["submit"] = SubmitTool(SubmissionDraft("/workspace/task.json", "/workspace/controls.json", accept))
+    else:
+        tools["report"] = ReportTool(arithmetic_task())
+    await ctx.emit(RunCommand("task", 30))
+
+    async def grade_reply(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 1.0)
+
+    ctx.handle(GradeCandidate, grade_reply)
+    repeated = tuple(call("grade", {"reply": "12"}, str(index)) for index in range(3))
+    client = FakeInference((*repeated, call("finish", {"reason": "done"}, "finish")))
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped) and result.reason is StopReason.FINISHED
+    feedback = client.requests[3].conversation[-1].content
+    assert exit_tool in feedback.replace(".", "").split()
+
+
+async def test_equivalent_full_credit_replies_do_not_reset_grade_feedback() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    tools = {
+        "grade": GradeTool(
+            "/workspace/task.json", ShellboxContext(), LoweringSettings(machine_runtime(), rollout_limits())
+        ),
+        "shell": ShellTool(30, 120),
+    }
+    batches = tuple(
+        Completion(
+            "",
+            (
+                *call("grade", {"reply": "12" + " " * index}, f"grade-{index}").tool_calls,
+                *call("shell", {"command": "controls"}, f"shell-{index}").tool_calls,
+            ),
+        )
+        for index in range(6)
+    )
+
+    async def checked_grade(event: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, float(event.candidate.reply.strip() == "12"))
+
+    ctx.handle(GradeCandidate, checked_grade)
+    client = FakeInference((call("shell", {"command": "task"}, "create-draft"), *batches))
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped)
+    assert result.reason is StopReason.DEGENERATE_OUTPUT
+    assert client.requests[4].conversation[-1].role is Role.USER
+    assert len(client.requests) == 7
+
+
 async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
@@ -508,6 +644,100 @@ async def test_malformed_grader_checks_return_feedback_and_corrected_checks_are_
     await ctx.drain()
     assert isinstance(corrected, ToolResult)
     assert json.loads(corrected.content)["grader_checks"] == [{"name": "A", "passed": False, "weight": 1}]
+
+
+async def test_grade_tool_explains_a_missing_ifeval_parameter_and_regrades_the_fix() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    await ctx.emit(RunCommand("task", 30))
+    path = PurePosixPath("/workspace/task.json")
+    draft = IfevalSpec((Constraint("count:lowercase_counting"), Constraint("punctuation:no_comma")))
+    fixed = IfevalSpec((Constraint("count:lowercase_counting", {"N": 2}), Constraint("punctuation:no_comma")))
+    task = arithmetic_task(grader=verifyit_package(draft).grader)
+    await ctx.emit(WriteFile(path, task.model_dump_json().encode()))
+
+    async def grade_reply(event: GradeCandidate) -> GradeResult:
+        grader = event.spec.task.grader
+        assert isinstance(grader, VerifyitGrader)
+        spec = verifyit_spec(grader)
+        assert isinstance(spec, IfevalSpec)
+        return grade_result(spec, grade_ifeval_candidate(spec, event.candidate.reply))
+
+    ctx.handle(GradeCandidate, grade_reply)
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tool = GradeTool(str(path), ShellboxContext(), settings, feedback=GradeFeedback.DRAFT)
+    wrong = await tool(ctx, {"reply": "clear reply"})
+    adversary_tool = GradeTool(str(path), ShellboxContext(), settings)
+    blind = await adversary_tool(ctx, {"reply": "clear reply"})
+    corrected = task.model_copy(update={"grader": verifyit_package(fixed).grader})
+    await ctx.emit(WriteFile(path, corrected.model_dump_json().encode()))
+    correct = await tool(ctx, {"reply": "clear reply"})
+    await ctx.drain()
+
+    assert isinstance(blind, ToolResult)
+    assert json.loads(blind.content)["constraint_verdicts"][0] == {"name": "count:lowercase_counting", "passed": False}
+    assert isinstance(wrong, ToolResult) and isinstance(correct, ToolResult)
+    failed = json.loads(wrong.content)
+    assert failed["reward"] == 0
+    assert failed["constraint_verdicts"] == [
+        {"name": "count:lowercase_counting", "passed": False, "detail": "missing N"},
+        {"name": "punctuation:no_comma", "passed": True},
+    ]
+    passed = json.loads(correct.content)
+    assert passed["reward"] == 1
+    assert all(verdict["passed"] and "detail" not in verdict for verdict in passed["constraint_verdicts"])
+
+
+async def test_stdio_failure_feedback_identifies_the_draft_error_without_leaking_private_case_data() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    path = PurePosixPath("/workspace/task.json")
+    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE))
+    spec = StdioSpec(command="python3 solution.py", submission_path="/app/solution.py")
+    task = arithmetic_task(
+        grader=verifyit_package(spec, placement=placement).grader,
+        resources=ResourceGroups(
+            verifier=(
+                inline_resource("cases/input_1.txt", b"2 3\n"),
+                inline_resource("cases/output_1.txt", b"5\n"),
+            )
+        ),
+    )
+    await ctx.emit(WriteFile(path, task.model_dump_json().encode()))
+
+    async def grade_reply(event: GradeCandidate) -> GradeResult:
+        return GradeResult(
+            Outcome.GRADED,
+            0,
+            detail={
+                "reason": "runtime_error",
+                "stderr": "SyntaxError: test-only private value",
+                "passed": 0,
+                "total": 1,
+                "first_failure": "test-only private case name",
+            },
+        )
+
+    ctx.handle(GradeCandidate, grade_reply)
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    machines = ShellboxContext((IrisMachineFactory(),))
+    author = GradeTool(str(path), machines, settings, feedback=GradeFeedback.DRAFT)
+    adversary = GradeTool(str(path), machines, settings)
+    draft_grade = await author(ctx, {"reply": "print("})
+    adversary_grade = await adversary(ctx, {"reply": "print("})
+    await ctx.drain()
+
+    assert isinstance(draft_grade, ToolResult) and isinstance(adversary_grade, ToolResult)
+    draft_feedback = json.loads(draft_grade.content)
+    assert draft_feedback.pop("stdio") == {
+        "reason": "runtime_error",
+        "exception": "SyntaxError",
+        "submission_format": "Use raw source or one enclosing code fence with no surrounding prose.",
+        "passed": 0,
+        "total": 1,
+    }
+    assert draft_feedback == json.loads(adversary_grade.content)
+    assert "test-only private" not in draft_grade.content
 
 
 def iris_env(ctx: Context, workdir: Path, controller: LocalController) -> ShellboxEnv:

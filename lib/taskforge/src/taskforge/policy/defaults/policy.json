@@ -14,6 +14,7 @@
   "quality.require_canonical_reply": false,
   "adversary.roster": [],
   "adversary.attempts": 1,
+  "adversary.execution": "harness_default",
   "adversary.image": "${GRADER_BASE_IMAGE}",
   "budget.max_validation_retries": 2,
   "budget.max_modify_rounds": 2,

@@ -9,6 +9,7 @@ from collections import Counter
 
 from taskcompendium.grading_result import GradeResult, Outcome
 
+from taskforge.model.quality import QualityProfile
 from taskforge.model.review import (
     Accept,
     AdversaryStatus,
@@ -16,6 +17,7 @@ from taskforge.model.review import (
     BandRules,
     Budget,
     Cause,
+    ControlResult,
     Decision,
     Difficulty,
     DifficultyUse,
@@ -33,6 +35,15 @@ from taskforge.stages.classify import CAUSE_DECISIONS
 NO_CONTROLS = "The task has no controls: add controls that test its grader"
 HARDENING_FINDING = "Make the task harder while preserving correct controls and grading."
 SOLVER_LIMITS = frozenset({Cause.AGENT_TIMEOUT, Cause.BUDGET_EXHAUSTED, Cause.GENERATION_LIMIT})
+
+
+def control_defects(controls: tuple[ControlResult, ...]) -> tuple[ControlResult, ...]:
+    """Identify graded mismatches and invalid verifiers that require author revision."""
+    return tuple(
+        control
+        for control in controls
+        if control.grade is not None and not control.met and control.cause in (None, Cause.INVALID_TASK)
+    )
 
 
 def passed(grade: GradeResult) -> bool:
@@ -99,6 +110,18 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if result.lowering_error is not None:
         decision = Modify if result.lowering_cause is Cause.INVALID_TASK else Incomplete
         return decision((f"Lowering failed: {result.lowering_error}",))
+    if (
+        result.quality is not None
+        and result.quality.profile is QualityProfile.WORKSPACE_STATE
+        and (defects := control_defects(result.controls))
+    ):
+        findings = tuple(f"Control {control.index} violates its expected reward" for control in defects)
+        findings += tuple(
+            control.grade.error
+            for control in defects
+            if control.cause is Cause.INVALID_TASK and control.grade is not None and control.grade.error
+        )
+        return Modify(findings)
     if not result.solver:
         return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))

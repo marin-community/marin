@@ -8,6 +8,7 @@ which otherwise ends through an exit tool or repeated empty or degenerate comple
 """
 
 import json
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -41,6 +42,47 @@ from taskforge.resources.inference import InferenceClient, InferenceRequest, com
 # A session ends only through an exit tool, so an empty completion gets a nudge. This many empty
 # completions in a row mean the provider is failing.
 MAX_EMPTY_COMPLETIONS = 3
+# A repeated draft failure or unchanged grade provides no new evidence.
+NUDGE_AFTER_UNCHANGED_GRADES = 3
+MAX_UNCHANGED_GRADES = 6
+GRADE_PROGRESS_NUDGE = (
+    "Grading returned the same result again. Read that result and change the draft or candidate "
+    "if it needs repair. If the result is sufficient, proceed to the next action."
+)
+
+
+class _GradeProgress:
+    def __init__(self) -> None:
+        self.evidence: Counter[str] = Counter()
+        self.calls: Counter[str] = Counter()
+        self.draft_grades: set[str] = set()
+        self.draft_repeat_turns = 0
+
+    def repeats(self, grades: list[tuple[str, ToolResult]], tool_calls: int) -> tuple[list[int], int]:
+        """Return per-grade repetition counts and the consecutive exact-only draft turn count."""
+        exact_keys = {key for _, outcome in grades if (key := outcome.exact_draft_grade_key) is not None}
+        unchanged_draft_turn = (
+            bool(exact_keys)
+            and len(grades) == tool_calls
+            and all(outcome.exact_draft_grade_key in self.draft_grades for _, outcome in grades)
+        )
+        self.draft_grades.update(exact_keys)
+        self.draft_repeat_turns = self.draft_repeat_turns + 1 if unchanged_draft_turn else 0
+        # Only the evidence key can distinguish edits to files from unrelated tool activity.
+        if len(grades) != 1 or tool_calls != 1 or grades[0][1].grade_key is not None:
+            self.calls.clear()
+        counts: list[int] = []
+        for arguments, outcome in grades:
+            if outcome.exact_draft_grade_key is not None:
+                continue
+            if outcome.grade_key is not None:
+                self.evidence[outcome.grade_key] += 1
+                counts.append(self.evidence[outcome.grade_key])
+            elif tool_calls == 1:
+                key = digest((replay_arguments(arguments), outcome.content))
+                self.calls[key] += 1
+                counts.append(self.calls[key])
+        return counts, self.draft_repeat_turns
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +103,7 @@ class AgenticHarness(Harness):
         prompt_tokens, empty_completions, degenerate_completions = 0, 0, 0
         turns = sum(message.role == Role.ASSISTANT for message in session.messages)
         previous: InferenceRequest | None = None
+        grade_progress = _GradeProgress()
         consumed = 0
         schemas = tuple(tool.schema for tool in tools.values())
         session = Conversation(session.messages, schemas)
@@ -104,6 +147,7 @@ class AgenticHarness(Harness):
                 empty_completions = empty_completions + 1 if not result.content and not result.tool_calls else 0
                 if empty_completions == MAX_EMPTY_COMPLETIONS:
                     raise Hold(f"provider returned {MAX_EMPTY_COMPLETIONS} empty completions")
+                grades: list[tuple[str, ToolResult]] = []
                 for call in result.tool_calls:
                     await ctx.emit(ToolInvoked(call.id, call.name, call.arguments))
                     try:
@@ -126,6 +170,8 @@ class AgenticHarness(Harness):
                     if isinstance(outcome, FinishRequest):
                         return Stopped(StopReason.FINISHED, session, outcome.reason, turns)
                     content = outcome.content
+                    if call.name == "grade":
+                        grades.append((call.arguments, outcome))
                     if len(content) > self.output_chars:
                         path = PurePosixPath(".tool-output") / f"{digest((call.id, content))}.txt"
                         data = content.encode()
@@ -141,6 +187,21 @@ class AgenticHarness(Harness):
                     session = replace(
                         session, messages=(*session.messages, Message(Role.TOOL, content, tool_call_id=call.id))
                     )
+                grade_repeats, draft_repeat_turns = grade_progress.repeats(grades, len(result.tool_calls))
+                if draft_repeat_turns >= 2 or max(grade_repeats, default=0) >= MAX_UNCHANGED_GRADES:
+                    return Stopped(StopReason.DEGENERATE_OUTPUT, session, "grade kept repeating after feedback", turns)
+                if draft_repeat_turns == 1 or NUDGE_AFTER_UNCHANGED_GRADES in grade_repeats:
+                    guidance = GRADE_PROGRESS_NUDGE
+                    if "report" in tools:
+                        guidance += (
+                            " Call report with the candidate and observed result for each reproduced defect. "
+                            "If your completed probes found no reproducible defect, call report with an empty "
+                            "findings list."
+                        )
+                    elif "submit" in tools:
+                        guidance += " Once the positive and negative controls earn their expected rewards, call submit."
+                    prompt_tokens += (len(guidance) + 3) // 4
+                    session = replace(session, messages=(*session.messages, Message(Role.USER, guidance)))
                 if not result.tool_calls and result.finish_reason == FinishReason.STOP:
                     prompt_tokens += (len(self.nudge) + 3) // 4
                     session = replace(session, messages=(*session.messages, Message(Role.USER, self.nudge)))

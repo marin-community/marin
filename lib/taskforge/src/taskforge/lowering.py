@@ -23,6 +23,7 @@ from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkP
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
+    AnswerType,
     EnvironmentRequirements,
     Grader,
     GraderMachine,
@@ -131,7 +132,17 @@ def check_authored(task: TaskSpec) -> None:
             require_submission_compatibility(task)
     except (ValueError, InvalidTask) as error:
         raise InvalidTaskSpec(str(error)) from error
-    if SHELL_CAPABILITY not in task.environment_requirements.capabilities and (reason := task_machine_reason(task)):
+    environment = task.environment_requirements
+    if SHELL_CAPABILITY in environment.capabilities:
+        if environment.command_semantics is None:
+            raise InvalidTaskSpec("The task machine needs explicit environment_requirements.command_semantics")
+        if environment.command_semantics is CommandSemantics.LINUX_PROCESS and not any(
+            (environment.docker_image, environment.docker_build, environment.packages_lock, environment.package_spec)
+        ):
+            raise InvalidTaskSpec(
+                "A Linux task machine needs a pinned image, build context, package lock, or package spec"
+            )
+    elif reason := task_machine_reason(task):
         raise InvalidTaskSpec(reason)
 
 
@@ -344,6 +355,8 @@ def lower(
     if judge is not None:
         if isinstance(task.grader, ScriptGrader):
             raise InvalidTaskSpec("Script judge graders are not supported: use a host VerifyitGrader with mode=judge")
+        if task.answer_type is AnswerType.FILE and len(task.output_paths) != 1:
+            raise InvalidTaskSpec("A hosted VerifyIt judge needs exactly one output path for a file answer")
         if not settings.judge_model:
             raise InvalidTaskSpec("Judge grading is disabled: set policy judge.model or submit a deterministic grader")
         if judge.model and judge.model != settings.judge_model:

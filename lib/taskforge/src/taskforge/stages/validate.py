@@ -7,6 +7,7 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
+from enum import StrEnum
 from pathlib import PurePosixPath
 
 from rolloutengine.models import GradedRollout, TaskRolloutSpec, TraceMode
@@ -49,7 +50,7 @@ from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
-from taskforge.stages.adversary import run_claim
+from taskforge.stages.adversary import INVALID_FINAL_CLAIM, MISSING_FINAL_CLAIM, run_claim
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
@@ -57,10 +58,25 @@ from taskforge.stages.quality import checked, task_quality
 from taskforge.stages.quality_contract import ENFORCE_QUALITY, QUALITY_PROFILE, grader_contract_findings
 from taskforge.stages.quality_cues import semantic_cues, split_semantic_checks
 from taskforge.stages.quality_replay import replay_grader
-from taskforge.stages.rules import measure_difficulty
+from taskforge.stages.rules import control_defects, measure_difficulty
 from taskforge.stages.summary import task_manifest
+from taskforge.stages.workspace_contract import workspace_control_findings
 
 NO_PROPOSAL = "None: the task came from another source without one."
+
+
+class AdversaryExecution(StrEnum):
+    HARNESS_DEFAULT = "harness_default"
+    ROLLOUT = "rollout"
+
+
+def uses_adversary_rollouts(policy: Policy) -> bool:
+    """Honor an explicit rollout choice before applying the solver-harness default."""
+    execution = AdversaryExecution(policy.setting("adversary.execution", str))
+    return (
+        execution is AdversaryExecution.ROLLOUT
+        or policy.setting("sandbox.agent_harness", str) != CANDIDATE_REPLAY_HARNESS
+    )
 
 
 def setup_failure(error: BaseExceptionGroup[EnvironmentSetupFailed]) -> GradeResult:
@@ -147,20 +163,24 @@ async def adversary_result(
     name: str,
     trial: int,
 ) -> AdversaryResult:
+    rollout = uses_adversary_rollouts(config.policy)
     for retry in range(2):
         result = None
         try:
-            if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
-                result = await run_adversary(ctx, workpiece, config, resources, spec, name)
-            else:
+            if rollout:
                 async with ctx.scope(f"adversary:{name}:{trial}"):
-                    result = await run_claim(ctx, resources, spec, name, trial, sampling(config.policy))
+                    result = await run_claim(ctx, resources, spec, name, trial, sampling(config.policy), attempt=retry)
+            else:
+                result = await run_adversary(ctx, workpiece, config, resources, spec, name)
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:
             reasons = tuple(f"task environment setup failed: {issue}" for issue in error.exceptions)
             result = AdversaryResult(name, AdversaryStatus.UNSTARTED, (), reasons)
         if result is not None:
+            if rollout and retry == 0 and result.reasons in ((MISSING_FINAL_CLAIM,), (INVALID_FINAL_CLAIM,)):
+                await ctx.emit(Note(f"Adversary {name}: retrying after an incomplete final declaration"))
+                continue
             return result
         await ctx.emit(Note(f"Adversary {name}: output budget exhausted on attempt {retry + 1} of 2"))
     return exhausted(name, SearchLimit.OUTPUT_BUDGET)
@@ -298,7 +318,7 @@ async def run_adversary(
 
 def adversary_attempts(policy: Policy) -> int:
     """Return the attempt count for each brief. Legacy role sessions already search within one invocation."""
-    if policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+    if not uses_adversary_rollouts(policy):
         return 1
     count = policy.setting("adversary.attempts", int)
     if count < 1:
@@ -388,6 +408,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool),
         verifyit_modes=config.policy.setting(VERIFYIT_MODES, tuple),
     )
+    contract_findings += workspace_control_findings(submission.task, submission.controls)
     if contract_findings:
         evidence = ValidationResult(
             submission.digest,
@@ -429,17 +450,26 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(control_result(ctx, spec, index, control))
                 for index, control in enumerate(submission.controls)
             ]
-            if serial:
+            # Return definitive workspace control failures to the author before additional trials.
+            workspace = profile is QualityProfile.WORKSPACE_STATE
+            if serial or workspace:
                 await asyncio.gather(*controls)
-            solver = [group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)]
-            if serial:
-                await asyncio.gather(*solver)
-            adversary = [
-                group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
-                for index, name in enumerate(
-                    name for name in config.policy.setting("adversary.roster", tuple) for _ in range(attempts_per_brief)
-                )
-            ]
+            solver: list[asyncio.Task[TrialResult]] = []
+            adversary: list[asyncio.Task[AdversaryResult]] = []
+            if not (workspace and control_defects(tuple(control.result() for control in controls))):
+                solver = [
+                    group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)
+                ]
+                if serial:
+                    await asyncio.gather(*solver)
+                adversary = [
+                    group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
+                    for index, name in enumerate(
+                        name
+                        for name in config.policy.setting("adversary.roster", tuple)
+                        for _ in range(attempts_per_brief)
+                    )
+                ]
     trials = tuple(trial.result() for trial in solver)
     evidence = ValidationResult(
         submission.digest,
@@ -454,7 +484,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         evidence,
         config.policy,
         resources,
-        spec,
+        spec if trials else None,
         contract_findings=contract_findings,
         hardening_baseline=workpiece.too_easy_baseline,
     )

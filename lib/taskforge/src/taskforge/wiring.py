@@ -4,7 +4,7 @@
 """Bind real adapters and executable policy at the process boundary."""
 
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -32,7 +32,7 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
 from shellbox.machine import Backend
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import transitions
@@ -41,6 +41,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
+from taskforge.harness.protocol import DraftPreparation
 from taskforge.harness.tools import adversary_tools, standard_tools
 from taskforge.harness.tools.submit import SubmissionDraft
 from taskforge.harness.tools.validate import ValidateTool
@@ -71,13 +72,15 @@ from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.ids import Ids, NewId, new_id
 from taskforge.resources.inference import CompletionBackend, GlmInference, InferenceRequest, complete
 from taskforge.resources.judge import JudgeEngine
-from taskforge.resources.machine_pool import MachinePool
+from taskforge.resources.machine_pool import MachinePool, MachinePoolStatistics
 from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.stages.quality import visible_leaks, visible_text
 from taskforge.stages.quality_contract import (
     QUALITY_PROFILE,
+    grader_contract_findings,
     prepare_binary_judge_draft,
     prepare_ifbench_draft,
     prepare_numeric_fields_draft,
@@ -86,6 +89,11 @@ from taskforge.stages.quality_contract import (
     prepare_short_answer_draft,
 )
 from taskforge.stages.rules import default_review
+from taskforge.stages.workspace_contract import (
+    place_workspace_inputs,
+    workspace_contract_findings,
+    workspace_control_findings,
+)
 
 HOSTED_JUDGE_URL = "judge.hosted_base_url"
 
@@ -317,6 +325,8 @@ def submit_gate(
 ) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
+    if findings := workspace_control_findings(submission.task, submission.controls):
+        return tuple(f"{finding.rule}: {finding.location}" for finding in findings)
     try:
         lower(submission.task, settings, machines, engine=engine)
     except InvalidTaskSpec as error:
@@ -331,6 +341,41 @@ def prompt_limit(policy: Policy, role: str = "author") -> int:
     return policy.setting(f"{role}.context_tokens", int)
 
 
+def check_workspace_draft(task: TaskSpec) -> TaskSpec:
+    """Report staging, oracle, and visible-reference errors while the draft is editable."""
+    task = place_workspace_inputs(task)
+    findings = workspace_contract_findings(task)
+    findings += visible_leaks(task, visible_text(task), profile=QualityProfile.WORKSPACE_STATE).findings
+    if findings:
+        raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
+    return task
+
+
+def check_physics_draft(task: TaskSpec) -> TaskSpec:
+    """Give the author physics grader and leaked-field findings while editing."""
+    prepared = prepare_numeric_fields_draft(task)
+    profile = QualityProfile.PHYSICS
+    findings = grader_contract_findings(prepared, profile)
+    findings += visible_leaks(prepared, visible_text(prepared), profile=profile).findings
+    if findings:
+        raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
+    return prepared
+
+
+def check_grader_draft(task: TaskSpec, *, profile: QualityProfile, prepare: DraftPreparation | None = None) -> TaskSpec:
+    """Surface the family grader requirements while the draft is still editable."""
+    prepared = prepare(task) if prepare is not None else task
+    findings = grader_contract_findings(prepared, profile)
+    if findings:
+        raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
+    return prepared
+
+
+def check_binary_judge_draft(task: TaskSpec, *, profile: QualityProfile) -> TaskSpec:
+    """Canonicalize and check a binary judge before any candidate is graded."""
+    return check_grader_draft(prepare_binary_judge_draft(task, profile), profile=profile)
+
+
 def build_config(
     policy: Policy, arm: str, machines: ShellboxContext, *, engine: RolloutEngine | None = None
 ) -> TaskforgeConfig:
@@ -340,11 +385,19 @@ def build_config(
     prepare_task = {
         QualityProfile.PROOF: prepare_proof_draft,
         QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,
-        QualityProfile.MULTICHALLENGE: partial(prepare_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
-        QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
-        QualityProfile.PHYSICS: prepare_numeric_fields_draft,
-        QualityProfile.IFBENCH: prepare_ifbench_draft,
-        QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
+        QualityProfile.MULTICHALLENGE: partial(check_binary_judge_draft, profile=QualityProfile.MULTICHALLENGE),
+        QualityProfile.FACTS_GROUNDING: partial(check_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
+        QualityProfile.PHYSICS: check_physics_draft,
+        QualityProfile.IFBENCH: partial(
+            check_grader_draft, profile=QualityProfile.IFBENCH, prepare=prepare_ifbench_draft
+        ),
+        QualityProfile.MRCR: partial(check_grader_draft, profile=QualityProfile.MRCR),
+        QualityProfile.LIVECODEBENCH: partial(check_grader_draft, profile=QualityProfile.LIVECODEBENCH),
+        QualityProfile.LONGBENCH: partial(check_grader_draft, profile=QualityProfile.LONGBENCH),
+        QualityProfile.RESEARCH_CHECKLIST: partial(
+            check_grader_draft, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft
+        ),
+        QualityProfile.WORKSPACE_STATE: check_workspace_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
         prompt_limit(policy),
@@ -441,13 +494,19 @@ def model_admissions(policy: Policy) -> dict[str, ModelAdmission]:
 
 
 @asynccontextmanager
-async def pooled_machines(policy: Policy, capacity: int) -> AsyncIterator[ShellboxContext]:
+async def pooled_machines(
+    policy: Policy, capacity: int, *, report_statistics: Callable[[MachinePoolStatistics], None] | None = None
+) -> AsyncIterator[ShellboxContext]:
     """Share an Iris pool and Shellbox deployment across workpieces in a driver."""
     pool = MachinePool(IrisMachineFactory(scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT), capacity)
     shellsim = ShellSimMachineFactory(output=policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024)
-    async with AsyncExitStack() as owned:
-        owned.push_async_callback(pool.close)
-        yield await owned.enter_async_context(ShellboxContext((pool, shellsim)))
+    try:
+        async with AsyncExitStack() as owned:
+            owned.push_async_callback(pool.close)
+            yield await owned.enter_async_context(ShellboxContext((pool, shellsim)))
+    finally:
+        if report_statistics is not None:
+            report_statistics(pool.statistics())
 
 
 @asynccontextmanager
