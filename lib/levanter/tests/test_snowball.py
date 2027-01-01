@@ -51,6 +51,7 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Re
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.paged_attention import _tpu_v3_available
 from levanter.layers.attention import AttentionMask
+from levanter.layers.rms_norm import RmsNormImplementation
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
 from levanter.metrics import ReductionType, fold
@@ -1573,3 +1574,22 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "implementation",
+    ["reference", pytest.param("batch_invariant_pallas_tpu", marks=pytest.mark.tpu)],
+)
+def test_snowball_rmsnorm_matches_batch_invariant_reference(implementation: RmsNormImplementation):
+    if implementation == "batch_invariant_pallas_tpu" and jax.default_backend() != "tpu":
+        pytest.skip("requires TPU RMSNorm")
+    cfg = _tiny_config(hidden_dim=128, num_layers=2)
+    with jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        tokens = _device_batched_ids(cfg.vocab_size, 8)
+        forward = eqx.filter_jit(lambda model, tokens: model(tokens))
+        invariant = model.with_rmsnorm("batch_invariant_reference")
+        reference = forward(invariant, tokens)
+        actual = forward(invariant.with_rmsnorm(implementation), tokens)
+
+    np.testing.assert_allclose(actual.array, reference.array, atol=2e-6, rtol=2e-6)
