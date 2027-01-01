@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import replace
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,6 +9,7 @@ import pytest
 from haliax import Axis
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
+from levanter.optim.special_token_scale import with_token_lr_multipliers
 from levanter.testing.devices import use_test_devices
 
 from experiments.grug.moe.optimizer import (
@@ -525,24 +524,24 @@ def test_muonh_exp1_historical_grouping_routes_snowball_experts_to_adam_and_bloc
     assert exp1.blocks[1].rms_mlp.weight == "muonh"
 
 
-def test_muonh_special_token_lr_multiplier_scales_only_listed_rows_and_columns():
+def test_muonh_token_lr_multipliers_scale_only_listed_rows_and_columns():
     model, mesh = _tiny_snowball()
-    special_ids = (3, 7, 15)
-    multiplier = 2.0
-    scaled = replace(_EXP1_MUONH, special_token_ids=special_ids, special_token_lr_multiplier=multiplier).build(10)
+    multipliers = {3: 2.0, 7: 0.5, 15: 2.0}
     base = _EXP1_MUONH.build(10)
+    scaled = with_token_lr_multipliers(_EXP1_MUONH.build(10), multipliers)
 
     with jax.set_mesh(mesh):
         grads = jax.tree.map(lambda leaf: jnp.full_like(leaf, 0.01, dtype=jnp.float32), model)
         base_updates, _ = base.update(grads, base.init(model), model)
         scaled_updates, _ = scaled.update(grads, scaled.init(model), model)
 
-    index = np.asarray(special_ids)
-    other = np.asarray([token for token in range(_VOCAB) if token not in special_ids])
+    index = np.asarray(list(multipliers))
+    factor = np.asarray(list(multipliers.values()), dtype=np.float32)
+    other = np.asarray([token for token in range(_VOCAB) if token not in multipliers])
     # The embedding's rows and the output matrix's columns are indexed by vocabulary id.
     np.testing.assert_allclose(
         np.asarray(scaled_updates.transformer.token_embed)[index],
-        np.asarray(base_updates.transformer.token_embed)[index] * multiplier,
+        np.asarray(base_updates.transformer.token_embed)[index] * factor[:, None],
         rtol=1e-5,
     )
     np.testing.assert_array_equal(
@@ -551,7 +550,7 @@ def test_muonh_special_token_lr_multiplier_scales_only_listed_rows_and_columns()
     )
     np.testing.assert_allclose(
         np.asarray(scaled_updates.transformer.output_proj)[:, index],
-        np.asarray(base_updates.transformer.output_proj)[:, index] * multiplier,
+        np.asarray(base_updates.transformer.output_proj)[:, index] * factor[None, :],
         rtol=1e-5,
     )
     np.testing.assert_array_equal(
