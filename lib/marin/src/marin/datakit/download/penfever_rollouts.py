@@ -1147,6 +1147,27 @@ def _opencode_conversation(row: dict) -> tuple[list[dict], list[dict]] | None:
     return opencode_conversation(row["conversations"], prompt)
 
 
+OPENCODE_COHORT = "qwen35-122b-131k-opencode"
+
+
+def fenced_conversation_messages(conversations: list[dict]) -> list[dict]:
+    """Render a conversation whose calls cannot be paired, keeping their payload as text.
+
+    An opencode export carries its tool observations as user turns, so a conversation whose
+    calls and observations do not line up one-for-one still reads as a conversation once the
+    inline calls are fenced. Empty turns carry no text and are dropped.
+    """
+    messages: list[dict] = []
+    for message in conversations:
+        role, content = message.get("role"), message.get("content")
+        if role not in {"system", "user", "assistant"} or not isinstance(content, str):
+            continue
+        rendered = neutralize_inline_tool_calls(content).strip()
+        if rendered:
+            messages.append({"role": role, "content": rendered})
+    return messages
+
+
 def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
     """Build a row-to-structured-chat transform for one repository."""
 
@@ -1163,9 +1184,8 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
             # conversation shape its siblings use, so the row decides the conversion and a
             # partition is not emptied by its cohort's name alone. The row still needs a prompt
             # the conversion can render, which is what the recorded ids would have carried.
-            if not any(
-                message.get("role") == "user" and (message.get("content") or "").strip() for message in conversations
-            ):
+            opening = conversations[0]
+            if opening.get("role") != "user" or not (opening.get("content") or "").strip():
                 counters.pipeline.update_counter(f"{counter_prefix}/no_rendered_prompt_filtered", 1)
                 return []
             # The export records no served prompt, so the calls it wrote inline are the only
@@ -1179,14 +1199,21 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
         elif dataset.cohort_name == "qwen35-122b-131k-opencode":
             recovered = _opencode_conversation(row)
             if recovered is not None:
+                # The decode puts the served prompt in the head the export left empty.
                 recovered_conversations, tools = recovered
                 converted = opencode_protocol_messages(recovered_conversations, tools)
                 if converted is not None:
                     messages, metadata = converted
                     recovered = converted
                 else:
+                    # Calls that do not pair with their observations keep their payload as text.
+                    fenced = fenced_conversation_messages(recovered_conversations)
+                    if fenced:
+                        counters.pipeline.update_counter(f"{counter_prefix}/calls_fenced", 1)
+                        messages, metadata = fenced, {"chat_template_kwargs": {"tools": tools}}
+                        allow_plain = True
                     recovered = None
-            if recovered is None:
+            if messages is None:
                 # The row names prompt ids it cannot produce a prompt from, so it carries no
                 # prompt the conversion could render.
                 counters.pipeline.update_counter(f"{counter_prefix}/prompt_ids_unreadable", 1)
