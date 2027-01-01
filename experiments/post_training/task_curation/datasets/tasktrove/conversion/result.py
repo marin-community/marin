@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizationChange
 from verifyit.spec import Spec
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
@@ -23,6 +23,8 @@ class ConvertStatus(StrEnum):
     NULL_GRADER = "null_grader"
     TOO_FEW_CASES = "too_few_cases"
     GOLD_IN_INSTRUCTION = "gold_in_instruction"
+    MULTI_ANSWER = "multi_answer"
+    SAMPLE_MISMATCH = "sample_mismatch"
     UNSUPPORTED_VARIANT = "unsupported_variant"
 
 
@@ -34,6 +36,7 @@ class ConvertedTask:
     """The source Dockerfile after conversion, before runtime environment assembly."""
     tags: tuple[str, ...]
     language: str = ""
+    changes: tuple[NormalizationChange, ...] = ()
     data_files: dict[str, bytes] = field(default_factory=dict)
     """Files the spec references, keyed by path under the task root (``tests/cases/...``)."""
     solution_files: dict[str, bytes] = field(default_factory=dict)
@@ -53,6 +56,9 @@ REJECTION_KINDS = {
     ConvertStatus.NULL_GRADER: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.TOO_FEW_CASES: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.GOLD_IN_INSTRUCTION: ImportFailureKind.SOURCE_DEFECT,
+    # Grading a prompt that accepts several outputs needs a special judge the source does not supply.
+    ConvertStatus.MULTI_ANSWER: ImportFailureKind.UNSUPPORTED,
+    ConvertStatus.SAMPLE_MISMATCH: ImportFailureKind.SOURCE_DEFECT,
     ConvertStatus.UNSUPPORTED_VARIANT: ImportFailureKind.UNSUPPORTED,
 }
 """The curation failure kind each converter rejection represents."""
