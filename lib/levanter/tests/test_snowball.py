@@ -80,6 +80,7 @@ from levanter.utils.mesh import MeshConfig
 
 
 _PAGED_GENERATION_PROMPTS = ([2, 7, 4, 9, 6], [18, 7, 3])
+_PAGED_GENERATION_TOKENS = 4
 _DROPPED_ASSIGNMENT_FRACTION = "moe/dropped_assignment_fraction"
 
 
@@ -518,6 +519,21 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+def _paged_generation_requests(n_generations: int) -> list[Request]:
+    return [
+        Request(
+            prompt_tokens=prompt,
+            request_id=i,
+            decode_params=replace(
+                SeqDecodingParams.default(),
+                max_num_tokens=jnp.asarray(len(prompt) + _PAGED_GENERATION_TOKENS, dtype=jnp.int32),
+            ),
+            n_generations=n_generations,
+        )
+        for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
+    ]
+
+
 @pytest.mark.multidevice
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("unroll", [False, True])
@@ -540,15 +556,7 @@ def test_snowball_padded_expert_kv_matches_replicated_heads(unroll):
         )
         if unroll:
             model = model.with_unrolled_decode()
-        requests = [
-            Request(
-                prompt,
-                request_id=i,
-                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
-                n_generations=1,
-            )
-            for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
-        ]
+        requests = _paged_generation_requests(n_generations=1)
         replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
         sharded = InferenceEngine.from_model_with_config(
             model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
@@ -613,29 +621,16 @@ def test_snowball_paged_generation_matches_full_forward(
                     max_prefill_size=12,
                 ),
             )
-            prompts = _PAGED_GENERATION_PROMPTS
-            num_new_tokens = 4
-            requests = [
-                Request(
-                    prompt_tokens=prompt,
-                    request_id=i,
-                    decode_params=replace(
-                        SeqDecodingParams.default(),
-                        max_num_tokens=jnp.asarray(len(prompt) + num_new_tokens, dtype=jnp.int32),
-                    ),
-                    n_generations=n_generations,
-                )
-                for i, prompt in enumerate(prompts)
-            ]
+            requests = _paged_generation_requests(n_generations)
             result = engine.generate(requests)
             assert result.logprobs is not None
             for prompt, generated, scores in zip(
-                [prompt for prompt in prompts for _ in range(n_generations)],
+                [prompt for prompt in _PAGED_GENERATION_PROMPTS for _ in range(n_generations)],
                 result.tokens,
                 result.logprobs,
                 strict=True,
             ):
-                assert len(generated) == num_new_tokens
+                assert len(generated) == _PAGED_GENERATION_TOKENS
                 full_tokens = prompt + generated
                 # The teacher-forced forward uses one copy per batch shard.
                 token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
@@ -645,7 +640,7 @@ def test_snowball_paged_generation_matches_full_forward(
                 np.testing.assert_array_equal(generated, expected)
                 logprobs = jax.nn.log_softmax(next_logits, axis=-1)
                 np.testing.assert_allclose(
-                    scores, logprobs[jnp.arange(num_new_tokens), expected], atol=1e-5, rtol=1e-5
+                    scores, logprobs[jnp.arange(_PAGED_GENERATION_TOKENS), expected], atol=1e-5, rtol=1e-5
                 )
 
 
@@ -1519,16 +1514,7 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
             max_seqs_in_prefill=max(4, expert_shards),
             max_prefill_size=max(prefill_width, 3 * expert_shards),
         )
-        prompts = _PAGED_GENERATION_PROMPTS
-        requests = [
-            Request(
-                prompt,
-                request_id=i,
-                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
-                n_generations=n_generations,
-            )
-            for i, prompt in enumerate(prompts)
-        ]
+        requests = _paged_generation_requests(n_generations)
         expected = InferenceEngine.from_model_with_config(
             model.with_paged_attention("reference"), tokenizer=None, config=config
         ).generate(requests)
