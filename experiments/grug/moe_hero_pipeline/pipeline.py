@@ -24,7 +24,7 @@ from jax.sharding import AxisType, Mesh, NamedSharding, get_abstract_mesh, resha
 from jax.sharding import PartitionSpec as P
 from jax.tree_util import register_dataclass
 from jaxtyping import Array, Float, Int
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
 from levanter.grug.grug_moe import MOE_REMAT_SAVE_NAMES, reduce_moe_routing_stats
 from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss
@@ -260,7 +260,7 @@ class GrugMoeAutomaticPipelineState:
 class PreparedAutomaticMpmdStep:
     step: Callable[..., tuple[GrugMoeAutomaticPipelineState, dict[str, jax.Array]]]
     state: GrugMoeAutomaticPipelineState
-    batches: GrugLmExample
+    batches: LmExample
     loss_denominator: jax.Array
 
 
@@ -504,7 +504,7 @@ def make_automatic_pipeline_step(
     mp_policy: jmp.Policy,
     static_stages: tuple[GrugMoePipelineStage, ...],
     sample_state: GrugMoeAutomaticPipelineState,
-    sample_batches: GrugLmExample,
+    sample_batches: LmExample,
     *,
     config: GrugMoePipelineConfig,
     mpmd_mesh,
@@ -525,12 +525,12 @@ def make_automatic_pipeline_step(
 
     def pipeline_step(
         state: GrugMoeAutomaticPipelineState,
-        batches: GrugLmExample,
+        batches: LmExample,
         loss_denominator: jax.Array,
     ):
         compute_params = mp_policy.cast_to_compute(state.trainable_params)
 
-        def loss_fn(trainable_stages: tuple[GrugMoePipelineStage, ...], batch: GrugLmExample):
+        def loss_fn(trainable_stages: tuple[GrugMoePipelineStage, ...], batch: LmExample):
             hidden = None
             next_qb_betas = []
             last_stage = None
@@ -683,12 +683,12 @@ def precompile_automatic_mpmd_step(step) -> int:
 
 def place_automatic_mpmd_batch(
     compiled_step,
-    batches: GrugLmExample,
+    batches: LmExample,
     loss_denominator: jax.Array,
     mpmd_mesh,
     *,
     memory_threshold: int | None = None,
-) -> tuple[GrugLmExample, jax.Array]:
+) -> tuple[LmExample, jax.Array]:
     """Place a batch and its loss denominator on the compiled pipeline meshes."""
     pp, _ = _jaxpp_modules()
     if memory_threshold is None and all(device.memory_stats() is None for device in jax.local_devices()):
@@ -704,7 +704,7 @@ def place_automatic_mpmd_batch(
 def prepare_automatic_mpmd_step(
     step,
     state: GrugMoeAutomaticPipelineState,
-    batches: GrugLmExample,
+    batches: LmExample,
     loss_denominator: jax.Array,
     mpmd_mesh,
     *,
