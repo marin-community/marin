@@ -295,7 +295,6 @@ async def one(
     admissions: Mapping[str, ModelAdmission] | None = None,
     source: EndpointSource | None = None,
 ) -> None:
-    configure_coreweave_s3()
     _, policy = run_policy(args.policy)
     initial = seed(args.inputs, policy)
     if initial is None:
@@ -548,6 +547,7 @@ def main() -> None:
             sys.stdout.buffer.write(result + b"\n")
     else:
         if args.command == "one":
+            configure_coreweave_s3()
             asyncio.run(one(args))
         else:
             asyncio.run(run(args) if args.pool is None else run_pool(args))
