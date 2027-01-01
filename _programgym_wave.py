@@ -18,6 +18,7 @@ size and the egress cut, and the pod's own egress rule bounds what a machine rea
 import base64
 import functools
 import io
+import shutil
 import json
 import os
 import tempfile
@@ -97,6 +98,8 @@ DECON_KEYS = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
 """The regional Datakit reference keys the decontamination stage reads."""
 CONTROL_CONCURRENCY = 8
 UPSTREAM_FETCH_WORKERS = 32
+COMPLETE_MARKER = ".complete"
+"""Marks a package directory fully uploaded to the staging cache."""
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 
 PROGRAMGYM_CPUS = 8
@@ -163,16 +166,18 @@ class RepositoryPackageFetcher:
         *,
         packages: int = 0,
         context_limit_mb: float = 0.0,
+        cache_prefix: str | None = None,
         workers: int = UPSTREAM_FETCH_WORKERS,
     ) -> None:
         self._repo = repo
         self._revision = revision
         self._package_limit = packages
         self._context_limit_mb = context_limit_mb
+        self._cache_prefix = cache_prefix
         self._workers = workers
         self._root: Path | None = None
 
-    def _selected_paths(self) -> list[str]:
+    def _selected_packages(self) -> dict[str, list[RepoFile]]:
         entries = [
             entry
             for entry in HfApi().list_repo_tree(self._repo, repo_type="dataset", revision=self._revision, recursive=True)
@@ -192,28 +197,61 @@ class RepositoryPackageFetcher:
             f"(context_limit_mb={self._context_limit_mb}, packages={self._package_limit})",
             flush=True,
         )
-        return [entry.path for name in names for entry in groups[name]]
+        return {name: groups[name] for name in names}
 
     def _download(self) -> Path:
+        """Stage the selected packages, resuming from the object-storage cache after an eviction.
+
+        The release is 151 GB and a pod is preempted within hours, so the stage checkpoints each
+        package directory in object storage as soon as it is complete and mirrors the cached ones back
+        on the next attempt; a restart costs the packages that were in flight, not the whole release.
+        """
         root = Path(tempfile.mkdtemp(prefix="programgym-upstream-"))
         # Each file is a separate HTTP request; the hub client's default timeout retries a slow one forever.
         os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
         # The Xet client stalls part-way through this release inside an Iris pod; plain HTTP keeps moving.
         os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-        paths = self._selected_paths()
+        groups = self._selected_packages()
         started = time.time()
-        done = 0
-
-        def fetch(relpath: str) -> str:
-            return hf_hub_download(
-                self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
-            )
-
-        with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            for _ in as_completed([pool.submit(fetch, path) for path in paths]):
-                done += 1
-                if done % 500 == 0:
-                    print(f"[wave] staged {done}/{len(paths)} files in {round(time.time() - started)}s", flush=True)
+        fs, cache = (
+            fsspec.core.url_to_fs(self._cache_prefix, skip_instance_cache=True)
+            if self._cache_prefix
+            else (None, None)
+        )
+        print(f"[wave] staging {len(groups)} packages", flush=True)
+        restored = 0
+        for index, (name, entries) in enumerate(sorted(groups.items()), start=1):
+            directory = root / name
+            marker = f"{cache}/{name}/{COMPLETE_MARKER}" if cache is not None else None
+            if fs is not None and fs.exists(marker):
+                for remote in fs.find(f"{cache}/{name}"):
+                    target = directory / remote.split(f"{cache}/{name}/", 1)[1]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with fs.open(remote, "rb") as source, target.open("wb") as sink:
+                        shutil.copyfileobj(source, sink)
+                restored += 1
+                print(f"[wave] restored {name} ({index}/{len(groups)}) in {round(time.time() - started)}s", flush=True)
+                continue
+            with ThreadPoolExecutor(max_workers=self._workers) as pool:
+                list(
+                    pool.map(
+                        lambda relpath: hf_hub_download(
+                            self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
+                        ),
+                        [entry.path for entry in entries],
+                    )
+                )
+            if fs is not None:
+                for path in sorted(directory.rglob("*")):
+                    if not path.is_file():
+                        continue
+                    remote = f"{cache}/{name}/{path.relative_to(directory).as_posix()}"
+                    with path.open("rb") as source, fs.open(remote, "wb") as sink:
+                        shutil.copyfileobj(source, sink)
+                with fs.open(marker, "wb") as sink:
+                    sink.write(b"complete\n")
+            print(f"[wave] staged {name} ({index}/{len(groups)}) in {round(time.time() - started)}s", flush=True)
+        print(f"[wave] restored {restored} of {len(groups)} packages from cache", flush=True)
         files, total = _staged_files(root)
         print(f"[wave] staged {files} files / {total} bytes in {round(time.time() - started)}s", flush=True)
         return root
@@ -480,7 +518,11 @@ def production_deps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(raw),
         upstream_fetcher=RepositoryPackageFetcher(
-            REPO, REVISION, packages=packages, context_limit_mb=context_limit_mb
+            REPO,
+            REVISION,
+            packages=packages,
+            context_limit_mb=context_limit_mb,
+            cache_prefix=f"{storage_root.rstrip('/')}/upstream/{REVISION}",
         ),
         env_builder=env_builder,
         start_prober=start_prober,
