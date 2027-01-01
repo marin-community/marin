@@ -9,7 +9,7 @@ import jmp
 import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.testing.devices import use_test_devices
 
 from experiments.grug.moe_hero_ep import model
@@ -46,7 +46,7 @@ def test_layer_cast_in_the_scan_keeps_the_loss_and_gradients_of_a_whole_model_ca
     )
     mp = jmp.get_policy("params=float32,compute=bfloat16,output=bfloat16")
     tokens = jnp.asarray(np.random.default_rng(0).integers(0, config.vocab_size, size=(4, 8), dtype=np.int32))
-    batch = GrugLmExample(tokens=tokens, loss_weight=jnp.ones((4, 8), jnp.float32).at[:, -1].set(0.0))
+    batch = LmExample(tokens=tokens, loss_weight=jnp.ones((4, 8), jnp.float32).at[:, -1].set(0.0))
 
     def whole_model_cast_loss(params):
         return mp.cast_to_compute(params).next_token_loss(

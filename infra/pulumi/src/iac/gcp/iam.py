@@ -1,13 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""GCP IAM grants owned by the ``marin`` stack for the hai-gcp-models project.
+"""GCP IAM declarations for hai-gcp-models. See infra/pulumi/README.md for deployment status.
 
-Covers every human, service account, and Google-managed service-agent binding on the project,
-the shared KMS key, every secret, every bucket, every Artifact Registry repo, backend-service
-and Cloud Run IAP policies, and who can impersonate each service account. This is the sole
-Pulumi owner for GCP IAM grants. Each ``*IAMBinding`` owns the complete member set for one role
-and optional condition on its target resource.
+Each ``*IAMBinding`` owns the complete member set for one role and optional condition
+on its target resource.
 """
 
 import base64
@@ -557,12 +554,7 @@ def _condition_args(
 
 
 class GcpIam(pulumi.ComponentResource):
-    """Every GCP IAM grant owned by the ``marin`` stack.
-
-    Deliberately unprotected (unlike `GcpDeployPermissions`'s core deploy-auth resources):
-    revoking an overbroad or stale grant found here is meant to be a plain code deletion plus
-    `pulumi up`, not a `pulumi state unprotect` dance first.
-    """
+    """Declare IAM bindings without deletion protection so grants can be revoked."""
 
     def __init__(
         self,
