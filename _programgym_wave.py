@@ -71,7 +71,13 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import DeclarationLicenseFetcher, convert_rl_data_source
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.iris_worker import run_iris_ingest_worker
-from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, StageName, TaskSpec, UpstreamPin
+from experiments.post_training.atlas_v2.models import (
+    DOWNSTREAM_CASCADE,
+    TASKCOMPENDIUM_SPEC_KEY,
+    StageName,
+    TaskSpec,
+    UpstreamPin,
+)
 from experiments.post_training.atlas_v2.runner import PerSourceDeps
 from experiments.post_training.atlas_v2.stages import build_env as build_env_stage
 from experiments.post_training.atlas_v2.stages import convert as convert_stage
@@ -507,6 +513,26 @@ def _record_local_backend() -> None:
     runtime_stage._commit_runtime_outcome = commit
 
 
+def _force_reconvert(db: LocalAtlasDb) -> None:
+    """Revoke convert and everything after it, so a changed converter actually re-runs.
+
+    The declaration digests deliberately leave a converter change out of the drift baseline: Atlas
+    serves the tasks a source already converted. A lane that repairs the converter therefore has to
+    say so explicitly.
+    """
+    receipts = db.get_valid_receipts(SOURCE_ID)
+    if StageName.CONVERT not in receipts:
+        return
+    with db.transaction() as tx:
+        tx.revoke_stages(
+            source_id=SOURCE_ID,
+            stages=list(DOWNSTREAM_CASCADE[StageName.CONVERT]) + [StageName.CONVERT],
+            revoked_by_stage="lane",
+            revoked_reason="converter repair; reconvert on purpose",
+        )
+    print("[wave] revoked convert and downstream receipts for a deliberate reconversion", flush=True)
+
+
 def _same_commit(spec_commit_sha: str, main_commit_sha: str) -> bool:
     """The wave's spec commit is its own main commit, so promotion depends on the recorded commits."""
     return spec_commit_sha == main_commit_sha
@@ -605,6 +631,11 @@ def production_deps(
 @click.option("--max-sandboxes", default=2, show_default=True, type=int)
 @click.option("--control-sample", default=0, show_default=True, type=int, help="0 tests every retained task.")
 @click.option("--no-profile", is_flag=True, help="Stamp the declared sizing instead of probing a sample.")
+@click.option(
+    "--reconvert",
+    is_flag=True,
+    help="Revoke the convert receipt and its downstream stages before running; a converter version bump alone never does.",
+)
 @click.option("--no-probe", is_flag=True, help="Refuse to profile instead of creating sandboxes.")
 @click.option("--no-start-probes", is_flag=True, help="Skip the Stage 5 live start probe.")
 @click.option("--packages", default=0, show_default=True, type=int, help="Stage only the first N packages; 0 stages all.")
@@ -631,6 +662,7 @@ def main(
     max_sandboxes: int,
     control_sample: int,
     no_profile: bool,
+    reconvert: bool,
     no_probe: bool,
     no_start_probes: bool,
     packages: int,
@@ -675,6 +707,8 @@ def main(
     if no_start_probes:
         deps = replace(deps, start_prober=None)
     db = LocalAtlasDb(str(local_db))
+    if reconvert:
+        _force_reconvert(db)
     state: dict = {
         "phase": stop_after,
         "iris_job_id": os.environ.get("IRIS_JOB_ID"),
