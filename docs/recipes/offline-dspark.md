@@ -180,7 +180,7 @@ teacher activations.
 ## Serve a Mochi draft
 
 Serving Mochi drafts requires ShortConv state to survive rejected proposals.
-The promoted wheel needs the upstream fix for that verification path.
+The catalog entry `mochi-sft-step400407` names the Marin vLLM release that carries the fix.
 [ShortConv verifier fix](https://github.com/marin-community/vllm/pull/140)
 
 The Mochi fit stage publishes a SkyRL-ready checkpoint under `MARIN_PREFIX`
@@ -239,4 +239,68 @@ Launch the promoted Marin wheel for Snowball with
   "draft_sample_method": "probabilistic",
   "rejection_sample_method": "standard"
 }
+```
+
+## Measure the draft on SPEED-Bench
+
+`experiments.benchmarks.speed_bench` measures a draft on the qualitative split
+of [SPEED-Bench](https://huggingface.co/datasets/nvidia/SPEED-Bench). It serves a model from the
+[evaluation catalog](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/README.md)
+twice, first without a draft and then with the given draft, and sends every turn
+to each server once through [NVIDIA AIPerf](https://github.com/ai-dynamo/aiperf).
+AIPerf runs in an environment installed from the lock in
+`experiments/benchmarks/aiperf`, so every run uses the same dependency versions;
+to upgrade it, change the pin in that directory's `pyproject.toml`, run
+`uv lock` there and commit both files. Follow-up turns carry the server's live
+reply. Acceptance length per category comes from vLLM's per-request
+speculative-decoding metrics. The speedup is the ratio of the two arms' output
+token throughput as AIPerf measures it at the same client concurrency, so report it with the concurrency. AIPerf counts
+output tokens by tokenizing the streamed replies, so `summary.json` also records
+each arm's token count from vLLM and the relative difference, and the job logs
+a warning when they differ by more than 1%.
+
+The job itself needs only a CPU; it starts each server as a child job on the
+slice the catalog entry asks for.
+
+```bash
+uv run iris --cluster=marin job run --no-wait \
+  --job-name speed-bench-dspark --target-cluster cw-us-east-02a --region us-east-02a --priority batch \
+  --enable-extra-resources --cpu 4 --memory 16GB --disk 20GB --timeout 43200 \
+  --sync-package marin-core --extra cpu -e MARIN_PREFIX "$MARIN_PREFIX" \
+  -- python -m experiments.benchmarks.speed_bench run \
+  --model grug-67b-a2b-datakit-sft-262k-2026-10-05 \
+  --draft "$DRAFT_URI@$DRAFT_IDENTITY" --num-speculative-tokens 4 \
+  --output "$MARIN_PREFIX/users/$USER/speed-bench/<run name>"
+```
+
+`--model` is a catalog name. `DRAFT_IDENTITY` is the `source_identity` of the
+draft's SkyRL manifest. A draft on the Hugging Face Hub is given as
+`NAMESPACE/REPO@REVISION` instead; a branch or tag is resolved to its commit
+when the job starts, and the draft is served and recorded at that commit.
+Concurrency 32 and temperature 1.0 follow the SPEED-Bench paper's qualitative
+setting. Each turn may add up to 16,384 new tokens, so
+reasoning replies seldom reach the cap.
+Each arm's AIPerf artifacts and server counters reach the output directory as
+the arm finishes, beside `settings.json`, so a failed draft arm still leaves a
+reusable baseline. When both arms succeed it also receives `summary.json`,
+which records both throughputs, the speedup and the acceptance lengths. To compare another draft against the same baseline, pass that output
+directory as `--baseline-from`: the job copies its no-draft arm instead of
+serving the model again, after checking that the model, accelerator, sampling,
+AIPerf lock and vLLM build match. The model is compared as resolved at the
+start of each run: its Hub revision pinned to a commit and, for an
+object-store checkpoint, a digest of its files, so a moved Hub branch or a
+rewritten checkpoint refuses the earlier baseline.
+
+The job reads a resolved copy of the split from Marin storage. SPEED-Bench
+publishes placeholders for prompts whose sources forbid redistribution, and
+`prepare` fills them with the preparation script AIPerf vendors from NVIDIA.
+One source, `cais/hle`, is gated, so run it where `hf auth login` has an
+account with access to that dataset. It stores the file under its content
+hash and prints the path; a changed hash means `SPEED_BENCH_SHA256` in the
+module must change too. Jobs in any region read the file from that one
+location and check its hash. Keep the file and any per-prompt outputs in Marin
+storage.
+
+```bash
+uv run python -m experiments.benchmarks.speed_bench prepare
 ```

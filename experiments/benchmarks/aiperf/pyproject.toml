@@ -1,0 +1,11 @@
+# The locked environment experiments/benchmarks/speed_bench.py runs NVIDIA AIPerf in. AIPerf's own dependencies
+# decide how it counts tokens, so every run installs them from uv.lock. To upgrade, change the pin, run `uv lock` in
+# this directory and commit both files. Excluded from the root uv workspace.
+[project]
+name = "marin-speed-bench-aiperf"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = ["aiperf==0.15.0"]
+
+[tool.uv]
+package = false
