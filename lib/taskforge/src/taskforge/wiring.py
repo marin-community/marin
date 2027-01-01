@@ -359,6 +359,15 @@ def check_physics_draft(task: TaskSpec) -> TaskSpec:
     return prepared
 
 
+def check_research_draft(task: TaskSpec) -> TaskSpec:
+    """Surface research checklist and prompt-only control requirements during authoring."""
+    prepared = prepare_research_draft(task)
+    findings = grader_contract_findings(prepared, QualityProfile.RESEARCH_CHECKLIST)
+    if findings:
+        raise ValueError("\n".join(f"{finding.rule}: {finding.location}" for finding in findings))
+    return prepared
+
+
 def build_config(
     policy: Policy, arm: str, machines: ShellboxContext, *, engine: RolloutEngine | None = None
 ) -> TaskforgeConfig:
@@ -372,7 +381,7 @@ def build_config(
         QualityProfile.FACTS_GROUNDING: partial(prepare_binary_judge_draft, profile=QualityProfile.FACTS_GROUNDING),
         QualityProfile.PHYSICS: check_physics_draft,
         QualityProfile.IFBENCH: prepare_ifbench_draft,
-        QualityProfile.RESEARCH_CHECKLIST: prepare_research_draft,
+        QualityProfile.RESEARCH_CHECKLIST: check_research_draft,
         QualityProfile.WORKSPACE_STATE: check_workspace_draft,
     }.get(QualityProfile(policy.setting(QUALITY_PROFILE, str)))
     author = AgenticHarness(
