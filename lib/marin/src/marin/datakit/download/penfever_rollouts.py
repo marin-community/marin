@@ -12,6 +12,7 @@ outcome and provenance metadata.
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
+from itertools import pairwise
 from types import MappingProxyType
 
 import pyarrow as pa
@@ -1180,6 +1181,25 @@ def fenced_conversation_messages(conversations: list[dict]) -> list[dict]:
     return merged
 
 
+def is_training_record(messages: list[dict]) -> bool:
+    """Whether a conversion produced the one record shape normalization accepts.
+
+    The validator opens on a user turn, refuses two adjacent turns of one role, requires text in
+    every user turn and ends on an assistant reply; a traced agentic conversation satisfies none of
+    that by construction, so the structured rendering is checked before it is used.
+    """
+    roles = [message.get("role") for message in messages if message.get("role") in {"user", "assistant"}]
+    if not roles or roles[0] != "user" or roles[-1] != "assistant":
+        return False
+    if any(left == right for left, right in pairwise(roles)):
+        return False
+    return all(
+        isinstance(message.get("content"), str) and message["content"].strip()
+        for message in messages
+        if message.get("role") == "user"
+    )
+
+
 def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
     """Build a row-to-structured-chat transform for one repository."""
 
@@ -1216,7 +1236,7 @@ def row_to_chat_doc(dataset: PenfeverRollout) -> Callable[[dict], list[dict]]:
                 # The decode puts the served prompt in the head the export left empty.
                 recovered_conversations, tools = recovered
                 converted = opencode_protocol_messages(recovered_conversations, tools)
-                if converted is not None:
+                if converted is not None and is_training_record(converted[0]):
                     messages, metadata = converted
                     recovered = converted
                 else:
@@ -1345,7 +1365,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
         # `prompt_token_ids`, so the head is substituted and the calls are fenced where they do not
         # pair with their observations. Only the partitions this changes re-key.
         **{
-            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head-3"
+            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head-4"
             for task_source in (
                 "exp_rpt_nemotron-junit",
                 "inferredbugs-sandboxes-verifier",
@@ -1355,7 +1375,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
                 "exp_rpt_stack-junit-v6",
             )
         },
-        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-3",
+        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-4",
     }
 )
 
