@@ -14,7 +14,7 @@ from postgresql_utils import (
 
 
 class ReferenceExecutionError(RuntimeError):
-    """The result comparator could not execute the reference SQL."""
+    """Database setup, availability or reference execution prevented evaluation."""
 
 
 def _comparison_value(value):

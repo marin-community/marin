@@ -48,7 +48,7 @@ def test_result_comparison(comparator, candidate, reference, expected):
 
 @pytest.mark.parametrize("reference", [(None, True, False), (None, False, True), (None, False, False)])
 def test_reference_execution_failure_is_not_a_candidate_score(comparator, reference):
-    with pytest.raises(comparator.ReferenceExecutionError, match="reference SQL"):
+    with pytest.raises(comparator.ReferenceExecutionError):
         comparator.ex_base([([(1,)], False, False)], [reference], "test", None)
 
 

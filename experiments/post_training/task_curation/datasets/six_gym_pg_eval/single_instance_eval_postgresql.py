@@ -38,6 +38,9 @@ from postgresql_utils import (
 )
 from psycopg2 import OperationalError
 
+INFRASTRUCTURE_STATUS = "infra_error"
+TEST_RESULT = "__test_case_result__"
+
 
 def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
     """
@@ -71,11 +74,11 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
         exec(
             "from datetime import date\n"
             + test_code
-            + "\n__test_case_result__ = test_case(pred_sqls, sol_sqls, db_name, conn)",
+            + f"\n{TEST_RESULT} = test_case(pred_sqls, sol_sqls, db_name, conn)",
             global_env,
             local_env,
         )
-        if local_env["__test_case_result__"] is False:
+        if local_env[TEST_RESULT] is False:
             raise AssertionError("Test case returned false")
         logger.info("Test case passed.")
         test_passed = True
@@ -214,9 +217,8 @@ def evaluate_instance(data, args, logger):
         logger.error(f"Missing required fields: {', '.join(missing_fields)}")
         return {
             "instance_id": instance_id,
-            "status": "failed",
+            "status": INFRASTRUCTURE_STATUS,
             "error_message": f"Missing fields: {', '.join(missing_fields)}",
-            "infrastructure_error": True,
             "total_test_cases": len(data.get("test_cases", [])),
             "passed_test_cases": 0,
             "failed_test_cases": [],
@@ -255,9 +257,8 @@ def evaluate_instance(data, args, logger):
             if attempt == max_retries - 1:
                 return {
                     "instance_id": instance_id,
-                    "status": "failed",
+                    "status": INFRASTRUCTURE_STATUS,
                     "error_message": f"Failed to get database connection after {max_retries} attempts",
-                    "infrastructure_error": True,
                     "total_test_cases": total_test_cases,
                     "passed_test_cases": 0,
                     "failed_test_cases": [],
@@ -317,9 +318,8 @@ def evaluate_instance(data, args, logger):
         logger.error(traceback.format_exc())
         return {
             "instance_id": instance_id,
-            "status": "failed",
+            "status": INFRASTRUCTURE_STATUS,
             "error_message": f"Unexpected error: {type(e).__name__}",
-            "infrastructure_error": True,
             "total_test_cases": total_test_cases,
             "passed_test_cases": 0,
             "failed_test_cases": [],
