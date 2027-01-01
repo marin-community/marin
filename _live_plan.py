@@ -14,6 +14,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from datetime import UTC, datetime
+
 import click
 import fsspec
 
@@ -67,23 +69,30 @@ def read_plan(db_path: Path, source_ids: list[str]) -> list[dict]:
                 (source_id,),
             ).fetchall()
         ]
+        status = registry["status"]
         commit = next((receipt for receipt in receipts if receipt["stage"] == "commit_db"), None)
-        if commit is None:
-            raise click.ClickException(f"{source_id} has no valid commit_db receipt")
-        output_ref = json.loads(commit["output_ref"])
+        promotion = None
+        if status == "Available":
+            if commit is None:
+                raise click.ClickException(f"{source_id} has no valid commit_db receipt")
+            output_ref = json.loads(commit["output_ref"])
+            promotion = {
+                "commit_receipt_id": commit["receipt_id"],
+                "final_task_count": output_ref["final_task_count"],
+                "final_tasks_uri": output_ref["final_tasks_uri"],
+                "final_tasks_sha256": output_ref["final_tasks_sha256"],
+                "main_commit_sha": output_ref.get("main_commit_sha"),
+                "worker_commit_sha": output_ref.get("worker_commit_sha"),
+            }
+        elif status != "Excluded":
+            raise click.ClickException(f"{source_id} has unsupported status {status!r}")
         plan.append(
             {
                 "source_id": source_id,
                 "registry": registry,
                 "receipts": receipts,
-                "promotion": {
-                    "commit_receipt_id": commit["receipt_id"],
-                    "final_task_count": output_ref["final_task_count"],
-                    "final_tasks_uri": output_ref["final_tasks_uri"],
-                    "final_tasks_sha256": output_ref["final_tasks_sha256"],
-                    "main_commit_sha": output_ref.get("main_commit_sha"),
-                    "worker_commit_sha": output_ref.get("worker_commit_sha"),
-                },
+                "promotion": promotion,
+                "promoted_at": registry.get("updated_at") or datetime.now(UTC).isoformat(),
             }
         )
     return plan
