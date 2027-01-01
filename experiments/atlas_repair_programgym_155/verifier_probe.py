@@ -11,18 +11,18 @@ import sys
 sys.path.insert(0, ".")
 
 import fsspec
-
-from experiments.post_training.atlas_v2.db import LocalAtlasDb
-from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, TaskSpec
-from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
-from experiments.post_training.atlas_v2.models import StageName
-from experiments.post_training.atlas_v2.stages.convert import CONVERT_LEASE_TTL  # noqa: F401
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import Command
-from taskcompendium.models import GraderMachine, TaskSpec as TaskCompendiumSpec
+from taskcompendium.models import GraderMachine
+from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.models import Controls
+
+from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
+from experiments.post_training.atlas_v2.db import LocalAtlasDb
+from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, StageName, TaskSpec
+from experiments.post_training.atlas_v2.stages.convert import CONVERT_LEASE_TTL  # noqa: F401
 
 BASE = "s3://marin-us-east-02a/marin/scratch/atlas-manager/repair-programgym-155"
 RUN = "run21-shard"
@@ -69,7 +69,13 @@ def main() -> None:
             print("SCRIPT_HEAD", text[:1200], flush=True)
             print("SCRIPT_LINES", len(text.splitlines()), flush=True)
             inspect = await machine.run(
-                Command(("sh", "-c", "wc -l /tests/programgym-verifier-setup.sh; wc -c /tests/programgym-verifier-setup.sh; head -c 400 /tests/programgym-verifier-setup.sh; ls -l /tests | head -20"))
+                Command(
+                    (
+                        "sh",
+                        "-c",
+                        "wc -l /tests/programgym-verifier-setup.sh; wc -c /tests/programgym-verifier-setup.sh; head -c 400 /tests/programgym-verifier-setup.sh; ls -l /tests | head -20",
+                    )
+                )
             )
             print("INSPECT", inspect.stdout.decode(errors="replace"), flush=True)
             result = await machine.run(Command(("sh", "-eux", "/tests/programgym-verifier-setup.sh"), cwd="/"))
@@ -80,7 +86,9 @@ def main() -> None:
             await machine.close()
 
     asyncio.run(run())
-    print("PROBE_DONE", json.dumps({"task": row.task_id, "scripts": [r.path for r in spec.resources.verifier]}), flush=True)
+    print(
+        "PROBE_DONE", json.dumps({"task": row.task_id, "scripts": [r.path for r in spec.resources.verifier]}), flush=True
+    )
 
 
 if __name__ == "__main__":

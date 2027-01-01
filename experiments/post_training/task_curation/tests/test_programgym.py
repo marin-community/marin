@@ -106,6 +106,7 @@ def test_convert_lowers_the_pinned_package_offline_onto_its_base_image():
     assert placement.environment.docker_image == BASE
     assert placement.environment.docker_build is None
     assert placement.environment.setup_commands[0] == programgym.V_FOVERLAY_SETUP
+    assert placement.environment.setup_commands[-1] == programgym.V_WORKSPACE_WRITABLE
     assert (placement.environment.cpus, placement.environment.memory_mb) == (8, 16384)
     assert {resource.path for resource in task.resources.verifier} >= {
         programgym.VERIFIER_OVERLAY_ARCHIVE,

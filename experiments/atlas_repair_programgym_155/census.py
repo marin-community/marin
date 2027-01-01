@@ -82,7 +82,9 @@ def package_facts(directory: Path) -> dict[str, Any]:
         "name": directory.name,
         "schema_version": raw.get("version", raw.get("schema_version")),
         "network_keys": network_keys(raw),
-        "agent": {key: value for key, value in (raw.get("agent") or {}).items() if key in ("network_mode", "timeout_sec")},
+        "agent": {
+            key: value for key, value in (raw.get("agent") or {}).items() if key in ("network_mode", "timeout_sec")
+        },
         "environment_network_mode": environment.get("network_mode"),
         "environment_allow_internet": environment.get("allow_internet"),
         "verifier_network_mode": (raw.get("verifier") or {}).get("network_mode"),
@@ -157,9 +159,7 @@ def _summarize(rows: list[dict[str, Any]], repo_files: list[dict[str, Any]]) -> 
         "tests_dockerfile": dict(collections.Counter(row["tests_dockerfile"] for row in rows)),
         "verifier_mode": dict(collections.Counter(row["verifier_mode"] for row in rows)),
         "sizes": dict(
-            collections.Counter(
-                json.dumps([row["cpus"], row["memory_mb"], row["storage_mb"]]) for row in rows
-            )
+            collections.Counter(json.dumps([row["cpus"], row["memory_mb"], row["storage_mb"]]) for row in rows)
         ),
         "repo_files": len(repo_files),
         "repo_bytes": sum(int(file.get("size") or 0) for file in repo_files),
@@ -180,7 +180,7 @@ def main() -> None:
             {"path": entry.path, "size": getattr(entry, "size", None)}
             for entry in api.list_repo_tree(REPO, repo_type="dataset", revision=REVISION)
         ]
-    except Exception as error:  # noqa: BLE001 - the listing is context, not the measurement
+    except Exception as error:
         print(f"REPO_LISTING_FAILED {type(error).__name__}: {error}"[:300], flush=True)
         repo_files = []
     print(f"REPO_FILES {len(repo_files)} bytes={sum(int(file['size'] or 0) for file in repo_files)}", flush=True)
@@ -201,7 +201,7 @@ def main() -> None:
     for index, directory in enumerate(directories):
         try:
             row = package_facts(directory)
-        except Exception as error:  # noqa: BLE001 - the parse failure class is the finding
+        except Exception as error:
             row = {"name": directory.name, "parse_error": f"{type(error).__name__}: {error}"[:300]}
             print(f"PARSE_FAILURE {row['parse_error']}", flush=True)
         rows.append(row)

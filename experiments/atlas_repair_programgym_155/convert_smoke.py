@@ -77,7 +77,9 @@ def sample_directories(root: Path) -> tuple[list[Path], dict[str, int]]:
         base = next(line.split()[1] for line in text.splitlines() if line.strip().upper().startswith("FROM "))
         bases[base].append(directory)
     compose = {
-        directory for directory in directories if any((directory / "environment" / name).is_file() for name in COMPOSE_NAMES)
+        directory
+        for directory in directories
+        if any((directory / "environment" / name).is_file() for name in COMPOSE_NAMES)
     }
     sample: list[Path] = []
     for items in bases.values():
@@ -114,7 +116,7 @@ def main() -> None:
         package = root / directory.name
         try:
             results[directory.name] = summarize_result(programgym.convert(row_for(package), ConversionContext({}, None)))
-        except Exception as error:  # noqa: BLE001 - the exception class is the finding
+        except Exception as error:
             results[directory.name] = {"outcome": "raised", "detail": f"{type(error).__name__}: {error}"[:400]}
         print(f"CONVERT {directory.name} {json.dumps(results[directory.name], sort_keys=True)}", flush=True)
 

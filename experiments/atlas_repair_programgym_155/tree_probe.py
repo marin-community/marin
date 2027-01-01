@@ -9,7 +9,7 @@ import time
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 
-from huggingface_hub import HfApi, hf_hub_download  # noqa: E402
+from huggingface_hub import HfApi, hf_hub_download
 
 REPO = "ProgramGym/programgym-1648"
 REVISION = "f5316a06083461745124f8e12b290b4733356402"
@@ -36,7 +36,9 @@ for name, (count, size) in sorted(groups.items(), key=lambda item: -item[1][1])[
 for entry in sorted(entries, key=lambda item: -(item.size or 0))[:10]:
     print(f"BIG {entry.path} bytes={entry.size}", flush=True)
 
-probe = next(entry for entry in sorted(entries, key=lambda item: -(item.size or 0)) if 1_000_000 < (entry.size or 0) < 50_000_000)
+probe = next(
+    entry for entry in sorted(entries, key=lambda item: -(item.size or 0)) if 1_000_000 < (entry.size or 0) < 50_000_000
+)
 started = time.time()
 path = hf_hub_download(REPO, probe.path, repo_type="dataset", revision=REVISION, local_dir="/tmp/tree-probe")
 print(f"FETCHED {probe.path} bytes={probe.size} in {round(time.time() - started)}s -> {path}", flush=True)

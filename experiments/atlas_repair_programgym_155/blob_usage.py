@@ -10,7 +10,7 @@ from collections import Counter
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 
-from huggingface_hub import HfApi, hf_hub_download  # noqa: E402
+from huggingface_hub import HfApi, hf_hub_download
 
 REPO = "ProgramGym/programgym-1648"
 REVISION = "f5316a06083461745124f8e12b290b4733356402"
@@ -34,7 +34,13 @@ for path in dockerfiles:
         keyword = stripped.split(" ", 1)[0].upper() if stripped else ""
         if keyword in {"ADD", "COPY", "RUN"}:
             keywords[f"{keyword} {stripped[len(keyword):].strip()[:60]}"] += 1
-        for artifact in ("programgym-go.tar.gz", "programgym-gcc13.tar.gz", "executable", "download.sh", "workspace.tar.gz"):
+        for artifact in (
+            "programgym-go.tar.gz",
+            "programgym-gcc13.tar.gz",
+            "executable",
+            "download.sh",
+            "workspace.tar.gz",
+        ):
             if artifact in stripped:
                 references[f"{keyword} {artifact}"] += 1
     if len(samples) < 3 or "ADD" in text:

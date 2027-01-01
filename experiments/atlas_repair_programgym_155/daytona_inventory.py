@@ -13,8 +13,8 @@ import collections
 import json
 
 from daytona import AsyncDaytona, DaytonaConfig
-from shellbox.backends.daytona.snapshot import list_snapshots
 from rigging.secrets import require_secret
+from shellbox.backends.daytona.snapshot import list_snapshots
 
 
 async def main() -> None:

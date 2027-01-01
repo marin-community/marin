@@ -9,13 +9,11 @@ from pathlib import Path
 
 from huggingface_hub import snapshot_download
 from taskcompendium.importers.harbor.config import HarborTaskConfig
-from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
 from experiments.post_training.task_curation.datasets import programgym
-from experiments.post_training.task_curation.datasets.programgym import lower_offline
 from experiments.post_training.task_curation.harbor_packages import package_archive
 
 REPO = "ProgramGym/programgym-1648"

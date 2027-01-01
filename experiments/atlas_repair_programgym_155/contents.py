@@ -13,7 +13,6 @@ package-manager lines, and every instruction's own words.
 
 import collections
 import json
-import re
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
@@ -88,9 +87,11 @@ def package_facts(directory: Path) -> dict:
         "environment_dockerfile_args": arg_lines(read(environment / "Dockerfile")),
         "environment_dockerfile_hits": command_hits(read(environment / "Dockerfile")),
         "compose": [name for name in COMPOSE_NAMES if (environment / name).is_file()],
-        "test_files": sorted(path.relative_to(tests).as_posix() for path in tests.rglob("*") if path.is_file())
-        if tests.is_dir()
-        else [],
+        "test_files": (
+            sorted(path.relative_to(tests).as_posix() for path in tests.rglob("*") if path.is_file())
+            if tests.is_dir()
+            else []
+        ),
     }
 
 
@@ -119,16 +120,16 @@ def summarize(rows: list[dict]) -> dict:
         "test_sh_network_commands": dict(hits),
         "packages_with_network_tests": sum(1 for row in rows if row["test_sh_hits"]),
         "packages_with_network_test_image": sum(1 for row in rows if row["tests_dockerfile_hits"]),
-        "packages_with_network_environment_image": sum(
-            1 for row in rows if row["environment_dockerfile_hits"]
-        ),
+        "packages_with_network_environment_image": sum(1 for row in rows if row["environment_dockerfile_hits"]),
         "test_files": keyed(collections.Counter(tuple(row["test_files"]) for row in rows)),
         "tests_dockerfile_args": keyed(tests_args),
         "environment_dockerfile_args": keyed(environment_args),
         "programgym_args_with_default": dict(arg_with_default),
         "programgym_args_without_default": dict(arg_without_default),
         "test_sh_line_counts": keyed(
-            collections.Counter("0" if row["test_sh_lines"] == 0 else str(row["test_sh_lines"] // 10 * 10) for row in rows)
+            collections.Counter(
+                "0" if row["test_sh_lines"] == 0 else str(row["test_sh_lines"] // 10 * 10) for row in rows
+            )
         ),
     }
 
@@ -156,7 +157,7 @@ def main() -> None:
     for index, directory in enumerate(directories):
         try:
             rows.append(package_facts(directory))
-        except Exception as error:  # noqa: BLE001 - the failure class is the finding
+        except Exception as error:
             print(f"FAILURE {directory.name} {type(error).__name__}: {error}"[:300], flush=True)
         if index % 400 == 0:
             print(f"READ {index}/{len(directories)}", flush=True)
