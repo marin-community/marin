@@ -211,10 +211,11 @@ class ShellboxConfig(BaseModel):
         self, read_secret: Callable[[str], str] = require_secret, *, cleanup_timeout: float | None = None
     ) -> ShellboxContext:
         """Build a worker context without reading provider credentials or starting a machine."""
-        return ShellboxContext(
-            (backend.factory(settings, read_secret) for backend, settings in self._configured_backends()),
-            cleanup_timeout=cleanup_timeout,
-        )
+        return ShellboxContext(self.factories(read_secret), cleanup_timeout=cleanup_timeout)
+
+    def factories(self, read_secret: Callable[[str], str] = require_secret) -> Iterator[MachineFactory]:
+        """Build the ordered factories for deployments that manage their own leases."""
+        return (backend.factory(settings, read_secret) for backend, settings in self._configured_backends())
 
     def credentials(self) -> tuple[str, ...]:
         """Return the secret names the worker can read during allocation."""

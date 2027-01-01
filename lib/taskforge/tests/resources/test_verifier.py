@@ -466,6 +466,23 @@ async def test_machine_pool_reuses_a_clean_workspace() -> None:
     assert all(machine.closed for machine in factory.machines)
 
 
+async def test_daytona_pool_leases_once_and_retires_without_reset() -> None:
+    class DaytonaFactory(CountedFactory):
+        backend = Backend.DAYTONA
+
+    factory = DaytonaFactory()
+    context = ShellboxContext((MachinePool(factory, 1),))
+    request = machine_spec(requirements(image=None), machine_runtime())
+    async with context.allocate_machine(request) as first:
+        assert len(factory.machines) == 1
+        assert (await first.run(Command(("touch", "/workspace/leftover")))).exit_code == 0
+    assert factory.machines[0].closed
+    async with context.allocate_machine(request) as second:
+        assert len(factory.machines) == 2
+        assert (await second.run(Command(("test", "!", "-e", "/workspace/leftover")))).exit_code == 0
+    assert factory.machines[1].closed
+
+
 async def test_machine_pool_leases_a_fresh_guest_when_its_fingerprint_command_cannot_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

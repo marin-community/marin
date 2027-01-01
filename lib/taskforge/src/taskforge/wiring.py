@@ -25,8 +25,6 @@ from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
-from shellbox.backends.iris.machine import IrisMachineFactory
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
@@ -493,13 +491,32 @@ def model_admissions(policy: Policy) -> dict[str, ModelAdmission]:
     return {model: ModelAdmission(slots, metrics) for model, (slots, metrics) in limits.items()}
 
 
+def sandbox_deployment(policy: Policy) -> ShellboxConfig:
+    """Use the selected sandbox provider for both pooled and fresh machines."""
+    credential = policy.setting("sandbox.daytona_api_key_env", str)
+    options: dict[str, object]
+    if credential:
+        primary = Backend.DAYTONA
+        options = {"api_key_env": credential, "image_build": "declarative"}
+    else:
+        primary = Backend.IRIS
+        options = {"scheduling_timeout": SANDBOX_SCHEDULING_TIMEOUT}
+    return ShellboxConfig(
+        order=(primary, Backend.SHELLSIM),
+        options={
+            primary: options,
+            Backend.SHELLSIM: {"output": policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024},
+        },
+    )
+
+
 @asynccontextmanager
 async def pooled_machines(
     policy: Policy, capacity: int, *, report_statistics: Callable[[MachinePoolStatistics], None] | None = None
 ) -> AsyncIterator[ShellboxContext]:
-    """Share an Iris pool and Shellbox deployment across workpieces in a driver."""
-    pool = MachinePool(IrisMachineFactory(scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT), capacity)
-    shellsim = ShellSimMachineFactory(output=policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024)
+    """Share the selected sandbox pool across workpieces in a driver."""
+    primary, shellsim = sandbox_deployment(policy).factories()
+    pool = MachinePool(primary, capacity)
     try:
         async with AsyncExitStack() as owned:
             owned.push_async_callback(pool.close)
@@ -537,13 +554,7 @@ async def runtime(
     }
     # The wrapper owns both busy retries and empty-pool waits under one deadline.
     provider_fields.update(max_attempts=1, hold_timeout=0)
-    deployment = ShellboxConfig(
-        order=(Backend.IRIS, Backend.SHELLSIM),
-        options={
-            Backend.IRIS: {"scheduling_timeout": SANDBOX_SCHEDULING_TIMEOUT},
-            Backend.SHELLSIM: {"output": policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024},
-        },
-    )
+    deployment = sandbox_deployment(policy)
     headers = {"x-api-key": parallel_api_key}
     hosted_judge = bool(policy.setting(HOSTED_JUDGE_URL, str))
     async with AsyncExitStack() as owned:

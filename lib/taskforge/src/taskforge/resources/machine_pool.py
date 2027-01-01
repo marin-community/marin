@@ -177,7 +177,8 @@ class MachinePool(MachineFactory):
             machine = await self._factory.create(spec)
             self._created += 1
             baseline = None
-            if spec.workdir != "/":
+            # Daytona cannot reset a running sandbox. Retain its permit until close, then start fresh.
+            if spec.workdir != "/" and self.backend is not Backend.DAYTONA:
                 pristine = None
                 try:
                     pristine = await self._fingerprint(machine, spec.workdir)

@@ -20,6 +20,7 @@
   "budget.max_modify_rounds": 2,
   "tools.output_chars": 20000,
   "sandbox.memory_mb": 8192,
+  "sandbox.daytona_api_key_env": "",
   "sandbox.output_budget_mb": 1024,
   "sandbox.replay_archive_mb": 512,
   "sandbox.source_images": [],
