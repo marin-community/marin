@@ -6,7 +6,6 @@ layers and either sliding-window attention or KDA on the local layers."""
 
 import functools
 import math
-from dataclasses import replace
 from pathlib import Path
 
 import equinox as eqx
@@ -108,6 +107,7 @@ def _randomize_queries(model: Transformer, key: jax.Array) -> Transformer:
     return jax.tree_util.tree_unflatten(treedef, new_leaves)
 
 
+@eqx.filter_jit
 def _depth_attention(sources: list[jax.Array], query: jax.Array, eps: float) -> jax.Array:
     """softmax_s(q . rms_norm(x_s)) weighted sum of the sources (paper eq., parameter-free key norm)."""
     stacked = jnp.stack([s.astype(jnp.float32) for s in sources])  # [N, B, S, D]
@@ -116,6 +116,7 @@ def _depth_attention(sources: list[jax.Array], query: jax.Array, eps: float) -> 
     return jnp.einsum("nbs,nbsd->bsd", weights, stacked).astype(sources[0].dtype)
 
 
+@eqx.filter_jit
 def _sliced_layers(model: Transformer) -> list:
     """Every layer in layer order, sliced out of its stack."""
     by_index = {}
@@ -151,18 +152,6 @@ def _reference_hidden(model: Transformer, tokens: jax.Array) -> jax.Array:
     return model.final_gated_norm(model.final_norm(hidden))
 
 
-@eqx.filter_jit
-@eqx.filter_value_and_grad
-def _model_loss(model: Transformer, tokens: jax.Array, cotangent: jax.Array) -> jax.Array:
-    return jnp.sum(model(tokens)[0].astype(jnp.float32) * cotangent)
-
-
-@eqx.filter_jit
-@eqx.filter_value_and_grad
-def _reference_loss(model: Transformer, tokens: jax.Array, cotangent: jax.Array) -> jax.Array:
-    return jnp.sum(_reference_hidden(model, tokens).astype(jnp.float32) * cotangent)
-
-
 def _assert_matches_reference(model: Transformer, mesh: Mesh) -> None:
     """Loss and every gradient of the model match the straight-line reference, and the AttnRes queries,
     Inkling weights and KDA mixer weights all receive gradient."""
@@ -172,16 +161,22 @@ def _assert_matches_reference(model: Transformer, mesh: Mesh) -> None:
         tokens = jax.random.randint(jax.random.key(2), (_BATCH, _SEQ), 0, cfg.vocab_size)
         cotangent = jax.random.normal(jax.random.key(3), (_BATCH, _SEQ, cfg.hidden_dim), jnp.float32)
 
-        loss, grads = _model_loss(model, tokens, cotangent)
+        def model_loss(m):
+            return jnp.sum(m(tokens)[0].astype(jnp.float32) * cotangent)
 
-        # Only the production backward uses remat_attention. Give the straight-line
-        # reference the same static tree for both settings, retaining the actual weights.
-        ref_model = model
-        if cfg.attn_res_remat_attention:
-            reference_cfg = replace(cfg, attn_res_remat_attention=False)
-            template = eqx.filter_eval_shape(Transformer.init, reference_cfg, key=jax.random.key(0))
-            ref_model = jax.tree.unflatten(jax.tree.structure(template), jax.tree.leaves(model))
-        ref_loss, ref_grads = _reference_loss(ref_model, tokens, cotangent)
+        def reference_loss(m):
+            return jnp.sum(_reference_hidden(m, tokens).astype(jnp.float32) * cotangent)
+
+        def loss_and_grads(loss_fn):
+            # The CPU worker reuses the compiled attention and MLP branches
+            # in both loops. Keep the full loss JIT on accelerators.
+            compute = eqx.filter_value_and_grad(loss_fn)
+            if jax.default_backend() != "cpu":
+                compute = eqx.filter_jit(compute)
+            return compute(model)
+
+        loss, grads = loss_and_grads(model_loss)
+        ref_loss, ref_grads = loss_and_grads(reference_loss)
 
     # The loss sums B*S*D terms of either sign, so it can nearly cancel; bound its error per term.
     np.testing.assert_allclose(loss, ref_loss, rtol=1e-5, atol=1e-7 * cotangent.size)
@@ -243,11 +238,11 @@ def _check_mla(cfg: GrugModelConfig):
         patch.setattr(model_module, "chunk_kda", functools.partial(chunk_kda, matmul_dtype=jnp.float32))
         with jax.set_mesh(mesh), fast_cpu_compile():
             model = Transformer.init(cfg, key=jax.random.key(0))
-        if cfg.local_mixer == LocalMixer.KDA:
-            # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
-            layers = _sliced_layers(jax.device_get(model))
-            expected_kda = [i % 2 == 0 and i != cfg.num_layers - 1 for i in range(cfg.num_layers)]
-            assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
+            if cfg.local_mixer == LocalMixer.KDA:
+                # global_every=2: the even layers (and the last) are MLA softmax attention, the rest KDA.
+                layers = _sliced_layers(model)
+                expected_kda = [i % 2 == 0 and i != cfg.num_layers - 1 for i in range(cfg.num_layers)]
+                assert [isinstance(layer.attn, KimiDeltaAttention) for layer in layers] == expected_kda
         _assert_matches_reference(model, mesh)
 
 
