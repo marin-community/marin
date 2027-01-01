@@ -5,6 +5,7 @@
 
 from base64 import b64encode
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
@@ -13,6 +14,12 @@ from shellbox.machine import Command, Machine
 from taskcompendium.models import FunctionDefinition, ImageInput, ProviderRequirement
 
 INTERFACE = "office-desktop-v1"
+
+
+class OfficeDesktopState(BaseModel):
+    """X display declared by the task's desktop image."""
+
+    display: Literal[":0", ":99"] = ":99"
 
 
 class Click(BaseModel):
@@ -53,6 +60,7 @@ TOOLS = (
 @dataclass(frozen=True)
 class OfficeDesktopSession:
     machine: Machine
+    display: Literal[":0", ":99"]
 
     async def close(self) -> None:
         """The harness releases the desktop machine."""
@@ -74,7 +82,9 @@ class OfficeDesktopSession:
                 raise ValueError(f"Unknown office desktop operation {name!r}")
         except ValidationError:
             return ToolCallResult("Use the arguments declared for this desktop operation.")
-        output = await self.machine.run(Command(command, env={"DISPLAY": ":99"}, timeout=20, output_limit_bytes=900_000))
+        output = await self.machine.run(
+            Command(command, env={"DISPLAY": self.display}, timeout=20, output_limit_bytes=900_000)
+        )
         if output.exit_code != 0 or output.stdout_truncated:
             raise RuntimeError(f"Office desktop operation {name!r} failed: {output.reason}")
         if name != "screenshot":
@@ -92,4 +102,5 @@ class OfficeDesktopProvider:
     async def open(self, context: ToolContext) -> OfficeDesktopSession:
         if context.machine is None:
             raise ValueError("Office desktop tools require a task machine")
-        return OfficeDesktopSession(context.machine)
+        state = OfficeDesktopState.model_validate(context.requirement.initial_state or {})
+        return OfficeDesktopSession(context.machine, state.display)
