@@ -386,6 +386,7 @@ def build_config(
         ),
         QualityProfile.MRCR: partial(check_grader_draft, profile=QualityProfile.MRCR),
         QualityProfile.LIVECODEBENCH: partial(check_grader_draft, profile=QualityProfile.LIVECODEBENCH),
+        QualityProfile.LONGBENCH: partial(check_grader_draft, profile=QualityProfile.LONGBENCH),
         QualityProfile.RESEARCH_CHECKLIST: partial(
             check_grader_draft, profile=QualityProfile.RESEARCH_CHECKLIST, prepare=prepare_research_draft
         ),

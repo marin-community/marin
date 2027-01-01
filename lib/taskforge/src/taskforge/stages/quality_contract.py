@@ -527,6 +527,12 @@ def grader_contract_findings(
             findings.extend(ifbench_content_findings(task, spec))
             if prepare_ifbench_draft(task) != task:
                 findings.append(QualityFinding("ifbench_checker_options_disagree_with_prompt", "grader.parameters"))
+    if profile is QualityProfile.LONGBENCH:
+        grader = task.grader
+        if not isinstance(grader, VerifyitGrader) or grader.mode != "mcq":
+            findings.append(QualityFinding("longbench_requires_mcq", "grader"))
+        elif grader.placement is not None:
+            findings.append(QualityFinding("longbench_requires_in_process_mcq", "grader.placement"))
     if profile is QualityProfile.LIVECODEBENCH and isinstance(task.grader, VerifyitGrader):
         spec = verifyit_spec(task.grader)
         if not isinstance(spec, StdioSpec) or not (samples := samples_in_prompt(task)):
