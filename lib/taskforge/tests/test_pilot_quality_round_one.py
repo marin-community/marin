@@ -807,7 +807,7 @@ def test_short_answer_canonicalizes_an_alias_list_with_display_ids() -> None:
         ('["Natuna Besar (Q267725)", "Great Natuna Island"]',),
     )
     assert spec.exact_gate_answers == ("Natuna Besar", "Great Natuna Island")
-    assert json.loads(spec.references[0]) == list(spec.exact_gate_answers)
+    assert spec.references == spec.exact_gate_answers
 
 
 def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None:
