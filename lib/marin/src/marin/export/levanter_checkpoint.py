@@ -23,6 +23,7 @@ from levanter.main.export_lm_to_hf import ConvertLmConfig
 from levanter.models.lm_model import LmConfig
 from levanter.trainer import TrainerConfig
 
+from marin.export.hemax_verify import build_export_spec, verify_hf_export_with_hemax
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from marin.training.levanter import _add_default_env_variables
 from marin.training.run_environment import add_run_env_variables, extras_for_resources
@@ -57,12 +58,25 @@ class ConvertCheckpointStepConfig:
     save_tokenizer: bool = True
     use_cpu: bool = False
     discover_latest: bool = False
+    verify_with_hemax: bool = False
+    hemax_binary: str | None = None
 
 
 def convert_checkpoint_to_hf(config: ConvertCheckpointStepConfig) -> None:
     """
     Executor entry point that shells into Levanter's export_lm_to_hf utility.
     """
+    if config.verify_with_hemax and "://" in config.output_path:
+        raise ValueError(
+            "verify_with_hemax requires a local output_path so hemax can audit "
+            f"without copying remote shards; got {config.output_path!r}"
+        )
+    if config.verify_with_hemax and config.upload_to_hf:
+        raise ValueError(
+            "verify_with_hemax cannot be combined with upload_to_hf because export_lm_to_hf "
+            "uploads inside save_pretrained before post-export verification runs; "
+            "export locally with verify_with_hemax=True first, then upload."
+        )
 
     default_launch_config = levanter.infra.cli_helpers.load_config()
 
@@ -99,6 +113,24 @@ def convert_checkpoint_to_hf(config: ConvertCheckpointStepConfig) -> None:
 
     def convert_task():
         export_lm_to_hf.main(convert_config)
+        if config.verify_with_hemax:
+            audit_spec = build_export_spec(
+                config.model,
+                vocab_size=config.override_vocab_size,
+                config_overrides=config.config_overrides,
+            )
+            audit = verify_hf_export_with_hemax(
+                config.output_path,
+                spec=audit_spec,
+                hemax_binary=config.hemax_binary,
+            )
+            logger.info(
+                "hemax export-check passed for %s (%d shards, %d tensors, %d bytes)",
+                audit.directory,
+                audit.shards,
+                audit.tensors,
+                audit.total_bytes,
+            )
 
     if isinstance(config.resources.device, TpuConfig):
         assert config.resources.replicas == 1, "Export currently works on single slices at present."
