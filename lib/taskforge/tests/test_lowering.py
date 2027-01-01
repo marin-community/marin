@@ -59,7 +59,8 @@ def test_authored_linux_packages_follow_shellbox_admission() -> None:
 
 def test_missing_grader_execution_semantics_is_an_authored_contract_error() -> None:
     spec = IfevalSpec((Constraint("punctuation:no_comma"),))
-    grader = verifyit_package(spec, placement=GraderMachine(environment=EnvironmentRequirements())).grader
+    environment = EnvironmentRequirements(docker_image=GRADER_BASE_IMAGE, capabilities=("shell",))
+    grader = verifyit_package(spec, placement=GraderMachine(environment=environment)).grader
     task = arithmetic_task(grader=grader)
     with pytest.raises(InvalidTaskSpec, match=r"grader machine.*placement.environment.command_semantics"):
         lower(task, LoweringSettings(machine_runtime(), rollout_limits()), ShellboxContext())
