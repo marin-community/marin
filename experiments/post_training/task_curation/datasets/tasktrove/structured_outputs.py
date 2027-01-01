@@ -108,7 +108,7 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         resources=ResourceGroups(verifier=package.resources),
         tags=converted.tags,
     )
-    return rewritten_task(task, original=original, reason=REWRITE_REASON)
+    return rewritten_task(task, original=original, reason=REWRITE_REASON, changes=converted.changes)
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -131,7 +131,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-structured_outputs",
                 source=tasktrove_source(CONFIG),
                 convert=TaskTroveConverter(CONFIG, convert_structured_outputs),
-                version="3",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_OUTPUTS_RUBRIC,
                 grader=GRADER_PACKAGES,
