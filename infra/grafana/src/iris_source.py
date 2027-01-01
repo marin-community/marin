@@ -171,6 +171,8 @@ class IrisSource:
             count_batch = cluster not in _IDLE_AND_SCAVENGER_ONLY_PEERS
             held = {entry["band"]: entry.get("amounts", {}) for entry in availability.get("heldByBand", [])}
             for chip_type, raw_total in availability.get("totalAmounts", {}).items():
+                if chip_type == "cpu_millicores":
+                    continue
                 total = int(raw_total)
                 if total <= 0:
                     continue

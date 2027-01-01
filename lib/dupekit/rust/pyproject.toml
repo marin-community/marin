@@ -17,7 +17,7 @@ classifiers = [
 # The arrow crate's `pyarrow` feature converts between arrow-rs and pyarrow at
 # the FFI boundary, so pyarrow must be importable wherever the extension runs.
 dependencies = [
-    "pyarrow>=23.0.0",
+    "pyarrow>=26.0.1",
 ]
 
 [project.urls]
