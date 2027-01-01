@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import override
@@ -11,6 +11,7 @@ from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import TaskSpec, VerifyitGrader
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import Mode
 
 from taskforge.effects.context import Context
 from taskforge.effects.events import event_digest
@@ -56,6 +57,15 @@ async def read_candidate(ctx: Context, args: CandidateArgs, task: TaskSpec) -> C
 def draft_failure(error: Exception, task: TaskSpec | None = None) -> ToolResult:
     message = f"Cannot grade draft: {error}"
     return ToolResult(message, grade_key=digest(("draft", task, message)))
+
+
+def draft_grade_key(request: GradeCandidate, feedback: str) -> str:
+    """Track the inspected files for VerifyIt's workspace-only verifier."""
+    grader = request.spec.task.grader
+    if isinstance(grader, VerifyitGrader) and grader.mode == Mode.WORKSPACE_STATE:
+        workspace_grade = replace(request, candidate=replace(request.candidate, reply=""))
+        return digest((event_digest(workspace_grade), feedback))
+    return event_digest(request)
 
 
 class GradeFeedback(StrEnum):
@@ -133,9 +143,8 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             return ToolResult(content)
         # Equivalent full-credit replies to a machine-free draft add no new grader evidence.
         draft_validated = result.reward == 1 and task.environment_requirements.docker_image is None
-        exact = event_digest(request)
         if self.feedback is GradeFeedback.DRAFT:
             semantic_key = digest((task, content)) if draft_validated else None
-            return ToolResult(content, grade_key=semantic_key, exact_draft_grade_key=exact)
-        evidence = task if draft_validated else exact
+            return ToolResult(content, grade_key=semantic_key, exact_draft_grade_key=draft_grade_key(request, content))
+        evidence = task if draft_validated else event_digest(request)
         return ToolResult(content, grade_key=digest((evidence, content)))

@@ -57,6 +57,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
+from taskforge.harness.tools.grade import draft_grade_key
 from taskforge.llm.policy import LLMPolicy
 from taskforge.lowering import lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
@@ -776,6 +777,16 @@ def workspace_state_submission(workpiece: Workpiece, manifest: bytes) -> Submiss
         }
     )
     return replace(workpiece.submission, task=task)
+
+
+def test_workspace_draft_grade_retains_changes_to_the_inspected_artifact(workpiece: Workpiece) -> None:
+    task = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]').task
+    first = GradeCandidate(rollout_spec(task), Candidate("I wrote the result.", (inline_resource("result", b"first"),)))
+    paraphrase = replace(first, candidate=replace(first.candidate, reply="The result was saved."))
+    edited_file = replace(first, candidate=replace(first.candidate, files=(inline_resource("result", b"second"),)))
+    assert draft_grade_key(first, "File exists.") == draft_grade_key(paraphrase, "File exists.")
+    assert draft_grade_key(first, "File exists.") != draft_grade_key(edited_file, "File exists.")
+    assert draft_grade_key(first, "File exists.") != draft_grade_key(first, "File is missing.")
 
 
 def test_workspace_author_preflight_checks_manifest_against_private_resources(workpiece: Workpiece) -> None:
