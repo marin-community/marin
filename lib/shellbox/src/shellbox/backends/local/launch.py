@@ -72,7 +72,7 @@ def execute_in_namespaces(configuration_fd: int) -> None:
         # PID namespace, so neither its pre-exec state nor control FDs are visible.
         child = os.fork()
         if child == 0:
-            drop_privileges(config["account"])
+            drop_privileges(config["account"], keep_capabilities=bool(config.get("keep_capabilities")))
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
             os.execvpe(
@@ -91,7 +91,9 @@ def execute_in_namespaces(configuration_fd: int) -> None:
     sys.exit(code if code >= 0 else 128 - code)
 
 
-def drop_privileges(account: list[int] | None) -> None:
+def drop_privileges(account: list[int] | None, keep_capabilities: bool = False) -> None:
+    if keep_capabilities and account is None:
+        return
     libc = ctypes.CDLL(None, use_errno=True)
     # The bounding set must be dropped while the namespace still grants
     # CAP_SETPCAP. no_new_privs also prevents setuid and file-capability gains.

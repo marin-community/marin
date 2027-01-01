@@ -1118,8 +1118,8 @@ class LocalMachine(ProcessMachine):
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, *ROOT_IMAGE_USERS):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
+            # Local prepared images run every command as the namespace's root user; a package's
+            # non-root USER name has no uid mapping in the single-id user namespace.
             account = None
         else:
             selected = _command_account(command.user)
@@ -1134,6 +1134,7 @@ class LocalMachine(ProcessMachine):
             "argv": command.argv,
             "environment": environment,
             "cgroup": None,
+            "keep_capabilities": self.image is not None and account is None,
         }
         if any("\0" in argument for argument in (*command.argv, *environment, *environment.values())):
             raise ValueError("Sandbox arguments cannot contain NUL bytes")
@@ -1450,7 +1451,8 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             if isinstance(source, HostImage | PackageSpec):
                 _command_account(user)
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
-            elif user in ROOT_IMAGE_USERS:
+            else:
+                # Prepared images ignore a non-root USER and run as the namespace root.
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec,
