@@ -12,6 +12,7 @@ import haliax as hax
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.field_dtype_overrides import hf_load_dtype
+from levanter.model_loading import resolve_hf_checkpoint
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.utils.jax_utils import use_cpu_device
 
@@ -21,6 +22,13 @@ class ModelInitContext:
     model: LmConfig
     converter: HfLmCheckpointConverter | None
     use_hf_model_config: bool
+
+
+def resolve_hf_source(converter: HfLmCheckpointConverter) -> HfLmCheckpointConverter:
+    """Bind architecture, weights and generation settings to one cached snapshot."""
+    if converter.reference_checkpoint is None:
+        raise ValueError("HF initialization requires a reference checkpoint.")
+    return converter.replaced(reference_checkpoint=resolve_hf_checkpoint(str(converter.reference_checkpoint)))
 
 
 def prepare_model_init_context(
@@ -38,6 +46,8 @@ def prepare_model_init_context(
     ref = initialize_from_hf if isinstance(initialize_from_hf, str) else None
     converter = model.hf_checkpoint_converter_for_source(ref, tokenizer, check_tokenizer=bool(initialize_from_hf))
     if initialize_from_hf and use_hf_model_config:
+        if model.owns_parameter_placement:
+            converter = resolve_hf_source(converter)
         model = model.with_hf_architecture(converter)
 
     return ModelInitContext(model=model, converter=converter, use_hf_model_config=use_hf_model_config)
