@@ -580,9 +580,10 @@ class ActorConfig:
     the actor. Use >1 for actors that need to handle concurrent calls, e.g.
     coordinators that block while workers call back.
 
-    `max_restarts` overrides the backend default for automatic actor restarts.
-    Set to 0 for actors that must NOT auto-restart on preemption because they
-    require remote initialization beyond __init__.
+    `max_restarts` overrides the backend default for actor restarts after
+    preemption. Iris applies this per-task limit in `BUILDING` and `RUNNING`.
+    Iris retries preempted `ASSIGNED` tasks even when the limit is 0.
+    Use 0 when the actor requires remote initialization beyond __init__.
 
     `max_task_retries` controls how many times a failed task (or actor
     initialisation) is retried before being marked as permanently failed.
@@ -664,7 +665,6 @@ def create_environment(
     default_env_vars = {
         "HF_DATASETS_TRUST_REMOTE_CODE": "1",
         "TOKENIZERS_PARALLELISM": "false",
-        "MARIN_CI_DISABLE_RUNTIME_ENVS": os.getenv("MARIN_CI_DISABLE_RUNTIME_ENVS"),
     }
 
     merged_env_vars = {k: v for k, v in {**default_env_vars, **(env_vars or {})}.items() if v is not None}
