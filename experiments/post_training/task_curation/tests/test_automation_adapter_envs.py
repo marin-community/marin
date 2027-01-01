@@ -27,6 +27,7 @@ from experiments.post_training.task_curation.environment_files import (
     decode_environment_payload,
     environment_file_resources,
     parse_environment_files,
+    with_environment_resources,
     workspace_resource_path,
 )
 from experiments.post_training.task_curation.scripts.repair_automation_adapter_envs_release import (
@@ -71,10 +72,12 @@ def _task() -> TaskSpec:
 def test_inline_environment_files_resolve_under_the_task_working_directory():
     task = apply_inline_environment_files(
         _task(),
-        {
-            "inputs/apps.py": "print('apps')\n",
-            "inputs/world.json": '{"deals": []}',
-        },
+        json.dumps(
+            {
+                "inputs/apps.py": "print('apps')\n",
+                "inputs/world.json": '{"deals": []}',
+            }
+        ),
     )
 
     worker = {resource.path: resource for resource in task.resources.worker}
@@ -109,12 +112,17 @@ def test_environment_files_reject_duplicate_destinations_and_directory_collision
 
 
 def test_existing_environment_resources_are_idempotent_and_conflicts_raise():
-    task = apply_inline_environment_files(_task(), {"inputs/apps.py": "print(1)\n"})
-    again = apply_inline_environment_files(task, {"inputs/apps.py": "print(1)\n"})
+    payload = json.dumps({"inputs/apps.py": "print(1)\n"})
+    task = apply_inline_environment_files(_task(), payload)
+    again = apply_inline_environment_files(task, payload)
     assert again.resources.worker == task.resources.worker
     assert [resource.path for resource in again.resources.worker] == ["workspace/inputs/apps.py"]
     with pytest.raises(ValueError, match="conflicts"):
-        apply_inline_environment_files(task, {"inputs/apps.py": "print(2)\n"})
+        apply_inline_environment_files(task, json.dumps({"inputs/apps.py": "print(2)\n"}))
+    first = environment_file_resources({"inputs/a": b"one"}, "/workspace")[0]
+    second = first.model_copy(update={"source": first.source.model_copy(update={"content_base64": "dHdv"})})
+    with pytest.raises(ValueError, match="Duplicate environment resources"):
+        with_environment_resources(_task(), (first, second))
 
 
 def test_parse_and_decode_environment_file_payloads():

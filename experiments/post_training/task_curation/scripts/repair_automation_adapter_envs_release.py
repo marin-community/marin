@@ -17,23 +17,26 @@ requires, and records its own receipt before an optional private upload.
 import argparse
 import hashlib
 import json
-import os
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from huggingface_hub.hf_api import RepoFile
 from rigging.filesystem.storage_path import StoragePath
-from rigging.secrets import get_secret
 from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.environment_files import (
     environment_file_resources,
     with_environment_resources,
+)
+from experiments.post_training.task_curation.scripts.repair_release_common import (
+    batches,
+    hugging_face_token,
+    serializer,
 )
 
 BASE_REPO = "open-athena/seed155-harness-hub-automation-adapter-envs-repair-2fb25f65"
@@ -43,7 +46,10 @@ UPSTREAM_REVISION = "7e3c1fefe791bc43901d93fbd4a11d6d39d851b5"
 NEW_REPO = "open-athena/seed155-harness-hub-automation-adapter-envs-repaired-20270101-v1"
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 TASK_PREFIX = "harness_hub_automation_adapter_envs:tasks/"
-ROW_GROUP_ROWS = 5_000
+TASKS_FILENAME = "tasks.parquet"
+UPSTREAM_TASKS_PREFIX = "tasks/"
+ENVIRONMENT_DIR = "environment"
+UPSTREAM_LICENSE = "CC-BY-4.0"
 OUTPUT_COLUMNS = (
     "task_id",
     "task_spec",
@@ -56,14 +62,21 @@ OUTPUT_COLUMNS = (
 )
 
 
-def hugging_face_token() -> str:
-    """The token the private base release and repaired upload need, under its secret key names."""
-    for name in ("HF_RESTRICTED_WRITE_TOKEN", "HF_TOKEN"):
-        value = get_secret(name)
-        if value:
-            os.environ["HF_TOKEN"] = value
-            return value
-    raise RuntimeError("no Hugging Face token among HF_RESTRICTED_WRITE_TOKEN, HF_TOKEN")
+@dataclass(frozen=True)
+class ReleaseReceipt:
+    repo: str
+    rows: int
+    parquet_sha256: str
+    readme_sha256: str
+    base_repo: str
+    base_revision: str
+    upstream_repo: str
+    upstream_revision: str
+    files_added: int
+    upstream_bytes: int
+    scratch: str
+    revision: str | None = None
+    private: bool | None = None
 
 
 def task_slug(task_id: str) -> str:
@@ -76,23 +89,17 @@ def task_slug(task_id: str) -> str:
     return slug
 
 
-def serializer(sample: str) -> Callable[[dict[str, Any]], str]:
-    """The text serializer the base release uses, proven on its own first spec."""
-    for ensure_ascii in (False, True):
-        options: dict[str, Any] = {"separators": (",", ":"), "ensure_ascii": ensure_ascii}
-        if json.dumps(json.loads(sample), **options) == sample:
-            return lambda spec: json.dumps(spec, **options)
-    raise ValueError("the base release serializes specs in a form this build does not mirror")
-
-
-def repaired_spec(text: str, files: Mapping[str, bytes], serialize: Callable[[dict[str, Any]], str]) -> str:
+def repaired_spec(text: str, files: Mapping[str, bytes], serialize: Callable[[dict[str, object]], str]) -> str:
     """One base row's spec with its environment files attached under the task working directory."""
     task = TaskSpec.model_validate_json(text)
     workdir = task.environment_requirements.working_directory
     resources = environment_file_resources(files, workdir)
     repaired = with_environment_resources(task, resources)
     document = json.loads(text)
-    resource_groups = dict(document.get("resources") or {})
+    if not isinstance(document, dict):
+        raise ValueError("TaskSpec JSON must be an object")
+    existing = document.get("resources")
+    resource_groups = dict(existing) if isinstance(existing, dict) else {}
     resource_groups["worker"] = [resource.model_dump(mode="json") for resource in repaired.resources.worker]
     document["resources"] = resource_groups
     payload = serialize(document)
@@ -102,30 +109,22 @@ def repaired_spec(text: str, files: Mapping[str, bytes], serialize: Callable[[di
     return payload
 
 
-def batches(parquet: pq.ParquetFile) -> Iterator[dict[str, list[Any]]]:
-    for batch in parquet.iter_batches(batch_size=ROW_GROUP_ROWS):
-        yield {name: batch.column(name).to_pylist() for name in batch.schema.names}
-
-
 class UpstreamEnvironmentFiles:
     """Lazy reader of each package's ``environment/`` files from the pinned upstream repository."""
 
     def __init__(self, token: str) -> None:
-        self._api = HfApi(token=token)
-        self._token = token
-        entries = self._api.list_repo_tree(
+        entries = HfApi(token=token).list_repo_tree(
             UPSTREAM_REPO, revision=UPSTREAM_REVISION, repo_type="dataset", recursive=True
         )
+        self._token = token
         self._paths: dict[str, list[str]] = {}
+        marker = f"/{ENVIRONMENT_DIR}/"
         for entry in entries:
-            if not isinstance(entry, RepoFile):
+            if not isinstance(entry, RepoFile) or not entry.path.startswith(UPSTREAM_TASKS_PREFIX):
                 continue
-            prefix = "tasks/"
-            if not entry.path.startswith(prefix) or "/environment/" not in entry.path:
-                continue
-            remainder = entry.path[len(prefix) :]
-            slug, _, relative = remainder.partition("/environment/")
-            if slug and relative:
+            remainder = entry.path[len(UPSTREAM_TASKS_PREFIX) :]
+            slug, separator, relative = remainder.partition(marker)
+            if separator and slug and relative:
                 self._paths.setdefault(slug, []).append(relative)
 
     def files(self, slug: str) -> dict[str, bytes]:
@@ -133,7 +132,7 @@ class UpstreamEnvironmentFiles:
             raise KeyError(f"Pinned upstream package has no environment files: {slug}")
         files = {}
         for relative in sorted(self._paths[slug]):
-            path = f"tasks/{slug}/environment/{relative}"
+            path = f"{UPSTREAM_TASKS_PREFIX}{slug}/{ENVIRONMENT_DIR}/{relative}"
             local = hf_hub_download(
                 UPSTREAM_REPO, path, repo_type="dataset", revision=UPSTREAM_REVISION, token=self._token
             )
@@ -159,66 +158,69 @@ def readme(rows: int, parquet_sha256: str, files_added: int, upstream_bytes: int
     )
 
 
-def build(
-    *,
-    limit: int | None,
-    selected: frozenset[str],
-    token: str,
-) -> dict[str, Any]:
+def _selected_indices(task_ids: Sequence[str], selected: frozenset[str], limit: int | None, rows_done: int) -> list[int]:
+    indices = [index for index, task_id in enumerate(task_ids) if not selected or task_id in selected]
+    if limit is not None:
+        indices = indices[: max(limit - rows_done, 0)]
+    return indices
+
+
+def _output_fields(
+    columns: Mapping[str, list[str]], indices: Sequence[int], specs: Sequence[str]
+) -> dict[str, list[str]]:
+    defaults = {
+        "source_id": BASE_REPO,
+        "upstream_repo": UPSTREAM_REPO,
+        "upstream_revision": UPSTREAM_REVISION,
+        "upstream_license": UPSTREAM_LICENSE,
+        "repair_commit": REPAIR_COMMIT,
+    }
+    fields = {
+        "task_id": [columns["task_id"][index] for index in indices],
+        "task_spec": list(specs),
+        "task_sha256": [hashlib.sha256(spec.encode()).hexdigest() for spec in specs],
+    }
+    for name in OUTPUT_COLUMNS:
+        if name in fields:
+            continue
+        fields[name] = (
+            [columns[name][index] for index in indices] if name in columns else [defaults[name]] * len(indices)
+        )
+    return fields
+
+
+def build(*, limit: int | None, selected: frozenset[str], token: str) -> ReleaseReceipt:
     base_path = hf_hub_download(
-        repo_id=BASE_REPO, filename="tasks.parquet", revision=BASE_REVISION, repo_type="dataset", token=token
+        repo_id=BASE_REPO,
+        filename=TASKS_FILENAME,
+        revision=BASE_REVISION,
+        repo_type="dataset",
+        token=token,
     )
     base = pq.ParquetFile(base_path)
     upstream = UpstreamEnvironmentFiles(token)
     scratch = Path(tempfile.mkdtemp(prefix="automation-adapter-release-"))
-    target = scratch / "tasks.parquet"
+    target = scratch / TASKS_FILENAME
     schema = pa.schema([(column, pa.string()) for column in OUTPUT_COLUMNS])
     compression = base.metadata.row_group(0).column(0).compression
     rows = 0
     files_added = 0
     upstream_bytes = 0
-    serialize: Callable[[dict[str, Any]], str] | None = None
+    serialize: Callable[[dict[str, object]], str] | None = None
     with pq.ParquetWriter(target, schema, compression=compression) as writer:
         for columns in batches(base):
             if serialize is None:
                 serialize = serializer(columns["task_spec"][0])
-            indices = []
-            for index, task_id in enumerate(columns["task_id"]):
-                if selected and task_id not in selected:
-                    continue
-                indices.append(index)
-            if limit is not None:
-                indices = indices[: max(limit - rows, 0)]
+            indices = _selected_indices(columns["task_id"], selected, limit, rows)
             if not indices:
-                if limit is not None and rows >= limit:
-                    break
                 continue
             specs = []
             for index in indices:
-                task_id = columns["task_id"][index]
-                files = upstream.files(task_slug(task_id))
+                files = upstream.files(task_slug(columns["task_id"][index]))
                 specs.append(repaired_spec(columns["task_spec"][index], files, serialize))
                 files_added += len(files)
                 upstream_bytes += sum(len(data) for data in files.values())
-            defaults = {
-                "source_id": BASE_REPO,
-                "upstream_repo": UPSTREAM_REPO,
-                "upstream_revision": UPSTREAM_REVISION,
-                "upstream_license": "CC-BY-4.0",
-                "repair_commit": REPAIR_COMMIT,
-            }
-            fields: dict[str, list[Any]] = {
-                "task_id": [columns["task_id"][index] for index in indices],
-                "task_spec": specs,
-                "task_sha256": [hashlib.sha256(spec.encode()).hexdigest() for spec in specs],
-            }
-            for name in OUTPUT_COLUMNS:
-                if name in fields:
-                    continue
-                if name in columns:
-                    fields[name] = [columns[name][index] for index in indices]
-                else:
-                    fields[name] = [defaults[name]] * len(indices)
+            fields = _output_fields(columns, indices, specs)
             writer.write_table(pa.table(fields, schema=schema))
             rows += len(indices)
             print(json.dumps({"event": "progress", "rows": rows}), flush=True)
@@ -227,27 +229,27 @@ def build(
     parquet_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     readme_text = readme(rows, parquet_sha256, files_added, upstream_bytes)
     (scratch / "README.md").write_text(readme_text)
-    receipt = {
-        "repo": NEW_REPO,
-        "rows": rows,
-        "parquet_sha256": parquet_sha256,
-        "readme_sha256": hashlib.sha256(readme_text.encode()).hexdigest(),
-        "base_repo": BASE_REPO,
-        "base_revision": BASE_REVISION,
-        "upstream_repo": UPSTREAM_REPO,
-        "upstream_revision": UPSTREAM_REVISION,
-        "files_added": files_added,
-        "upstream_bytes": upstream_bytes,
-        "scratch": str(scratch),
-    }
-    print(json.dumps({"event": "built", **receipt}), flush=True)
+    receipt = ReleaseReceipt(
+        repo=NEW_REPO,
+        rows=rows,
+        parquet_sha256=parquet_sha256,
+        readme_sha256=hashlib.sha256(readme_text.encode()).hexdigest(),
+        base_repo=BASE_REPO,
+        base_revision=BASE_REVISION,
+        upstream_repo=UPSTREAM_REPO,
+        upstream_revision=UPSTREAM_REVISION,
+        files_added=files_added,
+        upstream_bytes=upstream_bytes,
+        scratch=str(scratch),
+    )
+    print(json.dumps({"event": "built", **asdict(receipt)}), flush=True)
     return receipt
 
 
-def upload(receipt: dict[str, Any], token: str) -> dict[str, Any]:
+def upload(receipt: ReleaseReceipt, token: str) -> ReleaseReceipt:
     api = HfApi(token=token)
     api.create_repo(repo_id=NEW_REPO, repo_type="dataset", private=True, exist_ok=True)
-    scratch = Path(receipt["scratch"])
+    scratch = Path(receipt.scratch)
     base_files = []
     for name in (".gitattributes", "LICENSE"):
         local = hf_hub_download(
@@ -267,13 +269,13 @@ def upload(receipt: dict[str, Any], token: str) -> dict[str, Any]:
         repo_id=NEW_REPO,
         repo_type="dataset",
         operations=[
-            CommitOperationAdd(path_in_repo="tasks.parquet", path_or_fileobj=str(scratch / "tasks.parquet")),
+            CommitOperationAdd(path_in_repo=TASKS_FILENAME, path_or_fileobj=str(scratch / TASKS_FILENAME)),
         ],
         commit_message="Publish the repaired Automation Adapter Environments TaskSpecs",
     )
     info = api.repo_info(repo_id=NEW_REPO, repo_type="dataset", revision="main")
-    published = {**receipt, "revision": info.sha, "private": info.private}
-    print(json.dumps({"event": "uploaded", **published}), flush=True)
+    published = replace(receipt, revision=info.sha, private=info.private)
+    print(json.dumps({"event": "uploaded", **asdict(published)}), flush=True)
     return published
 
 
@@ -289,7 +291,7 @@ def main() -> None:
     if args.upload:
         receipt = upload(receipt, token)
     if args.receipt:
-        StoragePath(args.receipt).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+        StoragePath(args.receipt).write_text(json.dumps(asdict(receipt), indent=2, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":

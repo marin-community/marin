@@ -21,10 +21,8 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 
 from experiments.post_training.task_curation.datasets import seed155_latex_figure as repaired
-from experiments.post_training.task_curation.scripts.repair_datikz_toolchain import (
-    hugging_face_token,
-    install_environment,
-)
+from experiments.post_training.task_curation.scripts.repair_datikz_toolchain import install_environment
+from experiments.post_training.task_curation.scripts.repair_release_common import hugging_face_token
 
 CASE_TIMEOUT = 400
 CHILD_ENV_NAMES = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR")

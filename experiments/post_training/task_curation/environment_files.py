@@ -16,27 +16,23 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 
-from shellbox.image import InlineFile, TaskResource
+from shellbox.image import TaskResource
 from taskcompendium.models import ResourceGroups, TaskSpec
+from taskcompendium.runtime.resources import inline_resource
 
 BASE64_PREFIX = "base64:"
 DEFAULT_FILE_MODE = "0644"
 
 
-def parse_environment_files(value: str | Mapping[str, str] | None) -> dict[str, str]:
+def parse_environment_files(value: str | None) -> dict[str, str]:
     """Decode an inline ``ENVIRONMENT_FILES`` declaration into path -> payload strings.
 
-    ``value`` is the pool's JSON text or an already-decoded mapping. Empty and missing declarations
-    produce an empty map; malformed declarations fail rather than silently dropping task inputs.
+    Empty and missing declarations produce an empty map; malformed declarations fail rather than
+    silently dropping task inputs.
     """
-    if value is None:
+    if value is None or not value.strip():
         return {}
-    if isinstance(value, str):
-        if not value.strip():
-            return {}
-        parsed = json.loads(value)
-    else:
-        parsed = value
+    parsed = json.loads(value)
     if not isinstance(parsed, Mapping) or not all(
         isinstance(path, str) and path and isinstance(payload, str) for path, payload in parsed.items()
     ):
@@ -55,13 +51,8 @@ def decode_environment_payload(payload: str, path: str) -> bytes:
     return payload.encode("utf-8")
 
 
-def resource_from_bytes(path: str, data: bytes, mode: str = DEFAULT_FILE_MODE) -> TaskResource:
-    """Build one inline resource at a validated root-relative path."""
-    return TaskResource(
-        path=path,
-        source=InlineFile(content_base64=base64.b64encode(data).decode("ascii")),
-        mode=mode,
-    )
+def _resource(path: str, data: bytes) -> TaskResource:
+    return inline_resource(path, data).model_copy(update={"mode": DEFAULT_FILE_MODE})
 
 
 def workspace_resource_path(path: str, workdir: str | None) -> str:
@@ -96,13 +87,11 @@ def _check_no_directory_collisions(paths: Sequence[str]) -> None:
                 raise ValueError(f"Environment file path {path!r} collides with directory {parent.as_posix()!r}")
 
 
-def environment_file_resources(
-    files: Mapping[str, bytes],
-    workdir: str | None,
-    *,
-    modes: Mapping[str, str] | None = None,
-) -> tuple[TaskResource, ...]:
-    """Turn environment file bytes into deterministic worker resources at their workspace paths."""
+def environment_file_resources(files: Mapping[str, bytes], workdir: str | None) -> tuple[TaskResource, ...]:
+    """Turn environment file bytes into deterministic worker resources at their workspace paths.
+
+    Relative declared paths resolve under ``workdir``; absolute declared paths keep their own location.
+    """
     resolved: dict[str, tuple[str, bytes]] = {}
     for declared_path in sorted(files):
         destination = workspace_resource_path(declared_path, workdir)
@@ -112,18 +101,10 @@ def environment_file_resources(
             )
         resolved[destination] = (declared_path, files[declared_path])
     _check_no_directory_collisions(sorted(resolved))
-    resources = []
-    for destination in sorted(resolved):
-        declared_path, data = resolved[destination]
-        mode = DEFAULT_FILE_MODE if modes is None else modes.get(declared_path, DEFAULT_FILE_MODE)
-        resources.append(resource_from_bytes(destination, data, mode))
-    return tuple(resources)
+    return tuple(_resource(destination, resolved[destination][1]) for destination in sorted(resolved))
 
 
-def inline_environment_file_resources(
-    value: str | Mapping[str, str] | None,
-    workdir: str | None,
-) -> tuple[TaskResource, ...]:
+def inline_environment_file_resources(value: str | None, workdir: str | None) -> tuple[TaskResource, ...]:
     """Decode an inline ``ENVIRONMENT_FILES`` declaration into workspace worker resources."""
     payloads = parse_environment_files(value)
     files = {path: decode_environment_payload(payload, path) for path, payload in payloads.items()}
@@ -133,13 +114,21 @@ def inline_environment_file_resources(
 def with_environment_resources(task: TaskSpec, resources: Sequence[TaskResource]) -> TaskSpec:
     """Add environment input resources to a task's worker resources, rejecting conflicts.
 
-    The operation is idempotent when an existing resource at the same path has the same content and
-    mode. A differing existing resource or a file/directory collision raises instead of overwriting
-    task files.
+    Duplicate incoming paths must agree on content and mode. The operation is idempotent when an
+    existing resource at the same path agrees too. A differing existing resource or a file/directory
+    collision raises instead of overwriting task files.
     """
     if not resources:
         return task
-    new_by_path = {resource.path: resource for resource in resources}
+    new_by_path: dict[str, TaskResource] = {}
+    for resource in resources:
+        prior = new_by_path.get(resource.path)
+        if prior is not None and (
+            prior.source.content_base64 != resource.source.content_base64
+            or (prior.mode or DEFAULT_FILE_MODE) != (resource.mode or DEFAULT_FILE_MODE)
+        ):
+            raise ValueError(f"Duplicate environment resources for {resource.path!r}")
+        new_by_path[resource.path] = resource
     existing = {resource.path: resource for resource in (*task.resources.all, *task.resources.worker)}
     _check_no_directory_collisions(sorted({*existing, *new_by_path}))
     worker = list(task.resources.worker)
@@ -149,12 +138,10 @@ def with_environment_resources(task: TaskSpec, resources: Sequence[TaskResource]
         if current is not None:
             if current.source.content_base64 != resource.source.content_base64:
                 raise ValueError(f"Environment file {path!r} conflicts with an existing task resource")
-            current_mode = current.mode or DEFAULT_FILE_MODE
-            if current_mode != resource.mode:
+            if (current.mode or DEFAULT_FILE_MODE) != (resource.mode or DEFAULT_FILE_MODE):
                 raise ValueError(f"Environment file {path!r} conflicts with an existing task resource mode")
             continue
         worker.append(resource)
-        existing[path] = resource
     groups = ResourceGroups(
         all=task.resources.all,
         worker=tuple(worker),
@@ -164,12 +151,7 @@ def with_environment_resources(task: TaskSpec, resources: Sequence[TaskResource]
     return task.model_copy(update={"resources": groups})
 
 
-def apply_inline_environment_files(
-    task: TaskSpec,
-    value: str | Mapping[str, str] | None,
-    *,
-    workdir: str | None = None,
-) -> TaskSpec:
-    """Attach a task's inline environment files under its working directory."""
+def apply_inline_environment_files(task: TaskSpec, value: str | None, *, workdir: str | None = None) -> TaskSpec:
+    """Attach a task's inline environment files: relative paths under its working directory, absolute paths as given."""
     directory = task.environment_requirements.working_directory if workdir is None else workdir
     return with_environment_resources(task, inline_environment_file_resources(value, directory))
