@@ -23,7 +23,7 @@ import dataclasses
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, NamedTuple, Optional, Type, cast
+from typing import Any, Literal, NamedTuple, Optional, Type, cast, get_args
 
 import equinox as eqx
 import jax
@@ -37,8 +37,8 @@ from jax.sharding import get_abstract_mesh, reshard
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
+from haliax import Axis, NamedArray, NamedOrNumeric
 from haliax.partitioning import ResourceMapping
-from haliax import Axis, NamedArray
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
@@ -62,12 +62,15 @@ from levanter.grug.sharding import (
     unshard,
 )
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
+from levanter.kernels.logsumexp import batch_invariant_logsumexp, batch_invariant_selected_logprobs
+from levanter.kernels.pallas.fixed_schedule_linear import fixed_schedule_linear
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache, StackedKvPageCache
 from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.layers.rms_norm import RmsNorm, RmsNormImplementation, rms_norm
 from levanter.metrics import Metric, ReductionType
-from levanter.models.lm_model import LmConfig, LmHeadModel
+from levanter.models.lm_model import LmConfig, LmHeadModel, split_activations
+from levanter.models.loss import next_token_ids, next_token_loss_weight
 from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import named_lm_inputs
 from levanter.sharding import partition_spec_of
@@ -154,6 +157,8 @@ _FUSED_APPEND_MAX_TOKENS = 32
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
 _QK_RMS_NORM_EPS = 1e-6
+ProjectionImplementation = Literal["native", "fixed_schedule"]
+_FIXED_SCHEDULE: ProjectionImplementation = "fixed_schedule"
 # June 67B qk_mult (YaRN mscale 1.3*(0.1*ln(65536/8192)+1)); used as the field default and the
 # from_hf_config fallback so the two never drift. Real grug_moe exports always carry qk_mult.
 _DEFAULT_QK_MULT = 1.5703274004183786
@@ -227,6 +232,10 @@ class SnowballConfig(HFCompatConfig):
     qk_mult: float = _DEFAULT_QK_MULT
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     attention_implementation: Optional[GrugAttentionImplementation] = None
+    projection_implementation: ProjectionImplementation = dataclasses.field(
+        default="native", metadata={"fingerprint_omit_value": "native"}
+    )
+    """Use fixed per-row dense projections in both learner and serving paths on TPUv4."""
     # Runtime knob, not an architectural switch: selects the MoE dispatch backend (None -> "ring").
     # The June H100 golden was produced with "sonic"; match it for exact-tolerance parity there.
     moe_implementation: Optional[MoeImplementation] = None
@@ -249,6 +258,8 @@ class SnowballConfig(HFCompatConfig):
     tokenizer: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.projection_implementation not in get_args(ProjectionImplementation):
+            raise ValueError(f"Unknown Snowball projection implementation: {self.projection_implementation!r}")
         if self.num_heads % self.num_kv_heads != 0:
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
         if self.num_experts_per_token > self.num_experts:
@@ -417,27 +428,48 @@ def sigmoid_fp32(x: jax.Array) -> jax.Array:
     return jax.nn.sigmoid(x.astype(jnp.float32)).astype(x.dtype)
 
 
+def _fixed_projection(x: jax.Array, weight: jax.Array) -> jax.Array:
+    contraction, output = weight.shape
+    flat = x.reshape(-1, contraction)
+    sharding = jax.typeof(flat).sharding if isinstance(flat, core.Tracer) else flat.sharding
+    if isinstance(sharding, NamedSharding):
+        flat = reshard(flat, P(next(iter(sharding.spec), None), None))
+        weight = reshard(weight, P())
+    projected = fixed_schedule_linear(flat, weight)
+    return projected.reshape((*x.shape[:-1], output))
+
+
 class GatedNorm(eqx.Module):
     """Learnable per-dimension gating (rank-128 low-rank gate on the RMS-normed input)."""
 
     w_down: jax.Array
     w_up: jax.Array
     fp32_activations: bool = eqx.field(static=True, default=False)
+    projection_implementation: ProjectionImplementation = eqx.field(static=True, default="native")
 
     @staticmethod
     def init(
-        hidden_dim: int, initializer_std: float, *, key: PRNGKeyArray, fp32_activations: bool = False
+        hidden_dim: int,
+        initializer_std: float,
+        *,
+        key: PRNGKeyArray,
+        fp32_activations: bool = False,
+        projection_implementation: ProjectionImplementation = "native",
     ) -> "GatedNorm":
         k_down, k_up = random.split(key)
         return GatedNorm(
             w_down=_init_weight(k_down, (hidden_dim, _GATED_NORM_RANK), initializer_std, P(None, None)),
             w_up=_init_weight(k_up, (_GATED_NORM_RANK, hidden_dim), initializer_std, P(None, None)),
             fp32_activations=fp32_activations,
+            projection_implementation=projection_implementation,
         )
 
     @named_call
     def __call__(self, x: Float[Array, "... D"]) -> Float[Array, "... D"]:
         silu, sigmoid = (silu_fp32, sigmoid_fp32) if self.fp32_activations else (jax.nn.silu, jax.nn.sigmoid)
+        if self.projection_implementation == _FIXED_SCHEDULE:
+            gate = sigmoid(_fixed_projection(silu(_fixed_projection(x, self.w_down)), self.w_up))
+            return x * _partition_match(gate.astype(x.dtype), x)
         gate_hidden = jnp.einsum("...d,dr->...r", x, self.w_down)
         gate_hidden = silu(gate_hidden)
         gate = sigmoid(jnp.einsum("...r,rd->...d", gate_hidden, self.w_up))
@@ -508,9 +540,14 @@ class SnowballAttention(eqx.Module):
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         head_dim = self.cfg.inferred_head_dim
 
-        q = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_q), "... (n d) -> ... n d", d=head_dim)
-        k = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_k), "... (m d) -> ... m d", d=head_dim)
-        v = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_v), "... (m d) -> ... m d", d=head_dim)
+        def project(weight):
+            if self.cfg.projection_implementation == _FIXED_SCHEDULE:
+                return _fixed_projection(x, weight)
+            return jnp.einsum("bsh,hd->bsd", x, weight)
+
+        q = rearrange(project(self.w_q), "... (n d) -> ... n d", d=head_dim)
+        k = rearrange(project(self.w_k), "... (m d) -> ... m d", d=head_dim)
+        v = rearrange(project(self.w_v), "... (m d) -> ... m d", d=head_dim)
 
         q = rms_norm(q, _QK_RMS_NORM_EPS)
         k = rms_norm(k, _QK_RMS_NORM_EPS)
@@ -538,13 +575,19 @@ class SnowballAttention(eqx.Module):
         attn_out = attn_out - (dot / (v_norm_sq + 1e-6)) * aligned_v
         # Headwise gating: 2 * sigmoid(x @ attn_gate), one scalar per head.
         sigmoid = sigmoid_fp32 if self.cfg.fp32_activations else jax.nn.sigmoid
-        gate = 2 * sigmoid(jnp.einsum("bsd,dn->bsn", x, self.attn_gate))[..., None]
+        if self.cfg.projection_implementation == _FIXED_SCHEDULE:
+            gate_logits = _fixed_projection(x, self.attn_gate)
+            gate = _partition_match((2 * sigmoid(gate_logits))[..., None], attn_out)
+        else:
+            gate = 2 * sigmoid(jnp.einsum("bsd,dn->bsn", x, self.attn_gate))[..., None]
         attn_out = gate * attn_out
         attn_out = jnp.reshape(
             attn_out,
             (*attn_out.shape[:-2], attn_out.shape[-2] * attn_out.shape[-1]),
             out_sharding=_activation_spec("model"),
         )
+        if self.cfg.projection_implementation == _FIXED_SCHEDULE:
+            return _partition_match(_fixed_projection(attn_out, self.w_o), x)
         return jnp.einsum("bsh,hd->bsd", attn_out, self.w_o, out_sharding=_activation_spec())
 
     @named_call
@@ -607,6 +650,7 @@ class DenseMLP(eqx.Module):
     w_up: jax.Array
     w_down: jax.Array
     fp32_activations: bool = eqx.field(static=True, default=False)
+    projection_implementation: ProjectionImplementation = eqx.field(static=True, default="native")
 
     @staticmethod
     def init(
@@ -616,6 +660,7 @@ class DenseMLP(eqx.Module):
         *,
         key: PRNGKeyArray,
         fp32_activations: bool = False,
+        projection_implementation: ProjectionImplementation = "native",
     ) -> "DenseMLP":
         k_gate, k_up, k_down = random.split(key, 3)
         return DenseMLP(
@@ -623,15 +668,20 @@ class DenseMLP(eqx.Module):
             w_up=_init_weight(k_up, (hidden_dim, intermediate_dim), initializer_std, P(_FSDP_AXES, "model")),
             w_down=_init_weight(k_down, (intermediate_dim, hidden_dim), initializer_std, P("model", _FSDP_AXES)),
             fp32_activations=fp32_activations,
+            projection_implementation=projection_implementation,
         )
 
     @named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+        silu = silu_fp32 if self.fp32_activations else jax.nn.silu
+        if self.projection_implementation == _FIXED_SCHEDULE:
+            gate = _fixed_projection(x, self.w_gate)
+            up = _fixed_projection(x, self.w_up)
+            return _partition_match(_fixed_projection(silu(gate) * up, self.w_down), x)
         b, s, _ = x.shape
         x_flat = jnp.reshape(x, (b * s, x.shape[-1]), out_sharding=_token_spec())
         gate = jnp.einsum("td,dm->tm", x_flat, self.w_gate)
         up = jnp.einsum("td,dm->tm", x_flat, self.w_up)
-        silu = silu_fp32 if self.fp32_activations else jax.nn.silu
         out_flat = jnp.einsum("tm,md->td", silu(gate) * up, self.w_down, out_sharding=_token_spec())
         return jax.lax.reshape(out_flat, (b, s, out_flat.shape[-1]), out_sharding=_activation_spec())
 
@@ -795,12 +845,20 @@ class SnowballBlock(eqx.Module):
         return SnowballBlock(
             rms_attn=cfg.init_norm(),
             attn_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=gn_attn_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=gn_attn_key,
+                fp32_activations=cfg.fp32_activations,
+                projection_implementation=cfg.projection_implementation,
             ),
             attn=SnowballAttention.init(cfg, key=attn_key),
             rms_mlp=cfg.init_norm(),
             mlp_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=gn_mlp_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=gn_mlp_key,
+                fp32_activations=cfg.fp32_activations,
+                projection_implementation=cfg.projection_implementation,
             ),
             mlp=SnowballMoEMLP.init(cfg, key=mlp_key),
             shared=DenseMLP.init(
@@ -809,6 +867,7 @@ class SnowballBlock(eqx.Module):
                 cfg.initializer_std,
                 key=shared_key,
                 fp32_activations=cfg.fp32_activations,
+                projection_implementation=cfg.projection_implementation,
             ),
         )
 
@@ -929,13 +988,21 @@ class SnowballTransformer(eqx.Module):
             token_embed=token_embed,
             embed_norm=cfg.init_norm(),
             embed_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=embed_gn_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=embed_gn_key,
+                fp32_activations=cfg.fp32_activations,
+                projection_implementation=cfg.projection_implementation,
             ),
             output_proj=output_proj,
             blocks=blocks,
             final_norm=cfg.init_norm(),
             final_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=final_gn_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=final_gn_key,
+                fp32_activations=cfg.fp32_activations,
+                projection_implementation=cfg.projection_implementation,
             ),
             config=cfg,
         )
@@ -1253,6 +1320,48 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             )
         }
 
+    def project_logits(self, activations: NamedArray) -> NamedArray:
+        if self.config.projection_implementation != _FIXED_SCHEDULE:
+            return super().project_logits(activations)
+        logits = _fixed_projection(activations.array, self.transformer.output_proj)
+        return hax.named(logits, (*activations.axes[:-1], self.Vocab))
+
+    def _loss_from_activations(
+        self,
+        tokens: NamedArray,
+        weights: jax.Array,
+        activations: NamedArray | tuple[NamedArray, NamedOrNumeric],
+        *,
+        reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
+        reduction_axis: Optional[hax.AxisSelection] = None,
+        logsumexp_weight: Optional[float] = None,
+        loss_dtype: Optional[jnp.dtype] = jnp.float32,
+        logit_soft_cap: Optional[float] = None,
+    ) -> jnp.ndarray:
+        if self.config.projection_implementation != _FIXED_SCHEDULE:
+            return super()._loss_from_activations(
+                tokens,
+                weights,
+                activations,
+                reduction=reduction,
+                reduction_axis=reduction_axis,
+                logsumexp_weight=logsumexp_weight,
+                loss_dtype=loss_dtype,
+                logit_soft_cap=logit_soft_cap,
+            )
+        hidden, aux_loss = split_activations(activations)
+        # Objective weights can be boolean masks. Policy scores always use FP32.
+        logits = self.project_logits(hidden).astype(jnp.float32)
+        if logit_soft_cap is not None:
+            logits = hax.tanh(logits / logit_soft_cap) * logit_soft_cap
+        targets = next_token_ids(self.Pos.name, tokens)
+        loss = hax.named(-batch_invariant_selected_logprobs(logits.array, targets.array), logits.axes[:-1])
+        if logsumexp_weight:
+            normalizers = hax.named(batch_invariant_logsumexp(logits.array), logits.axes[:-1])
+            loss = loss + logsumexp_weight * hax.square(normalizers)
+        loss_weight = next_token_loss_weight(tokens.resolve_axis(self.Pos.name), hax.named(weights, tokens.axes))
+        return (hax.nn.loss.reduce_loss(loss, reduction, reduction_axis, weight=loss_weight) + aux_loss).array
+
     def get_lm_head(self) -> NamedArray:
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
 
@@ -1335,12 +1444,18 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
         if logit_positions is not None:
             rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
-            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
+            if self.config.projection_implementation == _FIXED_SCHEDULE:
+                logits = _fixed_projection(rows, self.transformer.output_proj)
+            else:
+                logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
             return hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache
 
-        logits = jnp.einsum(
-            "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
-        )
+        if self.config.projection_implementation == _FIXED_SCHEDULE:
+            logits = _fixed_projection(hidden, self.transformer.output_proj)
+        else:
+            logits = jnp.einsum(
+                "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
+            )
         return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache
 
     def _decode_hidden(

@@ -228,9 +228,11 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             # For backward compatibility with models that don't yet support pos_ids
             x = self.activations(input_ids, attn_mask, key=key)
 
-        lm_logits = hax.dot(x, self.get_lm_head(), axis=self.Embed)
+        return self.project_logits(x)
 
-        return lm_logits
+    def project_logits(self, activations: NamedArray) -> NamedArray:
+        """Use the same vocabulary projection for evaluation and next-token scoring."""
+        return hax.dot(activations, self.get_lm_head(), axis=self.Embed)
 
     @abc.abstractmethod
     def activations(
@@ -277,7 +279,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         """Project the hidden states for evaluation, discarding auxiliary MoE losses."""
         tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
         hidden, _ = split_activations(self.activations(tokens, key=None, attn_mask=mask))
-        return hax.dot(hidden, self.get_lm_head(), axis=self.Embed)
+        return self.project_logits(hidden)
 
     def compute_next_token_loss(
         self,

@@ -416,11 +416,14 @@ def test_snowball_drop_fraction_supports_large_batches():
     assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
 
 
-def test_hf_reload_keeps_router_combine_fp32():
-    requested = _tiny_config(router_combine_fp32=True)
+def test_hf_reload_keeps_router_and_projection_settings():
+    requested = _tiny_config(router_combine_fp32=True, projection_implementation="fixed_schedule")
     reloaded = SnowballConfig.from_hf_config(requested.to_hf_config(requested.vocab_size))
     assert not reloaded.router_combine_fp32
-    assert preserve_hf_runtime_settings(reloaded, requested).router_combine_fp32
+    assert reloaded.projection_implementation == "native"
+    restored = preserve_hf_runtime_settings(reloaded, requested)
+    assert restored.router_combine_fp32
+    assert restored.projection_implementation == "fixed_schedule"
 
 
 def test_snowball_fp32_activations_is_a_runtime_setting():
@@ -1547,6 +1550,36 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(
+    jax.default_backend() != "tpu" or "tpu v4" not in jax.devices()[0].device_kind.lower(),
+    reason="fixed-schedule dense projections require TPUv4",
+)
+@pytest.mark.parametrize("weight_dtype", [jnp.bool_, jnp.bfloat16, jnp.float32])
+def test_snowball_fixed_projection_scores_and_differentiates(weight_dtype):
+    cfg = _tiny_config(num_layers=2, projection_implementation="fixed_schedule")
+    with jax.set_mesh(compact_grug_mesh()):
+        inputs = _device_batched_ids(cfg.vocab_size, 8)
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(77))
+        loss_weight = jnp.broadcast_to(LmExample.causal_loss_mask(inputs.array.shape[-1]), inputs.array.shape)
+        example = LmExample(tokens=inputs.array, loss_weight=loss_weight.astype(weight_dtype))
+
+        def score(m):
+            return m.evaluation_logits(example, inputs.resolve_axis("batch")), m.compute_next_token_loss(
+                example, reduction=None
+            )
+
+        logits, loss = jax.jit(score)(model)
+        host_logits = np.asarray(logits.array)
+        targets = np.asarray(inputs.array)[:, 1:, None]
+        selected = np.take_along_axis(host_logits[:, :-1], targets, axis=-1).squeeze(-1)
+        expected = np.logaddexp.reduce(host_logits[:, :-1], axis=-1) - selected
+        np.testing.assert_allclose(np.asarray(loss)[:, :-1], np.asarray(expected), atol=2e-6, rtol=0)
+        _, grad = jax.jit(jax.value_and_grad(lambda m: m.compute_next_token_loss(example)))(model)
+        gate_grad = np.asarray(grad.transformer.blocks[0].attn.attn_gate)
+        assert np.isfinite(gate_grad).all() and np.any(gate_grad != 0)
 
 
 @pytest.mark.tpu
