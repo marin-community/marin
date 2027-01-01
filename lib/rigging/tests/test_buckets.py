@@ -50,6 +50,9 @@ def config(tmp_path, monkeypatch):
     (cluster_dir / "test.yaml").write_text(CLUSTER_YAML)
     monkeypatch.setattr(cluster_config, "MARIN_CLUSTER_CONFIG_DIRS", (str(cluster_dir),))
     cluster_config.reset_data_config_cache()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.delenv(name, raising=False)
     for name, value in [
         ("CW_KEY_ID", "cw-key"),
         ("CW_KEY_SECRET", "cw-secret"),
@@ -333,28 +336,38 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         s3fs.S3FileSystem.clear_instance_cache()
 
 
-def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path, monkeypatch):
-    """Local CLI workflows using AWS_CONFIG_FILE credential_process resolve through s3_credentials."""
+@pytest.mark.parametrize("profile", [None, "coreweave"])
+def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path, monkeypatch, profile):
     helper = tmp_path / "mint.py"
     exp = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = json.dumps({"Version": 1, "AccessKeyId": "AKIA_CLI", "SecretAccessKey": "SEC_CLI", "Expiration": exp})
     helper.write_text(f"print({payload!r})\n")
-    aws_config = tmp_path / "aws-config"
-    aws_config.write_text(f"[default]\ncredential_process = {sys.executable} {helper}\n")
+    aws_config = tmp_path / ".aws" / "config"
+    aws_config.parent.mkdir()
+    section = f"profile {profile}" if profile else "default"
+    aws_config.write_text(f"[{section}]\ncredential_process = {sys.executable} {helper}\n")
 
-    for name in (
-        "CW_KEY_ID",
-        "CW_KEY_SECRET",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SHARED_CREDENTIALS_FILE",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CW_KEY_ID")
+    monkeypatch.delenv("CW_KEY_SECRET")
+    monkeypatch.delenv("R2_KEY_ID")
+    monkeypatch.delenv("R2_KEY_SECRET")
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "absent"))
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
-    monkeypatch.setenv("AWS_PROFILE", "default")
+    assert s3_credentials(StoreType.COREWEAVE) is None
+
+    if profile:
+        monkeypatch.setenv("AWS_PROFILE", profile)
+        assert s3_credentials(StoreType.R2) is None
+        with pytest.raises(MissingCredentials):
+            filesystem_for("s3://marin-na/data")
+    else:
+        custom_config = tmp_path / "aws-config"
+        aws_config.rename(custom_config)
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(custom_config))
+        assert s3_credentials(StoreType.R2) == ("AKIA_CLI", "SEC_CLI")
 
     assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_CLI", "SEC_CLI")
+    filesystem, _ = filesystem_for("s3://marin-cw/data")
+    assert (filesystem.key, filesystem.secret) == (None, None)
 
 
 def test_configure_coreweave_s3_does_not_pin_credential_process_keys(config, tmp_path, monkeypatch):

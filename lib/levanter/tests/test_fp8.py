@@ -12,6 +12,7 @@ import jax.tree_util
 import numpy as np
 import pytest
 from chex import assert_trees_all_close
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 import haliax as hax
 from levanter.kernels.fp8 import compute_scale, fp8_scaled_dot_general
@@ -229,6 +230,47 @@ def test_fp8_exact_for_representable_inputs():
     np.testing.assert_array_equal(np.asarray(y), np.asarray(lhs @ rhs))
     np.testing.assert_array_equal(np.asarray(grad_lhs), np.asarray(cot @ rhs.T))
     np.testing.assert_array_equal(np.asarray(grad_rhs), np.asarray(lhs.T @ cot))
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+@pytest.mark.parametrize("shard_contract", [False, True])
+def test_explicit_fp8_dot_placement(transpose, shard_contract):
+    devices = jax.local_devices()
+    size = 2 if len(devices) >= 4 else 1
+    mesh = Mesh(
+        np.array(devices[: size**2]).reshape(size, size), ("data", "model"), axis_types=(AxisType.Explicit,) * 2
+    )
+    lhs = np.resize(np.array([-2, -1, 0.5, 1, 2], np.float32), (8, 16))
+    rhs = np.resize(np.array([1, -1, 2, 0.5], np.float32), (16, 8))
+    cotangent = np.resize(np.array([1, 2, -1], np.float32), (8, 8))
+    contract, features = ("model", None) if shard_contract else (None, "model")
+    lhs_spec = P("data", contract)
+    rhs_spec = P(contract, features)
+    result_spec = NamedSharding(mesh, P("data", features))
+    dims = (((0,), (1,)), ((), ())) if transpose else (((1,), (0,)), ((), ()))
+
+    def forward(x, w):
+        return op(x, w, dims, out_sharding=result_spec)
+
+    with jax.set_mesh(mesh):
+        op = Fp8DotGeneralOp.init(amax_history_length=4)
+        x = jax.device_put(
+            lhs.T if transpose else lhs, NamedSharding(mesh, P(*reversed(lhs_spec)) if transpose else lhs_spec)
+        )
+        w = jax.device_put(
+            rhs.T if transpose else rhs, NamedSharding(mesh, P(*reversed(rhs_spec)) if transpose else rhs_spec)
+        )
+        grad = jax.device_put(cotangent, result_spec)
+        primal = jax.jit(forward)(x, w)
+        output, pullback = jax.vjp(forward, x, w)
+        dx, dw = pullback(grad)
+        for result in (primal, output):
+            assert result.sharding == result_spec
+            np.testing.assert_array_equal(result, lhs @ rhs)
+        assert dx.sharding == x.sharding
+        assert dw.sharding == w.sharding
+        np.testing.assert_array_equal(dx.T if transpose else dx, cotangent @ rhs.T)
+        np.testing.assert_array_equal(dw.T if transpose else dw, lhs.T @ cotangent)
 
 
 def test_fp8_backward_uses_distinct_operand_scales():
@@ -487,3 +529,11 @@ def test_fp8ize_stacking():
     assert isinstance(dg, Fp8DotGeneralOp)
     dg = tformer_q.blocks.stacked.down_proj.dot_general
     assert not isinstance(dg, Fp8DotGeneralOp)
+
+    selected = quantize_linear_layers(
+        {"policy": tformer, "reference": tformer},
+        QuantizationConfig(targets=r"policy\.blocks\.stacked\.up_proj$", fp8=True),
+    )
+    assert isinstance(selected["policy"].blocks.stacked.up_proj.dot_general, Fp8DotGeneralOp)
+    assert not isinstance(selected["policy"].blocks.stacked.down_proj.dot_general, Fp8DotGeneralOp)
+    assert not isinstance(selected["reference"].blocks.stacked.up_proj.dot_general, Fp8DotGeneralOp)
