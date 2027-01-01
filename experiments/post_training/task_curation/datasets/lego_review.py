@@ -106,9 +106,7 @@ def _reference_criteria(task_type: str, defects_raw: Any) -> tuple[str, ...] | N
     pool = supported or [d for d in defects if isinstance(d, dict)]
     claims = [str(d.get("claim") or "").strip() for d in pool]
     criteria = tuple(
-        f"The candidate review reports a finding equivalent to: {claim}"
-        for claim in dict.fromkeys(claims)
-        if claim
+        f"The candidate review reports a finding equivalent to: {claim}" for claim in dict.fromkeys(claims) if claim
     )
     return criteria[:MAX_CRITERIA] or None
 

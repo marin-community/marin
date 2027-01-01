@@ -6,8 +6,9 @@
 The pinned repository carries four configs in the LiveCodeBench/APPS ``tests`` layout: the 408
 Codeforces test problems, the 599 train and 279 test LiveCodeBench v5 problems (with starter code),
 the 16,252 PrimeIntellect SYNTHETIC-1 train problems and the 7,436 TACO Verified train problems.
-Every problem is graded by the vendored LiveCodeBench scorer over its own hidden test cases; the
-PrimeIntellect and TACO solutions supply the golden control where a Python 3 reply parses.
+Every problem is graded by the vendored LiveCodeBench scorer over its own hidden test cases.
+Sampled PrimeIntellect and TACO references scored 0 on that scorer, so the source declares no
+golden control and sizes negative-only with controls_missing recorded.
 """
 
 import json
@@ -18,12 +19,10 @@ from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB, python_reply
-from taskcompendium.grader import grader_config
+from taskcompendium.convert.code import python_reply
 from taskcompendium.models import TaskSpec, TextMessage
-from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.skyrl import code as skyrl_code
@@ -56,8 +55,10 @@ NOTES = (
     "24,974 competitive-programming problems across four configs: Codeforces test (408), LiveCodeBench v5 "
     "train/test (599 + 279), PrimeIntellect SYNTHETIC-1 train (16,252) and TACO Verified train (7,436). "
     "Each row's tests are normalized to the LiveCodeBench case layout and graded by the vendored "
-    "LiveCodeBench scorer; PrimeIntellect and TACO ship Python solutions that supply the golden control "
-    "where a Python 3 reply parses. The pinned card declares MIT."
+    "LiveCodeBench scorer. PrimeIntellect and TACO carry candidate Python solutions in "
+    "grader_config.reference_reply, but sampled references scored 0 on the LiveCodeBench scorer, so "
+    "the source declares no golden control and sizes negative-only (controls_missing). The pinned "
+    "card declares MIT."
 )
 
 
@@ -149,15 +150,6 @@ def convert_deepcoder(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
     )
 
 
-def reference_solution(task: TaskSpec) -> Reply | None:
-    """The source's known solution, when it has one."""
-    reply = grader_config(task)["reference_reply"]
-    return answer_reply(task, reply) if reply is not None else None
-
-
-CONTROLS = Controls(golden=reference_solution, memory_mb=CODE_GRADER_MEMORY_MB)
-
-
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         RlDataSource(
@@ -181,7 +173,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
-                controls=CONTROLS,
                 grader=GRADER_PACKAGES,
             ),
             pipeline=process_rows,

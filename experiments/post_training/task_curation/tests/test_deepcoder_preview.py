@@ -34,7 +34,6 @@ def test_codeforces_stdin_cases_convert_without_a_reference():
     assert "min" in task.context.events[0].content
     assert grader_config(task)["test_cases"] == [{"input": "1 9\n", "output": "1 9\n", "testtype": "stdin"}]
     assert grader_config(task)["reference_reply"] is None
-    assert deepcoder_preview.reference_solution(task) is None
 
 
 def test_taco_paired_lists_and_solution_supply_the_golden_control():
@@ -45,8 +44,7 @@ def test_taco_paired_lists_and_solution_supply_the_golden_control():
     }
     task = converted_task(_recipe(), row)
     assert grader_config(task)["test_cases"] == [{"input": "1 2\n", "output": "3\n", "testtype": "stdin"}]
-    reply = deepcoder_preview.reference_solution(task)
-    assert reply is not None and "print(a + b)" in reply.event.content
+    assert "print(a + b)" in grader_config(task)["reference_reply"]
 
 
 def test_lcbv5_starter_code_is_shown_and_functional_cases_keep_their_function_name():
