@@ -28,6 +28,7 @@ from postgresql_test_utils import (
     remove_distinct,
 )
 from postgresql_utils import (
+    ResultLimitExceeded,
     close_postgresql_connection,
     execute_queries,
     get_connection_for_phase,
@@ -83,7 +84,7 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
         logger.info("Test case passed.")
         test_passed = True
         error_message = ""
-    except (ReferenceExecutionError, OperationalError):
+    except (ReferenceExecutionError, OperationalError, ResultLimitExceeded):
         raise
     except AssertionError as e:
         logger.error(f"Test case failed due to assertion error: {e}")
@@ -124,7 +125,7 @@ def execute_test_cases(test_cases, sql_result, logger, conn, issue_sql, sol_sql,
                 failed_tests.append(f"test_{i}")
                 test_error_messages += error_message
 
-        except (ReferenceExecutionError, OperationalError):
+        except (ReferenceExecutionError, OperationalError, ResultLimitExceeded):
             raise
         except Exception as e:
             logger.error(f"Unexpected error executing test case {i}: {e}")
