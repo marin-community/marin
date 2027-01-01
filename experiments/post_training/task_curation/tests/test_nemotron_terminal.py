@@ -17,13 +17,20 @@ DIGEST = "sha256:" + "a" * 64
 
 TASK_TOML = (
     'version = "1.0"\n\n[metadata]\ntags = ["datagen-flash", "data_science"]\n\n'
-    '[verifier]\ntimeout_sec = 900.0\n\n[agent]\ntimeout_sec = 900.0\n\n'
-    '[environment]\nbuild_timeout_sec = 600.0\ncpus = 1\n'
+    "[verifier]\ntimeout_sec = 900.0\n\n[agent]\ntimeout_sec = 900.0\n\n"
+    "[environment]\nbuild_timeout_sec = 600.0\ncpus = 1\n"
     'docker_image = "gitlab-master.nvidia.com:5005/renjiep/datagen-flash-images/hb__data:latest"\n'
     'memory = "2G"\n'
 )
 DOCKERFILE = "FROM ubuntu:24.04\nWORKDIR /app\nRUN echo built > /app/ready.txt\n"
-TESTS = "#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
+TESTS = (
+    "#!/bin/bash\nset -e\n"
+    "pip install --break-system-packages --quiet pytest pytest-json-ctrf\n"
+    "if [ -f /tests/test_requirements.txt ]; then\n"
+    '  pip install --break-system-packages "$package" || echo "Warning"\n'
+    "fi\n"
+    "echo 0 > /logs/verifier/reward.txt\n"
+)
 
 
 def nested_tar(path: Path) -> Path:
@@ -34,6 +41,7 @@ def nested_tar(path: Path) -> Path:
                 "mixed/data_science/data_science_task_0001/task.toml": TASK_TOML.encode(),
                 "mixed/data_science/data_science_task_0001/environment/Dockerfile": DOCKERFILE.encode(),
                 "mixed/data_science/data_science_task_0001/tests/test.sh": (TESTS.encode(), 0o755),
+                "mixed/data_science/data_science_task_0001/tests/test_requirements.txt": b"pandas\n# note\n",
                 "root/security/security_task_0002/instruction.md": b"Audit the webapp.\n",
                 "root/security/security_task_0002/task.toml": TASK_TOML.encode(),
                 "root/security/security_task_0002/environment/Dockerfile": DOCKERFILE.encode(),
@@ -72,10 +80,19 @@ def test_nested_tar_reader_yields_one_package_row_per_task(tmp_path, monkeypatch
     assert task.environment_requirements.docker_image == f"ubuntu:24.04@{DIGEST}"
 
 
-def test_prepare_drops_the_private_registry_image(tmp_path):
+def test_prepare_drops_the_private_registry_image_and_moves_test_deps_into_setup(tmp_path):
     directory = tmp_path / "task"
-    directory.mkdir()
+    (directory / "environment").mkdir(parents=True)
+    (directory / "tests").mkdir()
     (directory / "task.toml").write_text(TASK_TOML)
+    (directory / "environment" / "Dockerfile").write_text(DOCKERFILE)
+    (directory / "tests" / "test.sh").write_text(TESTS)
+    (directory / "tests" / "test_requirements.txt").write_text("pandas\n# comment\n")
     nemotron_terminal.prepare_nemotron_terminal(directory)
     assert "docker_image" not in (directory / "task.toml").read_text()
     assert 'version = "1.0"' in (directory / "task.toml").read_text()
+    dockerfile = (directory / "environment" / "Dockerfile").read_text()
+    assert "python3 -m pip install --break-system-packages --quiet pytest pytest-json-ctrf pandas" in dockerfile
+    test_script = (directory / "tests" / "test.sh").read_text()
+    assert "set -e\n" not in test_script
+    assert "pip install --break-system-packages" not in test_script
