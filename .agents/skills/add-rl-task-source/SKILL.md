@@ -17,8 +17,7 @@ stopping rules, and validation steps an agent needs.
 
 1. Check whether the source already exists in
    `experiments/post_training/task_curation/datasets/` (including
-   `unconverted.py` and `campaign_releases.py`) or in an open PR
-   (`gh pr list --search <name>`).
+   `unconverted.py` and `campaign_releases.py`) or in an open PR.
 2. Pin the upstream dataset commit and exact file paths, and verify its license
    and `DataRestriction`. Stop and report if the source is gated or licensed in
    a way that blocks RL training use.
