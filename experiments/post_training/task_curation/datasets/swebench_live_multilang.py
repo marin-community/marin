@@ -72,7 +72,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 REPO = "SWE-bench-Live/MultiLang"
 REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
-VERSION = "2027.01.01.1"
+VERSION = "2027.01.01.2"
 README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
 """The pinned dataset card, whose front matter declares ``license: mit``."""
 
@@ -263,7 +263,11 @@ def _pinned_environment(image: str, setup_commands: tuple[str, ...], shape: Sand
         docker_image=image,
         capabilities=("shell", "filesystem", "git_repository"),
         working_directory=WORKDIR,
-        network=NetworkPolicy.DENY,
+        # Network for setup only: the rebuild replays the repository's own install steps, and the
+        # graded command runs with egress cut. A denied network here leaves those steps nothing to
+        # install, the build produces no test output, and every row's parser reads an empty log.
+        network=NetworkPolicy.ALLOW,
+        offline_after_setup=True,
         setup_commands=setup_commands,
         cpus=shape.cpus,
         memory_mb=shape.memory_mb,
