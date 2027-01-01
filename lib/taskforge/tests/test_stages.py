@@ -478,7 +478,10 @@ async def test_validate_restart_joins_adversary_before_replay(
     assert isinstance(bundle.rollouts.engine, SolverEngine) and len(bundle.rollouts.engine.started) == 3
 
 
-async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(workpiece: Workpiece) -> None:
+@pytest.mark.parametrize("missing_claims", [0, 1, 2])
+async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(
+    workpiece: Workpiece, missing_claims: int
+) -> None:
     assert workpiece.submission is not None
     setup = config()
     setup = replace(
@@ -497,24 +500,31 @@ async def test_tools_harness_uses_the_final_candidate_for_rollout_adversaries(wo
     )
     record = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(done=True), 0, 0),))
     completed = GradedRollout(Rollout("claim", (record,), "stop"), GradeResult(Outcome.GRADED, 0))
+    missing_claim = replace(record, steps=(replace(record.steps[0], turn=replace(turn, metadata={})),))
+    incomplete = replace(completed, rollout=replace(completed.rollout, conversations=(missing_claim,)))
+    attempts = []
 
     async def final_candidate(event: SolverRollout) -> GradedRollout:
         assert event.spec == spec and event.trial == -1
         assert "false_accept" in (event.adversary_brief or "")
-        return completed
+        attempts.append(event.attempt)
+        return incomplete if event.attempt < missing_claims else completed
 
     context.handle(SolverRollout, final_candidate)
     result = await adversary_result(context, workpiece, setup, bundle, spec, "false_accept", -1)
     await context.drain()
 
-    assert result.status is AdversaryStatus.REPORTED
-    (finding,) = result.findings
-    assert finding.candidate.reply == "9" and not finding.met
+    assert attempts == ([0] if missing_claims == 0 else [0, 1])
+    if missing_claims == 2:
+        assert result.status is AdversaryStatus.FAILED
+        assert not result.findings
+    else:
+        assert result.status is AdversaryStatus.REPORTED
+        (finding,) = result.findings
+        assert finding.candidate.reply == "9" and not finding.met
 
     request = SolverRollout(spec, -1, 0, "false_accept candidate")
     assert replayable_grade(Resolved(request, (), completed, False))
-    missing_claim = replace(record, steps=(replace(record.steps[0], turn=replace(turn, metadata={})),))
-    incomplete = replace(completed, rollout=replace(completed.rollout, conversations=(missing_claim,)))
     assert not replayable_grade(Resolved(request, (), incomplete, False))
 
 
