@@ -69,6 +69,7 @@ from .pipeline_stages import (
 PASS, FAIL, DEFECT = CheckStatus.PASS, CheckStatus.FAIL, CheckStatus.DEFECT
 ROW = RawRow("task", Source(dataset="fixture", revision="1", row="0", importer_revision="1"), {})
 REFERENCE_CONTROLS = Controls(golden=reference_reply)
+JUDGE_CONNECTION = JudgeConnection("http://unused.invalid/v1", "secret")
 AGENT_IMAGE = "agent@sha256:" + "a" * 64
 CONTROL_DISK_MB = 2048
 AGENT_DISK_MB = 4096
@@ -553,15 +554,13 @@ def _judge_task() -> TaskSpec:
 
 
 def test_judge_empty_control_accepts_the_verifiers_empty_policy():
-    judge = JudgeConnection("http://unused.invalid/v1", "secret")
-    assert checks(_judge_task(), Controls(), judge_connection=judge) == {"empty": PASS}
+    assert checks(_judge_task(), Controls(), judge_connection=JUDGE_CONNECTION) == {"empty": PASS}
 
 
 def test_judge_golden_control_requires_a_remote_verdict():
-    judge = JudgeConnection("http://unused.invalid/v1", "secret")
     task = _judge_task()
     controls = Controls(golden=lambda _: answer_reply(task, ""))
-    assert checks(task, controls, judge_connection=judge) == {"golden": FAIL}
+    assert checks(task, controls, judge_connection=JUDGE_CONNECTION) == {"golden": FAIL}
 
 
 def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_that_stays_online():

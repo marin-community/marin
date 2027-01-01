@@ -73,6 +73,7 @@ from taskcompendium.runtime.grading import (
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
+EMPTY_CONTROL = "empty"
 CONTROLS_REVISION = "23"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
@@ -234,11 +235,11 @@ async def _control_checks(
             try:
                 grade = await _grade_in_sandbox_control(task, None, machines, controls, judge_connection)
             except _TaskSetupFailed as error:
-                check = CheckResult(check="empty", status=CheckStatus.FAIL, detail=str(error))
+                check = CheckResult(check=EMPTY_CONTROL, status=CheckStatus.FAIL, detail=str(error))
             else:
-                check = control_result(grade, "empty", 0.0)
+                check = control_result(grade, EMPTY_CONTROL, 0.0)
         else:
-            check = await _control(task, "empty", _empty_submission(task), 0.0, None, controls, judge_connection)
+            check = await _control(task, EMPTY_CONTROL, _empty_submission(task), 0.0, None, controls, judge_connection)
         return VerificationReport([check])
 
 
@@ -358,7 +359,7 @@ async def _control(
                 return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
     if (
         grades_with_judge(task.grader)
-        and name != "empty"
+        and name != EMPTY_CONTROL
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in (grade.detail or {})
     ):
