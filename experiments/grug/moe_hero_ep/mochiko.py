@@ -13,7 +13,7 @@ mixture switch at 25% of training, as on the Mix25 ladder. The context phases ar
 
 The layouts are the ones each stage trained with on 8-H100 nodes. The 262K stages split each sequence over a
 context axis. d1536 at 262K runs out of memory on 2 nodes with context axis 8 and stalls in its first update
-on 4 nodes with context axis 8, as in marin-community/marin#11440.
+on 4 nodes with context axis 8, as in marin-community/marin#11440. d2048 trains every stage on 16 GB200 nodes.
 
 The pretraining and context stages have a fixed version, ``CONTEXT_STAGE_VERSION``; ``--version`` sets the
 SFT's. The seed-0 stages at that version already exist under ``s3://marin-us-east-02a/marin``: they hold the
@@ -68,6 +68,7 @@ MOCHIKO_LAYOUTS = {
     "d768": RungLayouts(ctx16k=Layout(2, 1), ctx65k=Layout(1, 1), ctx262k=Layout(2, 8), sft=Layout(2, 8)),
     "d1024": RungLayouts(ctx16k=Layout(4, 1), ctx65k=Layout(1, 1), ctx262k=Layout(2, 8), sft=Layout(2, 8)),
     "d1536": RungLayouts(ctx16k=Layout(8, 1), ctx65k=Layout(4, 4), ctx262k=Layout(4, 4), sft=Layout(4, 4)),
+    "d2048": RungLayouts(ctx16k=Layout(16, 1), ctx65k=Layout(16, 1), ctx262k=Layout(16, 4), sft=Layout(16, 4)),
 }
 
 STAGES = ("ctx4k", "ctx16k", "ctx65k", "ctx262k", "sft")
