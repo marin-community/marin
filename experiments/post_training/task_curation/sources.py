@@ -12,6 +12,8 @@ from experiments.post_training.task_curation.datasets import (
     campaign_releases,
     crosscode_python,
     decompile_eval,
+    deepcoder_preview,
+    deprecated_p0,
     dolci_precise_if,
     evalchemy_served,
     facet_terminal,
@@ -145,6 +147,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *skyrl_hardmath.sources(),
         *big_math.sources(),
         *skyrl_code.sources(),
+        *deepcoder_preview.sources(),
         *skyrl_ifeval.sources(),
         *skyrl_mcq.sources(),
         *skyrl_preference.sources(),
@@ -248,6 +251,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *qiskit_textbook.sources(),
         *pennylane_demos.sources(),
         *ultradata_rl_2609.sources(),
+        *deprecated_p0.sources(),
         *unconverted.sources(),
     ]
     identifiers = [source.info.id for source in sources]
