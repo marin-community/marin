@@ -1875,8 +1875,9 @@ check_large_policy()
 
 def check(ep, k, chunks, gated, tokens):
     # Different replica names and an odd rectangular output exercise the public shard_map.
-    mesh = Mesh(np.asarray(jax.devices()).reshape(-1, ep), ("replica", "expert"), axis_types=(AxisType.Explicit,)*2)
-    token = NamedSharding(mesh, P(("replica", "expert")))
+    replica = "data" if ep in (2, 8) else "replica"
+    mesh = Mesh(np.asarray(jax.devices()).reshape(-1, ep), (replica, "expert"), axis_types=(AxisType.Explicit,)*2)
+    token = NamedSharding(mesh, P((replica, "expert")))
     bank = NamedSharding(mesh, P("expert"))
     n, e = 8 * tokens, ep * 6
     rng = np.random.default_rng(123)

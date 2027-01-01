@@ -49,7 +49,7 @@ from levanter.data.text.examples import GrugLmExample, grug_lm_example_from_name
 from levanter.eval import TaggedEvaluator, cb_tagged_evaluate, eval_model
 from levanter.grug._moe.ep_ragged_all_to_all import RAGGED_NCCL_SEND_RECV_XLA_FLAGS
 from levanter.grug.attention import AttentionMask
-from levanter.grug.grug_moe import MoeImplementation
+from levanter.grug.grug_moe import COMPACT_MOE_IMPLEMENTATION, RAGGED_MOE_IMPLEMENTATION, MoeImplementation
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.lm_model import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
@@ -101,7 +101,6 @@ INLINE_WATCH_COLLECTIVE_OVERLAP_LIMIT = 1
 # https://github.com/marin-community/marin/issues/5675 bisects to the COLLECTIVES capture set. At d512
 # (lc1-cmdbuf-full, 2817 steps) this is +1.8% ex/s at the same loss; the step is host-launch bound.
 XLA_GPU_COMMAND_BUFFER_FLAG = "--xla_gpu_enable_command_buffer=FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN"
-RAGGED_MOE_IMPLEMENTATION = "ragged_all_to_all"
 # As in moe_hero_ep: the ragged dispatch and combine form one long dependent chain, so admitting several
 # concurrent collectives only contends for the SMs the transport itself needs.
 RAGGED_COLLECTIVE_OVERLAP_LIMIT = 1
@@ -1700,7 +1699,7 @@ def run_grug(config: GrugRunConfig) -> None:
     transport = None
     if config.model.moe_implementation == RAGGED_MOE_IMPLEMENTATION:
         transport = config.ragged_transport
-    elif config.model.moe_implementation == "compact_all_to_all":
+    elif config.model.moe_implementation == COMPACT_MOE_IMPLEMENTATION:
         # The non-BF16 fallback must work when each GPU has its own process.
         transport = RaggedTransport.NCCL
     _apply_runtime_defaults(

@@ -18,7 +18,7 @@ from levanter.grug._moe.common import (
     _prepare_moe_dispatch,
     _zero_dropped_assignments,
     _zero_inactive_grouped_rows,
-    split_moe_w13_output,
+    _activate_expert_rows,
 )
 
 
@@ -50,13 +50,7 @@ def _moe_mlp_local_scatter(
         # two projections is row-local or group-bounded, so only the combine boundary below
         # needs zeroing (a zero weight times an unspecified row is not zero).
         w13_out = tree_checkpoint_name(ragged_dot(x_dispatch, moe_w13, group_sizes), _CHECKPOINT_EXPERT_HIDDEN)
-        moe_dim = moe_w2.shape[1]
-        # An EP size of one runs this local path even for an ungated expert bank.
-        if w13_out.shape[-1] == moe_dim:
-            activated = activation_fn(w13_out)
-        else:
-            gate, up = split_moe_w13_output(w13_out, intermediate_dim=moe_dim, interleaved=False)
-            activated = activation_fn(gate) * up
+        activated = _activate_expert_rows(w13_out, moe_w2.shape[1], activation_fn)
         out_dispatch = tree_checkpoint_name(
             ragged_dot(activated, moe_w2, group_sizes),
             _CHECKPOINT_DISPATCH_OUTPUT,

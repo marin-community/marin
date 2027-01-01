@@ -14,16 +14,23 @@ over two all-to-alls. All ranks must agree on the branch before a collective.
 
 import dataclasses
 from collections.abc import Callable
-from typing import Literal, NamedTuple, cast
+from enum import StrEnum
+from typing import NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
 from jax import Array
 
+from levanter.grug._moe.common import _reduce_assignments
 from levanter.grug._moe.ep_common import ExpertA2aParams
 from levanter.grug._moe.sonic import sonic_gather_sum, sonic_gather_sum_available, sonic_pack_two_chunks
 
 _INT32_MAX = (1 << 31) - 1
+
+
+class Overflow(StrEnum):
+    GATHER = "gather"
+    STRIPED = "striped"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -34,7 +41,7 @@ class CompactExchange:
     sync_axes: tuple[str, ...]
     width: int  # Rows per peer. Zero means use a single gather for small transfers.
     sparse: bool
-    overflow: Literal["gather", "striped"] | None
+    overflow: Overflow | None
 
 
 def _stripe_width(rows: int, peers: int) -> int:
@@ -81,7 +88,7 @@ def plan_exchange(
             raise OverflowError("Striped and gathered receiver rows exceed int32. Split the microbatch.")
         use_stripes = False
 
-    return CompactExchange(axis, axes, width, sparse, "striped" if use_stripes else "gather")
+    return CompactExchange(axis, axes, width, sparse, Overflow.STRIPED if use_stripes else Overflow.GATHER)
 
 
 class Routes(NamedTuple):
@@ -158,7 +165,7 @@ def make_routes(
     owner = jnp.where(live, ex // e, 0)
     edge = jnp.where(live, before[rank].reshape(-1)[ex] + delta, 0)
     dense = None
-    if not policy.width or policy.overflow == "gather":
+    if not policy.width or policy.overflow == Overflow.GATHER:
         starts = sum(
             jnp.where(params.send_sizes > 0, params.output_offsets + i * c, 0)
             for i, params in enumerate(dispatch_params)
@@ -219,13 +226,19 @@ def make_routes(
     )
 
 
-def _stripes(routes: Routes) -> tuple[Array, Array, Array, Array, int, int]:
-    """Build a two-hop permutation for a skewed source/owner load matrix.
+class _Stripes(NamedTuple):
+    """Indices in the expert-to-token direction. Dispatch uses the inverse maps."""
 
-    Send the j-th row of each link through relay j % p. Each relay transposes
-    its variable-length segments, then sends a fixed-size packet to every
-    destination. The source and receiver bounds hold even for a single hot link.
-    """
+    send: Array  # Expert row to slot in the first packet.
+    relay: Array  # Slot in the second packet to row received at the relay.
+    receive: Array  # Token assignment to row received from the relay.
+    valid: Array  # True for occupied relay slots.
+    first_size: int
+    second_size: int
+
+
+def _stripes(routes: Routes) -> _Stripes:
+    """Route link row j through relay j % p so a single hot link fits within both packet bounds."""
     p = routes.loads.shape[0]
     w1 = _stripe_width(routes.source.size, p)
     w2 = _stripe_width(routes.edge.size, p)
@@ -249,7 +262,7 @@ def _stripes(routes: Routes) -> tuple[Array, Array, Array, Array, int, int]:
 
     sizes = count[routes.rank]
     order, valid = jax.vmap(relay)(sizes, sources[routes.rank], owners[routes.rank] + sizes)
-    return send, order.reshape(-1), recv, valid.reshape(-1), p * w1, p * w2
+    return _Stripes(send, order.reshape(-1), recv, valid.reshape(-1), p * w1, p * w2)
 
 
 def _take(x: Array, rows: Array) -> Array:
@@ -269,45 +282,6 @@ def _weighted(x: Array, rows: Array, topk: int, weights: Array | None) -> Array:
     if weights is None:
         return values
     return (values.astype(jnp.float32) * weights[rows, None]).astype(x.dtype)
-
-
-def dispatch(
-    x: Array, weights: Array | None, routes: Routes, policy: CompactExchange, accepted: Array
-) -> tuple[Array, ...]:
-    """Return expert-major inputs, multiplying dy by its original fp32 gate in the backward."""
-    chunks, topk = len(routes.active), accepted.shape[1]
-
-    def gathered(data):
-        x, weights = data
-        table = _gather(x, policy)
-        gates = _gather(weights, policy) if weights is not None else None
-        return tuple(_weighted(table, row, topk, gates) for row in routes.arrivals)
-
-    def direct(data):
-        x, weights = data
-        assert routes.send_order is not None and routes.inputs is not None
-        packet = _weighted(x, routes.send_order, topk, weights)
-        return tuple(jnp.split(_take(_exchange(packet, policy), routes.inputs), chunks))
-
-    def striped(data):
-        x, weights = data
-        send, order, recv, valid, size1, size2 = _stripes(routes)
-        # The input route is the inverse of the expert return route.
-        src = _inverse(recv, size2, accepted)
-        first = _exchange(_weighted(x, src, topk, weights), policy)
-        second = _exchange(_take(first, _inverse(order, size1, valid)), policy)
-        safe = jnp.where(jnp.concatenate(routes.active), send, 0)
-        return tuple(jnp.split(_take(second, safe), chunks))
-
-    if not x.shape[0]:
-        return (jnp.zeros((routes.active[0].size, x.shape[1]), x.dtype),) * chunks
-    data = x, weights
-    if not policy.sparse:
-        return gathered(data)
-    if routes.fits is None:
-        return direct(data)
-    overflow = gathered if policy.overflow == "gather" else striped
-    return jax.lax.cond(routes.fits, direct, overflow, data)
 
 
 def _return_rows(
@@ -333,45 +307,83 @@ def _return_rows(
     def striped(chunks):
         with jax.named_scope("ep_striped_return"):
             assert routes.targets is not None
-            send, order, recv, _, size1, _ = _stripes(routes)
-            packed = _inverse(send, size1, jnp.concatenate(routes.active))
+            stripes = _stripes(routes)
+            packed = _inverse(stripes.send, stripes.first_size, jnp.concatenate(routes.active))
             first = _exchange(_take(jnp.concatenate(chunks), packed), policy)
-            second = _exchange(_take(first, order), policy)
-            return combine(second, recv.reshape(routes.targets.shape))
+            second = _exchange(_take(first, stripes.relay), policy)
+            return combine(second, stripes.receive.reshape(routes.targets.shape))
 
     if not policy.width:
         return gathered(values)
     if routes.fits is None:
         return direct(values)
-    overflow = gathered if policy.overflow == "gather" else striped
+    overflow = gathered if policy.overflow == Overflow.GATHER else striped
     return jax.lax.cond(routes.fits, direct, overflow, values)
 
 
-def combine_rows(
-    chunks: tuple[Array, ...],
-    routes: Routes,
-    policy: CompactExchange,
-    accepted: Array,
-    weights: Array | None,
-) -> Array:
-    """Return y or dx, then reduce on the source in the native gate order."""
+@dataclasses.dataclass(frozen=True)
+class RoutedExchange:
+    """Bind the static plan to one batch. Only the array maps are saved for the pullback."""
 
-    def combine(table, positions):
-        if sonic_gather_sum_available() and positions.size:
-            gates = weights if weights is not None else accepted.astype(jnp.float32)
-            return sonic_gather_sum(table, positions, gates)
-        rows = _take(table, positions).reshape(*positions.shape, table.shape[-1])
-        rows = jnp.where(accepted[..., None], rows, 0)
-        if weights is None:
-            return jnp.sum(rows, axis=1, dtype=jnp.float32)
-        return jnp.einsum("tkd,tk->td", rows, weights.astype(table.dtype), preferred_element_type=jnp.float32)
+    routes: Routes
+    policy: CompactExchange
+    accepted: Array
 
-    return _return_rows(chunks, routes, policy, combine)
+    def dispatch(self, x: Array, weights: Array | None = None) -> tuple[Array, ...]:
+        """Return expert-major inputs, multiplying dy by its original fp32 gate in the backward."""
+        routes, policy, accepted = self.routes, self.policy, self.accepted
+        chunks, topk = len(routes.active), accepted.shape[1]
 
+        def gathered(data):
+            x, weights = data
+            table = _gather(x, policy)
+            gates = _gather(weights, policy) if weights is not None else None
+            return tuple(_weighted(table, row, topk, gates) for row in routes.arrivals)
 
-def return_dots(dots: tuple[Array, ...], routes: Routes, policy: CompactExchange) -> Array:
-    """Return the per-assignment fp32 inner products needed for gate gradients."""
-    if routes.dense is not None:
-        with jax.named_scope("ep_scalar_return"):
-            return _gather(jnp.concatenate(dots), policy)[routes.dense]
-    return _return_rows(tuple(a[:, None] for a in dots), routes, policy, lambda table, pos: table[:, 0][pos])
+        def direct(data):
+            x, weights = data
+            assert routes.send_order is not None and routes.inputs is not None
+            packet = _weighted(x, routes.send_order, topk, weights)
+            return tuple(jnp.split(_take(_exchange(packet, policy), routes.inputs), chunks))
+
+        def striped(data):
+            x, weights = data
+            stripes = _stripes(routes)
+            # The input route is the inverse of the expert return route.
+            src = _inverse(stripes.receive, stripes.second_size, accepted)
+            first = _exchange(_weighted(x, src, topk, weights), policy)
+            second = _exchange(_take(first, _inverse(stripes.relay, stripes.first_size, stripes.valid)), policy)
+            safe = jnp.where(jnp.concatenate(routes.active), stripes.send, 0)
+            return tuple(jnp.split(_take(second, safe), chunks))
+
+        if not x.shape[0]:
+            return (jnp.zeros((routes.active[0].size, x.shape[1]), x.dtype),) * chunks
+        data = x, weights
+        if not policy.sparse:
+            return gathered(data)
+        if routes.fits is None:
+            return direct(data)
+        overflow = gathered if policy.overflow == Overflow.GATHER else striped
+        return jax.lax.cond(routes.fits, direct, overflow, data)
+
+    def combine_rows(self, chunks: tuple[Array, ...], weights: Array | None = None) -> Array:
+        """Return y or dx, then reduce on the source in the native gate order."""
+
+        routes, policy, accepted = self.routes, self.policy, self.accepted
+
+        def combine(table, positions):
+            if sonic_gather_sum_available() and positions.size:
+                gates = weights if weights is not None else accepted.astype(jnp.float32)
+                return sonic_gather_sum(table, positions, gates)
+            rows = _take(table, positions).reshape(*positions.shape, table.shape[-1])
+            return _reduce_assignments(accepted[..., None], rows, weights)
+
+        return _return_rows(chunks, routes, policy, combine)
+
+    def return_dots(self, dots: tuple[Array, ...]) -> Array:
+        """Return the per-assignment fp32 inner products needed for gate gradients."""
+        routes, policy = self.routes, self.policy
+        if routes.dense is not None:
+            with jax.named_scope("ep_scalar_return"):
+                return _gather(jnp.concatenate(dots), policy)[routes.dense]
+        return _return_rows(tuple(a[:, None] for a in dots), routes, policy, lambda table, pos: table[:, 0][pos])

@@ -44,7 +44,7 @@ from levanter.grug.attention import (
     fa4_cute_segment_bounds,
     inkling_rel_bias,
 )
-from levanter.grug.grug_moe import MoeActivation, MoEExpertMlp, moe_mlp
+from levanter.grug.grug_moe import RAGGED_EP_IMPLEMENTATIONS, MoeActivation, MoEExpertMlp, moe_mlp
 from levanter.grug.loss import BlockSizes, fused_linear_softmax_cross_entropy_loss
 from levanter.grug.sharding import unshard
 from levanter.kernels.pallas.short_conv import short_conv
@@ -258,7 +258,7 @@ def _partition_spec_of(x: jax.Array) -> P | None:
 
 
 # The compact and native ragged transports share the per-chunk capacity planner.
-MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", "ragged_all_to_all", "compact_all_to_all")
+MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", *RAGGED_EP_IMPLEMENTATIONS)
 
 
 @dataclass(frozen=True)

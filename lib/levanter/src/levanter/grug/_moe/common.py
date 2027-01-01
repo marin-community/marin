@@ -5,7 +5,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, TypeAlias, cast, get_args
+from typing import Final, Literal, NamedTuple, TypeAlias, cast, get_args
 
 import jax
 import jax.numpy as jnp
@@ -94,6 +94,9 @@ def _swiglu_gate_up_backward(gu: jax.Array, dh: jax.Array) -> jax.Array:
 
 PspecAxis: TypeAlias = str | tuple[str, ...] | None
 MoeActivation: TypeAlias = ActivationFunctionEnum | Callable[[jax.Array], jax.Array]
+RAGGED_MOE_IMPLEMENTATION: Final = "ragged_all_to_all"
+COMPACT_MOE_IMPLEMENTATION: Final = "compact_all_to_all"
+RAGGED_EP_IMPLEMENTATIONS = (RAGGED_MOE_IMPLEMENTATION, COMPACT_MOE_IMPLEMENTATION)
 MoeImplementation: TypeAlias = Literal[
     "ring",  # Expert-parallel all-gather + psum-scatter backend.
     "ragged_all_to_all",  # Expert-parallel ragged all-to-all backend.
@@ -108,8 +111,7 @@ MoeImplementation: TypeAlias = Literal[
 _VALID_MOE_IMPLEMENTATIONS = get_args(MoeImplementation)
 _EP_MOE_IMPLEMENTATIONS = (
     "ring",
-    "ragged_all_to_all",
-    "compact_all_to_all",
+    *RAGGED_EP_IMPLEMENTATIONS,
     "fixed_all_to_all",
     "fixed_pooled_wave_all_to_all",
     "deepep",
@@ -213,6 +215,24 @@ def split_moe_w13_output(
     # (pooled-wave expert MLP fwd+bwd on H100: 2.95 -> 2.31 ms, bitwise identical).
     halves = w13_out.reshape(*w13_out.shape[:-1], 2, intermediate_dim)
     return halves[..., 0, :], halves[..., 1, :]
+
+
+def _activate_expert_rows(hidden: Array, intermediate_dim: int, activation_fn: Callable[[Array], Array]) -> Array:
+    """Apply an ungated activation or split the contiguous gate and up projections."""
+    if hidden.shape[-1] == intermediate_dim:
+        return activation_fn(hidden)
+    gate, up = split_moe_w13_output(hidden, intermediate_dim=intermediate_dim, interleaved=False)
+    return activation_fn(gate) * up
+
+
+def _reduce_assignments(
+    accepted: Bool[Array, "T K 1"], rows: Float[Array, "T K H"], weights: Float[Array, "T K"] | None
+) -> Float[Array, "T H"]:
+    """Mask padding before reducing in gate order. Input gradients have already been weighted."""
+    rows = jnp.where(accepted, rows, 0)
+    if weights is None:
+        return jnp.sum(rows, axis=1, dtype=jnp.float32)
+    return jnp.einsum("tkd,tk->td", rows, weights.astype(rows.dtype), preferred_element_type=jnp.float32)
 
 
 def _init_weight(key: Key[Array, ""], shape: tuple[int, ...], std: float) -> Float[Array, "..."]:

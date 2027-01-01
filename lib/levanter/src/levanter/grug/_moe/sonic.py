@@ -328,7 +328,7 @@ def _next_power_of_2(value: int) -> int:
 
 @jax.named_scope("ep_vector_rows")
 def sonic_pack_two_chunks(a: Array, b: Array, indices: Array) -> Array:
-    """Gather a peer packet from two equal BF16 chunks without materializing their concatenation."""
+    """Pack rows from two equal BF16 chunks. Oversized Triton grids use the JAX gather."""
     _require_sonic_deps()
     n, h = indices.size, a.shape[1]
     lanes = 256 if h % 256 == 0 else 128

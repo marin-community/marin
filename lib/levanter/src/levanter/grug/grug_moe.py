@@ -31,6 +31,9 @@ from jaxtyping import Array, Bool, Float, Int
 from levanter.grug._moe.common import (
     _DEFAULT_EP_CAPACITY_FACTOR,
     _EP_MOE_IMPLEMENTATIONS,
+    COMPACT_MOE_IMPLEMENTATION,
+    RAGGED_MOE_IMPLEMENTATION,
+    RAGGED_EP_IMPLEMENTATIONS,
     _LOCAL_MOE_IMPLEMENTATIONS,
     _init_weight,
     MOE_REMAT_SAVE_NAMES as MOE_REMAT_SAVE_NAMES,
@@ -76,8 +79,7 @@ MOE_RECEIVER_DROPPED_ASSIGNMENTS_METRIC = "moe/receiver_dropped_assignments"
 MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC = "moe/skipped_padding_assignments"
 MOE_VALID_ASSIGNMENTS_METRIC = "moe/valid_assignments"
 # EP backends whose return trip is sized by the expert output, so ``w_down`` may write a different width.
-_RAGGED_EP_IMPLEMENTATIONS = ("ragged_all_to_all", "compact_all_to_all")
-_RECTANGULAR_EP_MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", *_RAGGED_EP_IMPLEMENTATIONS)
+_RECTANGULAR_EP_MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", *RAGGED_EP_IMPLEMENTATIONS)
 
 
 def moe_routing_stats(
@@ -534,7 +536,7 @@ def moe_mlp(
     ragged path its backward under the return-cotangent all-to-all); every other path just computes it.
     """
     resolved_implementation = resolve_moe_implementation(implementation)
-    if expert_serial_pair and resolved_implementation not in _RAGGED_EP_IMPLEMENTATIONS:
+    if expert_serial_pair and resolved_implementation not in RAGGED_EP_IMPLEMENTATIONS:
         raise ValueError(f"expert_serial_pair requires a ragged backend, got {resolved_implementation!r}")
     if report_assignment_keep and not report_capacity_overflow:
         raise ValueError("report_assignment_keep requires report_capacity_overflow")
@@ -542,7 +544,7 @@ def moe_mlp(
         raise ValueError("report_assignment_keep does not support chunked (capacity-dropping) local experts")
     if fp8_dispatch and resolved_implementation != "fixed_pooled_wave_all_to_all":
         raise ValueError(f"fp8_dispatch requires fixed_pooled_wave_all_to_all, got {resolved_implementation!r}")
-    if ragged_expert_mxfp8 and resolved_implementation not in _RAGGED_EP_IMPLEMENTATIONS:
+    if ragged_expert_mxfp8 and resolved_implementation not in RAGGED_EP_IMPLEMENTATIONS:
         raise ValueError(f"ragged_expert_mxfp8 requires a ragged backend, got {resolved_implementation!r}")
     if ragged_expert_mxfp8_dispatch and not ragged_expert_mxfp8:
         raise ValueError("ragged_expert_mxfp8_dispatch requires ragged_expert_mxfp8")
@@ -620,7 +622,7 @@ def moe_mlp(
         and resolved_implementation
         not in (
             "fixed_pooled_wave_all_to_all",
-            *_RAGGED_EP_IMPLEMENTATIONS,
+            *RAGGED_EP_IMPLEMENTATIONS,
         )
     ):
         raise ValueError(f"overlap requires a pooled-wave or ragged backend under EP, got {resolved_implementation!r}")
@@ -696,11 +698,11 @@ def moe_mlp(
             )
         if resolved_implementation == "ring":
             shard_local_fn = _moe_mlp_ep_ring_local
-        elif resolved_implementation in _RAGGED_EP_IMPLEMENTATIONS:
+        elif resolved_implementation in RAGGED_EP_IMPLEMENTATIONS:
             shard_local_fn = partial(
                 _moe_mlp_ep_ragged_a2a_local,
                 expert_chunks=ragged_expert_chunks,
-                compact=resolved_implementation == "compact_all_to_all",
+                implementation=resolved_implementation,
                 serial_pair=expert_serial_pair,
                 overlap_weight_grads=ragged_overlap_weight_grads,
                 mxfp8=ragged_expert_mxfp8,
@@ -861,6 +863,9 @@ __all__ = [
     "MoEExpertMlp",
     "MoEExpertMlpPspecs",
     "MoeImplementation",
+    "COMPACT_MOE_IMPLEMENTATION",
+    "RAGGED_MOE_IMPLEMENTATION",
+    "RAGGED_EP_IMPLEMENTATIONS",
     "MoeOverlapWork",
     "PspecAxis",
     "QBRoutedMoE",
