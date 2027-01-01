@@ -9,18 +9,15 @@ import jax.numpy as jnp
 import pytest
 from jaxtyping import PRNGKeyArray
 
-import haliax as hax
 from haliax import Axis
 
-from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.data.text.examples import LmExample
 from levanter.testing.toy_lm import ToyLmConfig, ToyLmHeadModel
 
 
 def _toy_example(Batch: Axis, Pos: Axis, Vocab: Axis, *, key: PRNGKeyArray) -> LmExample:
-    tokens = hax.random.randint(key, (Batch, Pos), 0, Vocab.size)
-    loss_weight = hax.ones((Batch, Pos), dtype=jnp.float32).at[Pos, Pos.size - 1].set(0.0)
-    return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=AttentionMask.causal())
+    tokens = jax.random.randint(key, (Batch.size, Pos.size), 0, Vocab.size)
+    return LmExample(tokens, jnp.ones_like(tokens, dtype=jnp.float32))
 
 
 def test_compute_next_token_loss_reduction_returns_scalar():
@@ -33,11 +30,10 @@ def test_compute_next_token_loss_reduction_returns_scalar():
     example = _toy_example(Batch, Pos, Vocab, key=jax.random.PRNGKey(1))
 
     loss = model.compute_next_token_loss(example)
-    assert loss.axes == ()
-    assert jnp.shape(loss.array) == ()
+    assert loss.shape == ()
 
 
-def test_compute_next_token_loss_unreduced_has_expected_axes():
+def test_compute_next_token_loss_unreduced_matches_token_shape():
     Vocab = Axis("vocab", 32)
     cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
     model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
@@ -47,9 +43,8 @@ def test_compute_next_token_loss_unreduced_has_expected_axes():
     example = _toy_example(Batch, Pos, Vocab, key=jax.random.PRNGKey(1))
 
     loss = model.compute_next_token_loss(example, reduction=None, reduction_axis=())
-    assert isinstance(loss, hax.NamedArray)
-    assert loss.resolve_axis("batch").size == Batch.size
-    assert loss.resolve_axis("position").size == Pos.size
+    assert loss.shape == example.tokens.shape
+    assert jnp.all(loss[:, -1] == 0)
 
 
 def test_compute_next_token_loss_includes_aux_loss():
