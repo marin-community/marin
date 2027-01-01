@@ -340,16 +340,41 @@ def test_snowball_load_pretrained_machinery_is_exact():
     assert np.array_equal(src_logits, loaded_logits), "load_pretrained machinery changed logits"
 
 
-def test_snowball_moe_capacity_is_a_runtime_setting():
-    """The capacity reaches every expert MLP, is not exported to HF metadata, and survives an HF reload."""
-    cfg = _tiny_config(moe_capacity_factor=4.0)
+def test_snowball_moe_runtime_settings_survive_hf_reload():
+    cfg = _tiny_config(moe_capacity_factor=4.0, decode_moe_implementation="ring")
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
     assert {block.mlp.expert_mlp.capacity_factor for block in model.transformer.blocks} == {4.0}
     hf = cfg.to_hf_config(cfg.vocab_size).to_dict()
-    assert "moe_capacity_factor" not in hf and "capacity_factor" not in hf
+    assert "moe_capacity_factor" not in hf and "capacity_factor" not in hf and "decode_moe_implementation" not in hf
     reloaded = SnowballConfig.from_hf_config(cfg.to_hf_config(cfg.vocab_size))
-    assert preserve_hf_runtime_settings(reloaded, cfg).moe_capacity_factor == 4.0
+    restored = preserve_hf_runtime_settings(reloaded, cfg)
+    assert restored.moe_capacity_factor == 4.0
+    assert restored.decode_moe_implementation == "ring"
+
+
+@pytest.mark.multidevice
+def test_snowball_decode_can_force_grouped_ring():
+    with use_test_devices(2) as devices:
+        # Compare vector and grouped products at the same FP32 precision on GPUs.
+        with jax.set_mesh(_two_expert_mesh(devices)), jax.default_matmul_precision("highest"):
+            cfg = _tiny_config(moe_implementation="ring", moe_capacity_factor=1.0)
+            inputs = jnp.arange(2 * cfg.hidden_dim, dtype=jnp.float32).reshape(2, 1, cfg.hidden_dim)
+            valid = jnp.ones(2, dtype=jnp.bool_)
+            decode = jax.jit(SnowballMoEMLP.decode)
+
+            def run(config):
+                mlp = SnowballMoEMLP.init(config, key=random.key(17))
+                # The two kernels agree numerically. Only selected dispatch slices a single down projection.
+                hlo = decode.lower(mlp, inputs, valid).as_text()
+                matrix = f"tensor<1x{cfg.intermediate_dim}x{cfg.hidden_dim}xf32>"
+                selected = any("stablehlo.dynamic_slice" in line and matrix in line for line in hlo.splitlines())
+                return decode(mlp, inputs, valid), selected
+
+            automatic, selected = run(cfg)
+            grouped, forced_selected = run(replace(cfg, decode_moe_implementation="ring"))
+            assert selected and not forced_selected
+            np.testing.assert_allclose(automatic, grouped, rtol=1e-5, atol=1e-5)
 
 
 def _two_expert_mesh(devices: list[jax.Device]) -> Mesh:
@@ -597,7 +622,11 @@ def test_snowball_default_kv_heads_follow_model_axis():
             assert pages.sharding.spec[3] == "model"
 
 
-@pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize(
+    "model_axis_size,expert_axis_size,max_tokens_per_round",
+    [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
+)
 @pytest.mark.parametrize(
     "n_generations,configure_decode,window_pages",
     [
@@ -610,11 +639,15 @@ def test_snowball_default_kv_heads_follow_model_axis():
     ],
 )
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, n_generations, configure_decode, window_pages
+    model_axis_size, expert_axis_size, max_tokens_per_round, n_generations, configure_decode, window_pages
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
-    with use_cpu_devices(model_axis_size * expert_axis_size):
-        mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
+    with use_test_devices(model_axis_size * expert_axis_size) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, expert_axis_size, 1, model_axis_size),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
         with jax.set_mesh(mesh):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
             if configure_decode is not None:
@@ -629,6 +662,7 @@ def test_snowball_paged_generation_matches_full_forward(
                     max_pages=32 if window_pages else 16,
                     window_cache_max_pages=window_pages,
                     max_rounds=2,
+                    max_tokens_per_round=max_tokens_per_round,
                     page_size=2,
                     compute_dtype=jnp.float32,
                     max_seqs=4,
@@ -1297,20 +1331,25 @@ def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
                 model = eqx.tree_at(lambda m: m.router_bias, model, jnp.array([10.0, 9.0, -10.0, -10.0]))
                 inputs = jnp.arange(256, dtype=jnp.float32).reshape(4, 8, 8) / 256
                 outputs = eqx.filter_jit(lambda m: m(inputs))(model)
+                packed = inputs.reshape(32, 1, 8)
+                decoded = eqx.filter_jit(lambda m: m.decode(packed, jnp.ones(32, dtype=bool)))(model)
                 _, grad = eqx.filter_jit(eqx.filter_value_and_grad(lambda m: jnp.sum(m(inputs) ** 2)))(model)
-                return [
+                training = [
                     np.asarray(outputs),
                     np.asarray(grad.router),
                     np.asarray(grad.expert_mlp.w_gate),
                     np.asarray(grad.expert_mlp.w_up),
                     np.asarray(grad.expert_mlp.w_down),
                 ]
+                return training, np.asarray(decoded).reshape(inputs.shape)
 
-        reference = run(1, None)
-        for preserved in (run(2, None), run(2, 2)):
+        reference, _ = run(1, None)
+        for preserved, decoded in (run(2, None), run(2, 2)):
+            np.testing.assert_allclose(decoded, reference[0], rtol=1e-5, atol=1e-5)
             for actual, expected in zip(preserved, reference, strict=True):
                 np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
-        dropped = run(2, 1)
+        dropped, decoded = run(2, 1)
+        np.testing.assert_allclose(decoded, reference[0], rtol=1e-5, atol=1e-5)
         assert not np.allclose(dropped[0], reference[0], rtol=1e-5, atol=1e-5)
         assert not np.allclose(dropped[2], reference[2], rtol=1e-5, atol=1e-5)
 
@@ -1558,6 +1597,42 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.parametrize("split_cache", [False, True])
+def test_snowball_rollout_replays_exact_expert_routes(split_cache):
+    cfg = _tiny_config(num_layers=2, sliding_window=4)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        if split_cache:
+            model = model.with_split_decode_cache()
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=16,
+                max_pages=16,
+                max_seqs=4,
+                max_seqs_in_prefill=4,
+                max_prefill_size=12,
+                max_queued_tokens=8,
+                max_rounds=2,
+                page_size=2,
+                compute_dtype=jnp.float32,
+            ),
+        )
+        request = _paged_generation_requests(n_generations=1)[0]
+        result = engine.generate([request], capture_routes=True)
+        assert result.expert_routes is not None and result.logprobs is not None
+        routes = result.expert_routes[0]
+        prompt = request.prompt_tokens
+        inputs = jnp.asarray([prompt + result.tokens[0]], dtype=jnp.int32)
+        valid = hax.named(routes.valid[None], ("batch", "position"))
+        replay = model.prepare_route_replay(jnp.asarray(routes.expert_ids[:, None]), valid)
+        loss, _ = model.next_token_loss_and_metrics(
+            LmExample(inputs, jnp.ones(inputs.shape)), route_replay=replay, reduction=None
+        )
+    np.testing.assert_allclose(result.logprobs[0], -loss[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0)
 
 
 def test_snowball_learner_loss_replays_expert_routes():

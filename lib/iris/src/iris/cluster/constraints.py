@@ -387,6 +387,7 @@ def availability_constraint(variant: str) -> Constraint:
 # ---------------------------------------------------------------------------
 
 AVAILABLE_PREFIX = "available:"
+CPU_MILLICORES = "cpu_millicores"
 
 
 def available_key(token: str) -> str:
