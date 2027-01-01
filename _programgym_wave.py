@@ -19,6 +19,8 @@ import base64
 import functools
 import io
 import shutil
+
+import httpx
 import json
 import os
 import tempfile
@@ -99,6 +101,9 @@ DECON_KEYS = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
 CONTROL_CONCURRENCY = 8
 UPSTREAM_FETCH_WORKERS = 32
 COMPLETE_MARKER = ".complete"
+FETCH_ATTEMPTS = 6
+FETCH_BACKOFF_SECONDS = 30.0
+"""A dropped connection to the hub is transient; retry a file, then its package, with doubling waits."""
 """Marks a package directory fully uploaded to the staging cache."""
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 
@@ -199,6 +204,25 @@ class RepositoryPackageFetcher:
         )
         return {name: groups[name] for name in names}
 
+    def _fetch_file(self, relpath: str, root: Path) -> str:
+        """Download one file, retrying a dropped connection with exponential backoff."""
+        delay = FETCH_BACKOFF_SECONDS
+        for attempt in range(1, FETCH_ATTEMPTS + 1):
+            try:
+                return hf_hub_download(
+                    self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
+                )
+            except (httpx.HTTPError, OSError) as error:
+                if attempt == FETCH_ATTEMPTS:
+                    raise
+                print(
+                    f"[wave] retry {attempt}/{FETCH_ATTEMPTS - 1} {relpath}: {type(error).__name__}: {error}",
+                    flush=True,
+                )
+                time.sleep(delay)
+                delay *= 2
+        raise AssertionError("unreachable")
+
     def _download(self) -> Path:
         """Stage the selected packages, resuming from the object-storage cache after an eviction.
 
@@ -232,15 +256,22 @@ class RepositoryPackageFetcher:
                 restored += 1
                 print(f"[wave] restored {name} ({index}/{len(groups)}) in {round(time.time() - started)}s", flush=True)
                 continue
-            with ThreadPoolExecutor(max_workers=self._workers) as pool:
-                list(
-                    pool.map(
-                        lambda relpath: hf_hub_download(
-                            self._repo, relpath, repo_type="dataset", revision=self._revision, local_dir=str(root)
-                        ),
-                        [entry.path for entry in entries],
+            delay = FETCH_BACKOFF_SECONDS
+            for attempt in range(1, FETCH_ATTEMPTS + 1):
+                try:
+                    with ThreadPoolExecutor(max_workers=self._workers) as pool:
+                        list(pool.map(lambda relpath: self._fetch_file(relpath, root), [entry.path for entry in entries]))
+                    break
+                except (httpx.HTTPError, OSError) as error:
+                    if attempt == FETCH_ATTEMPTS:
+                        raise
+                    print(
+                        f"[wave] retry package {name} ({attempt}/{FETCH_ATTEMPTS - 1}): "
+                        f"{type(error).__name__}: {error}",
+                        flush=True,
                     )
-                )
+                    time.sleep(delay)
+                    delay *= 2
             if fs is not None:
                 for path in sorted(directory.rglob("*")):
                     if not path.is_file():
