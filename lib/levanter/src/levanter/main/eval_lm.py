@@ -18,7 +18,7 @@ import levanter.config
 import levanter.tracker
 from levanter.analysis.entropy import compute_entropy_histogram, compute_top2_gap_histogram
 from levanter.analysis.tree_stats import summary_statistics_for_tree
-from levanter.compat.hf_checkpoints import RepoRef
+from levanter.compat.hf_config import RepoRef
 from levanter.data.loader import DataLoader
 from levanter.data.text.datasets import LmDataConfig
 from levanter.eval import LossFnOutput, TaggedEvaluator, eval_model, lm_eval_loss

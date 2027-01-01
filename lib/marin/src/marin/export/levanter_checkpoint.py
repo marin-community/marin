@@ -17,7 +17,8 @@ from fray.types import (
     create_environment,
 )
 from levanter.checkpoint import discover_latest_checkpoint
-from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE, RepoRef
+from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE
+from levanter.compat.hf_config import RepoRef
 from levanter.main import export_lm_to_hf
 from levanter.main.export_lm_to_hf import ConvertLmConfig
 from levanter.models.lm_model import LmConfig
