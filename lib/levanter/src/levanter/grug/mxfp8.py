@@ -21,6 +21,9 @@ from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
 
 MX_BLOCK = 32
+# QuACK's E8M0 scale atoms cover 128 rows and four scale columns.
+SCALE_TILE_ROWS = 128
+SCALE_ATOM_COLS = 4
 _E4M3 = jnp.float8_e4m3fn
 _E4M3_MAX = 448.0
 
