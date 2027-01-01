@@ -26,7 +26,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.models import CheckResult, CheckStatus
-from taskcompendium.submission import submission_instruction, visible_format
+from taskcompendium.submission import final_user_text, submission_instruction, visible_format
 
 ANSWER_CONTRACT_CHECK_NAME = "answer_contract"
 
@@ -141,12 +141,7 @@ def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
     text and cannot contradict it.
     """
     parts = [event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "system"]
-    final_user = next(
-        (event for event in reversed(task.context.events) if isinstance(event, TextMessage) and event.role == "user"),
-        None,
-    )
-    if final_user is not None:
-        parts.append(final_user.content)
+    parts.append(final_user_text(task.context.events))
     text = "\n".join(parts)
     return tuple(name for name, pattern in _DEMAND_PATTERNS if _states_affirmatively(pattern, text))
 

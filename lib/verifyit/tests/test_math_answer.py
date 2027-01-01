@@ -987,3 +987,43 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
 def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
     spec = MathSpec(expected=expected, math_type=math_type)
     assert grade_math.grade_math_text_candidate(spec, text).reward == reward
+
+
+@pytest.mark.parametrize(
+    "expected, reply, reward",
+    [
+        ("1/2", r"Either \boxed{0} or \boxed{1/2}.", 0.0),
+        ("1/2", r"Either \boxed{1/2} or \boxed{0}.", 0.0),
+        ("1/2", r"\boxed{1/2}, equivalently \boxed{\frac{1}{2}}.", 1.0),
+        ("1/2", r"\boxed{1/2}", 1.0),
+        ("1/2", r"\boxed{0, 1/2}", 0.0),
+        ("1/2", r"\boxed{} or \boxed{1/2}", 0.0),
+        ("160", "So the result is\n$$160$$", 1.0),
+        ("160", "Answer: 159\nSo the result is\n$$160$$", 0.0),
+        ("160", "$$160$$", 1.0),
+        ("160", "Thus\n$$\n160\n$$", 1.0),
+        ("160", "Therefore\n\\[\n160\n\\]", 1.0),
+        ("160", "160.0\n$$160$$", 1.0),
+        ("160", "159\n$$160$$", 0.0),
+        ("160", "$$159$$\n$$160$$", 0.0),
+        pytest.param("1.50", "$1.50$", 1.0, id="inline-decimal-1.50"),
+        pytest.param("98.0", "The answer is $98.0$.", 1.0, id="inline-decimal-98.0"),
+        ("1/2", "Therefore\n\\[\n\\frac{1}{2}\n\\]", 1.0),
+        (r"(4^m-1)^2", "Therefore\n$$\n(4^m-1)^2\n$$", 1.0),
+        ("1/2", r"\boxed{x = \frac{1}{2}}", 1.0),
+        (r"\frac{22-\pi^2}{18}", r"\boxed{\frac{|M_{+-}|}{|M_{++}|}=\frac{22-\pi^2}{18}}", 1.0),
+        (r"\frac{22-\pi^2}{18}", r"\[\frac{|M_{+-}|}{|M_{++}|}=\frac{22-\pi^2}{18}\]", 1.0),
+        ("1/2", r"\[0\]" "\n" r"\[\frac{1}{2}\]", 0.0),
+        ("1/2", r"\[\frac{1}{2}\]" "\n" r"\[0\]", 0.0),
+        ("1/2", r"\[0\] or \[\frac{1}{2}\]", 0.0),
+        ("1/2", r"\[\frac{1}{2}\] or", 0.0),
+        ("1/2", r"\[12+1\]. Thus the normalized value is" "\n" r"\[\frac{1}{2}\]", 1.0),
+    ],
+)
+def test_strict_final_math_claims_through_the_public_grader(tmp_path, expected, reply, reward):
+    spec = MathSpec(expected, reject_conflicting_boxes=True)
+    _answer(tmp_path, reply)
+    config = tmp_path / "verifier.toml"
+    config.write_text(render_spec(spec))
+    assert run(config, tmp_path).reward == reward
+    assert grade_candidate(spec, reply, {}).reward == reward

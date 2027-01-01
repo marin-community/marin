@@ -4,9 +4,17 @@
 """Exact scalar literals and final-answer extraction for numeric grading."""
 
 import re
+from collections.abc import Sequence
 from fractions import Fraction
 
-from verifyit.modes.extract import BOXED, extract_boxed, last_line, strip_math_delimiters
+from verifyit.modes.extract import (
+    BOXED,
+    boxed_expressions,
+    extract_boxed,
+    labelled_numeric_or_math_claims,
+    last_line,
+    strip_math_delimiters,
+)
 
 MAX_NUMERIC_DIGITS = 4096
 MAX_LITERAL_LENGTH = 2 * (MAX_NUMERIC_DIGITS + (MAX_NUMERIC_DIGITS - 1) // 3) + 32
@@ -54,24 +62,48 @@ def numeric_literal(text: str) -> Fraction:
     return Fraction(value)
 
 
-def extract_numeric_candidate(text: str) -> Fraction:
-    """Read the last box or the sole numeric literal on the final nonempty line."""
+def _line_literal(line: str) -> str:
+    matches = list(NUMERIC_TOKEN.finditer(line))
+    if len(matches) != 1:
+        raise NumericCandidateError("final numeric line requires exactly one literal")
+    match = matches[0]
+    if any(NUMERIC_START.search(part) for part in (line[: match.start()], line[match.end() :])):
+        raise NumericCandidateError("final numeric line contains another or malformed number")
+    return match.group()
+
+
+def trailing_numeric_literals(lines: Sequence[str]) -> tuple[str, ...]:
+    """Read a contiguous final block of bare scalar claims, newest first."""
+    trailing = []
+    for line in reversed(lines):
+        if LITERAL.fullmatch(literal := strip_math_delimiters(line)) is None:
+            break
+        trailing.append(literal)
+    return tuple(trailing)
+
+
+def _numeric_claims(text: str) -> tuple[str, ...]:
+    boxes = tuple(strip_math_delimiters(box) for box in boxed_expressions(text))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    labelled = tuple(_line_literal(claim) for claim in labelled_numeric_or_math_claims(lines))
+    return (*boxes, *labelled, *trailing_numeric_literals(lines))
+
+
+def extract_numeric_candidate(text: str, *, require_single_answer: bool = False) -> Fraction:
+    """Read the final scalar and optionally require all explicit claims to agree."""
     if BOXED in text:
         candidate = extract_boxed(text)
         if not candidate:
             raise NumericCandidateError("final numeric box is empty or malformed")
     else:
-        # Surrounding prose is ignored, including whether the sentence negates the number.
-        line = last_line(text) or ""
-        matches = list(NUMERIC_TOKEN.finditer(line))
-        if len(matches) != 1:
-            raise NumericCandidateError("final numeric line requires exactly one literal")
-        match = matches[0]
-        if any(NUMERIC_START.search(part) for part in (line[: match.start()], line[match.end() :])):
-            raise NumericCandidateError("final numeric line contains another or malformed number")
-        candidate = match.group()
-    candidate = strip_math_delimiters(candidate)
+        candidate = _line_literal(last_line(text) or "")
     try:
-        return numeric_literal(candidate)
+        value = numeric_literal(strip_math_delimiters(candidate))
+        conflicting = require_single_answer and any(numeric_literal(claim) != value for claim in _numeric_claims(text))
+    except NumericCandidateError:
+        raise
     except ValueError as error:
         raise NumericCandidateError(str(error)) from error
+    if conflicting:
+        raise NumericCandidateError("conflicting final numeric answers")
+    return value

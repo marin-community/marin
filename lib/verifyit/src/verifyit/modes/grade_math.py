@@ -4,7 +4,8 @@
 r"""Grade mathematical answers, either symbolically or as a number with tolerance.
 
 The default anchored profile takes the last ``\boxed{}`` expression or reads a final answer from
-the last non-empty line. References and unboxed final answers parse as whole LaTeX expressions.
+the last non-empty line. Strict parsing also recognizes a final display block. References and
+unboxed final answers parse as whole LaTeX expressions.
 Boxed answers and already-extracted candidates use math-verify's anchored parser. Other profiles
 use task-controlled extraction and parser options.
 A single labelled choice accepts its letter or value. If its value cannot be parsed,
@@ -23,8 +24,9 @@ import re
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -42,13 +44,22 @@ from verifyit.grade import (
 from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
+    boxed_expressions,
     extract_boxed,
     final_math_claim,
+    labelled_numeric_or_math_claims,
     last_line,
+    math_claim_introducer,
     strip_math_delimiters,
     strip_trailing_sentence_punctuation,
 )
-from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
+from verifyit.numeric import (
+    LITERAL,
+    NumericCandidateError,
+    extract_numeric_candidate,
+    numeric_literal,
+    trailing_numeric_literals,
+)
 from verifyit.spec import SECH_ZERO_ERROR, MathProfile, MathSpec, MathType, NumericSpec
 
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
@@ -91,6 +102,14 @@ PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
+_DISPLAY_MATH = re.compile(r"(?<!\\)\\\[(.*?)\\\]|(?<![\\$])\$\$(?!\$)(.*?)\$\$(?!\$)", re.DOTALL)
+_DISPLAY_CLAIM_GAP = re.compile(
+    r"[\s,;:.]*(?:(?:or|and|equivalently|alternatively|hence|thus|therefore|in other words|which is)\b[\s,;:.]*)?",
+    re.IGNORECASE,
+)
+_DERIVATION_CONNECTIVE = re.compile(r"[\s,;:.]*(?:hence|thus|therefore)\b[\s,;:.]*", re.IGNORECASE)
+_ANSWER_VARIABLE = re.compile(r"\\?[A-Za-z][A-Za-z0-9_{}]*")
+_SYMBOLIC_LABEL = re.compile(r"[\w\\{}()\[\]|^+\-*/.,\s]+")
 NON_CONNECTOR_TEXT_GROUP = re.compile(TEXT_GROUP_COMMAND + r"\{(?!" + TEXT_CONNECTOR_CONTENT + r"\})")
 LEADING_LIST_CONNECTOR = re.compile(r"^\\text\{" + TEXT_CONNECTOR_CONTENT + r"\}\s*")
 # Unit normalization strips terminal text groups and their powers.
@@ -193,7 +212,7 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
 def _prepare_math_latex(text: str) -> str:
     # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
     value = DELIMITER_SIZE.sub("", _unwrap_math_delimiters(text))
-    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
+    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value.replace("°", r"^\circ"))
 
 
 def _parse(text: str, strip_units: bool) -> list:
@@ -650,6 +669,27 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
     return False
 
 
+def _exponential_identity(expected: list, candidate: list) -> bool:
+    """Prove equivalence of expanded powers with symbolic exponents."""
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Add, Expr, Mul, Pow, exp, expand_log, simplify  # noqa: PLC0415
+
+    @timeout(_timeout())
+    def agrees(gold: Expr, answer: Expr) -> bool:
+        difference = Add(gold.rewrite(exp), Mul(-1, answer.rewrite(exp)))
+        return simplify(expand_log(difference)).is_zero is True
+
+    return any(
+        agrees(gold, answer)
+        for gold in expected
+        for answer in candidate
+        if isinstance(gold, Expr)
+        and isinstance(answer, Expr)
+        and gold.free_symbols == answer.free_symbols
+        and any(power.exp.free_symbols and power.base.is_positive for power in gold.atoms(Pow) | answer.atoms(Pow))
+    )
+
+
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
@@ -691,6 +731,8 @@ def validate_math(spec: MathSpec) -> None:
     empty_output_policy(spec)
     if type(spec.allow_additive_constant) is not bool:
         raise InvalidTask("allow_additive_constant must be boolean")
+    if not isinstance(spec.reject_conflicting_boxes, bool):
+        raise InvalidTask("reject_conflicting_boxes must be boolean")
     if not isinstance(spec.profile, MathProfile) or not isinstance(spec.math_type, MathType):
         raise InvalidTask("unknown math parsing profile or math_type")
     if (
@@ -711,18 +753,27 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
     return _grade_extracted_math(spec, candidate, _parse)
 
 
-def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+def _grade_extracted_math(
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
+) -> Reward:
     validate_math(spec)
     if threading.current_thread() is threading.main_thread():
-        return _grade_with_deadlines(spec, candidate, parse_candidate)
-    return _grade_in_child(spec, candidate, parse_candidate)
+        return _grade_with_deadlines(spec, candidate, parse_candidate, other_claims)
+    return _grade_in_child(spec, candidate, parse_candidate, other_claims)
 
 
-def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+def _grade_with_deadlines(
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
+) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
-        return _grade_math_candidate(spec, candidate, parse_candidate)
+        verdict = _grade_math_candidate(spec, candidate, parse_candidate)
+        if verdict.reward == 1.0:
+            for box in other_claims:
+                if box != candidate and (not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0):
+                    return scored(0.0, reason="conflicting_boxed_answers", expected=spec.expected)
+        return verdict
     except _ComparisonDeadline:
         # A reply SymPy cannot compare in time is not shown equal to the reference.
         return scored(
@@ -739,7 +790,9 @@ def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Calla
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
-def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+def _grade_in_child(
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
+) -> Reward:
     """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
     A thread running SymPy cannot be stopped, so a child that misses
@@ -752,6 +805,7 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
             spec,
             candidate,
             parse_candidate,
+            other_claims,
             timeout=GRADE_PROCESS_TIMEOUT,
             preload=(__name__, "math_verify"),
         )
@@ -856,7 +910,7 @@ def _grade_math_candidate(spec: MathSpec, candidate: str, parse_candidate: Calla
         if not parsed:
             return scored(0.0, reason="missing_parse", expected_parsed=bool(expected), candidate_parsed=bool(parsed))
         with _deadline_phase(MATH_DEADLINE_COMPARISON):
-            match = bool(_verify(expected, parsed))
+            match = bool(_verify(expected, parsed)) or _exponential_identity(expected, parsed)
             if not match and spec.positive_symbols:
                 match = _positive_symbol_match(expected, parsed, spec.positive_symbols)
             if not match and spec.allow_additive_constant:
@@ -937,6 +991,8 @@ def _grade_parsed_math(
             match = _members_match(expected, parsed)
         else:
             match = _verify(expected[0], parsed[0], allow_set_relation_comp=spec.math_type in SET_TYPES)
+            if not match and spec.math_type is MathType.SCALAR:
+                match = _exponential_identity(expected[0], parsed[0])
             if not match and spec.positive_symbols:
                 match = _positive_symbol_match(expected[0], parsed[0], spec.positive_symbols)
         if not match and spec.allow_additive_constant and not is_list:
@@ -953,17 +1009,128 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
     return grade_math_text_candidate(spec, text)
 
 
-def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
-    """Extract math under the task's parsing profile and grade the result."""
+def _trailing_displays(text: str) -> tuple[re.Match[str], ...]:
+    """Read the connected displays at the end, leaving unrelated worked steps alone."""
+    end = len(text.rstrip(" \t\r\n.,"))
+    displays = []
+    for match in reversed(tuple(_DISPLAY_MATH.finditer(text))):
+        if match.end() != end and (not displays or not _DISPLAY_CLAIM_GAP.fullmatch(text[match.end() : end])):
+            break
+        displays.append(match)
+        end = match.start()
+    return tuple(reversed(displays))
+
+
+def _display_body(match: re.Match[str]) -> str:
+    return (match[1] if match[1] is not None else match[2]).strip()
+
+
+def _display_claims(text: str, displays: tuple[re.Match[str], ...]) -> tuple[str, ...]:
+    """Keep assertions of the answer, including wrong values before a conclusion."""
+    if not displays:
+        return ()
+    final = _display_body(displays[-1])
+    final_value = extract_boxed(final) or final
+    final_label = final_value.partition("=")[0].strip() if "=" in final_value else ""
+    claims = []
+    for current, following in pairwise(displays):
+        value = _display_body(current)
+        left, equals, _ = value.partition("=")
+        left = left.strip()
+        prefix = text[: current.start()].rstrip().splitlines()
+        labelled = bool(prefix and math_claim_introducer(prefix[-1]))
+        # A bare value or an explicit/boxed answer before a conclusion is still a claim.
+        derivation = (
+            _DERIVATION_CONNECTIVE.fullmatch(text[current.end() : following.start()])
+            and equals
+            and left
+            and left != final_label
+            and not _ANSWER_VARIABLE.fullmatch(left)
+            and not boxed_expressions(value)
+            and not labelled
+        )
+        if not derivation:
+            claims.append(value)
+    return (*claims, final)
+
+
+def _strict_math_value(spec: MathSpec, claim: str) -> str:
+    value = _unwrap_math_delimiters(claim.replace("∠", r"\angle "))
+    if spec.math_type is MathType.SCALAR and "=" not in spec.expected and value.count("=") == 1:
+        label, expression = (part.strip() for part in value.split("=", 1))
+        if (
+            expression
+            and _SYMBOLIC_LABEL.fullmatch(label)
+            and any(c.isalpha() for c in label)
+            and not any(c.isdecimal() for c in label)
+        ):
+            return expression
+    return value
+
+
+def _strict_math_claims(text: str, boxes: tuple[str, ...], displays: tuple[re.Match[str], ...]) -> tuple[str, ...]:
+    display = _display_claims(text, displays)
+    introductions = {len(text[: match.start()].rstrip().splitlines()) - 1 for match in displays} if display else set()
+    lines, marked_lines = [], []
+    for index, raw in enumerate(text.splitlines()):
+        if not (line := raw.strip()):
+            continue
+        # Read through a counted display as its scalar value for the adjacent bare-claim check.
+        if display and (match := _DISPLAY_MATH.fullmatch(line.rstrip(".,"))):
+            value = _display_body(match)
+            if value in display:
+                line = value
+        lines.append(line)
+        if index not in introductions or not math_claim_introducer(line):
+            marked_lines.append(line)
+    marked = tuple(extract_boxed(claim) or claim for claim in labelled_numeric_or_math_claims(marked_lines))
+    return (*boxes, *display, *marked, *trailing_numeric_literals(lines))
+
+
+@dataclass(frozen=True, slots=True)
+class _MathReply:
+    expression: str
+    parse: Callable[[str, bool], list]
+    alternatives: tuple[str, ...]
+
+
+def _math_reply(spec: MathSpec, text: str) -> _MathReply:
+    alternatives = ()
+    if spec.reject_conflicting_boxes and spec.profile is not MathProfile.RAW:
+        boxes = boxed_expressions(text)
+        displays = _trailing_displays(text)
+        claims = _strict_math_claims(text, boxes, displays)
+        alternatives = tuple(dict.fromkeys(_strict_math_value(spec, claim) for claim in claims))
+        if boxes:
+            return _MathReply(_strict_math_value(spec, boxes[-1]), _parse, alternatives)
+        if displays:
+            return _MathReply(
+                _strict_math_value(spec, _display_body(displays[-1])), _parse_unboxed_candidate, alternatives
+            )
     if spec.profile is MathProfile.RAW:
-        return grade_math_candidate(spec, text)
+        boxes = boxed_expressions(text) if spec.reject_conflicting_boxes else ()
+        alternatives = _strict_math_claims(text, boxes, ()) if spec.reject_conflicting_boxes else ()
+        return _MathReply(boxes[-1] if boxes else text, _parse, alternatives)
     if BOXED in text:
-        return grade_math_candidate(spec, extract_boxed(text) or "")
+        return _MathReply(extract_boxed(text) or "", _parse, alternatives)
     line = last_line(text) or ""
     if spec.profile is not MathProfile.ANCHORED:
-        return grade_math_candidate(spec, line)
+        value = _strict_math_value(spec, line) if spec.reject_conflicting_boxes else line
+        return _MathReply(value, _parse, alternatives)
+    claim = final_math_claim(line)
+    value = _strict_math_value(spec, claim) if spec.reject_conflicting_boxes else claim
+    return _MathReply(value, _parse_unboxed_candidate, alternatives)
 
-    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
+
+def final_math_answer(spec: MathSpec, text: str) -> str:
+    """Extract the expression chosen by runtime math grading, before scoring."""
+    return _math_reply(spec, text).expression
+
+
+def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
+    """Extract math under the task's parsing profile and grade the result."""
+    reply = _math_reply(spec, text)
+    return _grade_extracted_math(spec, reply.expression, reply.parse, reply.alternatives)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
@@ -1028,6 +1195,8 @@ def grade_numeric_candidate(spec: NumericSpec, value: Fraction) -> Reward:
 
 def validate_numeric(spec: NumericSpec) -> None:
     empty_output_policy(spec)
+    if not isinstance(spec.require_single_answer, bool):
+        raise InvalidTask("numeric require_single_answer must be boolean")
     numeric_tolerance(spec)
     _validate_sech_scale(spec.sech_scale)
 
@@ -1035,7 +1204,7 @@ def validate_numeric(spec: NumericSpec) -> None:
 def grade_numeric_text_candidate(spec: NumericSpec, text: str) -> Reward:
     """Extract one exact numeric literal and apply the task's tolerances."""
     try:
-        value = extract_numeric_candidate(text)
+        value = extract_numeric_candidate(text, require_single_answer=spec.require_single_answer)
     except NumericCandidateError as error:
         return scored(0.0, reason="invalid_numeric_candidate", error=str(error))
     return grade_numeric_candidate(spec, value)

@@ -39,10 +39,13 @@ from verifyit.spec import (
     ScriptSpec,
     Spec,
     StdioSpec,
+    WorkspaceStateSpec,
     spec_from_table,
     upgrade_judge_table,
 )
 
+ORACLE_ABSENT_LABEL = "oracle_absent"
+ORACLE_ABSENT_VALUE = "true"
 SUBSET_LABEL = "subset_id"
 
 SCHEMA_VERSION = "0.31"
@@ -526,11 +529,16 @@ def _require_finite_json(value: JsonValue) -> None:
 
 def verifyit_answer_file(spec: Spec) -> str | None:
     """The file a verifyit mode reads its answer from, or ``None`` for a workspace mode."""
-    if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec):
+    if isinstance(spec, StdioSpec):
+        return spec.submission_path
+    if isinstance(spec, PytestSpec | JunitSpec | GotestSpec | WorkspaceStateSpec):
         return None
     if isinstance(spec, ScriptSpec):
         return DEFAULT_OUTPUT
     return spec.output
+
+
+WORKSPACE_STATE_ROOTS = frozenset({DEFAULT_WORKSPACE, "/workspace"})
 
 
 class VerifyitGrader(BaseModel):
@@ -550,6 +558,30 @@ class VerifyitGrader(BaseModel):
     @model_validator(mode="after")
     def validate_grader(self) -> "VerifyitGrader":
         spec = verifyit_spec(self)
+        if isinstance(spec, StdioSpec) and spec.submission_path is not None:
+            submission = PurePosixPath(normalized_absolute_path(spec.submission_path))
+            workspace = PurePosixPath(normalized_absolute_path(spec.workspace))
+            if (
+                not isinstance(self.placement, GraderMachine)
+                or not any(workspace.is_relative_to(root) for root in WORKSPACE_STATE_ROOTS)
+                or not submission.is_relative_to(workspace)
+                or submission == workspace
+                or self.placement.collect
+                or self.placement.artifacts
+            ):
+                raise ValueError("A stdio reply needs an isolated grading machine and a path within its workspace")
+        if isinstance(spec, WorkspaceStateSpec) and isinstance(self.placement, GraderMachine):
+            workspace = PurePosixPath(spec.workspace)
+            if (
+                not any(workspace.is_relative_to(root) for root in WORKSPACE_STATE_ROOTS)
+                or ".." in workspace.parts
+                or self.placement.collect
+                or not self.placement.artifacts
+                or any(
+                    not PurePosixPath(artifact.target).is_relative_to(workspace) for artifact in self.placement.artifacts
+                )
+            ):
+                raise ValueError("A fresh workspace grader needs only artifacts under its declared workspace")
         if self.placement is not None:
             answer = verifyit_answer_file(spec)
             if answer is not None and under_grader_root(answer):
@@ -689,7 +721,7 @@ def grader_workspace(grader: Grader) -> str | None:
         return grader.cwd
     if isinstance(grader, VerifyitGrader):
         spec = verifyit_spec(grader)
-        if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | ScriptSpec):
+        if isinstance(spec, StdioSpec | PytestSpec | JunitSpec | GotestSpec | ScriptSpec | WorkspaceStateSpec):
             return spec.workspace
     return DEFAULT_WORKSPACE
 
