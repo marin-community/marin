@@ -7,8 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, StrictInt
 
-from levanter.inference.binary import MAX_POLICY_ID_LENGTH
 from levanter.layers.sampler import LogprobMode
+
+MAX_POLICY_ID_LENGTH = 256
 
 
 class ChatMessage(BaseModel):

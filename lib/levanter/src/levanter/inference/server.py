@@ -1,18 +1,13 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""
-OpenAI-compatible inference API for Levanter models.
-
-This module provides FastAPI-based endpoints that are compatible with OpenAI's
-completions and chat completions APIs, allowing Levanter models to be used as
-drop-in replacements for OpenAI models.
-"""
+"""Serve OpenAI HTTP requests and vLLM gRPC generation on one inference queue."""
 
 import asyncio
 import collections
 import collections.abc
 import logging
+import math
 import queue
 import threading
 import time
@@ -21,6 +16,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional, Union, cast
 
+import grpc
 import haliax as hax
 import jax
 import jax.numpy as jnp
@@ -29,7 +25,7 @@ import jax.random as jrandom
 import numpy as np
 from pydantic import BaseModel, Field
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request as HttpRequest, Response
+from fastapi import FastAPI, HTTPException, Request as HttpRequest
 from fastapi.responses import StreamingResponse
 from openai.types import Completion, CompletionUsage, Model
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -41,42 +37,28 @@ from openai.types.chat.chat_completion_chunk import ChoiceLogprobs as ChunkChoic
 from openai.types.chat.chat_completion_message import ChatCompletionMessage
 from openai.types.chat.chat_completion_token_logprob import ChatCompletionTokenLogprob
 from openai.types.completion_choice import CompletionChoice, Logprobs
-from levanter.inference.binary import (
-    BEHAVIOR_LOGPROBS,
-    EXPERT_IDS,
-    EXPERT_VALID,
-    GENERATE_PATH,
-    LOGPROB_MODE,
-    MEDIA_TYPE,
-    MAX_POLICY_ID_LENGTH,
-    POLICY_LOGPROBS,
-    PROMPT_TOKEN_IDS,
-    TOKEN_IDS,
-    choice_tensor_key,
-    encode_frame,
-    read_generate_request,
-)
+from levanter.inference import inference_pb2 as pb, inference_pb2_grpc
 from levanter.inference.engine import (
     GenerationResult,
-    GeneratedExpertRoutes,
     InferenceEngine,
     InferenceEngineConfig,
     Request,
     TokenSequenceLogprobs,
 )
 from levanter.inference.jit_scheduler import FinishReason, SeqDecodingParams, format_finish_reason
-from levanter.layers.sampler import LogprobMode
 from levanter.inference.openai_protocol import (
     ChatCompletionRequest,
     ChatMessage,
     ChatTokenizeRequest,
     ChatTokenizeResponse,
     CompletionRequest,
+    MAX_POLICY_ID_LENGTH,
     TokenList,
     TokensRequest,
     TokensResponse,
 )
 from levanter.inference.utils import INVALID
+from levanter.layers.sampler import LogprobMode
 from levanter.models.lm_model import LmHeadModel
 from levanter.tokenizers import MarinTokenizer
 from levanter.trainer import TrainerConfig
@@ -88,6 +70,7 @@ CONTROL_SUCCESS = {"status": "ok"}
 
 
 DEFAULT_MODEL_NAME = "levanter"
+VLLM_DEFAULT_MAX_NEW_TOKENS = 20
 RESERVED_CHAT_TEMPLATE_KWARGS = frozenset(
     {"add_generation_prompt", "chat_template", "continue_final_message", "return_dict", "tokenize"}
 )
@@ -95,7 +78,7 @@ RESERVED_CHAT_TEMPLATE_KWARGS = frozenset(
 
 @dataclass
 class InferenceServerConfig:
-    """Configuration for OpenAI-compatible inference server."""
+    """Configuration for the HTTP and optional gRPC listeners."""
 
     trainer: TrainerConfig = field(default_factory=TrainerConfig)
     tokenizer: str | None = None
@@ -118,6 +101,8 @@ class InferenceServerConfig:
 
     host: str = "localhost"
     port: int = 0  # auto-assign port
+    grpc_port: int | None = None
+    """Optional exact-token gRPC listener on the same host. Use 0 for an ephemeral port."""
 
 
 @dataclass
@@ -125,6 +110,7 @@ class InferenceRequest:
     """Internal request structure for the inference thread"""
 
     request_id: str
+    queue_id: int
     prompt_tokens: List[int]
     max_tokens: int
     temperature: float
@@ -135,7 +121,6 @@ class InferenceRequest:
     abort_event: threading.Event = field(default_factory=threading.Event)
     n_generations: int = 1
     echo_logprobs_top_k: int | None = None
-    return_route_captures: bool = False
     expected_policy_id: str | None = None
     ignore_eos: bool = False
 
@@ -153,7 +138,6 @@ class InferenceResponse:
     logprobs: Optional[List[float]] = None
     echo_token_ids: List[int] | None = None
     echo_logprobs: TokenSequenceLogprobs | None = None
-    expert_routes: GeneratedExpertRoutes | None = None
     model_version: int = 0
     policy_id: str | None = None
 
@@ -236,7 +220,7 @@ class InferenceContext:
         self._next_request_id = 0
         self._requests_lock = threading.Lock()
         self._http_requests: dict[str, threading.Event] = {}
-        self._queued_requests: dict[str, InferenceRequest] = {}
+        self._queued_requests: dict[int, InferenceRequest] = {}
 
     def start(self):
         """Start the inference and batch processing threads"""
@@ -335,18 +319,20 @@ class InferenceContext:
         echo_logprobs_top_k: int | None = None,
         *,
         abort_event: threading.Event | None = None,
-        return_route_captures: bool = False,
         expected_policy_id: str | None = None,
         ignore_eos: bool = False,
+        request_id: str = "",
     ) -> str:
-        """Submit a request to the inference queue"""
+        """Submit a request to the inference queue."""
         assert self.shutdown_event.is_set() is False, "InferenceContext is shut down"
         with self._requests_lock:
-            request_id = f"req_{self._next_request_id}"
+            queue_id = self._next_request_id
             self._next_request_id += 1
+            request_id = request_id or f"req_{queue_id}"
 
             request = InferenceRequest(
                 request_id=request_id,
+                queue_id=queue_id,
                 prompt_tokens=prompt_tokens,
                 max_tokens=max_tokens,
                 temperature=temperature,
@@ -357,14 +343,13 @@ class InferenceContext:
                 abort_event=abort_event if abort_event is not None else threading.Event(),
                 n_generations=n_generations,
                 echo_logprobs_top_k=echo_logprobs_top_k,
-                return_route_captures=return_route_captures,
                 expected_policy_id=expected_policy_id,
                 ignore_eos=ignore_eos,
             )
             if self._paused.is_set() or request.abort_event.is_set():
                 self._abort_queued_request(request)
             else:
-                self._queued_requests[request_id] = request
+                self._queued_requests[queue_id] = request
                 self.request_queue.put(request)
             return request_id
 
@@ -405,7 +390,7 @@ class InferenceContext:
                     event.set()
             cancelled = [request for request in self._queued_requests.values() if request.abort_event.is_set()]
             for request in cancelled:
-                del self._queued_requests[request.request_id]
+                del self._queued_requests[request.queue_id]
                 self._abort_queued_request(request)
 
     def _abort_queued_request(self, request: InferenceRequest) -> None:
@@ -440,35 +425,10 @@ class InferenceContext:
                 continue
 
             batch = InferenceBatch()
-            max_tokens_per_seq = self.engine.config.max_seq_len
             max_tokens_per_batch = self.engine.config.page_size * self.engine.config.max_pages  # type: ignore
-            logger.info(f"Max tokens per seq: {max_tokens_per_seq}, per batch: {max_tokens_per_batch}")
-
             for r in requests:
                 if r.abort_event.is_set():
                     continue
-                if len(r.prompt_tokens) > max_tokens_per_seq:
-                    # slice down requests that are too long
-                    logger.warning(
-                        "Request %s prompt too long (%d tokens), truncating to last %d tokens",
-                        r.request_id,
-                        len(r.prompt_tokens),
-                        max_tokens_per_seq,
-                    )
-                    r.prompt_tokens = r.prompt_tokens[-max_tokens_per_seq:]
-
-                if r.n_generations > self.engine.config.max_seqs:
-                    # fail requests that are too large
-                    error_msg = (
-                        f"Request {r.request_id} has n={r.n_generations} which exceeds "
-                        f"the maximum allowed {self.engine.config.max_seqs}"
-                    )
-                    logger.error(error_msg)
-                    with self._requests_lock:
-                        if self._queued_requests.pop(r.request_id, None) is not None:
-                            self._resolve_request(r, ValueError(error_msg))
-                    continue
-
                 if (
                     batch.num_seqs() + r.n_generations <= self.engine.config.max_seqs
                     and batch.total_tokens() + (len(r.prompt_tokens) + r.max_tokens) <= max_tokens_per_batch
@@ -487,7 +447,7 @@ class InferenceContext:
     def _batch_processing_loop(self) -> None:
         waiting: collections.deque[InferenceRequest] = collections.deque()
 
-        def poll(capacity: int, capture_routes: bool) -> InferenceBatch:
+        def poll(capacity: int) -> InferenceBatch:
             if not waiting:
                 try:
                     waiting.extend(self.batch_queue.get_nowait())
@@ -495,8 +455,6 @@ class InferenceContext:
                     return InferenceBatch()
             admitted = InferenceBatch()
             while waiting and capacity >= waiting[0].n_generations:
-                if waiting[0].return_route_captures and not capture_routes:
-                    break
                 request = waiting.popleft()
                 admitted.append(request)
                 capacity -= request.n_generations
@@ -531,7 +489,7 @@ class InferenceContext:
         admitted = InferenceBatch()
         for request in requests:
             with self._requests_lock:
-                queued = self._queued_requests.pop(request.request_id, None)
+                queued = self._queued_requests.pop(request.queue_id, None)
                 if queued is not None and request.abort_event.is_set():
                     self._abort_queued_request(request)
                     continue
@@ -575,12 +533,9 @@ class InferenceContext:
         )
         return Request(request.prompt_tokens, request_id, params, request.n_generations)
 
-    def _execute_batch(
-        self, requests: InferenceBatch, poll: collections.abc.Callable[[int, bool], InferenceBatch]
-    ) -> None:
+    def _execute_batch(self, requests: InferenceBatch, poll: collections.abc.Callable[[int], InferenceBatch]) -> None:
         if not self.engine:
             raise RuntimeError("Inference engine is not initialized.")
-        capture_routes = any(request.return_route_captures for request in requests)
         outstanding: dict[int, InferenceRequest] = {}
         next_id = 0
 
@@ -601,7 +556,7 @@ class InferenceContext:
         def receive(capacity: int) -> list[Request]:
             if self._paused.is_set() or self._publication_pending.is_set() or self.shutdown_event.is_set():
                 return []
-            return admit(poll(capacity, capture_routes))
+            return admit(poll(capacity))
 
         def complete(request_id: int, result: GenerationResult) -> None:
             request = outstanding.pop(request_id)
@@ -623,7 +578,6 @@ class InferenceContext:
                 on_complete=complete,
                 poll_requests=receive,
                 should_abort=should_abort,
-                capture_routes=capture_routes,
             )
         except Exception as exc:
             for request in outstanding.values():
@@ -652,11 +606,6 @@ class InferenceContext:
                     policy_id=self._policy_id,
                     echo_token_ids=echo_token_ids,
                     echo_logprobs=echo_logprobs,
-                    expert_routes=(
-                        result.expert_routes[index]
-                        if request.return_route_captures and result.expert_routes is not None
-                        else None
-                    ),
                 )
             )
 
@@ -772,6 +721,20 @@ def _completion_logprobs(
     )
 
 
+def _generation_options_error(
+    config: InferenceEngineConfig, num_choices: int, stops: list[list[int]] | None, vocab_size: int
+) -> str | None:
+    if not 1 <= num_choices <= config.max_seqs:
+        return "Requested choices exceed the configured capacity"
+    if stops and (
+        len(stops) > config.max_stop_seqs
+        or any(not 0 < len(sequence) <= config.max_stop_tokens for sequence in stops)
+        or any(not 0 <= token < vocab_size for sequence in stops for token in sequence)
+    ):
+        return "Stop tokens exceed the configured capacity or vocabulary"
+    return None
+
+
 def _format_completion_choice(
     tokenizer: MarinTokenizer,
     request: CompletionRequest,
@@ -818,7 +781,7 @@ def _format_completion_choice(
             "policy_id": generation.policy_id,
         }
         if not request.echo and request.logprobs is not None:
-            metadata[LOGPROB_MODE] = score_mode
+            metadata["logprob_mode"] = score_mode
         choice = choice.model_copy(update=metadata)
     return choice
 
@@ -849,7 +812,10 @@ async def _create_completion(
         n = request.n or 1
         if request.echo and request.expected_logprob_mode is not None:
             raise HTTPException(status_code=400, detail="expected_logprob_mode applies to sampled scores without echo")
-        _validate_generation_options(ctx, n, stop_tokens, request.expected_logprob_mode)
+        if request.expected_logprob_mode is not None and request.expected_logprob_mode != config.logprob_mode:
+            raise HTTPException(status_code=400, detail="The server is configured for a different logprob mode")
+        if error := _generation_options_error(config, n, stop_tokens, ctx.model.Vocab.size):
+            raise HTTPException(status_code=400, detail=error)
 
         # Create futures for all prompts
         futures = []
@@ -866,7 +832,12 @@ async def _create_completion(
                 prefix = prompt if request.echo else ""
             else:
                 prompt_tokens = prompt
-                _validate_generation_prompt(prompt_tokens, request.max_tokens, config, ctx.model.Vocab.size)
+                if min(prompt_tokens, default=-1) < 0 or max(prompt_tokens, default=-1) >= ctx.model.Vocab.size:
+                    raise HTTPException(status_code=400, detail="Prompt contains an out-of-vocabulary token")
+                if request.max_tokens < 1 or len(prompt_tokens) + request.max_tokens > config.max_seq_len:
+                    raise HTTPException(
+                        status_code=400, detail="Prompt and generation must fit the configured context"
+                    )
                 prefix = ctx.tokenizer.decode(prompt_tokens, skip_special_tokens=False) if request.echo else ""
             prefixes.append(prefix)
             scored_token_budget = len(prompt_tokens) + request.max_tokens
@@ -878,6 +849,8 @@ async def _create_completion(
                         f"max_seq_len={config.max_seq_len}"
                     ),
                 )
+            if error := config.prompt_length_error(len(prompt_tokens)):
+                raise HTTPException(status_code=400, detail=error)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 
@@ -1010,7 +983,12 @@ async def _create_chat_completion(
             request.chat_template_kwargs,
         )
 
+        if error := ctx.config.service.prompt_length_error(len(prompt_tokens)):
+            raise HTTPException(status_code=400, detail=error)
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
+        num_choices = request.n or 1
+        if error := _generation_options_error(ctx.config.service, num_choices, stop_tokens, ctx.model.Vocab.size):
+            raise HTTPException(status_code=400, detail=error)
 
         # Create future and submit request
         future: asyncio.Future = asyncio.Future()
@@ -1024,7 +1002,7 @@ async def _create_chat_completion(
             stop_tokens=stop_tokens,
             seed=request.seed,
             future=future,
-            n_generations=request.n or 1,
+            n_generations=num_choices,
             abort_event=abort_event,
         )
 
@@ -1090,102 +1068,127 @@ async def _create_chat_completion(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-def _validate_generation_prompt(
-    prompt: list[int], max_tokens: int, config: InferenceEngineConfig, vocab_size: int
-) -> None:
-    if not prompt:
-        raise HTTPException(status_code=400, detail="Prompt must contain at least one token")
-    if min(prompt) < 0 or max(prompt) >= vocab_size:
-        raise HTTPException(status_code=400, detail="Prompt contains an out-of-vocabulary token")
-    max_prefill_size = config.max_prefill_size or config.max_seq_len
-    if max_tokens < 1 or len(prompt) + max_tokens > config.max_seq_len or len(prompt) > max_prefill_size:
-        raise HTTPException(status_code=400, detail="Prompt and generation must fit the configured context")
+def _unsupported_grpc_option(request: pb.GenerateRequest) -> str | None:
+    """Reject options that would change inference or omit requested results."""
+    if request.capture_router_replay or request.HasField("expected_policy_id"):
+        return "Router replay and policy binding"
+    if request.sampling.top_k or request.sampling.min_p or request.decoding.ListFields():
+        return "Additional sampling and decoding constraints"
+    stopping = request.stopping
+    if stopping.stop_strings or stopping.min_new_tokens or stopping.ignore_eos or stopping.include_stop_strings:
+        return "String stops, minimum length and EOS overrides"
+    options = request.response
+    if options.prompt_logprobs or options.HasField("prompt_candidates") or options.HasField("output_candidates"):
+        return "Prompt or candidate logprobs"
+    if options.HasField("skip_special_tokens") and not options.skip_special_tokens:
+        return "Decoding special tokens"
+    if request.media or request.lora_name or request.watermarking:
+        return "Multimodal inputs, LoRA and watermarking"
+    if request.priority or request.session_id or request.kv.ListFields() or request.truncate_prompt_tokens:
+        return "Priority, session, KV and truncation overrides"
+    return None
 
 
-def _validate_generation_options(
-    ctx: InferenceContext,
-    n: int,
-    stops: list[list[int]] | None,
-    expected_logprob_mode: LogprobMode | None,
-) -> None:
-    config = ctx.config.service
-    if expected_logprob_mode is not None and expected_logprob_mode != config.logprob_mode:
-        raise HTTPException(status_code=400, detail="The server is configured for a different logprob mode")
-    if n > config.max_seqs:
-        raise HTTPException(status_code=400, detail="Requested choices exceed the configured sequence capacity")
-    vocab_size = ctx.model.Vocab.size
-    if stops and (
-        len(stops) > config.max_stop_seqs
-        or any(not 0 < len(seq) <= config.max_stop_tokens for seq in stops)
-        or any(not 0 <= token < vocab_size for seq in stops for token in seq)
-    ):
-        raise HTTPException(status_code=400, detail="Stop tokens exceed the configured capacity or vocabulary")
+def _grpc_sequence_output(index: int, output: InferenceResponse, options: pb.ResponseOptions) -> pb.SequenceOutput:
+    include_text = not options.HasField("output_text") or options.output_text
+    return pb.SequenceOutput(
+        index=index,
+        num_tokens=len(output.tokens),
+        token_ids=output.tokens if options.output_token_ids else (),
+        text=output.text if include_text else "",
+        logprobs=output.logprobs if options.output_logprobs else (),
+    )
 
 
-async def _generate_binary(ctx: InferenceContext, request: HttpRequest) -> Response:
-    prompt, options = await read_generate_request(request)
-    if options.return_route_captures and not ctx.engine.supports_route_capture:
-        raise HTTPException(status_code=400, detail="Expert route capture requires a Snowball model")
-    prompt_tokens = prompt.tolist()
-    _validate_generation_options(ctx, options.n, options.stop_tokens, options.expected_logprob_mode)
-    _validate_generation_prompt(prompt_tokens, options.max_tokens, ctx.config.service, ctx.model.Vocab.size)
-    async with ctx.http_generation(request) as abort_event:
+class _GrpcInference:
+    def __init__(self, inference_context: InferenceContext):
+        self._inference_context = inference_context
+
+    async def Generate(self, request: pb.GenerateRequest, context: grpc.aio.ServicerContext) -> pb.GenerateResponse:
+        if request.sampling.num_sequences > 1:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Use GenerateStream for multiple sequences")
+        return await anext(self.GenerateStream(request, context))
+
+    async def GenerateStream(
+        self, request: pb.GenerateRequest, context: grpc.aio.ServicerContext
+    ) -> collections.abc.AsyncIterator[pb.GenerateResponse]:
+        """Emit one complete sequence per choice in request order."""
+        ctx = self._inference_context
+        if request.model and request.model != ctx.config.model_name:
+            await context.abort(grpc.StatusCode.NOT_FOUND, "Unknown model")
+        if unsupported := _unsupported_grpc_option(request):
+            await context.abort(grpc.StatusCode.UNIMPLEMENTED, f"{unsupported} not supported")
+
+        config = ctx.engine.config
+        mode = pb.LOGPROB_MODE_POLICY if config.logprob_mode == LogprobMode.POLICY else pb.LOGPROB_MODE_BEHAVIOR
+        if request.expected_logprob_mode not in (pb.LOGPROB_MODE_UNSPECIFIED, mode):
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Server logprob mode does not match the request")
+
+        if request.HasField("text"):
+            prompt = ctx.tokenizer.encode(request.text, add_special_tokens=False)
+        else:
+            prompt = list(request.token_ids.ids)
+        max_tokens = request.stopping.max_new_tokens or VLLM_DEFAULT_MAX_NEW_TOKENS
+        sampling = request.sampling
+        num_choices = sampling.num_sequences or 1
+        temperature = request.temperature  # The vLLM gRPC default is greedy.
+        top_p = sampling.top_p or 1.0
+        seed = sampling.seed if sampling.HasField("seed") else None
+        stops = [[token] for token in request.stopping.stop_token_ids]
+        stops.extend(list(sequence.ids) for sequence in request.stopping.stop_sequences)
+
+        if error := config.prompt_length_error(len(prompt)):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, error)
+        if len(prompt) + max_tokens > config.max_seq_len:
+            await context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT, "Prompt and generation must fit the configured context"
+            )
+        if not math.isfinite(temperature) or temperature < 0 or not 0 < top_p <= 1:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid temperature or top_p")
+        if seed is not None and not 0 <= seed < 2**32:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Seed must fit an unsigned 32-bit JAX key")
+        vocab_size = ctx.model.Vocab.size
+        if any(token >= vocab_size for token in prompt):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Prompt contains an out-of-vocabulary token")
+        if error := _generation_options_error(config, num_choices, stops, vocab_size):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, error)
+
         future = asyncio.get_running_loop().create_future()
         ctx.submit_request(
-            prompt_tokens,
-            options.max_tokens,
-            options.temperature,
-            options.top_p,
-            options.stop_tokens,
-            options.seed,
+            prompt,
+            max_tokens,
+            temperature,
+            top_p,
+            stops or None,
+            seed,
             future,
-            n_generations=options.n,
-            abort_event=abort_event,
-            return_route_captures=options.return_route_captures,
-            expected_policy_id=options.expected_policy_id,
+            n_generations=num_choices,
+            request_id=request.request_id,
         )
         try:
-            outputs = await future
-        except PolicyMismatchError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            # The inference thread completes the queue's future even when the caller disconnects.
+            outputs = await asyncio.shield(future)
+        except ValueError:
+            logger.exception("Generation failed after request validation")
+            await context.abort(grpc.StatusCode.INTERNAL, "Generation failed")
 
-    score_mode = LogprobMode(ctx.config.service.logprob_mode)
-    if options.return_route_captures:
-        content = await asyncio.to_thread(_encode_binary_outputs, prompt, outputs, score_mode)
-    else:
-        content = _encode_binary_outputs(prompt, outputs, score_mode)
-    return Response(content=content, media_type=MEDIA_TYPE)
-
-
-def _encode_binary_outputs(prompt: np.ndarray, outputs: list[InferenceResponse], score_mode: LogprobMode) -> bytes:
-    score_field = POLICY_LOGPROBS if score_mode == LogprobMode.POLICY else BEHAVIOR_LOGPROBS
-    tensors = {PROMPT_TOKEN_IDS: prompt}
-    choices = []
-    for choice, output in enumerate(outputs):
-        metadata: dict[str, int | str] = {
-            "completion_tokens": output.completion_tokens,
-            "finish_reason": format_finish_reason(output.finish_reason),
-            "model_version": output.model_version,
-        }
-        if output.policy_id is not None:
-            metadata["policy_id"] = output.policy_id
-        choices.append(metadata)
-        tensors[choice_tensor_key(choice, TOKEN_IDS)] = np.asarray(output.tokens, dtype=np.int32)
-        if output.logprobs is not None:
-            tensors[choice_tensor_key(choice, score_field)] = np.asarray(output.logprobs, dtype=np.float32)
-        if output.expert_routes is not None:
-            tensors[choice_tensor_key(choice, EXPERT_IDS)] = np.ascontiguousarray(output.expert_routes.expert_ids)
-            tensors[choice_tensor_key(choice, EXPERT_VALID)] = output.expert_routes.valid
-    return encode_frame({"choices": choices, LOGPROB_MODE: score_mode}, tensors)
+        prompt_info = pb.PromptInfo(
+            num_prompt_tokens=len(prompt), token_ids=prompt if request.response.prompt_token_ids else ()
+        )
+        for index, output in enumerate(outputs):
+            if not output.tokens or (
+                request.response.output_logprobs and len(output.logprobs or ()) != len(output.tokens)
+            ):
+                await context.abort(grpc.StatusCode.INTERNAL, "Incomplete generation output")
+            yield pb.GenerateResponse(
+                prompt_info=prompt_info if index == 0 else None,
+                outputs=_grpc_sequence_output(index, output, request.response),
+                logprob_mode=mode,
+            )
 
 
 class InferenceServer:
-    """Wraps a FastAPI server around the inference context.
-
-    Provides OpenAI compatible endpoints for text and chat completions.
-    """
+    """Manage the HTTP and gRPC listeners sharing one inference context."""
 
     _server: uvicorn.Server | None
     app: FastAPI
@@ -1235,8 +1238,25 @@ class InferenceServer:
     @staticmethod
     def _create_app(inference_context: InferenceContext) -> FastAPI:
         """Create and configure the FastAPI application."""
-        app = FastAPI(title="Levanter Inference Service", version="1.0.0")
-        model_name = inference_context.config.model_name
+        config = inference_context.config
+
+        @asynccontextmanager
+        async def lifespan(app: FastAPI):
+            if config.grpc_port is None:
+                yield
+                return
+            server = grpc.aio.server()
+            inference_pb2_grpc.add_InferenceServicer_to_server(_GrpcInference(inference_context), server)
+            host = f"[{config.host}]" if ":" in config.host and not config.host.startswith("[") else config.host
+            app.state.grpc_port = server.add_insecure_port(f"{host}:{config.grpc_port}")
+            await server.start()
+            try:
+                yield
+            finally:
+                await server.stop(grace=0)
+
+        app = FastAPI(title="Levanter Inference Service", version="1.0.0", lifespan=lifespan)
+        model_name = config.model_name
 
         # Register routes with thin wrappers that call helper functions
         @app.get("/health")
@@ -1306,10 +1326,6 @@ class InferenceServer:
             return ChatTokenizeResponse(
                 tokens=tokens, count=len(tokens), max_model_len=inference_context.config.service.max_seq_len
             )
-
-        @app.post(GENERATE_PATH)
-        async def generate_binary(request: HttpRequest) -> Response:
-            return await _generate_binary(inference_context, request)
 
         return app
 
