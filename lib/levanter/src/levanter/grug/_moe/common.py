@@ -97,6 +97,7 @@ MoeActivation: TypeAlias = ActivationFunctionEnum | Callable[[jax.Array], jax.Ar
 MoeImplementation: TypeAlias = Literal[
     "ring",  # Expert-parallel all-gather + psum-scatter backend.
     "ragged_all_to_all",  # Expert-parallel ragged all-to-all backend.
+    "compact_all_to_all",  # Same clipping and expert rows, with compact BF16 packets.
     "fixed_all_to_all",  # Expert-parallel all-to-all with fixed sender/expert cells.
     "fixed_pooled_wave_all_to_all",  # Destination-pooled static waves with fixed receiver buffers.
     "deepep",  # Expert-parallel DeepEP intranode dispatch/combine backend.
@@ -108,6 +109,7 @@ _VALID_MOE_IMPLEMENTATIONS = get_args(MoeImplementation)
 _EP_MOE_IMPLEMENTATIONS = (
     "ring",
     "ragged_all_to_all",
+    "compact_all_to_all",
     "fixed_all_to_all",
     "fixed_pooled_wave_all_to_all",
     "deepep",

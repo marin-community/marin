@@ -5,8 +5,8 @@ below from 9.4e16 to 4.3e19 FLOPs.
 
 ## Belay Ckpt 1
 
-[`belay_ckpt1.py`](belay_ckpt1.py) is the Marin Belay checkpoint-1 recipe (marin#9451): the exact flags of the
-H100 scaling ladder (d512–d1280 at 171 tokens per active parameter). The one-rack GB200 throughput run
+[`belay_ckpt1.py`](belay_ckpt1.py) runs the Marin Belay checkpoint-1 H100 ladder (marin#9451,
+d512–d1280 at 171 tokens per active parameter). The one-rack GB200 throughput run
 (`gb200-d6144`: 14.59 s/step, 28.9% MFU) and the GB200 performance code it needs (scanned layers with offloaded
 partials, MXFP8, the shared-expert overlap, XLA autotune caches, shared executables, pinned-host master weights,
 PGLE) live on the `marin_belay_v1_ckpt1` and `marin_belay_v1_mfuladder_*` branches. Launch a rung with
@@ -17,6 +17,31 @@ uv run python -m experiments.grug.fast_track.belay_ckpt1 --size d1024 --submit -
 ```
 
 Extra launcher arguments go after the recipe's and override it.
+
+## BF16 expert communication
+
+Ckpt 1 and all three [S7 ladders](belay_s7.py) use `compact_all_to_all` by default.
+S7 supports d512 through d1536. The d1536 recipe uses 20 layers and four 8-GPU H100 nodes,
+with eight-way expert parallelism and four microbatches per update.
+
+The compact path keeps the ragged planner's accepted assignments, per-chunk capacity and
+gate order. It usually sends one copy of each token to every rank in its expert group.
+When a peer packet has fewer rows than the local token count, sending only the accepted
+assignments is cheaper. Tiny transfers use a gather.
+
+If any link exceeds its packet budget, all ranks switch paths together so the exchange
+doesn't drop extra assignments. The fallback normally gathers the rows. For groups of
+eight or more ranks or tables with more than 2³¹ − 1 elements, it prefers a two-stage
+all-to-all. See [the exchange planner](../../../lib/levanter/src/levanter/grug/_moe/ep_compact.py)
+for the packet and index bounds.
+
+Both the compact and native ragged exchanges can run without Sonic. Non-BF16 inputs
+or weights and MXFP8 use the native ragged exchange. For a comparison with the previous recipe,
+append `--model-set moe_implementation=ragged_all_to_all` after the recipe arguments.
+When resuming, use a complete checkpoint and recompile the step with the chosen setting.
+The model and optimizer state layouts are unchanged.
+
+The dense baseline has no experts. Basic MoE keeps its pooled-wave exchange, routing and capacity rules.
 
 ## Belay baseline tracks
 
@@ -178,7 +203,7 @@ uv run fast-track --submit --run-id probe-d1280 --size d1280 --num-steps 20 --no
 | flag | effect |
 |------|--------|
 | `--run-id` | **required** run identifier for artifact + W&B names |
-| `--size` | **required** `d512` / `d768` / `d1024` / `d1280` |
+| `--size` | **required** `d512` / `d768` / `d1024` / `d1280` / `d1536` |
 | `--dense` | dense 3×hidden SwiGLU, no MoE (expert=1, normal eval) |
 | `--recipe` | `baseline` (default) or `kma` (KDA local + MLA/Inkling global layers + Block AttnRes) |
 | `--attn-res-remat-attention` | KMA: recompute the attention branch in backward (always on at d1280) |

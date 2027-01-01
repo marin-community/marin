@@ -10,7 +10,9 @@ import sys
 import textwrap
 
 import pytest
+from marin.execution.lazy import StepContext
 
+from experiments.grug.fast_track import belay_ckpt1, belay_s7, launch
 from experiments.grug.fast_track.model import GrugModelConfig
 from experiments.grug.fast_track.train import (
     RAGGED_TRANSPORT_XLA_FLAGS,
@@ -52,6 +54,7 @@ def emulated_ragged_all_to_all(
     return jnp.where(hit.any(axis=(1, 2))[:, None], values.astype(output.dtype), output)
 
 
+native = jax.lax.ragged_all_to_all
 jax.lax.ragged_all_to_all = emulated_ragged_all_to_all
 
 mesh = Mesh(
@@ -75,14 +78,16 @@ x = jax.random.normal(jax.random.key(1), (8, 16, base.hidden_dim), jnp.float32)
 cotangent = jax.random.normal(jax.random.key(2), x.shape, jnp.float32)
 
 
-def loss_and_grads(implementation):
+def loss_and_grads(implementation, dtype=jnp.float32):
     cfg = dataclasses.replace(base, moe_implementation=implementation)
     with jax.set_mesh(mesh):
         mlp = MoEMLP.init(cfg, key=jax.random.key(0))
         assert mlp.expert_mlp.implementation == implementation
         assert mlp.expert_mlp.w_gate is None
-        batch = jax.device_put(x, NamedSharding(mesh, P(("replica_dcn", "data", "expert"), None, None)))
-        ct = jax.device_put(cotangent, NamedSharding(mesh, P(("replica_dcn", "data", "expert"), None, None)))
+        mlp = jax.tree.map(lambda a: a.astype(dtype) if eqx.is_inexact_array(a) else a, mlp)
+        token_layout = NamedSharding(mesh, P(("replica_dcn", "data", "expert"), None, None))
+        batch = jax.device_put(x.astype(dtype), token_layout)
+        ct = jax.device_put(cotangent.astype(dtype), token_layout)
 
         def loss(mlp, x):
             out, stats = mlp(x)
@@ -102,6 +107,23 @@ assert len(flat) == len(reference)
 for (path, grad), ref in zip(flat, reference, strict=True):
     scale = float(jnp.max(jnp.abs(ref))) + 1e-12
     assert float(jnp.max(jnp.abs(grad - ref))) / scale < 1e-5, jax.tree_util.keystr(path)
+
+# Non-BF16 operands must use the original ragged transport. Check both the
+# native call and the numerical result, including the gate gradient.
+calls = []
+def observed_ragged(*args, **kwargs):
+    calls.append(True)
+    return emulated_ragged_all_to_all(*args, **kwargs)
+jax.lax.ragged_all_to_all = observed_ragged
+fallback = loss_and_grads("compact_all_to_all")
+assert calls
+for expected, actual in zip(jax.tree.leaves((ragged_loss, ragged_grads)), jax.tree.leaves(fallback), strict=True):
+    np.testing.assert_array_equal(np.asarray(expected), np.asarray(actual))
+bf16 = loss_and_grads("ragged_all_to_all", jnp.bfloat16)
+jax.lax.ragged_all_to_all = native
+compact = loss_and_grads("compact_all_to_all", jnp.bfloat16)
+for expected, actual in zip(jax.tree.leaves(bf16), jax.tree.leaves(compact), strict=True):
+    np.testing.assert_array_equal(np.asarray(expected), np.asarray(actual))
 """
 
 
@@ -113,6 +135,63 @@ def test_ragged_moe_block_matches_pooled_wave_on_ungated_relu2_latent_experts():
         [sys.executable, "-c", textwrap.dedent(_SCRIPT)], env=env, text=True, capture_output=True, check=False
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_belay_ragged_recipes_select_compact_transport():
+    for rung in belay_s7.RUNGS:
+        for ladder in belay_s7.Ladder:
+            args = belay_s7.recipe_args(ladder, rung)
+            with launch.main.make_context("belay_s7", [*args, "--run-id", "test-s7"]) as ctx:
+                model = launch._parse_settings(ctx.params["model_set"])
+                assert model["moe_implementation"] == "compact_all_to_all"
+                assert ctx.params["num_steps"] == belay_s7.RUNGS[rung][1]
+    for rung, (_, steps) in belay_ckpt1.LADDER_RUNGS.items():
+        args = belay_ckpt1.recipe_args(rung)
+        with launch.main.make_context("belay_ckpt1", [*args, "--run-id", "test-ckpt1"]) as ctx:
+            model = launch._parse_settings(ctx.params["model_set"])
+            assert model["moe_implementation"] == "compact_all_to_all"
+            assert ctx.params["num_steps"] == steps
+
+
+def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override():
+    args = belay_s7.recipe_args(belay_s7.Ladder.S7N_MUONC, "d1536")
+    with launch.main.make_context("belay_s7", [*args, "--run-id", "test-d1536"]) as ctx:
+        opts = ctx.params
+        step = launch.build_h100_ladder_run(
+            run_id=opts["run_id"],
+            version=opts["default_version"],
+            size=opts["size"],
+            nodes=opts["nodes"],
+            expert_axis_size=opts["expert_axis_size"],
+            num_steps=opts["num_steps"],
+            batch_size=opts["batch_size"],
+            grad_accum_microbatches=opts["grad_accum_microbatches"],
+            loader_buffer_batches=opts["loader_buffer_batches"],
+            single_process=opts["single_process"],
+            model_settings=launch._parse_settings(opts["model_set"]),
+            optimizer_settings=launch._parse_settings(opts["opt_set"]),
+        )
+        run = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
+
+    m = run.model
+    assert (m.num_layers, m.num_heads, m.local_kv_heads, m.global_kv_heads) == (20, 12, 2, 1)
+    assert (m.hidden_dim, m.latent_dim, m.intermediate_dim, m.shared_expert_intermediate_dim) == (1536, 768, 1152, 1152)
+    assert m.moe_ungated_relu2 and m.moe_ungated_kernel
+    assert (m.num_experts, m.num_experts_per_token, m.moe_ragged_chunks, m.capacity_factor) == (384, 8, 2, 1.05)
+    assert m.moe_implementation == "compact_all_to_all"
+    assert run.trainer.trainer.num_train_steps == run.stop_after_steps == 35568
+    assert run.trainer.trainer.train_batch_size == 1024
+    assert (run.trainer.expert_axis_size, run.trainer.replica_axis_size, run.trainer.grad_accum_microbatches) == (
+        8,
+        4,
+        4,
+    )
+    assert run.trainer.loader_buffer_batches == 16
+    assert run.eval is not None and run.eval.eval_batch_size == 32
+
+    override = ["--model-set", "moe_implementation=ragged_all_to_all"]
+    with launch.main.make_context("belay_s7", [*args, "--run-id", "test-d1536", *override]) as ctx:
+        assert launch._parse_settings(ctx.params["model_set"])["moe_implementation"] == "ragged_all_to_all"
 
 
 def test_unknown_moe_implementation_is_rejected():

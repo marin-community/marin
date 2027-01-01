@@ -1697,10 +1697,15 @@ def run_grug(config: GrugRunConfig) -> None:
         raise ValueError("trainer.id must be set before dispatching grug training.")
 
     # Dispatch snapshots os.environ for the child task, so apply the runtime defaults first.
-    ragged = config.model.moe_implementation == RAGGED_MOE_IMPLEMENTATION
+    transport = None
+    if config.model.moe_implementation == RAGGED_MOE_IMPLEMENTATION:
+        transport = config.ragged_transport
+    elif config.model.moe_implementation == "compact_all_to_all":
+        # The non-BF16 fallback must work when each GPU has its own process.
+        transport = RaggedTransport.NCCL
     _apply_runtime_defaults(
         inline_watch_enabled=trainer.watch.is_enabled,
-        ragged_transport=config.ragged_transport if ragged else None,
+        ragged_transport=transport,
         processes_per_task=config.processes_per_task,
     )
     local_entrypoint = _run_grug_local

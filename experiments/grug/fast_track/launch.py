@@ -3,7 +3,7 @@
 
 """H100 dense-vs-MoE scaling ladder for the 16k-vocab BPE tokenizer study.
 
-Rungs d512 / d768 / d1024 / d1280 map the model, data, and optimizer onto Hopper nodes and train on
+Rungs d512 / d768 / d1024 / d1280 / d1536 map the model, data, and optimizer onto Hopper nodes and train on
 the in-region 16k BPE flat cache. Each variant (dense / MoE) has a baseline recipe; a run either
 data-matches or compute-matches it (``--match``, default data), or sets ``--batch-size`` /
 ``--num-steps`` explicitly. See README.md for the results table and launch commands.
@@ -63,7 +63,7 @@ from experiments.grug.fast_track.train import (
 from experiments.grug.moe.launch_datakit_moe_mix import _val_component
 
 # Run defaults.
-LADDER_SIZES = ("d512", "d768", "d1024", "d1280")
+LADDER_SIZES = ("d512", "d768", "d1024", "d1280", "d1536")
 DEFAULT_WANDB_PROJECT = "marin_moe"
 # Default tokens-per-active-param budgets defining each variant's baseline: dense compute-optimal, MoE 3x.
 DENSE_TPP = 20
@@ -232,6 +232,13 @@ def _h100_ladder_rung(size: str) -> H100LadderRung:
             gpus_per_task=8,
             baseline_batch=256,
             attn_res_remat_attention=True,  # KMA d1280 OOMs without it
+        )
+    if size == "d1536":
+        return H100LadderRung(
+            SmallShape(1536, 20, 12, 2, 1),
+            gpus_per_task=8,
+            baseline_batch=1024,
+            attn_res_remat_attention=True,
         )
     raise ValueError(f"size must be one of {list(LADDER_SIZES)}, got {size!r}")
 

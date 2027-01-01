@@ -33,6 +33,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Bool, Float, Int
 
 from haliax.nn.ragged_dot import ragged_dot
+from levanter.grug._moe import ep_compact
 from levanter.grug._moe.common import (
     _assignment_validity,
     _deinterleave_gate_up,
@@ -531,6 +532,7 @@ class _ExpertRouting(NamedTuple):
     all_group_sizes: Int[Array, "S E"]
     chunk_clipped_group_sizes: tuple[Int[Array, "S E"], ...]
     shard_id: Int[Array, ""]
+    selected: Array | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -550,6 +552,7 @@ class _ExpertLayout:
     # Dispatch the rows as MXFP8 bytes (``mx_pack_rows``) for an expert MLP that takes them so; the backward's
     # transports stay in the rows' dtype (quantization is straight-through).
     mxfp8_dispatch: bool = False
+    exchange: ep_compact.CompactExchange | None = None
 
     @property
     def chunks(self) -> int:
@@ -616,6 +619,111 @@ def _dispatch_chunk(sorted_x: Float[Array, "TK H"], plan: _ChunkPlan, layout: _E
     return jax.lax.ragged_all_to_all(sorted_x, dispatch_init, *plan.dispatch_params, axis_name="expert")
 
 
+class _CompactResiduals(NamedTuple):
+    routes: ep_compact.Routes
+    expert_mlp: tuple[Any, ...]
+
+
+def _gate_gradient(dot: Array, weights: Array, accepted: Array) -> Array:
+    # The expert received dy = w * dout. Match the original zero-gate derivative.
+    w = weights.astype(jnp.float32)
+    valid = accepted & (w != 0)
+    return jnp.where(valid, dot / jnp.where(valid, w, 1), 0).astype(weights.dtype)
+
+
+def _compact_forward(
+    x: Array,
+    weights: Array,
+    up: Array,
+    down: Array,
+    routing: _ExpertRouting,
+    layout: _ExpertLayout,
+    plans: tuple[_ChunkPlan, ...],
+    overlap: "_OverlapInputs | None",
+):
+    policy = layout.exchange
+    assert policy is not None and routing.selected is not None
+    with jax.named_scope("ep_token_map"):
+        routes = ep_compact.make_routes(
+            policy,
+            rank=routing.shard_id,
+            sorted_indices=routing.sorted_indices,
+            selected=routing.selected,
+            accepted=routing.accepted,
+            clipped=routing.chunk_clipped_group_sizes,
+            dispatch_params=tuple(p.dispatch_params for p in plans),
+            return_params=tuple(p.return_params for p in plans),
+            chunk_capacity=layout.chunk_capacity,
+        )
+    side = side_vjp = None
+    if overlap is not None:
+        x, tokens = jax.lax.optimization_barrier((x, overlap.tokens))
+    with jax.named_scope("ep_unique_inputs"):
+        batches = ep_compact.dispatch(x, None, routes, policy, routing.accepted)
+    if overlap is not None:
+        with jax.named_scope("overlap"):
+            side, side_vjp = jax.vjp(overlap.fn, tokens, overlap.params)
+        batches, side = jax.lax.optimization_barrier((batches, side))
+    outputs, saved = [], []
+    for i, plan in enumerate(plans):
+        with jax.named_scope(f"moe_chunk_{i}"):
+            region = slice(i * layout.chunk_experts, (i + 1) * layout.chunk_experts)
+            rows = jnp.where(routes.active[i][:, None], batches[i], 0)
+            y, res = layout.expert_mlp.forward(
+                rows, up[region], down[region], plan.physical_group_sizes, plan.active_group_sizes
+            )
+            outputs.append(y)
+            saved.append(res)
+    with jax.named_scope("ep_return"):
+        out = ep_compact.combine_rows(tuple(outputs), routes, policy, routing.accepted, weights).astype(x.dtype)
+    return out, _CompactResiduals(routes, tuple(saved)), side, side_vjp
+
+
+def _compact_backward(
+    layout: _ExpertLayout,
+    weights: Array,
+    routing: _ExpertRouting,
+    residuals: _CompactResiduals,
+    dy: Array,
+    side_vjp,
+    side_cotangent,
+):
+    policy = layout.exchange
+    assert policy is not None
+    routes, saved = residuals
+    side_grads = (None, None)
+    if side_vjp is not None:
+        dy, side_cotangent = jax.lax.optimization_barrier((dy, side_cotangent))
+    with jax.named_scope("ep_unique_cotangents"):
+        batches = ep_compact.dispatch(dy, weights.astype(jnp.float32).reshape(-1), routes, policy, routing.accepted)
+    if side_vjp is not None:
+        with jax.named_scope("overlap"):
+            side_grads = side_vjp(side_cotangent)
+        batches, side_grads = jax.lax.optimization_barrier((batches, side_grads))
+    dxs, dots, grads, deferred = [], [], [], []
+    for i in reversed(range(layout.chunks)):
+        with jax.named_scope(f"moe_chunk_{i}"):
+            grad = jnp.where(routes.active[i][:, None], batches[i], 0)
+            if layout.overlap_weight_grads:
+                dx, dot, args, call = layout.expert_mlp.backward_parts(saved[i], grad)
+                dx, args = jax.lax.optimization_barrier((dx, args))
+                deferred.append((call, args))
+            else:
+                dx, du, dd, dot = layout.expert_mlp.backward(saved[i], grad)
+                grads.append((du, dd))
+            dxs.append(dx)
+            dots.append(dot)
+    with jax.named_scope("ep_return_grad"):
+        dx = ep_compact.combine_rows(tuple(reversed(dxs)), routes, policy, routing.accepted, None).astype(dy.dtype)
+        if deferred:
+            grads = [call(*args) for call, args in deferred]
+            dx, grads = jax.lax.optimization_barrier((dx, grads))
+        dot = ep_compact.return_dots(tuple(reversed(dots)), routes, policy)
+        dw = _gate_gradient(dot, weights, routing.accepted)
+    ups, downs = zip(*reversed(grads), strict=True)
+    return (dx, dw, jnp.concatenate(ups), jnp.concatenate(downs), None), side_grads
+
+
 def _routed_experts_forward(
     sorted_x: Float[Array, "TK H"],
     weights: Float[Array, "Tlocal K"],
@@ -624,12 +732,14 @@ def _routed_experts_forward(
     routing: _ExpertRouting,
     layout: _ExpertLayout,
     overlap: "_OverlapInputs | None" = None,
-) -> tuple[Float[Array, "Tlocal H"], tuple[_ChunkResiduals, ...], Any, Any]:
+) -> tuple[Float[Array, "Tlocal H"], tuple[_ChunkResiduals, ...] | _CompactResiduals, Any, Any]:
     """Returns ``(out, chunk_residuals, side, side_vjp)``; ``side`` (and its pullback) is the ``overlap`` work's
     output, run under the first chunk's dispatch all-to-all (None without ``overlap``)."""
     assignments = sorted_x.shape[0]
     side = side_vjp = None
     plans = _chunk_plans(routing, layout)
+    if layout.exchange is not None:
+        return _compact_forward(sorted_x, weights, moe_w13_local, moe_w2_local, routing, layout, plans, overlap)
     # Rows no chunk writes are the dropped assignments, which the combine skips. The experts may
     # write a width O other than the H they read (``latent_out_dim``).
     returned = _transport_buffer(
@@ -776,6 +886,8 @@ def _routed_experts_backward(
 ):
     """Cotangents of ``(sorted_x, weights, moe_w13_local, moe_w2_local, routing)``, and with ``side_vjp`` the
     overlap's ``(d_tokens, d_params)``, pulled back under the first return-cotangent all-to-all."""
+    if isinstance(chunk_residuals, _CompactResiduals):
+        return _compact_backward(layout, weights, routing, chunk_residuals, out_cotangent, side_vjp, side_cotangent)
     assignments = routing.sorted_indices.shape[0]
     out_dim = out_cotangent.shape[1]
     weights_f32 = weights.astype(jnp.float32)
@@ -862,12 +974,7 @@ def _routed_experts_backward(
 
     with jax.named_scope("combine"):
         assignment_output_dot = output_dot[:, 0][positions].reshape(weights.shape)
-        # d/dw of w * <dout, y> is <dout, y> = <dy, y> / w. Dropped and padding assignments carry
-        # no weight and get a zero gradient without the division.
-        divisible = routing.accepted & (weights_f32 != 0)
-        weights_cotangent = jnp.where(
-            divisible, assignment_output_dot / jnp.where(divisible, weights_f32, 1), 0
-        ).astype(weights.dtype)
+        weights_cotangent = _gate_gradient(assignment_output_dot, weights, routing.accepted)
     routed = (
         dispatch_cotangent,
         weights_cotangent,
@@ -880,6 +987,28 @@ def _routed_experts_backward(
 
 _routed_experts.defvjp(_routed_experts_fwd, _routed_experts_bwd)
 _routed_experts_overlapped.defvjp(_routed_experts_overlapped_fwd, _routed_experts_overlapped_bwd)
+
+
+def _compatible_compact_expert(
+    backend: _ExpertMlp, activation_fn, up: Array, down: Array, serial: bool, capacity: int
+) -> _ExpertMlp:
+    """Keep the chosen MLP unless its own kernel cannot represent these operands."""
+    h, mid, out = up.shape[1], down.shape[1] // (2 if serial else 1), down.shape[2]
+    # CuTe TMA loads require 16-byte alignment. The gated implementation
+    # additionally requires identical input and output widths.
+    if isinstance(backend, (_CuteExpertMlp, _CuteRelu2ExpertMlp)) and (
+        any(d % 8 for d in (h, mid, out)) or (isinstance(backend, _CuteExpertMlp) and out != h)
+    ):
+        logger.info("CuTe does not support expert widths %s. Using ragged_dot.", (h, mid, out))
+        return _RaggedDotExpertMlp(activation_fn)
+    if (
+        isinstance(backend, _FusedRelu2ExpertMlp)
+        and backend.implementation == "pallas_gpu"
+        and (any(d % 128 for d in (h, mid, out)) or capacity * max(h, mid, out) >= 2**31)
+    ):
+        logger.info("BF16 expert using the ReLU2 reference VJP for unsupported Pallas strides")
+        return _FusedRelu2ExpertMlp("reference")
+    return backend
 
 
 def _moe_mlp_ep_ragged_a2a_local(
@@ -901,6 +1030,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     mxfp8: bool = False,
     mxfp8_dispatch: bool = False,
     serial_pair: bool = False,
+    compact: bool = False,
     overlap_fn: Callable[[tuple[jax.Array, ...], Any], jax.Array] | None = None,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops] | tuple[Float[Array, "Tlocal H"], CapacityDrops, jax.Array]:
     """``overlap_fn`` (with ``overlap_tokens`` / ``overlap_params``, see ``MoeOverlapWork``) runs under the first
@@ -930,6 +1060,23 @@ def _moe_mlp_ep_ragged_a2a_local(
     chunk_experts = local_experts // chunks
     chunk_capacity = max(chunk_experts, int(math.ceil(physical_capacity / chunks)))
 
+    exchange = None
+    if (
+        compact
+        and not (mxfp8 or mxfp8_dispatch)
+        and x_local.dtype == moe_w13_local.dtype == moe_w2_local.dtype == jnp.bfloat16
+    ):
+        exchange = ep_compact.plan_exchange(
+            axis="expert",
+            token_axes=token_sharding_axes,
+            tokens=tokens_per_shard,
+            topk=topk,
+            capacity=chunks * chunk_capacity,
+            features=max(x_local.shape[1], moe_w2_local.shape[-1]),
+        )
+        logger.debug("Compact BF16 exchange %s for %d peers, K=%d", exchange, ep_size, topk)
+    elif compact:
+        logger.info("Using the native ragged exchange for quantized or non-BF16 operands")
     with jax.named_scope("dispatch"):
         assignment_valid = _assignment_validity(token_valid_local, tokens=tokens_per_shard, topk=topk)
         flat_selected = jnp.where(assignment_valid, selected_experts_local.reshape(-1), num_experts)  # [TK]
@@ -962,7 +1109,12 @@ def _moe_mlp_ep_ragged_a2a_local(
         accepted_group_sizes = sum(clipped[shard_id] for clipped in chunk_clipped_group_sizes)  # [E]
         accepted = _accepted_assignments(flat_selected, sorted_indices, group_sizes, accepted_group_sizes)  # [TK]
         accepted = accepted.reshape(tokens_per_shard, topk)
-        sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)  # [TK, H]
+        # Compact dispatch gathers tokens before expanding them to expert rows.
+        sorted_x = (
+            x_local
+            if exchange is not None
+            else _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)
+        )
 
     routing = _ExpertRouting(
         sorted_indices=sorted_indices,
@@ -971,8 +1123,13 @@ def _moe_mlp_ep_ragged_a2a_local(
         all_group_sizes=all_group_sizes,
         chunk_clipped_group_sizes=chunk_clipped_group_sizes,
         shard_id=shard_id,
+        selected=flat_selected if exchange is not None else None,
     )
     expert_mlp = _select_expert_mlp(activation_fn, ungated=_is_ungated(moe_w13_local, moe_w2_local))
+    if exchange is not None:
+        expert_mlp = _compatible_compact_expert(
+            expert_mlp, activation_fn, moe_w13_local, moe_w2_local, serial_pair, chunk_capacity
+        )
     if isinstance(expert_mlp, _CuteExpertMlp) and moe_w2_local.shape[-1] != x_local.shape[1]:
         raise ValueError("the QuACK grouped-GEMM expert MLP needs w_down output dim equal to the input dim")
     if serial_pair:
@@ -996,6 +1153,7 @@ def _moe_mlp_ep_ragged_a2a_local(
         expert_mlp=expert_mlp,
         overlap_weight_grads=overlap_weight_grads,
         mxfp8_dispatch=mxfp8_dispatch,
+        exchange=exchange,
     )
     # A dropped or padding assignment gets weight zero, so the combine never reads its unwritten
     # row, and the `where` discards any gradient for it.

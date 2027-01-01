@@ -1837,6 +1837,104 @@ jax.lax.ragged_all_to_all = emulated_ragged_all_to_all
 """
 
 
+def test_compact_bf16_matches_ragged_routing_and_vjp():
+    """Run real CPU collectives on the compact path. Only the native reference needs emulation."""
+    env = {**os.environ, "JAX_PLATFORMS": "cpu", "XLA_FLAGS": "--xla_force_host_platform_device_count=8"}
+    script = (
+        """
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
+from levanter.grug.grug_moe import moe_mlp
+
+native = jax.lax.ragged_all_to_all
+"""
+        + _EMULATED_RAGGED_ALL_TO_ALL
+        + """
+jax.lax.ragged_all_to_all = native
+
+from levanter.grug._moe.ep_compact import plan_exchange
+
+def check_large_policy():
+    # Inspect real shard_map axes without allocating any large activation buffers.
+    mesh = Mesh(np.asarray(jax.devices()).reshape(2, 4), ("replica", "expert"), axis_types=(AxisType.Explicit,)*2)
+    def inspect():
+        d1280 = plan_exchange(axis="expert", token_axes=("replica",), tokens=131072, topk=8,
+                              capacity=1101006, features=640)
+        assert d1280.width == 327680 and d1280.sync_axes == ("replica",)
+        assert d1280.overflow == "striped" and not d1280.sparse
+        d1536 = plan_exchange(axis="expert", token_axes=("replica",), tokens=65536, topk=8,
+                              capacity=550504, features=768)
+        assert d1536.width == 163840 and d1536.overflow == "gather"
+        return jnp.zeros((), jnp.int32)
+    with jax.set_mesh(mesh):
+        assert int(jax.shard_map(inspect, mesh=mesh, in_specs=(), out_specs=P())()) == 0
+
+check_large_policy()
+
+def check(ep, k, chunks, gated, tokens):
+    # Different replica names and an odd rectangular output exercise the public shard_map.
+    mesh = Mesh(np.asarray(jax.devices()).reshape(-1, ep), ("replica", "expert"), axis_types=(AxisType.Explicit,)*2)
+    token = NamedSharding(mesh, P(("replica", "expert")))
+    bank = NamedSharding(mesh, P("expert"))
+    n, e = 8 * tokens, ep * 6
+    rng = np.random.default_rng(123)
+    def bf(shape, spec):
+        return jax.device_put(jnp.array(rng.normal(size=shape)*0.125, jnp.bfloat16), spec)
+    x = bf((n, 7), token)
+    up = bf((e, 7, 22 if gated else 11), bank)
+    down = bf((e, 11, 9), bank)
+    dy = bf((n, 9), token)
+    w = rng.uniform(size=(n, k)).astype(np.float32)
+    w[::7, 0] = 0
+    gates = jax.device_put(w, token)
+
+    def run(method):
+        def value_and_vjp(x, w, u, d, ids, mask, ct):
+            def f(a, b, c, z):
+                return moe_mlp(a, ids, b, c, z, token_valid=mask, mesh=mesh,
+                    implementation=method, activation=jax.nn.silu if gated else jax.nn.relu,
+                    ragged_expert_chunks=chunks, capacity_factor=1.05, report_capacity_overflow=True)
+            y, vjp, stats = jax.vjp(f, x, w, u, d, has_aux=True)
+            return y, *vjp(ct), stats.sender_dropped, stats.receiver_dropped, stats.padding_skipped
+        return jax.jit(value_and_vjp)
+
+    balanced = (np.arange(n)[:, None] + np.arange(k)) % e
+    skew = balanced.copy()
+    # Only the first replica overloads a link. Every replica must enter the same branch.
+    skew[:tokens * ep] = np.arange(k)
+    valid = np.arange(n) % 9 != 1
+    args = [(x, gates, up, down, jax.device_put(ids.astype(np.int32), token), jax.device_put(mask, token), dy)
+            for ids, mask in ((balanced, valid), (skew, valid), (balanced, valid & False))]
+    with jax.set_mesh(mesh):
+        compact = run("compact_all_to_all")
+        # A native ragged call would not execute on CPU.
+        actual = [jax.block_until_ready(compact(*a)) for a in args]
+        jax.lax.ragged_all_to_all = emulated_ragged_all_to_all
+        try:
+            reference = run("ragged_all_to_all")
+            for batch, result in zip(args, actual, strict=True):
+                expected = reference(*batch)
+                for x1, x2 in zip(result, expected, strict=True):
+                    np.testing.assert_array_equal(np.asarray(x1), np.asarray(x2))
+        finally:
+            jax.lax.ragged_all_to_all = native
+    assert int(actual[-1][-1]) == n * k
+    assert not any(np.any(np.asarray(a)) for a in actual[-1][:5])
+    if ep > 1:
+        assert int(actual[1][-3]) > 0
+        assert not np.any(np.asarray(actual[0][2])[::7, 0])
+
+# Local scatter, tiny gathered, multi-replica direct/overflow, sparse two-hop.
+for config in [(1, 2, 1, False, 11), (2, 3, 2, True, 13), (4, 4, 3, False, 65), (8, 1, 2, True, 131)]:
+    check(*config)
+"""
+    )
+    result = subprocess.run([sys.executable, "-c", script], env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("activation", ["relu2", "fused_relu2"])
 @pytest.mark.parametrize(
     ("padded", "chunks"), [(False, 2), (True, 2), (True, 1)], ids=["all_valid", "padded", "padded-one_chunk"]

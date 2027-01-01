@@ -257,9 +257,8 @@ def _partition_spec_of(x: jax.Array) -> P | None:
     return None
 
 
-# Expert-parallel MoE transports the model supports: the fixed pooled-wave all-to-all, and the near-dropless
-# ragged all-to-all (one XLA ragged_all_to_all per (peer, local expert), expert MLP on grouped ragged_dot).
-MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", "ragged_all_to_all")
+# The compact and native ragged transports share the per-chunk capacity planner.
+MOE_IMPLEMENTATIONS = ("fixed_pooled_wave_all_to_all", "ragged_all_to_all", "compact_all_to_all")
 
 
 @dataclass(frozen=True)
@@ -428,12 +427,11 @@ class GrugModelConfig:
     """Shared experts are ``relu(x @ W_up)^2 @ W_down`` with no gate projection (truly ungated: the gate
     GEMM is dropped from the fused projection). Parameter-match with 1.5x ``shared_expert_intermediate_dim``."""
     moe_ragged_chunks: int = 2
-    """Sequential local-expert chunks of the ``ragged_all_to_all`` backend (each a dispatch, expert MLP and
-    return); fewer chunks mean fewer, larger collectives at more transport-buffer memory."""
+    """Local expert chunks for the ragged and compact backends. They share the same capacity clipping."""
     moe_implementation: str = "fixed_pooled_wave_all_to_all"
-    """Expert-parallel transport, one of ``MOE_IMPLEMENTATIONS``. ``ragged_all_to_all`` ignores
-    ``pooled_transport_capacity_factor`` and sizes its receiver buffers by ``capacity_factor``; its XLA transport
-    kernel is ``GrugRunConfig.ragged_transport``."""
+    """Expert-parallel transport. The ragged and compact backends size receiver buffers by
+    ``capacity_factor``. Compact BF16 packets use regular collectives. The native ragged backend selects
+    its XLA kernel through ``GrugRunConfig.ragged_transport``."""
     moe_ungated_kernel: bool = False
     """With ``moe_ungated_relu2``, run the EP (pooled-wave or ragged) experts truly ungated (one ``W_up`` GEMM)
     instead of tying the gate to ``W_up``. Same math; skips the duplicated GEMM."""
@@ -1464,7 +1462,14 @@ def _run_expert_bank(
             expert_chunks=em.expert_chunks,
             ragged_expert_chunks=cfg.moe_ragged_chunks,
         )
-    return em(routed_input, selected, combine_weights, mesh=get_abstract_mesh(), report_capacity_overflow=True)
+    return em(
+        routed_input,
+        selected,
+        combine_weights,
+        mesh=get_abstract_mesh(),
+        report_capacity_overflow=True,
+        ragged_expert_chunks=cfg.moe_ragged_chunks,
+    )
 
 
 def _small_top_k(x: Float[Array, "T E"], k: int) -> tuple[Float[Array, "T k"], Int[Array, "T k"]]:

@@ -48,6 +48,32 @@ _DEFAULT_TRITON_CACHE_DIR = "/tmp/marin-triton-cache"
 if triton is not None and tl is not None:
 
     @triton.jit
+    def _pack_two_chunks(
+        a_ptr,
+        b_ptr,
+        indices_ptr,
+        out_ptr,
+        rows: tl.constexpr,
+        features: tl.constexpr,
+        split: tl.constexpr,
+        block_rows: tl.constexpr,
+        block_features: tl.constexpr,
+    ):
+        pid = tl.program_id(0).to(tl.int64)
+        blocks = tl.cdiv(features, block_features)
+        r = pid // blocks * block_rows + tl.arange(0, block_rows)
+        col = (pid % blocks * block_features + tl.arange(0, block_features)).to(tl.int64)
+        live = r < rows
+        source = tl.load(indices_ptr + r, mask=live, other=0).to(tl.int64)
+        mask = live[:, None] & (col[None, :] < features)
+        first = source < split
+        a = tl.load(a_ptr + source[:, None] * features + col[None, :], mask=mask & first[:, None], other=0.0)
+        b = tl.load(
+            b_ptr + (source[:, None] - split) * features + col[None, :], mask=mask & ~first[:, None], other=0.0
+        )
+        tl.store(out_ptr + r[:, None] * features + col[None, :], tl.where(first[:, None], a, b), mask=mask)
+
+    @triton.jit
     def _sonic_token_gather_sum_kernel(
         x_ptr,  # (Mtotal, H)
         w_ptr,  # (Mtotal,)
@@ -179,6 +205,7 @@ if triton is not None and tl is not None:
                 tl.store(out_ptr + position * h + h_idx, row, mask=h_mask & keep)
 
 else:
+    _pack_two_chunks = None
     _sonic_token_gather_sum_kernel = None
     _sonic_token_gather_sum_bwd_kernel = None
     _write_nothing_kernel = None
@@ -218,8 +245,7 @@ def _run_on_zeros(avals: list[jax.ShapeDtypeStruct], kwargs: dict) -> None:
 def _require_sonic_deps() -> None:
     if jt is None or _sonic_token_gather_sum_kernel is None or _sonic_token_gather_sum_bwd_kernel is None:
         raise ImportError(
-            "implementation='sonic' requires jax-triton and triton; install the gpu extra for marin-levanter "
-            "or marin."
+            "implementation='sonic' requires jax-triton and triton; install the gpu extra for marin-levanter or marin."
         )
     if not os.environ.get("TRITON_CACHE_DIR"):
         os.environ["TRITON_CACHE_DIR"] = _DEFAULT_TRITON_CACHE_DIR
@@ -298,6 +324,33 @@ def _next_power_of_2(value: int) -> int:
     if value < 1:
         raise ValueError(f"value must be positive, got {value}")
     return 1 << (value - 1).bit_length()
+
+
+@jax.named_scope("ep_vector_rows")
+def sonic_pack_two_chunks(a: Array, b: Array, indices: Array) -> Array:
+    """Gather a peer packet from two equal BF16 chunks without materializing their concatenation."""
+    _require_sonic_deps()
+    n, h = indices.size, a.shape[1]
+    lanes = 256 if h % 256 == 0 else 128
+    height = 2048 // lanes
+    blocks = ((n + height - 1) // height) * ((h + lanes - 1) // lanes)
+    if blocks >= 2**31:
+        return jnp.concatenate((a, b))[indices]
+    return _triton_call(
+        a,
+        b,
+        indices.reshape(-1),
+        kernel=_pack_two_chunks,
+        out_shape=jax.ShapeDtypeStruct((n, h), a.dtype),
+        grid=(blocks,),
+        rows=n,
+        features=h,
+        split=a.shape[0],
+        block_rows=height,
+        block_features=lanes,
+        num_warps=4,
+        num_stages=2,
+    )
 
 
 def _sonic_kernel_config(hidden_dim: int) -> tuple[int, int, int]:
