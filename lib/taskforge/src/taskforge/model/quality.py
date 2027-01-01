@@ -23,6 +23,7 @@ class QualityProfile(StrEnum):
     FACTS_GROUNDING = "facts_grounding"
     MRCR = "mrcr"
     LIVECODEBENCH = "livecodebench"
+    LONGBENCH = "longbench"
 
 
 class QualityCheck(StrEnum):

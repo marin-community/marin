@@ -31,6 +31,7 @@ from verifyit.spec import (
     JudgeField,
     JudgeSpec,
     MathSpec,
+    McqSpec,
     ScriptSpec,
     StdioSpec,
 )
@@ -817,6 +818,23 @@ def test_short_answer_canonicalizes_an_alias_list_with_display_ids() -> None:
     )
     assert spec.exact_gate_answers == ("Natuna Besar", "Great Natuna Island")
     assert spec.references == spec.exact_gate_answers
+
+
+def test_longbench_draft_rejects_a_placed_mcq_and_accepts_the_same_in_process_grader() -> None:
+    profile = QualityProfile.LONGBENCH
+    spec = McqSpec(expected="C", options=4, require_single_answer=True)
+    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE))
+    draft = arithmetic_task(grader=verifyit_package(spec, placement=placement).grader)
+
+    assert grader_contract_findings(draft, profile, verifyit_modes=("mcq",)) == (
+        QualityFinding("longbench_requires_in_process_mcq", "grader.placement"),
+    )
+    with pytest.raises(ValueError, match=r"grader\.placement"):
+        check_grader_draft(draft, profile=profile)
+
+    corrected = draft.model_copy(update={"grader": verifyit_package(spec).grader})
+    assert check_grader_draft(corrected, profile=profile) == corrected
+    assert not grader_contract_findings(corrected, profile, verifyit_modes=("mcq",))
 
 
 def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None:
