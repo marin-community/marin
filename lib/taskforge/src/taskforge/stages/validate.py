@@ -19,6 +19,7 @@ from taskforge.effects.issues import EnvironmentSetupFailed, Hold, OutputBudgetE
 from taskforge.harness.protocol import Returned, Stopped, StopReason
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport, ReportTool
 from taskforge.lowering import (
+    VERIFYIT_MODES,
     InvalidTaskSpec,
     host_requirements,
     lower,
@@ -278,7 +279,7 @@ async def assess_quality(
     resources: Resources,
     spec: TaskRolloutSpec | None = None,
     *,
-    contract_findings: tuple[QualityFinding, ...] = (),
+    contract_findings: tuple[QualityFinding, ...],
 ) -> Validated:
     floor = policy.setting("quality.context_min_tokens", int)
     if floor < 0:
@@ -330,7 +331,10 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation requires a submission")
     profile = QualityProfile(config.policy.setting(QUALITY_PROFILE, str))
     contract_findings = grader_contract_findings(
-        submission.task, profile, enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool)
+        submission.task,
+        profile,
+        enforce_scripts=config.policy.setting(ENFORCE_QUALITY, bool),
+        verifyit_modes=config.policy.setting(VERIFYIT_MODES, tuple),
     )
     if contract_findings:
         evidence = ValidationResult(
