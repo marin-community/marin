@@ -13,6 +13,8 @@ digest-pinned base image plus a setup overlay.
 
 from __future__ import annotations
 
+import re
+import shlex
 import tarfile
 from collections.abc import Iterator
 from functools import partial
@@ -40,7 +42,7 @@ from experiments.post_training.task_curation.harbor_packages import (
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-VERSION = "2027.01.01.1"
+VERSION = "2027.01.01.2"
 RESOLVED_AT = "2027-01-01T15:00:00+00:00"
 REPO = "nvidia/Nemotron-Terminal-Synthetic-Tasks"
 REVISION = "7e53648e183cee7bcb0aed623cc91a121d37fa38"
@@ -72,14 +74,56 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
+def _test_dependencies(directory: Path) -> list[str]:
+    """The test runner packages the task's test.sh installs, plus its declared requirements."""
+    packages = ["pytest", "pytest-json-ctrf"]
+    requirements = directory / "tests" / "test_requirements.txt"
+    if requirements.is_file():
+        for line in requirements.read_text().splitlines():
+            package = line.strip()
+            if package and not package.startswith("#"):
+                packages.append(package)
+    return packages
+
+
 def prepare_nemotron_terminal(directory: Path) -> None:
-    """Drop the task.toml's private registry image so the package's public Dockerfile is lowered."""
+    """Make the package's test dependencies part of its environment setup.
+
+    The pinned task.toml names a private registry image; dropping that field lowers the package's
+    public Dockerfile instead. Its tests/test.sh installs pytest and the task's test requirements
+    with pip during grading, which the Atlas offline grading contract cannot reach; the packages
+    move into a Dockerfile RUN (executed online during environment setup), and test.sh stops
+    failing on the skipped pip calls while keeping its reward-writing contract.
+    """
     config = directory / "task.toml"
     document = tomlkit.parse(config.read_text())
     environment = document.get("environment")
     if isinstance(environment, dict) and "docker_image" in environment:
         del environment["docker_image"]
         config.write_text(tomlkit.dumps(document))
+    dockerfile = directory / "environment" / "Dockerfile"
+    if dockerfile.is_file():
+        packages = _test_dependencies(directory)
+        install = "python3 -m pip install --break-system-packages --quiet " + " ".join(
+            shlex.quote(package) for package in packages
+        )
+        text = dockerfile.read_text()
+        dockerfile.write_text(text.rstrip("\n") + f"\n\nRUN {install}\n")
+    test_script = directory / "tests" / "test.sh"
+    if test_script.is_file():
+        text = test_script.read_text()
+        text = text.replace("set -e\n", "set +e\n", 1)
+        text = re.sub(
+            r"^pip install --break-system-packages --quiet pytest pytest-json-ctrf\s*$",
+            ": # test packages are installed during environment setup",
+            text,
+            flags=re.MULTILINE,
+        )
+        text = text.replace(
+            'pip install --break-system-packages "$package"',
+            ": # requirement is installed during environment setup",
+        )
+        test_script.write_text(text)
 
 
 def nested_tar_package_rows(path: StoragePath | Path, _context: ConversionContext) -> Iterator[dict[str, Any]]:
