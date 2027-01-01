@@ -26,7 +26,8 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, VerifyitGrader, verifyit_spec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.modes.grade_ifeval import grade_ifeval_candidate
-from verifyit.spec import Constraint, IfevalSpec, NumericSpec, StdioSpec
+from verifyit.modes.grade_judge import grade_judge_candidate
+from verifyit.spec import Constraint, IfevalSpec, JudgeField, JudgeSpec, NumericSpec, StdioSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
@@ -746,6 +747,47 @@ async def test_stdio_failure_feedback_identifies_the_draft_error_without_leaking
     }
     assert draft_feedback == json.loads(adversary_grade.content)
     assert "test-only private" not in draft_grade.content
+
+
+async def test_judge_draft_feedback_explains_missing_fields_without_revealing_answers() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    path = PurePosixPath("/workspace/task.json")
+    spec = JudgeSpec(
+        rubric="checklist",
+        question="Provide the total and its sign.",
+        answer_fields=(
+            JudgeField("total", expected="12"),
+            JudgeField("sign", criterion="The total is above zero."),
+        ),
+    )
+    task = arithmetic_task(grader=verifyit_package(spec).grader)
+    await ctx.emit(WriteFile(path, task.model_dump_json().encode()))
+
+    async def grade_reply(event: GradeCandidate) -> GradeResult:
+        return grade_result(spec, grade_judge_candidate(spec, event.candidate.reply, runtime=None))
+
+    ctx.handle(GradeCandidate, grade_reply)
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), judge_model="grade-test")
+    machines = ShellboxContext()
+    author = GradeTool(str(path), machines, settings, feedback=GradeFeedback.DRAFT)
+    adversary = GradeTool(str(path), machines, settings)
+    draft_grade = await author(ctx, {"reply": "12, positive"})
+    adversary_grade = await adversary(ctx, {"reply": "12, positive"})
+    wrong_total = await author(ctx, {"reply": '{"total": 11, "sign": "positive"}'})
+    await ctx.drain()
+
+    assert isinstance(draft_grade, ToolResult) and isinstance(adversary_grade, ToolResult)
+    assert isinstance(wrong_total, ToolResult)
+    feedback = json.loads(draft_grade.content)
+    diagnostics = feedback.pop("judge")
+    assert diagnostics["gate"] == "answer_fields"
+    assert diagnostics["numeric_fields"] == ["total"]
+    assert diagnostics["qualitative_fields"] == ["sign"]
+    assert "JSON object" in diagnostics["submission_format"]
+    assert "12" not in draft_grade.content and "above zero" not in draft_grade.content
+    assert json.loads(adversary_grade.content) == feedback == json.loads(wrong_total.content)
+    assert feedback["reward"] == 0
 
 
 def iris_env(ctx: Context, workdir: Path, controller: LocalController) -> ShellboxEnv:

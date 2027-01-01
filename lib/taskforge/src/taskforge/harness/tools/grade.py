@@ -10,7 +10,7 @@ from typing import override
 from rolloutengine.engine import RolloutEngine
 from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, VerifyitGrader
+from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, VerifyitGrader, judge_spec
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import Mode
 
@@ -161,6 +161,24 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             and result.detail
         ):
             feedback["stdio"] = stdio_draft_feedback(task, result.detail)
+        if (
+            self.feedback is GradeFeedback.DRAFT
+            and isinstance(task.grader, VerifyitGrader)
+            and task.grader.mode == Mode.JUDGE
+            and result.status is Outcome.GRADED
+            and result.detail
+            and result.detail.get("gate") == "answer_fields"
+            and (judge := judge_spec(task.grader)) is not None
+        ):
+            feedback["judge"] = {
+                "gate": "answer_fields",
+                "submission_format": (
+                    "Use one JSON object with exactly the listed keys. Supply numbers for numeric fields "
+                    "and nonempty strings for qualitative fields."
+                ),
+                "numeric_fields": [field.name for field in judge.answer_fields if field.expected],
+                "qualitative_fields": [field.name for field in judge.answer_fields if field.criterion],
+            }
         if (
             isinstance(task.grader, VerifyitGrader)
             and task.grader.mode == "ifeval"
