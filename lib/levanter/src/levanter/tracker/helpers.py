@@ -10,14 +10,23 @@ import traceback
 from importlib.metadata import distributions
 from typing import Optional
 
+import jax.numpy as jnp
 from git import InvalidGitRepositoryError, NoSuchPathError, Repo
 from optax._src.wrappers import MultiStepsState
 
 import levanter.tracker
-from levanter.utils.jax_utils import jnp_to_python
 
 
 logger = logging.getLogger(__name__)
+
+
+def jnp_to_python(a: jnp.ndarray):
+    if isinstance(a, (float, int)):
+        return float(a)
+    elif a.shape == () or a.shape == (1,):
+        return a.item()
+    else:
+        return a.tolist()
 
 
 def log_optimizer_hyperparams(opt_state, prefix: Optional[str] = None, *, step=None):
