@@ -30,6 +30,8 @@ from verifyit.modes.extract import (
     extract_boxed,
     extract_markdown_answer,
     last_line,
+    strip_math_delimiters,
+    unwrap_bold_answer,
     unwrap_enclosing_fence,
 )
 from verifyit.modes.reasoning_gym_scorers import GAME_OF_LIFE, score_reasoning_gym_reply
@@ -206,6 +208,10 @@ def _unwrap_answer_wrappers(text: str) -> str | None:
             if boxed is None or not text.endswith("}") or text[len(BOXED) : -1].strip() != boxed:
                 return None
             text = boxed
+        elif (stripped := text.rstrip(SENTENCE_SUFFIX)) != (inner := strip_math_delimiters(stripped)):
+            text = inner
+        elif (bold := unwrap_bold_answer(text)) != text.strip():
+            text = bold
         else:
             return None if CODE_FENCE in text or ANSWER_MARKER.search(text) else text
 
@@ -233,10 +239,13 @@ def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[
 
 
 def score_reasoning_gym_answer(dataset: str, entry: dict, answer: str) -> float:
-    """Score one reply, returning zero for ambiguous or malformed answers."""
+    """Score one reply, returning zero for blank, ambiguous or malformed answers."""
     spec = ReasoningGymSpec(dataset=dataset)
     score_answer = _score_answer(dataset, None)
     _validate_entry(spec, entry)
+    if not answer.strip():
+        # Several upstream scorers give any reply, even a blank one, a small format reward.
+        return 0.0
     reward, _ = _score_reply(dataset, entry, answer, score_answer)
     return reward
 

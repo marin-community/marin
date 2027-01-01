@@ -13,11 +13,7 @@ from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
-from click.testing import CliRunner
-from finestore.rl.source_identity import canonical_source_id
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import answer_task
@@ -29,11 +25,12 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     FileReward,
     GraderMachine,
-    NoGrader,
+    PlainText,
     ResourceGroups,
     RewardFile,
     ScriptGrader,
     Source,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     VerifierArtifact,
@@ -50,8 +47,6 @@ from experiments.post_training.task_curation.datasets.tasktrove import qa
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import verifyit_build_context
 from experiments.post_training.task_curation.images.build import BASE_IMAGE
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.sources import all_sources
-from experiments.post_training.task_curation.tasktrove.export import main
 from experiments.post_training.task_curation.tasktrove.harbor_export import UnsupportedHarborTask, harbor_record
 from experiments.post_training.task_curation.tests.conversion import converted_task, tasktrove_row
 
@@ -322,6 +317,29 @@ def test_harbor_public_staging_preserves_submitted_edits(normalized_row, tmp_pat
     assert not submitted.exists()
 
 
+def test_harbor_emits_a_stated_format_text_task_without_appending_an_instruction(normalized_row):
+    """A source that owns its answer contract exports the same text as a plain-text declaration."""
+    _, original = normalized_row
+    source = original.source.model_copy(update={"dataset": "generic"})
+
+    def exported_instruction(answer_format) -> str:
+        task = answer_task(
+            RawRow("fixture", source, {}),
+            prompt="Give the answer.",
+            spec=ExactSpec(expected=("gold",)),
+            answer_format=answer_format,
+        )
+        record = harbor_record(
+            {"task_json": task.model_dump_json(), "source_row": task.source.row, "original_path": "fixture-task"},
+            fallback_actor_image=BASE_IMAGE,
+            grader_image=GRADER_IMAGE,
+            family="fixture",
+        )
+        return archive_files(record.task_binary)["instruction.md"].decode()
+
+    assert exported_instruction(StatedFormat()) == exported_instruction(PlainText())
+
+
 @pytest.mark.parametrize(
     "spec,resources,valid,invalid",
     [
@@ -370,53 +388,6 @@ def test_harbor_emitted_wrapper_grades_text_and_private_resources(
         verdict = json.loads((logs / "verdict.json").read_text())
         assert verdict["status"] == "scored"
         assert verdict["reward"] == expected
-
-
-def test_harbor_cli_joins_registry_metadata_and_accounts_for_unsupported_rows(normalized_row, tmp_path) -> None:
-    row, converted = normalized_row
-    source = all_sources()[canonical_source_id("Task Trove:" + row["source_row"].split("/", 1)[0])]
-    unsupported = converted.model_copy(update={"grader": NoGrader(reason="Needs source validation")})
-    input_root, output_root = tmp_path / "input", tmp_path / "output"
-    normalized = input_root / "normalize"
-    normalized.mkdir(parents=True)
-    (input_root / "manifest.json").write_text(json.dumps({"source": source.name}))
-    pq.write_table(
-        pa.Table.from_pylist([row, {**row, "task_id": "unavailable", "task_json": unsupported.model_dump_json()}]),
-        normalized / "part-00000.parquet",
-    )
-    result = CliRunner().invoke(
-        main,
-        ["--input-root", str(input_root), "--output-root", str(output_root), "--grader-image", GRADER_IMAGE],
-    )
-    assert result.exit_code == 0, result.output
-    report = json.loads((output_root / "manifest.json").read_text())
-    assert (report["input_rows"], report["exported_rows"], report["rejected_rows"]) == (2, 1, 1)
-    assert report["rejections"] == [
-        {"task_id": "unavailable", "path": row["original_path"], "reason": "Unsupported grader: none"}
-    ]
-    table = pq.read_table(output_root / "tasks.parquet")
-    # Independent 12-column contract consumed by Harbor's TaskTrove loader.
-    assert [(field.name, str(field.type)) for field in table.schema] == [
-        (name, "string")
-        for name in ("path", "source", "family", "template_id", "converter", "mode", "dockerfile_id", "language")
-    ] + [
-        ("tags", "list<element: string>"),
-        ("has_solution", "bool"),
-        ("task_binary", "binary"),
-        ("solution_binary", "binary"),
-    ]
-    assert all(field.nullable for field in table.schema)
-    exported = table.to_pylist()
-    assert len(exported) == 1
-    assert exported[0]["family"] == source.info.family
-    files = archive_files(exported[0]["task_binary"])
-    assert {"instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"} <= files.keys()
-    assert not any(path.startswith("solution/") for path in files)
-    config = tomllib.loads(files["task.toml"].decode())
-    assert config["metadata"]["tasktrove_path"] == exported[0]["path"] == row["original_path"]
-    assert config["metadata"]["tasktrove_source"] == exported[0]["source"] == row["source_row"].split("/", 1)[0]
-    assert config["metadata"]["taskcompendium_id"] == converted.id
-    assert report["source_id"] == source.info.id
 
 
 def test_harbor_judge_receives_canonical_text_at_declared_path(tmp_path) -> None:

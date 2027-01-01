@@ -18,8 +18,12 @@ Provide a shared `MARIN_PREFIX` in the same region as the H100 workers, a Huggin
 
 ```bash
 export MARIN_PREFIX=s3://your-bucket/snowball-sft
-export HF_TOKEN=hf_example
 ```
+
+On the submitting machine, put the token in a file named `HF_TOKEN` in your
+Rigging secrets directory. For W&B logging, put the API key in `WANDB_API_KEY`
+in the same directory. Set `RIGGING_SECRETS_DIR` to that directory if it differs
+from `/run/rigging/secrets`. Iris forwards both files by default.
 
 ## Launch
 
@@ -29,8 +33,7 @@ Print the plan by running `python -m experiments.post_training.snowball_sft --pr
 uv run iris --cluster=marin job run --job-name snowball-sft-coord \
   --region us-east5 --cpu 1 --memory 2G --extra cpu \
   --priority interactive --no-wait \
-  -e MARIN_PREFIX "$MARIN_PREFIX" -e HF_TOKEN "$HF_TOKEN" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
+  -e MARIN_PREFIX "$MARIN_PREFIX" \
   -- python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node --run
 ```
 
@@ -54,7 +57,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | --- | --- | --- | --- | --- |
 | `mixture-262k-16node` | Three updates using the production recipe. | 1 rack, 16 nodes × 4 GB200s | Three default updates used 13.27 GB200-hours and saved native step 393494. A CPU job exported the checkpoint. | With `--export`, a schema-3 BF16 HF model. |
 | `mixture-262k-48node` | Three updates using the production recipe. | 3 racks, 48 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model. |
-| `mixture-262k-176node` | Full production continuation `hero-sft-fullab-step393k-v2` from its pinned native checkpoint. | 11 racks, 176 nodes × 4 GB200s | 58.0 h of recorded training runtime and 1 h 9 min 53 s of CPU export worker time. | With `--export`, a schema-3 BF16 HF export of step `400407`. |
+| `mixture-262k-176node` | The full Mochi SFT recipe: the `hero-sft-fullab-step393k-v2` setup from its pinned native checkpoint, with 10% pretraining replay (11.06% after whole mixture blocks) over 6,188 updates. | 11 racks, 176 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF export of step `399679`. |
 | `v10-1-262k-176node` | 524 updates on the V10.1 mix from the production initializer, about the same positions as Snowball's 360. | 11 racks, 176 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model in durable storage. |
 
 Run the matching module with `--preset` to print its plan. Add `--run` in the coordinator to execute

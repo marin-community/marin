@@ -11,10 +11,12 @@ from enum import StrEnum
 from pathlib import Path
 
 import draccus
+from evalrecords.records import PromptFormat
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
+    LevanterEngineConfig,
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
@@ -79,7 +81,7 @@ class ServeConfig:
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
     inference settings. ``data_parallel_size`` counts replicas within one server. Its tensor and
     data ranks can fill multiple Iris tasks. ``instances`` starts independent servers behind
-    Marin's inference broker.
+    Marin's inference broker. ``levanter_config`` supplies engine settings for Levanter.
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
@@ -94,6 +96,7 @@ class ServeConfig:
     backend: ServeBackend = ServeBackend.VLLM
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
+    levanter_config: LevanterEngineConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
     pipeline_parallel_size: int = 1
     pipeline_layer_partition: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     instances: int = 1
@@ -134,10 +137,18 @@ class ServeConfig:
             raise ValueError("pipeline_parallel_size must be >= 1")
         if self.instances < 1:
             raise ValueError("instances must be >= 1")
+        if self.levanter_config is not None and self.backend is not ServeBackend.LEVANTER:
+            raise ValueError("levanter_config requires the Levanter backend")
         for name in ("tensor_parallel_size", "data_parallel_size"):
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be positive")
+        if (
+            self.backend is ServeBackend.LEVANTER
+            and self.data_parallel_size is not None
+            and self.tensor_parallel_size is None
+        ):
+            raise ValueError("Levanter data_parallel_size requires an explicit tensor_parallel_size")
         if self.pipeline_parallel_size > 1:
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("pipeline parallelism requires the vLLM backend")
@@ -291,19 +302,24 @@ def load_model_config(path: Path) -> ModelConfig:
         return draccus.load(ModelConfig, handle)
 
 
-def scan_model_configs(root: Path) -> dict[str, ModelConfig]:
-    """Load every ``*.yaml`` under ``root`` into a ``{name: ModelConfig}`` registry.
+def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:
+    """Load every ``*.yaml`` under ``root`` into a ``{name: (path, ModelConfig)}`` registry.
 
     Files and directories whose names start with ``_`` or ``.`` are skipped (``_patterns.yaml``,
     ``README``-adjacent scratch). A ``name`` collision across two files is an error: the catalog keys
     by ``ModelConfig.name``, so a duplicate would silently shadow one entry.
     """
-    configs: dict[str, ModelConfig] = {}
+    entries: dict[str, tuple[Path, ModelConfig]] = {}
     for path in sorted(root.rglob("*.yaml")):
         if any(part.startswith(("_", ".")) for part in path.relative_to(root).parts):
             continue
         config = load_model_config(path)
-        if config.name in configs:
+        if config.name in entries:
             raise ValueError(f"duplicate model name {config.name!r} in catalog: {path} and an earlier file")
-        configs[config.name] = config
-    return configs
+        entries[config.name] = (path, config)
+    return entries
+
+
+def prompt_format(model: ModelConfig) -> PromptFormat:
+    """Return the prompt format a model's evaluations use."""
+    return PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION

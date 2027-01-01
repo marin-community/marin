@@ -12,7 +12,7 @@ image, and the pipeline places each one:
   `task` stage of `lib/iris/Dockerfile`), runs in a sandbox of an image built
   for the environment;
 - every other environment runs in the Zephyr worker, in a uv environment built
-  from its lock ([`../environment_runtime.py`](../environment_runtime.py)).
+  from its lock ([local grader runtime](../../../../lib/taskcompendium/src/taskcompendium/runtime/local.py)).
 
 Agent environments name their image. Iris workers and training pull images
 anonymously, so new agent images use the public
@@ -57,7 +57,8 @@ build records, so grading needs neither the network nor Lake.
 the curriculum-easy (TaskTrove) hidden tests import: torch, tensorflow, pyarrow,
 boto3, vcrpy, shapely and pytest-asyncio. Only
 `tasktrove-curriculum_easy` uses it, and it runs in the Zephyr worker like
-`GRADER_PACKAGES`.
+`GRADER_PACKAGES`. Its `exclude_newer_package` mapping allows the patched PyArrow
+wheel while preserving the shared upload-date cutoff for every other package.
 
 A `dockerfile` fragment is self-contained: it downloads what it installs inside
 its own `RUN` steps, so the build context carries only the lock, the placed
@@ -84,6 +85,13 @@ installed. A family vendors upstream scorers under `datasets/<family>/scorers/`,
 and its converter packages the files into each task. Bump the recipe version
 when converter or bundled scorer code changes.
 
+## Chip-design and simulator families
+
+The chip-design and scientific-simulator environments are declared in
+[`../datasets/environments.py`](../datasets/environments.py) and
+registered in `BUILDABLE_ENVIRONMENTS`, so `--identity` accepts their prefixes like any other
+buildable environment.
+
 ## Building
 
 ```bash
@@ -98,26 +106,25 @@ declaration in the dataset's config. Prebuilt images need no registration.
 `--all` builds every registered environment; `--identity` selects
 registered environments by a prefix of their identity, as printed by
 `MissingEnvironmentArtifact`. Run the build with the `MARIN_PREFIX` the
-campaign uses; it writes the artifacts there. A CoreWeave prefix needs the
-`CW_KEY_ID` and `CW_KEY_SECRET` pair in the environment.
+campaign uses; it writes the artifacts there. For a local build with a CoreWeave prefix, use
+[temporary S3 access](../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 
 An environment's identity is the SHA-256 of its `requirements`, `apt`, `files`
 (each path with its archive's URL, SHA-256 and member), `env`, the `dockerfile`
-fragment's bytes, the `uv` upload-date cutoff `EXCLUDE_NEWER`, Python 3.12, the
-platform `linux/amd64`, the digest-pinned base image, the path, mode and
-content digest of every `verifyit` file (skipping `__pycache__`), and its
-placement. The repository is not part of the
-identity. The build:
+fragment's bytes, the recipe's `uv` upload-date cutoff and any package-specific
+overrides, Python 3.12, the platform `linux/amd64`, the digest-pinned base image,
+the path, mode and content digest of every `verifyit` file (skipping `__pycache__`),
+and its placement. The repository is not part of the identity. The build:
 
 1. refuses a `dockerfile` or `verifyit` file that git does not track, and an
    executable `verifyit` file, because a workspace bundle has neither and would
    compute another identity;
 2. compiles `requirements` with `uv pip compile --generate-hashes
-   --exclude-newer <EXCLUDE_NEWER> --python-version 3.12 --python-platform
-   x86_64-unknown-linux-gnu`, so transitive packages resolve to the newest
-   release before the cutoff and two builds of one identity produce one lock,
-   and downloads each `files` archive, verifies its SHA-256 and extracts the member
-   under `files/<path>` in the build context;
+   --exclude-newer <cutoff> --python-version 3.12 --python-platform
+   x86_64-unknown-linux-gnu`. The cutoff defaults to `EXCLUDE_NEWER`. Each
+   `exclude_newer_package` entry adds `--exclude-newer-package=<package>=<date>`
+   for that package alone. The build also downloads each `files` archive, verifies
+   its SHA-256 and extracts the member under `files/<path>` in the build context;
 3. for an environment placed in a built image, generates a Dockerfile from the
    pinned `iris-task` base that runs `apt-get install` of `apt`, `COPY files/ /`,
    one `ENV` line per `env` entry, the `dockerfile` fragment's lines and `uv pip
@@ -146,3 +153,26 @@ Existing digest references remain valid in their original packages. Iris workers
 pull anonymously, so any replacement repository must be public. Built images are
 separate from the Zephyr worker image, which carries the grading code that starts
 each grader machine.
+
+## Publishing digest-pinned grader images via CI
+
+Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as
+`eval-mini-grader`, `cua-desktop-office`, and `cua-desktop-full`) can be built,
+secret-scanned, and pushed to GHCR through GitHub Actions without writing
+`MARIN_PREFIX` artifacts:
+
+```bash
+gh workflow run ops-grader-images.yaml -f recipe=eval-mini-grader
+gh workflow run ops-grader-images.yaml -f recipe=cua-desktop-office
+gh workflow run ops-grader-images.yaml -f recipe=cua-desktop-full
+```
+
+The CUA desktop recipes live in
+[`cua_desktop/recipes.py`](cua_desktop/recipes.py) and run their size,
+import, and desktop-session validation gates in the publish path before any
+image reaches GHCR.
+
+The job summary prints the immutable digest reference to pin in
+`Environment(image=...)`. The `chip-synthesis` buildable environment is also a
+named recipe, so CI can build and size the chip-synthesis image and its digest
+can be pinned where a task needs a stable image.

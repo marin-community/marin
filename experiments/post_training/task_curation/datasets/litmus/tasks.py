@@ -4,10 +4,12 @@
 """Nvidia Nemotron-RL-litmus-bench-v0.2 train split and its NeMo verification contract."""
 
 import json
+from dataclasses import replace
 
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.nemotron_ultra import CONTRACT_FILENAME, contract_task, text_request
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow, Reply
@@ -57,11 +59,42 @@ ANSWER_WRAPPERS = {
 }
 """The scorer's published output wrappers, keyed by its own ``fmt_XX`` names in its order."""
 
+ANSWER_FORMAT = PlainText(instruction="End your reply with the answer in the exact format the question asks for.")
+"""Each row's prompt names the wrapper its extractor reads, so the submission instruction defers to it."""
+
+COMPUTED_FAMILIES = frozenset({"tier1_rdkit", "tier2_rdkit"})
+"""Question families whose answers RDKit computes from the molecule.
+
+The ADMET families ask for wet-lab measurements within 0.1 to 0.3 log units. On them GLM-5.3 passes
+3 of 17 rollouts, below the 35% that answering each property's typical value scores (#13235).
+"""
+
+TWO_DECIMAL_TOLERANCE = 0.005
+"""The smallest absolute window a correct answer rounded to two decimals always falls within."""
+
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    return contract_task(
+    """Convert computed-descriptor rows whose reward requires the property's value.
+
+    Yes/no rows reward a guess half the time. Float rows without a ``match`` rule fall back to a 1e-6
+    tolerance, and ``FractionCSP3`` rows use an absolute window of 0.001, while their prompts state no
+    precision, so a correct answer rounded to two decimals can score 0. These rows are rejected.
+    """
+    if row.data["question_family"] not in COMPUTED_FAMILIES:
+        return unsupported("unsupported_question_family", "Only RDKit-computed descriptor families are graded")
+    if row.data["answer_type"] == "bool":
+        return unsupported("unsupported_bool_answer", "Yes/no rows reward a guess half the time")
+    if row.data["answer_type"] == "float" and not row.data.get("match"):
+        return unsupported("unsupported_float_tolerance", "Float rows without a match rule are graded to 1e-6")
+    match = row.data.get("match") or {}
+    if match.get("rule") == "abs_window" and match.get("abs_tol", 0.0) < TWO_DECIMAL_TOLERANCE:
+        return unsupported("unsupported_float_tolerance", "The absolute window is tighter than two decimals")
+    result = contract_task(
         row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
     )
+    if isinstance(result, ImportRejection):
+        return result
+    return replace(result, task=result.task.model_copy(update={"answer_format": ANSWER_FORMAT}))
 
 
 def _captures_expected(text: str, wrapper: str, value: str, output_regex: str) -> bool:
@@ -127,7 +160,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="nemotron-rl-litmus-bench-v0-2-train",
                 source=HfSource(UPSTREAM_REPO, UPSTREAM_REVISION, ("train.jsonl",), SourceFormat.JSONL),
                 convert=convert,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden),
                 grader=GRADER_PACKAGES,

@@ -347,9 +347,10 @@ Daytona records process-group leader PIDs as root in a root-only directory befor
 Daytona images require `setsid`. Non-root commands require an account in the task machine and util-linux `su --session-command`.
 Model commands that run as root can stop other root-owned processes.
 
-For Daytona, set `DAYTONA_API_KEY`. The API URL and target region are constants
-(`https://app.daytona.io/api` and `us`).
-Alternatively, supply a function that creates a configured `AsyncDaytona` client to `DaytonaMachineFactory`.
+For Daytona, store the account key in a [named credential file](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+and set `options.daytona.api_key_env` to its filename. The deployment uses
+`https://app.daytona.io/api` and the `us` region. If you construct
+`DaytonaMachineFactory` directly, pass a function that creates your configured `AsyncDaytona` client.
 Each machine owns and closes its client. In the default build mode, the factory
 creates sandboxes from shared snapshots. Snapshot names derive from the registry
 reference or build-context contents and the requested resources. Use immutable
@@ -371,8 +372,19 @@ labels contain only `owner=shellbox`; callers supply the lane and job labels.
 The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
 `value`. When `MachineSpec.network` allows access, the factory uses the configured
-policy or allows unrestricted access by default. A deny request blocks all guest
-access. A policy that blocks access cannot satisfy a required `NETWORK` bit.
+policy or allows unrestricted access by default. A deny request, or the `block_all`
+policy, creates the sandbox with `network_allow_list="192.0.2.0/24"`, an unroutable
+range. Daytona's own `network_block_all` setting does not stop outbound connections. Before returning such
+a machine, the factory checks from inside the sandbox, as root and for up to a minute
+of the startup deadline while the provider applies the policy, that TCP connections
+to public IPv4 and IPv6 addresses fail. If the final probe still reports `OPEN`, the factory
+logs the runner ID, waits for the sandbox to be removed, and tries up to two fresh sandboxes
+within the original startup deadline. Declarative retries use a fresh build key so Daytona
+starts a new build. Sandbox cleanup can continue past the startup deadline, so `create()`
+may report an error after `startup_timeout` has elapsed. An inconclusive check, failed deletion,
+or exhausted retry budget stops startup. This check covers direct TCP connections only. A policy that blocks
+access cannot satisfy a required `NETWORK` bit.
+A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a
@@ -404,6 +416,13 @@ driver that supports `--storage-opt size`, and GPU allocation requires a GPU
 runtime. Daytona applies CPU, memory, storage, and GPU settings through its SDK.
 It rounds memory and storage up to whole GiB. Iris applies CPU, memory, and storage settings. QEMU applies CPU and
 memory settings. Backends reject resource overrides that they cannot apply.
+
+Inside container backends, `nproc`, `os.cpu_count()` and `/proc/meminfo` report the host, not
+the machine's `cpus` and `memory_mb` limits. `ShellboxContext` starts a machine that has a CPU
+limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_THREAD_LIMIT`,
+`PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT`, set to the limit. `nproc`,
+`pytest -n auto` and common thread pools then follow the limit, and `os.cpu_count()` follows it
+from Python 3.13. The machine's `env` and each command's `env` override these values.
 
 `Command.user` selects the execution user for one command. Docker accepts a
 username or UID string. An omitted user retains the image's user. ShellSim and
@@ -549,7 +568,7 @@ see [umoci's rootless workflow](https://umo.ci/quick-start/rootless/).
 
 `build_python_environment(root, lock, python_version)` builds such a directory for Python. It installs a uv-managed CPython of the given full version under `root/python`, creates a venv at `root/venv` from it, and runs `uv pip sync --require-hashes` with the lock, a requirements file with hashes such as `uv pip compile --generate-hashes` writes. Every file and symlink of the environment lies under `root`, and the venv refers to its interpreter by absolute path, so the root must stay where it was built. It returns a `PythonEnvironment` whose `root` goes in `read_only` and whose `bin_dir` goes in `bin_dirs`. Concurrent builders of one root on a host take an exclusive `flock` on a file beside it, so the environment is built once. A completion marker records a finished build; a root without one is a failed or interrupted build and is removed and rebuilt. A finished root built from another lock or Python version raises `ValueError`, and a failed uv command raises `UvError` with uv's error output. The builder needs `uv` on `PATH` and network access to download the interpreter and packages.
 
-The factory checks once, when it is created, that `bwrap` can build a sandbox, and raises `SandboxUnavailable` with each candidate's error when it cannot. It tries the bundled binary, then any `bwrap` on `PATH`, or only the `bwrap` path it is given. For host-program machines run as root, `bwrap` creates namespaces without a user namespace, which needs `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`, no AppArmor confinement, and a seccomp filter that allows `pivot_root`. Container runtimes withhold all three by default. On Kubernetes, that mode needs `capabilities.add: [SYS_ADMIN, NET_ADMIN]` and `appArmorProfile: {type: Unconfined}`, and no `RuntimeDefault` seccomp profile. Prepared OCI roots always use a user namespace; host-program machines also use one when called by a non-root user. Ubuntu restricts unprivileged user namespaces to programs whose AppArmor profile allows them, including `/usr/bin/bwrap`, so there the factory uses the system binary. Commands drop all capabilities after setup in either mode.
+The factory checks once, when it is created, that `bwrap` can build a sandbox, and raises `SandboxUnavailable` with each candidate's error when it cannot. It tries the bundled binary, then any `bwrap` on `PATH`, or only the `bwrap` path it is given. For host-program machines run as root, `bwrap` creates namespaces without a user namespace, which needs `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`, no AppArmor confinement, and a seccomp filter that allows `pivot_root`. Container runtimes withhold all three by default. On Kubernetes, that mode needs `capabilities.add: [SYS_ADMIN, NET_ADMIN]` and `appArmorProfile: {type: Unconfined}`, and no `RuntimeDefault` seccomp profile. Prepared OCI roots also omit the user namespace when called as `0:0` with `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT`, `CAP_SETPCAP`, and (when external networking is denied) `CAP_NET_ADMIN`; non-root callers, nonzero primary GIDs, and root callers lacking those capabilities keep a user namespace. Host-program machines use a user namespace when called by a non-root user. Ubuntu restricts unprivileged user namespaces to programs whose AppArmor profile allows them, including `/usr/bin/bwrap`, so there the factory uses the system binary. Commands drop all capabilities after setup in either mode.
 
 ## ShellSim backend
 

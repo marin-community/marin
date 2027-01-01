@@ -13,13 +13,13 @@ checked in and are linked from the pull request that cites them.
 import argparse
 import hashlib
 import json
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pyarrow.parquet as pq
+from rigging.secrets import require_secret
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.models import (
     AssistantToolCalls,
@@ -164,7 +164,7 @@ def main() -> None:
 
     cases = _cases(args.cases)
     tasks = _tasks(args.normalized, cases)
-    connection = JudgeConnection(resolve_glm_base_url(args.relay_job), os.environ[GLM_BULK_TOKEN_ENV])
+    connection = JudgeConnection(resolve_glm_base_url(args.relay_job), require_secret(GLM_BULK_TOKEN_ENV))
     calls = [(case, repeat) for case in cases for repeat in range(args.repeats)]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(lambda call: _grade(*call, tasks, connection), calls))

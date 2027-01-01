@@ -16,6 +16,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from experiments.grug.moe_hero_ep import launch_hero_sft
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.hero_recipe import hero_rack_batch_size
+from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
@@ -25,16 +26,19 @@ from experiments.sft.launcher import SFTPreset
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
 V2_CAPACITY_FACTOR = 1.625
 
-# This reproduces the eleven-rack `hero-sft-fullab-step393k-v2` run through step 400407.
+# 1% of Mochi's peak pretraining Muon rate. The Adam rate keeps pretraining's Muon-to-Adam ratio.
+MOCHI_SFT_MUON_LR = 3.2905e-5
+
+# Whole mixture blocks put the 10% replay at 11.06% over 6188 updates.
 MOCHI_SFT = MochiSFT(
-    run_id="hero-sft-fullab-step393k-v2",
+    run_id="mochi-sft",
     initialize_from=(
         "s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491"
     ),
-    muon_lr=3.2905e-5,
-    adam_lr=3.2905e-5,
+    muon_lr=MOCHI_SFT_MUON_LR,
+    adam_lr=MOCHI_SFT_MUON_LR / MoeHeuristic().muonh_ratio,
     max_grad_norm=1.0,
-    replay_fraction=0.2035,
+    replay_fraction=0.10,
     dp_racks=11,
     router_bias_mode=RouterBiasMode.FROZEN,
     capacity_factor=V2_CAPACITY_FACTOR,
@@ -44,8 +48,9 @@ MOCHI_SFT = MochiSFT(
     expert_placement=ExpertPlacement.from_json(
         Path(launch_hero_sft.__file__).with_name("hero_sft_expert_placement_step393491.json").read_text()
     ),
-    version="2026.11.10",
-    source_revision="406dff47f217637ceca499b266989588cb0df5ab",
+    version="2026.12.08",
+    # Not trained yet, so the export records the submitting commit. Pin it to that commit once the run trains.
+    source_revision=None,
     export_resources=ResourceConfig.with_cpu(cpu=64, ram="256g", disk="512g", regions=(ANY_REGION,)),
     # The pinned Hub tokenizer, config, and chat template match the training copy at S3 version 2026.09.18 by SHA-256.
     tokenizer_uri=MOCHI_TOKENIZER_URI,

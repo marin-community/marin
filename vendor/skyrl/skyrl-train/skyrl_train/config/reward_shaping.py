@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 
 SHAPING_SCHEMA_VERSION = 3
@@ -86,6 +87,7 @@ class TrajectoryRewardShapingConfig:
     overlong: OverlongPenaltyConfig = OverlongPenaltyConfig()
     successful_length: SuccessfulLengthPenaltyConfig = SuccessfulLengthPenaltyConfig()
     reasoning_span: ReasoningSpanPenaltyConfig = ReasoningSpanPenaltyConfig()
+    closure_compiler: ClosureCompilerConfig = ClosureCompilerConfig()
 
 
 def _section(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -175,6 +177,7 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
             max_penalty=float(successful_length.get("max_penalty", defaults.successful_length.max_penalty)),
         ),
         reasoning_span=ReasoningSpanPenaltyConfig.from_section(_section(config, "reasoning_span")),
+        closure_compiler=ClosureCompilerConfig.from_section(_section(config, "closure_compiler")),
     )
     _validate_config(parsed)
     return parsed
@@ -193,6 +196,11 @@ def _validate_config(config: TrajectoryRewardShapingConfig) -> None:
         raise ValueError("loop.minimum_occurrences must be at least 2")
     if config.successful_length.free_tokens < 0:
         raise ValueError("successful_length.free_tokens must be non-negative")
+    if config.closure_compiler.charges_tokens and config.reasoning_span.charges_tokens:
+        raise ValueError(
+            "closure_compiler and reasoning_span marker charges both penalize an unclosed reasoning span; "
+            "enable one of them"
+        )
     if config.overlong.l_max < 0:
         raise ValueError("overlong.l_max must be non-negative")
     if config.overlong.l_cache < 0:

@@ -11,7 +11,7 @@ import torch
 import copy
 from types import SimpleNamespace
 from transformers import AutoModelForCausalLM, AutoTokenizer
-from omegaconf import OmegaConf
+from omegaconf import OmegaConf, open_dict
 from tests.gpu.utils import (
     init_worker_with_type,
     ray_init_for_tests,
@@ -27,6 +27,8 @@ from skyrl_train.objective.losses import POLICY_CLIP_METRIC_KEYS
 from tests.gpu.grug_gpu_gates import require_hoppers
 from tests.softmax_reference import assert_softmax_numerics, numerical_rows
 
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="Megatron workers require CUDA")
 
 MODEL_NAME = "Qwen/Qwen3-0.6B"
 # TODO (erictang000): we would prefer to use this smaller MoE model for testing, but seeing incorrect logprobs when using EP > 1
@@ -133,8 +135,11 @@ def test_native_adamw_recipe_matches_torch_weight_updates(megatron_overrides):
         torch.distributed.destroy_process_group()
 
 
-@pytest.mark.parametrize("use_entropy_loss", [False, True])
-def test_megatron_flash_attention_cp2_forward_backward(ray_init_fixture, use_entropy_loss):
+@pytest.mark.parametrize(
+    ("use_entropy_loss", "output_projection_chunk_size"),
+    [(False, None), (True, None), (True, 16)],
+)
+def test_megatron_flash_attention_cp2_forward_backward(ray_init_fixture, use_entropy_loss, output_projection_chunk_size):
     """Keep the selected FlashAttention backend usable through a CP2 policy step."""
     require_hoppers(2)
     cfg = get_test_actor_config(logger="console")
@@ -147,6 +152,9 @@ def test_megatron_flash_attention_cp2_forward_backward(ray_init_fixture, use_ent
     cfg.trainer.policy.megatron_config.pipeline_model_parallel_size = 1
     cfg.trainer.policy.megatron_config.context_parallel_size = 2
     cfg.trainer.policy.megatron_config.expert_model_parallel_size = 1
+    if output_projection_chunk_size is not None:
+        with open_dict(cfg.trainer.policy.megatron_config):
+            cfg.trainer.policy.megatron_config.output_projection_chunk_size = output_projection_chunk_size
     cfg.trainer.train_batch_size = 4
     cfg.trainer.policy_mini_batch_size = 4
     cfg.generator.n_samples_per_prompt = 1

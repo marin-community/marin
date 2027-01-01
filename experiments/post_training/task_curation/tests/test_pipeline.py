@@ -17,6 +17,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
+from rigging.filesystem.mirror import MirrorFileSystem
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, CommandSemantics
@@ -235,11 +236,12 @@ def test_declarations_with_the_same_pinned_files_share_one_download():
     assert download_step(selected, CampaignRuntime()).name == download_step(pipeline.source, CampaignRuntime()).name
 
 
-def test_download_hosts_grant_web_sources_only():
+def test_download_hosts_grant_web_sources_and_declared_hosts_only():
     pipeline = math500()
     web = UrlSource("https://example.org/data/rows.jsonl", "0" * 64, "rows.jsonl", SourceFormat.JSONL)
     mirrored = UrlSource("mirror://evaluation/datasets/rows.jsonl", "0" * 64, "rows.jsonl", SourceFormat.JSONL)
-    assert download_hosts(replace(pipeline, source=mirrored, inputs={"web": web})) == ("example.org",)
+    recipe = replace(pipeline, source=mirrored, inputs={"web": web}, web_hosts=("vocabulary.example.net",))
+    assert download_hosts(recipe) == ("example.org", "vocabulary.example.net")
 
 
 def convert_fixture(row, _context):
@@ -519,6 +521,9 @@ def test_url_download_stages_the_file_only_when_its_digest_matches(tmp_path, ser
         url = str(source)
         if source_kind == "mirror":
             monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+            # fsspec keeps one instance per protocol, and the mirror captures the prefix it was constructed
+            # with, so an earlier test in this worker would otherwise pin this test to its own prefix.
+            MirrorFileSystem.clear_instance_cache()
             url = "mirror://source.jsonl"
     good = UrlSource(url, hashlib.sha256(data).hexdigest(), "rows.jsonl", SourceFormat.JSONL)
     download_source(DownloadRequest(good, str(tmp_path / "good")), campaign=CampaignRuntime())

@@ -126,3 +126,25 @@ async def test_a_failed_close_does_not_remain_registered_in_the_deployment():
         with pytest.raises(RuntimeError, match="close failed"):
             async with deployment.allocate_machine(MachineSpec(DockerImage("fixture"))):
                 pass
+
+
+IMAGE_REQUIREMENTS = MachineRequirements(
+    docker_image="fixture@sha256:" + "a" * 64, command_semantics=CommandSemantics.LINUX_PROCESS
+)
+
+
+def test_offline_after_setup_is_left_out_of_requirements_that_do_not_ask_for_it():
+    assert "offline_after_setup" not in IMAGE_REQUIREMENTS.model_dump()
+    assert machine_spec(IMAGE_REQUIREMENTS).offline_after_setup is False
+
+
+def test_offline_after_setup_requests_an_online_machine_that_can_cut_its_network():
+    requirements = MachineRequirements(
+        **IMAGE_REQUIREMENTS.model_dump(), network=NetworkPolicy.ALLOW, offline_after_setup=True
+    )
+    spec = machine_spec(requirements)
+    assert spec.network is NetworkPolicy.ALLOW
+    assert spec.offline_after_setup
+    assert MachineCapability.NETWORK | MachineCapability.NETWORK_CUTOFF in spec.capabilities
+    # Docker cannot cut a running container's network, so the request never falls back to it.
+    assert not DockerMachineFactory().matches(spec)

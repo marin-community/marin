@@ -73,10 +73,17 @@ class NormalizationChange(BaseModel):
     replacement: str
 
 
+def field_change(field: str, *, original: str, replacement: str, reason: str) -> tuple[NormalizationChange, ...]:
+    """Return an audit entry only when the field changed."""
+    if original == replacement:
+        return ()
+    return (NormalizationChange(field=field, original=original, replacement=replacement, reason=reason),)
+
+
 @dataclass(frozen=True)
 class NormalizedTask:
     task: TaskSpec
-    changes: tuple[NormalizationChange, ...]
+    changes: tuple[NormalizationChange, ...] = ()
 
 
 type Converter = Callable[[RawRow, ConversionContext], TaskSpec | NormalizedTask | ImportRejection]
@@ -121,7 +128,7 @@ class Controls:
     known-invalid submission, which must score zero unless ``negative_reward(task)`` supplies the
     expected partial reward. When neither callable supplies a submission,
     the task is graded on an empty submission, which must score zero; a sandbox grader grades it in
-    a fresh grading machine. ``memory_mb`` sizes each fresh grading machine. Judge-graded tasks use
+    a fresh grading machine. Judge-graded tasks use
     the campaign's explicit remote judge connection rather than a network-denied grading machine.
     """
 
@@ -130,6 +137,8 @@ class Controls:
     memory_mb: int = 512
     """Memory requested for image and simulated controls. Native package controls use the worker's limits."""
     negative_reward: Callable[[TaskSpec], float] | None = None
+    storage_mb: int | None = None
+    """Default disk size in MiB for image-backed task and grader machines. None uses the backend default."""
 
 
 @dataclass(frozen=True)

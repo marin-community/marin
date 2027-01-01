@@ -8,8 +8,10 @@ the spec names that file. The scorer is ``verifyit.modes.litmus_score`` and pres
 extraction and reward rules: the answer is located by the row's ``output_regex`` or
 ``answer_format`` wrapper (double parentheses when neither is declared), then coerced by
 ``answer_type`` and compared with the row's ``match`` rule at the server's default tolerances.
+The verdict detail records the extracted value, the expected answer and the rule applied.
 """
 
+import math
 from pathlib import Path
 
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_contract, read_output, scored
@@ -37,8 +39,17 @@ def grade(spec: LitmusSpec, tests_dir: Path, workspace: Path) -> Reward:
         reward = litmus_score.compute_reward(
             predicted, contract["expected_answer"], resolved, match=contract.get("match")
         )
+        rule_name, rule_params = litmus_score.resolve_reward_rule(resolved, contract.get("match"))
     except KeyError as error:
         raise InvalidTask(f"litmus contract is missing its {error.args[0]} field") from error
     except ValueError as error:
         raise InvalidTask(f"litmus contract is invalid: {error}") from error
-    return scored(float(reward))
+    # Verdict detail must serialize as strict JSON, so a NaN or infinite extraction is kept as text.
+    if isinstance(predicted, float) and not math.isfinite(predicted):
+        predicted = str(predicted)
+    return scored(
+        float(reward),
+        extracted=predicted,
+        expected=contract["expected_answer"],
+        rule={"rule": rule_name, **rule_params},
+    )

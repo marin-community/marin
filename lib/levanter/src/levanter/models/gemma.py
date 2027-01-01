@@ -11,7 +11,7 @@ import haliax.nn as hnn
 import jax.numpy as jnp
 import jax.random as jrandom
 from haliax import Axis, AxisSpec, NamedArray
-from haliax.jax_utils import maybe_rng_split, named_call, shaped_rng_split
+from haliax.jax_utils import maybe_rng_split, shaped_rng_split
 from haliax.nn.normalization import LayerNormBase
 from haliax.nn.scan import BlockFoldable, BlockSeq, Stacked
 from haliax.state_dict import ModuleWithStateDictSerialization
@@ -29,6 +29,7 @@ from levanter.models.lm_model import LmConfig, LmHeadModel, resize_embeddings_an
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.flop_utils import lm_flops_per_token
 from levanter.utils.logging import silence_transformer_nag
+from levanter.utils.profiling import named_call
 
 silence_transformer_nag()
 from transformers import Gemma2Config as HfGemma2Config  # noqa: E402
@@ -211,8 +212,7 @@ class GemmaConfig(HFCompatConfig):
         assert activation_function is not None, "No activation function found in HF configuration."
         activation_function_enum = getattr(ActivationFunctionEnum, activation_function)
 
-        rope_theta = hf_config.rope_theta
-        rope_config = RotaryEmbeddingsConfig.from_hf_config(rope_theta, getattr(hf_config, "rope_scaling", None))
+        rope_config = _gemma_rope_config_from_hf(hf_config)
 
         return GemmaConfig(
             max_seq_len=hf_config.max_position_embeddings,

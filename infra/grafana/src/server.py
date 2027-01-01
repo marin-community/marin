@@ -39,9 +39,7 @@ Routes, grouped by source (cluster is a path segment where it applies):
     GET /finelog/marin/alerts/training_health    watched hero runs + degraded-signal value(0|1)
     GET /finelog/marin/alerts/zephyr_stalls      active pipelines + stalled-progress value(0|1)
     GET /finelog/marin/alerts/b200_utilization   GB200 clusters + state + idle value(0|1)
-    GET /iris/{cluster}/job_counts               root-job counts by state (in-flight + 24h terminal)
     GET /iris/{cluster}/jobs?cluster=             recent jobs visible through one federation peer
-    GET /iris/{cluster}/workers                  healthy worker counts + resource totals per region
     GET /iris/{cluster}/health                   controller reachability + latency
     GET /iris/{cluster}/peers                    federation reachability from the controller heartbeat
     GET /iris/{cluster}/query?sql=               ad-hoc SELECT via ExecuteRawQuery (admin/null-auth)
@@ -107,7 +105,6 @@ from b200_utilization_alert import (
 from cache import TtlCache
 from config import (
     BRIDGE_PORT,
-    CLUSTERS,
     DEFAULT_OPERATOR_BEHAVIOR,
     FINELOG_HUB_CLUSTER,
     FINELOG_SLOW_THRESHOLD_MS,
@@ -221,8 +218,8 @@ HERO_OPERATOR_INSTRUCTIONS = (
 )
 
 STORAGE_OPERATOR_INSTRUCTIONS = (
-    "Investigate the affected zone and storage class now. Read scripts/ops/storage/README.md, query recent "
-    "storage.usage samples in Finelog, and compare the Storage dashboard with the viewer linked in the alert. "
+    "Investigate the affected zone and storage class now. Read scripts/ops/storage/README.md, read the "
+    "Storage dashboard (CoreWeave Prometheus usage and quota), and compare it with the viewer linked in the alert. "
     "Check the viewer's scan timestamp before using its bucket and prefix sizes "
     "or over-time growth. Identify prefixes responsible for the recent increase, then cross-check their job, "
     "experiment, or dataset paths against current Iris tasks and repository records to infer who initiated the "
@@ -1333,18 +1330,12 @@ def create_app(
         except UpstreamError as err:
             return JSONResponse({"error": str(err), "source": err.source}, status_code=err.status_code)
 
-    def iris_job_counts(request: Request) -> JSONResponse:
-        return iris_endpoint(request, "job_counts", lambda s: s.job_counts())
-
     def iris_jobs(request: Request) -> JSONResponse:
         try:
             cluster = _require(request.query_params, "cluster")
         except _BadRequest as err:
             return JSONResponse({"error": str(err)}, status_code=400)
         return iris_endpoint(request, f"jobs:{cluster}", lambda s: s.jobs(cluster))
-
-    def iris_workers(request: Request) -> JSONResponse:
-        return iris_endpoint(request, "workers", lambda s: s.workers())
 
     def iris_health(request: Request) -> JSONResponse:
         return iris_endpoint(request, "health", lambda s: s.health())
@@ -1582,9 +1573,7 @@ def create_app(
             Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_health", finelog_alerts_training_health),
             Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/zephyr_stalls", finelog_alerts_zephyr_stalls),
             Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/b200_utilization", finelog_alerts_b200_utilization),
-            Route("/iris/{cluster}/job_counts", iris_job_counts),
             Route("/iris/{cluster}/jobs", iris_jobs),
-            Route("/iris/{cluster}/workers", iris_workers),
             Route("/iris/{cluster}/health", iris_health),
             Route("/iris/{cluster}/peers", iris_peers),
             Route("/iris/{cluster}/alerts/preemptible_capacity", iris_preemptible_capacity),
@@ -1619,8 +1608,22 @@ def create_app(
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     config = BridgeConfig.from_environment()
-    finelog_sources = {c.name: FinelogSource(c, timeout_ms=config.query_timeout_ms) for c in CLUSTERS}
-    iris_sources = {c.name: IrisSource(c, timeout=config.http_timeout) for c in CLUSTERS}
+    finelog_sources = {
+        c.name: FinelogSource(
+            c,
+            timeout_ms=config.query_timeout_ms,
+            auth=config.finelog_auth if c.finelog_url else None,
+        )
+        for c in config.clusters
+    }
+    iris_sources = {
+        c.name: IrisSource(
+            c,
+            timeout=config.http_timeout,
+            cf_access=config.cf_access_credentials if c.iris_url else None,
+        )
+        for c in config.clusters
+    }
     if config.github_app_credentials is None:
         logger.warning("no GitHub App credentials; GitHub panels run unauthenticated and the build panel shows no data")
     # The shared GitHub client reads the main repo (ferries/builds) and every nightly

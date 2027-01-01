@@ -286,6 +286,9 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
             "wrong_answer_scores_full",
             f"The {task_name} scorer gave the wrong answer {recorded.negative.candidate!r} the full reward",
         )
+    if isinstance(entry["answer"], str) and not entry["answer"].strip():
+        # The grader scores a blank reply 0, so a blank reference has no reply that earns full reward.
+        return source_defect("invalid_entry", f"The {task_name} reference is blank")
     if rejection := _task_solving_reference_defect(task_name, entry["answer"]):
         return rejection
     contract = {

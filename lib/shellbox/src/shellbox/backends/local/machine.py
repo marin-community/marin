@@ -129,6 +129,20 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
+PROC_SELF_STATUS = Path("/proc/self/status")
+CAP_SETPCAP = 1 << 8
+CAP_NET_ADMIN = 1 << 12
+CAP_SYS_CHROOT = 1 << 18
+CAP_SYS_ADMIN = 1 << 21
+# A prepared image's commands run as uid 0 without capabilities, so they cannot change user.
+# APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
+# apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
+APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/99shellbox-sandbox-user; fi"
+APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
+# A prepared image gets the host resolver, as in a container runtime. The image's
+# own file can be a symlink or name a resolver that the host cannot reach.
+HOST_RESOLVER = Path("/etc/resolv.conf")
+RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -259,6 +273,74 @@ def _submounts(mountinfo: str, directories: Iterable[str]) -> tuple[str, ...]:
 def read_only_system_mounts() -> tuple[str, ...]:
     """The paths the host mounts inside overlaid directories; copy-on-write machines keep them read-only."""
     return _submounts(MOUNTINFO.read_text(), _overlaid_directories())
+
+
+def _effective_capabilities(status: str) -> int:
+    """Bitmask of effective Linux capabilities from ``/proc/self/status`` text."""
+    for line in status.splitlines():
+        if line.startswith("CapEff:"):
+            return int(line.split(":", 1)[1].strip(), 16)
+    raise RuntimeError(f"CapEff not found in {PROC_SELF_STATUS}")
+
+
+def _image_sandbox_argv(
+    bwrap: Path,
+    *,
+    root: Path,
+    network: NetworkPolicy,
+    uid: int,
+    euid: int,
+    gid: int,
+    egid: int,
+    effective_capabilities: int | None = None,
+) -> list[str]:
+    """The bwrap invocation that runs an OCI image guest's keeper program over ``root``.
+
+    A user namespace is used unless the caller is ``0:0`` and holds the capabilities bwrap needs
+    without one.
+    """
+    # As 0:0 with those capabilities, a user namespace adds no isolation (0:0 maps to 0:0 and
+    # capabilities are dropped) and forbids mounting a fresh /proc where the runtime overmounts
+    # /proc paths (GPU pods bind /proc/driver/nvidia). Non-root callers, root callers with a
+    # nonzero primary GID (so USER 0:0 still maps to guest GID 0), and root callers lacking a
+    # required capability keep --unshare-user --uid 0 --gid 0.
+    use_user_namespace = uid != 0 or euid != 0 or gid != 0 or egid != 0
+    if not use_user_namespace:
+        required = CAP_SYS_ADMIN | CAP_SYS_CHROOT | CAP_SETPCAP
+        if network is NetworkPolicy.DENY:
+            required |= CAP_NET_ADMIN
+        capabilities = (
+            _effective_capabilities(PROC_SELF_STATUS.read_text())
+            if effective_capabilities is None
+            else effective_capabilities
+        )
+        use_user_namespace = (capabilities & required) != required
+    argv = [str(bwrap)]
+    if use_user_namespace:
+        argv += ["--unshare-user", "--uid", "0", "--gid", "0"]
+    argv += [
+        "--unshare-ipc",
+        "--unshare-pid",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--as-pid-1",
+        "--new-session",
+        "--die-with-parent",
+        "--cap-drop",
+        "ALL",
+        "--bind",
+        str(root),
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        SHARED_MEMORY,
+    ]
+    if network is NetworkPolicy.DENY:
+        argv.append("--unshare-net")
+    return argv
 
 
 def _sandbox_argv(
@@ -542,41 +624,20 @@ class LocalMachine(ProcessMachine):
                 mounts=self.mounts,
                 network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
             )
+            # A new user namespace is needed for each independent mount namespace,
+            # including members that inherit a peer's network namespace.
+            if os.geteuid() != 0:
+                arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid()), "--unshare-user"]
         else:
-            arguments = [
-                str(self._bwrap),
-                "--unshare-user",
-                "--uid",
-                "0",
-                "--gid",
-                "0",
-                "--unshare-ipc",
-                "--unshare-pid",
-                "--unshare-uts",
-                "--unshare-cgroup-try",
-                "--as-pid-1",
-                "--new-session",
-                "--die-with-parent",
-                "--cap-drop",
-                "ALL",
-                "--bind",
-                str(self.root),
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/dev/shm",
-            ]
-            if peer is None and self.spec.network is NetworkPolicy.DENY:
-                arguments.append("--unshare-net")
-        # A new user namespace is needed for each independent mount namespace,
-        # including members that inherit a peer's network namespace.
-        if os.geteuid() != 0 and "--unshare-user" not in arguments:
-            arguments.insert(1, "--unshare-user")
-        if self.image is None and os.geteuid() != 0:
-            arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid())]
+            arguments = _image_sandbox_argv(
+                self._bwrap,
+                root=self.root,
+                network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
+                uid=os.getuid(),
+                euid=os.geteuid(),
+                gid=os.getgid(),
+                egid=os.getegid(),
+            )
         block_read, block_write = os.pipe()
         allocation = asyncio.create_task(self._allocate_keeper(arguments, peer, block_read, block_write))
         try:
@@ -1171,6 +1232,7 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             spec,
             capabilities=capabilities,
             image_reference=reference,
+            backend=Backend.LOCAL,
         )
     except UnsupportedMachineSpec:
         return False
@@ -1184,6 +1246,23 @@ def _check_task(spec: TaskSpec) -> None:
     primary = spec.primary_container
     if primary.entrypoint is not None or primary.arguments is not None:
         raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+
+
+async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
+    """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
+    root = PurePosixPath("/")
+    steps: list[tuple[str, str, PurePosixPath, bytes]] = []
+    if aliases is not None:
+        steps.append(("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
+    # On a host without a resolver the image keeps its own, as host-program machines do.
+    if HOST_RESOLVER.exists():
+        steps.append(("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()))
+    steps.append(("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG))
+    steps.append(("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""))
+    for purpose, script, path, stdin in steps:
+        result = await machine._control(script, path, stdin=stdin)
+        if result.exit_code != 0:
+            raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
 
 
 class LocalMachineFactory(MachineFactory):
@@ -1213,7 +1292,7 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only numeric root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """
@@ -1498,15 +1577,7 @@ class LocalMachineFactory(MachineFactory):
                 cgroup_pool=self._cgroup_pool,
             )
             await _start_and_enter(machine, peer)
-            if aliases is not None:
-                hosts = await machine._control(
-                    "mkdir -p /etc && cat > /etc/hosts", PurePosixPath("/"), stdin=aliases.encode()
-                )
-                if hosts.exit_code != 0:
-                    raise RuntimeError(f"Cannot prepare task aliases: {hosts.stderr.decode(errors='replace')}")
-            result = await machine._control('mkdir -p -- "$1"', _absolute_path(effective.workdir))
-            if result.exit_code != 0:
-                raise RuntimeError(f"Cannot create image workdir: {result.stderr.decode(errors='replace')}")
+            await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only

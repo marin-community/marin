@@ -19,6 +19,8 @@ from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
+EVAL_REPO = "HuggingFaceBio/genomeqa"
+EVAL_REVISION = "e655e415fa30681dddbaf4acc182bcbd8ac41943"
 PROMPT_FILENAME = "run.py"
 FORMAT_BY_SHA256 = {
     "0ef4c3d33541980e3fded9a5b23a952296ce3c51cb0415b42c0299a61c21938a": "binary",

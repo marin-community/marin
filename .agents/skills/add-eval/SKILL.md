@@ -24,9 +24,9 @@ evidence and stopping rules an agent needs.
    the reference implementation, or a published score for a model Marin can
    serve. Prefer a per-item comparison.
 4. Pick the pattern from the guide's table and read its example module end to end.
-5. Confirm the hardware you may launch on. GPU smoke runs use CoreWeave and need
-   `CW_KEY_ID` and `CW_KEY_SECRET` in your environment; the launcher refuses
-   them otherwise. Without the keys, the model's default GCP TPU needs none.
+5. Confirm the hardware you may launch on. The Marin hub issues temporary storage
+   credentials to CoreWeave GPU jobs. For gated models or external judges,
+   follow the [application credential setup](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
    When delegating, state which platforms the delegate may use so a missing
    credential does not stop the work. Never search for or copy credentials
    that the requester did not provide.
@@ -67,7 +67,9 @@ Run every step; each produces evidence for the PR.
    `--model qwen3-0.6b --evals <key> --limit 50 --version dev --dry-run`.
    Use `--evaluation-config` when the selection needs a separate run settings
    file. Remove `--dry-run` to submit. For CoreWeave, add `--platform gpu
-   --accelerator H100x1 --federated_cluster cw-us-east-02a`.
+   --accelerator H100x1 --federated_cluster cw-us-east-02a`. The orchestrator
+   job is tagged `evaluation`; add `--tracking-gh-issue <owner>/<repo>#<n>`
+   when the benchmark has an issue.
    Follow `use-iris` for job monitoring with a bounded wait. Confirm with
    `cli scores` that every selected item is scored and no infrastructure
    errors remain.

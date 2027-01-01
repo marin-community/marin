@@ -13,7 +13,6 @@ JOBS_MAX_CLUSTERS = 16
 JOBS_MAX_JOBS = 256
 JOBS_MAX_STATE_ROWS = 150_000
 JOBS_MAX_EVENT_ROWS = 50_000
-JOBS_MAX_PROVISIONING_ROWS = 50_000
 JOBS_MAX_RESOURCE_ROWS = 20_000
 JOBS_MAX_RESULT_ROWS = 200_000
 JOBS_STUCK_AGE_MS = 15 * 60 * 1000
@@ -106,19 +105,6 @@ UNION ALL SELECT * FROM bucketed
 ORDER BY kind, ts DESC
 LIMIT {JOBS_MAX_EVENT_ROWS + 1}
 """.strip()
-    provisioning_sql = f"""
-SELECT {bucket} AS t,
-       outcome,
-       CASE WHEN accelerator_variant = '' THEN resource_type ELSE accelerator_variant END AS accelerator,
-       CAST(COUNT(*) AS BIGINT) AS attempts,
-       AVG(CASE WHEN outcome = 'ready' AND provision_latency_ms > 0 THEN provision_latency_ms END) AS latency_ms
-FROM "iris.provisioning"
-WHERE COALESCE(NULLIF(cluster, ''), 'marin') IN ({cluster_values})
-  AND ts >= {start} AND ts < {end}
-GROUP BY 1, 2, 3
-ORDER BY 1, 2, 3
-LIMIT {JOBS_MAX_PROVISIONING_ROWS + 1}
-""".strip()
     task_sql = f"""
 WITH averages AS (
     SELECT task_id, AVG(memory_mb) AS memory_mb, AVG(cpu_millicores) AS cpu_millicores
@@ -142,33 +128,7 @@ WHERE COALESCE(NULLIF(task.cluster, ''), 'marin') IN ({cluster_values})
 GROUP BY 1, 2, 5, 6 ORDER BY 1, 2
 LIMIT {JOBS_MAX_RESOURCE_ROWS + 1}
 """.strip()
-    worker_sql = f"""
-WITH averages AS (
-    SELECT worker_id, AVG(cpu_pct) AS cpu_pct, AVG(mem_bytes) AS mem_bytes
-    FROM "iris.worker"
-    WHERE COALESCE(NULLIF(cluster, ''), 'marin') IN ({cluster_values})
-      AND ts >= {start} AND ts < {end}
-    GROUP BY 1
-), selected_ids AS (
-    SELECT worker_id, cpu_rank, memory_rank
-    FROM (SELECT worker_id, ROW_NUMBER() OVER (ORDER BY cpu_pct DESC, worker_id) AS cpu_rank,
-                           ROW_NUMBER() OVER (ORDER BY mem_bytes DESC, worker_id) AS memory_rank
-          FROM averages)
-    WHERE cpu_rank <= {JOBS_RESOURCE_SERIES_LIMIT} OR memory_rank <= {JOBS_RESOURCE_SERIES_LIMIT}
-)
-SELECT {bucket} AS t, worker.worker_id,
-       AVG(worker.cpu_pct) AS cpu_pct, AVG(worker.mem_bytes) AS mem_bytes,
-       selected_ids.cpu_rank, selected_ids.memory_rank
-FROM "iris.worker" AS worker JOIN selected_ids USING (worker_id)
-WHERE COALESCE(NULLIF(worker.cluster, ''), 'marin') IN ({cluster_values})
-  AND worker.ts >= {start} AND worker.ts < {end}
-GROUP BY 1, 2, 5, 6 ORDER BY 1, 2
-LIMIT {JOBS_MAX_RESOURCE_ROWS + 1}
-""".strip()
     views = {
-        "provisioning_failures": (
-            "SELECT SUM(attempts) AS value FROM provisioning WHERE outcome IN ('stockout', 'error')"
-        ),
         "warning_count": "SELECT SUM(count) AS value FROM events WHERE kind = 'bucketed'",
         "fleet_state": (
             """
@@ -182,13 +142,6 @@ FROM task_state WHERE kind = 'historical' AND root_job_id = '' GROUP BY 1 ORDER 
 SELECT t, origin_cluster AS series, MAX(GREATEST(oldest_pending_age_ms, oldest_building_age_ms)) AS value
 FROM task_state WHERE kind = 'historical' AND root_job_id = '' GROUP BY 1, 2 ORDER BY 1
 """.strip()
-        ),
-        "provisioning_outcomes": (
-            "SELECT t, outcome AS series, SUM(attempts) AS value FROM provisioning GROUP BY 1, 2 ORDER BY 1"
-        ),
-        "provisioning_latency": (
-            "SELECT t, accelerator AS series, AVG(latency_ms) AS value "
-            "FROM provisioning WHERE latency_ms IS NOT NULL GROUP BY 1, 2 ORDER BY 1"
         ),
         "waiting_jobs": (
             """
@@ -216,14 +169,6 @@ ORDER BY GREATEST(oldest_building_age_ms, oldest_pending_age_ms) DESC
             f"SELECT t, task_id AS series, cpu_millicores AS value FROM tasks "
             f"WHERE cpu_rank <= {JOBS_RESOURCE_SERIES_LIMIT} ORDER BY 1"
         ),
-        "worker_cpu": (
-            f"SELECT t, worker_id AS series, cpu_pct AS value FROM workers "
-            f"WHERE cpu_rank <= {JOBS_RESOURCE_SERIES_LIMIT} ORDER BY 1"
-        ),
-        "worker_memory": (
-            f"SELECT t, worker_id AS series, mem_bytes AS value FROM workers "
-            f"WHERE memory_rank <= {JOBS_RESOURCE_SERIES_LIMIT} ORDER BY 1"
-        ),
         "fleet_tasks": (
             "SELECT SUM(running) AS running, SUM(building) AS building, SUM(pending) AS pending "
             "FROM task_state WHERE kind = 'latest' AND root_job_id = ''"
@@ -244,9 +189,7 @@ ORDER BY GREATEST(oldest_building_age_ms, oldest_pending_age_ms) DESC
     sources = (
         SourceQuery("task_state", state_sql, JOBS_MAX_STATE_ROWS),
         SourceQuery("events", event_sql, JOBS_MAX_EVENT_ROWS),
-        SourceQuery("provisioning", provisioning_sql, JOBS_MAX_PROVISIONING_ROWS),
         SourceQuery("tasks", task_sql, JOBS_MAX_RESOURCE_ROWS),
-        SourceQuery("workers", worker_sql, JOBS_MAX_RESOURCE_ROWS),
     )
     source_views = {
         "task_state": (
@@ -259,9 +202,7 @@ ORDER BY GREATEST(oldest_building_age_ms, oldest_pending_age_ms) DESC
             "queue_depth",
         ),
         "events": ("warning_count", "recent_warnings", "warning_reasons"),
-        "provisioning": ("provisioning_failures", "provisioning_outcomes", "provisioning_latency"),
         "tasks": ("task_memory", "task_cpu"),
-        "workers": ("worker_cpu", "worker_memory"),
     }
     for source_name, names in source_views.items():
         if view in names:

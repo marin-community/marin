@@ -13,11 +13,14 @@ import sys
 
 import click
 from finestore.rl.licenses import LicenseVerdict
+from fray.current_client import current_client
+from fray.local_backend import LocalClient
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
 from iris.cli.tracking import tracking_options
 from iris.cluster.config import load_config
 from iris.cluster.types import JobCategory
 from levanter.tokenizers import load_tokenizer
+from marin.datakit.decon import ScoreWorkers
 from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
@@ -49,6 +52,7 @@ from experiments.data_belay.results import (
     run_scored,
     treatment_run_id,
 )
+from experiments.datakit.decontam.config import DEFAULT_SCORE_DEVICE, SCORE_WORKERS
 from experiments.grug.fast_track.launch import (
     SEQ_LEN,
     V16384_TOKENIZER,
@@ -94,19 +98,13 @@ def train_command(rung: str, run_id: str, flags: list[str], seed: int) -> list[s
 
 
 def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str], tracking_flags: list[str]) -> list[str]:
-    """Iris command that runs ``python -m <module_args>`` on CLUSTER with ``tracking_flags``, passing on ``HF_TOKEN``."""
-    env = ["-e", "HF_TOKEN", os.environ["HF_TOKEN"]] if os.environ.get("HF_TOKEN") else []
+    """Iris command that runs ``python -m <module_args>`` on CLUSTER with ``tracking_flags``."""
     return [
         *("uv", "run", "iris", "--cluster", "marin", "job", "run", "--no-wait", "--enable-extra-resources"),
         *("--target-cluster", CLUSTER, "--priority", BAND, *resources),
-        *("--job-name", job_name, *tracking_flags, *env),
+        *("--job-name", job_name, *tracking_flags),
         *("--", "python", "-m", *module_args),
     ]
-
-
-def _shown(cmd: list[str]) -> str:
-    secret = os.environ.get("HF_TOKEN")
-    return " ".join(shlex.quote("$HF_TOKEN" if c == secret else c) for c in cmd)
 
 
 def _submit_cpu_job(job_name: str, cpu: int, memory: str, tracking_category: str | None, gh_issue: str | None) -> None:
@@ -118,7 +116,7 @@ def _submit_cpu_job(job_name: str, cpu: int, memory: str, tracking_category: str
         ["experiments.data_belay", *args],
         _tracking_flags(tracking_category or JobCategory.DATA_PROCESSING.value, gh_issue),
     )
-    click.echo(f"submitting: {_shown(cmd)}", err=True)
+    click.echo(f"submitting: {shlex.join(cmd)}", err=True)
     os.execvp(cmd[0], cmd)
 
 
@@ -221,9 +219,34 @@ def check(
     click.echo("passed")
 
 
+def _prepare_options(command):
+    command = click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")(command)
+    return click.option(
+        "--score-workers",
+        type=click.Choice(tuple(SCORE_WORKERS)),
+        default=DEFAULT_SCORE_DEVICE,
+        show_default=True,
+        help="Device for workers that score candidate pairs.",
+    )(command)
+
+
+def _score_workers(device: str) -> ScoreWorkers:
+    workers = SCORE_WORKERS[device]
+    # Iris runs the driver on CPU and requests GPUs separately for the score workers.
+    if not isinstance(current_client(), LocalClient):
+        return workers
+    try:
+        import torch  # noqa: PLC0415  # Optional dependency for local encoder scoring.
+    except ModuleNotFoundError as error:
+        raise click.ClickException("Local scoring needs PyTorch. Use the cpu or gpu extra, or --submit.") from error
+    if workers.device == "cuda" and not torch.cuda.is_available():
+        raise click.ClickException("Local GPU scoring needs CUDA. Use --score-workers cpu or --submit.")
+    return workers
+
+
 @cli.command()
 @_dataset_options
-@click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
+@_prepare_options
 @tracking_options
 def prepare(
     repo: str,
@@ -233,6 +256,7 @@ def prepare(
     share: float,
     license_id: str | None,
     submit: bool,
+    score_workers: str,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
 ) -> None:
@@ -240,6 +264,7 @@ def prepare(
     if submit:
         name = "-".join(part for part in (repo.replace("/", "-"), config_name, f"p{round(share * 100)}") if part)
         _submit_cpu_job(f"data-belay-prepare-{name.lower()}", 4, "16GB", tracking_category, tracking_gh_issue)
+    workers = _score_workers(score_workers)
     logging.basicConfig(level=logging.INFO)
     report = _intake(repo, config_name, split, text_field, share, license_id)
     if not report.passed:
@@ -247,14 +272,26 @@ def prepare(
     need_tokens = max(need.new_tokens for need in report.needs)
     cache_root = prefix_join(_training_prefix(), CACHE_PATH)
     plan = plan_cache(report, hf_files(report), need_tokens, V16384_TOKENIZER, cache_root)
-    _build(report, plan, allow_test_in_train=False)
+    _build(report, plan, workers, allow_test_in_train=False)
 
 
-def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) -> None:
+def _build(report: IntakeReport, plan: CachePlan, score_workers: ScoreWorkers, *, allow_test_in_train: bool) -> None:
     click.echo(f"plan: {len(plan.files)} files, about {plan.estimated_tokens:,} tokens -> {plan.cache_path}")
-    manifest = build_cache(report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train)
+    manifest = build_cache(
+        report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train, score_workers=score_workers
+    )
     cache = PreparedCache.read(plan.cache_path)
     click.echo(f"cache: {cache.root} ({manifest.stats.total_tokens:,} tokens), runs named {cache.candidate}")
+    scan = manifest.contamination
+    click.echo(
+        f"eval contamination at cutoff {scan.cutoff}: {scan.marked_documents:,} of {scan.documents:,} documents "
+        f"match an eval item; marks in {scan.marks_dir}"
+    )
+    for group in scan.groups:
+        if group.marked_documents is not None:
+            click.echo(f"  {group.group}: {group.marked_documents:,} ({group.marked_fraction:.4%})")
+        if group.uncovered:
+            click.echo(f"  {group.group} not in the item table: {', '.join(group.uncovered)}")
 
 
 @cli.command("prepare-datakit")
@@ -270,13 +307,14 @@ def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) 
     callback=_whole_percent,
     help="Share of each rung's tokens, a whole percent.",
 )
-@click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
+@_prepare_options
 @tracking_options
 def prepare_datakit(
     label: str,
     sources: tuple[str, ...],
     share: float,
     submit: bool,
+    score_workers: str,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
 ) -> None:
@@ -284,6 +322,7 @@ def prepare_datakit(
     if submit:
         job_name = f"data-belay-prepare-{label.lower()}-p{round(share * 100)}"
         _submit_cpu_job(job_name, 4, "16GB", tracking_category, tracking_gh_issue)
+    workers = _score_workers(score_workers)
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
     tokenizer = load_tokenizer(V16384_TOKENIZER)
@@ -301,7 +340,7 @@ def prepare_datakit(
     cache_root = prefix_join(_training_prefix(), CACHE_PATH)
     # Registry sources are training data, and some are named for test generation (methods2test).
     plan = plan_cache(report, list(intake.files), need_tokens, V16384_TOKENIZER, cache_root)
-    _build(report, plan, allow_test_in_train=True)
+    _build(report, plan, workers, allow_test_in_train=True)
 
 
 @cli.command()
@@ -368,9 +407,9 @@ def score(
     tracking_flags = _tracking_flags(tracking_category or JobCategory.EVALUATION.value, tracking_gh_issue)
     cmd = _iris_job(f"data-belay-score-{run_ids[0]}", SCORE_RESOURCES, module_args, tracking_flags)
     if not submit:
-        click.echo(_shown(cmd))
+        click.echo(shlex.join(cmd))
         return
-    click.echo(f"submitting: {_shown(cmd)}", err=True)
+    click.echo(f"submitting: {shlex.join(cmd)}", err=True)
     os.execvp(cmd[0], cmd)
 
 

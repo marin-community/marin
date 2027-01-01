@@ -24,6 +24,10 @@ import numpy as np
 import pytest
 import ray
 import torch
+
+if not torch.cuda.is_available():
+    pytest.skip("Megatron qualification requires CUDA", allow_module_level=True)
+
 from megatron.bridge import AutoBridge
 from megatron.core import parallel_state, tensor_parallel
 from megatron.core.transformer.module import Float16Module
@@ -665,7 +669,10 @@ def test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_
                 asyncio.run(client.pause_generation())
             asyncio.run(sync.prepare())
             asyncio.run(sync.sync(step))
-            asyncio.run(sync.verify(step))
+            verified = asyncio.run(sync.verify(step))
+            assert verified["expert_block_sync/verified_version"] == step
+            assert verified["expert_block_sync/verified_trainers"] == 4
+            assert verified["expert_block_sync/verified_receivers"] == 4
             asyncio.run(sync.close())
             if step:
                 export_dir = tmp_path / f"checkpoint-{step}"
@@ -935,7 +942,6 @@ def test_megatron_worker_batches_match_driver_update(tmp_path):
     cfg.trainer.training_metrics = True
     cfg.trainer.rollout_buffer.max_staleness_steps = 0
     cfg.trainer.rollout_buffer.max_in_flight = 3
-    cfg.generator.trajectory_retention.enabled = False
     cfg.data.shuffle = False
     # The prompt pool needs one spare beyond the three open rollout slots.
     dataset = SourceTaskDataset(

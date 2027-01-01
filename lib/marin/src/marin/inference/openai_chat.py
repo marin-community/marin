@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+USER_AGENT = "marin-openai-chat/1.0"
+
 
 @dataclass(frozen=True)
 class OpenAIChatClient:
@@ -27,6 +29,7 @@ class OpenAIChatClient:
                 "Authorization": f"Bearer {self.token}",
                 "x-priority": self.priority,
                 "Content-Type": "application/json",
+                "User-Agent": USER_AGENT,
             },
             method="POST",
         )

@@ -41,7 +41,6 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.base import (
     ConversationType,
     TrajectoryBatch,
-    TrajectoryRequestBatch,
     TrajectoryRunner,
 )
 from skyrl_train.utils.trainer_utils import calculate_per_dataset_metrics, evaluation_response_metrics
@@ -72,7 +71,7 @@ class _EvaluationAccumulator(Protocol):
     uids: List[str]
     metadata: List[TrajectoryMetadata]
 
-    def record(self, request: TrajectoryRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None: ...
+    def record(self, request: TaskRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None: ...
 
 
 @dataclass
@@ -80,14 +79,13 @@ class _WholeTrajectoryAccumulator:
     uids: List[str]
     metadata: List[TrajectoryMetadata]
 
-    def record(self, request: TrajectoryRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None:
+    def record(self, request: TaskRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None:
         validate_trajectory_batch(len(request.metadata), batch)
         self.uids.extend(uids)
         self.metadata.extend(request.metadata)
-        if isinstance(request, TaskRequestBatch):
-            expected = [row.spec.task.id for row in request.rows]
-            if batch.get("task_ids") != expected:
-                raise ValueError("evaluation output task IDs differ from request TaskSpecs")
+        expected = [row.spec.task.id for row in request.rows]
+        if batch.get("task_ids") != expected:
+            raise ValueError("evaluation output task IDs differ from request TaskSpecs")
 
 
 @dataclass
@@ -95,7 +93,7 @@ class _StepWiseAccumulator:
     uids: List[str]
     metadata: List[TrajectoryMetadata]
 
-    def record(self, request: TrajectoryRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None:
+    def record(self, request: TaskRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None:
         del uids
         trajectory_ids = request.trajectory_ids
         output_ids = batch.get("trajectory_ids")
@@ -104,15 +102,11 @@ class _StepWiseAccumulator:
         inputs_by_id = {
             trajectory_id.instance_id: row for trajectory_id, row in zip(trajectory_ids, request.metadata, strict=True)
         }
-        expected_ids = (
-            {
-                trajectory_id.instance_id: row.spec.task.id
-                for trajectory_id, row in zip(trajectory_ids, request.rows, strict=True)
-            }
-            if isinstance(request, TaskRequestBatch)
-            else None
-        )
-        if expected_ids is not None and batch.get("task_ids") != [
+        expected_ids = {
+            trajectory_id.instance_id: row.spec.task.id
+            for trajectory_id, row in zip(trajectory_ids, request.rows, strict=True)
+        }
+        if batch.get("task_ids") != [
             expected_ids[item.instance_id] for item in output_ids
         ]:
             raise ValueError("step-wise evaluation output task IDs differ from request TaskSpecs")
