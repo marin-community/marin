@@ -94,8 +94,14 @@ TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
 TIKZ_REPAIRED_POOL_REVISIONS: frozenset[str] = frozenset()
 REPAIRED_HELD_POOLS = {
     "Goedel v3": "d059905cb07796f74dd57ffd1a7ac14092867fcc00e3ce35796315b15356e448",
-    "ai-and/termgrade-environments": "68c53c46c0d278264aa8fed78306f9a6288d7ebe910f5bfb924bbfde8dcf8336",
 }
+TERMGRADE_SOURCE = "ai-and/termgrade-environments"
+TERMGRADE_REGION = "cw-us-east-02a"
+TERMGRADE_REVIEWED_REVISION = "06f989c2c265be98ccd7d27ea9744d47307fd2f39fc85bbf83ccd66a47e05534"
+TERMGRADE_REVIEWED_POOL = (
+    "s3://marin-us-east-02a/marin/scratch/seed155-lead-v2/termgrade-atlas-1010/"
+    f"{TERMGRADE_REVIEWED_REVISION}/pool.parquet"
+)
 PARTIAL_RELEASE_FRACTION = 0.5
 
 
@@ -125,6 +131,13 @@ def should_skip(
     # The matrix hold on SiliconGym covers the broken legacy pool. Its pinned replacement is regional.
     if source == SILICONGYM_SOURCE:
         return revision != SILICONGYM_ATLAS_POOL_REVISION or (region is not None and row.get("region") != region)
+    if source == TERMGRADE_SOURCE:
+        return (
+            revision != TERMGRADE_REVIEWED_REVISION
+            or row.get("pool") != TERMGRADE_REVIEWED_POOL
+            or row.get("region") != TERMGRADE_REGION
+            or (region is not None and region != TERMGRADE_REGION)
+        )
     if source in held_sources:
         # The source hold covers every build except its reviewed immutable replacement.
         approved = REPAIRED_HELD_POOLS.get(source)

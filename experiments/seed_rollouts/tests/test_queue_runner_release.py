@@ -14,7 +14,14 @@ from rolloutengine.agents import bundle as node_bundle
 from rolloutengine.agents.pi import install as pi_install
 
 from experiments.seed_rollouts.agentic import queue_runner
-from experiments.seed_rollouts.agentic.queue_runner import shard_concurrency_for, should_release, should_skip
+from experiments.seed_rollouts.agentic.queue_runner import (
+    TERMGRADE_REVIEWED_POOL,
+    TERMGRADE_REVIEWED_REVISION,
+    TERMGRADE_SOURCE,
+    shard_concurrency_for,
+    should_release,
+    should_skip,
+)
 from experiments.seed_rollouts.source_holds import SILICONGYM_ATLAS_POOL_REVISION, SILICONGYM_SOURCE
 
 
@@ -128,7 +135,6 @@ def test_only_pinned_nonpositional_silicongym_rows_can_run_in_their_region(field
     ("source", "digest"),
     [
         ("Goedel v3", "d059905cb07796f74dd57ffd1a7ac14092867fcc00e3ce35796315b15356e448"),
-        ("ai-and/termgrade-environments", "68c53c46c0d278264aa8fed78306f9a6288d7ebe910f5bfb924bbfde8dcf8336"),
     ],
 )
 def test_held_sources_accept_only_rebuilt_pool(source, digest):
@@ -141,6 +147,20 @@ def test_held_sources_accept_only_rebuilt_pool(source, digest):
     assert not should_skip(repaired, held_sources=held)
     assert should_skip({**repaired, "pool_revision": "legacy"}, held_sources=held, allow_blocked=True)
     assert should_skip({**repaired, "pool": "s3://fixture/legacy.parquet"}, held_sources=held)
+
+
+def test_termgrade_only_admits_the_reviewed_pool_in_east():
+    reviewed = {
+        "source": TERMGRADE_SOURCE,
+        "region": "cw-us-east-02a",
+        "pool": TERMGRADE_REVIEWED_POOL,
+        "pool_revision": TERMGRADE_REVIEWED_REVISION,
+    }
+    held = frozenset({TERMGRADE_SOURCE})
+    assert not should_skip(reviewed, region="cw-us-east-02a", held_sources=held)
+    assert should_skip(reviewed, region="cw-rno2a", held_sources=held)
+    assert should_skip({**reviewed, "pool_revision": "v6"}, allow_blocked=True)
+    assert should_skip({**reviewed, "pool": "s3://fixture/other/pool.parquet"}, held_sources=held)
 
 
 @pytest.mark.parametrize(

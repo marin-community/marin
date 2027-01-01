@@ -750,7 +750,7 @@ def rollout_row(
         "wall_seconds": metrics.get("timing/attempt"),
         "error_class": error_class,
         "grade": None if unfinished else grade.get("reward"),
-        "grader_version": None,
+        "grader_version": row.get("GRADER_VERSION"),
         "shard_id": shard.shard_id,
         "run_id": run_id,
         "outcome": outcome,
