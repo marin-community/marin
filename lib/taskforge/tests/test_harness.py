@@ -16,16 +16,17 @@ from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris
 from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
+from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, VerifyitGrader, verifyit_spec
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, VerifyitGrader, verifyit_spec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.modes.grade_ifeval import grade_ifeval_candidate
-from verifyit.spec import Constraint, IfevalSpec, NumericSpec
+from verifyit.spec import Constraint, IfevalSpec, NumericSpec, StdioSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
@@ -685,6 +686,58 @@ async def test_grade_tool_explains_a_missing_ifeval_parameter_and_regrades_the_f
     passed = json.loads(correct.content)
     assert passed["reward"] == 1
     assert all(verdict["passed"] and "detail" not in verdict for verdict in passed["constraint_verdicts"])
+
+
+async def test_stdio_failure_feedback_identifies_the_draft_error_without_leaking_private_case_data() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    path = PurePosixPath("/workspace/task.json")
+    placement = GraderMachine(environment=requirements(image=GRADER_BASE_IMAGE))
+    spec = StdioSpec(command="python3 solution.py", submission_path="/app/solution.py")
+    task = arithmetic_task(
+        grader=verifyit_package(spec, placement=placement).grader,
+        resources=ResourceGroups(
+            verifier=(
+                inline_resource("cases/input_1.txt", b"2 3\n"),
+                inline_resource("cases/output_1.txt", b"5\n"),
+            )
+        ),
+    )
+    await ctx.emit(WriteFile(path, task.model_dump_json().encode()))
+
+    async def grade_reply(event: GradeCandidate) -> GradeResult:
+        return GradeResult(
+            Outcome.GRADED,
+            0,
+            detail={
+                "reason": "runtime_error",
+                "stderr": "SyntaxError: test-only private value",
+                "passed": 0,
+                "total": 1,
+                "first_failure": "test-only private case name",
+            },
+        )
+
+    ctx.handle(GradeCandidate, grade_reply)
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    machines = ShellboxContext((IrisMachineFactory(),))
+    author = GradeTool(str(path), machines, settings, feedback=GradeFeedback.DRAFT)
+    adversary = GradeTool(str(path), machines, settings)
+    draft_grade = await author(ctx, {"reply": "print("})
+    adversary_grade = await adversary(ctx, {"reply": "print("})
+    await ctx.drain()
+
+    assert isinstance(draft_grade, ToolResult) and isinstance(adversary_grade, ToolResult)
+    draft_feedback = json.loads(draft_grade.content)
+    assert draft_feedback.pop("stdio") == {
+        "reason": "runtime_error",
+        "exception": "SyntaxError",
+        "submission_format": "Use raw source or one enclosing code fence with no surrounding prose.",
+        "passed": 0,
+        "total": 1,
+    }
+    assert draft_feedback == json.loads(adversary_grade.content)
+    assert "test-only private" not in draft_grade.content
 
 
 def iris_env(ctx: Context, workdir: Path, controller: LocalController) -> ShellboxEnv:
