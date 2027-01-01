@@ -314,7 +314,7 @@ function render() {
     labels: statusLabels,
     history: state.history,
     loadMeta,
-    buildDate: ATLAS_BUILD_DATE,
+    buildDate: loadMeta?.created_at ? String(loadMeta.created_at).slice(0, 10) : '',
   });
   const rows = filtered();
   const entries = collapsed(rows);

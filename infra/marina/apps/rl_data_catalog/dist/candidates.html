@@ -15,11 +15,9 @@
   </section>
   <nav class="atlas-tabs" aria-label="Atlas views"></nav>
   <section class="metrics" aria-label="Candidate totals">
-    <div title="Sources named by an ingest input that no Atlas catalog row holds in any status."><span class="metric-label">CANDIDATES</span><strong id="metric-candidates" class="metric-summary">—</strong><span id="metric-candidates-detail" class="metric-detail">—</span></div>
-    <div title="Input rows reconciled against every Atlas catalog row. Rows already in Atlas in any status are not candidates."><span class="metric-label">INPUT ROWS / ALREADY IN ATLAS</span><strong id="metric-inputs" class="metric-summary">— / —</strong><span id="metric-inputs-detail" class="metric-detail">—</span></div>
+    <div title="Prioritized sources not yet declared on main or in Atlas."><span class="metric-label">CANDIDATES</span><strong id="metric-candidates" class="metric-summary">—</strong><span id="metric-candidates-detail" class="metric-detail">—</span></div>
     <div class="freshness"><span class="metric-label">DATE</span><strong id="metric-date">—</strong></div>
   </section>
-  <p id="input-counts" aria-label="Per-input reconciliation counts"></p>
   <p id="message" class="sync-banner" role="status" aria-live="polite">Loading candidates…</p>
   <section class="catalog">
     <div class="catalog-top">
@@ -30,7 +28,6 @@
       <label>Use<select id="use-filter"><option value="all">All uses</option></select></label>
       <label>Priority<select id="priority-filter">
         <option value="all">All priorities</option>
-        <option value="none">Unprioritized</option>
         <option value="P0">P0</option>
         <option value="P1">P1</option>
         <option value="P2">P2</option>
@@ -40,14 +37,14 @@
     </form>
     <div class="table-scroller" tabindex="0" aria-label="Untracked candidates">
       <table id="candidate-table" class="source-table">
-        <caption class="sr-only">Sources that have no Atlas catalog row, with their origin link, proposed use, priority, the inputs that name them and the declaration step</caption>
+        <caption class="sr-only">Prioritized ingest candidates with their origin link, proposed use, priority, provenance and declaration step</caption>
         <colgroup><col style="width:22%"><col style="width:18%"><col style="width:8%"><col style="width:7%"><col style="width:37%"><col style="width:8%"></colgroup>
         <thead><tr><th scope="col">Source</th><th scope="col">Origin</th><th scope="col">Use</th><th scope="col">Priority</th><th scope="col">Why it matters / where it came from</th><th scope="col">Declaration</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
       <div id="empty" class="empty" hidden><h2>No matching candidates</h2><p>Try another search or reset the filters.</p></div>
     </div>
-    <footer class="table-footer"><span id="visible-count"></span><span>A candidate leaves this list once any Atlas catalog row names the source</span></footer>
+    <footer class="table-footer"><span id="visible-count"></span></footer>
   </section>
   <details class="contamination-legend" id="declaration-step" open>
     <summary>How a candidate becomes Pending in Atlas</summary>

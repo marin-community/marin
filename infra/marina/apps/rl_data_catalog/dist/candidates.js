@@ -1,9 +1,9 @@
 /* Copyright The Marin Authors. SPDX-License-Identifier: Apache-2.0 */
 
-// The untracked-candidate view lists sources that no Atlas catalog row holds in
-// any status. Every row names the ingest inputs that proposed it; the declared
-// use, priority and declaration step come from the served payload, so the page
-// keeps no policy of its own.
+// The untracked-candidate view lists prioritized ingest candidates not yet
+// declared on main or in Atlas. Every row names the inputs that proposed it;
+// the declared use, priority and declaration step come from the served payload,
+// so the page keeps no policy of its own.
 const number = new Intl.NumberFormat('en-US');
 const PRIORITY_VALUES = ['P0', 'P1', 'P2', 'P3'];
 const PRIORITY_RANK = {P0: 0, P1: 1, P2: 2, P3: 3};
@@ -87,6 +87,7 @@ async function savePriority(row, select) {
     row.priority = updated.priority;
     $('message').textContent = '';
     $('message').classList.remove('error');
+    renderCounts();
     render();
   } catch (error) {
     select.value = row.priority || '';
@@ -100,7 +101,7 @@ function priorityCell(row) {
   const cell = node('td');
   const select = node('select', undefined, 'priority-select');
   select.setAttribute('aria-label', `Priority for ${row.name}`);
-  select.append(new Option('—', ''));
+  if (!row.priority) select.append(new Option('—', ''));
   for (const value of PRIORITY_VALUES) select.append(new Option(value, value));
   select.value = row.priority || '';
   if (IS_PUBLIC_READONLY) {
@@ -169,21 +170,16 @@ function render() {
 }
 
 function renderCounts() {
-  const totals = state.inputs.reduce((acc, item) => ({rows: acc.rows + item.rows, known: acc.known + item.already_in_atlas}), {rows: 0, known: 0});
   $('metric-candidates').textContent = number.format(state.rows.length);
-  $('metric-candidates-detail').textContent = 'No Atlas row in any status';
-  $('metric-inputs').textContent = `${number.format(totals.rows)} / ${number.format(totals.known)}`;
-  $('metric-inputs-detail').textContent = `${number.format(totals.rows - totals.known)} input rows are candidates`;
-  $('input-counts').replaceChildren(
-    ...state.inputs.map(item =>
-      node(
-        'span',
-        `${item.input}: ${number.format(item.candidates)} candidates · ${number.format(item.already_in_atlas)} of ${number.format(item.rows)} rows already in Atlas`,
-        'chip'
-      )
-    )
-  );
+  const byPriority = PRIORITY_VALUES
+    .map(p => [p, state.rows.filter(row => row.priority === p).length])
+    .filter(([, count]) => count > 0)
+    .map(([p, count]) => `${number.format(count)} ${p}`);
+  $('metric-candidates-detail').textContent = byPriority.join(' · ') || '—';
   if (state.load) {
+    if (state.load.created_at) {
+      $('metric-date').textContent = String(state.load.created_at).slice(0, 10);
+    }
     const atlas = state.load.atlas_load_id ? ` · Atlas load ${String(state.load.atlas_load_id).slice(0, 12)}` : '';
     $('snapshot-info').textContent = `Candidate snapshot ${String(state.load.load_id).slice(0, 12)}${atlas} · seeded ${new Date(state.load.created_at).toISOString()}`;
   }
