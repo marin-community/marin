@@ -8,13 +8,10 @@ from datetime import date, datetime
 
 import psycopg2
 from postgresql_utils import (
+    EvaluationUnavailable,
     execute_queries,
     perform_query_on_postgresql_databases,
 )
-
-
-class ReferenceExecutionError(RuntimeError):
-    """Database setup, availability or reference execution prevented evaluation."""
 
 
 def _comparison_value(value):
@@ -105,7 +102,7 @@ def ex_base(pred_sqls, sol_sqls, db_name, conn):
     """
     Execute predicted SQL list and ground truth SQL list, and compare if the results are identical.
     Return a binary verdict for comparable results. Reference failures raise
-    ReferenceExecutionError.
+    EvaluationUnavailable.
     """
     # If either list is empty, return 0
     if not pred_sqls or not sol_sqls:
@@ -114,13 +111,13 @@ def ex_base(pred_sqls, sol_sqls, db_name, conn):
     predicted_res, pred_execution_error, pred_timeout_error = execute_queries(pred_sqls, db_name, conn, None, "")
     ground_truth_res, gt_execution_error, gt_timeout_error = execute_queries(sol_sqls, db_name, conn, None, "")
     if gt_execution_error or gt_timeout_error:
-        raise ReferenceExecutionError("The reference SQL could not finish")
+        raise EvaluationUnavailable("The reference SQL could not finish")
     if pred_timeout_error:
-        raise ReferenceExecutionError("The candidate comparison exceeded its SQL deadline")
+        raise EvaluationUnavailable("The candidate comparison exceeded its SQL deadline")
     if pred_execution_error:
         return 0
     if ground_truth_res is None:
-        raise ReferenceExecutionError("The reference SQL did not produce a result set")
+        raise EvaluationUnavailable("The reference SQL did not produce a result set")
     if predicted_res is None:
         return 0
 

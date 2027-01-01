@@ -42,7 +42,7 @@ DATABASE_FAILURES = (
 )
 
 
-class ReferenceExecutionError(RuntimeError):
+class EvaluationUnavailable(RuntimeError):
     """The SQLite verifier could not produce a valid verdict."""
 
 
@@ -53,9 +53,9 @@ def compare_query_results(predicted_sql, reference_sql, database, connection, co
         reference_sql, database, connection
     )
     if expected_failed or expected_timed_out or expected is None:
-        raise ReferenceExecutionError(REFERENCE_UNAVAILABLE)
+        raise EvaluationUnavailable(REFERENCE_UNAVAILABLE)
     if timed_out:
-        raise ReferenceExecutionError(COMPARISON_TIMEOUT)
+        raise EvaluationUnavailable(COMPARISON_TIMEOUT)
     if failed or results is None:
         return 0
     candidate_rows = sqlite_test_utils.preprocess_results(results)
@@ -70,7 +70,7 @@ def preprocess_database(statements, database, logger, connection) -> None:
     if statements:
         _, failed, timed_out = sqlite_test_utils.execute_queries(statements, database, connection, logger)
         if failed or timed_out:
-            raise ReferenceExecutionError(REFERENCE_UNAVAILABLE)
+            raise EvaluationUnavailable(REFERENCE_UNAVAILABLE)
 
 
 def evaluate_on_fresh_database(data, template: Path, directory: Path, mode: str) -> bool:
@@ -83,7 +83,7 @@ def evaluate_on_fresh_database(data, template: Path, directory: Path, mode: str)
     verdict = single_instance_eval_sqlite.evaluate_instance(data, SimpleNamespace(mode=mode), NullLogger())
     errors = str(verdict.get("error_message", "")).lower()
     if verdict.get("evaluation_phase_timeout_error") or any(marker in errors for marker in DATABASE_FAILURES):
-        raise ReferenceExecutionError("SQLite grading infrastructure failed")
+        raise EvaluationUnavailable("SQLite grading infrastructure failed")
     return verdict["status"] == "success"
 
 
@@ -94,7 +94,7 @@ def grade_submission(data, template: Path) -> bool:
         with TemporaryDirectory(prefix="birdcritic-sqlite-") as workspace:
             root = Path(workspace)
             if not evaluate_on_fresh_database(data, template, root / "gold", "gold"):
-                raise ReferenceExecutionError("The SQLite reference did not pass its own tests")
+                raise EvaluationUnavailable("The SQLite reference did not pass its own tests")
             return evaluate_on_fresh_database(data, template, root / "pred", "pred")
     finally:
         if prior is None:
@@ -118,11 +118,16 @@ def main(metadata: Path = Path("/tests/meta.json")) -> None:
         "selected_database": db_id,
         "pred_sqls": solution,
     }
-    # Each verifier process grades one submission. The evaluator binds the comparator in its test scope.
-    single_instance_eval_sqlite.ex_base = compare_query_results
-    single_instance_eval_sqlite.run_preprocessing = preprocess_database
-    single_instance_eval_sqlite.TEST_CASE_DEFAULT = DEFAULT_RESULT_TEST
-    passed = grade_submission(data, template)
+    # The pinned evaluator resolves its setup and comparison functions from module state.
+    evaluator = single_instance_eval_sqlite
+    original = evaluator.ex_base, evaluator.run_preprocessing, evaluator.TEST_CASE_DEFAULT
+    try:
+        evaluator.ex_base = compare_query_results
+        evaluator.run_preprocessing = preprocess_database
+        evaluator.TEST_CASE_DEFAULT = DEFAULT_RESULT_TEST
+        passed = grade_submission(data, template)
+    finally:
+        evaluator.ex_base, evaluator.run_preprocessing, evaluator.TEST_CASE_DEFAULT = original
     REWARD_PATH.write_text("1.0\n" if passed else "0.0\n", encoding="utf-8")
 
 

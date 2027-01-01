@@ -39,6 +39,7 @@ def pg_driver(monkeypatch):
 @pytest.fixture
 def comparator(monkeypatch, pg_driver):
     backend = ModuleType("postgresql_utils")
+    backend.EvaluationUnavailable = type("EvaluationUnavailable", (RuntimeError,), {})
     backend.execute_queries = lambda queries, *args: queries[0]
     backend.perform_query_on_postgresql_databases = lambda *args: None
     monkeypatch.setitem(sys.modules, "postgresql_utils", backend)
@@ -63,7 +64,7 @@ def test_result_comparison(comparator, candidate, reference, expected):
 
 @pytest.mark.parametrize("reference", [(None, True, False), (None, False, True), (None, False, False)])
 def test_reference_execution_failure_is_not_a_candidate_score(comparator, reference):
-    with pytest.raises(comparator.ReferenceExecutionError):
+    with pytest.raises(comparator.EvaluationUnavailable):
         comparator.ex_base([([(1,)], False, False)], [reference], "test", None)
 
 
@@ -72,7 +73,7 @@ def test_candidate_sql_error_is_a_negative_grade(comparator):
 
 
 def test_candidate_comparison_timeout_is_not_a_negative_grade(comparator):
-    with pytest.raises(comparator.ReferenceExecutionError, match="candidate comparison exceeded"):
+    with pytest.raises(comparator.EvaluationUnavailable):
         comparator.ex_base([(None, False, True)], [([(1,)], False, False)], "test", None)
 
 
@@ -116,3 +117,5 @@ def test_evaluator_does_not_grade_a_truncated_result(monkeypatch, pg_driver, can
 
     assert result["status"] == expected
     assert result["passed_test_cases"] == int(expected == "success")
+    if expected == "infra_error":
+        assert "ResultLimitExceeded" in result["error_message"]

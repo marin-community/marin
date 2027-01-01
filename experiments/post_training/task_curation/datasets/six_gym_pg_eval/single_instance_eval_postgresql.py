@@ -20,7 +20,6 @@ from datetime import date
 # Local imports
 from logger import NullLogger, configure_logger
 from postgresql_test_utils import (
-    ReferenceExecutionError,
     check_sql_function_usage,
     ex_base,
     performance_compare_by_qep,
@@ -28,7 +27,7 @@ from postgresql_test_utils import (
     remove_distinct,
 )
 from postgresql_utils import (
-    ResultLimitExceeded,
+    EvaluationUnavailable,
     close_postgresql_connection,
     execute_queries,
     get_connection_for_phase,
@@ -84,7 +83,7 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
         logger.info("Test case passed.")
         test_passed = True
         error_message = ""
-    except (ReferenceExecutionError, OperationalError, ResultLimitExceeded):
+    except (EvaluationUnavailable, OperationalError):
         raise
     except AssertionError as e:
         logger.error(f"Test case failed due to assertion error: {e}")
@@ -125,7 +124,7 @@ def execute_test_cases(test_cases, sql_result, logger, conn, issue_sql, sol_sql,
                 failed_tests.append(f"test_{i}")
                 test_error_messages += error_message
 
-        except (ReferenceExecutionError, OperationalError, ResultLimitExceeded):
+        except (EvaluationUnavailable, OperationalError):
             raise
         except Exception as e:
             logger.error(f"Unexpected error executing test case {i}: {e}")
@@ -194,7 +193,7 @@ def run_preprocessing(preprocess_sql, db_name, logger, conn):
             preprocess_sql, db_name, conn, logger, section_title="Preprocess SQL"
         )
         if execution_error or timed_out:
-            raise ReferenceExecutionError("The declared database setup SQL could not finish")
+            raise EvaluationUnavailable("The declared database setup SQL could not finish")
 
 
 def evaluate_instance(data, args, logger):
@@ -271,7 +270,7 @@ def evaluate_instance(data, args, logger):
 
     try:
         if db_connection is None:
-            raise ReferenceExecutionError("The declared database connection is unavailable")
+            raise EvaluationUnavailable("The declared database connection is unavailable")
 
         # ---------- Evaluation Phase ----------
         logger.info("=== Starting Evaluation Phase ===")

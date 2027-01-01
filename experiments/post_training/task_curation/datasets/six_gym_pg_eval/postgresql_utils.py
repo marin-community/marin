@@ -19,7 +19,11 @@ _postgresql_pools = {}
 MAX_RESULT_ROWS = 10_000
 
 
-class ResultLimitExceeded(RuntimeError):
+class EvaluationUnavailable(RuntimeError):
+    """Infrastructure prevented the evaluator from producing a verdict."""
+
+
+class ResultLimitExceeded(EvaluationUnavailable):
     """The evaluator could not read the complete SQL result within its row limit."""
 
 
@@ -390,7 +394,7 @@ def execute_queries(queries, db_name, conn, logger=None, section_title=""):
             timeout_error = True
             break
 
-        except (OperationalError, ResultLimitExceeded):
+        except (OperationalError, EvaluationUnavailable):
             # An unavailable or incomplete result cannot be graded.
             raise
 
