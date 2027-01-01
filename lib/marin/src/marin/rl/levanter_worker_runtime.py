@@ -389,7 +389,8 @@ class NativePolicyRuntime:
         raise ValueError(f"Unknown learner operation {method}")
 
 
-def main() -> None:
+def run_learner_process(runtime: NativePolicyRuntime) -> None:
+    """Serve one isolated learner over the worker protocol."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--response-fd", type=int, required=True)
     arguments = parser.parse_args()
@@ -402,7 +403,7 @@ def main() -> None:
             return
     with os.fdopen(arguments.response_fd, "wb") as outgoing, contextlib.redirect_stdout(sys.stderr):
         os.set_inheritable(outgoing.fileno(), False)
-        _serve(NativePolicyRuntime(), sys.stdin.buffer, outgoing)
+        _serve(runtime, sys.stdin.buffer, outgoing)
 
 
 def _serve(runtime: NativePolicyRuntime, incoming: BinaryIO, outgoing: BinaryIO) -> None:
@@ -427,4 +428,4 @@ def _serve(runtime: NativePolicyRuntime, incoming: BinaryIO, outgoing: BinaryIO)
 
 
 if __name__ == "__main__":
-    main()
+    run_learner_process(NativePolicyRuntime())
