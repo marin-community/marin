@@ -20,6 +20,8 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from experiments.grug.fast_track.model import Block
+
 _GEN0_THRESHOLD_MULTIPLIER = 10
 _DISABLE_OPTIMIZATIONS = "jax_disable_most_optimizations"
 
@@ -47,14 +49,21 @@ def fast_cpu_compile() -> Iterator[None]:
             gc.set_threshold(gen0, gen1, gen2)
 
 
-def configure_cpu_process() -> None:
+def _init_cpu_worker() -> None:
+    jax.config.update("jax_platforms", "cpu")
+    jax.config.update("jax_num_cpu_devices", 4)
     # XLA reads these flags at backend startup. Keep them in this child process.
     # Wrapping individual instructions in loop fusions costs extra compilation
     # on these short CPU runs. Ordinary multi-op fusion stays enabled.
     flags = os.environ.get("XLA_FLAGS", "")
     if "--xla_backend_extra_options" not in flags:
         option = "--xla_backend_extra_options=xla_cpu_disable_new_fusion_emitters=true"
-        os.environ["XLA_FLAGS"] = f"{flags} {option}".strip()
+        flags = f"{flags} {option}"
+    # Pytest workers already compile in parallel. Avoid splitting each small
+    # executable across LLVM modules and linking them back together.
+    if "--xla_cpu_parallel_codegen_split_count" not in flags:
+        flags += " --xla_cpu_parallel_codegen_split_count=1"
+    os.environ["XLA_FLAGS"] = flags.strip()
 
     # Tracing a layer stack creates thousands of short-lived objects. Collect
     # less often while building the trace, without disabling cyclic GC.
@@ -63,11 +72,10 @@ def configure_cpu_process() -> None:
 
     jax.config.update(_DISABLE_OPTIMIZATIONS, True)
 
-
-def _init_cpu_worker() -> None:
-    configure_cpu_process()
-    jax.config.update("jax_platforms", "cpu")
-    jax.config.update("jax_num_cpu_devices", 4)
+    # Each unrolled layer repeats these two branches. Trace them once per
+    # signature in this child, keeping the outer loss and its gradient jitted.
+    Block.attn_branch = eqx.filter_jit(Block.attn_branch)
+    Block.mlp_branch = eqx.filter_jit(Block.mlp_branch)
 
 
 _cpu_pool = pytest.StashKey[ProcessPoolExecutor]()
