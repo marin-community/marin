@@ -13,6 +13,7 @@ import pytest
 from fray.current_client import set_current_client
 from fray.types import ResourceConfig
 from fsspec.implementations.local import LocalFileSystem
+from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.optim.config import AdamConfig
 from marin.execution.lazy import materialized_config
 from safetensors.numpy import load, save
@@ -145,6 +146,15 @@ def test_hf_model_mirrors_hub_ref_on_cpu_before_training():
     train_config = materialized_config(step, _PREFIX).train_config
     assert train_config.initialize_from_hf == mirror.path(_PREFIX)
     assert train_config.data.tokenizer == mirror.path(_PREFIX)
+    assert train_config.pad_tokenizer_to_match_model
+
+
+def test_native_hf_model_skips_tokenizer_padding():
+    source = HFModel(_HF_REF, tokenizer_path="org/tokenizer", model=NativeLlamaLmConfig())
+    step = sft_step(_spec(source), ResourceConfig.with_cpu())
+    config = materialized_config(step, _PREFIX).train_config
+    assert config.data.tokenizer == source.tokenizer_path
+    assert not config.pad_tokenizer_to_match_model
 
 
 def test_hf_model_separate_tokenizer_path():
