@@ -548,11 +548,9 @@ def _run_dedicated_audio_task(service: IrisServiceConfig) -> None:
         cpu_threads=max(service.audio.cpu_threads, 8),
     )
     audio_endpoint = _dedicated_audio_endpoint_name()
-    with run_audio_sidecar(dedicated_cfg, host="0.0.0.0", port=audio_port) as sidecar:
-        listen_port = int(sidecar.base_url.rsplit(":", 1)[1])
-        advertise_url = f"http://{job_info.advertise_host}:{listen_port}"
-        with iris_ctx().registry.registered(audio_endpoint, advertise_url):
-            logger.info("Registered dedicated audio host %s -> %s", audio_endpoint, advertise_url)
+    with run_audio_sidecar(dedicated_cfg, host=job_info.advertise_host, port=audio_port) as sidecar:
+        with iris_ctx().registry.registered(audio_endpoint, sidecar.base_url):
+            logger.info("Registered dedicated audio host %s -> %s", audio_endpoint, sidecar.base_url)
             _block_until_timeout(sidecar.check_alive, service.timeout_hours)
 
 
