@@ -839,6 +839,8 @@ def test_controller_wire_errors(tmp_path, field, message, kind, detail):
     [
         ("'NoneType' object has no attribute 'decode'", ExecSetupFailed),
         ("Connection to remote host was lost.", CommandOutcomeUnknown),
+        ("Task /user/shellbox/0 attempt 0 has no live container (pod iris-0: missing)", MachineTerminated),
+        ("Task /user/shellbox/0 attempt 0 has no live container (pod iris-0: Succeeded)", MachineTerminated),
     ],
 )
 def test_file_download_surfaces_kubernetes_exec_transport_errors(tmp_path, message, kind):
