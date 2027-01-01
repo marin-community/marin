@@ -261,7 +261,7 @@ async def replay_control(
     environment = task.environment_requirements
     runtime = RUNTIME.model_copy(update={"network": environment.network or RUNTIME.network})
     async with prepare_machine(
-        environment, task.resources.worker, machines, runtime, cleanup_timeout=CLEANUP_TIMEOUT
+        environment, task.resources.all + task.resources.worker, machines, runtime, cleanup_timeout=CLEANUP_TIMEOUT
     ) as machine:
         if originals:
             with TemporaryDirectory() as directory:
