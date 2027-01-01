@@ -15,13 +15,7 @@ from finestore.sft import (
     SftRecord,
     SftStage,
 )
-from marin.datakit.decon import (
-    ScoreWorkers,
-    decon_keys_step,
-    decon_mark_step,
-    decon_scan_step,
-    decon_score_step,
-)
+from marin.datakit.decon import ScoreWorkers
 from marin.datakit.sft_registration import (
     TRAINING_MANIFEST_FILENAME,
     PreparedSftData,
@@ -40,20 +34,21 @@ from marin.execution.step_spec import StepSpec
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.datakit.decontam.config import (
-    CPU_SCORE_WORKERS,
-    CUTOFF,
-    FLAGGED_SAMPLE_SIZE,
-    GPU_SCORE_WORKERS,
-    REFERENCE_SEED,
-    REFERENCE_SHARDS_PER_SOURCE,
-    decon_models,
+    DEFAULT_SCORE_DEVICE,
+    SCORE_WORKERS,
     require_decon_models,
 )
 from experiments.datakit.decontam.items import prepared_items_step
 from experiments.datakit.decontam.required_binding import required_eval_binding
-from experiments.datakit.reference_pipeline import DEFAULT_SCALE, require_prebuilt_inputs, select_sources
-
-_SCORE_WORKERS = {"gpu": GPU_SCORE_WORKERS, "cpu": CPU_SCORE_WORKERS}
+from experiments.datakit.reference_pipeline import (
+    CATALOG_KEYS_STEP_NAME,
+    DEFAULT_SCALE,
+    MarkStepNames,
+    catalog_keys_step,
+    catalog_mark_steps,
+    require_prebuilt_inputs,
+    select_sources,
+)
 
 
 class SftRegistrationRequest(SftRecord):
@@ -141,14 +136,14 @@ def _register(
 
 def prepared_keys_step(keys_path: str) -> StepSpec:
     """Reference a pre-built ``DeconKeys`` directory as a step the pipeline reads without rebuilding."""
-    return StepSpec(name="datakit/decontam/_keys", override_output_path=keys_path)
+    return StepSpec(name=CATALOG_KEYS_STEP_NAME, override_output_path=keys_path)
 
 
 def registration_step(
     request: SftRegistrationRequest,
     *,
     output_prefix: str | None = None,
-    score_workers: ScoreWorkers = GPU_SCORE_WORKERS,
+    score_workers: ScoreWorkers = SCORE_WORKERS[DEFAULT_SCORE_DEVICE],
     keys_path: str | None = None,
     reference_sources: Mapping[str, StepSpec] | None = None,
 ) -> StepSpec:
@@ -167,49 +162,33 @@ def registration_step(
     if keys_path is not None:
         keys = prepared_keys_step(keys_path)
     else:
-        keys = decon_keys_step(
-            name="datakit/decontam/_keys",
-            items=items,
-            sources=select_sources(None) if reference_sources is None else reference_sources,
-            shards_per_source=REFERENCE_SHARDS_PER_SOURCE,
-            seed=REFERENCE_SEED,
+        keys = catalog_keys_step(
+            items,
+            select_sources(None) if reference_sources is None else reference_sources,
             worker_resources=worker_resources,
             max_workers=max_workers,
-            output_path_prefix=output_prefix,
+            output_prefix=output_prefix,
         )
-    scan = decon_scan_step(
-        name=f"datakit/sft-decontam-scan/{request.registry_source}",
-        normalized=source.normalized,
-        keys=keys,
+    steps = catalog_mark_steps(
+        source.normalized,
+        keys,
+        MarkStepNames(
+            f"datakit/sft-decontam-scan/{request.registry_source}",
+            f"datakit/sft-decontam-score/{request.registry_source}",
+            f"datakit/sft-decontamination/{request.registry_source}",
+        ),
         worker_resources=worker_resources,
         max_workers=max_workers,
-        output_path_prefix=output_prefix,
-    )
-    scores = decon_score_step(
-        name=f"datakit/sft-decontam-score/{request.registry_source}",
-        scan=scan,
-        keys=keys,
-        scorer=decon_models(),
         score_workers=score_workers,
-        output_path_prefix=output_prefix,
-    )
-    marks = decon_mark_step(
-        name=f"datakit/sft-decontamination/{request.registry_source}",
-        normalized=source.normalized,
-        scores=scores,
-        cutoff=CUTOFF,
-        flagged_sample_size=FLAGGED_SAMPLE_SIZE,
-        worker_resources=worker_resources,
-        max_workers=max_workers,
-        output_path_prefix=output_prefix,
+        output_prefix=output_prefix,
     )
     stages.update(
         {
             SftStage.EVAL_ITEMS: items,
             SftStage.DECON_KEYS: keys,
-            SftStage.DECON_SCAN: scan,
-            SftStage.DECON_SCORE: scores,
-            SftStage.DECONTAM: marks,
+            SftStage.DECON_SCAN: steps.scan,
+            SftStage.DECON_SCORE: steps.score,
+            SftStage.DECONTAM: steps.marks,
         }
     )
     preparation = SftPreparationInput(
@@ -251,14 +230,14 @@ def main() -> None:
     parser.add_argument("--request", required=True, help="Source identity and pinned tokenizer/template JSON")
     parser.add_argument("--output-prefix")
     parser.add_argument("--keys-path", help="Pre-built DeconKeys directory (defaults to the PT reference keys step)")
-    parser.add_argument("--score-workers", choices=tuple(_SCORE_WORKERS), default="gpu")
+    parser.add_argument("--score-workers", choices=tuple(SCORE_WORKERS), default=DEFAULT_SCORE_DEVICE)
     parser.add_argument("--run", action="store_true")
     args = parser.parse_args()
     request = SftRegistrationRequest.model_validate_json(StoragePath(args.request).read_bytes())
     step = registration_step(
         request,
         output_prefix=args.output_prefix,
-        score_workers=_SCORE_WORKERS[args.score_workers],
+        score_workers=SCORE_WORKERS[args.score_workers],
         keys_path=args.keys_path,
     )
     print(step.output_path)
