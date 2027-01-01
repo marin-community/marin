@@ -11,7 +11,7 @@ answers in brief. The pinned card declares ``license: cc-by-sa-4.0``.
 The train split is the declared RL training population; the held-out test split is not read, so
 evaluation on PhysicsEval's own test split stays clean. The grader is the standard judge's
 reference rubric over the problem and every nonempty brief answer, without the exact gate because
-the answers are free-text sentences; its golden control submits the row's first brief answer.
+the answers are free-text sentences; its golden control submits the row's brief answers.
 """
 
 from collections.abc import Mapping, Sequence
@@ -48,7 +48,7 @@ NOTES = (
     "TRAIN split of IUTVanguard/PhysicsEval: 17,647 physics problems with the original statement, "
     "category, difficulty and final_answers_in_brief list; the 1,962-row held-out test split is not "
     "read. Card declares cc-by-sa-4.0. The standard reference judge compares the reply with the row's "
-    "brief answers without the exact gate; its golden control submits the first brief answer."
+    "brief answers without the exact gate; its golden control submits all brief answers."
 )
 
 RUBRIC = """
@@ -91,11 +91,10 @@ def brief_answers(value: Any) -> tuple[str, ...]:
 
 def reference_judge(problem: str, references: Sequence[str]) -> JudgeSpec:
     """The standard judge's reference verdict over the problem and all of its brief answers."""
-    combined = "\n".join(str(reference).strip() for reference in references if str(reference).strip())
     return standard_judge(
         rubric=RUBRIC_REFERENCE,
         question=problem,
-        references=(combined,),
+        references=tuple(references),
         exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=REFERENCE_JUDGE_COMPLETION_TOKENS,

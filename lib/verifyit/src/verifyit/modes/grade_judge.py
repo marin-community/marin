@@ -130,6 +130,7 @@ _LABEL_SCAN_JSON = "json"
 _LABEL_SCAN_PATTERN = "pattern"
 
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+FINAL_SCORE_PATTERN = re.compile(r"(?<!\w)score\s*:\s*(\d+(?:\.\d+)?)\s*$", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
 
@@ -1064,10 +1065,10 @@ def _score(reply: str, allowed_scores: tuple[float, ...]) -> float | None:
     lines = reply.strip().splitlines()
     if not lines:
         return None
-    matches = list(SCORE_PATTERN.finditer(lines[-1].strip()))
-    if not matches:
+    match = FINAL_SCORE_PATTERN.search(lines[-1].strip())
+    if match is None:
         return None
-    score = float(matches[-1].group(1))
+    score = float(match.group(1))
     return score if score in allowed_scores else None
 
 

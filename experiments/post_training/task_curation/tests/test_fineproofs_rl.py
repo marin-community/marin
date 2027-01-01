@@ -67,13 +67,14 @@ def test_license_receipt_quotes_the_readme_body_and_records_model_outputs() -> N
     assert "Apache 2.0" in check.quote
 
 
-def test_source_is_declared_runnable_judge_graded_without_controls() -> None:
+def test_source_is_declared_runnable_judge_graded_with_negative_control() -> None:
     declared = all_sources()
     [source] = fineproofs_rl.sources()
 
     assert declared[source.info.id].config == source.config
     assert source.name in runnable_sources()
-    assert source.config.controls is None
+    assert source.config.controls is not None
+    assert source.config.controls.negative is not None
     dataset = source.dataset
     assert dataset is not None
     assert (dataset.name, dataset.revision) == (fineproofs_rl.REPO, fineproofs_rl.REVISION)

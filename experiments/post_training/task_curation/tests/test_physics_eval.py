@@ -50,13 +50,13 @@ def test_conversion_judges_the_reply_against_the_brief_answers() -> None:
     assert task.tags == ("train", "science", "physics", "judge")
 
 
-def test_golden_control_submits_the_rows_first_brief_answer() -> None:
+def test_golden_control_submits_all_brief_answers() -> None:
     task = physics_eval.convert(_row(), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     submission = physics_eval.CONTROLS.golden(task)
     assert submission is not None
-    assert submission.event.content == ANSWERS[0]
+    assert submission.event.content == "\n".join(ANSWERS)
 
 
 def test_missing_problem_or_answers_is_a_source_defect() -> None:
