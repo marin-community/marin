@@ -1752,8 +1752,8 @@ class InferenceWeightSpec:
         return shape
 
 
-def grugmoe_inference_weight_specs(config: GrugModelConfig) -> tuple[InferenceWeightSpec, ...]:
-    """The shared native-to-inference mapping for device and streaming exports."""
+def grugmoe_base_weight_specs() -> tuple[list[InferenceWeightSpec], list[tuple[str, str, InferenceWeightLayout]]]:
+    """Return global weights and block-relative paths shared by Hero and Snowball."""
     direct = InferenceWeightLayout.DIRECT
     linear = InferenceWeightLayout.LINEAR
     specs = [
@@ -1784,6 +1784,14 @@ def grugmoe_inference_weight_specs(config: GrugModelConfig) -> tuple[InferenceWe
         ("mlp.experts.up_proj.weight", "mlp/expert_mlp/w_up", linear),
         ("mlp.experts.down_proj.weight", "mlp/expert_mlp/w_down", linear),
     ]
+    return specs, block_weights
+
+
+def grugmoe_inference_weight_specs(config: GrugModelConfig) -> tuple[InferenceWeightSpec, ...]:
+    """The shared native-to-inference mapping for device and streaming exports."""
+    specs, block_weights = grugmoe_base_weight_specs()
+    direct = InferenceWeightLayout.DIRECT
+    linear = InferenceWeightLayout.LINEAR
     if config.latent_dim is not None:
         block_weights.extend(
             [
