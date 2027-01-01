@@ -32,6 +32,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import ExponentialBackoff
 
 from zephyr.coordinator import (
+    DEFAULT_HEARTBEAT_TIMEOUT,
     MAX_CONCURRENT_PIPELINES,
     MAX_SHARD_FAILURES,
     MAX_SHARD_INFRA_FAILURES,
@@ -265,7 +266,7 @@ class ZephyrContext:
     no_workers_timeout: float | None = None
     max_execution_retries: int = 100
     stage_runner_factory: Callable[[], StageRunner] | None = None
-    heartbeat_timeout: float = 120.0
+    heartbeat_timeout: float = DEFAULT_HEARTBEAT_TIMEOUT
     max_shard_failures: int = MAX_SHARD_FAILURES
     max_shard_infra_failures: int = MAX_SHARD_INFRA_FAILURES
     max_concurrent_pipelines: int = MAX_CONCURRENT_PIPELINES
@@ -396,7 +397,8 @@ class ZephyrContext:
             name=coordinator_name,
             count=1,
             resources=self.coordinator_resources,
-            actor_config=ActorConfig(max_concurrency=100, tags=PIPELINE_JOB_TAGS),
+            # A coordinator restarted in place would miss the driver's start_workers call.
+            actor_config=ActorConfig(max_concurrency=100, max_restarts=0, tags=PIPELINE_JOB_TAGS),
         )
         try:
             coordinator = coordinator_group.wait_ready(count=1)[0]
