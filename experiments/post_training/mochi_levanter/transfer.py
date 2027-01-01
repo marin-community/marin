@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Publish a native Hero learner through SkyRL's expert-block groups, one process per GPU."""
+"""Publish a native Hero or Snowball learner through SkyRL's expert-block groups, one process per GPU."""
 
 import logging
 import math
@@ -14,6 +14,7 @@ import jax
 import torch
 import torch.distributed as dist
 from jax.sharding import Mesh
+from levanter.models.snowball import SnowballLMHeadModel
 from skyrl_train.weight_sync.expert_block.groups import Rendezvous, create_groups, destroy_groups, warm_groups
 from skyrl_train.weight_sync.expert_block.nccl_runtime import nccl_runtime
 from skyrl_train.weight_sync.expert_block.schedule import (
@@ -33,6 +34,8 @@ from experiments.grug.moe_hero_ep.model import Transformer
 from experiments.post_training.mochi_levanter.publication import (
     MAX_WIRE_BYTES,
     Projection,
+    PublicationModel,
+    expert_hidden_size,
     publication_arrays,
     publication_plan,
 )
@@ -42,7 +45,7 @@ def _expert_entries(stage: Projection, rows: range) -> list[ExpertEntry]:
     matrix_bytes = math.prod(stage.shape[1:]) * WIRE_DTYPE_BYTES[stage.dtype]
     if matrix_bytes > MAX_WIRE_BYTES:
         raise ValueError(f"{stage.name} has an expert matrix larger than the publication budget")
-    layer = stage.specs[0].layer_index
+    layer = stage.expert_layer
     assert layer is not None
     projection = stage.name.rsplit(".", 1)[1]
     return [ExpertEntry(f"{stage.name}.expert{i}", layer, 0, i, projection, matrix_bytes) for i in sorted(rows, key=str)]
@@ -70,7 +73,7 @@ def _torch_device(device: jax.Device) -> torch.device:
     return torch.device("cuda", device.local_hardware_id)
 
 
-class HeroSender:
+class _Sender[Model: PublicationModel]:
     """Send the authoritative Transformer with any pending query bias already applied.
 
     SkyRL pauses rollout, calls send_weights and verify with the same completed version,
@@ -78,7 +81,9 @@ class HeroSender:
     are no interchangeable data-parallel roots for the replica comparison.
     """
 
-    def __init__(self, model: Transformer, mesh: Mesh):
+    def __init__(self, model: Model, mesh: Mesh):
+        if len({device.process_index for device in mesh.devices.flat}) != mesh.size:
+            raise ValueError("DLPack publication requires one learner process per device")
         self.mesh = mesh
         self.config = model.config
         self.plan = publication_plan(model, mesh)
@@ -106,7 +111,7 @@ class HeroSender:
             "model": {
                 "num_experts": cfg.num_experts,
                 "hidden_size": cfg.hidden_dim,
-                "expert_hidden_size": cfg.latent_dim if cfg.latent_dim is not None else cfg.hidden_dim,
+                "expert_hidden_size": expert_hidden_size(cfg),
                 "intermediate_size": cfg.intermediate_dim,
             },
             "experts": [asdict(entry) for entry in self.experts],
@@ -117,7 +122,7 @@ class HeroSender:
     def trainer_init(self, init_info: dict) -> tuple[dict]:
         """Bind the same ordered transfer groups as the vLLM receiver."""
         if self.groups:
-            raise RuntimeError("Hero publication is already prepared")
+            raise RuntimeError("Publication is already prepared")
         plan = from_wire(Schedule, init_info["schedule"])
         experts = [item for item in plan.experts if item.root == self.rank]
         dense = [item for item in plan.dense if item.root == self.rank]
@@ -126,7 +131,7 @@ class HeroSender:
             or [item.entry for item in experts] != self.experts
             or list(dict.fromkeys(item.source for item in dense)) != self.dense
         ):
-            raise ValueError("Scheduled Hero sources differ from the local publication inventory")
+            raise ValueError("Scheduled sources differ from the local publication inventory")
         if self.device.type == "cuda":
             torch.cuda.set_device(self.device)
         rendezvous = Rendezvous(**init_info["rendezvous"])
@@ -142,19 +147,19 @@ class HeroSender:
             raise
         return ({"participant": self.rank, "warmup_seconds": warmup},)
 
-    def send_weights(self, update_info: dict, *, model: Transformer, version: int) -> tuple[dict]:
+    def send_weights(self, update_info: dict, *, model: Model, version: int) -> tuple[dict]:
         self.sent_version = None
         report = self._send(update_info["version"], model, version)
         self.sent_version = version
         return (asdict(report),)
 
-    def verify(self, update_info: dict, *, model: Transformer, version: int) -> tuple[dict]:
+    def verify(self, update_info: dict, *, model: Model, version: int) -> tuple[dict]:
         """Repeat every transfer for the receiver's full installed-byte comparison."""
         if self.sent_version != version:
             raise ValueError(f"Last sent version {self.sent_version} differs from learner {version}")
         return self.compare_loaded(update_info, model=model, version=version)
 
-    def compare_loaded(self, update_info: dict, *, model: Transformer, version: int) -> tuple[dict]:
+    def compare_loaded(self, update_info: dict, *, model: Model, version: int) -> tuple[dict]:
         """Compare a loaded export or a completed transfer against the current native policy."""
         self._send(update_info["version"], model, version)
         # Count each local source once, regardless of how many receivers it feeds.
@@ -167,11 +172,11 @@ class HeroSender:
         )
 
     @torch.no_grad()
-    def _send(self, requested: int, model: Transformer, version: int) -> InstallReport:
+    def _send(self, requested: int, model: Model, version: int) -> InstallReport:
         if not self.groups:
-            raise RuntimeError("Prepare the Hero publication groups before syncing")
+            raise RuntimeError("Prepare the publication groups before syncing")
         if requested != version or model.config != self.config:
-            raise ValueError(f"Expected the prepared Hero model at version {requested}, got learner version {version}")
+            raise ValueError(f"Expected the prepared model at version {requested}, got learner version {version}")
         started = time.perf_counter()
         experts_done = None
         wire_bytes = 0
@@ -226,3 +231,11 @@ class HeroSender:
         self.transfers.clear()
         self.sent_version = None
         return ({"participant": self.rank},)
+
+
+class HeroSender(_Sender[Transformer]):
+    """Publish Hero projections, including optional latent experts and convolution weights."""
+
+
+class SnowballSender(_Sender[SnowballLMHeadModel]):
+    """Publish the learner's Snowball parameters with FP32 routing weights and bias."""
