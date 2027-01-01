@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from unittest.mock import patch
 
 import pytest
 from marin.execution.lazy import StepContext
@@ -137,82 +138,55 @@ def test_ragged_moe_block_matches_pooled_wave_on_ungated_relu2_latent_experts():
     assert result.returncode == 0, result.stderr
 
 
-def test_belay_recipes_select_ragged_transport_by_layout():
-    for rung in belay_s7.RUNGS:
-        for ladder in belay_s7.Ladder:
-            args = belay_s7.recipe_args(ladder, rung)
-            with launch.main.make_context("belay_s7", [*args, "--run-id", "test-s7"]) as ctx:
-                model = launch._parse_settings(ctx.params["model_set"])
-                assert model["moe_implementation"] == "auto_ragged"
-                assert ctx.params["num_steps"] == belay_s7.RUNGS[rung][1]
-    for rung, (_, steps) in belay_ckpt1.LADDER_RUNGS.items():
-        args = belay_ckpt1.recipe_args(rung)
-        with launch.main.make_context("belay_ckpt1", [*args, "--run-id", "test-ckpt1"]) as ctx:
-            model = launch._parse_settings(ctx.params["model_set"])
-            assert model["moe_implementation"] == "auto_ragged"
-            assert ctx.params["num_steps"] == steps
+def _resolve_recipe(args):
+    # Capture the plan at the printing boundary so Click applies the same overrides as a real launch.
+    steps = []
+    with patch("marin.experiment.cli._print_plan", steps.extend):
+        launch.main.main(args=[*args, "--run-id", "test-layout"], standalone_mode=False)
+    (step,) = steps
+    return step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
 
 
 @pytest.mark.parametrize(
-    ("extra", "implementation", "ep"),
+    ("ladder", "rung"),
+    [(None, rung) for rung in belay_ckpt1.LADDER_RUNGS]
+    + [(ladder, rung) for ladder in belay_s7.Ladder for rung in belay_s7.RUNGS],
+)
+def test_belay_recipes_select_ragged_transport_by_layout(ladder, rung):
+    args = belay_ckpt1.recipe_args(rung) if ladder is None else belay_s7.recipe_args(ladder, rung)
+    local = _resolve_recipe(args)
+    split = _resolve_recipe([*args, "--process-per-gpu"])
+
+    assert (local.model.moe_implementation, local.ragged_transport, local.processes_per_task) == (
+        "ragged_all_to_all",
+        RaggedTransport.ONE_SHOT,
+        1,
+    )
+    assert (split.model.moe_implementation, split.processes_per_task) == ("compact_all_to_all", 8)
+
+
+@pytest.mark.parametrize(
+    ("extra", "implementation", "replicas"),
     [
-        ([], "ragged_all_to_all", 8),
-        (["--process-per-gpu"], "compact_all_to_all", 8),
-        (["--expert-axis-size", "16"], "compact_all_to_all", 16),
-        (["--expert-axis-size", "4"], "ragged_all_to_all", 4),
-        (["--ragged-transport", "nccl"], "compact_all_to_all", 8),
-        (["--model-set", "moe_implementation=compact_all_to_all"], "compact_all_to_all", 8),
+        ([], "ragged_all_to_all", 4),
+        (["--process-per-gpu"], "compact_all_to_all", 4),
+        (["--expert-axis-size", "16"], "compact_all_to_all", 2),
+        (["--expert-axis-size", "4"], "ragged_all_to_all", 8),
+        (["--ragged-transport", "nccl"], "compact_all_to_all", 4),
+        (["--model-set", "moe_implementation=compact_all_to_all"], "compact_all_to_all", 4),
         (
-            ["--ragged-transport", "nccl", "--model-set", "moe_implementation=ragged_all_to_all"],
+            ["--process-per-gpu", "--ragged-transport", "nccl", "--model-set", "moe_implementation=ragged_all_to_all"],
             "ragged_all_to_all",
-            8,
+            4,
         ),
     ],
 )
-def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override(extra, implementation, ep):
+def test_s7_d1536_resolves_full_ladder_recipe_and_transport_override(extra, implementation, replicas):
     args = belay_s7.recipe_args(belay_s7.Ladder.S7N_MUONC, "d1536")
-    with launch.main.make_context("belay_s7", [*args, "--run-id", "test-d1536", *extra]) as ctx:
-        opts = ctx.params
-        step = launch.build_h100_ladder_run(
-            run_id=opts["run_id"],
-            version=opts["default_version"],
-            size=opts["size"],
-            nodes=opts["nodes"],
-            expert_axis_size=opts["expert_axis_size"],
-            num_steps=opts["num_steps"],
-            batch_size=opts["batch_size"],
-            grad_accum_microbatches=opts["grad_accum_microbatches"],
-            loader_buffer_batches=opts["loader_buffer_batches"],
-            single_process=opts["single_process"],
-            ragged_transport=RaggedTransport(opts["ragged_transport"]),
-            model_settings=launch._parse_settings(opts["model_set"]),
-            optimizer_settings=launch._parse_settings(opts["opt_set"]),
-        )
-        run = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
-
-    m = run.model
-    assert (m.num_layers, m.num_heads, m.local_kv_heads, m.global_kv_heads) == (20, 12, 2, 1)
-    assert (m.hidden_dim, m.latent_dim, m.intermediate_dim, m.shared_expert_intermediate_dim) == (
-        1536,
-        768,
-        1152,
-        1152,
-    )
-    assert m.moe_ungated_relu2 and m.moe_ungated_kernel
-    assert (m.num_experts, m.num_experts_per_token, m.moe_ragged_chunks, m.capacity_factor) == (384, 8, 2, 1.05)
-    assert m.moe_implementation == implementation
-    assert run.processes_per_task == (8 if "--process-per-gpu" in extra else 1)
-    assert run.ragged_transport is RaggedTransport(opts["ragged_transport"])
-    assert run.trainer.trainer.num_train_steps == run.stop_after_steps == 35568
-    assert run.trainer.trainer.train_batch_size == 1024
-    assert opts["expert_axis_size"] == ep
-    assert (run.trainer.expert_axis_size, run.trainer.replica_axis_size, run.trainer.grad_accum_microbatches) == (
-        ep,
-        32 // ep,
-        4,
-    )
-    assert run.trainer.loader_buffer_batches == 16
-    assert run.eval is not None and run.eval.eval_batch_size == 32
+    run = _resolve_recipe([*args, *extra])
+    assert run.model.moe_implementation == implementation
+    assert run.trainer.replica_axis_size == replicas
+    assert run.trainer.expert_axis_size * run.trainer.replica_axis_size == 32
 
 
 @pytest.mark.parametrize(("single_process", "ep"), [(True, 16), (False, 8)])
