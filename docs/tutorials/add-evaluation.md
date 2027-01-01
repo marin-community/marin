@@ -149,6 +149,7 @@ def convert_mmlu_redux(row: RawRow, context: ConversionContext) -> TaskSpec:
             "zeroeval_mcqa", {"expected": expected}, environment=required_grader_environment(context)
         ),
         evidence={**row.data, "choices": choices},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:zeroeval", "benchmark:MMLU-Redux")})
 
