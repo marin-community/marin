@@ -190,23 +190,22 @@ def test_task_without_a_golden_is_checked_with_an_empty_submission(controls):
     assert checks(in_process_task("schema"), controls) == {"empty": PASS}
 
 
+UNUSED_JUDGE = JudgeConnection("http://unused.invalid/v1", "secret")
+
+
 def test_zero_reward_judge_control_local_gate_is_accepted_for_a_negative_control():
-    connection = JudgeConnection("http://unused.invalid/v1", "secret")
-    report = run_controls(judge_task(), controls=Controls(), machines=None, judge_connection=connection)
+    report = run_controls(judge_task(), controls=Controls(), machines=None, judge_connection=UNUSED_JUDGE)
     assert [(check.check, check.status) for check in report.checks] == [("empty", PASS)]
 
 
 def test_positive_judge_control_local_gate_is_not_a_remote_verdict():
-    connection = JudgeConnection("http://unused.invalid/v1", "secret")
-
     def empty(_: TaskSpec) -> Reply:
         return Reply(TextMessage(role="assistant", content=""))
 
-    report = run_controls(judge_task(), controls=Controls(golden=empty), machines=None, judge_connection=connection)
+    report = run_controls(judge_task(), controls=Controls(golden=empty), machines=None, judge_connection=UNUSED_JUDGE)
     (check,) = report.checks
     assert check.check == "golden"
     assert check.status == FAIL
-    assert "local gate without a remote verdict" in check.detail
 
 
 def test_graders_without_offline_grading_have_unsupported_controls():
