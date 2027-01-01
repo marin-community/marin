@@ -290,7 +290,7 @@ def _name_variants(value: str | None) -> set[str]:
 
 
 def _is_multi_dataset_name(name: str) -> bool:
-    """True when a display name enumerates more than one dataset."""
+    """True when a display name separates multiple datasets with `,`, `;` or ` / `."""
     return "," in name or ";" in name or " / " in name
 
 
@@ -396,6 +396,18 @@ def repo_of(url: str | None) -> str | None:
     return None
 
 
+def _repo_value(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    repo = repo_of(value)
+    if repo:
+        return repo
+    text = value.strip().lower()
+    if re.fullmatch(r"[^/\s]+/[^/\s]+", text):
+        return text
+    return None
+
+
 def atlas_identities(records: Sequence[Mapping[str, object]]) -> tuple[AtlasIdentity, ...]:
     """Collect every identity one live catalog row answers to.
 
@@ -410,7 +422,7 @@ def atlas_identities(records: Sequence[Mapping[str, object]]) -> tuple[AtlasIden
             raise ValueError("Atlas record has no id")
         names, repos, tokens = rows.setdefault(source_id, (set(), set(), set()))
         name_values = set(_name_variants(source_id))
-        for key in ("display_name", "name", "dataset_id"):
+        for key in ("display_name", "name", "dataset_id", "upstream_dataset"):
             value = record.get(key)
             if isinstance(value, str):
                 name_values |= _name_variants(value)
@@ -420,8 +432,8 @@ def atlas_identities(records: Sequence[Mapping[str, object]]) -> tuple[AtlasIden
             value = record.get(key)
             if isinstance(value, str):
                 tokens |= _tokens(value)
-        for value in (record.get("url"), record.get("dataset_id")):
-            repo = repo_of(value if isinstance(value, str) else None)
+        for value in (record.get("url"), record.get("upstream_url"), record.get("dataset_id")):
+            repo = _repo_value(value)
             if repo:
                 repos.add(repo)
     return tuple(
@@ -451,18 +463,9 @@ def overlap_ids(
 
     candidate_repo = repo_of(candidate_url)
     if candidate_repo:
-        repo_matches = [identity for identity in identities if candidate_repo in identity.repos]
-        if len(repo_matches) == 1:
-            hits.add(repo_matches[0].source_id)
-        elif len(repo_matches) > 1:
-            wanted = {
-                normalize(variant)
-                for value in (candidate_name, candidate_source_key)
-                for variant in _name_variants(value)
-            }
-            named = [identity for identity in repo_matches if identity.names & wanted]
-            if len(named) == 1:
-                hits.add(named[0].source_id)
+        for identity in identities:
+            if candidate_repo in identity.repos:
+                hits.add(identity.source_id)
 
     wanted_names = {
         normalize(variant) for value in (candidate_name, candidate_source_key) for variant in _name_variants(value)
@@ -600,6 +603,9 @@ def parse_candidates_markdown(text: str) -> tuple[list[_CandidateRow], list[str]
             use = ProposedUse.SFT
         else:
             use = ProposedUse.RL
+        priority = None
+        if len(cells) > 3 and cells[3] in {item.value for item in CandidatePriority}:
+            priority = CandidatePriority(cells[3])
         rows.append(
             _CandidateRow(
                 input=CandidateInput.CANDIDATES,
@@ -609,6 +615,7 @@ def parse_candidates_markdown(text: str) -> tuple[list[_CandidateRow], list[str]
                 repo=repo_of(link or None),
                 use=use,
                 detail=status[:240],
+                priority=priority,
             )
         )
     return rows, skipped

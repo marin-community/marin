@@ -10,6 +10,7 @@ from marin.datakit.download.opencode import opencode_conversation, opencode_prot
 from marin.datakit.download.penfever_rollouts import (
     PenfeverRollout,
     fenced_conversation_messages,
+    is_training_record,
     row_to_chat_doc,
 )
 from marin.datakit.download.rollout_transforms import openai_chat_document, openai_chat_messages
@@ -445,8 +446,6 @@ def test_fenced_conversation_without_a_reply_renders_nothing():
 
 def test_a_structured_rendering_that_is_not_a_training_record_is_fenced():
     """A parsed trace whose turns repeat or end on an observation is rendered as text instead."""
-    from marin.datakit.download.penfever_rollouts import is_training_record
-
     assert is_training_record([{"role": "user", "content": "Fix it."}, {"role": "assistant", "content": "Done."}])
     assert not is_training_record(
         [

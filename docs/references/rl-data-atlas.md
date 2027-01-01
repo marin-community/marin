@@ -235,25 +235,35 @@ uv run pytest infra/marina/apps/rl_data_catalog/tests/test_atlas_palette_contras
 ## Untracked candidates
 
 **Untracked candidates** lists sources that no Atlas catalog row holds in any
-status, so Pending, Excluded and Deprecated rows also count as tracked. Each row
-carries the source name, its origin link, the use an input proposes, its priority
-(`P0`–`P3` or unprioritized), and the inputs that name it: the Source queue app
-(`fd307791`), the seed-task rollouts and the ingest queue in `CANDIDATES.md`. A
-source that several inputs name is one row with every input recorded. Every row
-points at exactly one concrete dataset: the build drops tools, harnesses, issues,
-papers, collections and multi-dataset rows, expands FineEnvs list rows to their
-dataset repositories, and validates that no candidate overlaps an Atlas catalog
-row in any status. The per-input counts reconcile each input: how many rows it
-contributed, how many already have an Atlas row, and how many are candidates.
+status, so Pending, Excluded and Deprecated rows also count as tracked. The
+tracked set is the union of the live Atlas v2 source rows (Available, Pending,
+Excluded and Deprecated) and the RL/SFT source identities declared on
+`origin/main` (`all_sources()` and `all_sft_sources()`, matched by source id,
+upstream dataset, upstream URL and dataset id). Each row carries the source name,
+its origin link, the use an input proposes, its priority (`P0`–`P3`), and the
+inputs that name it: the Source queue app (`fd307791`), the seed-task rollouts
+and the ingest queue in `CANDIDATES.md`. A source that several inputs name is one
+row with every input recorded. Every row points at exactly one concrete dataset:
+the build drops tools, harnesses, issues, papers, collections and multi-dataset
+rows, expands FineEnvs list rows to their dataset repositories, and validates
+that no candidate overlaps a tracked source. The per-input counts reconcile each
+input: how many rows it contributed, how many already have a tracked source, and
+how many are candidates.
 
-The list is a seeded snapshot, not a live diff, so it records the Atlas load it
-was diffed against. `seed_untracked_candidates.py` rebuilds it: it reads the three
-inputs and the served catalog, writes the candidate rows and the per-input counts,
-and prints the load commands to review and run. The view serves only the newest
-load, so a rebuild switches after every candidate row is loaded. Priority starts
-from the #12649 Source queue priority; the inline priority selector saves to a
-dedicated override table that a re-seed preserves, so catalog refreshes never
-clobber human priority edits.
+The list is a seeded snapshot, not a live diff, so it records the Atlas load and
+origin/main commit it was diffed against. `seed_untracked_candidates.py` rebuilds
+it: it reads the three inputs, the origin/main declarations exported by
+`export_main_sources.py` from a clean origin/main checkout, and the live Atlas v2
+source rows, writes the candidate rows and the per-input counts, and prints the
+load commands to review and run. Every surviving candidate must carry an explicit
+`P0`–`P3` priority; otherwise the build prints the unprioritized rows and fails
+closed before writing a snapshot. The Atlas release build runs this stage
+automatically after minting/flipping a load, stamped with the new `atlas_load_id`
+and `origin/main` commit. The view serves only the newest load, so a rebuild
+switches after every candidate row is loaded. Priority starts from the input
+priorities (the #12649 Source queue and the `CANDIDATES.md` Priority column); the
+inline priority selector saves to a dedicated override table that a re-seed
+preserves, so catalog refreshes never clobber human priority edits.
 
 Atlas serves the catalog and has no declaration write path, so the page shows the
 declaration step instead of a button: declare the source on main in
