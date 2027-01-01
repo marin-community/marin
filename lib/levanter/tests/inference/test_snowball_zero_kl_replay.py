@@ -9,15 +9,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from levanter.data.text.examples import LmExample
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
-from levanter.kernels.logsumexp import batch_invariant_selected_logprobs
 from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import StackedKvPageCache
-from levanter.main.train_lm import preserve_hf_runtime_settings
 from levanter.layers.sampler import LogprobMode
-from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
+from levanter.main.train_lm import preserve_hf_runtime_settings
+from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel, _fixed_suffix_positions
 from levanter.testing.devices import use_cpu_devices
 
 
@@ -51,6 +51,16 @@ def _engine_config() -> InferenceEngineConfig:
         compute_dtype=jnp.bfloat16,
         logprob_mode=LogprobMode.POLICY,
     )
+
+
+def test_fixed_suffix_positions_reject_an_in_range_query_from_the_previous_page():
+    # Two prefill rows cross a page, then a different request decodes position 128.
+    lengths = jnp.array([129, 129, -1, -1])
+    offsets = jnp.array([0, 2, 3, 3, 3])
+    used = jnp.array([True, True, False, False])
+    sequences, valid = _fixed_suffix_positions(lengths, offsets, used, jnp.array([127, 128, 0, -1]))
+    np.testing.assert_array_equal(sequences[:3], [0, 0, 1])
+    np.testing.assert_array_equal(valid, [True, True, False, False])
 
 
 def test_strict_replay_rejects_mixed_norms_and_an_undersized_mesh():
@@ -89,7 +99,12 @@ def test_reloaded_strict_profile_allocates_replicated_kv_and_requires_policy_sco
 @pytest.mark.tpu
 @pytest.mark.timeout(300)
 def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
-    if jax.default_backend() != "tpu" or jax.device_count() != 4 or jax.devices()[0].device_kind != "TPU v4":
+    if (
+        jax.default_backend() != "tpu"
+        or jax.device_count() != 4
+        or jax.local_device_count() != 4
+        or jax.devices()[0].device_kind != "TPU v4"
+    ):
         pytest.skip("The zero-KL fixture requires one four-chip TPUv4 host")
     cfg = _strict_config()
     rng = np.random.default_rng(91)
@@ -128,13 +143,10 @@ def test_snowball_strict_zero_kl_replays_all_served_policy_scores():
 
         @jax.jit
         def replay_scores(current, tokens):
-            hidden = current.activations(tokens, AttentionMask.causal())
-            logits = current.project_logits(hidden).array.astype(jnp.float32)
-            targets = jnp.roll(tokens.array, -1, axis=-1)
-            return batch_invariant_selected_logprobs(logits, targets)
+            example = LmExample(tokens=tokens, loss_weight=jnp.ones_like(tokens, dtype=jnp.float32))
+            return -current.compute_next_token_loss(example, reduction=None)
 
-        tokens = hax.named(jnp.asarray(tokens), ("batch", "position"))
-        scores = np.asarray(replay_scores(model, tokens))
+        scores = np.asarray(replay_scores(model, jnp.asarray(tokens)))
 
     for row, (prompt, generated, served) in enumerate(zip(prompts, result.tokens, result.logprobs, strict=True)):
         positions = np.arange(len(prompt) - 1, len(prompt) + len(generated) - 1)

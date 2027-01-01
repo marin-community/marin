@@ -180,8 +180,9 @@ position, or recomputing it.
 Use `SnowballConfig.with_zero_kl_replay()` for both serving and teacher-forced
 scoring on the bounded TPUv4 fixture. Set `InferenceEngineConfig.logprob_mode`
 to `LogprobMode.POLICY` so temperature and top-p affect sampling only. Both
-paths use fixed projections, attention, RMSNorm and expert dispatch, with
-`highest` matmul precision in the transformer layers.
+paths use fixed projections, attention, RMSNorm and expert dispatch. The
+layer scans use `highest` precision for native matmuls. The fixed attention
+and projection kernels set their own dot precision.
 
 The fixture uses four data shards, four slots of 256 tokens, eight replicated
 128-token BF16 KV pages, and FP32 weights and activations. The regression

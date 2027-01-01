@@ -1593,8 +1593,11 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
 
 @pytest.mark.tpu
 @pytest.mark.skipif(
-    jax.default_backend() != "tpu" or "tpu v4" not in jax.devices()[0].device_kind.lower(),
-    reason="fixed-schedule dense projections require TPUv4",
+    jax.default_backend() != "tpu"
+    or jax.devices()[0].device_kind != "TPU v4"
+    or jax.device_count() not in (1, 4)
+    or jax.device_count() != jax.local_device_count(),
+    reason="fixed-schedule dense projections require one or four local TPUv4 devices",
 )
 @pytest.mark.parametrize("weight_dtype", [jnp.bool_, jnp.bfloat16, jnp.float32])
 def test_snowball_fixed_projection_scores_and_differentiates(weight_dtype):

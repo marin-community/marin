@@ -639,8 +639,11 @@ class SnowballAttention(eqx.Module):
                 position_ids=position_ids,
             )
             q_tail, k_tail = q[..., half:], k[..., half:]
-            q = jnp.concatenate([_partition_match(q_rot, q_tail), q_tail], axis=-1)
-            k = jnp.concatenate([_partition_match(k_rot, k_tail), k_tail], axis=-1)
+            if self.cfg.projection_implementation == _FIXED_SCHEDULE:
+                q_rot = _partition_match(q_rot, q_tail)
+                k_rot = _partition_match(k_rot, k_tail)
+            q = jnp.concatenate([q_rot, q_tail], axis=-1)
+            k = jnp.concatenate([k_rot, k_tail], axis=-1)
         return q * self.cfg.qk_mult, k, v
 
     def _project_output(self, x: jax.Array, attn_out: jax.Array, v: jax.Array) -> jax.Array:
@@ -860,6 +863,19 @@ def _validate_fixed_decode_layout(
         raise ValueError("Snowball fixed shared decode positions must be int32")
 
 
+def _fixed_suffix_positions(
+    lengths: jax.Array, offsets: jax.Array, used: jax.Array, positions: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """Map packed queries to their sequences and check their absolute positions."""
+    rows = jnp.arange(positions.shape[0], dtype=jnp.int32)
+    sequences = jnp.clip(
+        jnp.sum((rows[:, None] >= offsets[None, :-1]) & used[None, :], axis=1) - 1, 0, lengths.size - 1
+    )
+    # Each packed span ends at the corresponding sequence's newest cached token.
+    expected = lengths[sequences] - (offsets[sequences + 1] - rows)
+    return sequences, (positions >= 0) & (positions == expected)
+
+
 def _fixed_shared_attention_decode(
     q: jax.Array,
     cache: KvPageCache,
@@ -872,15 +888,12 @@ def _fixed_shared_attention_decode(
     """Run fixed shared attention over the bounded cached four-slot layout."""
     spec = _fixed_attention_spec(cfg, None if use_long else cfg.sliding_window)
     _validate_fixed_decode_layout(batch_info, pos_ids, q.shape[0], spec)
-    token_rows = jnp.arange(q.shape[0], dtype=jnp.int32)
-    starts = batch_info.cu_q_lens.array[:-1]
     used = jnp.arange(spec.max_num_seqs, dtype=jnp.int32) < batch_info.num_seqs
-    sequences = jnp.clip(
-        jnp.sum((token_rows[:, None] >= starts[None, :]) & used[None, :], axis=1) - 1, 0, spec.max_num_seqs - 1
+    sequences, position_valid = _fixed_suffix_positions(
+        batch_info.seq_lens.array, batch_info.cu_q_lens.array, used, pos_ids
     )
+    active = jnp.arange(q.shape[0], dtype=jnp.int32) < batch_info.num_new_tokens
     safe_positions = jnp.clip(pos_ids, 0, spec.max_kv_len - 1)
-    position_valid = (pos_ids >= 0) & (pos_ids < spec.max_kv_len)
-    active = token_rows < batch_info.num_new_tokens
     grid = jnp.zeros((spec.max_num_seqs, spec.max_kv_len, cfg.num_heads, cfg.inferred_head_dim), dtype=jnp.float32)
     valid = jnp.zeros((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.bool_)
     q_update = q[:, 0].astype(jnp.float32)
@@ -896,11 +909,6 @@ def _fixed_shared_attention_decode(
     write_positions = jnp.where(active & position_valid, pos_ids, spec.max_kv_len)
     grid = grid.at[sequences, write_positions].set(q_update, mode="drop", out_sharding=grid_sharding)
     valid = valid.at[sequences, write_positions].set(True, mode="drop")
-    counts = (
-        jnp.zeros((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.int32)
-        .at[sequences, write_positions]
-        .add(1, mode="drop")
-    )
     slots = batch_info.slot_ids.array
     pages = batch_info.page_indices.array
     needed = jnp.arange(spec.pages_per_seq)[None, :] * spec.page_size < batch_info.seq_lens.array[:, None]
@@ -932,8 +940,6 @@ def _fixed_shared_attention_decode(
         )
         & visible_pages_valid
         & jnp.all(~active | position_valid)
-        & jnp.all(~active | (pos_ids < batch_info.seq_lens.array[jnp.clip(sequences, 0, spec.max_num_seqs - 1)]))
-        & jnp.all(counts <= 1)
     )
     out = _fixed_grid_attention(grid, cache.kv_pages.array, safe_pages, valid, spec)
     out_sharding = NamedSharding(q_sharding.mesh, P(q_spec[0], q_spec[1], q_spec[2]))
