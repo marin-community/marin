@@ -108,7 +108,13 @@ def test_conversion_ships_only_the_relevant_tables_and_gold_contract(tmp_path) -
     assert task.labels == {"source_id": sqale2.SOURCE_ID, "schema_id": SCHEMA_ID, "difficulty": "simple"}
     assert task.tags == ("rlvr", "single-turn", "text-to-sql", "sql", "sqlite")
     resources = {resource.path for resource in task.resources.verifier}
-    assert resources == {"grade.py", "config.json", "schema.zlib", "reference/source-evidence.json"}
+    assert resources == {
+        "grade.py",
+        "config.json",
+        "schema.zlib",
+        "text_to_sql_scoring.py",
+        "reference/source-evidence.json",
+    }
     schema_resource = next(r for r in task.resources.verifier if r.path == "schema.zlib")
     shipped = json.loads(zlib.decompress(resource_bytes(schema_resource)))
     assert set(shipped["rows"]) == {"users"}
@@ -158,21 +164,28 @@ def test_grader_ignores_order_when_gold_has_no_top_level_order_by(tmp_path) -> N
     )
 
 
-def test_has_top_level_order_by_ignores_nested_clauses_and_literals() -> None:
-    assert sqale2.has_top_level_order_by("SELECT a FROM t ORDER BY a") is True
-    assert sqale2.has_top_level_order_by("WITH c AS (SELECT a FROM t ORDER BY a) SELECT a FROM c") is False
-    assert sqale2.has_top_level_order_by("SELECT 'order by' AS label FROM t") is False
+def test_nested_order_by_does_not_mark_the_outer_query_ordered(tmp_path) -> None:
+    root = tmp_path / "schemas"
+    _write_schema(root)
+    task = sqale2.convert(
+        _row(sql="WITH c AS (SELECT name FROM users ORDER BY name) SELECT name FROM c"), _context(root)
+    )
+
+    assert isinstance(task, TaskSpec)
+    assert grader_config(task)["order_significant"] is False
 
 
-def test_missing_schema_or_question_is_a_source_defect(tmp_path) -> None:
+def test_missing_schema_question_or_table_is_a_source_defect(tmp_path) -> None:
     root = tmp_path / "schemas"
     _write_schema(root)
 
     missing = sqale2.convert(_row(schema_id="schema_missing"), _context(root))
     question = sqale2.convert(_row(questions={"verbose": "   "}), _context(root))
+    table = sqale2.convert(_row(relevant_tables='["missing_table"]'), _context(root))
 
     assert isinstance(missing, ImportRejection) and missing.reason == "missing_schema"
     assert isinstance(question, ImportRejection) and question.reason == "missing_question"
+    assert isinstance(table, ImportRejection) and table.reason == "missing_schema_table"
 
 
 def test_license_receipt_records_both_mit_cards() -> None:

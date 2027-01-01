@@ -63,11 +63,8 @@ def test_license_receipt_quotes_the_readme_body_and_records_model_outputs() -> N
     check = check_license(receipt)
     assert (check.verdict, check.rule_id) == (LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE)
     assert receipt.model_generated_outputs is True
-    [evidence] = receipt.evidence
-    assert evidence.url == fineproofs_rl.README_URL
-    assert evidence.sha256 == fineproofs_rl.README_SHA256
-    assert evidence.license_ids == ["apache-2.0"]
-    assert "Apache 2.0" in evidence.quoted_lines[0]
+    assert receipt.license_ids == ("apache-2.0",)
+    assert "Apache 2.0" in check.quote
 
 
 def test_source_is_declared_runnable_judge_graded_without_controls() -> None:

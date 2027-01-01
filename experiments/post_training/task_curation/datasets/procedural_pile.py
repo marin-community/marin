@@ -8,10 +8,10 @@ solver or checked by a verifier (24,558,225 train / 248,013 test rows across 99 
 one test shard at the pinned revision). The card declares ``license: cc-by-4.0`` and the release's
 ``reasoning-core`` library is MIT-licensed.
 
-As directed by the source queue note, this declaration ingests a sized deterministic subset per
-family rather than all 24.8M rows: each row is kept when a SHA-256 of ``task`` and ``prompt`` is
-divisible by 250, which keeps about 1/250 of every family (roughly 98k tasks across all 55
-families) and is stable across reruns. Only the training shards are read.
+This declaration ingests a sized deterministic subset per family rather than all 24.8M rows:
+each row is kept when a SHA-256 of ``task`` and ``prompt`` is divisible by 250, which keeps about
+1/250 of every family (roughly 98k tasks across all 55 families) and is stable across reruns.
+Only the training shards are read.
 
 Each task carries the release's own prompt as the solver message; the release's own
 ``reasoning_core.score_answer`` decides the reward in the grader sandbox (the library is pinned in
@@ -62,7 +62,7 @@ PROCEDURAL_PILE_GRADER = Environment(requirements=("reasoning-core==0.5.1",))
 NOTES = (
     "TRAIN deterministic 1-in-250 hash subset of reasoning-core/procedural-pile @ 0e3216537b0c "
     "(99 train shards, all 55 task families; the 248,013-row test shard is not read), about 98k "
-    "tasks in place of all 24.8M rows, as the source queue directed. Card declares cc-by-4.0. The "
+    "tasks in place of all 24.8M rows. Card declares cc-by-4.0. The "
     "row's own prompt is the solver message and the release's MIT-licensed reasoning_core.score_answer "
     "scores the reply against its canonical answer in the grader sandbox; the answer is the golden "
     "control."
