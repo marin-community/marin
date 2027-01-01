@@ -42,6 +42,7 @@ from verifyit.grade import (
 from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
+    boxed_expressions,
     extract_boxed,
     final_math_claim,
     last_line,
@@ -691,6 +692,8 @@ def validate_math(spec: MathSpec) -> None:
     empty_output_policy(spec)
     if type(spec.allow_additive_constant) is not bool:
         raise InvalidTask("allow_additive_constant must be boolean")
+    if not isinstance(spec.reject_conflicting_boxes, bool):
+        raise InvalidTask("reject_conflicting_boxes must be boolean")
     if not isinstance(spec.profile, MathProfile) or not isinstance(spec.math_type, MathType):
         raise InvalidTask("unknown math parsing profile or math_type")
     if (
@@ -711,18 +714,27 @@ def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
     return _grade_extracted_math(spec, candidate, _parse)
 
 
-def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+def _grade_extracted_math(
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+) -> Reward:
     validate_math(spec)
     if threading.current_thread() is threading.main_thread():
-        return _grade_with_deadlines(spec, candidate, parse_candidate)
-    return _grade_in_child(spec, candidate, parse_candidate)
+        return _grade_with_deadlines(spec, candidate, parse_candidate, other_boxes)
+    return _grade_in_child(spec, candidate, parse_candidate, other_boxes)
 
 
-def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+def _grade_with_deadlines(
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
-        return _grade_math_candidate(spec, candidate, parse_candidate)
+        verdict = _grade_math_candidate(spec, candidate, parse_candidate)
+        if verdict.reward == 1.0:
+            for box in other_boxes:
+                if not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0:
+                    return scored(0.0, reason="conflicting_boxed_answers", expected=spec.expected)
+        return verdict
     except _ComparisonDeadline:
         # A reply SymPy cannot compare in time is not shown equal to the reference.
         return scored(
@@ -739,7 +751,9 @@ def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Calla
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
-def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+def _grade_in_child(
+    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_boxes: tuple[str, ...] = ()
+) -> Reward:
     """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
     A thread running SymPy cannot be stopped, so a child that misses
@@ -752,6 +766,7 @@ def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[s
             spec,
             candidate,
             parse_candidate,
+            other_boxes,
             timeout=GRADE_PROCESS_TIMEOUT,
             preload=(__name__, "math_verify"),
         )
@@ -955,6 +970,11 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
+    if spec.reject_conflicting_boxes and text.count(BOXED) > 1:
+        boxes = boxed_expressions(text)
+        final = boxes[-1]
+        alternatives = tuple(dict.fromkeys(box for box in boxes[:-1] if box != final))
+        return _grade_extracted_math(spec, final, _parse, alternatives)
     if spec.profile is MathProfile.RAW:
         return grade_math_candidate(spec, text)
     if BOXED in text:

@@ -179,6 +179,7 @@ class MathSpec:
     profile: MathProfile = MathProfile.ANCHORED
     allow_additive_constant: bool = False
     positive_symbols: tuple[str, ...] = field(default=(), kw_only=True)
+    reject_conflicting_boxes: bool = field(default=False, kw_only=True)
 
 
 SECH_ZERO_ERROR = 40.0
