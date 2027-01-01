@@ -66,10 +66,11 @@ def _image_workdir(reference: str) -> str:
 def resolve(instance_id: str) -> Published | None:
     """The first published tag for ``instance_id``, its manifest digest and image workdir, or ``None``."""
     for tag in IMAGE_TAGS:
-        reference = f"{RELEASE_IMAGE.format(instance=instance_id.lower())}:{tag}"
+        repository = RELEASE_IMAGE.format(instance=instance_id.lower())
+        reference = f"{repository}:{tag}"
         try:
             digest = resolve_image_digest(reference)
-            return Published(instance_id, tag, digest, _image_workdir(f"{reference}@{digest}"))
+            return Published(instance_id, tag, digest, _image_workdir(f"{repository}@{digest}"))
         except RuntimeError as error:
             if not any(marker in str(error) for marker in UNPUBLISHED):
                 raise

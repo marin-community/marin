@@ -281,7 +281,7 @@ def _verifier_resources(state: ConversionState) -> tuple[TaskResource, TaskResou
 
 
 def conversion_state(data: dict, workdir: str) -> ConversionState:
-    """Read the fields every later stage of the conversion needs from one released row."""
+    """Read one released row's fields with the checkout directory its published image declares."""
     language = LANGUAGE_TAG[str(data["language"])]
     return ConversionState(
         instance_id=str(data["instance_id"]),
