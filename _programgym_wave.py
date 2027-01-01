@@ -18,6 +18,7 @@ size and the egress cut, and the pod's own egress rule bounds what a machine rea
 import base64
 import functools
 import io
+import re
 import shutil
 
 import httpx
@@ -304,6 +305,20 @@ class RepositoryPackageFetcher:
             RemoteFile(relpath=f"tasks/{package.name}.tar.gz", open=partial(_package_archive_stream, package))
             for package in packages
         ]
+
+
+def _newest_catalog(results_prefix: str) -> str | None:
+    """The newest catalog snapshot under the results prefix, so a stage never resumes from a stale copy."""
+    prefix = results_prefix.rstrip("/")
+    fs, path = fsspec.core.url_to_fs(prefix, skip_instance_cache=True)
+    if not fs.exists(path):
+        return None
+    names = fs.ls(path, detail=False)
+    snapshots = sorted(name for name in names if re.search(r"/atlas_v2-\d+\.db$", name))
+    if snapshots:
+        return f"s3://{snapshots[-1]}" if prefix.startswith("s3://") else snapshots[-1]
+    plain = f"{prefix}/atlas_v2.db"
+    return plain if fs.exists(plain) else None
 
 
 def copy(uri: str, path: Path, *, upload: bool) -> None:
@@ -623,9 +638,10 @@ def main(
     local_db = local_dir / "atlas_v2.db"
     db_uri = f"{results_prefix.rstrip('/')}/atlas_v2.db"
     status_uri = f"{results_prefix.rstrip('/')}/status.json"
-    if StoragePath(db_uri).exists():
-        copy(db_uri, local_db, upload=False)
-        print(f"[wave] resumed catalog {db_uri} ({local_db.stat().st_size} bytes)", flush=True)
+    resume_uri = _newest_catalog(results_prefix)
+    if resume_uri is not None:
+        copy(resume_uri, local_db, upload=False)
+        print(f"[wave] resumed catalog {resume_uri} ({local_db.stat().st_size} bytes)", flush=True)
 
     raw = {SOURCE_ID: all_sources()[SOURCE_ID]}
     spec = convert_rl_data_source(raw[SOURCE_ID], spec_commit_sha=spec_commit_sha)
@@ -707,7 +723,14 @@ def main(
         print(f"[wave] FAILED {type(error).__name__}: {error}", flush=True)
         traceback.print_exc()
     state["updated_at"] = time.time()
+    db.close()
+    snapshot_uri = f"{results_prefix.rstrip('/')}/atlas_v2-{int(time.time())}.db"
+    copy(snapshot_uri, local_db, upload=True)
     copy(db_uri, local_db, upload=True)
+    print(
+        f"[wave] catalog snapshot {snapshot_uri} receipts={len(db.get_valid_receipts(SOURCE_ID))}",
+        flush=True,
+    )
     status = local_dir / "status.json"
     status.write_text(json.dumps(state, indent=2, sort_keys=True, default=str))
     copy(status_uri, status, upload=True)
