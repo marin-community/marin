@@ -65,6 +65,7 @@ from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache, StackedKvPageCache
 from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
+from levanter.layers.rms_norm import RmsNorm, RmsNormImplementation, rms_norm
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
 from levanter.sharding import partition_spec_of
@@ -150,7 +151,7 @@ _FUSED_APPEND_MAX_TOKENS = 32
 # June recipe: every _LONG_ATTENTION_INTERVAL-th layer and the last layer run full-causal attention.
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
-_QK_RMS_NORM_EPS = 1e-6  # q/k rms_norm uses the function default 1e-6, NOT layer_norm_eps
+_QK_RMS_NORM_EPS = 1e-6
 # June 67B qk_mult (YaRN mscale 1.3*(0.1*ln(65536/8192)+1)); used as the field default and the
 # from_hf_config fallback so the two never drift. Real grug_moe exports always carry qk_mult.
 _DEFAULT_QK_MULT = 1.5703274004183786
@@ -191,12 +192,6 @@ class GrugMoeHfConfig(HfConfig):
     """HF config class for the ``grug_moe`` model type (registered with ``AutoConfig``)."""
 
     model_type = GRUG_MOE_MODEL_TYPE
-
-
-def rms_norm(x: jax.Array, eps: float = _QK_RMS_NORM_EPS) -> jax.Array:
-    """Non-parametric RMS norm over the last dimension (used on Q/K, eps=1e-6)."""
-    variance = jnp.mean(jnp.square(x.astype(jnp.float32)), axis=-1, keepdims=True)
-    return (x * jax.lax.rsqrt(variance + eps)).astype(x.dtype)
 
 
 # --- Config ------------------------------------------------------------------------------------
@@ -277,6 +272,18 @@ class SnowballConfig(HFCompatConfig):
                 "pooled_transport_capacity_factor, which SnowballConfig does not set"
             )
         _ = self.inferred_head_dim
+
+    def init_norm(self) -> RmsNorm:
+        """Apply the learned scale in FP32 before rounding back to the activation dtype."""
+        return RmsNorm.init(
+            self.hidden_dim,
+            eps=self.layer_norm_eps,
+            use_weight=True,
+            use_bias=False,
+            storage_spec=P(None),
+            compute_spec=P(None),
+            reference_weight_dtype=jnp.float32,
+        )
 
     @property
     def Embed(self) -> Axis:
@@ -415,26 +422,6 @@ def sigmoid_fp32(x: jax.Array) -> jax.Array:
     return jax.nn.sigmoid(x.astype(jnp.float32)).astype(x.dtype)
 
 
-class RMSNorm(eqx.Module):
-    """Parametric RMS norm (eps = layer_norm_eps = 1e-5)."""
-
-    weight: jax.Array
-    eps: float = eqx.field(static=True)
-
-    @staticmethod
-    def init(dim: int, eps: float) -> "RMSNorm":
-        return RMSNorm(weight=jnp.ones((dim,), dtype=jnp.float32), eps=eps)
-
-    @named_call
-    def __call__(self, x: Float[Array, "... D"]) -> Float[Array, "... D"]:
-        weight = unshard(self.weight)
-        dtype = x.dtype
-        x = x.astype(jnp.float32)
-        variance = jnp.mean(jnp.square(x), axis=-1, keepdims=True)
-        normed = x * jax.lax.rsqrt(variance + self.eps)
-        return (normed * weight).astype(dtype)
-
-
 class GatedNorm(eqx.Module):
     """Learnable per-dimension gating (rank-128 low-rank gate on the RMS-normed input)."""
 
@@ -530,8 +517,8 @@ class SnowballAttention(eqx.Module):
         k = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_k), "... (m d) -> ... m d", d=head_dim)
         v = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_v), "... (m d) -> ... m d", d=head_dim)
 
-        q = rms_norm(q)
-        k = rms_norm(k)
+        q = rms_norm(q, _QK_RMS_NORM_EPS)
+        k = rms_norm(k, _QK_RMS_NORM_EPS)
         # Half-RoPE: rotary on the first half of head_dim only (second half is rope-free).
         if not disable_rope:
             half = head_dim // 2
@@ -811,10 +798,10 @@ class SnowballMoEMLP(eqx.Module):
 
 
 class SnowballBlock(eqx.Module):
-    rms_attn: RMSNorm
+    rms_attn: RmsNorm
     attn_gated_norm: GatedNorm
     attn: SnowballAttention
-    rms_mlp: RMSNorm
+    rms_mlp: RmsNorm
     mlp_gated_norm: GatedNorm
     mlp: SnowballMoEMLP
     shared: DenseMLP
@@ -827,12 +814,12 @@ class SnowballBlock(eqx.Module):
     def init(cfg: SnowballConfig, *, key: PRNGKeyArray) -> "SnowballBlock":
         attn_key, mlp_key, shared_key, gn_attn_key, gn_mlp_key = random.split(key, 5)
         return SnowballBlock(
-            rms_attn=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
+            rms_attn=cfg.init_norm(),
             attn_gated_norm=GatedNorm.init(
                 cfg.hidden_dim, cfg.initializer_std, key=gn_attn_key, fp32_activations=cfg.fp32_activations
             ),
             attn=SnowballAttention.init(cfg, key=attn_key),
-            rms_mlp=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
+            rms_mlp=cfg.init_norm(),
             mlp_gated_norm=GatedNorm.init(
                 cfg.hidden_dim, cfg.initializer_std, key=gn_mlp_key, fp32_activations=cfg.fp32_activations
             ),
@@ -933,11 +920,11 @@ def num_long_attention_layers(num_layers: int) -> int:
 
 class SnowballTransformer(eqx.Module):
     token_embed: jax.Array
-    embed_norm: RMSNorm
+    embed_norm: RmsNorm
     embed_gated_norm: GatedNorm
     output_proj: jax.Array
     blocks: tuple[SnowballBlock, ...]
-    final_norm: RMSNorm
+    final_norm: RmsNorm
     final_gated_norm: GatedNorm
     config: SnowballConfig = eqx.field(static=True)
 
@@ -949,13 +936,13 @@ class SnowballTransformer(eqx.Module):
         blocks = tuple(SnowballBlock.init(cfg, key=block_keys[i]) for i in range(cfg.num_layers))
         return SnowballTransformer(
             token_embed=token_embed,
-            embed_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
+            embed_norm=cfg.init_norm(),
             embed_gated_norm=GatedNorm.init(
                 cfg.hidden_dim, cfg.initializer_std, key=embed_gn_key, fp32_activations=cfg.fp32_activations
             ),
             output_proj=output_proj,
             blocks=blocks,
-            final_norm=RMSNorm.init(cfg.hidden_dim, cfg.layer_norm_eps),
+            final_norm=cfg.init_norm(),
             final_gated_norm=GatedNorm.init(
                 cfg.hidden_dim, cfg.initializer_std, key=final_gn_key, fp32_activations=cfg.fp32_activations
             ),
@@ -985,6 +972,8 @@ class SnowballTransformer(eqx.Module):
         collect_counts: bool = False,
         replay: tuple[Array, Array] | None = None,
     ) -> MoeForwardOutput:
+        if self.embed_norm.implementation == "batch_invariant_pallas_tpu" and _context_axis() is not None:
+            raise ValueError("Batch-invariant TPU RMSNorm requires an unsharded context axis")
         cfg = self.config
         if mask is None:
             mask = AttentionMask.causal()
@@ -1076,6 +1065,22 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         """Keep routed gate and up weights in the grouped inference layout."""
         blocks = tuple(block.with_packed_experts() for block in self.transformer.blocks)
         return eqx.tree_at(lambda model: model.transformer.blocks, self, blocks)
+
+    def with_rmsnorm(self, implementation: RmsNormImplementation) -> "SnowballLMHeadModel":
+        """Select weighted RMSNorm for both the learner and paged decode.
+
+        The default ``reference`` uses JAX. Both batch-invariant implementations
+        require a hidden width divisible by 128. The Pallas TPU implementation
+        also requires an unsharded context axis.
+        """
+        transformer = jax.tree.map(
+            lambda layer: (
+                dataclasses.replace(layer, implementation=implementation) if isinstance(layer, RmsNorm) else layer
+            ),
+            self.transformer,
+            is_leaf=lambda layer: isinstance(layer, RmsNorm),
+        )
+        return dataclasses.replace(self, transformer=transformer)
 
     def with_unrolled_decode(self) -> "SnowballLMHeadModel":
         """Return a model that unrolls its layer loop during token decode."""
