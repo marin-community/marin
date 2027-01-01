@@ -133,6 +133,7 @@ def release(
     upstream_url: str | None = None,
     filter_reason: ReductionReason | None = None,
     manifest_subset_rows: int | None = None,
+    intended_use: IntendedUse = IntendedUse.TRAIN,
 ):
     validate_population(source_id, rows=rows, upstream_rows=upstream_rows, filter_reason=filter_reason)
     if manifest_subset_rows is not None and manifest_subset_rows <= 0:
@@ -149,7 +150,7 @@ def release(
         repo=repo,
         revision=revision,
         expected_rows=rows,
-        intended_use=IntendedUse.TRAIN,
+        intended_use=intended_use,
     )
     info = SourceInfo(
         origin=origin,

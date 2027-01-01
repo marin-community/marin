@@ -3,13 +3,18 @@
 
 """Convert task-curation declarations from the current checkout into Atlas v2 specs."""
 
+import hashlib
 import inspect
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import fsspec
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseReceipt
+from finestore.rl.licenses import LicenseEvidence as FinestoreLicenseEvidence
 from taskcompendium.pipeline.fingerprints import callable_identity, callable_module
 
 from experiments.post_training.atlas_v2.models import (
@@ -71,13 +76,36 @@ def _infer_host(url: str | None) -> UpstreamHost:
     return UpstreamHost.URL
 
 
-def _infer_source_format(decl: dict[str, Any], task_format: str | None) -> SourceFormat:
+_DECLARED_FORMATS = {
+    "parquet": SourceFormat.PARQUET,
+    "jsonl": SourceFormat.JSONL,
+    "json": SourceFormat.JSONL,
+    "csv": SourceFormat.CSV,
+    "xml": SourceFormat.XML,
+    "generated": SourceFormat.GENERATED,
+    "harbor": SourceFormat.HARBOR,
+}
+
+
+def _infer_source_format(
+    decl: dict[str, Any], task_format: str | None, declared_source: Any | None = None
+) -> SourceFormat:
+    """Read the format the declaration's own source object states, then fall back to the row files.
+
+    ``HfSource``/``UrlSource``/``HarborRepoSource`` each carry the ``SourceFormat`` their recipe reads,
+    and only that value describes the archived bytes: a CSV release, a wheel whose rows the recipe's
+    ``read`` yields, or a set of Harbor package archives. Guessing parquet from the task format
+    mislabels every non-parquet release.
+    """
+    declared = getattr(getattr(declared_source, "format", None), "value", None)
+    if isinstance(declared, str) and declared in _DECLARED_FORMATS:
+        return _DECLARED_FORMATS[declared]
     if task_format and task_format.lower() == "harbor":
         return SourceFormat.HARBOR
     pipeline = decl.get("pipeline")
     if isinstance(pipeline, dict):
         files = pipeline.get("files") or []
-        if any(str(f).endswith(".jsonl") for f in files):
+        if any(str(f).endswith((".jsonl", ".json")) for f in files):
             return SourceFormat.JSONL
     return SourceFormat.PARQUET
 
@@ -127,6 +155,22 @@ def declared_source_tags(source: RlDataSource[Any]) -> tuple[str, ...]:
     return tuple(source.declaration.tags)
 
 
+def _declared_source_type(decl: dict[str, Any], intended_use: str) -> SourceType:
+    """Resolve the declaration's canonical type the way the served catalog does."""
+    declared = str(decl.get("type") or "").strip().lower()
+    family = str(decl.get("family") or "").strip().lower()
+    use = intended_use.strip().lower()
+    if declared == "sft" or family == "sft":
+        return SourceType.SFT
+    if declared == "eval" or use == "eval":
+        return SourceType.EVAL
+    if declared in {"alignment", "rlhf"}:
+        return SourceType.RLHF
+    if declared in {"rlvr", "agentic", ""}:
+        return SourceType.RLVR
+    raise ValueError(f"{decl.get('id')}: unrecognized declared source type {declared!r}")
+
+
 def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -> RLSource:
     """Bind one declaration to the code and grader configuration in this checkout."""
     decl = source.declaration.model_dump(mode="json")
@@ -158,6 +202,9 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     grader_config: dict[str, Any] = {"family": decl.get("family"), "turns": decl.get("turns")}
     if isinstance(source.config, CurationRecipe):
         recipe = source.config
+        declared_files = [str(name) for name in recipe.source.files]
+        declared_files.extend(str(name) for extra in (recipe.inputs or {}).values() for name in extra.files)
+        converter_config["files"] = sorted(dict.fromkeys(declared_files))
         converter_config["callable"] = callable_identity(recipe.convert)
         converter_module = sys.modules[callable_module(recipe.convert)]
         converter_config["module_sha256"] = sha256_bytes(Path(inspect.getfile(converter_module)).read_bytes())
@@ -178,7 +225,7 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
             }
     converter = ConverterSpec(
         name=converter_name,
-        source_format=_infer_source_format(decl, task_format),
+        source_format=_infer_source_format(decl, task_format, getattr(source.config, "source", None)),
         version=converter_version,
         config=converter_config,
     )
@@ -218,21 +265,83 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
 
 
 class DeclarationLicenseFetcher:
-    """Read each source's pinned curation receipt without inferring grants from tags."""
+    """Read each source's pinned curation receipt without inferring grants from tags.
+
+    A declaration that states no receipt has its license established at ingest time from the card
+    the source pins, the way every receipt-bearing declaration records it: the card's own
+    ``license:`` line is quoted with the card's SHA-256. A card that states no license stays
+    unresolved rather than being guessed.
+    """
 
     def __init__(self, sources: Mapping[str, RlDataSource[Any]]) -> None:
         self._sources = sources
 
     def fetch(self, upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence:
         receipt = self._sources[source_id].info.license_receipt
-        if receipt is None or (receipt.dataset_id, receipt.revision) != (upstream.repo, upstream.revision):
-            return LicenseEvidence((), None, requires_receipt=True)
+        # A receipt is pinned per source_id at one upstream revision. A GitHub tarball declaration
+        # names the archive as its upstream repo, so the receipt's revision appears in that name
+        # instead of equalling the pin digest; both forms record the same source at the same pin.
+        if receipt is None or (
+            receipt.source_id != source_id
+            or (receipt.revision != upstream.revision and receipt.revision not in upstream.repo)
+        ):
+            return card_license_evidence(upstream, source_id=source_id) or LicenseEvidence(
+                (), None, requires_receipt=True
+            )
         return LicenseEvidence(
             receipt.license_ids,
             receipt.evidence[0].url if receipt.evidence else None,
             pinned_receipt=receipt,
             requires_receipt=True,
         )
+
+
+def _card_license_line(text: str) -> str | None:
+    """The dataset card's declared license line, or None when the card states none."""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("license:"):
+            return stripped
+    return None
+
+
+def card_license_evidence(upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence | None:
+    """Build a receipt from the source's own pinned card; None when it declares no license."""
+    if upstream.host is not UpstreamHost.HF:
+        return None
+    url = f"https://huggingface.co/datasets/{upstream.repo}/resolve/{upstream.revision}/README.md"
+    with fsspec.open(url, "rb").open() as reader:
+        body = reader.read()
+    line = _card_license_line(body.decode("utf-8", errors="replace"))
+    if line is None:
+        return None
+    license_id = line.split(":", 1)[1].strip().split()[0].lower()
+    if not license_id:
+        return None
+    receipt = LicenseReceipt(
+        source_id=source_id,
+        dataset_id=upstream.repo,
+        revision=upstream.revision,
+        resolved_at=datetime.now(UTC).isoformat(),
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            FinestoreLicenseEvidence(
+                url=url,
+                kind="readme_license",
+                sha256=hashlib.sha256(body).hexdigest(),
+                license_ids=[license_id],
+                quoted_lines=[line],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    return LicenseEvidence(
+        receipt.license_ids,
+        url,
+        pinned_receipt=receipt,
+        requires_receipt=True,
+    )
 
 
 def license_ids_from_tags(tags: Sequence[object]) -> tuple[str, ...]:

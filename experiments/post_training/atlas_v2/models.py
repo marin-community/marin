@@ -74,6 +74,16 @@ class SourceFormat(StrEnum):
     JSONL = "jsonl"
     PARQUET = "parquet"
     HARBOR = "harbor"
+    CSV = "csv"
+    XML = "xml"
+    GENERATED = "generated"
+
+
+class SourceType(StrEnum):
+    RLVR = "RLVR"
+    SFT = "SFT"
+    EVAL = "EVAL"
+    RLHF = "RLHF"
 
 
 class SourceType(StrEnum):
