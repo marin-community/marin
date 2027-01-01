@@ -4,6 +4,7 @@
 """SQLite grading preserves order policy and distinguishes unavailable reference runs."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -93,3 +94,38 @@ def test_candidate_runs_on_a_fresh_database_copy(grader, monkeypatch, tmp_path):
 def test_database_setup_failure_produces_no_verdict(grader):
     with pytest.raises(grader.ReferenceExecutionError):
         grader.preprocess_database((None, True, False), "test", None, None)
+
+
+def test_default_grader_preserves_distinct_in_candidate(grader, monkeypatch, tmp_path):
+    expected = [(1,), (1,), (2,)]
+    gold_sql = ["SELECT value FROM sample;"]
+    candidate_sql = ["SELECT DISTINCT value FROM sample;"]
+
+    def execute(queries, *args):
+        return ([(1,), (2,)] if "DISTINCT" in queries[0] else expected), False, False
+
+    def evaluate(data, args, logger):
+        if args.mode == "gold":
+            return {"status": "success"}
+        evaluator = grader.single_instance_eval_sqlite
+        namespace = {"ex_base": evaluator.ex_base}
+        exec(evaluator.TEST_CASE_DEFAULT, namespace)
+        try:
+            namespace["test_case"](candidate_sql, gold_sql, "sample", None, {})
+        except AssertionError:
+            return {"status": "failed"}
+        return {"status": "success"}
+
+    (tmp_path / "sample_template.sqlite").write_bytes(b"fixture")
+    metadata = tmp_path / "meta.json"
+    metadata.write_text(json.dumps({"db_id": "sample", "instance_id": "one"}))
+    solution = tmp_path / "solution.sql"
+    solution.write_text(candidate_sql[0])
+    reward = tmp_path / "reward.txt"
+    monkeypatch.setattr(grader, "REWARD_PATH", reward)
+    monkeypatch.setattr(grader, "SOLUTION_PATH", solution)
+    monkeypatch.setattr(grader, "DATABASE_ROOT", tmp_path)
+    monkeypatch.setattr(grader.single_instance_eval_sqlite, "evaluate_instance", evaluate, raising=False)
+    monkeypatch.setattr(grader.sqlite_test_utils, "execute_queries", execute)
+    grader.main(metadata)
+    assert reward.read_text() == "0.0\n"

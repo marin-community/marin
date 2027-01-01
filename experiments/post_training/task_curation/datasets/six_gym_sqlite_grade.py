@@ -23,6 +23,10 @@ SOLUTION_PATH = Path("/workspace/solution.sql")
 DATABASE_ROOT = Path("/opt/databases")
 DATABASE_PATH_VARIABLE = "EPHEMERAL_DB_PATH"
 REFERENCE_UNAVAILABLE = "SQLite reference execution is unavailable"
+DEFAULT_RESULT_TEST = """
+def test_case(pred_sqls, sol_sqls, db_path, conn, conditions):
+    assert ex_base(pred_sqls, sol_sqls, db_path, conn, conditions) == 1
+"""
 DATABASE_FAILURES = (
     "unable to open database file",
     "disk i/o error",
@@ -95,13 +99,13 @@ def grade_submission(data, template: Path) -> bool:
             os.environ[DATABASE_PATH_VARIABLE] = prior
 
 
-def main() -> None:
+def main(metadata: Path = Path("/tests/meta.json")) -> None:
     REWARD_PATH.parent.mkdir(parents=True, exist_ok=True)
     REWARD_PATH.unlink(missing_ok=True)
     if not SOLUTION_PATH.is_file() or not (solution := SOLUTION_PATH.read_text(encoding="utf-8").strip()):
         REWARD_PATH.write_text("0.0\n", encoding="utf-8")
         return
-    meta = json.loads(Path("/tests/meta.json").read_text(encoding="utf-8"))
+    meta = json.loads(metadata.read_text(encoding="utf-8"))
     db_id = str(meta["db_id"])
     template = DATABASE_ROOT / f"{db_id}_template.sqlite"
     data = {
@@ -113,6 +117,7 @@ def main() -> None:
     # Each verifier process grades one submission. The evaluator binds the comparator in its test scope.
     single_instance_eval_sqlite.ex_base = compare_query_results
     single_instance_eval_sqlite.run_preprocessing = preprocess_database
+    single_instance_eval_sqlite.TEST_CASE_DEFAULT = DEFAULT_RESULT_TEST
     passed = grade_submission(data, template)
     REWARD_PATH.write_text("1.0\n" if passed else "0.0\n", encoding="utf-8")
 
