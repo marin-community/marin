@@ -4,6 +4,8 @@
 """``scan_layers``: the AttnRes layer stack as a ``jax.lax.scan`` over layer units computes the unrolled loop's
 loss, gradients and AttnRes gate logs."""
 
+from functools import cache
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -14,13 +16,16 @@ import experiments.grug.fast_track.test_kda_local as t
 from experiments.grug.fast_track.testing import cpu_case_pool, fast_cpu_compile
 
 
-# The scan variants share unrolled and float64 references. Define the JIT once per worker.
-@eqx.filter_jit
 @eqx.filter_value_and_grad(has_aux=True)
 def _loss_and_grad(model, tokens, dtype):
     loss, metrics = model.next_token_loss(tokens, jnp.ones(tokens.shape, dtype), return_router_metrics=True)
     # Only the AttnRes gate weights enter the comparisons.
     return loss, {k: v for k, v in metrics.items() if k.startswith("train/attn_res/w_g")}
+
+
+# Compile the full scan and its gradient together. The CPU reference loop
+# reuses the compiled attention and MLP branches across layers.
+_compiled_loss_and_grad = eqx.filter_jit(_loss_and_grad)
 
 
 def _loss_grads_metrics(dtype=jnp.float32, **overrides):
@@ -30,7 +35,9 @@ def _loss_grads_metrics(dtype=jnp.float32, **overrides):
         tokens = jax.random.randint(jax.random.PRNGKey(1), (2, t._SEQ), 0, t._VOCAB)
 
         with jax.set_mesh(mesh), fast_cpu_compile():
-            (loss, metrics), grads = _loss_and_grad(model, tokens, dtype)
+            unrolled_cpu = jax.default_backend() == "cpu" and not model.config.scan_layers
+            compute = _loss_and_grad if unrolled_cpu else _compiled_loss_and_grad
+            (loss, metrics), grads = compute(model, tokens, dtype)
         return float(loss), [np.asarray(g) for g in _per_layer_leaves(grads)], jax.tree.map(np.asarray, metrics)
 
 
@@ -61,10 +68,20 @@ def loss_grads_metrics(request):
 
     worker = cpu_case_pool(request.session)
 
-    def compute(dtype=jnp.float32, **overrides):
+    def compute(dtype, **overrides):
         return worker.submit(_loss_grads_metrics, dtype, **overrides).result()
 
-    return compute
+    # The two phases use identical unrolled references. The 24-layer
+    # variants also share a float64 reference. Each scan under test still
+    # runs on every call, and the references live only for this session.
+    reference = cache(compute)
+
+    def evaluate(dtype=jnp.float32, **overrides):
+        if dtype == jnp.float64 or not overrides.get("scan_layers", False):
+            return reference(dtype, **overrides)
+        return compute(dtype, **overrides)
+
+    return evaluate
 
 
 # Keep the two phases adjacent so the same worker can reuse both unrolled references.
@@ -91,7 +108,7 @@ def loss_grads_metrics(request):
         ),
     ],
 )
-@pytest.mark.timeout(240)  # three compiles per case: float32 unrolled and scanned, float64 unrolled
+@pytest.mark.timeout(240)
 def test_scanned_layers_match_the_unrolled_loop(overrides, two_phase, loss_grads_metrics):
     loss, grads, metrics = loss_grads_metrics(**overrides)
     scan_loss, scan_grads, scan_metrics = loss_grads_metrics(scan_layers=True, attn_res_two_phase=two_phase, **overrides)
