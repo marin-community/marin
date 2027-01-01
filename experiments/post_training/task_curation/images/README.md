@@ -57,7 +57,8 @@ build records, so grading needs neither the network nor Lake.
 the curriculum-easy (TaskTrove) hidden tests import: torch, tensorflow, pyarrow,
 boto3, vcrpy, shapely and pytest-asyncio. Only
 `tasktrove-curriculum_easy` uses it, and it runs in the Zephyr worker like
-`GRADER_PACKAGES`.
+`GRADER_PACKAGES`. Its `exclude_newer_package` mapping allows the patched PyArrow
+wheel while preserving the shared upload-date cutoff for every other package.
 
 A `dockerfile` fragment is self-contained: it downloads what it installs inside
 its own `RUN` steps, so the build context carries only the lock, the placed
@@ -110,21 +111,20 @@ campaign uses; it writes the artifacts there. For a local build with a CoreWeave
 
 An environment's identity is the SHA-256 of its `requirements`, `apt`, `files`
 (each path with its archive's URL, SHA-256 and member), `env`, the `dockerfile`
-fragment's bytes, the `uv` upload-date cutoff `EXCLUDE_NEWER`, Python 3.12, the
-platform `linux/amd64`, the digest-pinned base image, the path, mode and
-content digest of every `verifyit` file (skipping `__pycache__`), and its
-placement. The repository is not part of the
-identity. The build:
+fragment's bytes, the recipe's `uv` upload-date cutoff and any package-specific
+overrides, Python 3.12, the platform `linux/amd64`, the digest-pinned base image,
+the path, mode and content digest of every `verifyit` file (skipping `__pycache__`),
+and its placement. The repository is not part of the identity. The build:
 
 1. refuses a `dockerfile` or `verifyit` file that git does not track, and an
    executable `verifyit` file, because a workspace bundle has neither and would
    compute another identity;
 2. compiles `requirements` with `uv pip compile --generate-hashes
-   --exclude-newer <EXCLUDE_NEWER> --python-version 3.12 --python-platform
-   x86_64-unknown-linux-gnu`, so transitive packages resolve to the newest
-   release before the cutoff and two builds of one identity produce one lock,
-   and downloads each `files` archive, verifies its SHA-256 and extracts the member
-   under `files/<path>` in the build context;
+   --exclude-newer <cutoff> --python-version 3.12 --python-platform
+   x86_64-unknown-linux-gnu`. The cutoff defaults to `EXCLUDE_NEWER`. Each
+   `exclude_newer_package` entry adds `--exclude-newer-package=<package>=<date>`
+   for that package alone. The build also downloads each `files` archive, verifies
+   its SHA-256 and extracts the member under `files/<path>` in the build context;
 3. for an environment placed in a built image, generates a Dockerfile from the
    pinned `iris-task` base that runs `apt-get install` of `apt`, `COPY files/ /`,
    one `ENV` line per `env` entry, the `dockerfile` fragment's lines and `uv pip
