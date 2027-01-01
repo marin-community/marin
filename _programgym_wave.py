@@ -247,10 +247,14 @@ class RepositoryPackageFetcher:
         restored = 0
         for index, (name, entries) in enumerate(sorted(groups.items()), start=1):
             directory = root / name
-            marker = f"{cache}/{name}/{COMPLETE_MARKER}" if cache is not None else None
+            # The marker lives beside the package, never inside it: the archive is a tar of the directory.
+            marker = f"{cache}/{COMPLETE_MARKERS}/{name}" if cache is not None else None
             if fs is not None and fs.exists(marker):
                 for remote in fs.find(f"{cache}/{name}"):
-                    target = directory / remote.split(f"{cache}/{name}/", 1)[1]
+                    relative = remote.split(f"{cache}/{name}/", 1)[1]
+                    if relative.rsplit("/", 1)[-1] == COMPLETE_MARKER:
+                        continue
+                    target = directory / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with fs.open(remote, "rb") as source, target.open("wb") as sink:
                         shutil.copyfileobj(source, sink)
