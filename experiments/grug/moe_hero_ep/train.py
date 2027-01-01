@@ -40,7 +40,7 @@ from levanter.data.dataset import AsyncDataset
 from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.eval import TaggedEvaluator, eval_model
 from levanter.grug._moe.ep_ragged_all_to_all import RAGGED_REQUIRED_XLA_FLAGS
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
@@ -53,6 +53,7 @@ from levanter.grug.grug_moe import (
     MoeImplementation,
 )
 from levanter.grug.sharding import _axis_names, compact_grug_mesh
+from levanter.layers.stacked import ArrayStacked
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.schedule import BatchSchedule
 from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
@@ -517,7 +518,7 @@ def build_train_dataset(
     max_seq_len: int,
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
-) -> MixtureDataset[GrugLmExample]:
+) -> MixtureDataset[LmExample]:
     return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
 
 
@@ -535,7 +536,7 @@ def _make_synthetic_batch(
     vocab_size: int,
     seed: int,
     mesh: Mesh,
-) -> GrugLmExample:
+) -> LmExample:
     """Build one deterministic batch directly on the global batch sharding."""
     sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
@@ -563,15 +564,15 @@ def _make_synthetic_batch(
     shape = (batch_size, max_seq_len)
     tokens = jax.make_array_from_callback(shape, sharding, tokens_for_slice)
     loss_weight = jax.make_array_from_callback(shape, sharding, loss_weight_for_slice)
-    return GrugLmExample(tokens=tokens, loss_weight=loss_weight)
+    return LmExample(tokens=tokens, loss_weight=loss_weight)
 
 
 def build_train_loader(
-    dataset: AsyncDataset[GrugLmExample],
+    dataset: AsyncDataset[LmExample],
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
-) -> DataLoader[GrugLmExample]:
+) -> DataLoader[LmExample]:
     # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
@@ -699,9 +700,9 @@ def build_tagged_evaluator(
     eval_cfg: GrugEvalConfig,
     mp: jmp.Policy,
     model_transform: Callable[[Transformer], Transformer] | None = None,
-) -> TaggedEvaluator[GrugLmExample, Transformer] | None:
+) -> TaggedEvaluator[LmExample, Transformer] | None:
     pos = Axis("position", max_seq_len if eval_cfg.max_seq_len is None else eval_cfg.max_seq_len)
-    tagged_eval_sets = data_config.raw_tagged_eval_sets(pos)
+    tagged_eval_sets = data_config.tagged_eval_sets(pos)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None
@@ -717,8 +718,8 @@ def build_tagged_evaluator(
     eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
-    def eval_loss_fn(model: Transformer, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
-        # Evaluate at the compute dtype, as the train step does at `mp.cast_to_compute(params)`.
+    def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
+        # Evaluate at the compute dtype, as the train step does (see `_cast_to_compute_except_layer_stacks`).
         # Parameters are stored float32, and `gpu_fa4_cute` accepts only bf16/fp16, so without this
         # every eval raises `TypeError: ... supports only bf16/fp16, got float32` on Blackwell. The
         # reference attention path takes float32, which hid this on H100.
@@ -1075,7 +1076,7 @@ def _drop_metrics(
     }
 
 
-def balance_attention_rows(batch: GrugLmExample) -> GrugLmExample:
+def balance_attention_rows(batch: LmExample) -> LmExample:
     """Permute the global batch's rows so every batch shard gets a similar share of attention work.
 
     With packed documents a row's attention cost (query-key pairs inside a document, padding excluded)
@@ -1120,16 +1121,25 @@ def balance_attention_rows(batch: GrugLmExample) -> GrugLmExample:
         return jax.sharding.reshard(gathered, jax.typeof(x).sharding.spec)
 
     # The model reads only the q segment ids, so gather them once and reuse them for kv.
-    return GrugLmExample(
+    return LmExample(
         tokens=permute(batch.tokens),
         loss_weight=permute(batch.loss_weight),
         attn_mask=batch.attn_mask.with_segment_ids(permute(q_segment_ids)),
     )
 
 
+def _cast_to_compute_except_layer_stacks(mp: jmp.Policy, model: Transformer) -> Transformer:
+    """The layer scan casts the layer stacks itself, one layer at a time."""
+    return jax.tree.map(
+        lambda x: x if isinstance(x, ArrayStacked) else mp.cast_to_compute(x),
+        model,
+        is_leaf=lambda x: isinstance(x, ArrayStacked),
+    )
+
+
 def _loss_and_grads(params, batch, mp: jmp.Policy, z_loss: float | None):
     def loss_fn(model):
-        compute_params = mp.cast_to_compute(model)
+        compute_params = _cast_to_compute_except_layer_stacks(mp, model)
         return compute_params.next_token_loss(
             batch.tokens,
             batch.loss_weight,

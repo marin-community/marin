@@ -13,7 +13,8 @@ from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.layers.attention import AttentionMask
-from levanter.models.lm_model import LmExample
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel, SnowballMoEMLP
 from levanter.testing.devices import use_test_devices
 
@@ -227,7 +228,7 @@ def test_training_forward_keeps_padding_out_of_lossy_expert_capacity():
 
         # The training drop metric counts only real tokens' assignments, and padding is not a drop.
         def drop_fraction(attn_mask):
-            example = LmExample(tokens=ids, loss_weight=hax.ones(axes), attn_mask=attn_mask)
+            example = LmExample(ids.array, jnp.ones(ids.array.shape), grug_attention_mask_from_named(attn_mask))
             metrics = eqx.filter_jit(lambda m: m.next_token_loss_and_metrics(example)[1])(lossy)
             return float(metrics["moe/dropped_assignment_fraction"])
 
