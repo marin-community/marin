@@ -154,13 +154,13 @@ class IrisVllmLaunch:
 
 
 def _allocate_rendezvous(host: str) -> VllmRendezvous:
-    """Bind two ephemeral TCP sockets simultaneously to pick distinct free ports."""
+    """Bind two ephemeral loopback TCP sockets simultaneously to pick distinct free ports."""
     with (
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as master_sock,
         socket.socket(socket.AF_INET, socket.SOCK_STREAM) as dp_rpc_sock,
     ):
-        master_sock.bind(("0.0.0.0", 0))
-        dp_rpc_sock.bind(("0.0.0.0", 0))
+        master_sock.bind(("127.0.0.1", 0))
+        dp_rpc_sock.bind(("127.0.0.1", 0))
         return VllmRendezvous(
             host=host,
             master_port=int(master_sock.getsockname()[1]),
