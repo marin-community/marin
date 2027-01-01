@@ -38,6 +38,8 @@ class TaskSetLock(BaseModel):
     sources: dict[str, SourcePin] = {}
     held_out: dict[str, str] = {}
     skip_lists: tuple[str, ...] = ()
+    # Eval item table and matcher of a decontaminated selection.
+    decontamination: str | None = None
     rows: dict[str, NonNegativeInt] = {}
 
 
