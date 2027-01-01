@@ -71,6 +71,7 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
         request = reconstruct_launch_job_request(job, workdir_files={})
         constraints = [Constraint.from_proto(c) for c in request.constraints]
         shape = routing_constraints(strip_cluster_constraints(constraints))
+        gate = peer_availability_gate(request.resources.device, request.replicas)
         candidates.append(
             QueuedCandidate(
                 job_id=handle.job_id,
@@ -82,7 +83,8 @@ def build_queued_candidates(tx: Tx, *, budget_context: BudgetContext | None = No
                 ),
                 submitted_at_ms=job.submitted_at_ms.epoch_ms() if job.submitted_at_ms is not None else 0,
                 shape_constraints=shape,
-                availability_gate=peer_availability_gate(request.resources.device, request.replicas),
+                availability_gate=gate,
+                cpu_millicores=request.resources.cpu_millicores * max(1, request.replicas) if gate else 0,
             )
         )
     candidates.sort(key=lambda c: (priority_band_rank(c.priority_band), c.submitted_at_ms))

@@ -25,7 +25,7 @@ from iris.jax.init import initialize_jax
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from levanter.callbacks.profiler import ProfileOptionsConfig, ProfilerConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.pipeline import reshape_batch_into_microbatches
 from levanter.utils.flop_utils import lm_flops_per_token
 
@@ -246,7 +246,7 @@ def _run_grug_local(config: GrugPipelineTrainConfig) -> None:
         host_tokens = np.broadcast_to(token_row, (config.batch_size, config.seq_len)).copy()
         host_loss_weight = np.ones((config.batch_size, config.seq_len), dtype=np.float32)
         host_loss_weight[:, -1] = 0
-        batch = GrugLmExample(
+        batch = LmExample(
             tokens=jax.device_put(host_tokens, batch_sharding),
             loss_weight=jax.device_put(host_loss_weight, batch_sharding),
         )
