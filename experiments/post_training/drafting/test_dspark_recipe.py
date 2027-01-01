@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 
 import draccus
+import pytest
 from marin.execution.lazy import artifact_identity
 
 from experiments.post_training.drafting import dspark_sft, mochi
@@ -39,6 +40,13 @@ def test_recipe_taps_default_to_the_family_and_accept_an_override(tmp_path):
     five, _ = dspark_sft._resolve_recipe(_mochi_recipe(tmp_path, feature_taps=[2, 12, 24, 36, 45]), None, str(tmp_path))
     # The final layer stays the distillation target after the chosen feature taps.
     assert five.training_recipe().extraction_taps == (2, 12, 24, 36, 45, 48)
+
+
+def test_an_empty_tap_list_is_rejected_rather_than_replaced_by_the_defaults(tmp_path):
+    recipe, _ = dspark_sft._resolve_recipe(_mochi_recipe(tmp_path, feature_taps=[]), None, str(tmp_path))
+
+    with pytest.raises(ValueError):
+        recipe.training_recipe()
 
 
 def test_a_json_recipe_on_the_50m_mix_reuses_the_preset_prefill_and_trains_its_own_checkpoint(tmp_path):

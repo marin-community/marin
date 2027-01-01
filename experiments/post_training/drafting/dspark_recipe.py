@@ -87,7 +87,7 @@ class OfflineDSpark:
             draft_layers=self.draft_layers,
             draft_intermediate_size=self.draft_intermediate_size,
             markov_rank=self.markov_rank,
-            feature_taps=self.feature_taps or default_taps,
+            feature_taps=default_taps if self.feature_taps is None else self.feature_taps,
             max_anchors=self.max_anchors,
             max_steps=self.max_steps,
             trainer_ranks=self.trainer_ranks,
