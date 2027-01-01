@@ -9,7 +9,7 @@ dependencies = [
     # grug_moe_mlx.py patches mlx-lm internals; bump only after re-running parity.
     "mlx-lm==0.32.2",
     "mlx==0.32.4",
-    "pyarrow>=18",
+    "pyarrow>=26.0.1",
     "pytest>=8",
 ]
 
