@@ -318,16 +318,18 @@ def _local_matches_on_platform(spec: MachineSpec, platform: TargetPlatform) -> b
     if isinstance(spec.source, PreparedImage | RegistryImage):
         if platform is not TargetPlatform.AMD64:
             return False
-        if spec.storage_mb is not None or spec.gpus:
+        if spec.gpus:
             return False
         if isinstance(spec.source, RegistryImage) and _PINNED_DIGEST_RE.fullmatch(spec.source.reference) is None:
             return False
         origin = spec.source.source if isinstance(spec.source, PreparedImage) else spec.source
         reference = origin.reference if isinstance(origin, RegistryImage) else None
-        capabilities = LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION
+        capabilities = (
+            LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION | MachineCapability.NETWORK_CUTOFF
+        )
         if spec.network is NetworkPolicy.DENY:
             capabilities |= MachineCapability.ISOLATED_LOOPBACK
-        if spec.required_command_user in ROOT_IMAGE_USERS:
+        if spec.required_command_user is not None:
             capabilities |= MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec, capabilities=capabilities, image_reference=reference, backend=Backend.LOCAL
