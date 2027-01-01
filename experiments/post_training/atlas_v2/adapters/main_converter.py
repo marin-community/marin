@@ -354,6 +354,10 @@ class MainTaskGraderBackend:
         )
 
 
+INFRA_CONTROL_RETRIES = 4
+"""Retries of a control trial whose sandbox failed for provider or transport reasons."""
+
+
 class TaskCompendiumControlExecutor:
     """Check task graders with independent negative and golden trials."""
 
@@ -436,8 +440,22 @@ class TaskCompendiumControlExecutor:
         oracle_passed = 0
         failures: list[ControlFailure] = []
 
-        with ThreadPoolExecutor(max_workers=max_concurrency) as pool:
-            ordered_checks = list(pool.map(partial(self._checks_for_task, control_mode=control_mode), tasks))
+        def run_tasks(batch: list[TaskSpec]) -> list[list[CheckResult]]:
+            with ThreadPoolExecutor(max_workers=max_concurrency) as pool:
+                return list(pool.map(partial(self._checks_for_task, control_mode=control_mode), batch))
+
+        ordered_checks = run_tasks(tasks)
+        for _ in range(INFRA_CONTROL_RETRIES):
+            retry_indices = [
+                index
+                for index, checks in enumerate(ordered_checks)
+                if any(check.status == CheckStatus.INFRA_ERROR for check in checks)
+            ]
+            if not retry_indices:
+                break
+            retried = run_tasks([tasks[index] for index in retry_indices])
+            for index, checks in zip(retry_indices, retried, strict=True):
+                ordered_checks[index] = checks
         for task, checks in zip(tasks, ordered_checks, strict=True):
             for check in checks:
                 if check.status in (CheckStatus.INFRA_ERROR, CheckStatus.UNSUPPORTED, CheckStatus.SKIPPED):
