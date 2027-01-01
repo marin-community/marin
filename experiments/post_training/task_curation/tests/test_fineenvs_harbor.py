@@ -152,6 +152,16 @@ def test_a_mimo_package_without_a_healthcheck_keeps_no_setup_step():
     assert not any("mimo" in command for command in task.environment_requirements.setup_commands)
 
 
+def test_the_music_source_installs_abc2midi_during_setup_before_offline_grading():
+    convert = _source("fineenvs-mimo-music").config.convert
+    task = convert(_row(mimo_package()), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    setup = task.environment_requirements.setup_commands
+    assert any("abcmidi=20230208+ds1-1" in command for command in setup)
+    assert task.environment_requirements.network is NetworkPolicy.ALLOW
+
+
 def repo2rlenv_package(*, compose: str | None = None) -> dict[str, str]:
     files = {
         "instruction.md": "Implement the route extractor.\n",
