@@ -11,6 +11,7 @@ vacuous or contradictory schemas and conflicting public language requirements.
 
 import json
 import re
+from types import MappingProxyType
 
 from finestore.rl.status_taxonomy import DataRestriction
 from jsonschema.exceptions import SchemaError
@@ -164,15 +165,17 @@ CITATION_REQUIRED = (
     "\n\nRequired citations: your answer must include all of these citation markers: {markers}. "
     "Cite only document parts listed above; an equivalent citation marker for the same part number is also accepted."
 )
-CITATION_NEEDLE_REPAIRS: dict[str, tuple[str, ...]] = {
-    "nemotron-rl-instruction-following-citation-formatting-v1-fe2eda26eb14.tar.gz": ("[web:1]", "[web:4]"),
-    "nemotron-rl-instruction-following-citation-formatting-v1-29c266d0e062.tar.gz": (
-        "[web:1]",
-        "[web:4]",
-        "[web:5]",
-        "[web:6]",
-    ),
-}
+CITATION_NEEDLE_REPAIRS = MappingProxyType(
+    {
+        "nemotron-rl-instruction-following-citation-formatting-v1-fe2eda26eb14.tar.gz": ("[web:1]", "[web:4]"),
+        "nemotron-rl-instruction-following-citation-formatting-v1-29c266d0e062.tar.gz": (
+            "[web:1]",
+            "[web:4]",
+            "[web:5]",
+            "[web:6]",
+        ),
+    }
+)
 """Reviewed repairs for the two source rows whose needles name parts the document does not offer.
 
 The first row's needles name quiz items 2 and 30, which live in parts 1 and 4. The second row repeats the

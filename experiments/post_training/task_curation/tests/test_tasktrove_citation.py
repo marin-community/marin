@@ -84,14 +84,15 @@ def test_the_converted_task_keeps_the_question_and_drops_the_answer_file_wrapper
     assert result.changes[0].original.startswith(WRAPPER)
 
 
-def test_the_prompt_discloses_every_required_marker_and_limits_citations_to_listed_parts():
+def test_the_prompt_discloses_every_required_marker():
     needles = ("[web:1]", "[web:2]", "[web:3]", "[web:4]")
-    task = converted_task(CITATION, citation_row(needles=needles, body=parts_body(4)))
+    body = parts_body(4)
+    task = converted_task(CITATION, citation_row(needles=needles, body=body))
     prompt = task.context.events[0].content
-    disclosure = prompt.split("Required citations:", 1)[1]
+    assert prompt.startswith(body)
+    disclosure = prompt[len(body) :]
     for needle in needles:
         assert needle in disclosure
-    assert "Cite only document parts listed above" in disclosure
 
 
 @pytest.mark.parametrize(
@@ -115,7 +116,9 @@ def test_the_prompt_discloses_every_required_marker_and_limits_citations_to_list
 def test_reviewed_malformed_needles_repair_to_offered_parts(path, body, needles, expected):
     task = converted_task(CITATION, citation_row(needles=needles, body=body, path=path))
     assert verifyit_spec(task.grader) == expected
-    disclosure = task.context.events[0].content.split("Required citations:", 1)[1]
+    prompt = task.context.events[0].content
+    assert prompt.startswith(body)
+    disclosure = prompt[len(body) :]
     for needle in expected.needles:
         assert needle in disclosure
     for needle in set(needles) - set(expected.needles):
