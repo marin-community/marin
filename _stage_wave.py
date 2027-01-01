@@ -120,6 +120,9 @@ class HarborRepoUpstreamFetcher:
         self._root = Path(tempfile.mkdtemp(prefix="atlas-harbor-repo-"))
         self._roots = dict(roots or {})
 
+    def handles(self, upstream: UpstreamPin) -> bool:
+        return (upstream.repo, upstream.subpath or "") in self._roots
+
     def resolve_and_list(
         self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
     ) -> tuple[str, list[RemoteFile]]:
@@ -157,7 +160,7 @@ class HostRoutingUpstreamFetcher:
         if upstream.host in (UpstreamHost.URL, UpstreamHost.GITHUB):
             return self._url.resolve_and_list(upstream, files=files)
         if upstream.host is UpstreamHost.HF:
-            if any(name.endswith(ARCHIVE_SUFFIX) for name in declared):
+            if self._harbor.handles(upstream):
                 return self._harbor.resolve_and_list(upstream, files=files)
             return self._hf.resolve_and_list(upstream, files=files)
         raise ValueError(f"no upstream fetcher for host {upstream.host.value!r}")
