@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "marin-iris",
     "duckdb>=1.0.0",
-    "pyarrow>=23.0.0",
+    "pyarrow>=26.0.1",
     "starlette>=0.37",
     "uvicorn>=0.30",
     "click>=8.3.1",

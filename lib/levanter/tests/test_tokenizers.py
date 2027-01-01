@@ -1257,6 +1257,17 @@ def test_as_hf_tokenizer_loads_object_storage_path(fake_tokenizer_dir, clear_sta
     assert hf_tokenizer.get_vocab() == tokenizer.get_vocab()
 
 
+def test_as_hf_tokenizer_rejects_custom_code(fake_tokenizer_dir):
+    config = {
+        "tokenizer_class": "CustomTokenizer",
+        "auto_map": {"AutoTokenizer": ["custom.CustomTokenizer", None]},
+    }
+    (fake_tokenizer_dir / "tokenizer_config.json").write_text(json.dumps(config))
+    tokenizer = load_tokenizer(str(fake_tokenizer_dir))
+    with pytest.raises(ValueError, match="trust_remote_code"):
+        tokenizer.as_hf_tokenizer()
+
+
 def test_stage_from_hf_copies_files_and_populates_mirror(tmp_path, fake_tokenizer_dir):
     """_stage_from_hf copies snapshot files to local_dir and pushes each to the mirror."""
     local_dir = tmp_path / "staged"

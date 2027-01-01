@@ -302,8 +302,12 @@ def test_reasoning_gym_keeps_the_explicit_markdown_answer_section(response, expe
 def test_structured_output_repairs_repeated_required_fields():
     path = "ultra_sft_step3200_structured_outputs_v2"
     schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
-        "properties": {"count": {"type": "integer"}},
+        "properties": {
+            "count": {"type": "integer"},
+            "payload": {"type": "string", "contentSchema": {"required": ["id", "id"]}},
+        },
         "required": ["count", "count"],
     }
     result = convert_row(
@@ -311,7 +315,9 @@ def test_structured_output_repairs_repeated_required_fields():
         {**COMPONENT_ROWS[path], "schema_str": json.dumps(schema)},
     )
     assert isinstance(result, NormalizedTask)
-    assert json.loads(grader_config(result.task)["contract"]["schema_str"])["required"] == ["count"]
+    repaired = json.loads(grader_config(result.task)["contract"]["schema_str"])
+    assert repaired["required"] == ["count"]
+    assert repaired["properties"]["payload"]["contentSchema"]["required"] == ["id"]
     assert [change.field for change in result.changes] == ["schema_str"]
 
 

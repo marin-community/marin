@@ -23,7 +23,7 @@ from haliax.partitioning import ResourceAxis
 from jax.sharding import NamedSharding, PartitionSpec
 
 from levanter.data.text.datasets import ChatDataset
-from levanter.data.text.examples import named_lm_example_from_grug
+from levanter.data.text.named_examples import named_lm_example_from_grug
 from levanter.data.text.formats import ChatProcessor
 from levanter.grug.attention import reference_attention
 from levanter.layers.attention import AttentionBackend, AttentionMask, dot_product_attention
