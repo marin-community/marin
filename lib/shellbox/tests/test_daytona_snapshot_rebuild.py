@@ -29,8 +29,8 @@ def test_digest_pinned_reference_drops_a_redundant_tag_for_daytona() -> None:
     plain = RegistryImage(f"fixture@{digest}")
     resources = snapshot_resources(cpus=1, memory_mb=1024, storage_mb=1024, gpus=0)
 
-    assert daytona_image(tagged) == f"fixture@{digest}"
-    assert daytona_image(plain) == f"fixture@{digest}"
+    assert daytona_image(tagged) == f"docker.io/library/fixture@{digest}"
+    assert daytona_image(plain) == f"docker.io/library/fixture@{digest}"
     assert snapshot_name(tagged, resources) == snapshot_name(plain, resources)
 
 
