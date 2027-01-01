@@ -731,45 +731,32 @@ def test_command_exec_carries_the_command_deadline(tmp_path):
     asyncio.run(machine.close())
 
 
-def test_reset_preserves_mounts_and_capture_files(tmp_path, monkeypatch):
-    # Rewrite Python literals before reset shell-quotes the script.
-    reset = iris_backend.RESET.replace("Path('/proc')", f"Path({str(tmp_path / 'proc')!r})")
-    reset = reset.replace("os.listdir('/')", f"os.listdir({str(tmp_path)!r})")
-    reset = reset.replace("roots.update('/' + name", f"roots.update({str(tmp_path)!r} + '/' + name")
-    monkeypatch.setattr(iris_backend, "RESET", reset)
+def test_reset_preserves_mounts_and_capture_files(tmp_path):
     stat_fields = "S 0 " + "0 " * 17 + "1"
 
     class SandboxRpc(LocalRpc):
         def exec_in_container(self, request, timeout_ms):
-            # Hide paths already under tmp_path (itself under /tmp on Linux) from the rewrite.
-            root, marker = str(tmp_path), "\0tmp_path\0"
-            command = [
-                re.sub(
-                    r"/(tmp|workspace|tests|app)(?=/|[\s'\"]|$)",
-                    lambda m: str(tmp_path / m[1]),
-                    part.replace(root, marker),
-                ).replace(marker, root)
-                for part in request.command
-            ]
-            # Expose only the exec's own timer to the controlled process table.
-            process_dir = shlex.quote(str(tmp_path / "proc")) + '/"$_sb_tpid"'
-            metadata = (
-                f"mkdir -p {process_dir}; "
-                f"printf '%s (timer) %s\\n' \"$_sb_tpid\" {shlex.quote(stat_fields)} > {process_dir}/stat; "
-            )
-            command[-1] = command[-1].replace('_sb_run_in_session "$@"', metadata + '_sb_run_in_session "$@"')
-            previous_records = set((tmp_path / "proc").iterdir())
-            try:
-                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-            finally:
-                # A completed exec's timer PID must never be targeted by a later reset.
-                for record in set((tmp_path / "proc").iterdir()) - previous_records:
-                    (record / "stat").unlink(missing_ok=True)
-                    record.rmdir()
+            if list(request.command[3:4]) == ["shellbox-reset"]:
+                # Keep the reset helper's process scan and root cleanup inside the fixture.
+                command = [*request.command[:-2], str(tmp_path / "proc"), str(tmp_path)]
+            else:
+                # Protect the fixture root from rewriting, since it can itself be under /tmp.
+                root, marker = str(tmp_path), "\0tmp_path\0"
+                command = [
+                    re.sub(
+                        r"/(tmp|workspace|tests|app)(?=/|[\s'\"]|$)",
+                        lambda match: str(tmp_path / match[1]),
+                        part.replace(root, marker),
+                    ).replace(marker, root)
+                    for part in request.command
+                ]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
             return SimpleNamespace(exit_code=result.returncode, stdout=result.stdout, stderr=result.stderr, error="")
 
     for name in ("tmp", "workspace", "tests", "app", "proc"):
         (tmp_path / name).mkdir()
+    (tmp_path / "proc/1").mkdir()
+    (tmp_path / "proc/1/stat").write_text(f"1 (init) {stat_fields}\n")
     inodes = {name: (tmp_path / name).stat().st_ino for name in ("tmp", "workspace", "tests", "app")}
     runtime = tmp_path / "tmp/.shellbox-state"
     runtime.write_text("keep")
