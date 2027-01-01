@@ -146,6 +146,24 @@ CASES = [
         "* first\n* second",
     ),
     (
+        "detectable_format:number_bullet_lists",
+        {"relation": "at least", "num_bullets": 2},
+        "- first\n- second\n- third",
+        "- only one",
+    ),
+    (
+        "detectable_format:number_bullet_lists",
+        {"relation": "less than", "num_bullets": 1},
+        "No bullet points here.",
+        "- one bullet",
+    ),
+    (
+        "detectable_format:number_bullet_lists",
+        {"relation": "equal to", "num_bullets": 2},
+        "* one\n* two",
+        "* one\n* two\n* three",
+    ),
+    (
         "detectable_format:title",
         {},
         "<<The Lantern Keeper>>\n\nShe lit the wick at dusk.",
@@ -1249,6 +1267,34 @@ def test_constraint_missing_its_parameters_fails_the_candidate(tmp_path, workspa
     reward = reward_for(workspace, tmp_path, constraints, "Two.\n\nParagraphs.")
     assert reward.reward == 0.0
     assert reward.detail["constraints"][0]["detail"] == "missing num_paragraphs"
+
+
+@pytest.mark.parametrize(
+    "relation, expected, text, passed",
+    [
+        ("at least", 2, "- first\n- second\n- third", True),
+        ("at least", 2, "- first", False),
+        ("less than", 1, "No bullet points here.", True),
+        ("less than", 1, "* * *", True),
+        ("less than", 1, "- one bullet", False),
+        ("at most", 2, "* one\n* two", True),
+        ("at most", 2, "* one\n* two\n* three", False),
+        ("equal", 2, "* one\n* two", True),
+        ("equal to", 2, "* one\n* two\n* three", False),
+        ("exactly", 2, "* one\n* two", True),
+        ("less_than", 1, "No bullet points here.", True),
+        ("around", 1, "* one\n* two", False),
+    ],
+)
+def test_number_bullet_lists_applies_the_relation(relation, expected, text, passed):
+    check = CONSTRAINTS["detectable_format:number_bullet_lists"]
+    assert check(text, {"relation": relation, "num_bullets": expected})[0] is passed
+
+
+def test_number_bullet_lists_defaults_to_exact_count():
+    check = CONSTRAINTS["detectable_format:number_bullet_lists"]
+    assert check("* one\n* two", {"num_bullets": 2})[0] is True
+    assert check("* one\n* two\n* three", {"num_bullets": 2})[0] is False
 
 
 @pytest.mark.parametrize(

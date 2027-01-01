@@ -619,12 +619,19 @@ def quotation(text: str, params: dict) -> tuple[bool, str]:
 
 @constraint("detectable_format:number_bullet_lists")
 def number_bullet_lists(text: str, params: dict) -> tuple[bool, str]:
+    """Count bullet-point lines and compare them with ``num_bullets`` under ``relation``."""
     expected = params.get("num_bullets")
     if not isinstance(expected, int):
         return False, "missing num_bullets"
     # A line of only markers, such as the divider "* * *" or "---", is not a bullet point.
     actual = sum(1 for line in text.splitlines() if BULLET.match(line) and not BULLET_ONLY_LINE.match(line))
-    return actual == expected, f"bullets={actual} expected={expected}"
+    relation = params.get("relation", "exactly")
+    # VerifIF spells equality "equal to"; one source row writes "less_than".
+    if relation == "equal to":
+        relation = "equal"
+    elif relation == "less_than":
+        relation = "less than"
+    return _with_relation(actual, relation, expected, "bullets:")
 
 
 @constraint("detectable_format:title")
