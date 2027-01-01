@@ -21,6 +21,7 @@ when the gold query has a top-level ORDER BY). The golden control submits the ro
 import json
 import re
 import zlib
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, Lic
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.script_grader import grade_script, script_package
+from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
 from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
@@ -43,10 +44,13 @@ from verifyit.spec import DEFAULT_OUTPUT
 from zephyr.context import ZephyrContext
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.skyrl.scorers import text_to_sql_scoring
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 HERE = Path(__file__).parent
+SCORERS = HERE / "skyrl" / "scorers"
+SCORE_FILES = shipped_files(SCORERS, "text_to_sql_scoring.py")
 DATASET = "SQaLe-2-text-to-SQL-Queries"
 REPO = "trl-lab/SQaLe-2-text-to-SQL-Queries"
 REVISION = "c6759aea27269716715ddd9aa2c31427b003f236"
@@ -147,17 +151,34 @@ def prepare_schemas(path: str, _context: ZephyrContext) -> dict[str, int]:
     return {"schemas": count}
 
 
+@dataclass(frozen=True)
+class SchemaDocument:
+    full_schema: str
+    content: dict[str, Any]
+
+
 @lru_cache(maxsize=1024)
 def _schema_bytes(path: str) -> bytes:
     return StoragePath(path).read_bytes()
 
 
 @lru_cache(maxsize=8)
-def _schema_document(path: str) -> dict[str, Any]:
+def _schema_document(path: str) -> SchemaDocument:
     payload = json.loads(zlib.decompress(_schema_bytes(path)))
     content = payload.get("schema_content") or "{}"
     parsed = json.loads(content) if isinstance(content, str) else content
-    return {"full_schema": str(payload.get("full_schema") or ""), "content": parsed if isinstance(parsed, dict) else {}}
+    if not isinstance(parsed, dict):
+        raise ValueError("schema_content must be a JSON object of tables")
+    return SchemaDocument(full_schema=str(payload.get("full_schema") or ""), content=parsed)
+
+
+def _ddl_tables(ddl: str) -> set[str]:
+    names = set()
+    for statement in DDL_SPLIT.split(ddl):
+        match = CREATE_TABLE.match(statement.strip())
+        if match:
+            names.add(match.group(1))
+    return names
 
 
 def _ddl_for_tables(ddl: str, tables: set[str]) -> str:
@@ -173,34 +194,6 @@ def _ddl_for_tables(ddl: str, tables: set[str]) -> str:
             selected.append(stripped)
     chosen = selected or fallback
     return ";\n".join(chosen)
-
-
-def has_top_level_order_by(sql: str) -> bool:
-    """True when a top-level ORDER BY governs the result order."""
-    depth = 0
-    quote: str | None = None
-    top_level: list[str] = []
-    index = 0
-    while index < len(sql):
-        char = sql[index]
-        if quote is not None:
-            if char == quote:
-                if index + 1 < len(sql) and sql[index + 1] == quote:
-                    index += 2
-                    continue
-                quote = None
-        elif char in ("'", '"', "`"):
-            quote = char
-        elif char == "[":
-            quote = "]"
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth = max(0, depth - 1)
-        elif depth == 0:
-            top_level.append(char.lower())
-        index += 1
-    return re.search(r"\border\s+by\b", "".join(top_level)) is not None
 
 
 def _relevant_tables(value: Any) -> tuple[str, ...] | None:
@@ -248,10 +241,15 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         document = _schema_document(str(schema_path))
     except FileNotFoundError:
         return source_defect("missing_schema", f"no prepared schema payload for {schema_id}")
-    full_schema = document["full_schema"]
-    content = document["content"]
+    except ValueError as error:
+        return source_defect("invalid_schema_content", f"schema {schema_id}: {error}")
+    full_schema = document.full_schema
+    content = document.content
     if not full_schema.strip():
         return source_defect("missing_schema_ddl", f"schema {schema_id} has no DDL")
+    missing_tables = sorted(set(tables) - _ddl_tables(full_schema))
+    if missing_tables:
+        return source_defect("missing_schema_table", f"schema {schema_id} has no tables: {', '.join(missing_tables)}")
     rows = {table: content.get(table, []) for table in tables}
     schema_payload = zlib.compress(
         json.dumps({"full_schema": full_schema, "rows": rows}, separators=(",", ":"), ensure_ascii=False).encode(),
@@ -260,8 +258,11 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     ddl = _ddl_for_tables(full_schema, set(tables))
     prompt = f"{question.strip()}\n\nDatabase schema (SQLite):\n```sql\n{ddl}\n```\n{SQL_INSTRUCTION}"
     package = script_package(
-        (*grade_script(GRADE_SCRIPT), inline_resource(SCHEMA_PAYLOAD, schema_payload)),
-        {"gold_sql": gold_sql.strip(), "order_significant": has_top_level_order_by(gold_sql)},
+        (*grade_script(GRADE_SCRIPT), *SCORE_FILES, inline_resource(SCHEMA_PAYLOAD, schema_payload)),
+        {
+            "gold_sql": gold_sql.strip(),
+            "order_significant": text_to_sql_scoring.has_top_level_order_by(gold_sql),
+        },
         environment=required_grader_environment(context),
         timeout=GRADER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,

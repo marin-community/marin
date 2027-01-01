@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
-
 from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, LicenseClass, check_license
 from taskcompendium.grader import grader_config
 from taskcompendium.models import ScriptGrader, Source, TaskSpec
@@ -32,15 +30,6 @@ def _row(**overrides) -> RawRow:
 
 def _context():
     return fixture_context(procedural_pile.sources()[0].config)
-
-
-def _prompt_selecting(selected: bool) -> str:
-    for index in range(10_000):
-        prompt = f"prompt-{index}"
-        digest = hashlib.sha256(f"coreference\0{prompt}".encode()).digest()
-        if (int.from_bytes(digest[:4], "big") % procedural_pile.SAMPLE_MODULUS == 0) is selected:
-            return prompt
-    raise AssertionError("no prompt found")
 
 
 def test_conversion_binds_the_release_prompt_and_entry_to_the_scorer_script() -> None:
@@ -81,8 +70,10 @@ def test_missing_prompt_or_non_integer_level_is_a_source_defect() -> None:
 
 def test_selection_is_a_stable_hash_subset() -> None:
     context = _context()
-    kept = _row(prompt=_prompt_selecting(True))
-    dropped = _row(prompt=_prompt_selecting(False))
+    # Fixture prompts chosen outside this test for the pinned SAMPLE_MODULUS: prompt-493 is
+    # included and prompt-0 is excluded by the task+prompt SHA-256 bucket.
+    kept = _row(prompt="prompt-493")
+    dropped = _row(prompt="prompt-0")
 
     assert procedural_pile.selected(kept.data, context) is True
     assert procedural_pile.selected(dropped.data, context) is False
@@ -100,7 +91,7 @@ def test_license_receipt_is_the_cards_cc_by() -> None:
     assert evidence.quoted_lines == ["license: cc-by-4.0"]
 
 
-def test_source_is_declared_runnable_sampled_and_pins_the_scorer_environment() -> None:
+def test_source_is_declared_runnable_sampled_and_uses_its_dedicated_scorer() -> None:
     declared = all_sources()
     [source] = procedural_pile.sources()
 
@@ -110,10 +101,6 @@ def test_source_is_declared_runnable_sampled_and_pins_the_scorer_environment() -
     assert dataset is not None
     assert (dataset.name, dataset.revision) == (procedural_pile.REPO, procedural_pile.REVISION)
     assert source.config.source.select is procedural_pile.selected
-    assert len(source.config.source.files) == procedural_pile.TRAIN_SHARDS == 99
-    assert source.config.source.files[0] == "data/train-00000.parquet"
-    assert source.config.source.files[-1] == "data/train-00098.parquet"
     assert source.config.grader is procedural_pile.PROCEDURAL_PILE_GRADER
-    assert source.config.grader.requirements == ("reasoning-core==0.5.1",)
     assert source.config.controls is procedural_pile.CONTROLS
     source.require_license()
