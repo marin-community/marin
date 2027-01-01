@@ -301,6 +301,10 @@ def main(
 ) -> None:
     gc.callbacks.clear()  # Prevent jax _xla_gc_callback from swallowing math_verify SIGALRM TimeoutException
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(name)s] %(message)s")
+    hf_token = get_secret("HF_TOKEN") or os.environ.get("HF_TOKEN")
+    if hf_token:
+        os.environ["HF_TOKEN"] = hf_token
+    print(f"[wave:{wave}] hf_token_present={bool(hf_token)}", flush=True)
     iris_job_id = os.environ.get("IRIS_JOB_ID")
     local_dir = Path(tempfile.mkdtemp())
     local_db = local_dir / "atlas_v2.db"
