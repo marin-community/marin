@@ -2,11 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-import shutil
 
-from rigging.secrets import get_secret, list_secret_names
+from huggingface_hub import HfApi
+from rigging.secrets import get_secret
 
-print("secret_names:", list_secret_names(), flush=True)
-print("hf_token_present:", bool(get_secret("HF_TOKEN")), flush=True)
-print("git:", shutil.which("git"), "git_lfs:", shutil.which("git-lfs"), flush=True)
-print("HF_HUB_DISABLE_XET:", os.environ.get("HF_HUB_DISABLE_XET"), flush=True)
+tok = get_secret("HF_TOKEN")
+os.environ["HF_TOKEN"] = tok or ""
+print("hf_token_present:", bool(tok), flush=True)
+try:
+    info = HfApi().whoami()
+    print("whoami_ok:", bool(info), "type:", info.get("type"), "auth:", str(info.get("auth", {}))[:200], flush=True)
+except Exception as error:  # noqa: BLE001
+    print("whoami_error:", type(error).__name__, str(error)[:300], flush=True)
