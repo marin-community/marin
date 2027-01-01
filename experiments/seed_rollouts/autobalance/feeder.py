@@ -676,17 +676,16 @@ def read_shared_snapshot(path: StoragePath) -> dict | None:
 
 
 def update_throughput(
-    shared: StoragePath, cluster: str, rate_window: list[RateSample], *, dry_run: bool
+    shared: StoragePath, rate_window: list[RateSample], sample: RateSample | None, *, dry_run: bool
 ) -> dict[str, float]:
-    """Keep two distinct Hublot refreshes for the fleet's indexed rates."""
-    sample = None
-    if cluster == RNO_CLUSTER:
-        try:
-            sample = refresh_hublot(shared, dry_run=dry_run)
-        except httpx.HTTPError:
-            logger.warning("Hublot overview is unavailable")
-    elif snapshot := read_shared_snapshot(shared / HUBLOT_SAMPLE_FILE):
-        sample = RateSample(**snapshot)
+    """Share a prefetched Hublot sample and measure between distinct index refreshes."""
+    path = shared / HUBLOT_SAMPLE_FILE
+    published = read_shared_snapshot(path)
+    if sample is not None and (published is None or sample.refreshed_at > published["refreshed_at"]):
+        if not dry_run:
+            path.write_text(json.dumps(asdict(sample)))
+    elif published is not None:
+        sample = RateSample(**published)
     if sample is not None and (not rate_window or sample.refreshed_at > rate_window[-1].refreshed_at):
         rate_window[:] = [*rate_window[-1:], sample]
     return rate_between(*rate_window) if len(rate_window) == 2 else {}
@@ -1495,9 +1494,10 @@ def run_pass(
     legacy_reserved: dict[Account, int],
     lease: DistributedLease | None,
     shard_limit: int | None = None,
+    throughput_sample: RateSample | None = None,
 ) -> list[str]:
     now = int(time.time())
-    rates = update_throughput(shared, cluster, rate_window, dry_run=dry_run)
+    rates = update_throughput(shared, rate_window, throughput_sample, dry_run=dry_run)
     feeder = config["feeder"]
     approved_legacy_rl_slots = (feeder.get("canonical_refill") or {}).get("legacy_rl_slots", 0)
     if type(approved_legacy_rl_slots) is not int or approved_legacy_rl_slots < 0:
@@ -1987,6 +1987,8 @@ def run_controller(
                 )
             )
         saturation: dict[str, SaturationEstimate] = {}
+        throughput_sample = None
+        next_throughput_sample = 0.0
         while True:
             delay = args.interval
             try:
@@ -1996,6 +1998,13 @@ def run_controller(
                         if state is not JobState.SUCCEEDED:
                             raise RuntimeError(f"Canary {canary_root} ended in state {state.value}")
                         return False
+                if args.cluster == RNO_CLUSTER and time.monotonic() >= next_throughput_sample:
+                    try:
+                        throughput_sample = hublot_sample()
+                    except httpx.HTTPError:
+                        logger.warning("Hublot overview is unavailable")
+                        throughput_sample = None
+                    next_throughput_sample = time.monotonic() + args.interval
                 admission = create_lock(str(shared / ADMISSION_LOCK_FILE))
                 if args.dry_run or admission.try_acquire():
                     try:
@@ -2038,6 +2047,7 @@ def run_controller(
                                     },
                                     lease=None if args.dry_run else admission,
                                     shard_limit=1 if args.canary else None,
+                                    throughput_sample=throughput_sample,
                                 )
                                 if args.canary and launched:
                                     canary_root = JobName.from_string(launched[0])

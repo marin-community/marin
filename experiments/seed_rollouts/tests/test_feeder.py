@@ -1589,6 +1589,23 @@ def test_hublot_sample_follows_the_canonical_production_registration(monkeypatch
     assert feeder.hublot_sample() == RateSample("2026-12-28T07:35:14Z", {"mistral": 2240}, {"mistral": 970})
 
 
+def test_throughput_snapshot_does_not_regress_when_a_waiting_controller_publishes(tmp_path):
+    shared = StoragePath(str(tmp_path))
+    publisher_window = []
+    reader_window = []
+    initial = RateSample("2026-12-28T00:00:00+00:00", {"mistral": 1000})
+    stale = RateSample("2026-12-28T00:15:00+00:00", {"mistral": 1100})
+    fresh = RateSample("2026-12-28T00:30:00+00:00", {"mistral": 1300})
+
+    feeder.update_throughput(shared, publisher_window, initial, dry_run=False)
+    feeder.update_throughput(shared, reader_window, None, dry_run=False)
+    feeder.update_throughput(shared, publisher_window, fresh, dry_run=False)
+    rates = feeder.update_throughput(shared, publisher_window, stale, dry_run=False)
+
+    assert rates == {"mistral": 600}
+    assert feeder.update_throughput(shared, reader_window, None, dry_run=False) == rates
+
+
 def test_held_shard_does_not_block_an_appended_successor(tmp_path, monkeypatch):
     queue = TeacherQueue(str(tmp_path), "mistral", worker_id="first")
     worker = TeacherQueue(str(tmp_path), "mistral", worker_id="second")
