@@ -3,6 +3,7 @@
 
 import json
 import re
+from collections import Counter
 from datetime import date, datetime
 
 import psycopg2
@@ -10,6 +11,20 @@ from postgresql_utils import (
     execute_queries,
     perform_query_on_postgresql_databases,
 )
+
+
+class ReferenceExecutionError(RuntimeError):
+    """The result comparator could not execute the reference SQL."""
+
+
+def _comparison_value(value):
+    if isinstance(value, list | tuple):
+        return tuple(map(_comparison_value, value))
+    if isinstance(value, dict):
+        return frozenset((key, _comparison_value(item)) for key, item in value.items())
+    if isinstance(value, bool):
+        return bool, value
+    return value
 
 
 def preprocess_results(results):
@@ -95,28 +110,20 @@ def ex_base(pred_sqls, sol_sqls, db_name, conn):
     if not pred_sqls or not sol_sqls:
         return 0
 
-    def calculate_ex(predicted_res, ground_truth_res):
-        # Compare results as sets to ignore order and duplicates
-        return 1 if set(predicted_res) == set(ground_truth_res) else 0
-
-    # Execute predicted SQL list
     predicted_res, pred_execution_error, pred_timeout_error = execute_queries(pred_sqls, db_name, conn, None, "")
-
-    # Execute ground truth SQL list
     ground_truth_res, gt_execution_error, gt_timeout_error = execute_queries(sol_sqls, db_name, conn, None, "")
-
-    # If any execution or timeout error occurs, return 0
-    if gt_execution_error or gt_timeout_error or pred_execution_error or pred_timeout_error:
+    if gt_execution_error or gt_timeout_error:
+        raise ReferenceExecutionError("The reference SQL could not finish")
+    if pred_execution_error or pred_timeout_error:
+        return 0
+    if ground_truth_res is None:
+        raise ReferenceExecutionError("The reference SQL did not produce a result set")
+    if predicted_res is None:
         return 0
 
-    # If results are None or empty, return 0
-    if not predicted_res or not ground_truth_res:
-        return 0
-
-    predicted_res = preprocess_results(predicted_res)
-    ground_truth_res = preprocess_results(ground_truth_res)
-
-    return calculate_ex(predicted_res, ground_truth_res)
+    predicted = Counter(map(_comparison_value, predicted_res))
+    expected = Counter(map(_comparison_value, ground_truth_res))
+    return int(predicted == expected)
 
 
 def performance_compare_by_qep(old_sqls, sol_sqls, db_name, conn):

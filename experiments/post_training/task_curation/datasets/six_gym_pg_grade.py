@@ -72,6 +72,7 @@ def _restore_template_database(db_name: str) -> None:
 
 def main() -> None:
     REWARD_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REWARD_PATH.unlink(missing_ok=True)
     _seal_verifier_files()
     if not SOLUTION_PATH.is_file():
         REWARD_PATH.write_text("0.0\n", encoding="utf-8")
@@ -88,6 +89,8 @@ def main() -> None:
     # grading run on the same server starts from the template instead of an already-created relation.
     with rollback_only_transactions(postgresql_utils, *QUERY_MODULES):
         result = evaluate_instance(data, SimpleNamespace(mode="pred"), NullLogger())
+    if result.get("infrastructure_error") or result.get("evaluation_phase_timeout_error"):
+        raise RuntimeError("PostgreSQL grading did not produce a valid verdict")
     passed = result.get("status") == "success"
     REWARD_PATH.write_text("1.0\n" if passed else "0.0\n", encoding="utf-8")
 

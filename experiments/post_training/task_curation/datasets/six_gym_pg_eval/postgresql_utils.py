@@ -385,11 +385,9 @@ def execute_queries(queries, db_name, conn, logger=None, section_title=""):
             timeout_error = True
             break
 
-        except OperationalError as e:
-            # Operational errors (e.g., server not available, etc.)
-            logger.error(f"OperationalError executing query {i+1}: {e}")
-            execution_error = True
-            break
+        except OperationalError:
+            # A lost database connection makes the verdict unavailable.
+            raise
 
         except psycopg2.Error as e:
             # Other psycopg2 errors (e.g., syntax errors, constraint violations)

@@ -20,6 +20,7 @@ from datetime import date
 # Local imports
 from logger import NullLogger, configure_logger
 from postgresql_test_utils import (
+    ReferenceExecutionError,
     check_sql_function_usage,
     ex_base,
     performance_compare_by_qep,
@@ -35,6 +36,7 @@ from postgresql_utils import (
     reset_and_restore_database,
     split_field,
 )
+from psycopg2 import OperationalError
 
 
 def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
@@ -73,9 +75,13 @@ def run_test_case(test_code, result, logger, conn, issue_sql, sol_sql, db_name):
             global_env,
             local_env,
         )
+        if local_env["__test_case_result__"] is False:
+            raise AssertionError("Test case returned false")
         logger.info("Test case passed.")
         test_passed = True
         error_message = ""
+    except (ReferenceExecutionError, OperationalError):
+        raise
     except AssertionError as e:
         logger.error(f"Test case failed due to assertion error: {e}")
         error_message = f"Test case failed due to assertion error: {e}\n"
@@ -115,6 +121,8 @@ def execute_test_cases(test_cases, sql_result, logger, conn, issue_sql, sol_sql,
                 failed_tests.append(f"test_{i}")
                 test_error_messages += error_message
 
+        except (ReferenceExecutionError, OperationalError):
+            raise
         except Exception as e:
             logger.error(f"Unexpected error executing test case {i}: {e}")
             failed_tests.append(f"test_{i}")
@@ -178,7 +186,11 @@ def run_preprocessing(preprocess_sql, db_name, logger, conn):
     Execute any pre-processing SQL statements.
     """
     if preprocess_sql:
-        execute_queries(preprocess_sql, db_name, conn, logger, section_title="Preprocess SQL")
+        _, execution_error, timed_out = execute_queries(
+            preprocess_sql, db_name, conn, logger, section_title="Preprocess SQL"
+        )
+        if execution_error or timed_out:
+            raise ReferenceExecutionError("The declared database setup SQL could not finish")
 
 
 def evaluate_instance(data, args, logger):
@@ -204,6 +216,7 @@ def evaluate_instance(data, args, logger):
             "instance_id": instance_id,
             "status": "failed",
             "error_message": f"Missing fields: {', '.join(missing_fields)}",
+            "infrastructure_error": True,
             "total_test_cases": len(data.get("test_cases", [])),
             "passed_test_cases": 0,
             "failed_test_cases": [],
@@ -244,6 +257,7 @@ def evaluate_instance(data, args, logger):
                     "instance_id": instance_id,
                     "status": "failed",
                     "error_message": f"Failed to get database connection after {max_retries} attempts",
+                    "infrastructure_error": True,
                     "total_test_cases": total_test_cases,
                     "passed_test_cases": 0,
                     "failed_test_cases": [],
@@ -254,8 +268,8 @@ def evaluate_instance(data, args, logger):
             time.sleep(3)  # Wait before retry
 
     try:
-
-        db_connection = get_connection_for_phase(db_name, logger)
+        if db_connection is None:
+            raise ReferenceExecutionError("The declared database connection is unavailable")
 
         # ---------- Evaluation Phase ----------
         logger.info("=== Starting Evaluation Phase ===")
@@ -304,7 +318,8 @@ def evaluate_instance(data, args, logger):
         return {
             "instance_id": instance_id,
             "status": "failed",
-            "error_message": f"Unexpected error: {e!s}",
+            "error_message": f"Unexpected error: {type(e).__name__}",
+            "infrastructure_error": True,
             "total_test_cases": total_test_cases,
             "passed_test_cases": 0,
             "failed_test_cases": [],
