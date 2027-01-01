@@ -38,7 +38,7 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.hublot.source_intent import ATLAS_SOURCE_REVISION, SFT_ONLY_SOURCES
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
-from experiments.seed_rollouts.training_quarantine import AUDITED_TRACES
+from experiments.seed_rollouts.training_quarantine import AUDITED_TRACES, EXCLUDED_TRAINING_SOURCES
 
 logger = logging.getLogger("hublot155.store")
 
@@ -283,10 +283,6 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
 CANONICAL_ROLLOUT_SCHEMA_VERSION = 4
-EXCLUDED_LEGACY_KIMI_CHAT_SHARDS = (
-    "v94-kimi-parity-p1-nvidia_when2call__deepseek-v4.1-flash-1214__chat__shard__001",
-    "v94-kimi-parity-p1-ricdomolm_caselawqa_8k__deepseek-v4.1-flash-1214__chat__shard__001",
-)
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -2082,6 +2078,7 @@ class SeedRolloutStore:
         conn.executemany("INSERT INTO legacy_grade_cutoffs VALUES (?, ?)", self.legacy_grade_cutoffs.items())
         conn.execute("DELETE FROM rollouts")
         length_stop_parameters = ", ".join("?" for _ in LENGTH_STOP_REASONS)
+        excluded_source_parameters = ", ".join("?" for _ in EXCLUDED_TRAINING_SOURCES)
         conn.execute(
             f"""
             WITH infra_only_packs AS (
@@ -2244,9 +2241,9 @@ class SeedRolloutStore:
                AND quarantine.source = r.source
             WHERE quarantine.shard_id IS NULL AND r.training_exclusion_reason IS NULL
               AND (failures.parquet_path IS NULL OR r.reward IS NOT NULL)
-              AND NOT (r.mode = 'chat' AND r.teacher = 'kimi-k3.1-pro-reap50-h100' AND r.shard_id IN (?, ?))
+              AND r.source NOT IN ({excluded_source_parameters})
             """,
-            (*sorted(LENGTH_STOP_REASONS), *EXCLUDED_LEGACY_KIMI_CHAT_SHARDS),
+            (*sorted(LENGTH_STOP_REASONS), *EXCLUDED_TRAINING_SOURCES),
         )
         conn.execute("DROP TABLE verified_chat_children")
         conn.execute("DROP TABLE audited_training_exclusions")
@@ -2269,7 +2266,7 @@ class SeedRolloutStore:
             coverage = observed.get((shard["teacher"], shard["mode"]), {})
             matched = [coverage[key] for key in shard["task_keys"] if key in coverage]
             fully_present = len(matched) == len(shard["task_keys"])
-            if shard["source"] in SFT_ONLY_SOURCES:
+            if shard["source"] in SFT_ONLY_SOURCES or shard["source"] in EXCLUDED_TRAINING_SOURCES:
                 next_state = "excluded"
             elif fully_present and (state == "complete" or all(owner in (None, shard_id) for owner in matched)):
                 next_state = "complete"
@@ -2910,11 +2907,15 @@ class SeedRolloutStore:
                            AS shards_remaining,
                        SUM(CASE WHEN in_manifest = 0 THEN 1 ELSE 0 END) AS shards_superseded,
                        SUM(CASE WHEN in_manifest = 1 THEN n_tasks ELSE 0 END) AS tasks_planned,
-                       SUM(CASE WHEN in_manifest = 1 THEN rows_written ELSE 0 END) AS ledger_rows,
-                       SUM(CASE WHEN in_manifest = 1 THEN failures ELSE 0 END) AS failures,
-                       SUM(CASE WHEN in_manifest = 1 THEN completion_tokens ELSE 0 END) AS completion_tokens,
-                       SUM(CASE WHEN in_manifest = 1 THEN wall_seconds ELSE 0.0 END) AS wall_seconds,
-                       SUM(CASE WHEN in_manifest = 1 THEN length_stops ELSE 0 END) AS length_stops
+                       SUM(CASE WHEN in_manifest = 1 AND state != 'excluded' THEN rows_written ELSE 0 END)
+                           AS ledger_rows,
+                       SUM(CASE WHEN in_manifest = 1 AND state != 'excluded' THEN failures ELSE 0 END) AS failures,
+                       SUM(CASE WHEN in_manifest = 1 AND state != 'excluded' THEN completion_tokens ELSE 0 END)
+                           AS completion_tokens,
+                       SUM(CASE WHEN in_manifest = 1 AND state != 'excluded' THEN wall_seconds ELSE 0.0 END)
+                           AS wall_seconds,
+                       SUM(CASE WHEN in_manifest = 1 AND state != 'excluded' THEN length_stops ELSE 0 END)
+                           AS length_stops
                 FROM shards
                 {mode_clause}
                 GROUP BY teacher
@@ -3413,6 +3414,7 @@ class SeedRolloutStore:
         present_areas: set[str] = set()
         sources_out: list[dict[str, Any]] = []
         excluded_sft_only: list[dict[str, Any]] = []
+        excluded_atlas: list[dict[str, Any]] = []
 
         for src in all_sources:
             total_tasks = max(max_planned_by_source.get(src, 0), unique_by_source.get(src, 0))
@@ -3420,6 +3422,11 @@ class SeedRolloutStore:
                 continue
             if src in SFT_ONLY_SOURCES:
                 excluded_sft_only.append({"source": src, "total_tasks": total_tasks})
+                continue
+            if src in EXCLUDED_TRAINING_SOURCES:
+                excluded_atlas.append(
+                    {"source": src, "total_tasks": total_tasks, "reason": EXCLUDED_TRAINING_SOURCES[src]}
+                )
                 continue
             threshold = min(min_tasks, total_tasks)
             area = source_area(src)
@@ -3516,6 +3523,7 @@ class SeedRolloutStore:
             ],
             "sources": sources_out,
             "excluded_sft_only": excluded_sft_only,
+            "excluded_atlas": excluded_atlas,
             "atlas_revision": ATLAS_SOURCE_REVISION,
             "refresh": self.status_dict(),
         }

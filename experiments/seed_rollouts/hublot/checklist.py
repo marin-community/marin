@@ -33,6 +33,7 @@ from experiments.seed_rollouts.hublot.store import (
     checklist_archive_coverage,
     normalize_teacher,
 )
+from experiments.seed_rollouts.training_quarantine import EXCLUDED_TRAINING_SOURCES
 
 logger = logging.getLogger(__name__)
 COUNT_SOURCE = "Canonical queue and leases + graded archive index"
@@ -159,7 +160,7 @@ def shard_statuses(
         full = bool(keys) and len(owners) == len(keys)
         explicit_partial = shard_id in partial and shard_id not in terminal
         historical = full and shard_id in terminal
-        if source in SFT_ONLY_SOURCES:
+        if source in SFT_ONLY_SOURCES or source in EXCLUDED_TRAINING_SOURCES:
             state = "excluded"
         elif full and (
             all(owner is None for owner in owners)

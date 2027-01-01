@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exclude audited network reward hacks from #155 training data."""
+"""Apply source and attempt exclusions to #155 training data."""
 
 import json
 import re
@@ -11,6 +11,10 @@ from typing import Any
 
 SYSTEMVERILOG = "AI-Institute-BSC/SystemVerilog-RL-12k"
 REASON = "network reward hack: fetched hidden DUT"
+EXCLUDED_TRAINING_SOURCES = {
+    "nvidia/When2Call": "SFT-only, excluded from #155",
+    "ricdomolm/caselawqa-8k": "Atlas license exclusion",
+}
 
 _AUDIT = json.loads(Path(__file__).with_name("network_reward_quarantine.json").read_text())
 AUDITED_TRACES = tuple(tuple(row) for row in _AUDIT["traces"])
@@ -48,7 +52,10 @@ _SEARCH_TOOLS = frozenset({"web_search", "search_web", "github_search", "google_
 
 def training_exclusion(row: Mapping[str, Any]) -> str | None:
     """Return the shared disposition for a packed row or a historical audit identity."""
-    trace = row.get("shard_id"), row.get("pool_task_key"), row.get("source")
+    source = row.get("source")
+    if source in EXCLUDED_TRAINING_SOURCES:
+        return EXCLUDED_TRAINING_SOURCES[source]
+    trace = row.get("shard_id"), row.get("pool_task_key"), source
     return REASON if trace in _AUDIT_LOOKUP else row.get("training_exclusion_reason")
 
 

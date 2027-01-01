@@ -465,40 +465,32 @@ def test_quarantined_rows_keep_raw_grades_and_are_excluded_from_production(tmp_p
     assert [tuple(row) for row in visible] == [("clean-key", 1.0)]
 
 
-def test_excluded_kimi_chat_shards_drop_from_production_but_preserve_archive(tmp_path: Path) -> None:
-    chat = tmp_path / "chat"
+def test_excluded_sources_drop_from_production_but_preserve_archive(tmp_path: Path) -> None:
+    chat, agentic = tmp_path / "chat", tmp_path / "agentic"
     kimi = "kimi-k3.1-pro-reap50-h100"
     fixtures = (
-        (
-            "when2call",
-            "nvidia/When2Call",
-            kimi,
-            "v94-kimi-parity-p1-nvidia_when2call__deepseek-v4.1-flash-1214__chat__shard__001",
-        ),
-        (
-            "caselaw",
-            "ricdomolm/caselawqa-8k",
-            kimi,
-            "v94-kimi-parity-p1-ricdomolm_caselawqa_8k__deepseek-v4.1-flash-1214__chat__shard__001",
-        ),
-        ("historic-caselaw", "ricdomolm/caselawqa-8k", kimi, "older-caselaw-shard"),
-        ("other-teacher", "nvidia/When2Call", TEACHER, "other-teacher-shard"),
+        ("when2call", "nvidia/When2Call", kimi, chat),
+        ("caselaw-kimi", "ricdomolm/caselawqa-8k", kimi, chat),
+        ("caselaw-prior", "ricdomolm/caselawqa-8k", TEACHER, chat),
+        ("caselaw-agentic", "ricdomolm/caselawqa-8k", TEACHER, agentic),
+        ("when2call-other", "nvidia/When2Call", TEACHER, chat),
+        ("allowed", SOURCE, TEACHER, chat),
     )
-    for key, source, teacher, shard in fixtures:
+    for key, source, teacher, root in fixtures:
         _write_rollout_parquet(
-            chat / "rollouts" / f"{key}.parquet",
-            shard_id=shard,
+            root / "rollouts" / f"{key}.parquet",
+            shard_id=key,
             grade=1.0,
             outcome="graded",
             keys=[key],
             source=source,
-            harness="chat",
+            harness="chat" if root == chat else "pi",
             teacher=teacher,
         )
     index = store.SeedRolloutStore(
         db_path=tmp_path / "hublot.sqlite",
         nonagentic_root=str(chat),
-        agentic_root=str(tmp_path / "agentic"),
+        agentic_root=str(agentic),
         configure_s3=False,
     )
     index.refresh()
@@ -507,8 +499,8 @@ def test_excluded_kimi_chat_shards_drop_from_production_but_preserve_archive(tmp
         raw = {tuple(row) for row in conn.execute("SELECT pool_task_key, grade FROM rollout_rows")}
         visible = {tuple(row) for row in conn.execute("SELECT pool_task_key, grade FROM rollouts")}
     assert raw == {(key, 1.0) for key, _, _, _ in fixtures}
-    assert visible == {("historic-caselaw", 1.0), ("other-teacher", 1.0)}
-    assert all((chat / "rollouts" / f"{key}.parquet").is_file() for key, _, _, _ in fixtures)
+    assert visible == {("allowed", 1.0)}
+    assert all((root / "rollouts" / f"{key}.parquet").is_file() for key, _, _, root in fixtures)
 
 
 def test_legacy_repeat_preserves_prior_grade_and_admits_new_key(tmp_path: Path) -> None:
