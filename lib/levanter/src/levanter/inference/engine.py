@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import NamedTuple, Optional, Sequence
 
 import equinox as eqx
 import haliax as hax
@@ -294,6 +294,12 @@ class DecodeResult:
         return self.finish_reason != FinishReason.RUNNING
 
 
+class _DecodedBatch(NamedTuple):
+    state: "GenState"
+    logits: NamedArray
+    routes: _CapturedRoutes | None
+
+
 class GenState(eqx.Module):
     """Container for generation state used during decoding.
 
@@ -323,7 +329,7 @@ class GenState(eqx.Module):
         sample_indices: NamedArray,
         slot_ids: NamedArray,
         routes: _CapturedRoutes | None,
-    ) -> tuple["GenState", NamedArray, _CapturedRoutes | None]:
+    ) -> _DecodedBatch:
         """Update KV state and optional expert routes, returning logits for sampled rows."""
         window_pages = self.window_pages
         window_batch = None
@@ -347,7 +353,7 @@ class GenState(eqx.Module):
         else:
             logits, cache = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
         state = dataclasses.replace(self, cache=cache, window_pages=window_pages)
-        return state, hax.shard(logits, {}), routes
+        return _DecodedBatch(state, hax.shard(logits, {}), routes)
 
     def clone_sequence(
         self,
@@ -511,9 +517,10 @@ def _prefill_kernel(
     #     lens=decode_state.seq_lens.array,
     # )
     route_buffer = _capture_buffer(model, tokens.size) if capture_routes else None
-    gen_state, logits_at_samples, routes = gen_state.decode_batch(
+    decoded = gen_state.decode_batch(
         model, decode_state, batch_info, tokens, pos_ids, sample_indices, slot_ids, route_buffer
     )
+    gen_state = decoded.state
 
     num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
     # jax.debug.print(
@@ -536,7 +543,7 @@ def _prefill_kernel(
     top_ps = decode_state.top_p["seq", new_slot_ids]
 
     new_tokens, log_probs = sampler.sample_positions(
-        logits_at_samples, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
+        decoded.logits, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
     )
 
     # Update decode_state (also enqueues into the main decode queue)
@@ -555,7 +562,7 @@ def _prefill_kernel(
         state, prefill_outputs = state_and_outputs
         return _handle_clones(
             state,
-            logits_at_samples,
+            decoded.logits,
             new_slot_ids,
             new_pos_ids,
             sampler,
@@ -563,7 +570,7 @@ def _prefill_kernel(
         )
 
     gen_state, outputs = jax.lax.cond(has_clones, sample_clones, lambda result: result, (gen_state, outputs))
-    outputs = dataclasses.replace(outputs, routes=routes)
+    outputs = dataclasses.replace(outputs, routes=decoded.routes)
 
     # Device-side release of finished sequences (jit-safe)
     # jax.debug.print("[_run_prefill] output_tokens={} output_slots={}", outputs.tokens, outputs.slot_ids)
@@ -794,10 +801,11 @@ def _run_generation_loop(
 
         # Decode logits and sample new tokens
         binfo = dataclasses.replace(binfo, is_decode=True)
-        gen_state, logits_at_samples, routes = gen_state.decode_batch(
+        decoded = gen_state.decode_batch(
             model, decode_state, binfo, tokens, pos_ids, sample_indices, slot_ids, outputs.routes
         )
-        outputs = dataclasses.replace(outputs, routes=routes)
+        gen_state = decoded.state
+        outputs = dataclasses.replace(outputs, routes=decoded.routes)
 
         num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
         new_slot_ids = slot_ids["position", sample_indices]
@@ -808,7 +816,7 @@ def _run_generation_loop(
         top_ps = decode_state.top_p["seq", new_slot_ids]
 
         new_tokens, log_probs = sampler.sample_positions(
-            logits_at_samples, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
+            decoded.logits, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
         )
 
         # Update decode state with the freshly sampled tokens (also enqueues them)

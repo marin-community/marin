@@ -656,6 +656,12 @@ class MoeForwardStats(eqx.Module):
         return self.sender_dropped + self.receiver_dropped
 
 
+class _PagedActivations(NamedTuple):
+    hidden: Array
+    cache: StackedKvPageCache | ListCache[KvPageCache]
+    routes: Array | None
+
+
 class SnowballPagedResult(NamedTuple):
     logits: NamedArray
     cache: StackedKvPageCache | ListCache[KvPageCache]
@@ -1367,22 +1373,24 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         window_batch: PageBatchInfo | None,
         capture_routes: bool,
     ) -> SnowballPagedResult:
-        hidden, updated_cache, expert_ids = self._decode_hidden(
+        activations = self._decode_hidden(
             input_ids, kv_cache, batch_info, pos_ids, window_batch=window_batch, capture_routes=capture_routes
         )
-        hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
+        hidden = self.transformer.final_gated_norm(self.transformer.final_norm(activations.hidden))
 
         if logit_positions is not None:
             rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
             logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
             return SnowballPagedResult(
-                hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache, expert_ids
+                hax.named(logits, (*logit_positions.axes, self.Vocab)), activations.cache, activations.routes
             )
 
         logits = jnp.einsum(
             "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
         )
-        return SnowballPagedResult(hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache, expert_ids)
+        return SnowballPagedResult(
+            hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), activations.cache, activations.routes
+        )
 
     def _decode_hidden(
         self,
@@ -1393,7 +1401,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         *,
         window_batch: PageBatchInfo | None,
         capture_routes: bool,
-    ) -> tuple[jax.Array, StackedKvPageCache | ListCache[KvPageCache], Array | None]:
+    ) -> _PagedActivations:
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
         num_layers = len(self.transformer.blocks)
@@ -1435,7 +1443,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                 if routes is not None:
                     layer_routes.append(routes)
             expert_ids = jnp.stack(layer_routes) if capture_routes else None
-            return hidden, ListCache(tuple(layers)), expert_ids
+            return _PagedActivations(hidden, ListCache(tuple(layers)), expert_ids)
 
         stacked_cache = _stack_layer_cache(kv_cache, self._kv_axis) if isinstance(kv_cache, ListCache) else kv_cache
         cache_axes = stacked_cache.kv_pages.axes[1:]
@@ -1472,7 +1480,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         updated_cache = (
             _split_layer_cache(stacked_result, self._kv_axis) if isinstance(kv_cache, ListCache) else stacked_result
         )
-        return hidden, updated_cache, expert_ids
+        return _PagedActivations(hidden, updated_cache, expert_ids)
 
     def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
         expert_size = _mesh_axis_size(_current_mesh(), "expert")
