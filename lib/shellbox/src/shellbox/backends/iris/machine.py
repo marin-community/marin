@@ -812,12 +812,10 @@ class IrisMachine(Machine):
             await self._checked(f"printf '%s' {encoded} | base64 -d >> {quoted}")
 
     async def _download_bytes(
-        self, source: str, limit: int | None = None, *, classify_path_errors: bool = False
+        self, source: str, limit: int | None = None, *, caller_path: bool = False
     ) -> tuple[bytes, bool]:
         quoted = shlex.quote(source)
-        measured = (
-            self._path_checked(READ_FILE_SIZE, source) if classify_path_errors else self._checked(f"wc -c < {quoted}")
-        )
+        measured = self._path_checked(READ_FILE_SIZE, source) if caller_path else self._checked(f"wc -c < {quoted}")
         size = int((await measured).strip())
         count = size if limit is None else min(size, limit)
         chunks = []
@@ -827,7 +825,7 @@ class IrisMachine(Machine):
             chunks.append(base64.b64decode(encoded))
             if len(chunks[-1]) != length:
                 # The pipeline reports only its encoder's status; a file that vanished reads as a short chunk.
-                if classify_path_errors:
+                if caller_path:
                     await self._path_checked(READ_FILE_SIZE, source)
                 raise GuestHelperFailed(f"Read {len(chunks[-1])} of {length} bytes at offset {offset} of {source}")
         return b"".join(chunks), size > count
@@ -884,7 +882,7 @@ class IrisMachine(Machine):
         #             missing outcome marker                 -> unattributed outcome, machine closed
         #             confirmed in-container timeout         -> TIMED_OUT, partial output captured, machine kept open
         #   capture   guest helper failed or sandbox gone    -> GuestHelperFailed / MachineTerminated
-        #             missing capture or other error        -> CommandOutcomeUnknown
+        #             any other error                        -> CommandOutcomeUnknown
         #   cleanup   any error or nonzero exit              -> logged; outcome unchanged
         # An unattributed outcome is CommandOutcomeUnknown, or MachineTerminated once the sandbox is gone.
         try:
@@ -934,15 +932,11 @@ class IrisMachine(Machine):
                 outcome, exit_code = classified
             try:
                 stdout, stdout_truncated = await self._download_bytes(
-                    command_exec.stdout_path, command.output_limit_bytes, classify_path_errors=True
+                    command_exec.stdout_path, command.output_limit_bytes
                 )
                 stderr, stderr_truncated = await self._download_bytes(
-                    command_exec.stderr_path, command.output_limit_bytes, classify_path_errors=True
+                    command_exec.stderr_path, command.output_limit_bytes
                 )
-            except GuestPathError as error:
-                if error.errno == errno.ENOENT:
-                    raise CommandOutcomeUnknown("The command ran; its output capture is missing") from error
-                raise GuestHelperFailed(f"Cannot read the command output capture: {error}") from error
             except (GuestHelperFailed, MachineTerminated):
                 raise  # Known outcomes: a broken guest helper holds, and a dead or OOM-killed sandbox keeps its kind.
             except Exception as error:
@@ -1022,7 +1016,7 @@ class IrisMachine(Machine):
 
     async def download_file(self, source: str, target: Path) -> None:
         """Download one file; a directory raises ``GuestPathError`` with ``EISDIR`` before any transfer."""
-        data, _ = await self._download_bytes(source, classify_path_errors=True)
+        data, _ = await self._download_bytes(source, caller_path=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
