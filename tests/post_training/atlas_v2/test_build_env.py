@@ -663,7 +663,8 @@ def test_daytona_prober_runs_setup_in_admitted_environment(tmp_path: Path, setup
 
 def test_daytona_prober_stages_task_resources_before_running_setup(tmp_path: Path) -> None:
     class ResourceMachine(Machine):
-        uploaded: list[str] = []
+        def __init__(self) -> None:
+            self.uploaded: list[str] = []
 
         async def upload_resource(self, resource) -> None:
             target = tmp_path / resource.path
