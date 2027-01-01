@@ -42,7 +42,13 @@ def test_workspace_state_checks_content_tree_and_permissions(tmp_path):
     assert run(spec, root).reward == 1
 
     result.chmod(0o644)
-    assert run(spec, root).reward == 0
+    wrong_permissions = run(spec, root)
+    assert wrong_permissions.reward == 0
+    assert wrong_permissions.detail["checks"] == [
+        {"name": "results", "passed": True, "weight": 1},
+        {"name": "results/result.json", "passed": False, "weight": 1},
+        {"name": "scratch", "passed": True, "weight": 1},
+    ]
     result.chmod(0o640)
     (results / "extra").touch()
     assert run(spec, root).reward == 0
