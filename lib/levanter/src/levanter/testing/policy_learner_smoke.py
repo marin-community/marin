@@ -31,6 +31,7 @@ from levanter.trainer import Trainer, TrainerConfig
 
 
 _PROJECTION_BLOCK_SIZE = 8
+_GROUP_REWARDS = (0.0, 1.0, 3.0, -2.0)
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,6 @@ class SmokeConfig:
     vocab_size: int = 16
     sequence_length: int = 5
     response_length: int = 2
-    group_size: int = 4
     learning_rate: float = 1e-3
     adam_beta1: float = 0.9
     adam_beta2: float = 0.95
@@ -73,7 +73,7 @@ def _batch(config: SmokeConfig) -> PolicyBatch:
     Batch = hax.Axis("batch", config.batch_size)
     Position = hax.Axis("position", config.sequence_length)
     Response = hax.Axis("response", config.response_length)
-    groups = config.batch_size // config.group_size
+    groups = config.batch_size // len(_GROUP_REWARDS)
     rows = np.arange(config.batch_size)
     lengths = np.resize([0, 1, 2, 2], config.batch_size)
     attention = (np.arange(Position.size)[None, :] < (Position.size - Response.size + lengths)[:, None]).astype(
@@ -83,7 +83,7 @@ def _batch(config: SmokeConfig) -> PolicyBatch:
     tokens = np.where(attention, tokens, 0).astype(np.int32)
     response_mask = hax.named(attention[:, -Response.size :].astype(np.float32), (Batch, Response))
     token_rewards = np.zeros((Batch.size, Response.size), dtype=np.float32)
-    token_rewards[:, -1] = np.asarray([0.0, 1.0, 3.0, -2.0])[rows // groups]
+    token_rewards[:, -1] = np.asarray(_GROUP_REWARDS)[rows // groups]
     advantages = grpo_advantages(
         hax.named(token_rewards, (Batch, Response)),
         response_mask,
@@ -143,7 +143,7 @@ def run(config: SmokeConfig, *, phase: str, output_dir: Path, require_accelerato
         raise ValueError("Policy learner smoke requires one JAX process with all test devices visible")
     if require_accelerator and jax.default_backend() == "cpu":
         raise RuntimeError("Policy learner smoke requires accelerator devices")
-    if config.updates < 2 or config.batch_size % config.group_size:
+    if config.updates < 2 or config.batch_size % len(_GROUP_REWARDS):
         raise ValueError("Smoke requires at least two updates and complete reward groups")
     output_dir.mkdir(parents=True, exist_ok=True)
     resume_path = output_dir / "resume" / "step-1"
@@ -274,7 +274,7 @@ def main() -> None:
     args = parser.parse_args()
     initialize_jax()
     config = SmokeConfig(
-        batch_size=4 * jax.device_count(),
+        batch_size=len(_GROUP_REWARDS) * jax.device_count(),
         per_device_parallelism=args.per_device_parallelism,
         updates=args.updates,
         compute_dtype=args.compute_dtype,

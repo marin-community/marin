@@ -274,8 +274,8 @@ class NativePolicyRuntime:
         for name in ("advantages", "policy_weights", "kl_weights", "old_logprobs"):
             if arrays.get(name) is None:
                 raise ValueError(f"Missing learner objective array {name}")
-        if arrays.get("reference_logprobs") is None and np.any(arrays["kl_weights"]):
-            raise ValueError("Nonzero KL weights require reference log probabilities")
+        if np.any(arrays["kl_weights"]):
+            raise ValueError("The native worker runs without a KL penalty and requires zero KL weights")
         result = self.learner.update(self.state, self._batch(payload))
         self.state = result.state
         if not np.isfinite(result.loss):
