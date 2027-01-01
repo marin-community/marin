@@ -250,13 +250,9 @@ def sampled_rows_by_index(repo: str, config: str | None, split: str, revision: s
     return {i: rows[i] for i in indices}
 
 
-def sampled_rows(repo: str, config: str | None, split: str, revision: str) -> list[dict]:
-    """Return the evaluation sample in dataset order."""
-    return list(sampled_rows_by_index(repo, config, split, revision).values())
-
-
 def task_examples(task: AnswerTask) -> list[AnswerExample]:
-    return [task.to_example(row) for row in sampled_rows(task.repo, task.config, task.split, task.revision)]
+    rows = sampled_rows_by_index(task.repo, task.config, task.split, task.revision)
+    return [task.to_example(row) for row in rows.values()]
 
 
 def encode_example(tokenizer: MarinTokenizer, example: AnswerExample) -> tuple[list[int], list[float]]:

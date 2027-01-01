@@ -46,10 +46,11 @@ VERDICT_SETS: dict[str, tuple[str, ...]] = {
     **{group: tuple(task.name for task in tasks) for group, tasks in VERDICT_TASKS.items()},
 }
 LEADERBOARD_MATH_HARD = "leaderboard_math_hard"
+TRIVIA_QA = "trivia_qa"
 # Each verdict set maps to the lm-eval families that contain its records.
 ITEM_EVALS: dict[str, tuple[str, ...]] = {
     "mmlu_pro": ("mmlu_pro", "leaderboard_mmlu_pro"),
-    "trivia_qa": ("triviaqa",),
+    TRIVIA_QA: ("triviaqa",),
     # The knowledge verdict uses MC1 choice loss.
     "truthful_qa": ("truthfulqa_mc1",),
     "piqa": ("piqa",),
@@ -60,7 +61,7 @@ ITEM_EVALS: dict[str, tuple[str, ...]] = {
     "humaneval_plus": ("humaneval",),
     **{subset: (f"uncheatable-{subset}",) for subset in UNCHEATABLE_SUBSETS},
 }
-SAMPLED_SETS = ("math500", "mmlu_pro", "trivia_qa")
+SAMPLED_SETS = ("math500", "mmlu_pro", TRIVIA_QA)
 DOCUMENTS_PER_SHARD = 20_000
 # One cache row can hold up to 16M int32 tokens. Keep the read batch independent of the output shard.
 CACHE_READ_ROWS = 32
@@ -156,7 +157,7 @@ def _triviaqa_item_ids(items: list[Item], rows: Mapping[int, dict]) -> set[str]:
     questions = {item.id: item.question for item in items}
     if len(questions) != len(items):
         raise ValueError("Duplicate TriviaQA item ID")
-    split = TASKS_BY_NAME["trivia_qa"].split
+    split = TASKS_BY_NAME[TRIVIA_QA].split
     matched = set()
     for index, row in rows.items():
         item_id = f"triviaqa-{split}-{index}"
@@ -182,7 +183,7 @@ def scored_items(items: Iterable[Item], scored_rows: Mapping[str, Mapping[int, d
                 raise ValueError(f"the item table lacks {family}")
             records = by_family[family]
             ids: Iterable[str]
-            if name == "trivia_qa":
+            if name == TRIVIA_QA:
                 ids = _triviaqa_item_ids(records, scored_rows[name])
             elif name in SAMPLED_SETS:
                 prompts = _rendered_rows(family, scored_rows[name].values())
