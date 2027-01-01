@@ -33,7 +33,7 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.stages.license_check import LicenseEvidence
 from experiments.post_training.task_curation.images.build import identity_digest
-from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
 from experiments.post_training.task_curation.source import RlDataSource, UndeclaredSourceUseError
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -205,6 +205,18 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         declared_files = [str(name) for name in recipe.source.files]
         declared_files.extend(str(name) for extra in (recipe.inputs or {}).values() for name in extra.files)
         converter_config["files"] = sorted(dict.fromkeys(declared_files))
+        input_upstreams = [
+            {
+                "name": name,
+                "repo": extra.repo,
+                "revision": extra.revision,
+                "files": list(extra.files),
+            }
+            for name, extra in sorted((recipe.inputs or {}).items())
+            if isinstance(extra, HfSource)
+        ]
+        if input_upstreams:
+            converter_config["input_upstreams"] = input_upstreams
         converter_config["callable"] = callable_identity(recipe.convert)
         converter_module = sys.modules[callable_module(recipe.convert)]
         converter_config["module_sha256"] = sha256_bytes(Path(inspect.getfile(converter_module)).read_bytes())

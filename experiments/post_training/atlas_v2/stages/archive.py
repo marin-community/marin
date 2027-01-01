@@ -25,6 +25,7 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     StageName,
     StageReceipt,
+    UpstreamHost,
     UpstreamPin,
     sha256_bytes,
     slug,
@@ -142,6 +143,29 @@ def run_archive(
             if not _SHA40_RE.match(resolved_rev):
                 raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
 
+            input_repo_evidence: list[dict[str, object]] = []
+            for entry in source.converter.config.get("input_upstreams") or []:
+                input_repo = str(entry["repo"])
+                input_rev = str(entry["revision"])
+                input_files = tuple(str(name) for name in entry.get("files") or ())
+                input_upstream = UpstreamPin(
+                    host=UpstreamHost.HF, repo=input_repo, revision=input_rev, subpath=None
+                )
+                input_resolved, input_remotes = fetcher.resolve_and_list(input_upstream, files=input_files or None)
+                if input_resolved.lower() != input_rev.lower():
+                    raise IntegrityError(
+                        f"auxiliary input {input_repo} resolved to {input_resolved!r}, not pinned {input_rev!r}"
+                    )
+                remote_files.extend(input_remotes)
+                input_repo_evidence.append(
+                    {
+                        "name": entry.get("name"),
+                        "repo": input_repo,
+                        "revision": input_resolved,
+                        "file_count": len(input_remotes),
+                    }
+                )
+
             seen: set[str] = set()
             for remote in remote_files:
                 name = PurePosixPath(remote.relpath)
@@ -172,6 +196,8 @@ def run_archive(
                 "files": copied_entries,
                 "total_bytes": total_bytes,
             }
+            if input_repo_evidence:
+                manifest["input_repos"] = input_repo_evidence
             manifest_name = (
                 f"manifest-{sha256_bytes(chr(10).join(sorted(declared_files)).encode())[:12]}.json"
                 if declared_files

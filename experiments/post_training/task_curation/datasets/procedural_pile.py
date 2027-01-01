@@ -58,7 +58,7 @@ TRAIN_SHARDS = 99
 TRAIN_FILES = tuple(f"data/train-{index:05d}.parquet" for index in range(TRAIN_SHARDS))
 REQUIRED_FIELDS = ("task", "prompt", "answer", "metadata", "mode")
 
-PROCEDURAL_PILE_GRADER = Environment(requirements=("reasoning-core==0.5.1",))
+PROCEDURAL_PILE_GRADER = Environment(requirements=("reasoning-core==0.5.1",), exclude_newer="2026-12-31")
 """The release's own scorer; the base grader packages are not needed by this one script."""
 
 NOTES = (
