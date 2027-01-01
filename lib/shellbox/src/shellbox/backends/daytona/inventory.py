@@ -3,6 +3,7 @@
 
 """Read the shared Daytona sandbox inventory for account operations."""
 
+import contextlib
 import logging
 from datetime import UTC, datetime
 
@@ -35,15 +36,30 @@ def _identity(sandbox: AsyncSandbox) -> tuple[str | None, str | None]:
 
 
 async def _read_inventory(client: AsyncDaytona) -> tuple[list[AsyncSandbox], set[str]]:
-    """Return one record per sandbox ID plus the IDs whose organization or region disagreed."""
+    """Return one record per sandbox ID plus the IDs whose organization or region disagreed.
+
+    Report a bad row only after the full listing is read.
+    """
     records: dict[str, AsyncSandbox] = {}
     conflicts = set()
+    failure: Exception | None = None
     query = _inventory_query(datetime.now(UTC))
-    async for sandbox in client.list(query, request_timeout=INVENTORY_REQUEST_TIMEOUT):
-        previous = records.get(sandbox.id)
-        if previous is not None and _identity(previous) != _identity(sandbox):
-            conflicts.add(sandbox.id)
-        records[sandbox.id] = sandbox
+    listing = client.list(query, request_timeout=INVENTORY_REQUEST_TIMEOUT)
+    async with contextlib.aclosing(listing):
+        # The SDK keeps an OpenTelemetry span open across the listing's yields.
+        # Abandoning the generator finalizes the span in another asyncio task,
+        # where its ``current_context`` token reset fails and hides the row error.
+        async for sandbox in listing:
+            try:
+                previous = records.get(sandbox.id)
+                if previous is not None and _identity(previous) != _identity(sandbox):
+                    conflicts.add(sandbox.id)
+                records[sandbox.id] = sandbox
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                if failure is None:
+                    failure = error
+    if failure is not None:
+        raise failure
     return list(records.values()), conflicts
 
 
