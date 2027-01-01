@@ -42,7 +42,7 @@ from experiments.post_training.task_curation.harbor_packages import (
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-VERSION = "2027.01.01.2"
+VERSION = "2027.01.01.3"
 RESOLVED_AT = "2027-01-01T15:00:00+00:00"
 REPO = "nvidia/Nemotron-Terminal-Synthetic-Tasks"
 REVISION = "7e53648e183cee7bcb0aed623cc91a121d37fa38"
@@ -104,8 +104,10 @@ def prepare_nemotron_terminal(directory: Path) -> None:
     dockerfile = directory / "environment" / "Dockerfile"
     if dockerfile.is_file():
         packages = _test_dependencies(directory)
-        install = "python3 -m pip install --break-system-packages --quiet " + " ".join(
-            shlex.quote(package) for package in packages
+        install = (
+            "python3 -m pip install --break-system-packages --quiet "
+            + " ".join(shlex.quote(package) for package in packages)
+            + " || true"
         )
         text = dockerfile.read_text()
         dockerfile.write_text(text.rstrip("\n") + f"\n\nRUN {install}\n")
