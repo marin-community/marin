@@ -8,6 +8,7 @@ which otherwise ends through an exit tool or repeated empty or degenerate comple
 """
 
 import json
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial
@@ -41,6 +42,13 @@ from taskforge.resources.inference import InferenceClient, InferenceRequest, com
 # A session ends only through an exit tool, so an empty completion gets a nudge. This many empty
 # completions in a row mean the provider is failing.
 MAX_EMPTY_COMPLETIONS = 3
+# A repeated grade without a change to its inputs provides no new evidence.
+NUDGE_AFTER_UNCHANGED_GRADES = 3
+MAX_UNCHANGED_GRADES = 6
+GRADE_PROGRESS_NUDGE = (
+    "The same grade call returned the same result. Read that result and change the draft or candidate "
+    "if it needs repair. If the result is sufficient, proceed to the next action."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +69,7 @@ class AgenticHarness(Harness):
         prompt_tokens, empty_completions, degenerate_completions = 0, 0, 0
         turns = sum(message.role == Role.ASSISTANT for message in session.messages)
         previous: InferenceRequest | None = None
+        grade_attempts: Counter[str] = Counter()
         consumed = 0
         schemas = tuple(tool.schema for tool in tools.values())
         session = Conversation(session.messages, schemas)
@@ -104,6 +113,7 @@ class AgenticHarness(Harness):
                 empty_completions = empty_completions + 1 if not result.content and not result.tool_calls else 0
                 if empty_completions == MAX_EMPTY_COMPLETIONS:
                     raise Hold(f"provider returned {MAX_EMPTY_COMPLETIONS} empty completions")
+                current_grade: str | None = None
                 for call in result.tool_calls:
                     await ctx.emit(ToolInvoked(call.id, call.name, call.arguments))
                     try:
@@ -126,6 +136,8 @@ class AgenticHarness(Harness):
                     if isinstance(outcome, FinishRequest):
                         return Stopped(StopReason.FINISHED, session, outcome.reason, turns)
                     content = outcome.content
+                    if len(result.tool_calls) == 1 and call.name == "grade":
+                        current_grade = digest((replay_arguments(call.arguments), content))
                     if len(content) > self.output_chars:
                         path = PurePosixPath(".tool-output") / f"{digest((call.id, content))}.txt"
                         data = content.encode()
@@ -141,6 +153,19 @@ class AgenticHarness(Harness):
                     session = replace(
                         session, messages=(*session.messages, Message(Role.TOOL, content, tool_call_id=call.id))
                     )
+                if current_grade is None:
+                    grade_attempts.clear()
+                else:
+                    grade_attempts[current_grade] += 1
+                    if grade_attempts[current_grade] == NUDGE_AFTER_UNCHANGED_GRADES:
+                        prompt_tokens += (len(GRADE_PROGRESS_NUDGE) + 3) // 4
+                        session = replace(
+                            session, messages=(*session.messages, Message(Role.USER, GRADE_PROGRESS_NUDGE))
+                        )
+                    if grade_attempts[current_grade] == MAX_UNCHANGED_GRADES:
+                        return Stopped(
+                            StopReason.DEGENERATE_OUTPUT, session, "grade kept repeating after feedback", turns
+                        )
                 if not result.tool_calls and result.finish_reason == FinishReason.STOP:
                     prompt_tokens += (len(self.nudge) + 3) // 4
                     session = replace(session, messages=(*session.messages, Message(Role.USER, self.nudge)))
