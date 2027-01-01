@@ -2,13 +2,42 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import datasets
+import jax
+import numpy as np
 import pytest
-from levanter.testing.helpers import skip_if_module_missing
+from haliax import Axis
+from haliax.partitioning import ResourceAxis
 from transformers import AutoTokenizer
 
-from levanter.data.packing import PromptCompletion
-from levanter.eval_harness import LmEvalHarnessConfig, _call_with_retry, _iterate_tokenized_requests
+from levanter.data.loader import stack_batches
+from levanter.data.packing import PromptCompletion, greedy_pack_prompt_completions
+from levanter.eval_harness import (
+    LmEvalHarnessConfig,
+    _call_with_retry,
+    _iterate_tokenized_requests,
+    _LmEvalHarnessWorker,
+)
+from levanter.testing.helpers import skip_if_module_missing, use_test_mesh
+from levanter.testing.toy_lm import ToyLmConfig, ToyLmHeadModel
 from levanter.eval_harness_config import TaskConfig
+
+
+def test_packed_loglikelihood_scores_only_completion_tokens_in_partial_batch():
+    config = ToyLmConfig(max_seq_len=8, embed_dim=16)
+    Batch = Axis("batch", 2 * len(jax.devices()))
+    Pos = config.max_Pos
+    requests = [PromptCompletion([1, 2, 3], 1), PromptCompletion([4, 5, 6, 7], 2)]
+    packed = greedy_pack_prompt_completions(Pos, requests, pad_token=0)
+    (batch,) = stack_batches(iter(packed), Pos, Batch)
+    with use_test_mesh(tensor_parallelism=1):
+        model = ToyLmHeadModel.init(Axis("vocab", 16), config, key=jax.random.PRNGKey(0))
+        worker = _LmEvalHarnessWorker(Batch, Pos, model, {"batch": ResourceAxis.DATA}, None, None, 2)
+        ids, scores, _ = worker.dispatch_loglikelihood(batch)
+        losses = model.compute_next_token_loss(packed[0], reduction=None)
+    ids = np.asarray(ids.array)
+    valid = ids >= 0
+    np.testing.assert_array_equal(ids[valid], [0, 1])
+    np.testing.assert_allclose(np.asarray(scores.array)[valid], [-losses[:2].sum(), -losses[4:6].sum()], rtol=1e-5)
 
 
 @skip_if_module_missing("lm_eval")
