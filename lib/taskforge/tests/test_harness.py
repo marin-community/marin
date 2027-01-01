@@ -367,6 +367,40 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, d
     assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
 
 
+@pytest.mark.parametrize(
+    ("role", "next_action"),
+    [
+        ("author", "earn their expected rewards, call submit"),
+        ("adversary", "call report with an empty findings list"),
+    ],
+)
+async def test_repeated_grade_feedback_names_the_available_exit_tool(role: str, next_action: str) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tools: dict[str, Tool[object]] = {
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
+        "finish": FinishTool(),
+    }
+    if role == "author":
+        tools["submit"] = SubmitTool(SubmissionDraft("/workspace/task.json", "/workspace/controls.json", accept))
+    else:
+        tools["report"] = ReportTool(arithmetic_task())
+    await ctx.emit(RunCommand("task", 30))
+
+    async def grade_reply(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, 1.0)
+
+    ctx.handle(GradeCandidate, grade_reply)
+    repeated = tuple(call("grade", {"reply": "12"}, str(index)) for index in range(3))
+    client = FakeInference((*repeated, call("finish", {"reason": "done"}, "finish")))
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert isinstance(result, Stopped) and result.reason is StopReason.FINISHED
+    assert next_action in client.requests[3].conversation[-1].content
+
+
 async def test_equivalent_full_credit_replies_do_not_reset_grade_feedback() -> None:
     ctx = Context(log=EventLog())
     environment(ctx)

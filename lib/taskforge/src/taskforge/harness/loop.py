@@ -178,8 +178,17 @@ class AgenticHarness(Harness):
                 if max(grade_repeats, default=0) >= MAX_UNCHANGED_GRADES:
                     return Stopped(StopReason.DEGENERATE_OUTPUT, session, "grade kept repeating after feedback", turns)
                 if NUDGE_AFTER_UNCHANGED_GRADES in grade_repeats:
-                    prompt_tokens += (len(GRADE_PROGRESS_NUDGE) + 3) // 4
-                    session = replace(session, messages=(*session.messages, Message(Role.USER, GRADE_PROGRESS_NUDGE)))
+                    guidance = GRADE_PROGRESS_NUDGE
+                    if "report" in tools:
+                        guidance += (
+                            " Call report with the candidate and observed result for each reproduced defect. "
+                            "If your completed probes found no reproducible defect, call report with an empty "
+                            "findings list."
+                        )
+                    elif "submit" in tools:
+                        guidance += " Once the positive and negative controls earn their expected rewards, call submit."
+                    prompt_tokens += (len(guidance) + 3) // 4
+                    session = replace(session, messages=(*session.messages, Message(Role.USER, guidance)))
                 if not result.tool_calls and result.finish_reason == FinishReason.STOP:
                     prompt_tokens += (len(self.nudge) + 3) // 4
                     session = replace(session, messages=(*session.messages, Message(Role.USER, self.nudge)))
