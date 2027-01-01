@@ -7,7 +7,11 @@ import numpy as np
 import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
-from levanter.kernels.logsumexp import batch_invariant_log_softmax, batch_invariant_logsumexp
+from levanter.kernels.logsumexp import (
+    batch_invariant_log_softmax,
+    batch_invariant_logsumexp,
+    batch_invariant_selected_logprobs,
+)
 
 # Actual TPUv4 predictor logits from the two-layer Snowball first-token STOP
 # counterexample. Ordinary logsumexp shifted all 23 logprobs by one FP32 ULP
@@ -92,9 +96,7 @@ def test_selected_logprobs_match_separately_normalized_distribution():
     for rows in (1, 4, 129):
         logits = jnp.asarray(np.random.default_rng(rows).normal(size=(rows, 23)).astype(np.float32))
         targets = jnp.arange(rows) % 23
-        selected = jax.jit(
-            lambda x, ids: jnp.take_along_axis(x, ids[:, None], axis=-1).squeeze(-1) - batch_invariant_logsumexp(x)
-        )(logits, targets)
+        selected = jax.jit(batch_invariant_selected_logprobs)(logits, targets)
         distribution = jax.jit(batch_invariant_log_softmax)(logits)
         np.testing.assert_array_equal(
             np.asarray(selected).view(np.uint32),
