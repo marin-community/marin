@@ -240,12 +240,15 @@ def _ensure_prepared(context: ConversionContext) -> None:
 
 
 def read_queries(path: Any, context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Prepare schemas beside the archived inputs and stream the query rows."""
+    """Prepare schemas beside the archived inputs and yield queries grouped by schema_id."""
     _ensure_prepared(context)
+    rows: list[dict[str, Any]] = []
     with path.open("rb") as stream:
         parquet = pq.ParquetFile(stream)
         for batch in parquet.iter_batches(batch_size=256):
-            yield from batch.to_pylist()
+            rows.extend(batch.to_pylist())
+    rows.sort(key=lambda row: (str(row.get("schema_id") or ""), str(row.get("question_id") or "")))
+    yield from rows
 
 
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
