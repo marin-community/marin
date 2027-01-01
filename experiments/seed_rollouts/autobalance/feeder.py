@@ -99,6 +99,7 @@ CLUSTER_REGIONS = {
     "cw-us-east-08a": "US-EAST-08A",
     "cw-us-west-01a": "US-WEST-01A",
 }
+BATCH_CLUSTERS = frozenset({"cw-us-west-01a", "cw-us-east-08a"})
 HUBLOT_ROUTE = "/benfeuer/hublot-155/hublot-155"
 HUBLOT_ROOT = "/benfeuer/hublot-155-main-overlay"
 HUBLOT_CANONICAL_PREFIX = "/benfeuer/hublot-155-canonical-production-"
@@ -933,11 +934,12 @@ def start_stream(
             "report_sandbox_demand": True,
         },
     )
+    priority_band = job_pb2.PRIORITY_BAND_BATCH if route.cluster in BATCH_CLUSTERS else job_pb2.PRIORITY_BAND_INTERACTIVE
     child = client.submit(
         Entrypoint.from_command(*command),
         name,
         ResourceSpec(cpu=8, memory="32GB", disk="100GB"),
-        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        priority_band=priority_band,
         egress_allow=(f"{TOGETHER_JUDGE_HOST}:443",),
         description=f"#155 queue claimant for {route.endpoint} in {route.cluster}",
     )

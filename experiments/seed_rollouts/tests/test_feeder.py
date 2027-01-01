@@ -21,6 +21,7 @@ from connectrpc.errors import ConnectError
 from daytona import DaytonaError, DaytonaTimeoutError
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
+from iris.rpc import job_pb2
 from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
@@ -613,9 +614,18 @@ def test_published_backlog_prefers_local_queues_in_approval_order():
     assert all(candidate.endpoint == MISTRAL.endpoint for candidate in candidates)
 
 
-def test_claimant_uses_route_pi_bundle_when_configured():
-    bundle = f"s3://marin-us-east-08a/pi-bundles/{'a' * 64}.tar.gz"
-    route = replace(MISTRAL, pi_bundle=bundle)
+@pytest.mark.parametrize(
+    ("cluster", "priority_band"),
+    [
+        ("cw-us-west-01a", job_pb2.PRIORITY_BAND_BATCH),
+        ("cw-us-east-08a", job_pb2.PRIORITY_BAND_BATCH),
+        ("cw-us-east-02a", job_pb2.PRIORITY_BAND_INTERACTIVE),
+        ("cw-rno2a", job_pb2.PRIORITY_BAND_INTERACTIVE),
+    ],
+)
+def test_claimant_uses_route_bundle_and_regional_priority(cluster, priority_band):
+    bundle = f"s3://regional-bucket/pi-bundles/{'a' * 64}.tar.gz"
+    route = replace(MISTRAL, pi_bundle=bundle, cluster=cluster)
     client = Mock()
     common = {"queue_root": "/queue", "teacher": "mistral", "out_root": "/rollouts"}
 
@@ -628,6 +638,7 @@ def test_claimant_uses_route_pi_bundle_when_configured():
     assert command[command.index("--max-shards") + 1] == "4"
     assert "--report-sandbox-demand" in command
     assert client.submit.call_args.kwargs["egress_allow"] == ("api.together.xyz:443",)
+    assert client.submit.call_args.kwargs["priority_band"] == priority_band
 
 
 def test_pending_claimant_prevents_another_launch_and_handoff_drains_it():
