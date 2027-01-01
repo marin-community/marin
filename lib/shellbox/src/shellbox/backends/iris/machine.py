@@ -169,6 +169,7 @@ DEAD_CONTAINER_MARKERS = (
     "not running",
     "container not found",
 )
+DEAD_CONTAINER_POD = re.compile(r" has no live container \(pod [^)]*: (?:Succeeded|Failed|missing)\)")
 # The Kubernetes client raises this when the exec websocket upgrade gets no reply. The client sends the command in
 # the upgrade request, so the command may have run.
 EXEC_SETUP_FAILURE = "'NoneType' object has no attribute 'decode'"
@@ -195,6 +196,10 @@ def _command_failure(response: controller_pb2.Controller.ExecInContainerResponse
     if lines and lines[-1].startswith(UNKNOWN_EXEC_STATUS):
         return _exec_status_detail(lines[-1])
     return response.error or None
+
+
+def _container_gone(error: str) -> bool:
+    return DEAD_CONTAINER_POD.search(error) is not None or any(marker in error for marker in DEAD_CONTAINER_MARKERS)
 
 
 # Starts a child command in a new session when ``setsid`` cannot preserve its exit status.
@@ -736,7 +741,7 @@ class IrisMachine(Machine):
         if response.error:
             error = RuntimeError(f"Iris exec failed: {response.error}")
             self._raise_if_terminated(error)
-            if any(marker in response.error for marker in DEAD_CONTAINER_MARKERS):
+            if _container_gone(response.error):
                 raise MachineTerminated(str(error)) from error
             raise error
         return ExecOutput(exit_code=response.exit_code, stdout=response.stdout, stderr=response.stderr)
@@ -911,7 +916,7 @@ class IrisMachine(Machine):
                     await self._close_preserving_outcome(interrupted)
                 raise interrupted from error
             if (failure := _command_failure(response)) is not None:
-                gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
+                gone = _container_gone(response.error)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             outcome = ExitReason.EXITED
             exit_code: int | None = response.exit_code
@@ -973,7 +978,7 @@ class IrisMachine(Machine):
                     raise MachineTerminated("Iris reset timed out") from error
                 raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
             if (failure := _command_failure(result)) is not None:
-                gone = any(marker in result.error for marker in DEAD_CONTAINER_MARKERS)
+                gone = _container_gone(result.error)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             if result.exit_code != 0:
                 raise MachineTerminated(f"Iris reset failed: {result.stderr}")
