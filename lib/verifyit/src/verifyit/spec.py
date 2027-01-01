@@ -42,6 +42,7 @@ class Mode(StrEnum):
     XML_ELEMENTS = "xml-elements"
     CSV_COLUMNS = "csv-columns"
     IFEVAL = "ifeval"
+    CITATION = "citation"
     REASONING_GYM = "reasoning-gym"
     STDIO = "stdio"
     PYTEST = "pytest"
@@ -282,6 +283,21 @@ class IfevalSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     aggregation: IfevalAggregation = field(default=IfevalAggregation.ALL, kw_only=True)
+
+
+@dataclass(frozen=True)
+class CitationSpec:
+    """Markers a citation answer must carry, and the parts the document offers.
+
+    ``needles`` are the markers the source requires; each must itself be one accepted marker, and
+    its part number is what the answer has to cite. ``part_count`` is the highest part number the
+    prompt offers when it states one, so an accepted marker past it cites a part that is not there.
+    """
+
+    needles: tuple[str, ...]
+    part_count: int | None = None
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -544,6 +560,7 @@ Spec = (
     | XmlElementsSpec
     | CsvColumnsSpec
     | IfevalSpec
+    | CitationSpec
     | ReasoningGymSpec
     | StdioSpec
     | PytestSpec
@@ -620,6 +637,9 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     ),
     Mode.IFEVAL: ModeDescriptor(
         IfevalSpec, "grade_ifeval", CandidateEntrypoints("validate_ifeval", "grade_ifeval_candidate")
+    ),
+    Mode.CITATION: ModeDescriptor(
+        CitationSpec, "grade_citation", CandidateEntrypoints("validate_citation", "grade_citation_candidate")
     ),
     Mode.REASONING_GYM: ModeDescriptor(ReasoningGymSpec, "grade_reasoning_gym"),
     Mode.STDIO: ModeDescriptor(StdioSpec, "grade_stdio"),
