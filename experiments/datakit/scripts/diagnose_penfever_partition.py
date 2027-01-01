@@ -13,6 +13,7 @@ import argparse
 import json
 from collections import Counter
 
+from marin.datakit.chat_normalize import _normalize_chat_record
 from marin.datakit.download.opencode import opencode_protocol_messages
 from marin.datakit.download.penfever_rollouts import (
     PENFEVER_ROLLOUTS,
@@ -97,7 +98,12 @@ def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> 
                         verdicts["normalize=yes"] += 1
                     except BaseException as error:
                         verdicts["normalize=no"] += 1
-                        samples.append({"normalize_error": f"{type(error).__name__}: {error}"[:220]})
+                        samples.append(
+                            {
+                                "normalize_error": f"{type(error).__name__}: {error}"[:220],
+                                "roles": [message.get("role") for message in document.get("messages", [])],
+                            }
+                        )
             except BaseException as error:
                 verdicts[f"conversion=raised ({type(error).__name__})"] += 1
             try:
