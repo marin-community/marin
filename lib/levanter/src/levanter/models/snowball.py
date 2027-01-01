@@ -67,7 +67,9 @@ from levanter.layers.kv_cache import KvPageCache, ListCache, StackedKvPageCache
 from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.layers.rms_norm import RmsNorm, RmsNormImplementation, rms_norm
 from levanter.metrics import Metric, ReductionType
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
+from levanter.models.lm_model import LmConfig, LmHeadModel
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.sharding import partition_spec_of
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
@@ -1224,6 +1226,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         example: LmExample,
         *,
         key=None,
+        batch_axis="batch",
         route_replay: SnowballRouteReplay | None = None,
         token_valid: NamedArray | None = None,
         **kwargs,
@@ -1233,22 +1236,22 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         Both the dispatch mask and the metric exclude negative segment IDs
         and positions marked false in ``token_valid``.
         """
-        mask = example.attn_mask
-        if isinstance(mask, LmHeadAttentionMask) and mask.segment_ids is not None:
-            real = mask.segment_ids[0].broadcast_to(example.tokens.axes) >= 0
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        if mask.segment_ids is not None:
+            real = mask.segment_ids[0].broadcast_to(tokens.axes) >= 0
             token_valid = real if token_valid is None else token_valid & real
         activations, _, counts = self._activations(
-            example.tokens,
+            tokens,
             False,
-            example.attn_mask,
+            mask,
             collect_counts=True,
             route_replay=route_replay,
             token_valid=token_valid,
         )
         assert counts is not None
-        loss = self._loss_from_activations(example, activations, **kwargs)
+        loss = self._loss_from_activations(tokens, example.loss_weight, activations, **kwargs)
         num_tokens = (
-            float(example.tokens.array.size) if token_valid is None else jnp.sum(token_valid.array, dtype=jnp.float32)
+            float(example.tokens.size) if token_valid is None else jnp.sum(token_valid.array, dtype=jnp.float32)
         )
         assignments = num_tokens * self.config.num_experts_per_token * self.config.num_layers
         return loss, {

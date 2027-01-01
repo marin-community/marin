@@ -43,7 +43,8 @@ from levanter.compat.hf_checkpoints import _load_pretrained_model
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
@@ -55,7 +56,7 @@ from levanter.layers.rms_norm import RmsNormImplementation
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
 from levanter.metrics import ReductionType, fold
-from levanter.models.lm_model import LmConfig, LmExample
+from levanter.models.lm_model import LmConfig
 from levanter.models.snowball import (
     GRUG_MOE_ARCHITECTURE,
     GRUG_MOE_MODEL_TYPE,
@@ -351,33 +352,36 @@ def test_snowball_moe_capacity_is_a_runtime_setting():
     assert preserve_hf_runtime_settings(reloaded, cfg).moe_capacity_factor == 4.0
 
 
+def _two_expert_mesh(devices: list[jax.Device]) -> Mesh:
+    return Mesh(
+        np.asarray(devices).reshape(1, 1, 2, 1, 1),
+        ("replica_dcn", "data", "expert", "context", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
+    )
+
+
 def test_snowball_training_reports_capacity_drops():
     cfg = _tiny_config(num_layers=2, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
     with use_test_devices(2) as devices:
-        mesh = Mesh(
-            np.asarray(devices).reshape(1, 1, 2, 1, 1),
-            ("replica_dcn", "data", "expert", "context", "model"),
-            axis_types=(AxisType.Explicit,) * 5,
-        )
-        with jax.set_mesh(mesh):
+        with jax.set_mesh(_two_expert_mesh(devices)):
             model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
             biases = tuple(jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100 for _ in range(cfg.num_layers))
             model = eqx.tree_at(
                 lambda m: tuple(block.mlp.router_bias for block in m.transformer.blocks), model, biases
             )
-            axes = (Axis("batch", 2), Axis("position", 8))
-            tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
+            tokens = jnp.arange(16, dtype=jnp.int32).reshape(2, 8)
 
-            def microbatch(length):
-                segments = hax.where(hax.arange(axes[1]) < length, 0, -1)
-                return LmExample(tokens, hax.ones(axes), AttentionMask.causal().with_segment_ids(segments))
+            def microbatch(length: int) -> LmExample:
+                segments = jnp.where(jnp.arange(tokens.shape[-1]) < length, 0, -1)
+                mask = GrugAttentionMask.causal().with_segment_ids(segments)
+                return LmExample(tokens, jnp.ones(tokens.shape), mask)
 
             example = microbatch(8)
             loss_kwargs = dict(reduction=None, logsumexp_weight=1e-4, logit_soft_cap=2.0)
             measure = hax.named_jit(lambda m, e: m.next_token_loss_and_metrics(e, **loss_kwargs))
             loss, metrics = measure(model, example)
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
-            np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
+            np.testing.assert_allclose(loss, plain, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
             metric = metrics[_DROPPED_ASSIGNMENT_FRACTION]
             assert metric.reduction is ReductionType.MEAN
@@ -394,14 +398,15 @@ def test_snowball_training_reports_capacity_drops():
 def test_snowball_drop_fraction_supports_large_batches():
     # The 32-node SFT batch has 6,979,321,856 possible assignments across the layers.
     config = _tiny_config(num_layers=26, num_experts_per_token=4)
-    tokens = SimpleNamespace(array=jax.ShapeDtypeStruct((256, 262_144), jnp.int32))
-    example = SimpleNamespace(tokens=tokens, attn_mask=None)
 
     @jax.jit
     def fraction(dropped):
+        shape = (256, 262_144)
+        example = LmExample(jnp.zeros(shape, dtype=jnp.int32), jnp.ones(shape))
         # Stub the activation and loss helpers to isolate the large-batch metric.
         model = SimpleNamespace(
             config=config,
+            Pos=config.max_Pos,
             _activations=lambda *args, **kwargs: (None, None, SimpleNamespace(dropped=dropped)),
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )
@@ -1025,7 +1030,7 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                     "expert" in spec and ("data", "context") in spec for spec in moment_specs
                 ), moment_specs
             with local_cpu_mesh():
-                examples = [GrugLmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
+                examples = [LmExample.causal(jnp.arange(8, dtype=jnp.int32) + 2) for _ in range(16)]
             data = LmDataConfig(
                 components={
                     "direct": DirectDatasetComponent(
@@ -1039,6 +1044,7 @@ def test_snowball_hf_init_trains_with_context_and_expert_parallelism():
                     data=data,
                     model=model_cfg,
                     initialize_from_hf=str(hf_path),
+                    token_weighted_accumulation=True,
                     optimizer=AdamConfig(learning_rate=5e-5),
                     trainer=trainer_cfg,
                 )
@@ -1120,7 +1126,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
                 save_reference_code=False,
             )
         with local_cpu_mesh():
-            examples = [GrugLmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
+            examples = [LmExample.causal(jnp.arange(128, dtype=jnp.int32) % 62 + 2) for _ in range(16)]
         main(
             TrainLmConfig(
                 data=LmDataConfig(
@@ -1229,8 +1235,9 @@ def test_snowball_packed_context_parallel_hidden_states_and_loss_are_isolated(
                 @eqx.filter_jit(compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
                 def forward(model, tokens, mask):
                     hidden = model.activations(tokens, mask).array
-                    loss = model.compute_next_token_loss(LmExample(tokens, weights, mask), reduction=None)
-                    return hidden, loss.array
+                    attn = GrugAttentionMask.causal() if mask is None else grug_attention_mask_from_named(mask)
+                    loss = model.compute_next_token_loss(LmExample(tokens.array, weights.array, attn), reduction=None)
+                    return hidden, loss
 
                 before = tuple(np.asarray(x) for x in forward(model, ids, packed))
                 repeated = forward(model, ids, packed)
@@ -1382,7 +1389,7 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
         tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6, 0]], dtype=jnp.int32), ("batch", "position"))
         token_valid = hax.named(jnp.asarray([[True, True, True, True, True, True, False]]), tokens.axes)
         replayed = hax.named(jnp.asarray([[False, False, True, True, True, False, False]]), tokens.axes)
-        example = LmExample(tokens, replayed.astype(jnp.float32))
+        example = LmExample(tokens.array, replayed.array.astype(jnp.float32))
         _, stats = model.activations_with_stats(tokens, token_valid)
         recorded = replayed.array[None, ..., None]
         expert_ids = jnp.where(recorded, stats.routes, -1)
@@ -1394,7 +1401,7 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
             loss, _ = model.next_token_loss_and_metrics(
                 example, route_replay=replay, token_valid=token_valid, reduction=None
             )
-            return loss.array
+            return loss
 
         compiled = jax.jit(score)
         expected = compiled(None)
@@ -1407,13 +1414,13 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
 
 def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
     cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
-    with use_test_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+    with use_test_devices(2) as devices, jax.set_mesh(_two_expert_mesh(devices)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
         bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
         model = eqx.tree_at(lambda m: m.transformer.blocks[0].mlp.router_bias, model, bias)
         axes = (Axis("batch", 2), Axis("position", 8))
-        tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
-        example = LmExample(tokens, hax.ones(axes))
+        tokens = jnp.arange(16, dtype=jnp.int32).reshape(2, 8)
+        example = LmExample(tokens, jnp.ones(tokens.shape))
         replayed = (hax.arange(axes[1]) == 1).broadcast_to(axes)
         expert_ids = jnp.full((1, 2, 8, 1), cfg.num_experts - 1, dtype=jnp.int32)
         replay = model.prepare_route_replay(expert_ids, replayed)
@@ -1543,7 +1550,7 @@ def test_snowball_learner_loss_replays_expert_routes():
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
         tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6]], dtype=jnp.int32), ("batch", "position"))
-        example = LmExample(tokens, hax.ones(tokens.axes, dtype=jnp.float32))
+        example = LmExample(tokens.array, jnp.ones(tokens.array.shape))
         token_valid = hax.ones(tokens.axes, dtype=jnp.bool_)
         _, stats = model.activations_with_stats(tokens, token_valid)
         capture = model.prepare_route_replay(stats.routes, token_valid)
@@ -1551,7 +1558,7 @@ def test_snowball_learner_loss_replays_expert_routes():
 
         def score(replay):
             loss, _ = model.next_token_loss_and_metrics(example, route_replay=replay, reduction=None)
-            return loss.array
+            return loss
 
         compiled = jax.jit(score)
         expected = compiled(None)
