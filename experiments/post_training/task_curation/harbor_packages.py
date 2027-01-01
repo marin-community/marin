@@ -20,7 +20,7 @@ from typing import Any, BinaryIO, NamedTuple
 
 from concurrent.futures import ThreadPoolExecutor
 
-from huggingface_hub import hf_hub_download, snapshot_download
+from huggingface_hub import snapshot_download
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
 
@@ -120,27 +120,33 @@ def _stage_snapshot(repo: str, revision: str, directory: Path) -> Path:
 
 def _materialize_lfs_pointers(repo: str, revision: str, checkout: Path, pointers: list[Path]) -> bool:
     """Download only the files git left as LFS pointers and replace them in ``checkout``."""
-    cache_root = checkout.parent / "lfs-cache"
+    import httpx
+    import time
+
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HF_HUB_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
 
     def fetch(path: Path) -> bool:
         relative = path.relative_to(checkout).as_posix()
-        try:
-            downloaded = Path(
-                hf_hub_download(
-                    repo,
-                    relative,
-                    repo_type="dataset",
-                    revision=revision,
-                    cache_dir=str(cache_root),
-                )
-            )
-            shutil.copyfile(downloaded, path)
-            return not path.read_bytes().startswith(LFS_POINTER)
-        except Exception as error:  # noqa: BLE001
-            logger.warning("LFS download of %s failed: %s", relative, error)
-            return False
+        url = f"https://huggingface.co/datasets/{repo}/resolve/{revision}/{relative}?download=true"
+        for attempt in range(1, 6):
+            try:
+                response = httpx.get(url, headers=headers, follow_redirects=True, timeout=300.0)
+                if response.status_code == 429:
+                    wait = min(60.0, 5.0 * attempt * attempt)
+                    time.sleep(wait)
+                    continue
+                response.raise_for_status()
+                path.write_bytes(response.content)
+                return not path.read_bytes().startswith(LFS_POINTER)
+            except Exception as error:  # noqa: BLE001
+                if attempt == 5:
+                    logger.warning("LFS download of %s failed: %s", relative, error)
+                    return False
+                time.sleep(2.0 * attempt)
+        return False
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         return all(pool.map(fetch, pointers))
 
 
