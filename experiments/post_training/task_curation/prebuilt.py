@@ -42,10 +42,7 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
-
-    @property
-    def intended_use(self) -> IntendedUse:
-        return IntendedUse.TRAIN
+    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
