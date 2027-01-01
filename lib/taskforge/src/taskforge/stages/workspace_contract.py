@@ -14,6 +14,7 @@ from taskcompendium.models import (
     ArtifactKind,
     GraderMachine,
     MissingArtifactPolicy,
+    ResourceGroups,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -35,6 +36,53 @@ PROMPT_INPUT = re.compile(
     r"[\x60'\" ]*(/(?:app|workspace)(?:/[\w.-]+)+)",
     re.IGNORECASE,
 )
+
+
+def declared_workspace_inputs(task: TaskSpec) -> tuple[PurePosixPath, ...] | None:
+    """Read the author-supplied input paths used by the workspace contract."""
+    try:
+        declared = json.loads(task.labels.get(WORKSPACE_INPUTS, "null"))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(declared, list) or any(not isinstance(path, str) for path in declared):
+        return None
+    return tuple(PurePosixPath(path) for path in declared)
+
+
+def place_workspace_inputs(task: TaskSpec) -> TaskSpec:
+    """Place exact worker-relative fixture paths at their declared workspace locations."""
+    grader = task.grader
+    base = task.environment_requirements.working_directory
+    if (
+        not isinstance(grader, VerifyitGrader)
+        or grader.mode != Mode.WORKSPACE_STATE
+        or base not in WORKSPACE_STATE_ROOTS
+    ):
+        return task
+    assert base is not None
+    declared = declared_workspace_inputs(task)
+    if not declared:
+        return task
+    root = PurePosixPath(base)
+    staged = {PurePosixPath("/") / file.path for file in (*task.resources.all, *task.resources.worker)}
+    misplaced = {}
+    for path in declared:
+        if root == path or not path.is_relative_to(root) or ".." in path.parts:
+            continue
+        relative = path.relative_to(root)
+        if PurePosixPath("/") / relative in declared or any(file.is_relative_to(path) for file in staged):
+            continue
+        misplaced[str(relative)] = str(path.relative_to("/"))
+    worker = tuple(
+        resource.model_copy(update={"path": misplaced[resource.path]}) if resource.path in misplaced else resource
+        for resource in task.resources.worker
+    )
+    if worker == task.resources.worker:
+        return task
+    resources = ResourceGroups(
+        all=task.resources.all, worker=worker, oracle=task.resources.oracle, verifier=task.resources.verifier
+    )
+    return task.model_copy(update={"resources": resources})
 
 
 def workspace_control_findings(task: TaskSpec, controls: tuple[Control, ...]) -> tuple[QualityFinding, ...]:
@@ -100,21 +148,17 @@ def workspace_contract_findings(task: TaskSpec) -> tuple[QualityFinding, ...]:
     except InvalidTask as error:
         findings.append(QualityFinding("workspace_invalid_manifest", str(error)))
 
-    try:
-        declared = json.loads(task.labels.get(WORKSPACE_INPUTS, "null"))
-    except json.JSONDecodeError:
-        declared = None
-    if not isinstance(declared, list) or any(not isinstance(path, str) for path in declared):
+    declared = declared_workspace_inputs(task)
+    if declared is None:
         findings.append(QualityFinding("workspace_input_manifest_required", f"labels.{WORKSPACE_INPUTS}"))
         return tuple(findings)
-    named_inputs = {path for prompt in prompts for path in PROMPT_INPUT.findall(prompt)}
+    named_inputs = {PurePosixPath(path) for prompt in prompts for path in PROMPT_INPUT.findall(prompt)}
     staged = {PurePosixPath("/") / item.path for item in (*task.resources.all, *task.resources.worker)}
-    for path in sorted(set(declared) | named_inputs):
-        candidate = PurePosixPath(path)
+    for candidate in sorted(set(declared) | named_inputs):
         if (
             not candidate.is_relative_to(root)
             or ".." in candidate.parts
             or not any(resource.is_relative_to(candidate) for resource in staged)
         ):
-            findings.append(QualityFinding("workspace_input_not_staged", path))
+            findings.append(QualityFinding("workspace_input_not_staged", str(candidate)))
     return tuple(findings)

@@ -776,6 +776,25 @@ def test_workspace_author_preflight_checks_manifest_against_private_resources(wo
     assert check_workspace_draft(good.task) == good.task
 
 
+def test_workspace_author_places_fixture_at_its_declared_worker_path(workpiece: Workpiece) -> None:
+    submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
+    task = submission.task.model_copy(
+        update={
+            "labels": {"workspace_inputs": '["/workspace/input.json"]'},
+            "resources": submission.task.resources.model_copy(
+                update={"worker": (inline_resource("input.json", b'{"items":[1,2]}'),)}
+            ),
+        }
+    )
+    placed = check_workspace_draft(task)
+    assert placed.resources.worker == (inline_resource("workspace/input.json", b'{"items":[1,2]}'),)
+    assert check_workspace_draft(placed) == placed
+
+    unstaged = task.model_copy(update={"resources": submission.task.resources})
+    with pytest.raises(ValueError, match=r"workspace_input_not_staged: /workspace/input\.json"):
+        check_workspace_draft(unstaged)
+
+
 async def test_workspace_rejects_a_control_requiring_partial_credit(workpiece: Workpiece) -> None:
     submission = workspace_state_submission(workpiece, b'[{"kind":"file","path":"result"}]')
     control = Control(Candidate("wrong"), RewardBand(Outcome.GRADED, 0.01, 0.99), ControlKind.NEGATIVE)
