@@ -850,11 +850,14 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
         )
 
     profile = QualityProfile.LIVECODEBENCH
-    assert grader_contract_findings(with_prompt(prompt), profile)[0].rule == "stdio_missing_sample_io"
+    missing = with_prompt(prompt)
+    with pytest.raises(ValueError, match="stdio_missing_sample_io"):
+        check_grader_draft(missing, profile=profile)
     bad = with_prompt(prompt + example.replace("\n5\n", "\n6\n"))
-    assert grader_contract_findings(bad, profile)[0].rule == "stdio_sample_not_a_verifier_case"
+    with pytest.raises(ValueError, match="stdio_sample_not_a_verifier_case"):
+        check_grader_draft(bad, profile=profile)
     good = with_prompt(prompt + example)
-    assert not grader_contract_findings(good, profile)
+    assert check_grader_draft(good, profile=profile) == good
     assert samples_in_prompt(good) == ((b"2 3\n", b"5\n"),)
     replay = sample_replay_task(good, spec)
     assert isinstance(replay.grader, VerifyitGrader)

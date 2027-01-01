@@ -23,6 +23,7 @@ from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkP
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
+    AnswerType,
     EnvironmentRequirements,
     Grader,
     GraderMachine,
@@ -354,6 +355,8 @@ def lower(
     if judge is not None:
         if isinstance(task.grader, ScriptGrader):
             raise InvalidTaskSpec("Script judge graders are not supported: use a host VerifyitGrader with mode=judge")
+        if task.answer_type is AnswerType.FILE and len(task.output_paths) != 1:
+            raise InvalidTaskSpec("A hosted VerifyIt judge needs exactly one output path for a file answer")
         if not settings.judge_model:
             raise InvalidTaskSpec("Judge grading is disabled: set policy judge.model or submit a deterministic grader")
         if judge.model and judge.model != settings.judge_model:

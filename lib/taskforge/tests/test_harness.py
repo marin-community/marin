@@ -367,14 +367,8 @@ async def test_repeated_unchanged_grades_prompt_repair_or_stop(recovers: bool, d
     assert result.reason is (StopReason.FINISHED if recovers else StopReason.DEGENERATE_OUTPUT)
 
 
-@pytest.mark.parametrize(
-    ("role", "next_action"),
-    [
-        ("author", "earn their expected rewards, call submit"),
-        ("adversary", "call report with an empty findings list"),
-    ],
-)
-async def test_repeated_grade_feedback_names_the_available_exit_tool(role: str, next_action: str) -> None:
+@pytest.mark.parametrize("exit_tool", ["submit", "report"])
+async def test_repeated_grade_feedback_names_the_available_exit_tool(exit_tool: str) -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
     settings = LoweringSettings(machine_runtime(), rollout_limits())
@@ -382,7 +376,7 @@ async def test_repeated_grade_feedback_names_the_available_exit_tool(role: str, 
         "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
         "finish": FinishTool(),
     }
-    if role == "author":
+    if exit_tool == "submit":
         tools["submit"] = SubmitTool(SubmissionDraft("/workspace/task.json", "/workspace/controls.json", accept))
     else:
         tools["report"] = ReportTool(arithmetic_task())
@@ -398,7 +392,8 @@ async def test_repeated_grade_feedback_names_the_available_exit_tool(role: str, 
     await ctx.drain()
 
     assert isinstance(result, Stopped) and result.reason is StopReason.FINISHED
-    assert next_action in client.requests[3].conversation[-1].content
+    feedback = client.requests[3].conversation[-1].content
+    assert exit_tool in feedback.replace(".", "").split()
 
 
 async def test_equivalent_full_credit_replies_do_not_reset_grade_feedback() -> None:

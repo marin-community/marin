@@ -12,8 +12,10 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
+    AnswerType,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
@@ -23,6 +25,7 @@ from taskcompendium.models import (
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
+    TaskSpec,
     grader_environment,
 )
 from verifyit.spec import JudgeSpec
@@ -70,6 +73,20 @@ def test_missing_worker_execution_requirements_are_authored_contract_errors(
     task = arithmetic_task(environment_requirements=environment)
     with pytest.raises(InvalidTaskSpec, match=finding):
         lower(task, LoweringSettings(machine_runtime(), rollout_limits()), ShellboxContext())
+
+
+@pytest.mark.parametrize("paths", [(), ("/workspace/answer.txt", "/workspace/notes.txt")])
+def test_hosted_judge_requires_one_file_answer_path(paths: tuple[str, ...]) -> None:
+    spec = JudgeSpec(references=("The reference answer.",))
+    environment = requirements(image=GRADER_BASE_IMAGE)
+    grader = verifyit_package(spec, placement=GraderMachine(environment=environment)).grader
+    draft = arithmetic_task(environment_requirements=environment, grader=grader).model_copy(
+        update={"answer_type": AnswerType.FILE, "output_paths": paths}
+    )
+    task = TaskSpec.model_validate_json(draft.model_dump_json())
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), judge_model="pinned-judge")
+    with pytest.raises(InvalidTaskSpec, match="exactly one output path"):
+        lower(task, settings, ShellboxContext())
 
 
 SOURCE_GRADER_IMAGE = "ghcr.io/marin-community/source-grader@sha256:" + "d" * 64
