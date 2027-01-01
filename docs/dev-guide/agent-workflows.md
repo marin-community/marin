@@ -46,9 +46,9 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 
 | Skill | Owns | Boundary |
 |---|---|---|
-| `add-grant` | Preparing a specified access change | Never applies it; a second person reviews |
-| `review-grant` | Verifying decrypted identities and roles, obtaining confirmation, and applying the approved change | Never approves or merges before confirmation |
-| `trace-pulumi-diff` | Read-only attribution of pending infrastructure changes | Never applies or refreshes state |
+| `add-grant` | Preparing a specified GCP IAM declaration for review | A second person reviews it. GCP deployment is blocked. |
+| `review-grant` | Privately verifying GCP identities and access with a second person | Stops before approval, merge, or application |
+| `trace-pulumi-diff` | Read-only attribution of pending changes on active `marin-iac` stacks | Never applies or refreshes state |
 | `onboard-marin` | Local developer readiness and identification of missing access | Does not grant access or launch compute without the required authorization |
 | `marina-app` | Marina application build, validation, release, data, and lifecycle | Application releases are separate from Marina runtime deployment. [Atlas source collapse](../references/rl-data-atlas.md#collapsed-duplicate-sources) is a catalog data operation. |
 
