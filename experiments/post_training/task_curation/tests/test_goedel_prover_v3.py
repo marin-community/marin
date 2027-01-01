@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair impo
     FULL_FRAGMENT,
     REPAIRS,
     context_lines,
+    legacy_row_id,
     repair_prefix,
 )
 from experiments.post_training.task_curation.datasets.lean.workspace import (
@@ -263,6 +264,38 @@ def test_sources_label_single_reply_and_register_agentic():
         assert "agentic" in agentic.info.tags
         assert "compiler" in agentic.info.tags
         assert agentic.info.id == f"PrincetonPLI:Goedel-Prover-V3-train/{iteration}@agentic"
+
+
+def test_legacy_row_id_reads_the_numeric_suffix_of_the_source_locator():
+    for iteration, index in (("iter1", "35"), ("iter2", "1733")):
+        row = RawRow(
+            f"goedel-prover-v3-agentic-{iteration}-deadbeef",
+            Source(
+                dataset="PrincetonPLI/Goedel-Prover-V3-train",
+                revision="pin",
+                row=f"{iteration}/train.parquet:{index}",
+                importer_revision="1",
+            ),
+            {"segment": 0},
+        )
+        assert legacy_row_id(row) == f"goedel-{iteration}-{index}"
+
+    # The process_rows locator drives the QC exclusion of the known broken reference.
+    excluded_row = RawRow(
+        "goedel-prover-v3-agentic-iter1-deadbeef",
+        Source(
+            dataset="PrincetonPLI/Goedel-Prover-V3-train",
+            revision="pin",
+            row="iter1/train.parquet:35",
+            importer_revision="1",
+        ),
+        {"segment": 0},
+    )
+    assert "goedel-iter1-35" in EXCLUSIONS
+    assert legacy_row_id(excluded_row) == "goedel-iter1-35"
+    rejected = convert_goedel_prover_v3_agentic(excluded_row, ConversionContext({}, None))
+    assert isinstance(rejected, ImportRejection)
+    assert rejected.reason == "qc_excluded_reference"
 
 
 def test_rejects_post_edit_main_lean():

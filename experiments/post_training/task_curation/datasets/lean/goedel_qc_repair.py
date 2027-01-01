@@ -51,6 +51,13 @@ EXCLUSIONS: dict[str, str] = {
 CONTEXT_LINE = re.compile(r"^[ \t]*(?:open\b|set_option\b|variable\b|universe\b|/-)")
 IN_TERMINATED = re.compile(r"\bin\s*$")
 ITERATION_IN_TEXT = re.compile(r"\b(iter[12])\b")
+LOCATOR_INDEX = re.compile(r"(?:^|:)(\d+)$")
+
+
+def source_row_index(row: RawRow) -> str | None:
+    """The row's index in its source file: a bare number or the ``<file>:<index>`` pipeline locator."""
+    match = LOCATOR_INDEX.search(row.source.row)
+    return match.group(1) if match else None
 
 
 def legacy_row_id(row: RawRow) -> str | None:
@@ -63,9 +70,10 @@ def legacy_row_id(row: RawRow) -> str | None:
         if match is not None:
             iteration = match.group(1)
             break
-    if iteration is None or not row.source.row.isdigit():
+    row_index = source_row_index(row)
+    if iteration is None or row_index is None:
         return None
-    return f"goedel-{iteration}-{row.source.row}"
+    return f"goedel-{iteration}-{row_index}"
 
 
 def context_lines(prefix: str) -> list[str]:

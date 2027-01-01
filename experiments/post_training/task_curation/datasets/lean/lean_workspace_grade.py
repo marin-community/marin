@@ -5,8 +5,8 @@
 
 Runs in a separate clean grader machine where ``/tests/config.json`` holds the frozen statement contract,
 ``/tests/lean_grade.py`` holds the shared kernel-replay grader (including frozen-declaration prefix checks),
-and ``/work/Main.lean`` is the file captured from the solver's workspace. Supports both multi-uid containers
-and single-uid bubblewrap (USERNS) sandboxes.
+and ``/work/Main.lean`` is the file captured from the solver's workspace. Grading compiles the submitted
+Lean as its own unprivileged uid, and fails closed when the sandbox admits only one uid.
 """
 
 import errno
@@ -23,23 +23,29 @@ import lean_grade
 SUBMISSION = Path("/work/Main.lean")
 
 
-def _configure_single_uid_if_needed(uid: int) -> None:
-    """Detect single-uid userns (bubblewrap) where chown/setpriv to another uid returns EINVAL."""
+def _require_candidate_uid(uid: int) -> None:
+    """Fail closed unless the sandbox gives the candidate's compile its own uid.
+
+    ``lean_grade`` isolates candidate compilation by running it as a random unprivileged uid that
+    cannot read ``/tests`` or the grader's files. A single-uid sandbox (user namespace where chown
+    to another uid is rejected) cannot hold that boundary: compiling submitted Lean there would run
+    candidate code as the grader's own uid, so grading refuses it as an infrastructure error.
+    """
     probe = lean_grade.WORK / ".uid-probe"
     probe.mkdir(mode=0o700, exist_ok=True)
     try:
         os.chown(probe, uid, uid)
+        owner = probe.stat().st_uid
     except OSError as error:
-        if error.errno not in (errno.EINVAL, errno.EPERM):
-            raise
-        # Running inside an isolated single-uid bwrap grader sandbox; keep all kernel and prefix checks
-        # intact while avoiding uid-switch syscalls that single-uid user namespaces reject.
-        lean_grade.os.chown = lambda *_args, **_kwargs: None  # type: ignore[assignment]
-        lean_grade.as_user = lambda _uid: []  # type: ignore[assignment]
-        lean_grade.stop_candidate = lambda _uid: None  # type: ignore[assignment]
-        lean_grade.apply_candidate_limits = lambda: None  # type: ignore[assignment]
+        if error.errno in (errno.EINVAL, errno.EPERM):
+            raise lean_grade.GraderFailure(
+                "the grader sandbox admits only one uid; grading the candidate requires a separate uid"
+            ) from error
+        raise
     finally:
         probe.rmdir()
+    if owner != uid:
+        raise lean_grade.GraderFailure(f"cannot give uid {uid} its own directory under {lean_grade.WORK}")
 
 
 def grade_workspace_file(
@@ -75,7 +81,7 @@ def main() -> None:
             raise lean_grade.GraderFailure(f"missing grader tool {tool}")
     lean_grade.WORK.mkdir(mode=0o755, exist_ok=True)
     uid = lean_grade.CANDIDATE_UIDS[secrets.randbelow(len(lean_grade.CANDIDATE_UIDS))]
-    _configure_single_uid_if_needed(uid)
+    _require_candidate_uid(uid)
     lean_grade.close_grader_files()
     lean_grade.close_shared_directories()
     steps = lean_grade.GraderSteps(start, lean, lean_path, uid)
