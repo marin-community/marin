@@ -125,7 +125,7 @@ def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> 
                     try:
                         _normalize_chat_record(document, "messages", "id")
                         verdicts["normalize=yes"] += 1
-                    except BaseException as error:
+                    except Exception as error:
                         verdicts["normalize=no"] += 1
                         if len(refused) < 3:
                             refused.append(
@@ -135,12 +135,12 @@ def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> 
                                     "document": _document_shape(document),
                                 }
                             )
-            except BaseException as error:
+            except Exception as error:
                 verdicts[f"conversion=raised ({type(error).__name__})"] += 1
             try:
                 openai_chat_document(row.get("conversations") or [], dataset.hf_dataset_id)
                 verdicts["openai_document=yes"] += 1
-            except BaseException as error:
+            except Exception as error:
                 verdicts[f"openai_document=no ({type(error).__name__})"] += 1
                 if len(samples) < 3:
                     samples.append({"openai_error": f"{type(error).__name__}: {error}"[:300]})
