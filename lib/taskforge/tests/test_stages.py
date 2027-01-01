@@ -308,6 +308,26 @@ def test_submit_gate_returns_an_unsupported_state_answer_to_the_author(workpiece
     assert "does not capture a state answer" in finding
 
 
+def test_submit_gate_returns_mismatched_canonical_control_before_grading(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    original = workpiece.submission
+    reference = "12"
+    resources = original.task.resources.model_copy(
+        update={"oracle": (inline_resource("solution/answer.txt", reference.encode()),)}
+    )
+    task = original.task.model_copy(update={"resources": resources})
+    control = Control(Candidate("12.0"), RewardBand(Outcome.GRADED, reward_min=1), ControlKind.POSITIVE)
+    draft = replace(original, task=task, controls=(control,))
+    gate = {
+        "settings": lowering_settings(config().policy),
+        "machines": ShellboxContext(),
+        "require_canonical_reply": True,
+    }
+    assert "exact private reply" in submit_gate(draft, **gate)[0]
+    corrected = replace(draft, controls=(replace(control, candidate=Candidate(reference)),))
+    assert submit_gate(corrected, **gate) == ()
+
+
 async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(workpiece: Workpiece) -> None:
     assert workpiece.submission is not None
     original = workpiece.submission

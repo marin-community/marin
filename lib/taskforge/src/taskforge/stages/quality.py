@@ -142,6 +142,17 @@ def canonical_reply(task: TaskSpec) -> str | None:
     return resource_bytes(resource).decode().rstrip("\r\n")
 
 
+def canonical_control_indices(submission: Submission, reply: str) -> set[int]:
+    """Find positive reply-only controls that use the exact private reference."""
+    return {
+        index
+        for index, control in enumerate(submission.controls)
+        if control.kind is ControlKind.POSITIVE
+        and not control.candidate.files
+        and control.candidate.reply.rstrip("\r\n") == reply
+    }
+
+
 def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) -> QualityResult:
     task = submission.task
     try:
@@ -157,13 +168,7 @@ def oracle_check(submission: Submission, controls: tuple[ControlResult, ...]) ->
         answer_submission(task, GradingAttempt(ConversationTrace(events=events)))
     except SubmissionFailure:
         return checked(QualityCheck.ORACLE, (QualityFinding("invalid_reply_format", CANONICAL_REPLY),))
-    matches = {
-        index
-        for index, control in enumerate(submission.controls)
-        if control.kind is ControlKind.POSITIVE
-        and not control.candidate.files
-        and control.candidate.reply.rstrip("\r\n") == reply
-    }
+    matches = canonical_control_indices(submission, reply)
     graded = tuple(
         result
         for result in controls

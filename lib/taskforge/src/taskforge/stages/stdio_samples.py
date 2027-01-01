@@ -32,6 +32,12 @@ SAMPLE_REPLAY = "stdio_sample_oracle"
 def samples_in_prompt(task: TaskSpec) -> tuple[tuple[bytes, bytes], ...]:
     prompt = final_user_text(task.context.events)
     matches = tuple(SAMPLES.finditer(prompt))
+    sample_headers = sum(
+        len(re.findall(SAMPLE_HEADER.format(kind=kind), prompt, re.IGNORECASE | re.MULTILINE))
+        for kind in ("input", "output")
+    )
+    if sample_headers != 2 * len(matches):
+        return ()
     if any(match["input_index"] != match["output_index"] for match in matches):
         return ()
     return tuple((match["input_body"].encode(), match["output_body"].encode()) for match in matches)

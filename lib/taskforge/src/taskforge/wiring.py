@@ -30,7 +30,7 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
 from shellbox.machine import Backend
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.models import CONVERSATION_ANSWERS, EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import transitions
@@ -75,7 +75,14 @@ from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
-from taskforge.stages.quality import visible_leaks, visible_text
+from taskforge.stages.quality import (
+    CANONICAL_REPLY,
+    REQUIRE_CANONICAL_REPLY,
+    canonical_control_indices,
+    canonical_reply,
+    visible_leaks,
+    visible_text,
+)
 from taskforge.stages.quality_contract import (
     QUALITY_PROFILE,
     grader_contract_findings,
@@ -320,11 +327,19 @@ def submit_gate(
     settings: LoweringSettings,
     machines: ShellboxContext,
     engine: RolloutEngine | None = None,
+    require_canonical_reply: bool = False,
 ) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
     if findings := workspace_control_findings(submission.task, submission.controls):
         return tuple(f"{finding.rule}: {finding.location}" for finding in findings)
+    if require_canonical_reply and submission.task.answer_type in CONVERSATION_ANSWERS:
+        try:
+            reply = canonical_reply(submission.task)
+        except UnicodeDecodeError:
+            return (f"Encode the private canonical reply in {CANONICAL_REPLY} as UTF-8.",)
+        if reply is None or not canonical_control_indices(submission, reply):
+            return (f"Use the exact private reply in {CANONICAL_REPLY} as a positive reply-only control.",)
     try:
         lower(submission.task, settings, machines, engine=engine)
     except InvalidTaskSpec as error:
@@ -379,7 +394,13 @@ def build_config(
 ) -> TaskforgeConfig:
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
-    gate = partial(submit_gate, settings=settings, machines=machines, engine=engine)
+    gate = partial(
+        submit_gate,
+        settings=settings,
+        machines=machines,
+        engine=engine,
+        require_canonical_reply=policy.setting(REQUIRE_CANONICAL_REPLY, bool),
+    )
     prepare_task = {
         QualityProfile.PROOF: prepare_proof_draft,
         QualityProfile.SHORT_ANSWER: prepare_short_answer_draft,

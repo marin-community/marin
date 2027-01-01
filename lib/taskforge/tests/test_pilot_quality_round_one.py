@@ -876,6 +876,9 @@ def test_stdio_sample_admission_rejects_missing_or_mismatched_examples() -> None
     bad = with_prompt(prompt + example.replace("\n5\n", "\n6\n"))
     with pytest.raises(ValueError, match="stdio_sample_not_a_verifier_case"):
         check_grader_draft(bad, profile=profile)
+    incomplete = with_prompt(prompt + example + "\n### Sample Input 2\n```\n0 0\n```")
+    with pytest.raises(ValueError, match="stdio_missing_sample_io"):
+        check_grader_draft(incomplete, profile=profile)
     good = with_prompt(prompt + example)
     assert check_grader_draft(good, profile=profile) == good
     assert samples_in_prompt(good) == ((b"2 3\n", b"5\n"),)
