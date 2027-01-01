@@ -4,14 +4,13 @@
 """Repairs and checks for the LLM-generated JSON Schemas the Nemotron structured-output templates ship.
 
 ``required`` shows up as ``{"group": [...]}`` or a bare ``true``, ``additionalProperties`` as the
-string ``"false"`` or a stray list, and numeric keywords as ``null``. ``normalize_schema`` repairs
-the shapes common enough to fix without guessing at intent; ``schema_error`` reports what is still
-broken after that, so those tasks are rejected rather than shipped with a grader that always raises.
+string ``"false"`` or a stray list, and numeric keywords as ``null``. ``repair_keywords`` repairs
+common errors. ``schema_rejection`` rejects schemas that still fail validation.
 """
 
 
 from jsonschema.exceptions import SchemaError
-from jsonschema.validators import validator_for
+from jsonschema.protocols import Validator
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import ConvertStatus, Rejected
 
@@ -68,26 +67,23 @@ def _normalize_additional_properties(value: object) -> object | None:
     return None
 
 
-def normalize_schema(node: object) -> object:
-    if isinstance(node, dict):
-        out: dict = {}
-        for key, value in node.items():
-            if key == "required":
-                flattened = _flatten_required(value)
-                if flattened is not None:
-                    out[key] = flattened
-            elif key == "additionalProperties":
-                normalized = _normalize_additional_properties(value)
-                if normalized is not None:
-                    out[key] = normalize_schema(normalized) if isinstance(normalized, dict) else normalized
-            elif key in _NULLABLE_NUMERIC_KEYWORDS and value is None:
-                continue
-            else:
-                out[key] = normalize_schema(value)
-        return out
-    if isinstance(node, list):
-        return [normalize_schema(item) for item in node]
-    return node
+def repair_keywords(node: dict) -> None:
+    """Repair malformed TaskTrove keywords on one schema object."""
+    if "required" in node:
+        required = _flatten_required(node["required"])
+        if required is None:
+            del node["required"]
+        else:
+            node["required"] = required
+    if "additionalProperties" in node:
+        additional = _normalize_additional_properties(node["additionalProperties"])
+        if additional is None:
+            del node["additionalProperties"]
+        else:
+            node["additionalProperties"] = additional
+    for key in _NULLABLE_NUMERIC_KEYWORDS.intersection(node):
+        if node[key] is None:
+            del node[key]
 
 
 def is_trivial(schema: dict) -> bool:
@@ -106,28 +102,12 @@ def is_trivial(schema: dict) -> bool:
     return False
 
 
-def schema_error(schema: dict) -> str | None:
-    """The metaschema violation in ``schema``, or ``None`` when it is a valid JSON Schema."""
-    try:
-        validator_for(schema).check_schema(schema)
-    except SchemaError as error:
-        return error.message
-    return None
-
-
-def usable_schema(schema: object) -> dict | Rejected:
-    """The normalized schema when it can grade an output, else the typed rejection.
-
-    A non-object schema or one with nothing to check is a null grader; one that fails the Draft
-    2020-12 metaschema after normalization is a variant the mode cannot validate.
-    """
-    if not isinstance(schema, dict) or not schema:
-        return Rejected(ConvertStatus.NULL_GRADER, f"schema missing or not an object: {type(schema).__name__}")
-    normalized = normalize_schema(schema)
-    assert isinstance(normalized, dict)
-    if is_trivial(normalized):
+def schema_rejection(schema: dict, validator: type[Validator]) -> Rejected | None:
+    """Reject empty constraints and schemas that fail their metaschema."""
+    if is_trivial(schema):
         return Rejected(ConvertStatus.NULL_GRADER, "schema has no properties or required fields to check")
-    error = schema_error(normalized)
-    if error is not None:
-        return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"schema fails Draft 2020-12 metaschema check: {error}")
-    return normalized
+    try:
+        validator.check_schema(schema)
+    except SchemaError as error:
+        return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"schema fails metaschema check: {error.message}")
+    return None

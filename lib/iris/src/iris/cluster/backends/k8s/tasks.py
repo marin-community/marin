@@ -45,7 +45,7 @@ from iris.cluster.backends.k8s.output_contract import (
     output_uploader_environment,
 )
 from iris.cluster.config import EgressAllowlistConfig, NodeHealthConfig, TaskOutputPolicy
-from iris.cluster.constraints import AttributeValue, Constraint, evaluate_constraint
+from iris.cluster.constraints import CPU_MILLICORES, AttributeValue, Constraint, evaluate_constraint
 from iris.cluster.controller.backend import (
     AutoscaleRequest,
     AutoscaleResult,
@@ -1952,16 +1952,17 @@ _GC_MAX_AGE_SECONDS = 3600  # 1 hour
 _GANG_GC_MAX_AGE_SECONDS = 60
 
 
-def _pod_gpu_request(pod: dict) -> int:
-    """Total GPUs the pod requests, counting limits as implicit requests."""
+def _pod_request(pod: dict, resource: str) -> int:
+    """Sum container requests, counting limits as implicit requests."""
+    parse = parse_k8s_cpu if resource == "cpu" else parse_k8s_quantity
+    spec = pod.get("spec", {})
+    sidecars = [c for c in spec.get("initContainers", []) if c.get("restartPolicy") == "Always"]
     total = 0
-    for container in pod.get("spec", {}).get("containers", []):
+    for container in [*spec.get("containers", []), *sidecars]:
         resources = container.get("resources", {})
-        value = resources.get("requests", {}).get(NVIDIA_GPU_RESOURCE) or resources.get("limits", {}).get(
-            NVIDIA_GPU_RESOURCE
-        )
+        value = resources.get("requests", {}).get(resource) or resources.get("limits", {}).get(resource)
         if value:
-            total += parse_k8s_quantity(str(value))
+            total += parse(str(value))
     return total
 
 
@@ -2449,38 +2450,15 @@ class ClusterState:
             self._workloads = new_workloads
             self._node_pools = list(node_pools)
 
-    def gpu_capacity(self, priority_class_names: dict[int, str]) -> DeviceCapacity:
-        """Approximate free vs. total GPUs across the cluster, split by holder priority.
-
-        Best-effort federation availability hint inferred from the last periodic
-        kubectl sync (no extra kubectl call): total ``nvidia.com/gpu`` allocatable
-        across nodes, with the free count subtracting what *admitted* pods request.
-        Counts GPUs on all nodes (GPU nodes are commonly tainted, and a taint a GPU
-        pod tolerates does not make the GPU unavailable).
-
-        Admitted means Kueue released the pod's scheduling gate — it has reserved the
-        quota, whether or not the pod is bound to a node yet. A still-gated pod is
-        waiting in the peer's queue and holds nothing, so it neither reduces the free
-        count nor appears in the band split; counting it made a cluster with a long
-        queue advertise nothing free and kept federated work out of it.
-
-        ``held_by_band`` attributes each admitted pod's request to the ``PriorityBand``
-        whose configured PriorityClass it carries, so a parent can see which of the
-        held GPUs a higher-priority job would reclaim. A pod carrying no known class
-        is dropped from the split (still counted as held) — it cannot be preempted on
-        a band the parent can reason about.
-
-        Deliberately imperfect — it lags the sync and ignores per-node packing,
-        which federation routing tolerates (the peer's own Kueue is the backstop)."""
+    def capacity_on_gpu_nodes(self, resource: str, priority_class_names: dict[int, str]) -> DeviceCapacity:
+        """Estimate free and total GPU or CPU capacity on GPU nodes, splitting held capacity by priority."""
         band_by_class = {name: band for band, name in priority_class_names.items()}
         with self._lock:
             nodes = self._nodes[:]
             pods = self._pods[:]
-        allocatable = 0
-        for node in nodes:
-            gpu = node.get("status", {}).get("allocatable", {}).get(NVIDIA_GPU_RESOURCE)
-            if gpu:
-                allocatable += int(parse_k8s_quantity(str(gpu)))
+        gpu_nodes = {node["metadata"]["name"]: node for node in nodes if _node_gpu_count(node)}
+        amount = _node_cpu_millicores if resource == "cpu" else _node_gpu_count
+        allocatable = sum(map(amount, gpu_nodes.values()))
         held = 0
         held_by_band: dict[int, int] = {}
         for pod in pods:
@@ -2488,7 +2466,11 @@ class ClusterState:
                 continue
             if pod.get("spec", {}).get("schedulingGates"):  # not admitted: holds no capacity
                 continue
-            request = _pod_gpu_request(pod)
+            # An unbound GPU pod already holds quota. CPU-only pods count once bound to a GPU node.
+            if resource == "cpu" and pod.get("spec", {}).get("nodeName") not in gpu_nodes:
+                if not _pod_request(pod, NVIDIA_GPU_RESOURCE):
+                    continue
+            request = _pod_request(pod, resource)
             if request <= 0:
                 continue
             held += request
@@ -2929,11 +2911,11 @@ class K8sTaskProvider:
         return requested_image or self.pods.default_image
 
     def _resource_capacity(self) -> dict[str, DeviceCapacity] | None:
-        """Free and total GPUs inferred from the periodic kubectl cluster sync.
+        """Free and total GPU and CPU capacity inferred from the periodic kubectl cluster sync.
 
         Kueue owns placement, so there is no per-worker Iris capacity view here; instead
         we infer best-effort GPU counts from the cached node/pod state
-        (:meth:`ClusterState.gpu_capacity`) and attribute them to this backend's
+        (:meth:`ClusterState.capacity_on_gpu_nodes`) and attribute them to this backend's
         advertised GPU ``device-variant`` so a parent's ``available:<variant>`` gate
         lines up. Only when the backend advertises exactly one GPU variant can the
         GPUs be attributed unambiguously; otherwise it returns ``None`` (unset —
@@ -2942,7 +2924,11 @@ class K8sTaskProvider:
         if not variants or len(variants) != 1:
             return None
         variant = next(iter(variants)).strip().lower()
-        return {variant: self._cluster_state.gpu_capacity(self.pods.priority_class_names)}
+        classes = self.pods.priority_class_names
+        return {
+            variant: self._cluster_state.capacity_on_gpu_nodes(NVIDIA_GPU_RESOURCE, classes),
+            CPU_MILLICORES: self._cluster_state.capacity_on_gpu_nodes("cpu", classes),
+        }
 
     def schedule(self, request: ScheduleRequest) -> ScheduleResult:
         """No-op: Kueue owns placement, so Iris makes no scheduling decisions."""
