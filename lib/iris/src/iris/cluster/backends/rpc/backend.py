@@ -20,7 +20,7 @@ from typing import Protocol, TypeVar
 from rigging.timing import Duration, Timestamp
 
 from iris.chaos import chaos
-from iris.cluster.constraints import DeviceType
+from iris.cluster.constraints import CPU_MILLICORES, DeviceType
 from iris.cluster.controller.autoscaler import Autoscaler
 from iris.cluster.controller.autoscaler.status import overlay_worker_usability
 from iris.cluster.controller.backend import (
@@ -205,11 +205,11 @@ class RpcTaskBackend:
         )
 
     def _resource_capacity(self, request: BackendObservationRequest) -> dict[str, DeviceCapacity]:
-        """Free and total GPU chips a peer could schedule onto, keyed by lowercased device-variant.
+        """Free and total chips and CPU millicores on GPU workers.
 
-        Counts only capacity the scheduler would actually place onto — chips on
+        Counts only capacity the scheduler would actually place onto — resources on
         live, schedulable workers — so the advertised numbers match what a handoff
-        can use. v1 is GPU-only; TPU-slice availability is a documented follow-up.
+        can use. TPU-slice availability is a documented follow-up.
         Always a dict (empty = authoritative "nothing free"), never ``None``: a
         worker-daemon backend always supplies the metric."""
         capacity: dict[str, DeviceCapacity] = {}
@@ -219,11 +219,14 @@ class RpcTaskBackend:
             if device_type is None or variant is None or str(device_type.value) != DeviceType.GPU.value:
                 continue
             token = str(variant.value).strip().lower()
-            prior = capacity.get(token, DeviceCapacity(free=0, total=0))
-            capacity[token] = DeviceCapacity(
-                free=prior.free + max(0, worker.total_gpu_count - worker.committed_gpu_count),
-                total=prior.total + worker.total_gpu_count,
-            )
+            for resource, total, committed in (
+                (token, worker.total_gpu_count, worker.committed_gpu_count),
+                (CPU_MILLICORES, worker.total_cpu_millicores, worker.committed_cpu_millicores),
+            ):
+                prior = capacity.get(resource, DeviceCapacity(free=0, total=0))
+                capacity[resource] = DeviceCapacity(
+                    free=prior.free + max(0, total - committed), total=prior.total + total
+                )
         return capacity
 
     def schedule(self, request: ScheduleRequest) -> ScheduleResult:
