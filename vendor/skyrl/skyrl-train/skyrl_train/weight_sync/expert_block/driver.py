@@ -12,6 +12,8 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 import time
 
+import ray
+
 from marinskyrl.inference_placement import InferenceReplicaPlacement
 from skyrl_train.weight_sync.expert_block.groups import RendezvousStore
 from skyrl_train.weight_sync.expert_block.publication import gather_rank_transfers, gather_transfers
@@ -184,7 +186,9 @@ class ExpertBlockSync:
                 raise ValueError("Colocated trainer and inference workers do not share the same distinct GPUs")
         schedule, participants = plan_from_inventories(policy_rows, receivers)
         planned = time.perf_counter()
-        self.store = RendezvousStore(f"expert-block-{id(self):x}", timeout_seconds=self.timeout_seconds)
+        self.store = RendezvousStore(
+            f"expert-block-{id(self):x}", address=ray.util.get_node_ip_address(), timeout_seconds=self.timeout_seconds
+        )
         # NCCL 2.29 rejects two communicator ranks on the same physical GPU. Gloo's
         # CUDA broadcast path supports the trainer/receiver pair in colocated runs.
         backend = "gloo" if self.colocated else "nccl"

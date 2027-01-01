@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from datetime import timedelta
 import time
 
-import ray
 import torch
 import torch.distributed as dist
 
@@ -31,8 +30,8 @@ class Rendezvous:
 class RendezvousStore:
     """The driver's TCP store. It stays open until every group is destroyed."""
 
-    def __init__(self, namespace: str, *, timeout_seconds: int):
-        self.address = ray.util.get_node_ip_address()
+    def __init__(self, namespace: str, *, address: str, timeout_seconds: int):
+        self.address = address
         self.store = dist.TCPStore(
             self.address,
             0,
