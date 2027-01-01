@@ -149,7 +149,7 @@ def recipe_args(ladder: Ladder, rung: str) -> list[str]:
     for setting in settings:
         args += ["--model-set", setting]
     if ladder == Ladder.S7N_MUONC_M_BALANCED:
-        args += ["--model-set", "attn_res_balanced_blocks=true"]
+        args += ["--model-set", "attn_res_block_starts=balanced"]
         ladder = Ladder.S7N_MUONC_M
     if ladder == Ladder.S7N_MUONC_M:
         args += ["--model-set", "attn_res_scaled_readout=true"]

@@ -28,15 +28,14 @@ def test_attn_res_block_lengths(depth, original, balanced):
         return tuple(end - start for start, end in zip(starts, (*starts[1:], depth), strict=True))
 
     assert lengths(cfg) == original
-    assert lengths(replace(cfg, attn_res_balanced_blocks=True)) == balanced
+    assert lengths(replace(cfg, attn_res_block_starts="balanced")) == balanced
 
 
-def test_explicit_block_starts_override_balancing():
+def test_explicit_block_starts():
     cfg = GrugModelConfig(
         num_layers=12,
         attn_res=True,
         attn_res_num_blocks=3,
-        attn_res_balanced_blocks=True,
         attn_res_block_starts=(0, 3, 9),
     )
     assert attn_res_block_starts(cfg) == (0, 3, 9)
