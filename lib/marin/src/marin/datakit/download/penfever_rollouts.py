@@ -1345,7 +1345,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
         # `prompt_token_ids`, so the head is substituted and the calls are fenced where they do not
         # pair with their observations. Only the partitions this changes re-key.
         **{
-            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head"
+            ("qwen35-122b-131k-opencode", task_source): "2026.12.31.empty-head-3"
             for task_source in (
                 "exp_rpt_nemotron-junit",
                 "inferredbugs-sandboxes-verifier",
@@ -1355,7 +1355,7 @@ _PARTITION_REPAIR_VERSIONS: Mapping[tuple[str, str], str] = MappingProxyType(
                 "exp_rpt_stack-junit-v6",
             )
         },
-        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-2",
+        ("qwen35-122b-131k-opencode", "exp_rpt_multifile"): "2026.12.31.empty-head-3",
     }
 )
 
