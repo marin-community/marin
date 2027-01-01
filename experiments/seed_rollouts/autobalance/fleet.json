@@ -500,7 +500,8 @@
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-inkling",
         "running_per_worker": 16,
-        "concurrency": 12
+        "concurrency": 12,
+        "fallback_min_concurrency": 3
       },
       {
         "name": "inkling-west",
