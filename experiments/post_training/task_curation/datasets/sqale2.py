@@ -147,7 +147,7 @@ def prepare_schemas(path: str, _context: ZephyrContext) -> dict[str, int]:
                     separators=(",", ":"),
                     ensure_ascii=False,
                 ).encode()
-                (directory / f"{schema_id}.json.zlib").write_bytes(zlib.compress(payload, 6))
+                (directory / f"{schema_id}.json.zlib").write_bytes(zlib.compress(payload, 1))
                 count += 1
     return {"schemas": count}
 
@@ -284,7 +284,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     rows = {table: content.get(table, []) for table in tables}
     schema_payload = zlib.compress(
         json.dumps({"full_schema": full_schema, "rows": rows}, separators=(",", ":"), ensure_ascii=False).encode(),
-        6,
+        1,
     )
     ddl = _ddl_for_tables(full_schema, set(tables))
     prompt = f"{question.strip()}\n\nDatabase schema (SQLite):\n```sql\n{ddl}\n```\n{SQL_INSTRUCTION}"
