@@ -1156,6 +1156,60 @@ def test_dedicated_queue_uses_its_published_plan_and_existing_claims(tmp_path):
         reconcile_queues(config, (MISTRAL, assigned), set(), {}, StoragePath(str(tmp_path)), **options)
 
 
+def test_reconcile_reused_queue_observes_new_plan_appends_and_leases(tmp_path):
+    root = str(tmp_path / "queue")
+    publisher = TeacherQueue(root, "mistral")
+    coverage = tmp_path / "coverage.json"
+    config = {
+        "queue_root": root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "queues": {"mistral": {"queue": "mistral", "backlog": [{"source": "source"}]}},
+        },
+    }
+    readers = {}
+
+    def rows_ready():
+        report = reconcile_queues(
+            config,
+            (MISTRAL,),
+            set(),
+            {},
+            StoragePath(str(tmp_path)),
+            dry_run=True,
+            source_selection={"mistral": frozenset()},
+            lease=None,
+            queue_readers=readers,
+        )
+        return report["mistral"]
+
+    def publish(shard_id, keys, *, replace_plan=False):
+        plan = publisher.publish(
+            [{"shard_id": shard_id, "source": "source", "task_keys": keys}],
+            release=shard_id,
+            source="source.parquet",
+            replace=replace_plan,
+        )
+        coverage.write_text(json.dumps({"mistral": {"digest": plan.digest, "covered_shards": []}}))
+
+    publish("first", ["a"])
+    assert rows_ready().unclaimed_tasks == 1
+
+    publish("replacement", ["b", "c"], replace_plan=True)
+    assert rows_ready().unclaimed_tasks == 2
+    publisher.append(
+        [{"shard_id": "followup", "source": "source", "task_keys": ["d"]}],
+        release="followup",
+        source="source.parquet",
+    )
+    assert rows_ready().unclaimed_tasks == 3
+    lease = publisher.claim_next(owner="/manual/claimant")
+    assert lease is not None
+    assert rows_ready().unclaimed_tasks == 1
+    lease.release()
+    assert rows_ready().unclaimed_tasks == 3
+
+
 def test_refill_uses_index_refresh_interval_and_approval_order():
     start = RateSample("2026-12-27T13:30:00+00:00", {"mistral": 2000})
     end = RateSample("2026-12-27T14:00:00+00:00", {"mistral": 2240})

@@ -1319,6 +1319,7 @@ def reconcile_queues(
     lease: DistributedLease | None,
     claim_executor: Executor | None = None,
     held_sources: frozenset[str] = frozenset(),
+    queue_readers: dict[tuple[str, str], TeacherQueue] | None = None,
 ) -> dict[str, QueueRunway]:
     """Read approved queue runway and publish a pending manifest when work runs low."""
     feeder = config["feeder"]
@@ -1331,6 +1332,8 @@ def reconcile_queues(
         queue_routes.setdefault(route.queue_key, []).append(route)
     queue_reports: dict[str, QueueRunway] = {}
     completion_snapshots: dict[str, set[str]] = {}
+    if queue_readers is None:
+        queue_readers = {}
     for queue_key, assignments in queue_routes.items():
         route = assignments[0]
         teacher = route.teacher
@@ -1342,10 +1345,15 @@ def reconcile_queues(
         coverage_receipt = route.queue_receipt or shared_receipt
         coverage = json.loads(StoragePath(coverage_receipt).read_text()) if route.queue_receipt else shared_coverage
         queue_root = coverage["queue"] if route.queue_receipt else config["queue_root"]
-        queue = TeacherQueue(queue_root, entry["queue"])
-        if not queue.has_plan():
+        identity = (queue_root, entry["queue"])
+        current = TeacherQueue(*identity)
+        if not current.has_plan():
+            queue_readers.pop(identity, None)
             logger.warning("Teacher %s has no published queue", teacher)
             continue
+        queue = queue_readers.get(identity)
+        if queue is None or queue.plan != current.plan:
+            queue = queue_readers[identity] = current
         covered = covered_queue_shards(queue, coverage, route.cluster)
         snapshot_path = None
         canonical_shards: set[str] = set()
@@ -1495,6 +1503,7 @@ def run_pass(
     lease: DistributedLease | None,
     shard_limit: int | None = None,
     throughput_sample: RateSample | None = None,
+    queue_readers: dict[tuple[str, str], TeacherQueue] | None = None,
 ) -> list[str]:
     now = int(time.time())
     rates = update_throughput(shared, rate_window, throughput_sample, dry_run=dry_run)
@@ -1540,6 +1549,7 @@ def run_pass(
             lease=lease,
             claim_executor=claim_executor,
             held_sources=held_sources,
+            queue_readers=queue_readers,
         )
     resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
     route_queues: dict[Route, str] = {}
@@ -1987,6 +1997,7 @@ def run_controller(
                 )
             )
         saturation: dict[str, SaturationEstimate] = {}
+        queue_readers: dict[tuple[str, str], TeacherQueue] = {}
         throughput_sample = None
         next_throughput_sample = 0.0
         while True:
@@ -2048,6 +2059,7 @@ def run_controller(
                                     lease=None if args.dry_run else admission,
                                     shard_limit=1 if args.canary else None,
                                     throughput_sample=throughput_sample,
+                                    queue_readers=queue_readers,
                                 )
                                 if args.canary and launched:
                                     canary_root = JobName.from_string(launched[0])
