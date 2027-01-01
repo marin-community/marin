@@ -2768,7 +2768,7 @@ requires-dist = [
     { name = "humanfriendly", specifier = ">=10.0" },
     { name = "kubernetes", marker = "extra == 'controller'", specifier = ">=31.0.0,!=36.0.0,<37" },
     { name = "marin-finelog", editable = "../../lib/finelog" },
-    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.100.dev48888538976" },
+    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.102.dev51170006614" },
     { name = "marin-finestore", editable = "../../lib/finestore" },
     { name = "marin-iris-native", specifier = ">=0.1.22.dev49602446303" },
     { name = "marin-rigging", editable = "../../lib/rigging" },

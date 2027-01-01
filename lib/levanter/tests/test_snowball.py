@@ -80,6 +80,8 @@ from levanter.utils.mesh import MeshConfig
 
 
 _PAGED_GENERATION_PROMPTS = ([2, 7, 4, 9, 6], [18, 7, 3])
+_PAGED_GENERATION_TOKENS = 4
+_DROPPED_ASSIGNMENT_FRACTION = "moe/dropped_assignment_fraction"
 
 
 def _tiny_config(**overrides) -> SnowballConfig:
@@ -376,16 +378,16 @@ def test_snowball_training_reports_capacity_drops():
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
             np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
-            metric = metrics["moe/dropped_assignment_fraction"]
+            metric = metrics[_DROPPED_ASSIGNMENT_FRACTION]
             assert metric.reduction is ReductionType.MEAN
             assert float(metric) == 0.5
 
             # Each layer drops 8 of 16 assignments in the full batch and none of 4 in the short one.
             _, short = measure(model, microbatch(2))
             _, padding = measure(model, microbatch(0))
-            combined = fold(metric, short["moe/dropped_assignment_fraction"])
+            combined = fold(metric, short[_DROPPED_ASSIGNMENT_FRACTION])
             assert float(combined) == pytest.approx(8 / 20)
-            assert float(fold(combined, padding["moe/dropped_assignment_fraction"])) == pytest.approx(8 / 20)
+            assert float(fold(combined, padding[_DROPPED_ASSIGNMENT_FRACTION])) == pytest.approx(8 / 20)
 
 
 def test_snowball_drop_fraction_supports_large_batches():
@@ -403,7 +405,7 @@ def test_snowball_drop_fraction_supports_large_batches():
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )
         _, metrics = SnowballLMHeadModel.next_token_loss_and_metrics(model, example)
-        return metrics["moe/dropped_assignment_fraction"]
+        return metrics[_DROPPED_ASSIGNMENT_FRACTION]
 
     assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
 
@@ -517,6 +519,21 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+def _paged_generation_requests(n_generations: int) -> list[Request]:
+    return [
+        Request(
+            prompt_tokens=prompt,
+            request_id=i,
+            decode_params=replace(
+                SeqDecodingParams.default(),
+                max_num_tokens=jnp.asarray(len(prompt) + _PAGED_GENERATION_TOKENS, dtype=jnp.int32),
+            ),
+            n_generations=n_generations,
+        )
+        for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
+    ]
+
+
 @pytest.mark.multidevice
 @pytest.mark.timeout(120)
 @pytest.mark.parametrize("unroll", [False, True])
@@ -539,15 +556,7 @@ def test_snowball_padded_expert_kv_matches_replicated_heads(unroll):
         )
         if unroll:
             model = model.with_unrolled_decode()
-        requests = [
-            Request(
-                prompt,
-                request_id=i,
-                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
-                n_generations=1,
-            )
-            for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
-        ]
+        requests = _paged_generation_requests(n_generations=1)
         replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
         sharded = InferenceEngine.from_model_with_config(
             model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
@@ -616,20 +625,7 @@ def test_snowball_paged_generation_matches_full_forward(
                     max_prefill_size=12,
                 ),
             )
-            prompts = _PAGED_GENERATION_PROMPTS
-            num_new_tokens = 4
-            requests = [
-                Request(
-                    prompt_tokens=prompt,
-                    request_id=i,
-                    decode_params=replace(
-                        SeqDecodingParams.default(),
-                        max_num_tokens=jnp.asarray(len(prompt) + num_new_tokens, dtype=jnp.int32),
-                    ),
-                    n_generations=n_generations,
-                )
-                for i, prompt in enumerate(prompts)
-            ]
+            requests = _paged_generation_requests(n_generations)
             if window_pages is not None:
                 layers = engine.gen_state.cache
                 assert layers[0].kv_pages.array.shape[0] == 22
@@ -639,12 +635,12 @@ def test_snowball_paged_generation_matches_full_forward(
             result = engine.generate(requests)
             assert result.logprobs is not None
             for prompt, generated, scores in zip(
-                [prompt for prompt in prompts for _ in range(n_generations)],
+                [prompt for prompt in _PAGED_GENERATION_PROMPTS for _ in range(n_generations)],
                 result.tokens,
                 result.logprobs,
                 strict=True,
             ):
-                assert len(generated) == num_new_tokens
+                assert len(generated) == _PAGED_GENERATION_TOKENS
                 full_tokens = prompt + generated
                 # The teacher-forced forward uses one copy per batch shard.
                 token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
@@ -654,7 +650,7 @@ def test_snowball_paged_generation_matches_full_forward(
                 np.testing.assert_array_equal(generated, expected)
                 logprobs = jax.nn.log_softmax(next_logits, axis=-1)
                 np.testing.assert_allclose(
-                    scores, logprobs[jnp.arange(num_new_tokens), expected], atol=1e-5, rtol=1e-5
+                    scores, logprobs[jnp.arange(_PAGED_GENERATION_TOKENS), expected], atol=1e-5, rtol=1e-5
                 )
 
 
@@ -1147,7 +1143,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
         )
         metrics = json.loads((tmp_path / "eval_results.json").read_text())
         assert math.isfinite(metrics["train/loss"])
-        assert 0.0 <= metrics["train/moe/dropped_assignment_fraction"] <= 1.0
+        assert 0.0 <= metrics[f"train/{_DROPPED_ASSIGNMENT_FRACTION}"] <= 1.0
         assert math.isfinite(metrics["eval/loss"])
 
 
@@ -1382,6 +1378,63 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
         assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
 
 
+def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
+    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6, 0]], dtype=jnp.int32), ("batch", "position"))
+        token_valid = hax.named(jnp.asarray([[True, True, True, True, True, True, False]]), tokens.axes)
+        replayed = hax.named(jnp.asarray([[False, False, True, True, True, False, False]]), tokens.axes)
+        example = LmExample(tokens, replayed.astype(jnp.float32))
+        _, stats = model.activations_with_stats(tokens, token_valid)
+        recorded = replayed.array[None, ..., None]
+        expert_ids = jnp.where(recorded, stats.routes, -1)
+        capture = model.prepare_route_replay(expert_ids, replayed)
+        switched_ids = jnp.where(recorded, (expert_ids + 1) % cfg.num_experts, expert_ids)
+        switched = model.prepare_route_replay(switched_ids, replayed)
+
+        def score(replay):
+            loss, _ = model.next_token_loss_and_metrics(
+                example, route_replay=replay, token_valid=token_valid, reduction=None
+            )
+            return loss.array
+
+        compiled = jax.jit(score)
+        expected = compiled(None)
+        replayed_loss = compiled(capture)
+        other = compiled(switched)
+
+    np.testing.assert_allclose(replayed_loss, expected, atol=1e-6, rtol=0)
+    assert np.max(np.abs(np.asarray(other - replayed_loss))) > 1e-3
+
+
+def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
+    cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring", moe_capacity_factor=1.0)
+    with use_test_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+        bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
+        model = eqx.tree_at(lambda m: m.transformer.blocks[0].mlp.router_bias, model, bias)
+        axes = (Axis("batch", 2), Axis("position", 8))
+        tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
+        example = LmExample(tokens, hax.ones(axes))
+        replayed = (hax.arange(axes[1]) == 1).broadcast_to(axes)
+        expert_ids = jnp.full((1, 2, 8, 1), cfg.num_experts - 1, dtype=jnp.int32)
+        replay = model.prepare_route_replay(expert_ids, replayed)
+
+        @eqx.filter_jit
+        def measure(token_valid):
+            _, metrics = model.next_token_loss_and_metrics(example, route_replay=replay, token_valid=token_valid)
+            return metrics[_DROPPED_ASSIGNMENT_FRACTION]
+
+        short = measure((hax.arange(axes[1]) < 2).broadcast_to(axes))
+        full = measure(hax.ones(axes, dtype=jnp.bool_))
+
+    # The overloaded shard can dispatch 8 assignments. The two batches have 4 and 16 valid assignments.
+    assert float(short) == 0.0
+    assert float(full) == 0.5
+    assert float(fold(short, full)) == pytest.approx(8 / 20)
+
+
 @pytest.mark.multidevice
 @pytest.mark.parametrize(
     "is_abstract,has_placement",
@@ -1471,16 +1524,7 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
             max_seqs_in_prefill=max(4, expert_shards),
             max_prefill_size=max(prefill_width, 3 * expert_shards),
         )
-        prompts = _PAGED_GENERATION_PROMPTS
-        requests = [
-            Request(
-                prompt,
-                request_id=i,
-                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
-                n_generations=n_generations,
-            )
-            for i, prompt in enumerate(prompts)
-        ]
+        requests = _paged_generation_requests(n_generations)
         expected = InferenceEngine.from_model_with_config(
             model.with_paged_attention("reference"), tokenizer=None, config=config
         ).generate(requests)
