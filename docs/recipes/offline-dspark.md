@@ -145,20 +145,35 @@ uv run iris --cluster=marin job run --no-wait \
   -- python -m experiments.post_training.drafting.dspark_sft --preset mochi-agentic --stage train
 ```
 
-Each preset is a complete recipe:
+Each preset is a complete recipe. For another mix, step budget, or draft, write
+a JSON recipe and pass it with `--config`. Local scratch holds the activation
+files in flight, the trainer environment, frozen weights, and the draft
+checkpoint.
 
-| Preset | Mix | Sample | Optimizer steps | Draft |
-| --- | --- | --- | ---: | --- |
-| `mochi-agentic` | smoke | 12 training and up to 4 validation conversations | 3 | one layer, 4,096 FFN |
-| `mochi-agentic-epoch` | smoke | complete mix | 4,000 | one layer, 4,096 FFN |
-| `mochi-agentic-50m` | 50M tokens | complete mix | 15,000 | one layer, 4,096 FFN |
-| `mochi-agentic-50m-two-layer` | 50M tokens | complete mix | 15,000 | two layers, 6,144 FFN |
+### Smoke run
 
-All presets use an 8,192-token sequence and up to 1,024 anchors. The step counts
-cap one packed epoch. For another mix, step budget, or draft, write a JSON recipe
-and pass it with `--config`. Teacher activations take 48 KiB per input
-token in temporary object storage. Local scratch holds the files in flight,
-the trainer environment, frozen weights, and the draft checkpoint.
+| Preset | Dataset | Conversations used | Tokens per conversation | Anchors | Optimizer steps | Draft |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `mochi-agentic` | small agentic mix (`smoke_mix`) | 12 training, up to 4 validation | 2,048 | 128 | 3 | one layer, 4,096 FFN |
+
+`mochi-agentic` is a quick end-to-end check of the pipeline. Its data is
+prepared at 8,192 tokens like the full runs, but prefill and fitting cap each
+conversation at 2,048 tokens and 128 anchors. It does not exercise full-length
+sequences.
+
+### Full runs
+
+| Preset | Dataset | Conversations used | Tokens per conversation | Anchors | Optimizer steps | Draft |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `mochi-agentic-epoch` | small agentic mix (`smoke_mix`) | all | 8,192 | 1,024 | 4,000 | one layer, 4,096 FFN |
+| `mochi-agentic-50m` | 50M-token agentic mix (`scaled_mix`) | all | 8,192 | 1,024 | 15,000 | one layer, 4,096 FFN |
+| `mochi-agentic-50m-two-layer` | 50M-token agentic mix (`scaled_mix`) | all | 8,192 | 1,024 | 15,000 | two layers, 6,144 FFN |
+
+These presets prefill and fit all conversations in the dataset. Their step
+counts cap one packed epoch. With the default three feature taps plus the final
+layer, teacher activations take 48 KiB per input token in temporary object
+storage, about 12 KiB per extracted layer, so a recipe with more taps takes
+proportionally more.
 
 `mochi-agentic-50m-two-layer` reproduces the 766M Mochi variant with two
 Qwen3 layers and a 6,144-wide FFN. It uses the same teacher, data, vocabulary,
