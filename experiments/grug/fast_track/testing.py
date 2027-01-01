@@ -72,8 +72,8 @@ def _init_cpu_worker() -> None:
 
     jax.config.update(_DISABLE_OPTIMIZATIONS, True)
 
-    # Each unrolled layer repeats these two branches. Trace them once per
-    # signature in this child, keeping the outer loss and its gradient jitted.
+    # The CPU reference loop can call the same compiled branches at each
+    # layer without compiling the whole unrolled stack.
     Block.attn_branch = eqx.filter_jit(Block.attn_branch)
     Block.mlp_branch = eqx.filter_jit(Block.mlp_branch)
 
