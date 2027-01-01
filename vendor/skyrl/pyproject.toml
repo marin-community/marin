@@ -44,7 +44,7 @@ dependencies = [
     "pandas",
     "polars",
     "pydantic>=2.12,<3",
-    "pyarrow>=18",
+    "pyarrow>=26.0.1",
     "pycosat==0.6.6",
     "pyyaml>=6.0",
     "ray==2.51.1",

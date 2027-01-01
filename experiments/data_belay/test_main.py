@@ -1,7 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 import shlex
+import sys
 
 import click
 import pytest
@@ -35,6 +37,28 @@ def test_the_reference_commands_prepare_every_dilution_reference_at_the_share():
 
     assert {(p["label"], p["sources"]) for p in prepared} == {(k, (v,)) for k, v in DILUTION_REFERENCE_SOURCES.items()}
     assert all(p["share"] == 0.5 for p in prepared)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["prepare", "--dataset", "example"], ["prepare-datakit", "--label", "example", "--source", "example"]],
+)
+def test_submitted_prepare_preserves_cpu_scoring_without_resubmitting(args, monkeypatch):
+    argv = [*args, "--score-workers", "cpu", "--submit"]
+    monkeypatch.setattr(sys, "argv", ["data-belay", *argv])
+    submitted = []
+
+    def capture_job(_, command):
+        submitted.extend(command)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(os, "execvp", capture_job)
+    result = CliRunner().invoke(cli, argv)
+    assert result.exit_code == 0, result.output
+    driver = submitted[submitted.index("experiments.data_belay") + 1 :]
+    params = cli.commands[driver[0]].make_context(driver[0], driver[1:]).params
+    assert params["score_workers"] == "cpu"
+    assert not params["submit"]
 
 
 def test_report_refuses_a_share_without_dilution_references():
