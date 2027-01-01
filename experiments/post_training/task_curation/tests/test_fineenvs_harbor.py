@@ -17,6 +17,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import (
+    MUSIC_ABCMIDI_SETUP,
     convert_fineproof,
     convert_mimo,
     convert_repo2rlenv_package,
@@ -152,13 +153,16 @@ def test_a_mimo_package_without_a_healthcheck_keeps_no_setup_step():
     assert not any("mimo" in command for command in task.environment_requirements.setup_commands)
 
 
-def test_the_music_source_installs_abc2midi_during_setup_before_offline_grading():
+def test_the_music_source_appends_its_setup_to_the_package_setup():
     convert = _source("fineenvs-mimo-music").config.convert
     task = convert(_row(mimo_package()), ConversionContext({}, None))
+    code_task = convert_mimo(_row(mimo_package()), ConversionContext({}, None))
 
-    assert isinstance(task, TaskSpec)
-    setup = task.environment_requirements.setup_commands
-    assert any("abcmidi=20230208+ds1-1" in command for command in setup)
+    assert isinstance(task, TaskSpec) and isinstance(code_task, TaskSpec)
+    assert task.environment_requirements.setup_commands == (
+        *code_task.environment_requirements.setup_commands,
+        MUSIC_ABCMIDI_SETUP,
+    )
     assert task.environment_requirements.network is NetworkPolicy.ALLOW
 
 
