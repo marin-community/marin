@@ -349,15 +349,21 @@ def test_s3_credentials_resolves_aws_config_credential_process(config, tmp_path,
 
     monkeypatch.delenv("CW_KEY_ID")
     monkeypatch.delenv("CW_KEY_SECRET")
+    monkeypatch.delenv("R2_KEY_ID")
+    monkeypatch.delenv("R2_KEY_SECRET")
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "absent"))
     assert s3_credentials(StoreType.COREWEAVE) is None
 
     if profile:
         monkeypatch.setenv("AWS_PROFILE", profile)
+        assert s3_credentials(StoreType.R2) is None
+        with pytest.raises(MissingCredentials):
+            filesystem_for("s3://marin-na/data")
     else:
         custom_config = tmp_path / "aws-config"
         aws_config.rename(custom_config)
         monkeypatch.setenv("AWS_CONFIG_FILE", str(custom_config))
+        assert s3_credentials(StoreType.R2) == ("AKIA_CLI", "SEC_CLI")
 
     assert s3_credentials(StoreType.COREWEAVE) == ("AKIA_CLI", "SEC_CLI")
     filesystem, _ = filesystem_for("s3://marin-cw/data")
