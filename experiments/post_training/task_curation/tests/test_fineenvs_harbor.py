@@ -39,9 +39,11 @@ DECLARED_IDS = frozenset(
         "FineEnvs:repo2rlenv-cli-gym",
         "FineEnvs:repo2rlenv-code-instruct",
         "FineEnvs:repo2rlenv-commit-runtime",
+        "FineEnvs:HF_ML_Tasksmith",
     }
 )
-PERMISSIVE_IDS = DECLARED_IDS - {"FineEnvs:repo2rlenv-cli-gym"}
+EXCEPTED_IDS = {"FineEnvs:repo2rlenv-cli-gym", "FineEnvs:HF_ML_Tasksmith"}
+PERMISSIVE_IDS = DECLARED_IDS - EXCEPTED_IDS
 
 
 def _archive(files: Mapping[str, str]) -> bytes:
@@ -267,6 +269,19 @@ def test_the_permissive_sources_pass_the_pinned_license_policy():
         source.require_license()
         assert receipt is not None
         assert check_license(receipt).verdict is LicenseCheckVerdict.PASS
+
+
+def test_the_tasksmith_mixed_card_is_repaired_per_item_by_recorded_decision():
+    source = next(source for source in sources() if source.info.id == "FineEnvs:HF_ML_Tasksmith")
+    receipt = source.info.license_receipt
+
+    assert receipt is not None
+    assert "other" in receipt.license_ids and "apache-2.0" in receipt.license_ids
+    assert any(decision.kind.value == "exception" and decision.approved for decision in receipt.decisions)
+    check = check_license(receipt)
+    assert check.verdict is LicenseCheckVerdict.ESCALATE
+    assert check.rule_id is LicenseCheckRule.CUSTOM
+    source.require_license()
 
 
 def test_the_cli_gym_mixed_source_card_requires_review():

@@ -31,7 +31,15 @@ from tempfile import TemporaryDirectory
 import tomlkit
 import yaml
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
+from finestore.rl.licenses import (
+    LICENSE_REGISTRY_ISSUE,
+    LICENSE_RESOLVER_VERSION,
+    TASK_LICENSE_FILE_KIND,
+    LicenseDecision,
+    LicenseDecisionKind,
+    LicenseEvidence,
+    LicenseReceipt,
+)
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
@@ -43,6 +51,7 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
     convert_package,
+    convert_package_with_shared_bases,
     host_verifier_variables,
     lower_directory,
     migrate_healthcheck_setup,
@@ -98,6 +107,29 @@ CODE_INSTRUCT_README_SHA256 = "dc6596735f30579bdaeb61996e483e1a51675927961e82139
 COMMIT_RUNTIME_DATASET = "repo2rlenv-commit-runtime"
 COMMIT_RUNTIME_REVISION = "24cba17e662625326d006b420ab6fa50f35c4bad"
 COMMIT_RUNTIME_README_SHA256 = "f60dcf43e0da2cef0f408b270614aee40bb12c47d9e4f4dfed15918404edfd20"
+TASKSMITH_DATASET = "HF_ML_Tasksmith"
+TASKSMITH_REVISION = "3c63c8b059d734fe74f932101f44dd0b16e7ee26"
+TASKSMITH_README_SHA256 = "45a80d2789a58dc399471338610dd8c0f748067fe06ed9fa7aae1e509909db1d"
+TASKSMITH_LICENSES_SHA256 = "95b7298faecec8bbf95697eeac6c1975ee0405c757800c55a0580704e8d1aa00"
+TASKSMITH_VERSION = "2027.01.01.1"
+TASKSMITH_LICENSE_SHA256S = (
+    (
+        "1bf614b1fdc40fbd344aa58d00d17d5fd0d252ea333a05be018a38959c8b2998",
+        "tasks/tasksmith-03a6a091b12f/environment/source/LICENSE",
+    ),
+    (
+        "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "tasks/tasksmith-0d2d1e298e86/environment/source/LICENSE",
+    ),
+    (
+        "77fd4710def9ec3c0f6225800e0235f15a425abd4a8b03559127fcd782612049",
+        "tasks/tasksmith-333d8be2d5aa/environment/source/LICENSE",
+    ),
+    (
+        "f9e2070c247517b1ddf65f7b11b393484a18da91a958fd18a97bd0f241c3125c",
+        "tasks/tasksmith-7bc616ce49d7/environment/source/LICENSE",
+    ),
+)
 
 
 def repository(dataset: str) -> str:
@@ -240,6 +272,76 @@ def cli_gym_license_receipt() -> LicenseReceipt:
             "material retain their original licenses; this release does not relicense them."
         ],
         unidentified_third_party_terms=True,
+    )
+
+
+def tasksmith_license_receipt() -> LicenseReceipt:
+    """The mixed-source card, its 100/100 Apache-2.0 per-item LICENSE files, and the per-item ruling.
+
+    The card declares ``other`` (mixed-source). Every one of the 50 tasks bundles an Apache-2.0
+    LICENSE in both its learner and verifier source trees (100 files, four distinct SHA-256
+    digests), so the repaired ingest-time provenance is Apache-2.0 under the 2026-12-29
+    per-item attribution ruling.
+    """
+    source_id = source_identifier(SourceOrigin.FINEENVS, TASKSMITH_DATASET, None, None)
+    repo = repository(TASKSMITH_DATASET)
+    base = f"https://huggingface.co/datasets/{repo}/blob/{TASKSMITH_REVISION}"
+    evidence = [
+        LicenseEvidence(
+            url=f"{base}/README.md",
+            kind="readme_license",
+            sha256=TASKSMITH_README_SHA256,
+            license_ids=["other"],
+            quoted_lines=["license: other"],
+        ),
+        LicenseEvidence(
+            url=f"{base}/LICENSES.md",
+            kind="license_notice",
+            sha256=TASKSMITH_LICENSES_SHA256,
+            license_ids=["other"],
+            quoted_lines=[
+                "This is a mixed-source research collection. Repository files and attributed source material "
+                "retain their original licenses; this release does not relicense them."
+            ],
+        ),
+    ]
+    for sha256, path in TASKSMITH_LICENSE_SHA256S:
+        evidence.append(
+            LicenseEvidence(
+                url=f"{base}/{path}",
+                kind=TASK_LICENSE_FILE_KIND,
+                sha256=sha256,
+                license_ids=["apache-2.0"],
+                quoted_lines=["Apache License", "Version 2.0, January 2004"],
+            )
+        )
+    decision = LicenseDecision(
+        kind=LicenseDecisionKind.EXCEPTION,
+        approved=True,
+        who="atlas-rulings: davinci-dev-mixed-per-item-20261229",
+        when="2026-12-29T00:00:00+00:00",
+        source_id=source_id,
+        dataset_id=repo,
+        revision=TASKSMITH_REVISION,
+        scope=["train"],
+        rationale=(
+            "Mixed-source card repaired per item at ingest: all 50 tasks ship Apache-2.0 LICENSE files "
+            "(100 files, 4 distinct SHA-256 digests) and derive from the Apache-2.0 Hugging Face "
+            "library repositories (transformers, trl, peft, diffusers, accelerate)."
+        ),
+        evidence_urls=[f"{base}/LICENSES.md", f"{base}/{TASKSMITH_LICENSE_SHA256S[0][1]}"],
+        issue_url=LICENSE_REGISTRY_ISSUE,
+    )
+    return LicenseReceipt(
+        source_id=source_id,
+        dataset_id=repo,
+        revision=TASKSMITH_REVISION,
+        resolved_at=RESOLVED_AT,
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=evidence,
+        bundled_third_party=True,
+        model_generated_outputs=False,
+        decisions=[decision],
     )
 
 
@@ -539,5 +641,23 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             license_receipt=apache_card_receipt(
                 COMMIT_RUNTIME_DATASET, COMMIT_RUNTIME_REVISION, COMMIT_RUNTIME_README_SHA256
             ),
+        ),
+        _source(
+            dataset=TASKSMITH_DATASET,
+            revision=TASKSMITH_REVISION,
+            upstream_name="FineEnvs HF ML Tasksmith",
+            family="swe-repo",
+            tags=("agentic", "harbor", "code", "rlvr", "tasksmith"),
+            notes=(
+                "50 PR-derived Harbor tasks from Hugging Face's Accelerate, Diffusers, PEFT, Transformers "
+                "and TRL repositories, each with its instruction, learner and separate verifier Dockerfile, "
+                "reference solution and deterministic test-execution grader. 39 tasks request CPU only, 6 "
+                "request one GPU and 5 request two GPUs. The card declares mixed-source 'other'; every task "
+                "bundles an Apache-2.0 LICENSE (100 files), recorded as the repaired per-item provenance."
+            ),
+            recipe_name="fineenvs-hf-ml-tasksmith",
+            version=TASKSMITH_VERSION,
+            convert=convert_package_with_shared_bases,
+            license_receipt=tasksmith_license_receipt(),
         ),
     ]
