@@ -108,6 +108,8 @@ class Environment:
     """Absolute path of an offline Python wheel cache to build from the lock, when declared."""
     exclude_newer: str | None = None
     """Optional per-recipe uv release cutoff; ``None`` uses the build default."""
+    exclude_newer_package: Mapping[str, str] = field(default_factory=dict)
+    """Upload-date cutoffs that override the recipe cutoff for individual packages."""
 
     def __post_init__(self) -> None:
         if self.image is not None:
@@ -123,6 +125,7 @@ class Environment:
                 or self.base_image is not None
                 or self.wheelhouse is not None
                 or self.exclude_newer is not None
+                or self.exclude_newer_package
             ):
                 raise ValueError(
                     "An environment image is used as-is; declare no requirements, apt, files, env or dockerfile:"

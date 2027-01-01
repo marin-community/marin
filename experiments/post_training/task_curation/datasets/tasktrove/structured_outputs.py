@@ -138,7 +138,7 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         resources=ResourceGroups(verifier=package.resources),
         tags=converted.tags,
     )
-    changes = _instruction_repairs(original, instruction, reasons)
+    changes = converted.changes + _instruction_repairs(original, instruction, reasons)
     if content.references != (instruction,):
         judge_change = NormalizationChange(
             field="grader.resources.content",
@@ -171,7 +171,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-structured_outputs",
                 source=tasktrove_source(CONFIG),
                 convert=TaskTroveConverter(CONFIG, convert_structured_outputs),
-                version="3",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_OUTPUTS_RUBRIC,
                 grader=GRADER_PACKAGES,
