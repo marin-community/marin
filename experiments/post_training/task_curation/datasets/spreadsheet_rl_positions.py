@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import io
 import re
-import zipfile
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Iterator, Sequence
 
 MAIN_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -25,6 +25,8 @@ SPREADSHEET_ERROR_VALUES = frozenset(
 SINGLE_CELL = re.compile(r"^([A-Za-z]+)(\d+)$")
 CELL_RANGE = re.compile(r"^([A-Za-z]+)(\d+):([A-Za-z]+)(\d+)$")
 ROW_END_RANGE = re.compile(r"^([A-Za-z]+)(\d+):(\d+)$")
+FULLWIDTH_COLON = "\uff1a"
+"""The corpus writes cell ranges with a full-width colon as often as with the ASCII one."""
 
 
 def workbook_sheet_names(data: bytes) -> tuple[str, ...]:
@@ -91,14 +93,7 @@ def _split_unquoted(token: str) -> tuple[str | None, str]:
 
 
 def _strip_sheet_quotes(value: str) -> str:
-    return (
-        value.strip()
-        .replace("\u00a0", " ")
-        .strip("'\"")
-        .strip()
-        .replace("''", "'")
-        .replace('""', '"')
-    )
+    return value.strip().replace("\u00a0", " ").strip("'\"").strip().replace("''", "'").replace('""', '"')
 
 
 def _closing_quote(text: str, start: int, quote: str) -> int:
@@ -116,7 +111,7 @@ def _closing_quote(text: str, start: int, quote: str) -> int:
 def normalize_range(cell_range: str) -> str:
     """Normalize a declared cell range to openpyxl's ``A1:B2`` shape."""
     value = cell_range.replace("\u00a0", " ").strip().strip("'\"").strip()
-    value = value.replace("：", ":").replace("$", "")
+    value = value.replace(FULLWIDTH_COLON, ":").replace("$", "")
     if value.startswith("!"):
         value = value[1:].strip()
     row_end = ROW_END_RANGE.fullmatch(value)
@@ -131,7 +126,7 @@ def normalize_range(cell_range: str) -> str:
 def parse_position(token: str, default_sheet: str) -> tuple[str, str]:
     """Parse one answer-position token into ``(sheet, cell_range)``."""
     text = token.replace("\u00a0", " ").strip()
-    text = text.replace("：", ":")
+    text = text.replace(FULLWIDTH_COLON, ":")
     raw_sheet: str | None = None
     remainder = ""
     if text and text[0] in ("'", '"'):
@@ -199,7 +194,8 @@ def resolve_sheet_name(requested: str, sheet_names: Sequence[str], *, fallback_s
     if len(matches) == 1:
         return matches[0]
     prefix_matches = [
-        candidate for candidate in sheet_names
+        candidate
+        for candidate in sheet_names
         if "," in candidate and candidate.split(",", 1)[0].strip().casefold() == folded
     ]
     if len(prefix_matches) == 1:

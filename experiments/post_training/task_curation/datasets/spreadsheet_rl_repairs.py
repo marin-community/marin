@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import io
 import re
-import zipfile
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -155,11 +155,16 @@ def cells_differ(target: CellState | None, source: CellState | None) -> bool:
             return False
         return target_formula != source_formula
     if target_formula is not None:
-        if target_cell.value is not None and _normalized_value(target_cell.value) == _normalized_value(source_cell.value):
+        if target_cell.value is not None and _normalized_value(target_cell.value) == _normalized_value(
+            source_cell.value
+        ):
             return False
         return True
     if source_formula is not None:
-        if _normalized_value(target_cell.value) == _normalized_value(source_cell.value) and target_cell.value is not None:
+        if (
+            _normalized_value(target_cell.value) == _normalized_value(source_cell.value)
+            and target_cell.value is not None
+        ):
             return False
         return target_cell.has_formula or target_cell.value is not None
     return _normalized_value(target_cell.value) != _normalized_value(source_cell.value)
