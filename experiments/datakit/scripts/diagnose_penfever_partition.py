@@ -33,17 +33,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--download", help="Download directory of one partition")
     parser.add_argument("--sources", nargs="*", help="Registry sources to measure; resolves each download itself")
     parser.add_argument("--rows", type=int, default=50)
+    parser.add_argument("--dump-first", action="store_true", help="Print the first row verbatim")
     args = parser.parse_args(argv)
     if args.sources:
         for name in args.sources:
-            steps = all_sft_sources()[name].chat_steps
-            _measure(name, steps[0].output_path, args.rows)
+            source = all_sft_sources()[name]
+            download = _download_step(source)
+            _measure(name, download.output_path, args.rows, args.dump_first)
         return 0
-    _measure("partition", args.download, args.rows)
+    _measure("partition", args.download, args.rows, args.dump_first)
     return 0
 
 
-def _measure(label: str, download: str, rows: int) -> None:
+def _download_step(source):
+    """The raw download a source's chain reads, which is not its first chat step."""
+    pending = [source.chat_normalized]
+    seen: set[int] = set()
+    while pending:
+        step = pending.pop()
+        if id(step) in seen:
+            continue
+        seen.add(id(step))
+        if step.hash_attrs.get("hf_dataset_id"):
+            return step
+        pending.extend(step.deps)
+    raise ValueError(f"{source.name} declares no pinned download")
+
+
+def _measure(label: str, download: str, rows: int, dump_first: bool = False) -> None:
+    dumped = [0]
     files = download_row_files(StoragePath(download))
     print(json.dumps({"files": [str(path) for path in files][:5]}), flush=True)
     dataset = next(rolling for rolling in PENFEVER_ROLLOUTS if rolling.marin_name.endswith("exp_rpt_multifile"))
@@ -52,6 +70,9 @@ def _measure(label: str, download: str, rows: int) -> None:
     seen = 0
     for path in files:
         for row in load_file(str(path)):
+            if dumped[0] == 0 and dump_first:
+                dumped[0] = 1
+                print(json.dumps({"first_row": json.loads(json.dumps(row, default=str))})[:4000], flush=True)
             seen += 1
             keys = sorted(row)
             has_prompt = bool(row.get("prompt_token_ids") and row["prompt_token_ids"][0])
