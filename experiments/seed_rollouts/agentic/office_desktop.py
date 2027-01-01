@@ -4,17 +4,65 @@
 """Run visual office actions against one isolated desktop fixture."""
 
 from base64 import b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 from rolloutengine.harness.shell import ToolCallResult, ToolContext
+from rolloutengine.models import Model, ModelRequest, ModelTurn
 from shellbox.image import InlineFile
 from shellbox.machine import Command, Machine
 from taskcompendium.models import FunctionDefinition, ImageInput, ProviderRequirement
 
 INTERFACE = "office-desktop-v1"
 DESKTOP_COMMAND_TIMEOUT = 45
+DESKTOP_REQUEST_IMAGE_LIMIT = 16
+
+
+def office_desktop_model(model: Model) -> Model:
+    """Keep recent screenshots in the serving window and retain the full rollout history."""
+
+    async def complete(request: ModelRequest) -> ModelTurn:
+        image_count = 0
+        screenshots = []
+        for message_index, message in enumerate(request.messages):
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for position, part in enumerate(content):
+                if not isinstance(part, dict) or part.get("type") != "image_url":
+                    continue
+                image_count += 1
+                caption = content[position - 1] if position else None
+                if (
+                    message.get("role") == "user"
+                    and isinstance(caption, dict)
+                    and str(caption.get("text", "")).startswith("Image returned by screenshot (")
+                ):
+                    screenshots.append((message_index, position))
+
+        omitted = set(screenshots[: max(0, image_count - DESKTOP_REQUEST_IMAGE_LIMIT)])
+        if not omitted:
+            return await model(request)
+
+        messages = list(request.messages)
+        for message_index in sorted({index for index, _ in omitted}):
+            message = messages[message_index]
+            messages[message_index] = {
+                **message,
+                "content": [
+                    (
+                        {"type": "text", "text": "Earlier desktop screenshot omitted from this request."}
+                        if (message_index, position) in omitted
+                        else part
+                    )
+                    for position, part in enumerate(message["content"])
+                ],
+            }
+        turn = await model(replace(request, messages=tuple(messages)))
+        return replace(turn, metadata={**turn.metadata, "desktop_screenshots_omitted": len(omitted)})
+
+    return complete
 
 
 class OfficeDesktopState(BaseModel):

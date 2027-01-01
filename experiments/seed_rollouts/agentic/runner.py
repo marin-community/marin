@@ -69,7 +69,7 @@ from verifyit.modes.grade_judge import JudgeConnection
 from experiments.seed_rollouts.agentic.geoguesser import INTERFACE as GEOGUESSER_INTERFACE
 from experiments.seed_rollouts.agentic.geoguesser import GeoGuesserProvider
 from experiments.seed_rollouts.agentic.office_desktop import INTERFACE as OFFICE_DESKTOP_INTERFACE
-from experiments.seed_rollouts.agentic.office_desktop import OfficeDesktopProvider
+from experiments.seed_rollouts.agentic.office_desktop import OfficeDesktopProvider, office_desktop_model
 from experiments.seed_rollouts.agentic.placement import verified_vision_slots
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
@@ -443,18 +443,20 @@ async def run_one(
             http_client=http_client,
         )
         async with client, deployment as machines:
+            chat_model = ChatModel(
+                client,
+                config.model.name,
+                max_tokens=None,
+                context_window=teacher.context_window if bounded_context else None,
+            )
+            model = office_desktop_model(chat_model) if shard.source == CUA_DESKTOP_SOURCE else chat_model
             await shards.run_shard(
                 shard,
                 corpus_root=corpus_root,
                 archive_root=archive_root,
                 rollout_parquet=rollout_parquet,
                 config=config,
-                model=ChatModel(
-                    client,
-                    config.model.name,
-                    max_tokens=None,
-                    context_window=teacher.context_window if bounded_context else None,
-                ),
+                model=model,
                 machines=machines,
                 harnesses=harnesses(
                     config,
