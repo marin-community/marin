@@ -17,6 +17,8 @@ from experiments.grug.fast_track.attn_res_block_mix import (
 )
 from experiments.grug.fast_track.attn_res_source_grads import accumulate_source_grads_local
 
+loss_grads_metrics = scan_test.loss_grads_metrics
+
 _N, _G, _T, _D = 5, 2, 32, 512
 
 
@@ -68,15 +70,13 @@ def test_source_grads_skip_only_unfilled_slots(num_valid):
 
 
 @pytest.mark.timeout(300)
-def test_scanned_layers_with_the_history_kernels_match_xla():
+def test_scanned_layers_with_the_history_kernels_match_xla(loss_grads_metrics):
     overrides = dict(num_layers=8, attn_res_num_blocks=4, scan_layers=True, attn_res_two_phase=True)
-    loss, grads, metrics = scan_test._loss_grads_metrics(**overrides)
-    fused_loss, fused_grads, fused_metrics = scan_test._loss_grads_metrics(
+    loss, grads, metrics = loss_grads_metrics(**overrides)
+    fused_loss, fused_grads, fused_metrics = loss_grads_metrics(
         attn_res_fused_block_mix=True, attn_res_fused_source_grads=True, **overrides
     )
-    _, exact_grads, _ = scan_test._loss_grads_metrics(
-        jnp.float64, num_layers=8, attn_res_num_blocks=4, attn_res_two_phase=True
-    )
+    _, exact_grads, _ = loss_grads_metrics(jnp.float64, num_layers=8, attn_res_num_blocks=4, attn_res_two_phase=True)
     np.testing.assert_allclose(fused_loss, loss, rtol=1e-6)
     # The kernels sum in a different order, so float32 gradients are compared by their error against float64.
     for xla, fused, exact in zip(grads, fused_grads, exact_grads, strict=True):

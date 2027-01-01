@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import experiments.grug.fast_track.test_kda_local as t
+from experiments.grug.fast_track.testing import fast_cpu_compile
 
 
 def test_mla_layers_get_their_own_head_count_and_train():
@@ -18,7 +19,7 @@ def test_mla_layers_get_their_own_head_count_and_train():
     assert model.stacked_blocks.stacked.attn.w_o.shape[-2] == 3 * head_dim
     assert model.kda_blocks.stacked.attn.w_o.shape[-2] == model.config.num_heads * head_dim
     tokens = jax.random.randint(jax.random.PRNGKey(1), (2, t._SEQ), 0, t._VOCAB)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         loss, grads = eqx.filter_jit(
             eqx.filter_value_and_grad(lambda m: m.next_token_loss(tokens, jnp.ones(tokens.shape)))
         )(model)

@@ -22,21 +22,39 @@ from jax.sharding import AxisType, Mesh
 from levanter.data.text.examples import GrugLmExample
 from levanter.grug.attention import AttentionMask
 import experiments.grug.fast_track.test_kda_local as t
+import experiments.grug.fast_track.train as train_module
+from experiments.grug.fast_track.testing import configure_cpu_process
 from experiments.grug.fast_track.optimizer import GrugMoeMuonHConfig
 from experiments.grug.fast_track.train import OptStateOffload, _flat_train_step, _make_train_step, initial_state
 
+# Each placement runs only three small CPU steps.
+configure_cpu_process()
+# All three placements run the same forward and backward. Trace that
+# function once and inline it in each independently compiled step.
+train_module._loss_and_grads = jax.jit(train_module._loss_and_grads, static_argnames=("mp", "z_loss"), inline=True)
 STEPS = 3
 mesh = Mesh(np.array(jax.devices(), dtype=object).reshape((1, 2, 2, 1)), ("replica_dcn", "data", "expert", "model"),
             axis_types=(AxisType.Explicit,) * 4)
 
-def train(offload):
-    cfg = t._config(scan_layers=True)
-    optimizer = GrugMoeMuonHConfig(learning_rate=0.02, adam_lr=0.01, warmup=0.0).build(STEPS)
-    mp = jmp.get_policy("params=float32,compute=float32,output=float32")
+cfg = t._config(scan_layers=True)
+optimizer = GrugMoeMuonHConfig(learning_rate=0.02, adam_lr=0.01, warmup=0.0).build(STEPS)
+# Each placement brings its state to device before calling the same update.
+# Reuse that trace inside the three independently compiled, donated steps.
+optimizer = optimizer._replace(update=jax.jit(optimizer.update, inline=True))
+mp = jmp.get_policy("params=float32,compute=float32,output=float32")
+modes = (OptStateOffload.ALL, OptStateOffload.NONE, OptStateOffload.EXPERT_DOWN)
+
+@jax.jit
+def init_states(key):
+    # Let XLA share the random initialization. Each placement still needs its own state for donation.
+    return {
+        mode: initial_state(cfg, optimizer=optimizer, mp=mp, key=key, ema_beta=None, opt_state_offload=mode)
+        for mode in modes
+    }
+
+def train(offload, state):
     step_fn = _make_train_step(optimizer, mp, z_loss_weight=0.0, opt_state_offload=offload)
     with jax.set_mesh(mesh):
-        state = jax.jit(lambda key: initial_state(cfg, optimizer=optimizer, mp=mp, key=key, ema_beta=None,
-                                                  opt_state_offload=offload))(jax.random.PRNGKey(0))
         leaves, treedef = jax.tree.flatten(state)
         train_step = _flat_train_step(step_fn, treedef)
         losses = []
@@ -49,10 +67,12 @@ def train(offload):
         final = jax.tree.unflatten(treedef, leaves)
         return [np.asarray(x) for x in jax.tree.leaves(final.params)], losses
 
-offloaded, offloaded_losses = train(OptStateOffload.ALL)
+with jax.set_mesh(mesh):
+    states = init_states(jax.random.PRNGKey(0))
+offloaded, offloaded_losses = train(OptStateOffload.ALL, states[OptStateOffload.ALL])
 assert offloaded_losses[-1] != offloaded_losses[0]
 for mode in (OptStateOffload.NONE, OptStateOffload.EXPERT_DOWN):
-    params, losses = train(mode)
+    params, losses = train(mode, states[mode])
     assert losses == offloaded_losses, (mode, losses, offloaded_losses)
     for a, b in zip(offloaded, params, strict=True):
         np.testing.assert_array_equal(a, b)

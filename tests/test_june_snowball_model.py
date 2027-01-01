@@ -20,6 +20,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.layers.attention import AttentionMask
 from levanter.models.snowball import SnowballConfig
 
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.june_tpu_67b_a2b.moe.model import MoEMLP, RMSNorm
 from experiments.june_tpu_67b_a2b.moe.rl_model import JuneSnowballConfig, split_june_pipeline_model
 
@@ -153,7 +154,7 @@ def test_june_stage_telemetry_rejects_oversized_expert_parallel_microbatches():
     # With more than one expert shard, routing counters ride through floating auxiliary
     # transport, so a microbatch above 2**24 total assignments cannot represent exact
     # counts and must be rejected before tracing.
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         model = dataclasses.replace(_config(), num_layers=26).build(hax.Axis("vocab", 24), key=jax.random.PRNGKey(21))
         stage = split_june_pipeline_model(model, 2)[0]
     # 400_000 tokens x 2 experts x 26 layers exceeds 2**24 total assignments.
@@ -169,7 +170,7 @@ def test_june_stage_telemetry_rejects_oversized_expert_parallel_microbatches():
         with pytest.raises(ValueError, match=r"2\*\*24 assignments"):
             stage.run_blocks_with_stats(hidden, segments, positions)
     # A single expert shard keeps exact integer transport, so the same microbatch must trace.
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         jax.eval_shape(
             stage.run_blocks_with_stats,
             jax.ShapeDtypeStruct((1, 400_000, 12), jnp.float32),
@@ -201,7 +202,7 @@ def test_june_hf_mapping_roundtrip_preserves_weights_and_forward():
     config = _config()
     decoded = JuneSnowballConfig.from_hf_config(config.to_hf_config(config.vocab_size))
     assert isinstance(decoded, JuneSnowballConfig)
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         model = config.build(hax.Axis("vocab", config.vocab_size), key=jax.random.PRNGKey(5))
         tensors = model.to_state_dict()
         # A non-square Q projection catches transpose errors independently of roundtrip symmetry.
@@ -226,7 +227,7 @@ def test_june_hf_mapping_roundtrip_preserves_weights_and_forward():
 
 @pytest.mark.timeout(180)
 def test_june_adapter_preserves_mask_positions_and_transformer_gradient():
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         model = _config().build(hax.Axis("vocab", 24), key=jax.random.PRNGKey(7))
         tokens, segments, positions = _inputs()
         mask = AttentionMask.causal().with_segment_ids(segments)
@@ -255,7 +256,7 @@ def test_june_adapter_preserves_mask_positions_and_transformer_gradient():
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize("num_layers", [2, 5])
 def test_june_pipeline_stage_split_preserves_masked_forward(num_layers):
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         model = dataclasses.replace(_config(), num_layers=num_layers).build(
             hax.Axis("vocab", 24), key=jax.random.PRNGKey(21)
         )
@@ -294,7 +295,7 @@ def test_june_pipeline_stage_split_preserves_masked_forward(num_layers):
 
 @pytest.mark.timeout(180)
 def test_june_adapter_mask_axis_order_does_not_change_attention():
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         model = _config().build(hax.Axis("vocab", 24), key=jax.random.PRNGKey(23))
         tokens, segments, positions = _inputs()
         Batch = hax.Axis("batch", 2 * jax.device_count())
@@ -309,7 +310,7 @@ def test_june_adapter_mask_axis_order_does_not_change_attention():
 
 @pytest.mark.parametrize("num_stages", [1, 2, 3])
 def test_june_stage_hf_mapping_loads_only_owned_tensors(num_stages):
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)), fast_cpu_compile():
         model = dataclasses.replace(_config(), num_layers=5).build(hax.Axis("vocab", 24), key=jax.random.PRNGKey(31))
         full = model.to_state_dict(prefix="policy")
         stage_tensors = {}
@@ -418,7 +419,12 @@ def test_june_pipeline_stages_match_model_under_expert_parallelism():
     )
     result = subprocess.run(
         [sys.executable, "-c", script],
-        env={**os.environ, "JAX_PLATFORMS": "cpu", "XLA_FLAGS": "--xla_force_host_platform_device_count=2"},
+        env={
+            **os.environ,
+            "JAX_PLATFORMS": "cpu",
+            "JAX_DISABLE_MOST_OPTIMIZATIONS": "1",
+            "XLA_FLAGS": "--xla_force_host_platform_device_count=2",
+        },
         capture_output=True,
         text=True,
     )

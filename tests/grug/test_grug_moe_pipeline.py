@@ -13,6 +13,7 @@ from levanter.checkpoint import load_checkpoint
 from levanter.checkpoint import save_checkpoint as save_levanter_checkpoint
 from levanter.data.text.examples import GrugLmExample
 
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.grug.moe_pipeline.benchmark import _resolve_benchmark_config
 from experiments.grug.moe_pipeline.checkpoint import checkpoint_state, restore_checkpoint, save_checkpoint
 from experiments.grug.moe_pipeline.model import GrugModelConfig, Transformer
@@ -50,7 +51,7 @@ def _tiny_model(*, num_layers: int = 2) -> tuple[Mesh, Transformer]:
         ("replica_dcn", "data", "expert", "model"),
         axis_types=(AxisType.Explicit,) * 4,
     )
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         model = Transformer.init(config, key=jax.random.PRNGKey(0))
     return mesh, model
 
@@ -118,9 +119,9 @@ def test_staged_loss_and_gradients_match_the_unsplit_model():
     def pipeline_loss(params):
         return _staged_loss(split_transformer(params, 2), batch, logsumexp_weight=0.01)
 
-    with jax.set_mesh(mesh):
-        ordinary_value, ordinary_grads = jax.value_and_grad(ordinary_loss)(model)
-        pipeline_value, pipeline_grads = jax.value_and_grad(pipeline_loss)(model)
+    with jax.set_mesh(mesh), fast_cpu_compile():
+        ordinary_value, ordinary_grads = jax.jit(jax.value_and_grad(ordinary_loss))(model)
+        pipeline_value, pipeline_grads = jax.jit(jax.value_and_grad(pipeline_loss))(model)
 
     np.testing.assert_allclose(pipeline_value, ordinary_value, rtol=1e-5, atol=1e-5)
     _assert_trees_close(pipeline_grads, ordinary_grads)

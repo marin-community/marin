@@ -19,6 +19,7 @@ from experiments.grug.fast_track.model import (
     LocalMixer,
     Transformer,
 )
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.grug.fast_track.train import _apply_qb_betas
 from experiments.grug.moe.kda_state_pallas import StateGrads
 
@@ -63,16 +64,23 @@ def _mesh() -> Mesh:
 
 def _model(**overrides) -> tuple[Mesh, Transformer]:
     mesh = _mesh()
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         model = Transformer.init(_config(**overrides), key=jax.random.PRNGKey(0))
     return mesh, model
+
+
+@eqx.filter_jit
+def _layers(model):
+    """Split the stacks together instead of compiling splits for individual weights."""
+    return model.layers()
 
 
 def test_kda_replaces_only_the_local_layers():
     """6 layers with global_every=4: layers 3 and 5 stay softmax, 0/1/2/4 become KDA; KDA blocks have no
     branch-output SConv."""
     _, model = _model()
-    layers = model.layers()
+    with fast_cpu_compile():
+        layers = _layers(model)
     kda, softmax = KimiDeltaAttention, CausalSelfAttention
     assert [type(layer.attn) for layer in layers] == [kda, kda, kda, softmax, kda, softmax]
     assert [layer.sconv_attn is None for layer in layers] == [True, True, True, False, True, False]
@@ -82,7 +90,7 @@ def test_hybrid_model_is_causal():
     mesh, model = _model()
     tokens = jax.random.randint(jax.random.PRNGKey(1), (2, _SEQ), 0, _VOCAB)
     perturbed = tokens.at[:, -1].set((tokens[:, -1] + 1) % _VOCAB)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         forward = eqx.filter_jit(lambda m, t: m(t)[0])
         hidden = forward(model, tokens)
         hidden_perturbed = forward(model, perturbed)
@@ -96,7 +104,7 @@ def test_packed_documents_do_not_see_each_other():
     segment_ids = jnp.asarray(np.repeat([0, 1], [11, 13])[None].repeat(2, 0), jnp.int32)
     mask = AttentionMask(is_causal=True, segment_ids=(segment_ids, segment_ids))
     perturbed = tokens.at[:, 3].set((tokens[:, 3] + 1) % _VOCAB)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         forward = eqx.filter_jit(lambda m, t: m(t, mask=mask)[0])
         hidden = forward(model, tokens)
         hidden_perturbed = forward(model, perturbed)
@@ -108,7 +116,7 @@ def test_every_kda_parameter_gets_gradient():
     mesh, model = _model(kda_dt_range=(0.001, 0.1))
     tokens = jax.random.randint(jax.random.PRNGKey(2), (2, _SEQ), 0, _VOCAB)
     weights = jnp.ones(tokens.shape, jnp.float32)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         loss, grads = eqx.filter_jit(eqx.filter_value_and_grad(lambda m: m.next_token_loss(tokens, weights)))(model)
     assert np.isfinite(float(loss))
     kda_grads = grads.kda_blocks.stacked.attn
@@ -124,12 +132,12 @@ def test_router_stats_and_qb_biases_follow_layer_order():
     mesh, model = _model()
     tokens = jax.random.randint(jax.random.PRNGKey(4), (2, _SEQ), 0, _VOCAB)
     betas = jnp.arange(6 * 4, dtype=jnp.float32).reshape(6, 4) ** 1.5
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         _, metrics = eqx.filter_jit(lambda m: m(tokens))(model)
         updated = _apply_qb_betas(model, betas)
     assert metrics["qb_beta_per_layer"].shape == (6, 4)
     expected = np.asarray(-betas - jnp.mean(-betas, axis=-1, keepdims=True))
-    biases = np.stack([np.asarray(layer.mlp.router_bias) for layer in updated.layers()])
+    biases = np.stack([np.asarray(layer.mlp.router_bias) for layer in _layers(updated)])
     np.testing.assert_allclose(biases, expected)
 
 
@@ -141,7 +149,7 @@ def test_kda_kernel_options_keep_the_loss_and_gradients():
 
     def loss_and_grads(**overrides):
         mesh, model = _model(kda_erase_gate=True, **overrides)
-        with jax.set_mesh(mesh):
+        with jax.set_mesh(mesh), fast_cpu_compile():
             return eqx.filter_jit(eqx.filter_value_and_grad(lambda m: m.next_token_loss(tokens, weights)))(model)
 
     loss_ref, grads_ref = loss_and_grads()

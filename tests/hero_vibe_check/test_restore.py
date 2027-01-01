@@ -12,6 +12,7 @@ import pytest
 from levanter.checkpoint import save_checkpoint
 from levanter.grug.sharding import compact_grug_mesh
 
+from experiments.grug.fast_track.testing import fast_cpu_compile
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import (
     Checkpoint,
@@ -78,7 +79,7 @@ def test_native_restore_preserves_weights_and_applies_pending_router_bias(
 ):
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
     path = tmp_path / "step-12"
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         transformer = Transformer.init(draccus.decode(GrugModelConfig, model), key=jax.random.PRNGKey(7))
         state = {"params": transformer, "pending_qb_betas": jnp.array([[0.0, 1.0, 2.0, 3.0], [0.0, 1.0, 2.0, 3.0]])}
         if master:
@@ -140,7 +141,7 @@ def full_sequence_logits(model, tokens):
 
 def test_logits_select_each_rows_last_input_position(spec, model):
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
-    with jax.set_mesh(mesh):
+    with jax.set_mesh(mesh), fast_cpu_compile():
         transformer = COMPUTE_POLICY.cast_to_compute(
             Transformer.init(draccus.decode(GrugModelConfig, model), key=jax.random.PRNGKey(7))
         )

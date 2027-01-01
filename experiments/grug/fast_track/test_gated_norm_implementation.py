@@ -6,11 +6,9 @@ gradients as the two composed modules, with the same parameter tree. On CPU in f
 and inside the AttnRes layer scan (plain-sum bridge stack and the 8-block-style fused block mix); on SM100 GPUs (its
 Triton backward) on the GB200 bridge stack in bf16 and in the MXFP8 recipe.
 
-Each configuration runs in its own process: on CPU the expert axis needs several host devices, which XLA fixes at
-startup, and on GPU every executable with a ragged all-to-all reserves NCCL symmetric memory."""
+CPU cases share one process with four host devices. GPU cases run in separate processes because each ragged
+all-to-all executable reserves NCCL symmetric memory."""
 
-import os
-import subprocess
 import sys
 
 import equinox as eqx
@@ -27,8 +25,8 @@ from experiments.grug.fast_track.model import (
     SharedExpertPlacement,
     Transformer,
 )
+from experiments.grug.fast_track.testing import cpu_case_pool, expert_loss_and_grads, run_case
 
-_CPU_DEVICES = 4
 _UNGATED = dict(moe_ungated_relu2=True, moe_ungated_kernel=True, shared_ungated_relu2=True)
 # The S4 bridge's layer stack: the plain-sum AttnRes scan with the routed output saved for the backward.
 _SCAN = dict(
@@ -121,38 +119,23 @@ def _run_case(case: str, out_path: str) -> None:
         model = jax.tree.map(lambda a: a.astype(dtype) if eqx.is_inexact_array(a) else a, model)
         tokens = jax.random.randint(jax.random.PRNGKey(1), (2 * len(devices), cfg.max_seq_len), 0, cfg.vocab_size)
 
-        def loss_fn(m, x):
-            return m.next_token_loss(x, jnp.ones(x.shape, dtype))
-
-        loss, grads = eqx.filter_jit(eqx.filter_value_and_grad(loss_fn))(model, tokens)
+        loss, grads = expert_loss_and_grads(model, tokens, dtype)
     params = jax.tree_util.tree_flatten_with_path(eqx.filter(model, eqx.is_inexact_array))[0]
     layout = np.array([f"{jax.tree_util.keystr(path)}:{tuple(leaf.shape)}" for path, leaf in params])
     leaves = [np.asarray(g, np.float32) for g in jax.tree.leaves(eqx.filter(grads, eqx.is_inexact_array))]
     np.savez(out_path, loss=np.float64(loss), layout=layout, **{f"g{i}": g for i, g in enumerate(leaves)})
 
 
-def _case(case: str, tmp_path) -> tuple[float, list[str], list[np.ndarray]]:
-    out = tmp_path / f"{case}.npz"
-    env = dict(os.environ)
-    if not _on_gpu():
-        env["XLA_FLAGS"] = f"{env.get('XLA_FLAGS', '')} --xla_force_host_platform_device_count={_CPU_DEVICES}"
-        env["JAX_PLATFORMS"] = "cpu"
-    result = subprocess.run(
-        [sys.executable, "-m", "experiments.grug.fast_track.test_gated_norm_implementation", case, str(out)],
-        text=True,
-        capture_output=True,
-        check=False,
-        env=env,
-    )
-    assert result.returncode == 0, result.stderr[-4000:]
-    data = np.load(out)
-    grads = [data[f"g{i}"] for i in range(len(data.files) - 2)]
-    return float(data["loss"]), list(data["layout"]), grads
+def _case(case: str, tmp_path, worker=None) -> tuple[float, list[str], list[np.ndarray]]:
+    out = run_case(_run_case, case, tmp_path, worker)
+    with np.load(out) as data:
+        grads = [data[f"g{i}"] for i in range(len(data.files) - 2)]
+        return float(data["loss"]), list(data["layout"]), grads
 
 
-def _assert_close(stack: str, tmp_path, rtol: float, grad_rtol: float) -> None:
-    loss, layout, grads = _case(f"{stack}_reference", tmp_path)
-    fused_loss, fused_layout, fused_grads = _case(f"{stack}_fused", tmp_path)
+def _assert_close(stack: str, tmp_path, rtol: float, grad_rtol: float, worker=None) -> None:
+    loss, layout, grads = _case(f"{stack}_reference", tmp_path, worker)
+    fused_loss, fused_layout, fused_grads = _case(f"{stack}_fused", tmp_path, worker)
     assert fused_layout == layout
     errors = {
         name: float(np.linalg.norm(f - g) / max(np.linalg.norm(g), 1e-30))
@@ -170,10 +153,10 @@ def _assert_close(stack: str, tmp_path, rtol: float, grad_rtol: float) -> None:
 
 @pytest.mark.timeout(900)
 @pytest.mark.parametrize("stack", ["plain", "scan", "blocks"])
-def test_fused_gated_norm_matches_reference_on_cpu(stack, tmp_path):
+def test_fused_gated_norm_matches_reference_on_cpu(stack, tmp_path, request):
     if _on_gpu():
         pytest.skip("float32 CPU check")
-    _assert_close(stack, tmp_path, rtol=1e-6, grad_rtol=1e-4)
+    _assert_close(stack, tmp_path, rtol=1e-6, grad_rtol=1e-4, worker=cpu_case_pool(request.session))
 
 
 def _global_error(grads: list[np.ndarray], anchor: list[np.ndarray]) -> float:
