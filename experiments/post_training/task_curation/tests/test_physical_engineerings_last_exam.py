@@ -148,30 +148,16 @@ def test_the_packages_own_tests_grade_in_their_own_verifier_machine(monkeypatch)
 
 
 def test_a_mapped_package_pins_its_persisted_verifier_image(monkeypatch):
-    pinned = "cr.hf.co/open-athena/ple-verifiers@sha256:" + "a" * 64
-    monkeypatch.setattr(tasks, "VERIFIER_IMAGES", {"fixture-task": pinned})
-
-    task = _convert(CONVERTIBLE, monkeypatch)
-
-    assert isinstance(task, TaskSpec)
-    assert isinstance(task.grader, ScriptGrader)
-    assert isinstance(task.grader.placement, GraderMachine)
-    verifier = task.grader.placement.environment
-    assert verifier.docker_image == pinned
-    assert verifier.docker_build is None
-    assert verifier.working_directory == "/filesystem"
-
-
-def test_the_real_verifier_image_mapping_is_used_for_a_converted_package(monkeypatch):
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
-    assert "cooling-water-flush-plan" in tasks.VERIFIER_IMAGES
     task = tasks.convert_ple_package(_row(CONVERTIBLE, name="cooling-water-flush-plan"), ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, GraderMachine)
-    assert task.grader.placement.environment.docker_image == tasks.VERIFIER_IMAGES["cooling-water-flush-plan"]
-    assert task.grader.placement.environment.docker_build is None
+    verifier = task.grader.placement.environment
+    assert verifier.docker_image == tasks.VERIFIER_IMAGES["cooling-water-flush-plan"]
+    assert verifier.docker_build is None
+    assert verifier.working_directory == "/filesystem"
 
 
 def test_a_package_graded_in_an_image_built_from_the_task_image_defers(monkeypatch):

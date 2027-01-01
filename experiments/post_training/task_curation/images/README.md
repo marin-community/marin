@@ -89,10 +89,10 @@ when converter or bundled scorer code changes.
 
 The chip-design and scientific-simulator environments are declared in
 [`../datasets/environments.py`](../datasets/environments.py). The chip-synthesis and chip-layout
-build recipes are registered in `BUILDABLE_ENVIRONMENTS`, so `--identity` accepts their prefixes like
-any other buildable environment; the task environments pin the private
-`cr.hf.co/open-athena/chip-graders` images built from those recipes by digest. The simulator tiers
-run in the Zephyr worker.
+build recipes and the simulator tiers are registered in `BUILDABLE_ENVIRONMENTS`, so `--identity`
+accepts their prefixes like any other buildable environment. The chip task environments pin the
+private `cr.hf.co/open-athena/chip-graders` images built from those recipes by digest; the simulator
+tiers run in the Zephyr worker.
 
 ## Building
 

@@ -73,33 +73,34 @@ of 1 MB would defer every task.
 """
 TASKS_ROOT = "tasks"
 TESTS_DOCKERFILE = "tests/Dockerfile"
+VERIFIER_IMAGE_REPOSITORY = "cr.hf.co/open-athena/ple-verifiers"
 VERIFIER_IMAGES: dict[str, str] = {
     "cooling-water-flush-plan": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "078ce82bd9d6bbd33c0c5c6d97f0e7a5c8fa5839be59ee8caebee4193ca8ec18"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:078ce82bd9d6bbd33c0c5c6d97f0e7a5c8fa5839be59ee8caebee4193ca8ec18"
     ),
     "data-hall-device-takeoff": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "e568197fd4e61040d3ff8877d8bcbf88c9e507a8d69041bfef0ae4c6eb7b12e1"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:e568197fd4e61040d3ff8877d8bcbf88c9e507a8d69041bfef0ae4c6eb7b12e1"
     ),
     "division-26-specifications": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "c13c63aad145ab2dfbc05686a69efc2ae6f6d90fc37332573aaf5cb9cf865cf1"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:c13c63aad145ab2dfbc05686a69efc2ae6f6d90fc37332573aaf5cb9cf865cf1"
     ),
     "frame-extension-method": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "31970fe53c70c829e0e3947244895ca653b290ea8fd8415c7503b71a72b70ed8"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:31970fe53c70c829e0e3947244895ca653b290ea8fd8415c7503b71a72b70ed8"
     ),
     "heat-rejection-life-cycle-cost": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "312008b17dd8d8c1abeb54210191b765f173f1831ef21f9c6e9e20b7d00db99e"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:312008b17dd8d8c1abeb54210191b765f173f1831ef21f9c6e9e20b7d00db99e"
     ),
     "mv-conveyance-study": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "b3d5490f8b5c8a4a669bce5ffba2cc15d8a1f1ae0d5bb77351010ddbfbb2b1ab"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:b3d5490f8b5c8a4a669bce5ffba2cc15d8a1f1ae0d5bb77351010ddbfbb2b1ab"
     ),
     "roof-deck-design": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "1a0d19dc2e332a2427568d32c04a8b49ff38f95f5de3d8c742d45d20e3d71b93"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:1a0d19dc2e332a2427568d32c04a8b49ff38f95f5de3d8c742d45d20e3d71b93"
     ),
     "seismic-diaphragm-shear": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "cda5edc9dc769a2527608042162af545987b5207cf5323861b190a80e3fb7863"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:cda5edc9dc769a2527608042162af545987b5207cf5323861b190a80e3fb7863"
     ),
     "wind-diaphragm-shear": (
-        "cr.hf.co/open-athena/ple-verifiers@sha256:" "bb0d1cb8d02d4f6ba3338770c075f0f513db63384e18f3014e81888dbeba89e6"
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:bb0d1cb8d02d4f6ba3338770c075f0f513db63384e18f3014e81888dbeba89e6"
     ),
 }
 """Digest-pinned private HF registry images built from each package's tests/Dockerfile."""
