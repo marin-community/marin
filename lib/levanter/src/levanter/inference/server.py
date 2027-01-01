@@ -822,8 +822,6 @@ async def _create_completion(
                         status_code=400, detail="Prompt and generation must fit the configured context"
                     )
                 prefix = ctx.tokenizer.decode(prompt_tokens, skip_special_tokens=False) if request.echo else ""
-            if error := config.prompt_length_error(len(prompt_tokens)):
-                raise HTTPException(status_code=400, detail=error)
             prefixes.append(prefix)
             scored_token_budget = len(prompt_tokens) + request.max_tokens
             if echo_logprobs_top_k is not None and scored_token_budget > config.max_seq_len:
@@ -834,6 +832,8 @@ async def _create_completion(
                         f"max_seq_len={config.max_seq_len}"
                     ),
                 )
+            if error := config.prompt_length_error(len(prompt_tokens)):
+                raise HTTPException(status_code=400, detail=error)
             prompt_token_lists.append(prompt_tokens)
             total_prompt_tokens += len(prompt_tokens)
 

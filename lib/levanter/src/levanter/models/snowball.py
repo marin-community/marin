@@ -742,7 +742,10 @@ class SnowballMoEMLP(eqx.Module):
         assert result.routes is not None
         return result.output, result.routes
 
-    def decode(
+    def decode(self, x: Float[Array, "T 1 D"], token_valid: Bool[Array, "T"]) -> Float[Array, "T 1 D"]:
+        return self._decode(x, token_valid, return_routes=False).output
+
+    def _decode(
         self, x: Float[Array, "T 1 D"], token_valid: Bool[Array, "T"], *, return_routes: bool
     ) -> MoeForwardOutput:
         """Run dropless experts for packed prompt and generation tokens."""
@@ -914,7 +917,7 @@ class SnowballBlock(eqx.Module):
             attn_out, cache = jax.lax.cond(use_long, lambda: attend(True), lambda: attend(False))
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
-        routed = self.mlp.decode(mlp_in, token_valid, return_routes=return_routes)
+        routed = self.mlp._decode(mlp_in, token_valid, return_routes=return_routes)
         return MoeForwardOutput(x + (routed.output + self.shared(mlp_in)), routed.routes, routed.counts), cache
 
 
