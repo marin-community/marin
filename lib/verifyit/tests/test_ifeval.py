@@ -1297,6 +1297,64 @@ def test_number_bullet_lists_defaults_to_exact_count():
 
 
 @pytest.mark.parametrize(
+    "relation, expected, passed",
+    [
+        (None, 2, True),
+        ("at least", 2, True),
+        ("at least", 3, False),
+        ("less than", 3, True),
+        ("less than", 2, False),
+        ("equal", 2, True),
+        ("exactly", 2, True),
+        ("at most", 2, True),
+        ("at most", 1, False),
+    ],
+)
+def test_multiple_sections_applies_the_relation(relation, expected, passed):
+    params = {"num_sections": expected, "section_splitter": "Section"}
+    if relation is not None:
+        params["relation"] = relation
+    text = "Section 1\nFirst part.\nSection 2\nSecond part."
+    assert CONSTRAINTS["detectable_format:multiple_sections"](text, params)[0] is passed
+
+
+@pytest.mark.parametrize(
+    "relation, expected, text, passed",
+    [
+        (None, 2, "See [name] and [date].", True),
+        ("at least", 2, "See [name] and [date].", True),
+        ("less than", 2, "See [name] only.", True),
+        ("equal", 2, "See [name] and [date].", True),
+        ("equal", 1, "See [name] and [date].", False),
+        ("at most", 1, "See [name] and [date].", False),
+    ],
+)
+def test_number_placeholders_applies_the_relation(relation, expected, text, passed):
+    params = {"num_placeholders": expected}
+    if relation is not None:
+        params["relation"] = relation
+    assert CONSTRAINTS["detectable_content:number_placeholders"](text, params)[0] is passed
+
+
+@pytest.mark.parametrize(
+    "relation, expected, text, passed",
+    [
+        (None, 1, "*one* and *two*", True),
+        ("at least", 2, "*one* and *two*", True),
+        ("less than", 2, "*one* only", True),
+        ("equal", 2, "*one* and *two*", True),
+        ("equal", 1, "*one* and *two*", False),
+        ("at most", 1, "*one* and *two*", False),
+    ],
+)
+def test_number_highlighted_sections_applies_the_relation(relation, expected, text, passed):
+    params = {"num_highlights": expected}
+    if relation is not None:
+        params["relation"] = relation
+    assert CONSTRAINTS["detectable_format:number_highlighted_sections"](text, params)[0] is passed
+
+
+@pytest.mark.parametrize(
     "text,expected",
     [
         ("First answer.******Second answer.", 1.0),

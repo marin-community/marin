@@ -718,7 +718,9 @@ def multiple_sections(text: str, params: dict) -> tuple[bool, str]:
     ]
     if any(not WORD.search(body) for body in bodies):
         return False, "a section has no text after its marker"
-    return len(markers) == expected, f"sections={len(markers)} expected={expected} splitter={splitter!r}"
+    return _with_relation(
+        len(markers), params.get("relation", RELATION_EXACT), expected, f"sections splitter={splitter!r}:"
+    )
 
 
 @constraint(ifeval_ids.NUMBER_HIGHLIGHTED_SECTIONS)
@@ -727,7 +729,7 @@ def number_highlighted_sections(text: str, params: dict) -> tuple[bool, str]:
     if not isinstance(expected, int):
         return False, "missing num_highlights"
     actual = sum(1 for match in MARKDOWN_HIGHLIGHT.finditer(text) if WORD.search(match.group(2)))
-    return actual >= expected, f"highlights={actual} need>={expected}"
+    return _with_relation(actual, params.get("relation", DEFAULT_RELATION), expected, "highlights:")
 
 
 def outside_spans(text: str, spans: list[re.Match]) -> str | None:
@@ -865,7 +867,7 @@ def number_placeholders(text: str, params: dict) -> tuple[bool, str]:
     if not isinstance(expected, int):
         return False, "missing num_placeholders"
     actual = len(SQUARE_BRACKETS.findall(text))
-    return actual >= expected, f"placeholders={actual} need>={expected}"
+    return _with_relation(actual, params.get("relation", DEFAULT_RELATION), expected, "placeholders:")
 
 
 # === paragraphs =============================================================
