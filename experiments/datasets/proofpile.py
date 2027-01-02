@@ -11,7 +11,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # Raw download location.
 _PROOFPILE_RAW = "raw/proof-pile-2-f1b1d8/901a927/huggingface.co/datasets/EleutherAI/proof-pile-2/resolve/901a927"

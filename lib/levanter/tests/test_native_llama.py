@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import optax
-from jax.sharding import AxisType, Mesh, PartitionSpec as P
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 from levanter.layers.attention import AttentionBackend
 from levanter.layers.rotary import DefaultRotaryEmbeddingsConfig
@@ -105,7 +105,7 @@ def test_native_tagged_eval_applies_fractional_weights_once(mapping):
         gradient_checkpointing=False,
         attn_backend=AttentionBackend.VANILLA,
     )
-    batch_axis = hax.Axis("batch", 4)
+    batch_size = 4
     with use_test_devices(4) as devices:
         mesh = Mesh(
             np.asarray(devices).reshape(1, 1, 2, 2),
@@ -116,17 +116,16 @@ def test_native_tagged_eval_applies_fractional_weights_once(mapping):
             model = config.build(hax.Axis("vocab", 16), key=jax.random.PRNGKey(42))
             examples = [
                 LmExample.causal((jnp.arange(4) + i) % 5, loss_weight=jnp.array([0.25, 0.75, 1.0, 0.0]))
-                for i in range(batch_axis.size)
+                for i in range(batch_size)
             ]
             batch = jax.tree.map(lambda *rows: jnp.stack(rows), *examples)
             expected = eqx.filter_jit(lambda m, b: m.compute_next_token_loss(b))(model, batch)
             evaluator = TaggedEvaluator(
-                batch_axis,
+                batch_size,
                 [(ListAsyncDataset(examples), ["held"])],
-                lambda m, b: lm_eval_loss(m, b, EvalBatch=batch_axis, mp=None),
+                lambda m, b: lm_eval_loss(m, b, mp=None),
                 tokenizer=llama3_style_chat_tokenizer(),
-                device_mesh=mesh,
-                axis_mapping=mapping,
+                batch_sharding=NamedSharding(mesh, P(mapping["batch"])),
             )
             result = evaluator.evaluate(model)
             np.testing.assert_allclose(result.micro_avg_loss, expected, rtol=1e-5)
@@ -183,15 +182,14 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
         return model.compute_next_token_loss(batch, key=key)
 
     def eval_loss(model, batch):
-        return lm_eval_loss(model, batch, EvalBatch=hax.Axis("batch", 4), mp=None)
+        return lm_eval_loss(model, batch, mp=None)
 
     evaluator = TaggedEvaluator(
-        hax.Axis("batch", 4),
+        4,
         [(dataset, ["held"])],
         eval_loss,
         tokenizer=None,
-        device_mesh=mesh,
-        axis_mapping={"batch": "data"},
+        batch_sharding=NamedSharding(mesh, P("data")),
         shuffle=False,
     )
     with (

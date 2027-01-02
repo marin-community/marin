@@ -26,7 +26,7 @@ from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jaxpp import dime2, env_vars
 from levanter.cutlass_kernel_cache import install as install_cutlass_cache
-from levanter.data.loader import DataLoader
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.examples import LmExample
 from levanter.pipeline import reshape_batch_into_microbatches
@@ -293,7 +293,7 @@ async def _component_lengths(dataset: MixtureDataset) -> dict[str, int]:
 
 def _real_data_loader(
     args: argparse.Namespace, model_config: GrugModelConfig, batch_size: int, mesh: Mesh
-) -> DataLoader[LmExample]:
+) -> ArrayDataLoader[LmExample]:
     set_jagged_array_read_cache_bytes(HERO_TENSORSTORE_CACHE_BYTES)
     # Resolve only the adopted input; no independent regional output prefix is used.
     source = HARRIER_MIX_2026_08_18_STORE.adopt_source
@@ -327,14 +327,12 @@ def _real_data_loader(
     )
     # Short diagnostics fetch one batch on demand, including the compile sample.
     # Production prefetch depths can otherwise retain gigabytes on every stage.
-    return DataLoader(
+    return ArrayDataLoader(
         dataset,
         batch_schedule.schedule,
         max_buffered_batches=0,
-        mesh=mesh,
-        axis_resources={"__BATCH__": BATCH_AXES},
+        batch_sharding=NamedSharding(mesh, P(BATCH_AXES)),
         fetch_batch_size=1,
-        batch_axis_name="__BATCH__",
         allow_nondivisible_batch_size=False,
     )
 
