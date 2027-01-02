@@ -56,8 +56,8 @@ import haliax
 from haliax.nn import Linear
 
 from levanter.optim.config import OptimizerConfig
+from levanter.optim.muon import CoefficientType
 from levanter.optim.util import (
-    CoefficientType,
     flatten_linear_layers,
     label_linear_like_module,
     unflatten_linear_layers,
