@@ -1,9 +1,9 @@
 # Snowball model family tree
 
 [Open the Snowball model family tree](https://public.applets.marina.oa.dev/a/d3b5517a-c119-4fd9-999d-362183422bf3/)
-to explore 144 model and run nodes across the 2.7T, 5.7T and 10T cooldown families
+to explore 147 model and run nodes across the 2.7T, 5.7T and 10T cooldown families
 without signing in. This is a curated snapshot of the evidence available on
-November 4, 2026. The stable URL opens the current app revision.
+December 24, 2026. The stable URL opens the current app revision.
 
 The lineage map opens with the whole tree visible and its shared pretrain centered.
 Click a node to expand its summary, algorithms, compute estimate and evidence.
@@ -67,6 +67,12 @@ of v0.1's own answers: the lead candidate A13, the A8a recipe it builds on, the
 fallback A3, and the merge M25 (0.75 A3 + 0.25 A8a), which has an arrow from each
 of its two parents. Each node pins its Hugging Face weight revision; these are
 research checkpoints, not releases.
+
+The December 24 update adds the [Marin Snowball 67B-A2B v0.2](https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2)
+lineage from `2026.10.05` SFT: Packed Snowball Arm A SFT (262K public-domain book
+replay swap, step 654), Arm A Dr. Doom FTPO (Stage 2 step 15), and the selected
+Step-40 multi-domain RLVR checkpoint (`open-athena/Marin-Snowball-67B-A2B-v0.2`,
+revision `a77a78b47c7d23932a3a042f0535d8bfc5afba19`).
 
 ## Maintain the app
 
