@@ -897,15 +897,25 @@ class DaytonaMachine(ProcessMachine):
                         completed_path,
                         *argv,
                     )
-                    # Only the first request to claim the directory runs the command.
-                    # The command runs detached: this request returns as soon as the shell has started it, so
-                    # no single request is held for the episode and none can be closed by the provider's
-                    # one-hour request limit. The exit code comes from the completion file.
+                    # The atomically claimed directory keeps retries from running the command twice.
+                    claim = shlex.quote(claim_path)
+                    pid = shlex.quote(pidfile)
+                    completed = shlex.quote(completed_path)
+                    # Acknowledge only after the detached process publishes its state. The provider may
+                    # reclaim the launch request's process group as soon as the request returns.
                     script = (
-                        f"mkdir {shlex.quote(claim_path)} 2>/dev/null || {{ echo {CLAIMED_MARKER}; exit 0; }}; "
-                        f"{{ {shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
-                        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)} & }}; "
-                        f"echo {LAUNCHED_MARKER}"
+                        f"if ! mkdir {claim} 2>/dev/null; then "
+                        f"if [ -d {claim} ]; then echo {CLAIMED_MARKER}; exit 0; fi; "
+                        "echo 'Cannot claim Daytona command directory' >&2; exit 125; fi; "
+                        f"{shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
+                        f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)} & "
+                        "launcher=$!; "
+                        f'while kill -0 "$launcher" 2>/dev/null; do '
+                        f"if [ -s {pid} ] || [ -s {completed} ]; then echo {LAUNCHED_MARKER}; exit 0; fi; "
+                        "sleep 0.05; done; "
+                        'wait "$launcher"; status=$?; '
+                        f"if [ -s {completed} ]; then echo {LAUNCHED_MARKER}; exit 0; fi; "
+                        '[ "$status" -ne 0 ] || status=125; exit "$status"'
                     )
                     # The name is random, so `-p` only makes a repeated request succeed.
                     prepared = await self._control(f"umask 077; mkdir -p {shlex.quote(prefix)}")

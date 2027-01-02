@@ -1388,6 +1388,37 @@ def test_daytona_command_runs_detached_and_its_exit_code_is_polled(tmp_path: Pat
 
 
 @pytest.mark.requires_host_setsid
+def test_daytona_launch_acknowledges_after_detaching(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "START_COMMAND", f"sleep 0.2; {daytona_machine.START_COMMAND}")
+
+    class InspectLaunch(LocalProcess):
+        async def exec(self, command, cwd=None, env=None, timeout=None):
+            response = await super().exec(command, cwd=cwd, env=env, timeout=timeout)
+            if daytona_machine.LAUNCHED_MARKER not in (response.result or "").splitlines():
+                return response
+            script = re.search(r"/tmp/\.shellbox-[0-9a-f]+/command\.sh", command)
+            assert script is not None
+            state = Path(script[0]).parent
+            assert (state / "pid").exists() or (state / "completed").exists()
+            return response
+
+    async def scenario() -> None:
+        client = LocalDaytona()
+        client.sandbox.process = InspectLaunch()
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+        )
+        try:
+            result = await machine.run(Command(("sh", "-c", "sleep 0.1; printf done")))
+        finally:
+            await machine.close()
+        assert result.exit_code == 0
+        assert result.stdout == b"done"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
 def test_daytona_reattach_names_the_status_and_request_age(tmp_path: Path, caplog) -> None:
     """The reattach line carries the provider status and the request's age, which the old line hid."""
 
