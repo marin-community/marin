@@ -6,8 +6,8 @@
 import json
 
 import pytest
-from shellbox.machine import CommandSemantics
-from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from taskcompendium.models import AnswerType, EnvironmentRequirements, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
@@ -15,6 +15,17 @@ from taskcompendium.runtime.resources import resource_bytes
 from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 import (
     EVAL_OVERLAP,
     convert_goedel_prover_v3,
+    convert_goedel_prover_v3_agentic,
+    extract_golden_main_lean,
+    sources,
+)
+from experiments.post_training.task_curation.datasets.lean.workspace import (
+    LEAN_DAYTONA_CPUS,
+    LEAN_DAYTONA_STORAGE_MB,
+    LEAN_KERNEL_IMAGE,
+    MAIN_LEAN_PATH,
+    MAIN_LEAN_RESOURCE,
+    sorry_workspace_proof,
 )
 
 
@@ -24,9 +35,9 @@ def _context() -> ConversionContext:
     )
 
 
-def _row(messages: list[dict], *, key: str = "numina/demo") -> RawRow:
+def _row(messages: list[dict], *, key: str = "numina/demo", row_id: str = "gpv3-row") -> RawRow:
     return RawRow(
-        "gpv3-row",
+        row_id,
         Source(dataset="PrincetonPLI/Goedel-Prover-V3-train", revision="pin", row="0", importer_revision="1"),
         {
             "task_id": "t-demo",
@@ -41,8 +52,8 @@ def _row(messages: list[dict], *, key: str = "numina/demo") -> RawRow:
     )
 
 
-def test_extracts_numbered_main_lean_and_strips_trailing_shell_output():
-    messages = [
+def _valid_messages() -> list[dict]:
+    return [
         {"role": "system", "content": "Lean 4 assistant"},
         {
             "role": "user",
@@ -85,10 +96,103 @@ def test_extracts_numbered_main_lean_and_strips_trailing_shell_output():
             ),
         },
     ]
-    result = convert_goedel_prover_v3(_row(messages), _context())
+
+
+def test_extracts_numbered_main_lean_and_strips_trailing_shell_output():
+    result = convert_goedel_prover_v3(_row(_valid_messages()), _context())
     assert isinstance(result, TaskSpec)
     assert "theorem problem_42" in result.context.events[0].content
     assert "leanprover/lean4" not in result.context.events[0].content
+
+
+def test_agentic_converter_builds_workspace_task_sized_for_daytona():
+    result = convert_goedel_prover_v3_agentic(_row(_valid_messages()), ConversionContext({}, None))
+    assert isinstance(result, TaskSpec)
+    assert result.answer_type == AnswerType.FILE
+    assert result.output_paths == (MAIN_LEAN_PATH,)
+    assert "agentic" in result.tags
+    assert result.environment_requirements.docker_image == LEAN_KERNEL_IMAGE
+    assert result.environment_requirements.cpus == LEAN_DAYTONA_CPUS
+    assert result.environment_requirements.storage_mb == LEAN_DAYTONA_STORAGE_MB
+    assert result.environment_requirements.network == NetworkPolicy.DENY
+    assert result.environment_requirements.working_directory == "/work"
+    assert [tool.name for tool in result.interaction_tools] == ["bash"]
+    assert "bash" in result.tool_bindings
+    worker_main = next(res for res in result.resources.worker if res.path == MAIN_LEAN_RESOURCE)
+    main_text = resource_bytes(worker_main).decode()
+    assert "import Mathlib" in main_text
+    assert "theorem problem_42 (n : Nat) : n + 0 = n := by\n  sorry" in main_text
+    assert "problem_42" in result.context.events[0].content
+    # Negative control writes the initial sorry file to /work/Main.lean.
+    negative = sorry_workspace_proof(result)
+    assert MAIN_LEAN_PATH in negative.files
+    assert b"sorry" in negative.files[MAIN_LEAN_PATH]
+
+
+def test_extract_golden_main_lean_returns_last_sorry_free_heredoc():
+    messages = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "arguments": {
+                            "command": "cat <<'EOF' > Main.lean\nimport Mathlib\ntheorem t : True := by sorry\nEOF"
+                        },
+                    },
+                }
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "arguments": {
+                            "command": "cat > Main.lean << 'EOF'\nimport Mathlib\ntheorem t : True := by trivial\nEOF"
+                        },
+                    },
+                }
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c3",
+                    "type": "function",
+                    "function": {"name": "bash", "arguments": {"command": "lean -j1 Main.lean"}},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c3", "content": json.dumps({"returncode": 0, "output": ""})},
+    ]
+    golden = extract_golden_main_lean(messages)
+    assert golden == "import Mathlib\ntheorem t : True := by trivial"
+
+
+def test_sources_label_single_reply_and_register_agentic():
+    registered = {src.config.name: src for src in sources()}
+    for iteration in ("iter1", "iter2"):
+        single = registered[f"goedel-prover-v3-{iteration}"]
+        assert "single-reply" in single.info.tags
+        assert "non-agentic" in single.info.tags
+        assert "agentic" not in single.info.tags
+        assert single.info.id == f"PrincetonPLI:Goedel-Prover-V3-train/{iteration}"
+
+        agentic = registered[f"goedel-prover-v3-agentic-{iteration}"]
+        assert "agentic" in agentic.info.tags
+        assert "compiler" in agentic.info.tags
+        assert agentic.info.id == f"PrincetonPLI:Goedel-Prover-V3-train/{iteration}@agentic"
 
 
 def test_rejects_post_edit_main_lean():

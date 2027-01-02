@@ -60,34 +60,45 @@ def workspace_task(
     row: RawRow,
     *,
     instruction: str,
-    spec: Spec,
+    spec: Spec | None = None,
+    package: GraderPackage | None = None,
     environment: EnvironmentRequirements,
-    grader_environment: EnvironmentRequirements,
+    grader_environment: EnvironmentRequirements | None = None,
     output_paths: tuple[str, ...],
     verifier: tuple[TaskResource, ...] = (),
     worker: tuple[TaskResource, ...] = (),
     oracle: tuple[TaskResource, ...] = (),
     tags: tuple[str, ...] = (),
 ) -> TaskSpec:
-    """A shell task in the declared environment whose ``spec`` grades the declared files and directories.
+    """A shell task in the declared environment whose ``spec`` or ``package`` grades the declared files and directories.
 
-    The grader runs in a fresh machine of ``grader_environment``. ``verifier`` files are installed
-    under ``/tests`` for the grader only; ``worker`` files are mounted for the agent and ``oracle``
+    The grader runs in a fresh machine of ``grader_environment`` (or ``package``'s declared placement). ``verifier``
+    files are installed under ``/tests`` for the grader only; ``worker`` files are mounted for the agent and ``oracle``
     files for the grader controls.
     """
-    if isinstance(spec, PytestSpec):
-        spec = replace(spec, candidate_modules=_pytest_candidate_modules(spec, output_paths))
-    package = verifyit_package(spec, verifier, placement=GraderMachine(environment=grader_environment))
+    if (spec is None) == (package is None):
+        raise ValueError("workspace_task requires exactly one of spec or package")
+    if spec is not None:
+        if grader_environment is None:
+            raise ValueError("workspace_task with spec requires grader_environment")
+        if isinstance(spec, PytestSpec):
+            spec = replace(spec, candidate_modules=_pytest_candidate_modules(spec, output_paths))
+        resolved_package = verifyit_package(spec, verifier, placement=GraderMachine(environment=grader_environment))
+        verifier_resources = resolved_package.resources
+    else:
+        assert package is not None
+        resolved_package = package
+        verifier_resources = (*package.resources, *verifier)
     return TaskSpec(
         id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=instruction),)),
         environment_requirements=shell_environment(environment),
-        resources=ResourceGroups(worker=worker, oracle=oracle, verifier=package.resources),
+        resources=ResourceGroups(worker=worker, oracle=oracle, verifier=verifier_resources),
         output_paths=output_paths,
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
-        grader=package.grader,
+        grader=resolved_package.grader,
         tags=tags,
     )
 
