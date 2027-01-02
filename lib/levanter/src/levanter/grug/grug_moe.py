@@ -457,17 +457,24 @@ class MoEExpertMlp(eqx.Module):
             overflow_rounds=overflow_rounds,
         )
 
+    @property
+    def w_gate_up(self) -> tuple[jax.Array, jax.Array] | jax.Array:
+        """Expose the kernel layout while keeping native checkpoint paths for w_gate and w_up."""
+        return self.w_gate if self.w_up is None else (self.w_gate, self.w_up)
+
     def with_packed_gate_up(self) -> "MoEExpertMlp":
         """Store both projections in the layout consumed by grouped experts."""
-        if self.w_up is None:
+        gate_up = self.w_gate_up
+        if not isinstance(gate_up, tuple):
             return self
-        return replace(self, w_gate=jnp.concatenate((self.w_gate, self.w_up), axis=-1), w_up=None)
+        return replace(self, w_gate=jnp.concatenate(gate_up, axis=-1), w_up=None)
 
     def split_gate_up(self) -> tuple[jax.Array, jax.Array]:
         """Return the separate gate and up weights, in that order."""
-        if self.w_up is not None:
-            return self.w_gate, self.w_up
-        gate, up = jnp.split(self.w_gate, 2, axis=-1)
+        gate_up = self.w_gate_up
+        if isinstance(gate_up, tuple):
+            return gate_up
+        gate, up = jnp.split(gate_up, 2, axis=-1)
         return gate, up
 
     @named_call
@@ -481,12 +488,11 @@ class MoEExpertMlp(eqx.Module):
         mesh: jax.sharding.AbstractMesh | None = None,
         report_capacity_overflow: bool = False,
     ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
-        gate_up = self.w_gate if self.w_up is None else (self.w_gate, self.w_up)
         return moe_mlp(
             x,
             selected_experts,
             combine_weights,
-            gate_up,
+            self.w_gate_up,
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,
