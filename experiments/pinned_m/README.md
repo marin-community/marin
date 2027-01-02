@@ -75,11 +75,50 @@ Near-zero weights are a proxy for dead neurons. They do not measure routing freq
 activations or functional recovery. This experiment cannot separate the effect of Sparrow
 from that of pinning or attribute the loss differences to either diagnostic.
 
-## Reproduce the measurements
+## Training source and checkpoint identity
 
-Use the final Zarr3/OCDBT checkpoints from each matching seed and budget. Supply
-a JSON file mapping each width to two TensorStore base specifications. For example,
-a local pair could use
+The [eight run records](checkpoints.json) pair each original OCDBT manifest with
+its final Paloma and Uncheatable macro losses. Each width shares one training
+budget, layer layout and pair of learning rates. D1024 finished on 32 GB200s
+for M and 16 for Pinned M, with 8 and 16 examples per GPU respectively.
+Both used a global batch of 256.
+
+The records include the trainer and X0281 source revisions, the resolved optimizer
+settings and SHA-256 hashes of the Pinned M changes. The public
+[base Muon implementation](https://github.com/marin-community/marin/blob/d4fe68d15e15fd87c5f6aaf52a36e035fcb1435f/experiments/grug/fast_track/grugmuon_stacked.py#L64-L139)
+matches the file before the Sparrow patch byte for byte. The full training
+checkout, original W&B runs and weights are private. To match a W&B run to
+a record, compare the SHA-256 of its final attempt's run ID (UTF-8, no newline)
+with `wandb_id_sha256`.
+
+In the training checkout, we used the following command with each numeric
+width and step count in the records. Both arms set `ATTN_X0281_DECAY=0.2`. Pinned M also set
+`M_FINAL_NORM=1 M_SPARROW_UP_G=1 M_QUINTIC5=1`.
+M already used the X0281 defaults of `coefficient_type="quintic"` and
+`backend_steps=5`. Pinned M checked those same settings at runtime.
+
+```sh
+bash experiments/belay_loop/arm.sh gpu ladder --rung "d${width}" --num-steps "${steps}" \
+    --variant x0281-air --seed 0 --grad-accum 1
+```
+
+For the Pinned M changes, let `col(x)` be the float32 L2 norm over axis −2 with
+dimensions retained. For Nesterov momentum `g`, the gate direction is
+`u = g / (col(g) + 1e-8)`. Routed `w_up` uses the same normalization followed by
+the shape-scaled quintic transform `v = Muon(u)` and clipping `v / max(1, col(v))`.
+The separate weight projection applies `w * (pinned_radius / col(w))` before
+optimizer initialization and after applying updates. It leaves optimizer state
+unchanged.
+
+## Reproduce the checkpoint diagnostics
+
+The [reader](analyze.py) recomputes weight and gain statistics. The evaluation
+losses in the [run records](checkpoints.json) come from the original evaluations.
+
+If you have the original checkpoints, create `pairs.json` mapping each width you
+want to analyze to two TensorStore base specifications. The example paths
+below stand for byte-preserving local copies of the D512 pair. A re-export can
+change the OCDBT manifest even when the tensors are identical.
 
 ```json
 {
@@ -91,7 +130,9 @@ a local pair could use
 ```
 
 Run `uv run --no-project --with numpy --with tensorstore python experiments/pinned_m/analyze.py pairs.json output`.
-The [reader](analyze.py) opens arrays read-only and checks the saved step and shapes.
+The reader checks the SHA-256 of each `manifest.ocdbt` against the
+record for that width and arm, then opens the arrays read-only and checks the
+saved step and shapes. The digest identifies the manifest alone.
 These layouts use MLA every fourth layer and at the last layer, with KDA elsewhere.
 The reader restores this order before pairing incoming columns with outgoing rows.
 

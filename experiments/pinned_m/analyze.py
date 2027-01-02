@@ -4,6 +4,7 @@
 
 import argparse
 import csv
+import hashlib
 import json
 from pathlib import Path
 from typing import NamedTuple
@@ -11,8 +12,8 @@ from typing import NamedTuple
 import numpy as np
 import tensorstore as ts
 
-# Physical layer order from the four model layouts. The last block is always MLA.
-BUDGETS = {512: (6, 10767), 768: (8, 30389), 1024: (12, 39210), 1280: (16, 20023)}
+CHECKPOINTS = json.loads(Path(__file__).with_name("checkpoints.json").read_text())["widths"]
+BUDGETS = {int(width): (record["depth"], record["steps"]) for width, record in CHECKPOINTS.items()}
 THRESHOLD = 0.01
 NUM_EXPERTS = 384
 EXPERTS_PER_READ = 12
@@ -33,6 +34,14 @@ class Tables(NamedTuple):
 
 def layer_order(depth: int) -> list[str]:
     return ["MLA" if (i + 1) % 4 == 0 or i == depth - 1 else "KDA" for i in range(depth)]
+
+
+def verify_checkpoint(base: dict, width: str, arm: str) -> None:
+    """Reject a different endpoint even if its shapes and update count match."""
+    expected = CHECKPOINTS[width][arm]["manifest_ocdbt_sha256"]
+    manifest = ts.KvStore.open(base).result().read(b"manifest.ocdbt").result()
+    if manifest.state != "value" or hashlib.sha256(manifest.value).hexdigest() != expected:
+        raise ValueError(f"D{width} {arm} requires the original manifest.ocdbt with SHA-256 {expected}")
 
 
 def read_norms(base: dict, width: int) -> Measurements:
@@ -152,6 +161,7 @@ def main():
     rows = []
     for width, bases in json.loads(args.manifest.read_text()).items():
         for arm in ("M", "Pinned M"):
+            verify_checkpoint(bases[arm], width, arm)
             rows.append(summarize(int(width), arm, read_norms(bases[arm], int(width))))
     write_tables(args.output, rows)
 
