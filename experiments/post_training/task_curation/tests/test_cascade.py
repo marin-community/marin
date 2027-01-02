@@ -15,6 +15,8 @@ from verifyit.modes.grade_ifeval import grade_ifeval_candidate
 from verifyit.spec import Constraint, IfevalSpec
 
 from experiments.post_training.task_curation.datasets.cascade.tasks import (
+    IF_RL_SUBSET,
+    QC155_IF_RL_DROP_REASON,
     QC155_IF_RL_DROPS,
     convert,
     sources,
@@ -120,6 +122,23 @@ def test_cascade_instruction_following_rejects_unsupported_constraint_ids():
     assert "made_up:constraint" in result.detail
 
 
+def test_a_mixed_subset_row_sharing_a_qc155_id_is_not_dropped():
+    """The drop list is evidence about IF-RL, so an id collision in MOPD is not a defect there."""
+    context = ConversionContext(
+        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
+    )
+    source = Source(dataset="fixture", revision="pin", row="0", importer_revision="1")
+    dropped_id = next(iter(QC155_IF_RL_DROP_REASON))
+    row = RawRow("row", source, {**IF_ROW, "id": dropped_id})
+    if_rl = convert(row, context, subset=IF_RL_SUBSET)
+    assert isinstance(if_rl, ImportRejection)
+    assert if_rl.reason.startswith("qc155_drop_")
+    for subset in ("MOPD", "multi-domain-RL"):
+        converted = convert(row, context, subset=subset)
+        assert not isinstance(converted, ImportRejection), converted
+        assert converted.task.grader.mode == "ifeval"
+
+
 def test_qc155_if_rl_drops_all_reject_with_their_recorded_defect_class():
     context = ConversionContext(
         {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
@@ -131,6 +150,7 @@ def test_qc155_if_rl_drops_all_reject_with_their_recorded_defect_class():
             result = convert(
                 RawRow("row", source, {"agent_ref": {"name": "instruction_following_simple_agent"}, "id": task_id}),
                 context,
+                subset=IF_RL_SUBSET,
             )
             assert isinstance(result, ImportRejection)
             assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, f"qc155_drop_{defect}")
