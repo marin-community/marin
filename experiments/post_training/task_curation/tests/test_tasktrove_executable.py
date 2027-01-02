@@ -138,6 +138,13 @@ class GradingMachine(ShellboxMachine):
         program = command.argv[0]
         if program == "mkdir":
             return EXITED
+        if command.argv[:2] == ("sh", "-c") and command.argv[3:4] == ("grading-input-conflicts",):
+            for kind, path in zip(command.argv[4::2], command.argv[5::2], strict=True):
+                self.files.pop(path, None)
+                if kind in {"f", "o"}:
+                    for name in [key for key in self.files if key.startswith(path + "/")]:
+                        del self.files[name]
+            return EXITED
         if command.argv[:2] == ("rm", "-f"):
             for path in command.argv[2:]:
                 self.files.pop(path, None)
