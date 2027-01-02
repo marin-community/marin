@@ -61,6 +61,7 @@ from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
     LEARNER_WRITER_FILENAME,
+    MOCHI_LEARNER_EXPORT_MEMORY_BYTES,
     POLICY_CHECKPOINT_SUBDIRECTORY,
     learner_checkpoint_path,
     policy_export_path,
@@ -68,7 +69,6 @@ from marinskyrl.checkpoint_paths import (
     score_export_lease_path,
     selected_export_checkpoint,
 )
-from marinskyrl.hf_export_budget import MOCHI_LEARNER_EXPORT_MEMORY_BYTES
 from marinskyrl.resource_locator import ModelLocatorError, join_resource_path, validate_export_source_revision
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import ModelManifest

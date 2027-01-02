@@ -48,11 +48,12 @@ from experiments.grug.moe_hero_ep.weights import (
     checkpoint_weight_path,
     validate_checkpoint_metadata,
 )
-from vendor.skyrl.marinskyrl.hf_export_budget import DEFAULT_EXPORT_HOST_BUDGET_BYTES, DEFAULT_READ_HOST_BUDGET_BYTES
 
 logger = logging.getLogger(__name__)
 BF16_BYTES = 2
 EXPERT_PATH = "/expert_mlp/"
+DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
+DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
 ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
 
 

@@ -1,4 +1,4 @@
-"""Shared checkpoint and export path contracts."""
+"""Shared checkpoint and export contracts."""
 
 import hashlib
 import json
@@ -17,6 +17,14 @@ BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
 LEARNER_WRITER_FILENAME = "learner_writer.json"
 CHECKPOINT_SCORES_DIRECTORY = "checkpoint-scores"
+
+# A learner checkpoint can store a whole expert bank in one chunk. Reserve another
+# 32 GiB for process overhead beyond the read and output buffers.
+MOCHI_LEARNER_READ_HOST_BUDGET_BYTES = 384 * 1024**3
+MOCHI_LEARNER_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
+MOCHI_LEARNER_EXPORT_MEMORY_BYTES = (
+    MOCHI_LEARNER_READ_HOST_BUDGET_BYTES + MOCHI_LEARNER_EXPORT_HOST_BUDGET_BYTES + 32 * 1024**3
+)
 
 
 def mix_transition_digest(

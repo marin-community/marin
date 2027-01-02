@@ -23,7 +23,10 @@ from experiments.grug.moe_hero_ep.ops.export_metadata import INDEX_FILENAME, MAN
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.recovery import learner_model_identity
-from vendor.skyrl.marinskyrl.hf_export_budget import MOCHI_LEARNER_READ_HOST_BUDGET_BYTES
+from vendor.skyrl.marinskyrl.checkpoint_paths import (
+    MOCHI_LEARNER_EXPORT_HOST_BUDGET_BYTES,
+    MOCHI_LEARNER_READ_HOST_BUDGET_BYTES,
+)
 from vendor.skyrl.marinskyrl.hf_model import (
     TOKENIZER_CONFIG_NAME,
     TOKENIZER_JSON_NAME,
@@ -54,6 +57,7 @@ def export_checkpoint(
             source_revision=source_revision,
             generation_config=generation_config,
             read_host_budget_bytes=MOCHI_LEARNER_READ_HOST_BUDGET_BYTES,
+            export_host_budget_bytes=MOCHI_LEARNER_EXPORT_HOST_BUDGET_BYTES,
             stored_router_bias=True,
         )
         export(config, accept_completed=True)
