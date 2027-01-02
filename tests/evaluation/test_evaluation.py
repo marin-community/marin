@@ -274,9 +274,13 @@ def _patch_inference_runtime(monkeypatch: pytest.MonkeyPatch, remote) -> None:
         "marin.evaluation.runner.iris_ctx",
         lambda: SimpleNamespace(
             job_id="/orchestrator",
-            client=SimpleNamespace(resolve_endpoint=lambda _name: "http://10.0.0.1:8000"),
+            client=SimpleNamespace(
+                list_endpoint_instances=lambda _name: [SimpleNamespace(address="http://10.0.0.1:8000")]
+            ),
         ),
     )
+    # The routing probe would otherwise make an HTTP call per evaluation; these tests assert selection.
+    monkeypatch.setattr("marin.inference.routing._fetch_metrics", lambda _timeout: lambda _address: "")
     monkeypatch.setattr("marin.evaluation.runner.prepare_inference", PreparedInference)
     monkeypatch.setattr("marin.evaluation.runner.serve_inference", lambda prepared: remote(prepared.config))
     monkeypatch.setattr(
@@ -329,7 +333,7 @@ def _evaluate_with_session(
 ) -> list[str]:
     context = SimpleNamespace(
         job_id=orchestrator_job_id,
-        client=SimpleNamespace(resolve_endpoint=lambda _name: "http://10.0.0.1:8000"),
+        client=SimpleNamespace(list_endpoint_instances=lambda _name: [SimpleNamespace(address="http://10.0.0.1:8000")]),
     )
     with (
         patch("marin.evaluation.runner.configure_coreweave_s3", lambda: None),
@@ -470,9 +474,10 @@ def test_evaluation_steps_refresh_direct_endpoint_between_evaluations(tmp_path, 
         "marin.evaluation.runner.iris_ctx",
         lambda: SimpleNamespace(
             job_id="/orchestrator",
-            client=SimpleNamespace(resolve_endpoint=lambda _name: next(addresses)),
+            client=SimpleNamespace(list_endpoint_instances=lambda _name: [SimpleNamespace(address=next(addresses))]),
         ),
     )
+    monkeypatch.setattr("marin.inference.routing._fetch_metrics", lambda _timeout: lambda _address: "")
     batch = replace(
         _hosted_judge_batch(
             tmp_path,
@@ -829,8 +834,13 @@ vllm:spec_decode_num_accepted_tokens_total {accepted}
     monkeypatch.setattr("marin.evaluation.runner.record_rollout_run", lambda _row: None)
     monkeypatch.setattr(
         "marin.evaluation.runner.iris_ctx",
-        lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=lambda _name: "http://10.0.0.1:8000")),
+        lambda: SimpleNamespace(
+            client=SimpleNamespace(
+                list_endpoint_instances=lambda _name: [SimpleNamespace(address="http://10.0.0.1:8000")]
+            )
+        ),
     )
+    monkeypatch.setattr("marin.inference.routing._fetch_metrics", lambda _timeout: lambda _address: "")
     speculative = SpeculativeServingConfig(
         method=SpeculativeMethod.EAGLE3,
         model=ResolvedModelLocator(uri="s3://models/draft", identity="draft@2026.09.23:abc123"),

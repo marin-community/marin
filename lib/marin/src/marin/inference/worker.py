@@ -4,8 +4,9 @@
 import json
 import logging
 import threading
+import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from typing import Any
@@ -14,6 +15,7 @@ import httpx
 from rigging.timing import ExponentialBackoff, Timer
 
 from marin.inference.http_proxy import forwardable_response_headers
+from marin.inference.metrics import gauge_max
 from marin.inference.types import (
     WORKER_HEARTBEAT_SECONDS,
     InferenceRequest,
@@ -30,6 +32,66 @@ from marin.inference.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A brokered worker whose engine KV cache is this full stops pulling new requests, so the broker's
+# queue steers the next request to a worker with spare cache instead of stacking it behind a full one.
+KV_CACHE_GATE = 0.95
+KV_CACHE_RESUME = 0.85
+KV_CACHE_PROBE_SECONDS = 5.0
+KV_CACHE_METRIC = "vllm:kv_cache_usage_perc"
+
+
+class KvCacheGate:
+    """Admission gate that closes a worker's fetch loop while its engine KV cache is nearly full.
+
+    The probe runs at most once per ``interval``; once the interval has elapsed it runs synchronously
+    before the next fetch. A probe that fails or reports no gauge opens the gate, because a diagnostic
+    problem must never starve the fleet.
+    """
+
+    def __init__(
+        self,
+        probe: Callable[[], str],
+        *,
+        gate: float = KV_CACHE_GATE,
+        resume: float = KV_CACHE_RESUME,
+        interval: float = KV_CACHE_PROBE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if not 0 < resume < gate <= 1:
+            raise ValueError("KV gate needs 0 < resume < gate <= 1")
+        self._probe = probe
+        self._gate = gate
+        self._resume = resume
+        self._interval = interval
+        self._clock = clock
+        self._sampled_at = float("-inf")
+        self._closed = False
+
+    def admits(self) -> bool:
+        """Whether the worker may fetch another request now."""
+        now = self._clock()
+        if now - self._sampled_at < self._interval:
+            return not self._closed
+        self._sampled_at = now
+        try:
+            metrics = self._probe()
+        except (httpx.HTTPError, OSError, ValueError):
+            self._closed = False
+            return True
+        usage = gauge_max(metrics, KV_CACHE_METRIC)
+        if usage is None or usage <= self._resume:
+            self._closed = False
+        elif usage >= self._gate:
+            self._closed = True
+        return not self._closed
+
+
+def _engine_metrics(upstream: RunningModel) -> str:
+    """The worker's own engine metrics, for the KV-cache admission gate."""
+    response = httpx.get(upstream.endpoint.server_url("metrics"), timeout=KV_CACHE_PROBE_SECONDS)
+    response.raise_for_status()
+    return response.text
 
 
 class InferenceWorker:
@@ -63,6 +125,7 @@ class InferenceWorker:
         in_flight: set[Future[LeasedInferenceResponse | None]] = set()
         heartbeat = Timer()
         heartbeat_at = -WORKER_HEARTBEAT_SECONDS
+        kv_gate = KvCacheGate(lambda: _engine_metrics(self._upstream))
         logger.info(
             "InferenceWorker starting upstream=%s model=%s max_in_flight=%d timeout_seconds=%.1f",
             self._upstream.endpoint.base_url,
@@ -80,7 +143,8 @@ class InferenceWorker:
                         self._broker.heartbeat(self._worker_id)
                         heartbeat_at = heartbeat.elapsed_seconds()
                     available_slots = max_in_flight - len(in_flight)
-                    if available_slots:
+                    admitted = available_slots > 0 and kv_gate.admits()
+                    if admitted:
                         # `max_in_flight` counts individual HTTP requests; vLLM does its own continuous batching.
                         leased_requests = self._broker.fetch_requests(max_items=available_slots)
                         for leased_request in leased_requests:
