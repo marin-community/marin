@@ -21,8 +21,6 @@ import levanter.callbacks as callbacks
 import levanter.tracker
 import optax
 from fray.cluster import ResourceConfig
-from haliax import Axis
-from haliax.partitioning import set_mesh
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.tree_util import register_dataclass
@@ -30,8 +28,8 @@ from jaxtyping import PRNGKeyArray
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
 from levanter.checkpoint import load_checkpoint
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import LmExample
@@ -147,16 +145,13 @@ def build_train_loader(
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
-) -> DataLoader[LmExample]:
-    # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
+) -> ArrayDataLoader[LmExample]:
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
-    return DataLoader(
+    return ArrayDataLoader(
         dataset,
         batch_schedule.schedule,
-        mesh=mesh,
-        axis_resources={"__BATCH__": _BATCH_AXES},
-        batch_axis_name="__BATCH__",
+        batch_sharding=NamedSharding(mesh, P(_BATCH_AXES)),
         allow_nondivisible_batch_size=False,
     )
 
@@ -180,8 +175,6 @@ def build_tagged_evaluator(
     tokenizer = data_config.the_tokenizer if eval_cfg.compute_bpb else None
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
-    eval_axis_mapping = {"batch": _BATCH_AXES}
-    eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
     def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -198,12 +191,11 @@ def build_tagged_evaluator(
         return per_pos_loss, per_pos_weight, per_pos_token_id
 
     return TaggedEvaluator(
-        EvalBatch=eval_batch,
+        batch_size=eval_cfg.eval_batch_size,
         tagged_eval_sets=tagged_eval_sets,
         loss_fn=eval_loss_fn,
         tokenizer=tokenizer,
-        device_mesh=mesh,
-        axis_mapping=eval_axis_mapping,
+        batch_sharding=NamedSharding(mesh, P(_BATCH_AXES)),
         max_examples_per_dataset=max_examples_per_dataset,
     )
 
@@ -524,7 +516,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         replica_axis_size=config.trainer.replica_axis_size,
         model_axis_size=config.trainer.model_axis_size,
     )
-    with set_mesh(mesh):
+    with jax.set_mesh(mesh):
         batch_schedule = trainer.batch_schedule
 
         train_dataset = build_train_dataset(

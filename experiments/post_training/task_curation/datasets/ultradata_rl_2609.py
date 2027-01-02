@@ -37,12 +37,12 @@ from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, math_answer_task, source_defect
-from taskcompendium.models import TaskSpec, verifyit_spec
-from taskcompendium.pipeline.controls import answer_reply, reference_reply
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.spec import RUBRIC_REFERENCE, JudgeSamplingParams, JudgeSpec
 
+from experiments.post_training.task_curation.datasets.judge_reference import reference_golden
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -191,18 +191,6 @@ def reference_judge(query: str, reference: str) -> JudgeSpec:
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=REFERENCE_JUDGE_COMPLETION_TOKENS,
     )
-
-
-def reference_golden(task: TaskSpec) -> Reply | None:
-    """The task's own reference answer as the known-correct control submission.
-
-    A judge task submits its reference verbatim so the judge can return a verdict on it;
-    every other task uses verifyit's own reference reply.
-    """
-    spec = verifyit_spec(task.grader)
-    if isinstance(spec, JudgeSpec) and spec.references:
-        return answer_reply(task, spec.references[0])
-    return reference_reply(task)
 
 
 CONTROLS = Controls(golden=reference_golden)

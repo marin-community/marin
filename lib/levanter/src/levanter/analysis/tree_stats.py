@@ -1,21 +1,27 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from importlib.util import find_spec
 from typing import Any, cast
 
+import equinox as eqx
 import jax
 import optax
 
 from levanter.gradients import is_arrayish
-from levanter.layers.stacked import ArrayStacked, layer_in_axes
+from levanter.layers.stacked import LayerStack
 from levanter.tracker.histogram import SummaryStats
 from levanter.utils import tree_utils
 
-if find_spec("haliax") is not None:
-    import haliax as hax
-else:
-    hax = None
+
+def _histogram(leaf) -> SummaryStats:
+    if eqx.is_array(leaf):
+        return SummaryStats.from_array(leaf)
+
+    from levanter.utils.named_sharding import named_array_and_spec  # noqa: PLC0415 - optional model layout
+
+    # Auto mesh axes disappear from the traced array type. Recover them before counting local tiles.
+    array, spec = named_array_and_spec(leaf)
+    return SummaryStats.from_sharded_array(array, spec=spec)
 
 
 def _stacked_leaves(stacked: Any) -> list[tuple[str, Any]]:
@@ -64,11 +70,7 @@ def summary_statistics_for_tree(
     """
 
     def is_leaf(node):
-        if split_scan_layers and isinstance(node, ArrayStacked):
-            return True
-        return hax is not None and (
-            hax.is_named_array(node) or (split_scan_layers and isinstance(node, hax.nn.Stacked))
-        )
+        return is_arrayish(node) or (split_scan_layers and isinstance(node, LayerStack))
 
     def _rec_log_magnitudes(norms, hists, path_prefix, tree):
         leaf_key_paths = tree_utils.leaf_key_paths(tree, prefix=path_prefix, is_leaf=is_leaf)
@@ -78,55 +80,28 @@ def summary_statistics_for_tree(
             jax.tree.leaves(tree, is_leaf=is_leaf),
             strict=True,
         ):
-            if hax is not None and split_scan_layers and isinstance(g, hax.nn.Stacked):
-                vmapped_norms, vmapped_hists = hax.vmap(_rec_log_magnitudes, g.Block)({}, {}, "", g.stacked)
+            if split_scan_layers and isinstance(g, LayerStack):
+                vmapped_norms, vmapped_hists = g.vmap_via(lambda layer: _rec_log_magnitudes({}, {}, "", layer))()
 
                 for k, v in vmapped_norms.items():
-                    for i in range(g.Block.size):
+                    for i in range(v.shape[0]):
                         norms[f"{key_path}.{i}.{k}"] = v[i]
 
                 for k, v in vmapped_hists.items():
-                    for i in range(g.Block.size):
-                        hists[f"{key_path}.{i}.{k}"] = jax.tree.map(lambda x: x[i] if is_arrayish(x) else x, v)
+                    for i in range(v.min.shape[0]):
+                        hists[f"{key_path}.{i}.{k}"] = jax.tree.map(lambda x: x[i], v)
 
                 if include_norms:
                     for sub_key, leaf in _stacked_leaves(g.stacked):
                         norms[f"{key_path}.stacked.{sub_key}"] = optax.global_norm(leaf)
 
-            elif split_scan_layers and isinstance(g, ArrayStacked):
-                num_layers = g.num_layers
-                in_axes = layer_in_axes(g.stacked, num_layers, is_array_like=is_arrayish)
-                vmapped_norms, vmapped_hists = jax.vmap(_rec_log_magnitudes, in_axes=(None, None, None, in_axes))(
-                    {}, {}, "", g.stacked
-                )
-
-                for k, v in vmapped_norms.items():
-                    for i in range(num_layers):
-                        norms[f"{key_path}.{i}.{k}"] = v[i]
-
-                for k, v in vmapped_hists.items():
-                    for i in range(num_layers):
-                        hists[f"{key_path}.{i}.{k}"] = jax.tree.map(lambda x: x[i] if is_arrayish(x) else x, v)
-
-                if include_norms:
-                    for sub_key, leaf in _stacked_leaves(g.stacked):
-                        norms[f"{key_path}.stacked.{sub_key}"] = optax.global_norm(leaf)
-
-            elif hax is not None and isinstance(g, hax.NamedArray):
-                if include_norms:
-                    norms[key_path] = optax.global_norm(g)
-                if include_histogram:
-                    hists[key_path] = SummaryStats.from_sharded_array(
-                        g.array, spec=hax.partitioning.pspec_for_axis(g.axes)
-                    )
             elif is_arrayish(g):
                 if include_norms:
                     norms[key_path] = optax.global_norm(g)
 
                 if include_histogram:
                     with jax.named_scope(f"histogram({prefix}/{key_path})"):
-                        hist = SummaryStats.from_array(g, include_histogram=include_histogram)
-                        hists[key_path] = hist
+                        hists[key_path] = _histogram(g)
 
         return norms, hists
 

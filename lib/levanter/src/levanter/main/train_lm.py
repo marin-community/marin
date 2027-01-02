@@ -41,6 +41,7 @@ from levanter.model_loading import load_levanter_checkpoint
 from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
@@ -307,15 +308,11 @@ def main(config: TrainLmConfig):
         converter = None
 
     levanter.trainer.initialize(config)
-    placement = ModelPlacement(
-        config.trainer.parameter_axis_mapping, config.trainer.compute_axis_mapping, config.trainer.batch_axis_name
-    )
+    placement = ModelPlacement(config.trainer.parameter_axis_mapping, config.trainer.compute_axis_mapping)
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        loss, metrics = model.next_token_loss_and_metrics(
-            example, key=key, batch_axis=config.trainer.batch_axis_name, logsumexp_weight=config.z_loss_weight
-        )
+        loss, metrics = model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
         if config.token_weighted_accumulation:
             return loss, LossAux(metrics, jnp.sum(example.next_token_weights(), dtype=loss.dtype))
         return loss, metrics
@@ -329,7 +326,7 @@ def main(config: TrainLmConfig):
             config.trainer,
             optimizer,
             loss_function,
-            layout=config.trainer.array_layout if explicit else None,
+            layout=config.trainer.array_layout if explicit else NamedTrainingLayout.from_config(config.trainer),
         ) as trainer,
         TrainingDashboard(config, trainer.request_checkpoint, config.trainer.id or "unknown"),
     ):
@@ -346,11 +343,10 @@ def main(config: TrainLmConfig):
             compute_axis_mapping = placement.evaluation_mapping(trainer.device_mesh)
             parameter_axis_mapping = {}
         else:
-            compute_axis_mapping = trainer.compute_axis_mapping
-            parameter_axis_mapping = trainer.parameter_axis_mapping
+            compute_axis_mapping = trainer.config.compute_axis_mapping
+            parameter_axis_mapping = trainer.config.parameter_axis_mapping
 
         # some axes we need
-        EvalBatch = config.trainer.EvalBatch
         model_max_seq_len = config.model.max_seq_len
         train_length = config.train_seq_len
         if train_length is None:
@@ -478,28 +474,23 @@ def main(config: TrainLmConfig):
                 checkpoint_path = config.trainer.checkpointer.expanded_path(trainer.run_id)
 
             cb = levanter.eval.cb_tagged_lm_evaluate(
-                EvalBatch,
+                trainer.eval_batch_size,
                 tagged_eval_datasets,
-                tokenizer,
-                trainer.device_mesh,
-                compute_axis_mapping,
-                max_eval_examples_per_ds,
+                batch_sharding=trainer.layout.batch_sharding,
+                tokenizer=tokenizer,
+                max_examples_per_dataset=max_eval_examples_per_ds,
                 mp=trainer.mp,
                 checkpoint_path=checkpoint_path,
             )
-            trainer.add_hook(cb, every=config.trainer.steps_per_eval)
+            trainer.add_eval_callback(cb, every=config.trainer.steps_per_eval)
 
         if config.labeled_eval is not None:
             add_labeled_lm_eval_callbacks(
                 trainer,
                 labeled_eval_config=config.labeled_eval,
                 data_config=config.data,
-                trainer_config=config.trainer,
-                EvalBatch=EvalBatch,
-                Pos=Pos,
+                seq_len=Pos.size,
                 tokenizer=tokenizer,
-                device_mesh=trainer.device_mesh,
-                axis_mapping=compute_axis_mapping,
                 max_eval_examples_per_dataset=max_eval_examples_per_ds,
             )
 
@@ -543,7 +534,7 @@ def main(config: TrainLmConfig):
             eval_harness = config.eval_harness
             trainer.add_hook(
                 levanter.eval_harness.lm_eval_harness(
-                    eval_harness, tokenizer, EvalBatch, compute_axis_mapping, trainer.mp
+                    eval_harness, tokenizer, config.trainer.eval_batch_size, compute_axis_mapping, trainer.mp
                 ),
                 every=config.eval_harness_steps,
             )
@@ -551,7 +542,7 @@ def main(config: TrainLmConfig):
         @named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = trainer.mp.cast_to_compute(model)
-            return model.evaluation_logits(example, config.trainer.EvalBatch)
+            return model.evaluation_logits(example)
 
         if config.log_entropy:
             for name, dataset in config.data.validation_sets(Pos.size).items():
@@ -561,7 +552,7 @@ def main(config: TrainLmConfig):
                         Vocab,
                         dataset,
                         prefix=os.path.join("analysis", name) if name else "analysis",
-                        batch_size=EvalBatch.size,
+                        batch_size=config.trainer.eval_batch_size,
                         mapping=compute_axis_mapping,
                     ),
                     every=config.trainer.steps_per_eval,

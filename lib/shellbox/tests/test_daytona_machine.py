@@ -883,12 +883,14 @@ def test_daytona_replaces_only_persistently_open_starts(monkeypatch, image_build
     assert not clients[2].waited_for_delete
     assert all(client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST for client in clients)
     if image_build is DaytonaImageBuild.DECLARATIVE:
-        assert clients[0].params.image == "ubuntu:24.04"
+        # Daytona receives the canonical reference Docker would resolve, not the short name.
+        assert clients[0].params.image == "docker.io/library/ubuntu:24.04"
         retry_dockerfiles = []
         for client in clients[1:]:
             assert isinstance(client.params.image, Image)
             dockerfile = client.params.image.dockerfile()
-            assert "FROM ubuntu:24.04\n" in dockerfile
+            # The retry image is derived from the canonical reference Daytona was handed.
+            assert "FROM docker.io/library/ubuntu:24.04\n" in dockerfile
             retry_dockerfiles.append(dockerfile)
         assert len(set(retry_dockerfiles)) == 2
 
@@ -2637,7 +2639,7 @@ def test_declarative_build_starts_sandbox_from_image_without_snapshot(tmp_path, 
     asyncio.run(scenario())
     assert isinstance(client.params, CreateSandboxFromImageParams)
     if source_kind == "registry":
-        assert client.params.image == "ubuntu:24.04"
+        assert client.params.image == "docker.io/library/ubuntu:24.04"
     else:
         assert isinstance(client.params.image, Image)
         assert client.params.image.dockerfile() == dockerfile.read_text()
