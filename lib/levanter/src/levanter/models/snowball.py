@@ -149,7 +149,7 @@ def validate_single_name_config(serialized: dict, config: Any) -> None:
 
 _GATED_NORM_RANK = 128
 _CACHE_LAYER_AXIS = "layer"
-_FUSED_APPEND_MAX_TOKENS = 32
+_FUSED_DECODE_MAX_TOKENS = 32
 # June recipe: every _LONG_ATTENTION_INTERVAL-th layer and the last layer run full-causal attention.
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
@@ -591,7 +591,7 @@ class SnowballAttention(eqx.Module):
             sm_scale=head_dim**-0.5,
             sliding_window=cfg.sliding_window if mode == "short" else None,
             implementation=implementation,
-            max_fused_append_tokens=_FUSED_APPEND_MAX_TOKENS,
+            max_fused_append_tokens=_FUSED_DECODE_MAX_TOKENS if batch_info.is_decode else None,
         )
         if kv_axis == "expert":
             out = reshard(out, P(_BATCH_AXES, None, None, None))[:, : cfg.num_kv_heads]
