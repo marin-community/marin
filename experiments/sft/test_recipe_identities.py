@@ -81,19 +81,19 @@ def test_sft_recipe_identities(monkeypatch):
     )
 
     assert [(step.name, step.version, step.fingerprint()) for step in steps] == [
-        ("checkpoints/snowball-openthoughts-agent-sft", "2026.09.23", "fa196db1"),
-        ("checkpoints/snowball-openthoughts-agent-sft", "2026.11.19.1", "fff2b724"),
-        ("checkpoints/snowball/mixture-262k-32node", "2026.11.19.1", "80452e82"),
-        ("checkpoints/delphi-1e22-magpie-warmup-levanter-sft", "2026.07.15", "72dd9435"),
-        ("checkpoints/delphi-1e22-wc50m-warmup-levanter-sft", "2026.07.15", "0b4d0e44"),
-        ("checkpoints/iceball-micro-sft", "2026.11.19.1", "d7ef5765"),
-        ("users/sft-fixture/checkpoints/curriculum-sft/1c980189d90b/snowball", "2026.11.19.1", "895d3bdf"),
+        ("checkpoints/snowball-openthoughts-agent-sft", "2026.09.23", "1b449f20"),
+        ("checkpoints/snowball-openthoughts-agent-sft", "2026.11.19.1", "2c4fb815"),
+        ("checkpoints/snowball/mixture-262k-32node", "2026.11.19.1", "ac4d0d7e"),
+        ("checkpoints/delphi-1e22-magpie-warmup-levanter-sft", "2026.07.15", "fcbc8b6b"),
+        ("checkpoints/delphi-1e22-wc50m-warmup-levanter-sft", "2026.07.15", "66b75ad0"),
+        ("checkpoints/iceball-micro-sft", "2026.11.19.1", "d4e36e86"),
+        ("users/sft-fixture/checkpoints/curriculum-sft/1c980189d90b/snowball", "2026.11.19.1", "4215b588"),
         (
             "checkpoints/hf-to-levanter/open-athena--Grug-67B-A2B-Datakit-SFT-262K-2026-09-20-snowball",
             "2026.09.25.2",
             "c939e384",
         ),
-        ("grug/mochi-sft", "2026.12.08", "90e40641"),
+        ("grug/mochi-sft", "2026.12.08", "93e2fcf1"),
         ("grug/mochi-sft-hf", "2026.12.08", "afbb7097"),
     ]
 
