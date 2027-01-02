@@ -583,8 +583,14 @@ def test_too_long_document_error():
         assert len(tester._pack_indices) == 1
 
 
+def _assert_pack(example, *, tokens, segment_ids, loss_weight):
+    np.testing.assert_array_equal(example.tokens, tokens)
+    np.testing.assert_array_equal(example.attn_mask.segment_ids[0], segment_ids)
+    np.testing.assert_array_equal(example.loss_weight, loss_weight)
+
+
 def test_greedy_pack_prompt_completions_simple():
-    Pos = hax.Axis("pos", size=10)
+    seq_len = 10
     pad_token = 0
     max_segments_per_example = 2
 
@@ -594,33 +600,29 @@ def test_greedy_pack_prompt_completions_simple():
         PromptCompletion(ids=[6, 7, 8], prompt_length=1),
     ]
 
-    results = list(greedy_pack_prompt_completions(Pos, sequences, pad_token, max_segments_per_example))
+    results = list(greedy_pack_prompt_completions(seq_len, sequences, pad_token, max_segments_per_example))
 
     assert len(results) == 2  # Expect two packed LmExamples
 
     # Check the first packed example
-    packed_1 = results[0]
-    expected_tokens_1 = [1, 2, 3, 4, 5, 0, 0, 0, 0, 0]
-    expected_segment_ids_1 = [0, 0, 0, 1, 1, -1, -1, -1, -1, -1]
-    expected_loss_weight_1 = [0, 1, 0, 1, 0, 0, 0, 0, 0, 0]
-
-    np.testing.assert_array_equal(packed_1.tokens, expected_tokens_1)
-    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0], expected_segment_ids_1)
-    np.testing.assert_array_equal(packed_1.loss_weight, expected_loss_weight_1)
+    _assert_pack(
+        results[0],
+        tokens=[1, 2, 3, 4, 5, 0, 0, 0, 0, 0],
+        segment_ids=[0, 0, 0, 1, 1, -1, -1, -1, -1, -1],
+        loss_weight=[0, 1, 0, 1, 0, 0, 0, 0, 0, 0],
+    )
 
     # Check the second packed example
-    packed_2 = results[1]
-    expected_tokens_2 = [6, 7, 8, 0, 0, 0, 0, 0, 0, 0]
-    expected_segment_ids_2 = [2, 2, 2, -1, -1, -1, -1, -1, -1, -1]
-    expected_loss_weight_2 = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-
-    np.testing.assert_array_equal(packed_2.tokens, expected_tokens_2)
-    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0], expected_segment_ids_2)
-    np.testing.assert_array_equal(packed_2.loss_weight, expected_loss_weight_2)
+    _assert_pack(
+        results[1],
+        tokens=[6, 7, 8, 0, 0, 0, 0, 0, 0, 0],
+        segment_ids=[2, 2, 2, -1, -1, -1, -1, -1, -1, -1],
+        loss_weight=[1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
 
 
 def test_greedy_pack_prompt_completions_max_segments():
-    Pos = hax.Axis("pos", size=10)
+    seq_len = 10
     pad_token = 0
     max_segments_per_example = 1
 
@@ -630,43 +632,37 @@ def test_greedy_pack_prompt_completions_max_segments():
         PromptCompletion(ids=[6, 7, 8], prompt_length=1),
     ]
 
-    results = list(greedy_pack_prompt_completions(Pos, sequences, pad_token, max_segments_per_example))
+    results = list(greedy_pack_prompt_completions(seq_len, sequences, pad_token, max_segments_per_example))
 
     assert len(results) == 3  # Each sequence should be in its own pack
 
     # Check the first packed example
-    packed_1 = results[0]
-    expected_tokens_1 = [1, 2, 3, 0, 0, 0, 0, 0, 0, 0]
-    expected_segment_ids_1 = [0, 0, 0, -1, -1, -1, -1, -1, -1, -1]
-    expected_loss_weight_1 = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-
-    np.testing.assert_array_equal(packed_1.tokens, expected_tokens_1)
-    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0], expected_segment_ids_1)
-    np.testing.assert_array_equal(packed_1.loss_weight, expected_loss_weight_1)
+    _assert_pack(
+        results[0],
+        tokens=[1, 2, 3, 0, 0, 0, 0, 0, 0, 0],
+        segment_ids=[0, 0, 0, -1, -1, -1, -1, -1, -1, -1],
+        loss_weight=[0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
 
     # Check the second packed example
-    packed_2 = results[1]
-    expected_tokens_2 = [4, 5, 0, 0, 0, 0, 0, 0, 0, 0]
-    expected_segment_ids_2 = [1, 1, -1, -1, -1, -1, -1, -1, -1, -1]
-    expected_loss_weight_2 = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-
-    np.testing.assert_array_equal(packed_2.tokens, expected_tokens_2)
-    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0], expected_segment_ids_2)
-    np.testing.assert_array_equal(packed_2.loss_weight, expected_loss_weight_2)
+    _assert_pack(
+        results[1],
+        tokens=[4, 5, 0, 0, 0, 0, 0, 0, 0, 0],
+        segment_ids=[1, 1, -1, -1, -1, -1, -1, -1, -1, -1],
+        loss_weight=[1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
 
     # Check the third packed example
-    packed_3 = results[2]
-    expected_tokens_3 = [6, 7, 8, 0, 0, 0, 0, 0, 0, 0]
-    expected_segment_ids_3 = [2, 2, 2, -1, -1, -1, -1, -1, -1, -1]
-    expected_loss_weight_3 = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-
-    np.testing.assert_array_equal(packed_3.tokens, expected_tokens_3)
-    np.testing.assert_array_equal(packed_3.attn_mask.segment_ids[0], expected_segment_ids_3)
-    np.testing.assert_array_equal(packed_3.loss_weight, expected_loss_weight_3)
+    _assert_pack(
+        results[2],
+        tokens=[6, 7, 8, 0, 0, 0, 0, 0, 0, 0],
+        segment_ids=[2, 2, 2, -1, -1, -1, -1, -1, -1, -1],
+        loss_weight=[1, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
 
 
 def test_greedy_pack_prompt_completions_too_long():
-    Pos = hax.Axis("pos", size=5)  # Small position size to force slicing
+    seq_len = 5  # Small position size to force slicing
     pad_token = 0
     max_segments_per_example = 2
 
@@ -675,45 +671,31 @@ def test_greedy_pack_prompt_completions_too_long():
         PromptCompletion(ids=[7, 8], prompt_length=1),
     ]
 
-    results = greedy_pack_prompt_completions(Pos, sequences, pad_token, max_segments_per_example)
+    results = greedy_pack_prompt_completions(seq_len, sequences, pad_token, max_segments_per_example)
 
     assert len(results) == 2  # Each sequence should be in its own pack due to length
 
     # Check the first packed example (sliced)
-    packed_1 = results[0]
-    expected_tokens_1 = [2, 3, 4, 5, 6]  # Sliced to last 5 tokens
-    expected_segment_ids_1 = [0, 0, 0, 0, 0]
-    expected_loss_weight_1 = [1, 1, 1, 1, 0]  # Only the last token is not in loss weight
-
-    np.testing.assert_array_equal(packed_1.tokens, expected_tokens_1)
-    np.testing.assert_array_equal(packed_1.attn_mask.segment_ids[0], expected_segment_ids_1)
-    np.testing.assert_array_equal(packed_1.loss_weight, expected_loss_weight_1)
+    _assert_pack(results[0], tokens=[2, 3, 4, 5, 6], segment_ids=[0, 0, 0, 0, 0], loss_weight=[1, 1, 1, 1, 0])
 
     # Check the second packed example
-    packed_2 = results[1]
-    expected_tokens_2 = [7, 8, 0, 0, 0]
-    expected_segment_ids_2 = [1, 1, -1, -1, -1]
-    expected_loss_weight_2 = [1, 0, 0, 0, 0]
-
-    np.testing.assert_array_equal(packed_2.tokens, expected_tokens_2)
-    np.testing.assert_array_equal(packed_2.attn_mask.segment_ids[0], expected_segment_ids_2)
-    np.testing.assert_array_equal(packed_2.loss_weight, expected_loss_weight_2)
+    _assert_pack(results[1], tokens=[7, 8, 0, 0, 0], segment_ids=[1, 1, -1, -1, -1], loss_weight=[1, 0, 0, 0, 0])
 
 
 def test_greedy_pack_prompt_completions_empty():
-    Pos = hax.Axis("pos", size=10)
+    seq_len = 10
     pad_token = 0
     max_segments_per_example = 2
 
     # Empty sequence list
-    results = list(greedy_pack_prompt_completions(Pos, [], pad_token, max_segments_per_example))
+    results = list(greedy_pack_prompt_completions(seq_len, [], pad_token, max_segments_per_example))
     assert len(results) == 0
 
     # Single empty sequence (should raise error due to PromptCompletion validation)
     with pytest.raises(ValueError, match="PromptCompletion must have at least one token"):
         list(
             greedy_pack_prompt_completions(
-                Pos, [PromptCompletion(ids=[], prompt_length=0)], pad_token, max_segments_per_example
+                seq_len, [PromptCompletion(ids=[], prompt_length=0)], pad_token, max_segments_per_example
             )
         )
 

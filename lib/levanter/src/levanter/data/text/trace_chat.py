@@ -26,7 +26,6 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from haliax import Axis
 
 from levanter.data._preprocessor import BatchProcessor
 from levanter.data.dataset import MappedAsyncDataset
@@ -248,18 +247,17 @@ class TraceChatDataset(MappedAsyncDataset[tuple[ProcessedTraceChatDict, Processe
     def __init__(
         self,
         cache: TreeCache[ProcessedTraceChatDict],
-        Pos: Axis,
+        seq_len: int,
         max_segments_per_example: int = 64,
         slice_strategy: Literal["left", "right", "raise"] = "left",
         block_cross_document_attention: bool = True,
     ):
         self.packed: GreedyPrepackedDataset[ProcessedTraceChatDict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
-            Pos.size,
+            seq_len,
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
         )
-        self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
 
         sharding = _single_cpu_sharding()
@@ -302,7 +300,7 @@ def build_trace_chat_dataset_cache(
 
 def dataset_for_trace_chat_format(
     trace_format: TraceChatEvaluationFormat,
-    Pos: Axis,
+    seq_len: int,
     cache: TreeCache[ProcessedTraceChatDict],
     *,
     block_cross_document_attention: bool = True,
@@ -311,7 +309,7 @@ def dataset_for_trace_chat_format(
     max_segments, slice_strategy = _resolve_pack_config(pack, packed_slice_strategy=trace_format.slice_strategy)
     return TraceChatDataset(
         cache,
-        Pos,
+        seq_len,
         max_segments_per_example=max_segments,
         slice_strategy=slice_strategy,
         block_cross_document_attention=block_cross_document_attention,

@@ -241,17 +241,18 @@ def task_component_name(task: AnswerTask) -> str:
     return f"eval_policy/{task.group}/{task.name}"
 
 
-def sampled_rows(repo: str, config: str | None, split: str, revision: str) -> list[dict]:
-    """The split's rows: all of them, or a seeded sample of ``MAX_EXAMPLES_PER_TASK`` in dataset order."""
+def sampled_rows_by_index(repo: str, config: str | None, split: str, revision: str) -> dict[int, dict]:
+    """Return the evaluation sample in dataset order, keyed by the original split index."""
     rows = load_dataset(repo, config, split=split, revision=revision)
     indices = list(range(len(rows)))
     if len(indices) > MAX_EXAMPLES_PER_TASK:
         indices = sorted(random.Random(SAMPLE_SEED).sample(indices, MAX_EXAMPLES_PER_TASK))
-    return [rows[i] for i in indices]
+    return {i: rows[i] for i in indices}
 
 
 def task_examples(task: AnswerTask) -> list[AnswerExample]:
-    return [task.to_example(row) for row in sampled_rows(task.repo, task.config, task.split, task.revision)]
+    rows = sampled_rows_by_index(task.repo, task.config, task.split, task.revision)
+    return [task.to_example(row) for row in rows.values()]
 
 
 def encode_example(tokenizer: MarinTokenizer, example: AnswerExample) -> tuple[list[int], list[float]]:

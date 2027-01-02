@@ -56,10 +56,9 @@ def main(config: VizLmConfig):
     tokenizer = config.data.the_tokenizer
 
     # some axes we use outside the model proper
-    EvalBatch = config.trainer.EvalBatch
     Pos = config.model.max_Pos.resize(config.max_eval_length)
 
-    validation_sets = config.data.validation_sets(Pos)
+    validation_sets = config.data.validation_sets(Pos.size)
 
     compute_axis_mapping = config.trainer.compute_axis_mapping
     parameter_axis_mapping = config.trainer.parameter_axis_mapping
@@ -81,7 +80,7 @@ def main(config: VizLmConfig):
             model = inference_mode(model, True)
             model = mp.cast_to_compute(model)
 
-            tokens, mask = named_lm_inputs(example, model.Pos, config.trainer.EvalBatch)
+            tokens, mask = named_lm_inputs(example, model.Pos)
             activations, _ = split_activations(model.activations(tokens, mask, key=key))
             logits = hax.dot(activations, model.get_lm_head(), axis=model.Embed)
 
@@ -98,7 +97,7 @@ def main(config: VizLmConfig):
             logprobs = hax.roll(logprobs, 1, Pos)
             logits = hax.roll(logits, 1, Pos)
             argmaxes = hax.argmax(logits, axis=Vocab)
-            return logprobs.rearrange((EvalBatch, Pos)).array, argmaxes.rearrange((EvalBatch, Pos)).array
+            return logprobs.rearrange(("batch", Pos)).array, argmaxes.rearrange(("batch", Pos)).array
 
         model: LmHeadModel
         if config.checkpoint_is_hf:
