@@ -98,13 +98,15 @@ CONVERSATIONAL_TOOL_USE_CANARY_REVISION = "1295ca85efd33b80d62a5d37a29afeb3ceb3f
 CONVERSATIONAL_TOOL_USE_CANARY_PREFIX = "hublot-v97-mistral-conversational-tool-use-canary-"
 CONVERSATIONAL_TOOL_USE_CANARY_REGION = "cw-rno2a"
 CONVERSATIONAL_TOOL_USE_REGIONAL_POOLS = {
-    region: (
-        f"s3://{bucket}/marin/scratch/seed155/conversational-tool-use/{CONVERSATIONAL_TOOL_USE_CANARY_REVISION}/pool.parquet"
-    )
-    for region, bucket in (
-        ("cw-us-east-02a", "marin-us-east-02a"),
-        ("cw-us-west-01a", "marin-us-west-01a"),
-    )
+    "cw-us-east-02a": (
+        "s3://marin-us-east-02a/marin/scratch/seed155/conversational-tool-use/"
+        f"{CONVERSATIONAL_TOOL_USE_CANARY_REVISION}/pool.parquet"
+    ),
+    # West 01a uses East 08a object storage through its configured CoreWeave cache.
+    "cw-us-west-01a": (
+        "s3://marin-us-east-08a/marin/scratch/seed155/conversational-tool-use/cw-us-west-01a/"
+        f"{CONVERSATIONAL_TOOL_USE_CANARY_REVISION}/pool.parquet"
+    ),
 }
 # The TikZ repair changes only the grader, so a repaired row and a broken row differ only in the pool they
 # were built from. Rows from that source are skipped until they carry an accepted pool revision.
