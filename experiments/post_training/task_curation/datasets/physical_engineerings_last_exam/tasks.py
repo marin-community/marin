@@ -27,9 +27,9 @@ stage wave supplies no judge endpoint: they defer as ``verifier_host_credential`
 every attempt zero. The seventeen ``verifier_image = "task"`` packages defer as ``harbor_feature``,
 naming that blocker and, where they declare it, the MCP servers only a Compose sidecar group serves.
 No package ships a ``solution/``, so no oracle exists. An empty submission is the only control this
-release admits, and it needs a machine built from the package's verifier build context, which the Iris
-sandbox backend cannot build: the empty-submission control is pending until a Docker-capable backend
-grades it.
+release admits; each convertible package's verifier image is built in-region from its
+``tests/Dockerfile`` and pinned by digest in the private ``cr.hf.co/open-athena/ple-verifiers``
+repository, so a Daytona sandbox grades it without a per-task Docker build.
 """
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
@@ -37,7 +37,7 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, Lic
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.importers.harbor.config import HarborTaskConfig
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import GraderMachine, ScriptGrader, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -62,7 +62,7 @@ TASK_COUNT = 29
 README_SHA256 = "8547b0eb14eb70737b044f51d188db7a6780ee2b1efdc987c29c92c768ab2882"
 TASK_CARDS_SHA256 = "93475eb0197cb12816915f308c2eb0a68ce01d3b46e054cd09300a5ea9ba6ebe"
 CARD_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md"
-VERSION = "2026.12.28.1"
+VERSION = "2027.01.01.1"
 RESOLVED_AT = "2026-12-28T16:03:00+00:00"
 RESOURCE_BUDGET_BYTES = 128 * 1024 * 1024
 """The converted workspaces' setup payload budget.
@@ -73,6 +73,37 @@ of 1 MB would defer every task.
 """
 TASKS_ROOT = "tasks"
 TESTS_DOCKERFILE = "tests/Dockerfile"
+VERIFIER_IMAGE_REPOSITORY = "cr.hf.co/open-athena/ple-verifiers"
+VERIFIER_IMAGES: dict[str, str] = {
+    "cooling-water-flush-plan": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:078ce82bd9d6bbd33c0c5c6d97f0e7a5c8fa5839be59ee8caebee4193ca8ec18"
+    ),
+    "data-hall-device-takeoff": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:e568197fd4e61040d3ff8877d8bcbf88c9e507a8d69041bfef0ae4c6eb7b12e1"
+    ),
+    "division-26-specifications": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:c13c63aad145ab2dfbc05686a69efc2ae6f6d90fc37332573aaf5cb9cf865cf1"
+    ),
+    "frame-extension-method": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:31970fe53c70c829e0e3947244895ca653b290ea8fd8415c7503b71a72b70ed8"
+    ),
+    "heat-rejection-life-cycle-cost": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:312008b17dd8d8c1abeb54210191b765f173f1831ef21f9c6e9e20b7d00db99e"
+    ),
+    "mv-conveyance-study": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:b3d5490f8b5c8a4a669bce5ffba2cc15d8a1f1ae0d5bb77351010ddbfbb2b1ab"
+    ),
+    "roof-deck-design": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:1a0d19dc2e332a2427568d32c04a8b49ff38f95f5de3d8c742d45d20e3d71b93"
+    ),
+    "seismic-diaphragm-shear": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:cda5edc9dc769a2527608042162af545987b5207cf5323861b190a80e3fb7863"
+    ),
+    "wind-diaphragm-shear": (
+        f"{VERIFIER_IMAGE_REPOSITORY}@sha256:bb0d1cb8d02d4f6ba3338770c075f0f513db63384e18f3014e81888dbeba89e6"
+    ),
+}
+"""Digest-pinned private HF registry images built from each package's tests/Dockerfile."""
 EVAL_ONLY_TERMS_KIND = "readme_eval_only_terms"
 LICENSE_SECTION_KIND = "readme_license_section"
 
@@ -92,7 +123,8 @@ NOTES = (
     "mechanical and structural engineering work, each asking for the deliverables a licensed engineer "
     "would produce and graded on a 0-1 reward by the release's own verifier (12 checks, 14 rubric, "
     "3 checks-judge). Nine checks tasks convert: their tests/Dockerfile is the separate verifier Harbor "
-    "runs, and their workspace is replayed as a digest-pinned base plus one setup overlay. Three "
+    "runs, built in-region and pinned by digest in private cr.hf.co/open-athena/ple-verifiers, and "
+    "their workspace is replayed as a digest-pinned base plus one setup overlay. Three "
     "checks-judge tasks defer as verifier_host_credential because their verifier reads the judge "
     "endpoint from the host. The seventeen tasks with verifier_image = 'task' defer as harbor_feature: "
     "their verifier is built from the task's own image plus tests/, which the importer's "
@@ -178,13 +210,32 @@ def _deferral(name: str, config: HarborTaskConfig, files: frozenset[str]) -> Imp
     return None
 
 
+def _pin_verifier_image(task: TaskSpec, package_name: str) -> TaskSpec:
+    """Replace a package's verifier Docker build context with its pinned private HF image."""
+    image = VERIFIER_IMAGES.get(package_name)
+    if image is None:
+        return task
+    grader = task.grader
+    if not isinstance(grader, ScriptGrader) or not isinstance(grader.placement, GraderMachine):
+        raise ValueError(f"{package_name}: expected a separate verifier to pin to {image}")
+    environment = grader.placement.environment
+    if environment.docker_build is None:
+        raise ValueError(f"{package_name}: verifier has no build context to replace with {image}")
+    pinned = environment.model_copy(update={"docker_image": image, "docker_build": None})
+    placement = grader.placement.model_copy(update={"environment": pinned})
+    return task.model_copy(update={"grader": grader.model_copy(update={"placement": placement})})
+
+
 def convert_ple_package(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one PLE package, deferring the shapes this pipeline cannot grade faithfully."""
     payload = row.data["archive"]
     deferral = _deferral(row.data["name"], package_config(payload), package_member_paths(payload))
     if deferral is not None:
         return deferral
-    return convert_package_with_shared_bases(row, context)
+    converted = convert_package_with_shared_bases(row, context)
+    if isinstance(converted, TaskSpec):
+        return _pin_verifier_image(converted, row.data["name"])
+    return converted
 
 
 def source() -> RlDataSource[CurationRecipe]:

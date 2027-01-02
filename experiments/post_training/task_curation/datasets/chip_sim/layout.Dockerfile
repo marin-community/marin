@@ -51,10 +51,10 @@ RUN git init -q /opt/orfs \
     && chmod +x /usr/local/bin/bazel \
     && ln -sf /usr/local/bin/bazel /usr/local/bin/bazelisk \
     && uv venv --python 3.12 "${VIRTUAL_ENV}" \
-    && uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache klayout==0.30.14 \
+    && uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache klayout==0.30.14 pyyaml==6.0.2 \
     && ./build_openroad.sh --local --no_init --openroad-args '-no-gui' \
     && rm -rf /opt/orfs/.git /opt/orfs/tools/build /opt/orfs/tools/src /opt/orfs/tools/OpenROAD \
-      /opt/orfs/build /opt/orfs/build_openroad.log /root/.cache/bazel /usr/local/bin/bazel /usr/local/bin/bazelisk \
+      /opt/orfs/build /opt/orfs/build_openroad.log /root/.cache /usr/local/bin/bazel /usr/local/bin/bazelisk \
     && chmod -R a+rX /opt/orfs
 # Build only sky130A with the primitive (ngspice), sky130_fd_sc_hd and KLayout libraries; open_pdks
 # installs under ${PDK_ROOT}/share/pdk/sky130A, so symlink ${PDK_ROOT}/sky130A for callers expecting
@@ -107,7 +107,7 @@ RUN test -x /opt/orfs/tools/install/OpenROAD/bin/openroad \
     && /opt/orfs/tools/install/yosys/bin/yosys -V \
     && test -f /opt/orfs/flow/Makefile \
     && test -f /opt/orfs/flow/designs/src/ibex_sv/ibex_core.sv \
-    && "${VIRTUAL_ENV}/bin/python3" -c 'import klayout' \
+    && "${VIRTUAL_ENV}/bin/python3" -c 'import klayout, yaml' \
     && test -f "${PDK_ROOT}/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib" \
     && test -f "${PDK_ROOT}/sky130A/libs.tech/ngspice/corners/tt.spice" \
     && test -f "${PDK_ROOT}/sky130A/libs.tech/ngspice/sky130.lib.spice" \
