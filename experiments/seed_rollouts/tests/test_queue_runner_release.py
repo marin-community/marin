@@ -177,6 +177,22 @@ def test_a_blocked_source_runs_when_the_run_allows_it():
     assert not should_skip(source, allow_blocked=True)
 
 
+def test_conversational_tool_canary_accepts_only_its_pinned_regional_shard():
+    row = {
+        "source": queue_runner.CONVERSATIONAL_TOOL_USE_SOURCE,
+        "pool_revision": queue_runner.CONVERSATIONAL_TOOL_USE_CANARY_REVISION,
+        "shard_id": queue_runner.CONVERSATIONAL_TOOL_USE_CANARY_PREFIX + "probe",
+        "teacher": "mistral-5-flash-preview",
+        "region": "cw-rno2a",
+        "task_keys": ["sample"],
+    }
+    assert not should_skip(row, region="cw-rno2a")
+    assert should_skip({**row, "shard_id": "v97-original"}, region="cw-rno2a")
+    assert should_skip({**row, "pool_revision": "old-pool"}, region="cw-rno2a")
+    assert should_skip(row, region="cw-us-west-01a")
+    assert should_skip(row, region="cw-rno2a", held_sources=frozenset({row["source"]}))
+
+
 def test_a_facet_shard_is_paced_to_two_daytona_evaluations():
     facet = {"source": "FACET-Terminal:FACET-Terminal/FACET-Terminal-Tasks-6k"}
     assert shard_concurrency_for(facet, 7, "daytona") == 2

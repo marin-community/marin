@@ -93,7 +93,10 @@ def shard_concurrency_for(row, concurrency: int, backend: str) -> int:
     return concurrency
 
 
-BLOCKED_SOURCES = frozenset({"nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"})
+CONVERSATIONAL_TOOL_USE_SOURCE = "nvidia/Nemotron-RL-Agentic-Conversational-Tool-Use-Seed-v1"
+CONVERSATIONAL_TOOL_USE_CANARY_REVISION = "1295ca85efd33b80d62a5d37a29afeb3ceb3feacb5dd0fda7050445d6843de59"
+CONVERSATIONAL_TOOL_USE_CANARY_PREFIX = "hublot-v97-mistral-conversational-tool-use-canary-"
+CONVERSATIONAL_TOOL_USE_CANARY_REGION = "cw-rno2a"
 # The TikZ repair changes only the grader, so a repaired row and a broken row differ only in the pool they
 # were built from. Rows from that source are skipped until they carry an accepted pool revision.
 TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
@@ -174,7 +177,16 @@ def should_skip(
         return False
     if source == TIKZ_SOURCE:
         return str(revision or "") not in TIKZ_REPAIRED_POOL_REVISIONS
-    return source in BLOCKED_SOURCES
+    if source == CONVERSATIONAL_TOOL_USE_SOURCE:
+        return not (
+            revision == CONVERSATIONAL_TOOL_USE_CANARY_REVISION
+            and str(row.get("shard_id") or "").startswith(CONVERSATIONAL_TOOL_USE_CANARY_PREFIX)
+            and row.get("teacher") == "mistral-5-flash-preview"
+            and row.get("region") == CONVERSATIONAL_TOOL_USE_CANARY_REGION
+            and region in (None, CONVERSATIONAL_TOOL_USE_CANARY_REGION)
+            and 0 < len(row.get("task_keys") or ()) <= 4
+        )
+    return False
 
 
 def should_release(entry: dict, tasks: int) -> bool:
