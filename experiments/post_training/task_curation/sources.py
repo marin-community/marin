@@ -37,6 +37,7 @@ from experiments.post_training.task_curation.datasets import (
     retroenv_curated,
     rtl_single_rl_pool,
     rustevo2,
+    sciencecua,
     seed155_bioreason,
     seed155_c1,
     seed155_c2_license_excluded,
@@ -55,6 +56,8 @@ from experiments.post_training.task_curation.datasets import (
     structeval,
     structure_closure,
     swe_polybench,
+    swebench_live_cpp,
+    swebench_live_multilang,
     taskforge,
     tasktrove_qa_releases,
     termgrade,
@@ -71,11 +74,21 @@ from experiments.post_training.task_curation.datasets import (
 )
 from experiments.post_training.task_curation.datasets.arc import arc
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
+from experiments.post_training.task_curation.datasets.chip_sim.analoggym_amp_ldo import tasks as analoggym_amp_ldo
+from experiments.post_training.task_curation.datasets.chip_sim.circuit_training import tasks as circuit_training
+from experiments.post_training.task_curation.datasets.chip_sim.epfl_combinational import tasks as epfl_combinational
+from experiments.post_training.task_curation.datasets.chip_sim.ibex_sva import tasks as ibex_sva
 from experiments.post_training.task_curation.datasets.chip_sim.mujoco_control import tasks as mujoco_control
+from experiments.post_training.task_curation.datasets.chip_sim.openabc_d import tasks as openabc_d
 from experiments.post_training.task_curation.datasets.chip_sim.openmm_md import tasks as openmm_md
+from experiments.post_training.task_curation.datasets.chip_sim.orfs_ibex_sky130 import tasks as orfs_ibex_sky130
+from experiments.post_training.task_curation.datasets.chip_sim.pennylane_demos import tasks as pennylane_demos
 from experiments.post_training.task_curation.datasets.chip_sim.pyscf_chemistry import tasks as pyscf_chemistry
+from experiments.post_training.task_curation.datasets.chip_sim.qiskit_textbook import tasks as qiskit_textbook
+from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal import tasks as riscv_formal
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
+from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
@@ -167,6 +180,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *litmus.sources(),
         *litmus_v03.sources(),
         *lang_gap_multilingual.sources(),
+        *lc_ordinality.sources(),
         *workplace.sources(),
         *facet_terminal.sources(),
         *fineenvs_repo2rlenv.sources(),
@@ -183,6 +197,8 @@ def all_sources() -> dict[str, RlDataSource]:
         dolci_precise_if.source(dolci_precise_if.FILES),
         *ifbench.sources(),
         *structeval.sources(),
+        *swebench_live_cpp.sources(),
+        *swebench_live_multilang.sources(),
         *genomeqa.sources(),
         *swe_rebench_sealed.sources(),
         *swe_polybench.sources(),
@@ -210,6 +226,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *six_gym_pg.sources(),
         *six_gym_sqlite.sources(),
         *rustevo2.sources(),
+        *sciencecua.sources(),
         *pascal_dialects.sources(),
         *spreadsheet_rl.sources(),
         *nemo_tool_calls.sources(),
@@ -218,11 +235,20 @@ def all_sources() -> dict[str, RlDataSource]:
         *campaign_releases.sources(),
         *judged_sources.sources(),
         *rtl_single_rl_pool.sources(),
+        *riscv_formal.sources(),
+        *ibex_sva.sources(),
+        *epfl_combinational.sources(),
+        *openabc_d.sources(),
         *nemotron_math_proofs.sources(),
         *silicon_gym.sources(),
         *mujoco_control.sources(),
         *pyscf_chemistry.sources(),
         *openmm_md.sources(),
+        *orfs_ibex_sky130.sources(),
+        *circuit_training.sources(),
+        *analoggym_amp_ldo.sources(),
+        *qiskit_textbook.sources(),
+        *pennylane_demos.sources(),
         *ultradata_rl_2609.sources(),
         *unconverted.sources(),
     ]
