@@ -1,5 +1,6 @@
 name: sa-swe-32b
 location: NovaSky-AI/SA-SWE-32B
+revision: f664fdacfa08093273e084853ce38c077ac3ca1b
 apply_chat_template: true
 resource_hint:
   gpu:

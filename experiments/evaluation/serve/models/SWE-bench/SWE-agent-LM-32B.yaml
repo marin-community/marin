@@ -1,5 +1,6 @@
 name: swe-agent-lm-32b
 location: SWE-bench/SWE-agent-LM-32B
+revision: 6b6b924ea6f17aeff85e5228772df8fff3aab62d
 apply_chat_template: true
 resource_hint:
   gpu:
