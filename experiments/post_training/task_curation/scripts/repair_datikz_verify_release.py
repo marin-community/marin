@@ -21,7 +21,7 @@ from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.datasets import seed155_latex_figure
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, canonical_cohort
-from experiments.post_training.task_curation.scripts.repair_datikz_toolchain import hugging_face_token
+from experiments.post_training.task_curation.scripts.repair_release_common import hugging_face_token
 
 GRADER_SOURCE = Path(seed155_latex_figure.__file__).read_text()
 BATCH_ROWS = 20_000

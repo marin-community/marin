@@ -14,7 +14,7 @@ import argparse
 import hashlib
 import json
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +28,16 @@ from experiments.post_training.task_curation.datasets import seed155_latex_figur
 from experiments.post_training.task_curation.scripts.repair_datikz_toolchain import (
     BASE_REPO,
     BASE_REVISION,
+)
+from experiments.post_training.task_curation.scripts.repair_release_common import (
+    batches,
     hugging_face_token,
+    serializer,
 )
 
 NEW_REPO = "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repaired-20261226-v1"
 UPSTREAM_PIN = "Praha-Labs/tikz-qwen4-datikz-422k@e28d09cbdd717dfc0cb3e7b219135132fd446bf3"
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
-ROW_GROUP_ROWS = 5_000
 OUTPUT_COLUMNS = (
     "task_id",
     "task_spec",
@@ -56,15 +59,6 @@ def load_withheld(path: str) -> frozenset[str]:
     return frozenset(row["task_id"] for row in report["failures"])
 
 
-def serializer(sample: str) -> Callable[[dict[str, Any]], str]:
-    """The text serializer the base release uses, proven on its own first spec."""
-    for ensure_ascii in (False, True):
-        options: dict[str, Any] = {"separators": (",", ":"), "ensure_ascii": ensure_ascii}
-        if json.dumps(json.loads(sample), **options) == sample:
-            return lambda spec: json.dumps(spec, **options)
-    raise ValueError("the base release serializes specs in a form this build does not mirror")
-
-
 def repaired_spec(text: str, serialize: Callable[[dict[str, Any]], str]) -> str:
     """One base row's spec with the repaired grader source, in the base release's serialization."""
     spec = json.loads(text)
@@ -75,11 +69,6 @@ def repaired_spec(text: str, serialize: Callable[[dict[str, Any]], str]) -> str:
     repaired = serialize(spec)
     assert TaskSpec.model_validate_json(repaired).grader.argv[2] == GRADER_SOURCE
     return repaired
-
-
-def batches(parquet: pq.ParquetFile) -> Iterator[dict[str, list[Any]]]:
-    for batch in parquet.iter_batches(batch_size=ROW_GROUP_ROWS):
-        yield {name: batch.column(name).to_pylist() for name in batch.schema.names}
 
 
 def readme(rows: int, parquet_sha256: str, withheld: int) -> str:

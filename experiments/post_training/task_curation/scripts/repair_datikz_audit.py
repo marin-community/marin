@@ -26,9 +26,9 @@ from experiments.post_training.task_curation.datasets import seed155_latex_figur
 from experiments.post_training.task_curation.scripts.repair_datikz_toolchain import (
     BASE_REPO,
     BASE_REVISION,
-    hugging_face_token,
     install_environment,
 )
+from experiments.post_training.task_curation.scripts.repair_release_common import hugging_face_token
 
 DOCUMENT_BODY = re.compile(r"\\begin\{document\}(.*?)\\end\{document\}", re.DOTALL)
 BATCH_ROWS = 2000

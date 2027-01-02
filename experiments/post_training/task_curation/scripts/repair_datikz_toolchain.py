@@ -8,10 +8,7 @@ The package list is the task environment's own Dockerfile (`texlive-latex-base`,
 plus Pillow), so a grader run here is a grader run in the environment the task declares.
 """
 
-import os
 import subprocess
-
-from rigging.secrets import get_secret
 
 PACKAGES = (
     "texlive-latex-base",
@@ -23,16 +20,6 @@ PACKAGES = (
 )
 BASE_REPO = "open-athena/seed155-praha-labs-tikz-qwen4-datikz-422k-repair-2fb25f65"
 BASE_REVISION = "141ec3c60d1897a6e76da0218a5eb924821da6fb"
-
-
-def hugging_face_token() -> str:
-    """The write token the hf-write secret ref carries, under either key name."""
-    for name in ("HF_RESTRICTED_WRITE_TOKEN", "HF_TOKEN"):
-        value = get_secret(name)
-        if value:
-            os.environ["HF_TOKEN"] = value
-            return value
-    raise RuntimeError("no Hugging Face token among HF_RESTRICTED_WRITE_TOKEN, HF_TOKEN")
 
 
 def install_environment() -> dict[str, str]:
