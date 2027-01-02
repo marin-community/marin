@@ -12,7 +12,7 @@ from verifyit.modes import grade_mcq
 from verifyit.spec import McqExtraction, McqSpec
 
 OPTIONS = ("4", "6", "7", "9")
-SPEC = McqSpec("C", options=4, extraction=McqExtraction.SUPERGPQA_REFERENCE, option_texts=OPTIONS)
+SPEC = McqSpec("C", options=4, extraction=McqExtraction.SUPERGPQA_BENCHMARK, option_texts=OPTIONS)
 
 
 # Expected letters are the SuperGPQA runner's eval/eval.py zero-shot extraction on the same responses.

@@ -13,7 +13,7 @@ from verifyit.file_ops.read import read_regular_bytes
 from verifyit.grade import DEFAULT_LOGS_DIR, InvalidTask, Reward, infra_error, invalid_task, scored, write_reward
 from verifyit.json_objects import unique_object
 from verifyit.modes.grade_exact import grade_literal_candidate
-from verifyit.modes.grade_mcq import grade_mcq_candidate
+from verifyit.modes.grade_mcq import grade_mcq_choice
 from verifyit.spec import McqSpec
 
 SAT_MARKER = re.compile(r"\[(SAT|UNSAT)\]")
@@ -42,7 +42,7 @@ def grade_answer(mode: str, expected: str, candidate: str | None) -> Reward:
     if mode == "gpqa-diamond":
         answer = (candidate or "").translate(ASCII_UPPER)
         answer = "".join(character for character in answer if character not in ASCII_SPACE)
-        return grade_mcq_candidate(McqSpec(expected=expected, options=4), answer)
+        return grade_mcq_choice(McqSpec(expected=expected, options=4), answer)
     raise InvalidTask(f"unknown Harbor answer route {mode!r}")
 
 

@@ -72,7 +72,7 @@ def convert_medmcqa_cot(row: RawRow, context: ConversionContext) -> TaskSpec:
         row,
         events=(TextMessage(role="user", content=medmcqa_question(row.data) + MEDMCQA_COT_INSTRUCTION),),
         package=verifyit_package(
-            McqSpec(MEDMCQA_LETTERS[row.data["cop"]], options=4, extraction=McqExtraction.MEDMCQA_COT_REFERENCE),
+            McqSpec(MEDMCQA_LETTERS[row.data["cop"]], options=4, extraction=McqExtraction.MEDMCQA_BENCHMARK),
             placement=GraderMachine(environment=required_grader_environment(context)),
         ),
         evidence=dict(row.data),

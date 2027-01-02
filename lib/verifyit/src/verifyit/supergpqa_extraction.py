@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SuperGPQA reference answer extraction for ``McqExtraction.SUPERGPQA_REFERENCE``.
+"""SuperGPQA reference answer extraction for ``McqExtraction.SUPERGPQA_BENCHMARK``.
 
 Ports the zero-shot extraction of the SuperGPQA runner (SuperGPQA/SuperGPQA, ODC-By, at
 e31e8bf3e7089aef808be5ddecafd4538dee6e41):
