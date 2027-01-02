@@ -48,7 +48,10 @@ def main() -> None:
     def input_stream() -> None:
         decoder = FrameDecoder()
         try:
-            while data := os.read(0, FRAME_BYTES):
+            while True:
+                data = os.read(0, FRAME_BYTES)
+                if not data:
+                    break
                 for frame in decoder.feed(data):
                     kind, decoded = decode_frame(frame)
                     if kind != STDIN:
@@ -70,7 +73,10 @@ def main() -> None:
             sys.stdout.buffer.flush()
 
     def output_stream(source, kind: bytes) -> None:
-        while data := os.read(source.fileno(), CHUNK_BYTES):
+        while True:
+            data = os.read(source.fileno(), CHUNK_BYTES)
+            if not data:
+                break
             write_frame(kind, data)
 
     threading.Thread(target=input_stream, daemon=True).start()

@@ -1,0 +1,82 @@
+{
+  "note": "Agentic shard placement (7 home endpoints; Kimi removed per 2026-12-23 user ruling). One stream per teacher on its home endpoint, RL Daytona account (172 sandboxes / 688 vCPU total across all 7 teachers).",
+  "teachers": {
+    "deepseek-v4.1-flash-1214": [
+      {
+        "region": "cw-rno2a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-deepseek"
+        ],
+        "concurrency": 28
+      }
+    ],
+    "amazon-ergo-1.0": [
+      {
+        "region": "cw-rno2a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-ergo"
+        ],
+        "concurrency": 24
+      }
+    ],
+    "mistral-5-flash-preview": [
+      {
+        "region": "cw-rno2a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-mistral"
+        ],
+        "concurrency": 24
+      }
+    ],
+    "muse-spark-open-816b-a42b-nvfp4-h100": [
+      {
+        "region": "cw-us-east-02a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-muse"
+        ],
+        "concurrency": 24
+      }
+    ],
+    "inkling-2-small-h100": [
+      {
+        "region": "cw-us-east-02a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-inkling"
+        ],
+        "concurrency": 28
+      }
+    ],
+    "glm-5.3-awq-int4": [
+      {
+        "region": "cw-us-west-01a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-glm"
+        ],
+        "concurrency": 32
+      }
+    ],
+    "hy4-nvfp4-h100": [
+      {
+        "region": "cw-us-west-01a",
+        "org": "rl",
+        "streams": 1,
+        "endpoints": [
+          "/serve/teacher-hy4"
+        ],
+        "concurrency": 24
+      }
+    ]
+  }
+}

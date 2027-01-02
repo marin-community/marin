@@ -3,6 +3,8 @@
 
 """The ported declarations publish and select the Atlas-served source identities."""
 
+from functools import partial
+
 import pytest
 from evalrecords.records import PromptFormat
 
@@ -44,15 +46,20 @@ def test_every_served_source_is_available_and_selectable(source_id):
 
 
 def test_the_cohort_sources_import_their_published_cohorts():
-    """OpenResearcher and CrossCode read back the cohort their module publishes."""
+    """Both cohorts import at their pin; OpenResearcher also re-checks each row's retrieval contract."""
     for module in (openresearcher_retained, crosscode_python):
         source = module.sources()[0]
         assert source.config is module.COHORT
-        assert source.pipeline is import_canonical_prebuilt
         assert source.declaration.dataset_id == module.COHORT.repo
         assert source.declaration.dataset_revision == module.COHORT.revision
         assert source.declaration.pipeline is not None
         assert source.declaration.pipeline.files == list(module.COHORT.files)
+
+    retained = openresearcher_retained.sources()[0]
+    assert isinstance(retained.pipeline, partial)
+    assert retained.pipeline.func is import_canonical_prebuilt
+    assert retained.pipeline.keywords == {"read_task": openresearcher_retained.retrieval_task}
+    assert crosscode_python.sources()[0].pipeline is import_canonical_prebuilt
 
 
 def test_the_zero_shot_gsm8k_source_reuses_the_benchmark_recipe():

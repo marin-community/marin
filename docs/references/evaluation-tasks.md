@@ -387,6 +387,53 @@ source row, and trial to avoid counting retries twice. Terminal rows have
 `phase="started"` have no terminal result. Exhausted infrastructure
 failures preserve evidence and raise `EvaluationInfrastructureError`.
 
+## Seed-task shards
+
+A seed-task pool is one Parquet of task rows; a shard manifest assigns each source's tasks to a
+teacher in groups of about 2,000. `marin.rollouts.shards` runs one manifest row through this same
+rollout path and writes that shard's rollout Parquet. The plan that uses it is
+`logbooks/155-seed-task-rollouts` in `marin-community/marin-logbooks`.
+
+A shard manifest row names its source, teacher, region, harness and task ids, together with the
+teacher's repository, revision and license and the pool it selects from; `ShardRow` in
+`marin.rollouts.shards` is the authoritative field list. Each task's text, environment, harness and
+license come from its pool row, so a shard cannot drift from the pool.
+
+A pool's task id repeats across rows of one source, so a row also carries `task_keys`: the pool's
+unique `POOL_TASK_KEY` of each task id, in the same order. The key is the shard's resume and coverage
+identity, and the rollout table keeps both the pool's `task_id` and its `pool_task_key`. A shard's
+`teacher_revision` must equal the run config's model revision; the config names the endpoint's served
+model, which need not equal the serving config name in `teacher`.
+
+```bash
+uv run --package marin-core --group test python -m marin.rollouts.shards \
+  --shard SHARD_ID --manifest MANIFEST.parquet \
+  --corpus-root s3://BUCKET/corpora --archive-root s3://BUCKET/archives \
+  --rollout-parquet s3://BUCKET/rollouts/SHARD_ID.parquet \
+  --config run-config.json
+```
+
+The run needs an `EVALUATION_SOLVER_ENDPOINT` and `EVALUATION_SOLVER_API_KEY` in its Iris secrets.
+`--dry-run` prints the shard's task, written and pending counts.
+
+Each agentic task keeps the environment its row declares: a digest-pinned image, a tag image rebuilt
+from its base, a Dockerfile and its setup files, or a canonical Atlas `task_spec` JSON document kept
+verbatim with its native context, tools, environment, verifier resources, and inline grader. When a
+row has no `task_spec`, the driver deserializes any serialized `TaskSpec` grader from `GRADER` and
+falls back to `NoGrader` (recording the pool's grading terms in its contract) when none is present.
+The driver runs any standard `AgentEpisode` harness (`pi`, `opencode`, `shell`, `terminus-2`,
+`mini-swe-agent`).
+
+The driver publishes the shard once as an immutable corpus under `--corpus-root`, named by a digest
+of the shard's tasks, protocol, model and rollout settings, and a rerun reuses it. Each pass runs into
+a FineStore archive under `--archive-root`, so a preempted pass resumes the attempts it finished;
+once the pass is written, the driver keeps one packed `evidence.parquet` per shard under
+`--archive-root/SHARD_ID` and removes the per-attempt archive, so the object count scales with shards
+rather than rollouts. The packed evidence is keyed by `pool_task_key` and keeps each finished
+attempt's raw evidence. The rollout parquet holds the plan's rollout columns plus `pool_task_key` and
+`outcome`; task keys whose rows record `infra_error` or `unavailable` stay pending, so a later shard
+retries them instead of scoring them zero, and each run replaces the parquet with its merged rows.
+
 ## Regrade stored model responses
 
 A grader correction publishes a new corpus, which an existing result root
