@@ -96,6 +96,52 @@ A source another source already covers folds under its parent and is not counted
 separate Available source. [Collapsed duplicate sources](#collapsed-duplicate-sources)
 describes the rule, the data it reads and the commands that apply it.
 
+## Language facets
+
+`language:*` source tags describe the language a task asks the model to produce.
+They are computed, not authored: the census reads each source's frozen tasks and
+the source API projects what it measured. An authored `language:*` tag is a
+search term until a census supersedes it, and the projection drops it then.
+
+The census reads the frozen export — the normalized task, the retained source row,
+the task's tags and labels, and its resources — and resolves each retained task
+from ranked evidence:
+
+1. A structured target: an explicit language field, the verifier's own input
+   payload, or the required output path.
+2. The gold patch's file extensions, then the test patch's.
+3. A stable upstream join: a repackaged task resolves to the language its original
+   release's census recorded, through its instance ID, repository and pull-request
+   number, or original path.
+4. Repository metadata, a reference solution, then an explicit output contract.
+5. The prompt's stated target, only for a task that carries no patch or identity.
+
+A terminal harness is not a language. A command-oriented task records terminal
+evidence and no language facet, and a `language:bash` facet appears only where a
+task's own answer is a shell program. Incidental Python test runners, Markdown
+code fences and a repository's primary language never establish a task target.
+
+The census persists one receipt per source, with a count per task role, the source
+it measures, the population digest, detector version, per-evidence counts and the
+unresolved count. Publish it under the catalog root and the release build attaches
+it to that source's declaration; the API then serves the computed `language:*`
+tags with `language_counts` and the receipt's summary beside them, and keeps the
+declaration's provenance, licensing and other tags unchanged. A spoken-language
+tag such as `language:zh` is not a task target and always stays. A receipt for a
+source a publication does not declare is ignored, and a declaration published
+before its source was censused keeps its authored language tags.
+
+```bash
+# Census a source's frozen export in its storage region and publish the receipt.
+uv run python -m experiments.post_training.task_curation.language_census \
+  --normalized "$NORMALIZED_ROOT" --source-id "$SOURCE_ID" \
+  --role train --role eval --catalog-root "$CATALOG_ROOT"
+```
+
+`--upstream-normalized` resolves a repack through its original release.
+`finestore.rl.language_facets` owns the detector, the vocabulary and the receipt;
+`LanguageFacetReceipt` on the source declaration carries it into Atlas.
+
 ## Collapsed duplicate sources
 
 Atlas lists one top-level row per source. When one source already holds another's tasks,

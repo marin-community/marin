@@ -29,10 +29,13 @@ from finestore.rl.curation import (
     CurationCatalog,
     CurationSummary,
     CurrentCatalog,
+    LanguageFacetReceipt,
+    LanguageRole,
     SnapshotSource,
     SourceDeclaration,
     register_catalog,
 )
+from finestore.rl.language_facets import build_language_receipt
 from finestore.store import DataStore
 from marina.applets import AppletServices, validate_query
 from marina.client import AppletQuery
@@ -42,7 +45,7 @@ from taskcompendium.pipeline.curriculum.models import AlignmentRelease, Curricul
 
 from infra.marina.apps.rl_data_catalog.load import assessment_belongs_to_source, load_catalog
 from infra.marina.apps.rl_data_catalog.load_curriculum import load_curriculum
-from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
+from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate, served_inventory
 
 
 def test_a_selected_assessment_may_carry_its_source_historical_id():
@@ -262,6 +265,70 @@ def test_source_task_count_is_the_published_measurement(catalog_database, catalo
         sources = {row["id"]: row for row in client.get("/sources").json()["sources"]}
         assert sources["measured"]["task_count"] == 7
         assert sources["unmeasured"]["task_count"] is None
+
+
+def language_receipt(source_id: str) -> LanguageFacetReceipt:
+    """A census the detector produces for a two-repository population."""
+    rows = [
+        (
+            LanguageRole.TRAIN,
+            {"task_id": task_id, "task_json": '{"tags": []}', "raw_json": json.dumps({"patch": patch}), "tags": []},
+        )
+        for task_id, patch in (
+            ("one", "diff --git a/pkg/a.py b/pkg/a.py\n"),
+            ("two", "diff --git a/cmd/main.go b/cmd/main.go\n"),
+        )
+    ]
+    return build_language_receipt(rows, source_id=source_id)
+
+
+def test_the_served_source_projects_the_published_language_census(catalog_database, catalog_query, tmp_path):
+    """A source whose release published a language census serves the computed facets
+    and drops the authored ones it supersedes; provenance tags stay."""
+    declaration = count_declaration("census").model_copy(
+        update={
+            "tags": ["agentic", "language:unknown", "license:mit"],
+            "language_facets": language_receipt("census"),
+        }
+    )
+    publish_count_rows(
+        str(tmp_path / "catalog"),
+        [
+            SnapshotSource(
+                snapshot_id="counts",
+                id="census",
+                declaration=declaration,
+                assessment_key=None,
+                latest_attempt_key=None,
+                latest_attempt_status="skipped",
+                reason=None,
+            )
+        ],
+    )
+    load_catalog(CurationCatalog(str(tmp_path / "catalog")), catalog_query)
+    with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
+        served = client.get("/sources").json()["sources"][0]
+    assert served["tags"] == ["agentic", "license:mit", "language:python", "language:go"]
+    assert served["language_counts"] == {"Python": 1, "Go": 1}
+    assert served["language_facets"]["unresolved_count"] == 0
+
+
+def test_a_served_row_without_a_census_keeps_its_authored_tags():
+    """Legacy rows published before the census keep their authored language tags."""
+    row = {
+        "id": "legacy",
+        "declaration": {"id": "legacy", "tags": ["rlvr", "language:python"]},
+        "task_count": 4,
+        "curation": None,
+        "assessment_key": None,
+        "latest_attempt_key": None,
+        "latest_attempt_status": "skipped",
+        "reason": None,
+        "scope": None,
+        "model": None,
+        "cohorts": None,
+    }
+    assert served_inventory([row], {})[0]["tags"] == ["rlvr", "language:python"]
 
 
 def curriculum_release(tmp_path: Path, unavailable_status: str = "insufficient_context") -> Path:
