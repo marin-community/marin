@@ -33,13 +33,13 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, TypedDict, TypeVar, cast
 
 import openai
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
+from verifyit.compat import StrEnum
 from verifyit.file_ops.read import read_text
 from verifyit.grade import (
     Aggregation,

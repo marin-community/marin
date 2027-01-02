@@ -138,7 +138,10 @@ async def test_structured_judge_request_crosses_the_inference_provider_wire(
     fake_glm: FakeGlm,
     fast_provider: LLMProviderConfig,
 ) -> None:
-    response_format = {"type": "json_schema", "json_schema": {"name": "score", "schema": {"type": "object"}}}
+    response_format: dict[str, object] = {
+        "type": "json_schema",
+        "json_schema": {"name": "score", "schema": {"type": "object"}},
+    }
     ordinary = InferenceRequest((InferenceMessage(Role.USER, "Grade the answer."),), (), LLMPolicy())
     structured = replace(ordinary, response_format=response_format)
     fake_glm.stream(content='{"score":1}')
