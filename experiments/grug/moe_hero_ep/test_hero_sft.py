@@ -47,7 +47,7 @@ from experiments.grug.moe_hero_ep.train import (
     reseed_special_token_columns,
     scale_special_token_updates,
 )
-from experiments.sft.launcher import PreparedData
+from experiments.sft.prepared_data import PreparedData
 
 _FP32 = jmp.get_policy("params=float32,compute=float32,output=float32")
 

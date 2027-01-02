@@ -11,10 +11,9 @@ from levanter.layers.rotary import Llama3RotaryEmbeddingsConfig
 from levanter.models.llama import LlamaConfig
 from levanter.utils.activation import ActivationFunctionEnum
 
+from experiments.llama_tokenizer import llama3_tokenizer_vocab_size
 from experiments.simple_train_config import SimpleTrainConfig
 
-llama3_tokenizer = "meta-llama/Meta-Llama-3.1-8B"
-llama3_tokenizer_vocab_size = 128_256
 llama3_instruct_tokenizer = "meta-llama/Meta-Llama-3.1-8B-Instruct"
 
 # Llama 3 chat stop token IDs for generation_config.json.

@@ -13,7 +13,7 @@ from marin.transform.common_pile.filter_by_extension import (
 from marin.transform.medical.lavita_to_dolma import LavitaToDolmaConfig, convert_lavita_split_to_dolma
 
 from experiments.datasets.common_pile import stackv2_edu_filtered_download
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 STACKV2_EDU_PYTHON_EXTENSIONS = (".py", ".pyw", ".pyi")
 
