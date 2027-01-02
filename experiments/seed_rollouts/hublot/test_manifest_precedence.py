@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -199,6 +200,80 @@ def test_graded_queue_child_repairs_an_ungraded_canonical_parent(tmp_path: Path)
     with viewer_store._connect() as connection:
         rows = connection.execute("SELECT shard_id, grade FROM rollouts").fetchall()
     assert [tuple(row) for row in rows] == [(parent, 0.0)] * len(KEYS)
+
+
+def test_agentic_recovery_child_repairs_exactly_absent_overlay_parent(tmp_path: Path) -> None:
+    chat_root = tmp_path / "chat"
+    agentic_root = tmp_path / "agentic"
+    parent = "v55-vision-teacher-muse-w1-xlangai-cua-gym-04"
+    child = f"{parent}--cua-office-9772f9e6ae40"
+    parent_path = agentic_root / "rollouts" / f"{parent}.parquet"
+    child_path = agentic_root / "rollouts" / f"{child}.parquet"
+    _write_agentic_manifest(agentic_root / "manifest.v62.parquet", [parent])
+    _write_rollout_parquet(parent_path, shard_id=parent, grade=0.0, outcome="graded")
+    _write_rollout_parquet(child_path, shard_id=child, grade=0.0, outcome="graded")
+    version = 1_700_000_000
+    os.utime(parent_path, (version, version))
+    release = "cua-grade-replay"
+    directory = chat_root / "grade_overlays" / release
+    directory.mkdir(parents=True)
+    overlay_path = directory / "grades.parquet"
+    overlay_rows = [
+        {
+            "source": SOURCE,
+            "teacher": TEACHER,
+            "shard_id": parent,
+            "pool_task_key": key,
+            "task_id": key,
+            "mode": "agentic",
+            "canonical_grade": None,
+            "canonical_outcome": "infra_error",
+            "canonical_error_class": "GradingInfraError",
+            "superseded_grade": 0.0,
+            "superseded_outcome": "graded",
+            "current_base_grade": 0.0,
+            "current_base_outcome": "graded",
+            "current_stop_reason": "stop",
+            "current_completion_tokens": 200,
+            "current_parquet_path": str(parent_path),
+            "current_parquet_mtime": version,
+            "current_row_index": index,
+            "match_status": "exact",
+        }
+        for index, key in enumerate(KEYS)
+    ]
+    pq.write_table(pa.Table.from_pylist(overlay_rows), overlay_path)
+    (directory.parent / "current.json").write_text(
+        json.dumps(
+            {
+                "release": release,
+                "rows": len(overlay_rows),
+                "sha256": hashlib.sha256(overlay_path.read_bytes()).hexdigest(),
+            }
+        )
+    )
+    st = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(chat_root),
+        agentic_root=str(agentic_root),
+        configure_s3=False,
+    )
+    st.refresh()
+    with st._connect() as conn:
+        rows = conn.execute(
+            "SELECT shard_id, grade, outcome, grade_overlay_release FROM rollouts ORDER BY pool_task_key"
+        ).fetchall()
+        raw_count = conn.execute("SELECT COUNT(*) FROM rollout_rows WHERE shard_id = ?", (parent,)).fetchone()[0]
+    assert len(rows) == len(KEYS)
+    assert all(r["shard_id"] == child and r["grade"] == 0.0 and r["outcome"] == "graded" for r in rows)
+    assert raw_count == len(KEYS)
+    with st._connect() as conn:
+        raw_parents = conn.execute(
+            "SELECT grade, outcome, row_index FROM rollout_rows WHERE shard_id = ? ORDER BY row_index", (parent,)
+        ).fetchall()
+    assert [(r["grade"], r["outcome"], r["row_index"]) for r in raw_parents] == [
+        (0.0, "graded", i) for i in range(len(KEYS))
+    ]
 
 
 def test_infra_only_pack_stays_in_history_without_entering_production(tmp_path: Path) -> None:
