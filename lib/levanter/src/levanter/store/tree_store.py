@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 import numpy as np
-from haliax.jax_utils import is_jax_array_like
+from levanter.gradients import is_arrayish
 from jaxtyping import PyTree
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
@@ -41,7 +41,7 @@ def heuristic_is_leaf(x):
 
 def heuristic_is_leaf_batched(x):
     if isinstance(x, list):
-        return jnp.isscalar(x[0]) or is_jax_array_like(x[0])
+        return jnp.isscalar(x[0]) or is_arrayish(x[0])
     else:
         return False
 

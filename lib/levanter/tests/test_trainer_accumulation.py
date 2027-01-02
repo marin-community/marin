@@ -14,6 +14,7 @@ import pytest
 
 from levanter.tracker import NoopConfig
 from levanter.tracker.json_file import JsonFileTrackerConfig
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import TrainerState
 from levanter.utils.mesh import MeshConfig
@@ -45,7 +46,9 @@ def test_optimizer_precision_does_not_change_native_step_input_dtypes(tmp_path, 
     def signature(state):
         return [(value.shape, value.dtype, jax.typeof(value).weak_type) for value in jax.tree.leaves(state)]
 
-    with Trainer(config, optimizer, loss, add_default_hooks=False) as trainer:
+    with Trainer(
+        config, optimizer, loss, layout=NamedTrainingLayout.from_config(config), add_default_hooks=False
+    ) as trainer:
         state = TrainerState.init(optimizer, jnp.asarray(2.0), key=jax.random.key(0), mp=config.mp)
         expected = signature(state)
         first_loss = None
@@ -109,7 +112,7 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
         id="weighted-microbatches",
         train_batch_size=Batch.size,
         per_device_parallelism=1,
-        mesh=MeshConfig(axes={"data": 1, "model": 1, "replica": 1, "context": 1}),
+        mesh=MeshConfig(axes={"data": 1, "model": -1, "replica": 1, "context": 1}),
         tracker=JsonFileTrackerConfig(output_path=str(tmp_path)),
         require_accelerator=False,
         log_jaxprs=False,
@@ -121,7 +124,9 @@ def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
     squared_error = (initial - values) ** 2
     reference_loss = jnp.sum(squared_error * weights) / weights.sum()
     reference_update = initial - learning_rate * jnp.sum(2 * (initial - values) * weights) / weights.sum()
-    with Trainer(config, optimizer, loss, add_default_hooks=False) as trainer:
+    with Trainer(
+        config, optimizer, loss, layout=NamedTrainingLayout.from_config(config), add_default_hooks=False
+    ) as trainer:
         state = TrainerState.init(optimizer, initial, key=jax.random.key(0), mp=config.mp)
         info = trainer.train_step(state, batch)
     trainer.tracker.finish()
@@ -140,7 +145,7 @@ def test_unweighted_microbatches_keep_the_gradient_dtype():
         train_batch_size=Batch.size,
         per_device_parallelism=1,
         mp=jmp.get_policy(BF16_POLICY),
-        mesh=MeshConfig(axes={"data": 1, "model": 1, "replica": 1, "context": 1}),
+        mesh=MeshConfig(axes={"data": 1, "model": -1, "replica": 1, "context": 1}),
         tracker=NoopConfig(),
         require_accelerator=False,
         log_jaxprs=False,
@@ -151,7 +156,9 @@ def test_unweighted_microbatches_keep_the_gradient_dtype():
         squared_error = (model - batch) ** 2
         return squared_error.mean().scalar(), {"squared_error": squared_error.mean().scalar()}
 
-    trainer = Trainer(config, optax.sgd(0.1), loss, add_default_hooks=False)
+    trainer = Trainer(
+        config, optax.sgd(0.1), loss, layout=NamedTrainingLayout.from_config(config), add_default_hooks=False
+    )
     model = jnp.asarray(2.0, jnp.bfloat16)
     batch = hax.named(jnp.arange(Batch.size, dtype=jnp.bfloat16), Batch)
 
