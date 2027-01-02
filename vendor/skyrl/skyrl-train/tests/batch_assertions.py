@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 
@@ -16,6 +18,12 @@ WORKER_OMITTED_METRICS = {
     )
 } | {"policy/rollout_train_prob_diff_std"}
 
+ELAPSED_TIME_METRICS = (
+    "async/dispatch_wait_generation_seconds",
+    "async/dispatch_wait_window_seconds",
+    "environment/timing/attempt",
+)
+
 
 def assert_metric_parity(actual: dict, expected: dict, *, required: set[str], absent: set[str]):
     execution_prefixes = ("timing/", "perf/", "async/performance/", "system/")
@@ -25,4 +33,8 @@ def assert_metric_parity(actual: dict, expected: dict, *, required: set[str], ab
     for key in required:
         assert actual[key] == expected[key], (key, actual[key], expected[key])
     for key in actual_keys - required:
+        if key in ELAPSED_TIME_METRICS:
+            assert 0 <= actual[key] < math.inf, (key, actual[key])
+            assert 0 <= expected[key] < math.inf, (key, expected[key])
+            continue
         assert actual[key] == pytest.approx(expected[key], rel=1e-6, abs=1e-7, nan_ok=True), key

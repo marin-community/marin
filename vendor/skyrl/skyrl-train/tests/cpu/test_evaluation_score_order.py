@@ -25,7 +25,7 @@ from skyrl_train.batch_sampling import filter_trajectory_batch
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import write_tasks
 from skyrl_train.entrypoints.main_base import BasePPOExp
-from skyrl_train.evaluate import evaluate
+from skyrl_train.evaluate import evaluate, evaluate_step_wise
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_profile_config, resolve_evaluation_profiles
 from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
@@ -180,8 +180,15 @@ def test_evaluation_mean_survives_cancellation_and_completion_order(per_token):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("evaluate_fn", "projection_type"),
+    [(evaluate, WholeTaskProjection), (evaluate_step_wise, StepTaskProjection)],
+    ids=["whole", "step-wise"],
+)
 @pytest.mark.parametrize("dump_eval_results", [False, True], ids=["scores-only", "full-traces"])
-async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, dump_eval_results):
+async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(
+    tmp_path, dump_eval_results, evaluate_fn, projection_type
+):
     config = get_default_config()
     config.trainer.export_path = str(tmp_path)
     config.trainer.dump_eval_results = dump_eval_results
@@ -192,11 +199,12 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     row = task_input(lowered_task(task), metric_class="script", data_source="validation")
     identity = TaskEvaluationIdentity(strata=TaskStrata(family="math", source="fixture"))
     row = replace(
-        row, metadata=replace(row.metadata, evaluation_identity=identity, task_id=task.id, subset_id="math")
+        row,
+        metadata=replace(row.metadata, uid="row-1", evaluation_identity=identity, task_id=task.id, subset_id="math"),
     )
     loader = StatefulDataLoader([{"input": row}], collate_fn=list)
     tokenizer = SimpleNamespace(eos_token_id=2, decode=lambda _tokens: "answer")
-    projection = WholeTaskProjection(config.generator, tokenizer)
+    projection = projection_type(config.generator, tokenizer)
     response = TrainingRollout(
         task_id="validation-task",
         messages=({"role": "assistant", "content": "answer"},),
@@ -212,10 +220,10 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
         return projection.project([response], request)
 
     async with EvaluationPool(concurrency=1) as pool:
-        await evaluate(loader, SimpleNamespace(run=run), config, 0, tokenizer, evaluation_pool=pool)
+        await evaluate_fn(loader, SimpleNamespace(run=run), config, 0, tokenizer, evaluation_pool=pool)
         named_loader = StatefulDataLoader([{"input": row}], collate_fn=list)
         named_config = evaluation_profile_config(config, EvaluationProfile())
-        await evaluate(
+        await evaluate_fn(
             named_loader, SimpleNamespace(run=run), named_config, 0, tokenizer, val_set_name="named", evaluation_pool=pool
         )
 
@@ -225,6 +233,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     assert saved.strata == identity.strata
     assert saved.model == "test-policy"
     [answer] = saved.answers
+    assert answer.native_uid == row.metadata.uid
     assert answer.response_token_count == 1
     report = json.loads((tmp_path / "grader_report.json").read_text())
     assert set(report["evaluation"]) == {"0", "named/0"}
@@ -241,6 +250,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     trace, named = traces
     assert (trace.evaluation, named.evaluation) == ("eval/", "eval/named/")
     assert trace.task_id == named.task_id == task.id
+    assert trace.native_uid == named.native_uid == row.metadata.uid
     assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
     assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
     assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
