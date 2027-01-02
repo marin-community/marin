@@ -17,7 +17,7 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.sft.launcher import PreparedData
+from experiments.sft.prepared_data import PreparedData
 
 SFT_MIX_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
 

@@ -7,7 +7,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, hf_download, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # Bucket name to HuggingFace dataset shard suffix. The repo uses 2eX notation (powers of two).
 _LONGMINO_BUCKET_DESCS: dict[str, str] = {

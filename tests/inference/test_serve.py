@@ -588,11 +588,14 @@ def test_speculative_model_uses_resolved_uri_in_vllm_launch(monkeypatch):
     }
 
 
-def test_checkout_free_setup_script_pins_marin_core_with_extras():
-    # The worker install folds the requested extras and the launching CLI's exact version
-    # (for cloudpickle compat) into the pip spec; vLLM stays out — it comes from uvx.
-    script = _checkout_free_setup_script("0.2.44", ("tpu",))
-    assert "marin-core[tpu]==0.2.44" in script
+@pytest.mark.parametrize(
+    ("backend", "requirement"),
+    [("vllm", "marin-core[tpu]==0.2.44"), ("levanter", "marin-core[tpu,serve]==0.2.44")],
+)
+def test_checkout_free_setup_script_pins_marin_core_with_extras(backend, requirement):
+    plan = _plan(backend=backend, in_checkout=False)
+    script = _checkout_free_setup_script("0.2.44", plan.worker_extras)
+    assert requirement in script
     assert "vllm" not in script
 
 
@@ -916,9 +919,8 @@ def _plan(**overrides):
         ({"in_checkout": False}, VllmEngineConfig, ("tpu",)),
         # CUDA vLLM is provisioned by uvx, so the GPU worker venv needs no accelerator extra.
         ({"gpu": "H100x8"}, VllmEngineConfig, ()),
-        # Levanter computes in the worker venv, so that venv carries the accelerator's JAX itself.
-        ({"backend": "levanter"}, LevanterEngineConfig, ("tpu",)),
-        ({"backend": "levanter", "gpu": "H100x8"}, LevanterEngineConfig, ("gpu",)),
+        ({"backend": "levanter"}, LevanterEngineConfig, ("tpu", "serve")),
+        ({"backend": "levanter", "gpu": "H100x8"}, LevanterEngineConfig, ("gpu", "serve")),
     ],
 )
 def test_resolve_serving_plan_picks_the_worker_extras_the_backend_needs(overrides, backend_type, worker_extras):
