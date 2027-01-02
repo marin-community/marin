@@ -1328,6 +1328,92 @@ def test_daytona_output_collection_uses_its_own_deadline(collection_timeout: flo
     asyncio.run(scenario())
 
 
+class _OutputWritingProcess(LocalProcess):
+    def __init__(self, stdout: bytes = b"out", stderr: bytes = b"err") -> None:
+        super().__init__()
+        self._stdout = stdout
+        self._stderr = stderr
+
+    async def exec(self, command, cwd=None, env=None, timeout=None):
+        if env is not None:
+            match = re.search(r"(/[^\s'\"]+/command\.sh)", command)
+            assert match is not None
+            prefix = Path(match.group(1)).parent
+            (prefix / "out").write_bytes(self._stdout)
+            (prefix / "err").write_bytes(self._stderr)
+            return SimpleNamespace(exit_code=0, result="")
+        return await super().exec(command, cwd=cwd, env=env, timeout=timeout)
+
+
+def test_daytona_output_collection_retries_stalled_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daytona_machine, "OUTPUT_COLLECTION_ATTEMPT_TIMEOUT", 0.05)
+
+    class StallingFiles(LocalFiles):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def download_file(self, source: str) -> bytes:
+            self.calls += 1
+            if self.calls <= 2:
+                await asyncio.sleep(1.0)
+            return await super().download_file(source)
+
+    async def scenario():
+        client = LocalDaytona()
+        client.sandbox.process = _OutputWritingProcess()
+        files = StallingFiles()
+        client.sandbox.fs = files
+        machine = DaytonaMachine(
+            client.sandbox,
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path)),
+            AsyncExitStack(),
+            output_collection_timeout=5.0,
+        )
+        try:
+            result = await machine.run(Command(("printf", "out")))
+            assert (result.stdout, result.stderr) == (b"out", b"err")
+            assert files.calls == 4
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_daytona_output_collection_does_not_retry_non_transient_error(tmp_path: Path) -> None:
+    class FailingFiles(LocalFiles):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def download_file(self, source: str) -> bytes:
+            self.calls += 1
+            raise DaytonaValidationError("bad path", status_code=400)
+
+    async def scenario():
+        async def refresh_data(**_kwargs):
+            return None
+
+        client = LocalDaytona()
+        client.sandbox.process = _OutputWritingProcess(stdout=b"out", stderr=b"")
+        client.sandbox.refresh_data = refresh_data
+        files = FailingFiles()
+        client.sandbox.fs = files
+        machine = DaytonaMachine(
+            client.sandbox,
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path)),
+            AsyncExitStack(),
+            output_collection_timeout=5.0,
+        )
+        try:
+            with pytest.raises(ConnectionError) as caught:
+                await machine.run(Command(("printf", "out")))
+            assert isinstance(caught.value.__cause__, DaytonaValidationError)
+            assert files.calls == 1
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("oversized", [False, True])
 def test_daytona_output_capture_preserves_provider_startup_failure(tmp_path: Path, oversized: bool) -> None:
     diagnostic = "Provider rejected the command before opening its output files"

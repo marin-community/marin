@@ -90,7 +90,8 @@ from shellbox.transfer import upload_resource_archive
 
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
-DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
+DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 300
+OUTPUT_COLLECTION_ATTEMPT_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
@@ -539,9 +540,12 @@ class DaytonaMachine(ProcessMachine):
         self._lost = self._lost or failure
         await self._close_owned()
 
-    async def _control(self, script: str):
+    async def _control(self, script: str, *, attempt_timeout: float | None = None):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
-        return await retry_transient(lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD))
+        return await retry_transient(
+            lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD),
+            attempt_timeout=attempt_timeout,
+        )
 
     async def _require_user_switch(self) -> None:
         if self._user_switch_checked:
@@ -615,7 +619,7 @@ class DaytonaMachine(ProcessMachine):
     async def _command_result(self, exit_code: int, stdout_path: str, stderr_path: str, limit: int) -> Result:
         # Measure and cap both streams in a single provider round trip. The files
         # stay under the command directory until its normal cleanup.
-        count = await self._control(
+        measure_script = (
             "measure_and_cap() { "
             'size=$(wc -c < "$1") || return; '
             'if [ "$size" -gt "$2" ] && [ "$2" -gt 0 ]; then '
@@ -625,6 +629,7 @@ class DaytonaMachine(ProcessMachine):
             f"err=$(measure_and_cap {shlex.quote(stderr_path)} {limit}) && "
             f'printf \'{COUNT_PREFIX}%s %s\\n\' "$out" "$err"'
         )
+        count = await self._control(measure_script, attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT)
         if count.exit_code:
             raise CommandOutputLost(f"Failed to measure command output: {count.result}")
         match = re.search(rf"(?m)^{COUNT_PREFIX}([0-9]+) ([0-9]+)$", count.result)
@@ -649,7 +654,10 @@ class DaytonaMachine(ProcessMachine):
         if not size or not limit:
             return b"", truncated
         source = f"{path}{CLIPPED_OUTPUT_SUFFIX}" if truncated else path
-        data = await retry_transient(lambda: self.sandbox.fs.download_file(source))
+        data = await retry_transient(
+            lambda: self.sandbox.fs.download_file(source),
+            attempt_timeout=OUTPUT_COLLECTION_ATTEMPT_TIMEOUT,
+        )
         assert isinstance(data, bytes)
         return data, truncated
 
