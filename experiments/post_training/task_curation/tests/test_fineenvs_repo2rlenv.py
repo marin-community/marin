@@ -95,12 +95,9 @@ def test_a_release_task_directory_lowers_onto_a_shared_base_with_a_setup_overlay
 
 
 def test_the_overlay_fixture_archive_uses_a_zip_safe_timestamp():
-    for archive in (
-        fineenvs_repo2rlenv._fixture_archive({"fixture.txt": FixtureFile(b"fixture\n", 0o644, None)}),
-        harbor_cohorts._fixture_archive({"fixture.txt": FixtureFile(b"fixture\n", 0o644, None)}),
-    ):
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
-            assert package.getmember("fixture.txt").mtime == harbor_cohorts.FIXTURE_MTIME == 946684800
+    archive = harbor_cohorts._fixture_archive({"fixture.txt": FixtureFile(b"fixture\n", 0o644, None)})
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+        assert package.getmember("fixture.txt").mtime == harbor_cohorts.FIXTURE_MTIME == 946684800
 
 
 @pytest.mark.parametrize("release", RELEASES, ids=lambda release: release.dataset)
@@ -161,16 +158,14 @@ def test_repaired_mixed_releases_record_per_item_evidence_and_the_exception_deci
         source.require_license()
 
 
-def test_the_p1_releases_declare_canonical_rlvr_training_sources_and_pins():
+def test_p1_releases_project_to_the_canonical_rlvr_source_type():
     sources = {source.info.id: source for source in fineenvs_repo2rlenv.sources()}
     assert P1_IDS <= set(sources)
     for source_id in P1_IDS:
         source = sources[source_id]
-        assert source.config.intended_use is IntendedUse.TRAIN
-        assert "rlvr" in source.info.tags and "harbor" in source.info.tags
-        assert source.info.license_receipt is not None
-        assert source.info.license_receipt.revision == source.config.source.revision
-        assert len(source.config.source.revision) == 40
+        assert source.declaration.type == "RLVR", source_id
+        assert source.declaration.status == "Available", source_id
+        source.require_license()
 
 
 def test_a_repo2rlenv_egress_guard_keeps_host_pins_as_environment_setup(monkeypatch):

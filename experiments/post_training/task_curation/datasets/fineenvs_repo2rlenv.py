@@ -14,20 +14,19 @@ collapse onto the few base images they build from.
 Three releases publish ``license: apache-2.0``. ``repo2rlenv-dataarc`` and
 ``repo2rlenv-endless-terminals`` publish ``license: other`` over a mixed-source
 ``LICENSES.md`` that keeps every upstream source's terms; their receipts quote that
-document, so Atlas's ``license_check`` decides whether the release is admissible. The P1
-releases verify every upstream repository's license at its per-task pin and record the
-repaired per-item evidence plus the 2026-12-29 mixed-source decision. Separate verifier
+document, so Atlas's ``license_check`` decides whether the release is admissible. The
+pr-runtime, programgen, r2e, r2e-gym and scaler releases verify every upstream repository's
+license at its per-task pin and record the repaired per-item evidence plus the 2026-12-29
+mixed-source decision. Separate verifier
 Dockerfiles route through the same pinned-base overlay lowering as the learner package;
 pr-runtime's Compose egress guard keeps its host pins as environment setup, programgen's
 Compose hardening drops the two flags the importer cannot represent, and any unresolvable
 image reference rejects only its own row.
 """
 
-import base64
-import io
-import tarfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -45,23 +44,15 @@ from finestore.rl.licenses import (
     LicenseReceipt,
 )
 from finestore.rl.status_taxonomy import DataRestriction
-from shellbox.image import InlineFile, TaskResource
-from shellbox.machine import NetworkPolicy
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import JobSettings
-from taskcompendium.importers.harbor.sources import pinner
-from taskcompendium.models import EnvironmentRequirements, GraderMachine, TaskSpec
+from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
-from experiments.post_training.task_curation.calibforge_fixtures import write_tar_gz
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import prepare_repo2rlenv_package
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
-    FIXTURE_MTIME,
-    NORMALIZED_CPUS,
-    NORMALIZED_MEMORY_MB,
-    NORMALIZED_STORAGE_MB,
     REGISTRY_HOSTS,
     OverlayFallback,
     SetupCommandPlacement,
@@ -69,11 +60,7 @@ from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     convert_package_with_shared_bases,
 )
 from experiments.post_training.task_curation.environment_fidelity import (
-    SETUP_NETWORK_RE,
-    SETUP_ROOT,
     EnvironmentLoweringError,
-    FixtureFile,
-    PackageOverlay,
     compile_package_environment,
 )
 from experiments.post_training.task_curation.harbor_packages import extract_package, package_rows
@@ -89,10 +76,19 @@ VERIFIER_OVERLAY_ARCHIVE = "harbor-verifier-fixtures.tar.gz"
 VERIFIER_OVERLAY_SCRIPT = "harbor-verifier-setup.sh"
 MIXED_SOURCE_WHO = "atlas-rulings: davinci-dev-mixed-per-item-20261229"
 MIXED_SOURCE_WHEN = "2026-12-29T00:00:00+00:00"
+HARBOR_FEATURE_REASON = "harbor_feature"
 MIXED_SOURCE_QUOTE = (
     "This is a mixed-source research collection. Repository files and attributed source material "
     "retain their original licenses; this release does not relicense them."
 )
+
+
+class PrepareKind(StrEnum):
+    """How a release's package is prepared before shared-base lowering."""
+
+    PLAIN = "plain"
+    REPO2RLENV_GUARD = "repo2rlenv_guard"
+    PROGRAMGEN = "programgen"
 
 
 @dataclass(frozen=True)
@@ -126,7 +122,7 @@ class Repo2RlEnvRelease:
     unidentified_third_party_terms: bool | None = None
     model_generated_outputs: bool = False
     notes: str = ""
-    prepare_kind: str = "plain"
+    prepare_kind: PrepareKind = PrepareKind.PLAIN
     separate_verifier: bool = False
 
     @property
@@ -1068,7 +1064,7 @@ def _task_license_evidence(
     )
 
 
-def _upstream_license_evidence(rows: tuple[tuple[str, str, str, str, ...], ...]) -> tuple[ReleaseLicenseEvidence, ...]:
+def _upstream_license_evidence(rows: tuple[tuple[str, ...], ...]) -> tuple[ReleaseLicenseEvidence, ...]:
     return tuple(
         ReleaseLicenseEvidence(
             url=url,
@@ -1170,7 +1166,7 @@ RELEASES = (
             "the published fix or hidden tests. Task issue text was synthesized with Claude Sonnet 4.6 from "
             "the cited public PRs; the release card grants Apache-2.0."
         ),
-        prepare_kind="repo2rlenv_guard",
+        prepare_kind=PrepareKind.REPO2RLENV_GUARD,
     ),
     Repo2RlEnvRelease(
         dataset="FineEnvs/repo2rlenv-programgen",
@@ -1257,7 +1253,7 @@ RELEASES = (
             "test suite. Task identities are distinct from the existing SWE cohorts; 99 upstream "
             "libraries overlap only at repository provenance with existing repo-derived SWE sources."
         ),
-        prepare_kind="programgen",
+        prepare_kind=PrepareKind.PROGRAMGEN,
         separate_verifier=True,
     ),
     Repo2RlEnvRelease(
@@ -1468,77 +1464,6 @@ def license_receipt(release: Repo2RlEnvRelease) -> LicenseReceipt:
     )
 
 
-def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
-    """Pack overlay fixture files into a reproducible gzipped tar."""
-
-    def fill(archive: tarfile.TarFile) -> None:
-        for name in sorted(files):
-            fixture = files[name]
-            info = tarfile.TarInfo(name)
-            info.mode = fixture.mode
-            info.mtime = FIXTURE_MTIME
-            if fixture.path is not None:
-                info.size = fixture.path.stat().st_size
-                with fixture.path.open("rb") as content:
-                    archive.addfile(info, content)
-            else:
-                info.size = len(fixture.content)
-                archive.addfile(info, io.BytesIO(fixture.content))
-
-    return write_tar_gz(fill)
-
-
-def _normalized(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
-    return requirements.model_copy(
-        update={
-            "cpus": NORMALIZED_CPUS,
-            "memory_mb": NORMALIZED_MEMORY_MB,
-            "storage_mb": NORMALIZED_STORAGE_MB,
-        }
-    )
-
-
-def _overlay_verifier_resources(
-    requirements: EnvironmentRequirements,
-    overlay: PackageOverlay,
-) -> tuple[EnvironmentRequirements, tuple[TaskResource, TaskResource]]:
-    reference = overlay.base_reference
-    pinned = pinner({reference: harbor_cohorts.image_digest(reference)})(reference)
-    setup_command = f"sh {SETUP_ROOT}/{VERIFIER_OVERLAY_SCRIPT}"
-    needs_network = (
-        overlay.needs_network
-        or any(SETUP_NETWORK_RE.search(command) for command in requirements.setup_commands)
-        or "HF_HUB_OFFLINE=0" in overlay.setup_script
-    )
-    network_update: dict[str, object] = {}
-    if needs_network and requirements.network is NetworkPolicy.DENY:
-        network_update = {"network": NetworkPolicy.ALLOW, "offline_after_setup": True}
-    archive_resource = TaskResource(
-        path=f"{SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_ARCHIVE}",
-        source=InlineFile(content_base64=base64.b64encode(_fixture_archive(overlay.fixture_files)).decode("ascii")),
-        mode="0644",
-    )
-    script_resource = TaskResource(
-        path=f"{SETUP_ROOT.lstrip('/')}/{VERIFIER_OVERLAY_SCRIPT}",
-        source=InlineFile(content_base64=base64.b64encode(overlay.setup_script.encode()).decode("ascii")),
-        mode="0644",
-    )
-    environment = _normalized(requirements).model_copy(
-        update={
-            "docker_image": pinned,
-            "docker_build": None,
-            "working_directory": requirements.working_directory or overlay.workdir,
-            "setup_commands": (setup_command, *requirements.setup_commands),
-            "environment_variables": {**overlay.environment_variables, **requirements.environment_variables},
-            "execution_user": (
-                overlay.execution_user if overlay.execution_user is not None else requirements.execution_user
-            ),
-            **network_update,
-        }
-    )
-    return environment, (archive_resource, script_resource)
-
-
 def _overlay_verifier(task: TaskSpec, tests_dir: Path) -> TaskSpec | ImportRejection:
     """Lower a separate verifier Dockerfile onto its pin plus a verifier setup overlay."""
     grader = task.grader
@@ -1554,7 +1479,12 @@ def _overlay_verifier(task: TaskSpec, tests_dir: Path) -> TaskSpec | ImportRejec
             archive_name=VERIFIER_OVERLAY_ARCHIVE,
             script_name=VERIFIER_OVERLAY_SCRIPT,
         )
-        environment, resources = _overlay_verifier_resources(requirements, overlay)
+        environment, resources = harbor_cohorts.overlay_environment(
+            requirements,
+            overlay,
+            archive_name=VERIFIER_OVERLAY_ARCHIVE,
+            script_name=VERIFIER_OVERLAY_SCRIPT,
+        )
         reserved = {
             resource.path
             for resource in (
@@ -1569,7 +1499,7 @@ def _overlay_verifier(task: TaskSpec, tests_dir: Path) -> TaskSpec | ImportRejec
     except EnvironmentLoweringError as error:
         return ImportRejection(
             kind=ImportFailureKind.UNSUPPORTED,
-            reason="harbor_feature",
+            reason=HARBOR_FEATURE_REASON,
             detail=f"verifier_environment_overlay:{error}",
         )
     new_placement = placement.model_copy(update={"environment": environment})
@@ -1636,7 +1566,9 @@ def convert_release_package(
             try:
                 setup_timeout = prepare(directory) if prepare is not None else None
             except UnsupportedHarborFeature as error:
-                return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
+                return ImportRejection(
+                    kind=ImportFailureKind.UNSUPPORTED, reason=HARBOR_FEATURE_REASON, detail=error.reason
+                )
             task = _lower_directory_package(
                 directory,
                 row,
@@ -1661,13 +1593,13 @@ def convert_release_package(
 
 
 def _release(release: Repo2RlEnvRelease) -> RlDataSource[CurationRecipe]:
-    if release.prepare_kind == "plain" and not release.separate_verifier:
+    if release.prepare_kind is PrepareKind.PLAIN and not release.separate_verifier:
         convert: Callable[..., TaskSpec | ImportRejection] = convert_package_with_shared_bases
     else:
         prepare = {
-            "plain": None,
-            "repo2rlenv_guard": prepare_repo2rlenv_package,
-            "programgen": prepare_programgen_package,
+            PrepareKind.PLAIN: None,
+            PrepareKind.REPO2RLENV_GUARD: prepare_repo2rlenv_package,
+            PrepareKind.PROGRAMGEN: prepare_programgen_package,
         }[release.prepare_kind]
         convert = partial(convert_release_package, prepare=prepare, separate_verifier=release.separate_verifier)
     notes = release.notes or (
