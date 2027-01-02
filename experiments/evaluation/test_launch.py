@@ -24,6 +24,7 @@ from evalrecords.records import (
 )
 from fray.types import JobTags
 from iris.client.client import IrisClient
+from iris.client.workload_codec import job_status_from_proto
 from iris.cluster.client import remote_client
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import controller_pb2, job_pb2
@@ -220,10 +221,10 @@ def test_coreweave_launch_without_static_storage_credentials_succeeds(tmp_path, 
     ids=["succeeded", "failed-record", "no-record"],
 )
 def test_waiting_launch_exits_nonzero_unless_every_evaluation_succeeds(tmp_path, monkeypatch, status, exit_code):
-    job = SimpleNamespace(
-        job_id="/test/eval",
-        wait=lambda **_kwargs: SimpleNamespace(state=job_pb2.JOB_STATE_FAILED, error="peer rejected the handoff"),
+    final_status = job_status_from_proto(
+        job_pb2.JobStatus(job_id="/test/eval", state=job_pb2.JOB_STATE_FAILED, error="peer rejected the handoff")
     )
+    job = SimpleNamespace(job_id="/test/eval", wait=lambda **_kwargs: final_status)
 
     def launch(batch, _client):
         if status is not None:

@@ -765,9 +765,11 @@ class EvalRunRecord(BaseModel):
     """The full account of one eval run, serialized to ``record.json``.
 
     ``metrics`` is ``{task: {metric: value}}`` as produced by the evaluator's typed result reader; it
-    is empty when the run did not reach the metric-reading stage. The ``evaluation`` field serializes as
-    ``eval`` (a reserved-looking but unambiguous JSON key); use ``model_dump(mode="json",
-    by_alias=True)`` or ``model_dump_json(by_alias=True)`` to produce it.
+    is empty when the run did not reach the metric-reading stage. A curated run's record keeps
+    ``metrics`` and ``canonical_metrics`` empty, and ``coverage`` too unless policy finalization
+    measured it; ``rollout_results.score_curated_record`` derives them from the run's archive. The
+    ``evaluation`` field serializes as ``eval`` (a reserved-looking but unambiguous JSON key); use
+    ``model_dump(mode="json", by_alias=True)`` or ``model_dump_json(by_alias=True)`` to produce it.
     """
 
     model_config = ConfigDict(frozen=True, populate_by_name=True)

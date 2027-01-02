@@ -41,7 +41,6 @@ from evalrecords.rollout_results import score_curated_record
 from fray.client import JobHandle
 from fray.types import JobTags
 from iris.client.client import Job, iris_ctx
-from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 from rigging.secrets import SecretSpec, get_secret
@@ -877,9 +876,9 @@ def wait_and_report(batches: list[SubmittedEvaluationBatch]) -> bool:
             except Exception as error:
                 complete = False
                 print(f"{evaluation.run_id}  [no record]  {batch.model_name} / {evaluation.eval_name}")
-                print(f"  job {batch.job.job_id}: {job_state_friendly(status.state)}")
-                if status.error:
-                    print(f"  error: {status.error}")
+                print(f"  job {batch.job.job_id}: {status.state}")
+                if status.error_message:
+                    print(f"  error: {status.error_message}")
                 print(f"  record {path} is unreadable: {type(error).__name__}: {error}")
                 continue
             print_record(record)
