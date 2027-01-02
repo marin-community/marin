@@ -93,14 +93,12 @@ class KueueProvisioningSpec(BaseModel):
         return value
 
 
-# Egress addresses of the marin-side controllers that federate into every CoreWeave cluster
-# (reserved as iris-marin-fed-egress / iris-marin-dev-fed-egress in project hai-gcp-models).
-# The federation ingress admits only these; the set is the same for every CW cluster. Modeled
-# as a plain input with these constants for now rather than as a GCP address reservation that
-# the GCP arm looks up (that consolidation is deferred). Mirrors FEDERATION_ALLOW_SOURCES in
-# lib/iris/scripts/install_cw_network.py — keep the two in sync until that script's own copy is
-# deleted (see README.md's "Future work").
-MARIN_FEDERATION_EGRESS_SOURCES = ["34.27.183.11", "35.254.13.19"]
+# CoreWeave control-plane public egress CIDRs for the `marin` Iris hub controller
+# that federates into remote CoreWeave spoke clusters. Clusters co-located with the
+# hub (e.g. cw-us-east-02a) override `IngressSpec.federation_allow_sources` to also
+# admit cluster-internal `10.0.0.0/8`. Mirrors `FEDERATION_ALLOW_SOURCES` in
+# `lib/iris/scripts/install_cw_network.py`.
+MARIN_FEDERATION_EGRESS_SOURCES = ["192.112.160.0/20", "166.19.0.0/16"]
 CLOUDFLARE_OA_DEV_ZONE_ID = "169959d6aafcbfd77764b8efafa3a509"
 
 
@@ -115,8 +113,8 @@ class IngressSpec(BaseModel):
     # staging to avoid Let's Encrypt rate limits while DNS/allowlist are shaken out; flip to
     # prod here once that cert validates (matches the script's --cluster-issuer flag).
     active_cluster_issuer: str = DEFAULT_CLUSTER_ISSUER
-    # Sources allowed through the federation ingress ipAllowList. A Pulumi input to the
-    # (deferred) federation-ingress component; constant default covers every CW cluster.
+    # Sources allowed through the federation ingress ipAllowList. Defaults to the CoreWeave
+    # control-plane egress CIDRs; clusters co-located with the hub override this to include 10.0.0.0/8.
     federation_allow_sources: list[str] = Field(default_factory=lambda: list(MARIN_FEDERATION_EGRESS_SOURCES))
 
 
