@@ -27,7 +27,8 @@ from haliax import Axis
 from haliax.partitioning import ResourceMapping
 
 from levanter.checkpoint import discover_latest_checkpoint, load_checkpoint, resolve_checkpoint
-from levanter.compat.hf_checkpoints import HFCompatConfig, RepoRef
+from levanter.compat.hf_checkpoints import HFCompatConfig
+from levanter.compat.hf_config import RepoRef
 from levanter.model_cache import resolve_cached_model_path
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.utils.jax_utils import use_cpu_device
