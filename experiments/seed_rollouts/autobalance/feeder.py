@@ -17,6 +17,7 @@ from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -58,6 +59,7 @@ from experiments.seed_rollouts.agentic.queue_runner import (
     SANDBOX_ACCOUNTS_BY_SOURCE,
     SourcePin,
     TrialScheduling,
+    canonical_claim_order,
     covered_queue_shards,
     read_matrix_source_priority,
     sandbox_demand_path,
@@ -72,6 +74,7 @@ from experiments.seed_rollouts.agentic.runner import (
     TOGETHER_JUDGE_HOST,
     sandbox_claimant_id,
 )
+from experiments.seed_rollouts.agentic.sandbox_admission import SandboxBudget, SizedShardWindow, price_window
 from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
     RECOVERY_KV_LIMIT,
@@ -118,7 +121,9 @@ FLEET_FILE = "fleet.json"
 CONTROLLER_OWNER_FILE = "controller-owner.json"
 CONTROLLER_LOCK_FILE = "controller.json"
 ADMISSION_LOCK_FILE = "admission.json"
+TASK_SIZE_ADMISSION_FILE = "task-sized-admission-v1.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
+STANDARD_BUDGET = SandboxBudget(PROFILE.cpu, PROFILE.memory_gib, PROFILE.disk_gib)
 REFILL_HOURS = 3
 HUBLOT_REFILL_HOURS = 2
 HUBLOT_REFILL_BATCH_KEYS = 4096
@@ -550,6 +555,37 @@ def rl_headroom(capacity: DaytonaCapacity) -> int:
             (RL_PROJECT_CPU_LIMIT - project_cpu) // PROFILE.cpu,
         ),
     )
+
+
+def resource_headroom(account: Account, capacity: DaytonaCapacity) -> SandboxBudget:
+    """Return the existing account limits without rounding them down to standard sandboxes."""
+    cpu = capacity.resources["cpu"]["available"]
+    if account is Account.RL:
+        billed = sum(allocation.cpu for allocation in capacity.charged.values())
+        cpu = min(cpu, capacity.resources["cpu"]["remaining"] - RL_R13_CPU_RESERVE, RL_PROJECT_CPU_LIMIT - billed)
+    return SandboxBudget(
+        cpu, capacity.resources["memory_gib"]["available"], capacity.resources["disk_gib"]["available"]
+    ).nonnegative()
+
+
+def pending_resource_demand(
+    counts: Mapping[str, int], costs: Mapping[str, SandboxBudget], capacity: DaytonaCapacity
+) -> SandboxBudget:
+    """Reserve unobserved starts, crediting a sized claimant by the resources Daytona bills."""
+    pending = SandboxBudget()
+    for claimant, count in counts.items():
+        cost = costs.get(claimant)
+        if cost is None:
+            pending += STANDARD_BUDGET * max(0, count - capacity.charged_sandboxes.get(claimant, 0))
+            continue
+        billed = capacity.charged.get(claimant)
+        credit = SandboxBudget(billed.cpu, billed.memory_gib, billed.disk_gib) if billed else SandboxBudget()
+        pending += (cost - credit).nonnegative()
+    return pending
+
+
+def standard_slots(budget: SandboxBudget) -> int:
+    return int(min(budget.cpu / PROFILE.cpu, budget.memory_gib / PROFILE.memory_gib, budget.disk_gib / PROFILE.disk_gib))
 
 
 def r13_drain_requested(client: IrisClient, shared: StoragePath, cluster: str, *, dry_run: bool) -> bool:
@@ -1327,6 +1363,7 @@ def reconcile_queues(
     claim_executor: Executor | None = None,
     held_sources: frozenset[str] = frozenset(),
     queue_readers: dict[tuple[str, str], TeacherQueue] | None = None,
+    ready_by_queue: dict[str, list[QueueEntry]] | None = None,
 ) -> dict[str, QueueRunway]:
     """Read approved queue runway and publish a pending manifest when work runs low."""
     feeder = config["feeder"]
@@ -1341,6 +1378,7 @@ def reconcile_queues(
     completion_snapshots: dict[str, set[str]] = {}
     if queue_readers is None:
         queue_readers = {}
+    preferred, _ = read_matrix_source_priority(feeder["out_root"]) if ready_by_queue is not None else ((), ())
     for queue_key, assignments in queue_routes.items():
         route = assignments[0]
         teacher = route.teacher
@@ -1363,6 +1401,7 @@ def reconcile_queues(
             queue = queue_readers[identity] = current
         covered = covered_queue_shards(queue, coverage, route.cluster)
         snapshot_path = None
+        snapshot = {}
         canonical_shards: set[str] = set()
         if canonical_base:
             snapshot_path, snapshot = read_hublot_shard_snapshot(config, queue)
@@ -1404,6 +1443,21 @@ def reconcile_queues(
         )
         accepted = set(sources)
 
+        def capture_ready(entries: list[QueueEntry], *, current_snapshot: dict, key=queue_key) -> None:
+            if ready_by_queue is not None:
+                partial_shards = set(current_snapshot.get("partial_shards", ()))
+                order = canonical_claim_order(list(current_snapshot.get("shards", ())), partial_shards)
+                ready_by_queue[key] = sorted(
+                    entries,
+                    key=lambda ready: (
+                        ready.row["source"] not in preferred,
+                        order.get(
+                            ready.shard_id,
+                            len(order) if ready.row.get("hublot_state") == "partial" else 2 * len(order) + 1,
+                        ),
+                    ),
+                )
+
         def eligible(
             row: QueueEntry,
             valid_sources=accepted,
@@ -1424,7 +1478,10 @@ def reconcile_queues(
             )
 
         queue_report = queue.report(
-            eligible=eligible, completion_snapshots=completion_snapshots, claim_executor=claim_executor
+            eligible=eligible,
+            completion_snapshots=completion_snapshots,
+            claim_executor=claim_executor,
+            on_ready=partial(capture_ready, current_snapshot=snapshot) if ready_by_queue is not None else None,
         )
         rate = rates.get(queue.teacher)
         total_unclaimed = queue_report.unclaimed_tasks + sum(
@@ -1447,7 +1504,10 @@ def reconcile_queues(
                 sources = tuple(dict.fromkeys((*snapshot.get("sources", ()), *sources, *next_sources)))
                 accepted.update(sources)
                 queue_report = queue.report(
-                    eligible=eligible, completion_snapshots=completion_snapshots, claim_executor=claim_executor
+                    eligible=eligible,
+                    completion_snapshots=completion_snapshots,
+                    claim_executor=claim_executor,
+                    on_ready=partial(capture_ready, current_snapshot=snapshot) if ready_by_queue is not None else None,
                 )
         refill = next_refill(backlog, set(published), total_unclaimed, rate)
         if refill is not None and can_publish:
@@ -1468,7 +1528,10 @@ def reconcile_queues(
                 accepted.add(refill.source)
                 sources = tuple(dict.fromkeys((*sources, refill.source)))
                 queue_report = queue.report(
-                    eligible=eligible, completion_snapshots=completion_snapshots, claim_executor=claim_executor
+                    eligible=eligible,
+                    completion_snapshots=completion_snapshots,
+                    claim_executor=claim_executor,
+                    on_ready=partial(capture_ready, current_snapshot=snapshot) if ready_by_queue is not None else None,
                 )
             record(directory, "actions", publish, dry_run=dry_run)
         hours = queue_report.unclaimed_tasks / rate if rate else None
@@ -1526,6 +1589,8 @@ def run_pass(
     r13_draining = rl_enabled and r13_drain_requested(client, shared, cluster, dry_run=dry_run)
     rl_closed = not rl_enabled or r13_draining or (shared / HANDOFF_RL_FILE).exists()
     eligible = tuple(account for account in accounts if account is not Account.RL or not rl_closed)
+    size_starts = (shared / TASK_SIZE_ADMISSION_FILE).exists() and shard_limit is None
+    ready_by_queue: dict[str, list[QueueEntry]] | None = {} if size_starts else None
     discard_root = directory / "offline-discards"
     accept_observed_egress = feeder.get("accept_observed_egress", False)
     discards = DiscardSummary({}, Counter(), {}) if accept_observed_egress else offline_discards(log, now, discard_root)
@@ -1558,6 +1623,7 @@ def run_pass(
             claim_executor=claim_executor,
             held_sources=held_sources,
             queue_readers=queue_readers,
+            ready_by_queue=ready_by_queue,
         )
     resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
     route_queues: dict[Route, str] = {}
@@ -1597,9 +1663,24 @@ def run_pass(
     demand = claimant_demand(regional_streams, widths, out_root)
     reserved = Counter({account: sum(slots.values()) for account, slots in demand.items()})
     claimants = {account: demand.get(account, {}) for account in accounts}
+    price_tiers: dict[Account, dict[str, list[dict[str, float]]]] = {account: {} for account in accounts}
+    local_costs: dict[Account, dict[str, SandboxBudget]] = {account: {} for account in accounts}
+    scoped_shards: dict[Account, dict[str, list[tuple[str, str]]]] = {account: {} for account in accounts}
+    for account, counts in claimants.items():
+        previous_prices = previous_reservation.get("price_tiers", {}).get(account, {})
+        previous_shards = previous_reservation.get("scoped_shards", {}).get(account, {})
+        for claimant, count in counts.items():
+            if tiers := previous_prices.get(claimant):
+                price_tiers[account][claimant] = tiers
+                local_costs[account][claimant] = SandboxBudget(**tiers[min(count, len(tiers) - 1)])
+                scoped_shards[account][claimant] = previous_shards.get(claimant, [])
     peers = CLUSTER_REGIONS.keys() if dry_run else CLUSTER_REGIONS.keys() - {cluster}
     all_claimants = {account: slots.copy() for account, slots in claimants.items()}
+    all_costs = {account: costs.copy() for account, costs in local_costs.items()}
     total_reserved = reserved.copy()
+    offered: set[tuple[str, str]] = {
+        (root, shard) for rows in scoped_shards.values() for pairs in rows.values() for root, shard in pairs
+    }
     for peer in peers:
         snapshot = read_shared_snapshot(reservation_path.parent / f"{peer}.json")
         if snapshot is None:
@@ -1616,6 +1697,16 @@ def run_pass(
                 total_reserved[account] += snapshot["slots"].get(account, 0)
             if account in all_claimants:
                 all_claimants[account].update(peer_claimants)
+                for claimant, pairs in snapshot.get("scoped_shards", {}).get(account, {}).items():
+                    if claimant in peer_claimants:
+                        offered.update((root, shard) for root, shard in pairs)
+                all_costs[account].update(
+                    {
+                        claimant: SandboxBudget(**cost)
+                        for claimant, cost in snapshot.get("sized_demand", {}).get(account, {}).items()
+                        if claimant in peer_claimants
+                    }
+                )
     credited = {
         account: reservation_credit(all_claimants[account], limits.charged_sandboxes)
         for account, limits in capacity.items()
@@ -1623,6 +1714,17 @@ def run_pass(
     uncharged = {account: max(0, total_reserved[account] - credited.get(account, 0)) for account in accounts}
     for account in accounts:
         available[account] = max(0, headroom[account] - uncharged[account] - legacy_reserved[account])
+    resource_budget: dict[Account, SandboxBudget] = {}
+    if size_starts or any(all_costs.values()):
+        for account, limits in capacity.items():
+            untracked = max(0, total_reserved[account] - sum(all_claimants[account].values()))
+            pending = pending_resource_demand(all_claimants[account], all_costs[account], limits)
+            resource_budget[account] = (
+                resource_headroom(account, limits) - pending - STANDARD_BUDGET * (untracked + legacy_reserved[account])
+            ).nonnegative()
+            if rl_closed and account is Account.RL:
+                resource_budget[account] = SandboxBudget()
+            available[account] = standard_slots(resource_budget[account])
 
     def save_reservation() -> None:
         if not dry_run:
@@ -1637,6 +1739,12 @@ def run_pass(
                         "slots": slots,
                         "claimants": claimants,
                         "launch_widths": widths,
+                        "price_tiers": price_tiers,
+                        "scoped_shards": scoped_shards,
+                        "sized_demand": {
+                            account: {claimant: asdict(cost) for claimant, cost in costs.items()}
+                            for account, costs in local_costs.items()
+                        },
                         "last_launch": last_launch,
                     }
                 )
@@ -1648,11 +1756,45 @@ def run_pass(
     fallback_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, StreamDecision, dict]] = []
     extra_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, tuple[Account, ...], dict]] = []
     queue_starts: Counter[tuple[str, str]] = Counter()
+    task_prices: dict[tuple[str, str], SandboxBudget] = {}
+    windows: dict[Route, dict[Account, SizedShardWindow]] = {}
+
+    def fit_windows(route: Route, queue_key: str, choices: tuple[Account, ...]) -> dict[Account, SizedShardWindow]:
+        if ready_by_queue is None or queue_key not in ready_by_queue:
+            return {}
+        runway = queue_reports[queue_key]
+        result = {}
+        for account in choices:
+            selected = []
+            tasks = 0
+            for entry in ready_by_queue[queue_key]:
+                allowed_accounts = SANDBOX_ACCOUNTS_BY_SOURCE.get(str(entry.row["source"]))
+                if (runway.root, entry.shard_id) in offered or (allowed_accounts and account not in allowed_accounts):
+                    continue
+                selected.append(entry)
+                keys = entry.row["task_keys"]
+                assert isinstance(keys, list | tuple)
+                tasks += len(keys)
+                if tasks >= route.concurrency * 3 or len(selected) >= 12:
+                    break
+            if selected:
+                result[account] = price_window(selected, route.concurrency, STANDARD_BUDGET, task_prices)
+        return result
+
+    def route_budget(route: Route) -> dict[Account, int]:
+        if not size_starts:
+            return available
+        return {
+            account: plan.slots(resource_budget[account], route.concurrency)
+            for account, plan in windows.get(route, {}).items()
+        }
 
     def launch(route: Route, runway: QueueRunway, decision: StreamDecision) -> None:
         account = decision.start
         assert account is not None
         concurrency = decision.concurrency or route.concurrency
+        window = windows.get(route, {}).get(account)
+        assert not size_starts or window is not None
         queue_id = runway.root, runway.queue
         remaining_shards = runway.unclaimed - queue_starts[queue_id]
         shard_count = 1
@@ -1663,9 +1805,17 @@ def run_pass(
             and shard_limit is None
             and runway.root == config["queue_root"]
         )
-        available[account] -= concurrency
+        if resource_budget:
+            price = window.budget(concurrency) if window is not None else STANDARD_BUDGET * concurrency
+            assert price.fits(resource_budget[account])
+            resource_budget[account] -= price
+            available[account] = standard_slots(resource_budget[account])
+        else:
+            available[account] -= concurrency
+        if window is not None:
+            offered.update((runway.root, shard_id) for shard_id in window.shard_ids)
         queue_starts[queue_id] += shard_count
-        action = {
+        action: dict = {
             "action": "launch",
             "route": route.name,
             "endpoint": route.endpoint,
@@ -1681,6 +1831,8 @@ def run_pass(
             "unclaimed_tasks": runway.unclaimed_tasks,
             "reason": decision.reason,
         }
+        if window is not None:
+            action["sandbox_budget"] = asdict(window.budget(concurrency))
         record(directory, "launch-plans", action, dry_run=dry_run)
         if not dry_run:
             name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
@@ -1688,6 +1840,10 @@ def run_pass(
             claimant = sandbox_claimant_id(str(parent.child(name)))
             claimants[account][claimant] = concurrency
             widths[account][claimant] = concurrency
+            if window is not None:
+                price_tiers[account][claimant] = [asdict(cost) for cost in window.by_concurrency[: concurrency + 1]]
+                local_costs[account][claimant] = window.budget(concurrency)
+                scoped_shards[account][claimant] = [(runway.root, shard_id) for shard_id in window.shard_ids]
             save_reservation()
             check_admission(lease)
             root = start_stream(
@@ -1703,6 +1859,7 @@ def run_pass(
                     "source_pins": [(pin.source, pin.pool_revision, pin.shard_prefix) for pin in runway.source_pins],
                     "release_prefix": runway.release_prefix,
                     "canonical_shards": runway.canonical_shards,
+                    "admitted_shards": window.shard_ids if window is not None else (),
                     "discard_receipt_root": str(discard_root),
                     "accept_observed_egress": accept_observed_egress,
                 },
@@ -1761,19 +1918,29 @@ def run_pass(
         unclaimed_tasks = 0
         if queue_state is not None and queue_starts[queue_state.root, queue_state.queue] < queue_state.unclaimed:
             unclaimed_tasks = queue_state.unclaimed_tasks
-        decision = decide_streams(
+        roots = tuple(str(job.job_id) for job, _ in unfenced)
+
+        route_decision = partial(
+            decide_streams,
             route,
             load,
-            tuple(str(job.job_id) for job, _ in unfenced),
+            roots,
             starting=starting,
             draining=len(active) > len(unfenced),
             unclaimed_tasks=unclaimed_tasks,
-            headroom=available,
             handed_off=route in handed_off,
             measured_running_per_worker=target.running_per_worker,
             closed_account_roots=closed_roots,
             account_priority=eligible_accounts,
         )
+
+        admission_budget = available
+        if size_starts:
+            preflight = route_decision(headroom=dict.fromkeys(eligible_accounts, route.concurrency))
+            if preflight.start is not None:
+                windows[route] = fit_windows(route, queue_key, eligible_accounts)
+            admission_budget = route_budget(route)
+        decision = route_decision(headroom=admission_budget)
         unfenced_jobs = {str(job.job_id) for job, _ in unfenced}
         backing_off = next(
             (str(job.job_id) for job, org in reversed(active) if org in spiking and str(job.job_id) in unfenced_jobs),
@@ -1789,7 +1956,9 @@ def run_pass(
         if decision.start is not None and queue_state is not None:
             launch(route, queue_state, decision)
         reported_decision = decision
-        if decision.reason == "daytona_reserve" and any(available[account] >= route.concurrency for account in spiking):
+        if decision.reason == "daytona_reserve" and any(
+            admission_budget.get(account, 0) >= route.concurrency for account in spiking
+        ):
             reported_decision = StreamDecision("daytona_org_backoff")
         report = {
             "name": route.name,
@@ -1850,12 +2019,14 @@ def run_pass(
                     active_fallback_slots[account] += route.concurrency - 1
         for account in fallback_starts:
             active_fallback_slots[account] = route.concurrency - 1
+        fallback_accounts = discards.eligible_accounts(route, eligible)
+        windows[route] = fit_windows(route, route_queues[route], fallback_accounts)
         decision = decide_fallback_stream(
             route,
             load,
             standard_decision,
-            available,
-            discards.eligible_accounts(route, eligible),
+            route_budget(route),
+            fallback_accounts,
             measured_running_per_worker=target.running_per_worker,
             active_fallback_slots=active_fallback_slots,
         )
@@ -1865,12 +2036,29 @@ def run_pass(
             report["streams"] += 1
             report["decision"] = asdict(decision)
     for route, runway, load, target, account_priority, report in extra_candidates:
+        if size_starts:
+            spare = (
+                spare_on_unqueued_workers(route, load)
+                if has_serving_pressure(load)
+                else load.workers * target.running_per_worker - load.running
+            )
+            for index in range(route.max_starts_per_pass - 1):
+                if spare < (index + 2) * route.concurrency:
+                    break
+                windows[route] = fit_windows(route, route_queues[route], account_priority)
+                budget = route_budget(route)
+                account = next((org for org in account_priority if budget.get(org, 0) >= route.concurrency), None)
+                if account is None:
+                    break
+                launch(route, runway, StreamDecision("remaining_serving_capacity", start=account))
+                report["streams"] += 1
+            continue
         accounts = extra_stream_accounts(
             route,
             load,
             target.running_per_worker,
             runway.unclaimed - queue_starts[runway.root, runway.queue],
-            available,
+            route_budget(route),
             account_priority,
         )
         for account in accounts:
@@ -1891,6 +2079,7 @@ def run_pass(
             "daytona_unobserved_demand": uncharged,
             "legacy_slots_reserved": legacy_reserved,
             "daytona_remaining_budget": available,
+            "daytona_remaining_resources": {account: asdict(budget) for account, budget in resource_budget.items()},
             "daytona_offline_discards_per_hour": discards.per_runner,
             "daytona_org_discards_in_window": dict(discards.per_account),
             "daytona_org_backoff": sorted({account for route in routes for account in discards.backoff(route)}),

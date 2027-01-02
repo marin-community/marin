@@ -590,16 +590,23 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
     else:
         raise ValueError(f"Shard {shard.shard_id} needs the {shard.harness} harness, which this path cannot run")
     operation = AgentEpisode(harness=agent, limits=agent_limits(config.limits))
-    episode = EpisodeInputs()
-    if Backend.DAYTONA in config.deployment.order and all(
-        size is None for size in (environment.cpus, environment.memory_mb, environment.storage_mb)
-    ):
-        episode = SWE_REBENCH_UNSIZED_DAYTONA_EPISODE if shard.source == SWE_REBENCH_SOURCE else UNSIZED_DAYTONA_EPISODE
+    episode = (
+        daytona_episode_defaults(task, shard.source) if Backend.DAYTONA in config.deployment.order else EpisodeInputs()
+    )
+    if episode.cpus is not None:
         task = task.model_copy(update={"labels": {**task.labels, "applied_disk_gb": "2"}})
     return EvaluationCase(
         task=task,
         item=EvaluationItem(task_id=task.id, source_row=task.source.row, operation=operation, episode=episode),
     )
+
+
+def daytona_episode_defaults(task: TaskSpec, source: str) -> EpisodeInputs:
+    """Apply the seed protocol's fallback to a completely unsized Daytona task."""
+    environment = task.environment_requirements
+    if any(size is not None for size in (environment.cpus, environment.memory_mb, environment.storage_mb)):
+        return EpisodeInputs()
+    return SWE_REBENCH_UNSIZED_DAYTONA_EPISODE if source == SWE_REBENCH_SOURCE else UNSIZED_DAYTONA_EPISODE
 
 
 def _parquet_bytes(rows: Sequence[Mapping[str, Any]], schema: pa.Schema) -> bytes:

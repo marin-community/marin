@@ -277,6 +277,30 @@ def test_canonical_claim_order_reaches_new_split_children_before_earlier_appends
         queue.complete(claim, rollout_parquet="fixture.parquet", rows_written=1, region="cw-rno2a")
 
 
+def test_sized_claimant_cannot_lease_an_unpriced_shard(tmp_path):
+    queue = TeacherQueue(str(tmp_path), "fixture-teacher")
+    queue.publish(
+        [{"shard_id": key, "source": "fixture/source", "task_keys": [key]} for key in ("unpriced", "priced")],
+        release="fixture",
+        source="fixture.parquet",
+    )
+    args = Namespace(
+        admitted_shard=["priced"],
+        only_source=(),
+        prioritize_sources=False,
+        release_prefix=None,
+        allow_blocked_source=False,
+        region="cw-rno2a",
+        out_root=str(tmp_path),
+    )
+
+    claim = queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {})
+    assert claim is not None and claim.shard_id == "priced"
+    queue.complete(claim, rollout_parquet="fixture.parquet", rows_written=1, region="cw-rno2a")
+    assert queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {}) is None
+    assert queue.report().unclaimed == 1
+
+
 def test_cua_retry_admission_uses_only_the_proved_regional_image_pool():
     row = {
         "source": queue_runner.CUA_DESKTOP_SOURCE,

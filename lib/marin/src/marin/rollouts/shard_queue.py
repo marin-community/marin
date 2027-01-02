@@ -579,6 +579,7 @@ class TeacherQueue:
         eligible: Callable[[QueueEntry], bool] | None = None,
         completion_snapshots: dict[str, set[str]] | None = None,
         claim_executor: Executor | None = None,
+        on_ready: Callable[[list[QueueEntry]], None] | None = None,
     ) -> QueueReport:
         """Count planned, finished and still-claimed shards, optionally attributing them to owners.
 
@@ -600,6 +601,8 @@ class TeacherQueue:
             for shard_id in claimed_ids:
                 claimed_by_owner[_owner_name(live_claims[shard_id])] += 1
         unclaimed_ids = planned - done_ids - claimed_ids
+        if on_ready is not None:
+            on_ready([entry for entry in entries if entry.shard_id in unclaimed_ids])
         unclaimed_tasks = 0
         unclaimed_sources = set()
         for entry in entries:

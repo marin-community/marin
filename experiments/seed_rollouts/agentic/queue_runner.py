@@ -352,6 +352,7 @@ def claim_next_shard(
 
     preferred_sources, held_sources = read_matrix_source_priority(arguments.out_root)
     excluded = set(skip)
+    admitted = frozenset(getattr(arguments, "admitted_shard", ()))
 
     def eligible(entry: QueueEntry) -> bool:
         source = str(entry.row.get("source") or "")
@@ -359,6 +360,7 @@ def claim_next_shard(
         return (
             entry.shard_id not in covered_shards
             and entry.shard_id not in excluded
+            and (not admitted or entry.shard_id in admitted)
             and (not sources or source in sources)
             # Claim images only on accounts that can start them.
             and (source not in SANDBOX_ACCOUNTS_BY_SOURCE or arguments.sandbox_org in SANDBOX_ACCOUNTS_BY_SOURCE[source])
@@ -668,6 +670,9 @@ def main() -> None:
     parser.add_argument("--source-pin", action="append", nargs=3, default=[], metavar=("SOURCE", "REVISION", "PREFIX"))
     parser.add_argument("--coverage-receipt", help="A plan-bound receipt of fully covered shards by teacher.")
     parser.add_argument("--route-stop-marker", help="Drain this route after its handoff marker is published.")
+    parser.add_argument(
+        "--admitted-shard", action="append", default=[], help="Shard priced by the feeder for this claimant."
+    )
     parser.add_argument(
         "--accept-observed-egress", action="store_true", help="Audit Daytona egress and allow a measured OPEN guest."
     )
