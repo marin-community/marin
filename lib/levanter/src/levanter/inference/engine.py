@@ -124,6 +124,14 @@ class InferenceEngineConfig:
         if self.max_queued_tokens < self.max_seqs_in_prefill:
             raise ValueError("max_queued_tokens must be >= max_seqs_in_prefill")
 
+    def prompt_length_error(self, length: int) -> str | None:
+        """Return the admission error for a prompt before it joins a generation batch."""
+        if length <= 0 or (self.max_prefill_size is not None and length > self.max_prefill_size):
+            return "Prompts must be nonempty and fit within max_prefill_size"
+        if length >= self.max_seq_len:
+            return "Prompts must leave room for generation within max_seq_len"
+        return None
+
     @property
     def imputed_max_tokens_per_round(self) -> int:
         """Return explicit `max_tokens_per_round` or default to `max_seqs` when unset."""
@@ -1178,11 +1186,9 @@ class InferenceEngine:
     def _validate_generation_requests(self, requests: Sequence[Request]) -> None:
         if len({request.request_id for request in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch")
-        max_prefill = self.config.max_prefill_size or self.model.Pos.size
-        if any(not 0 < len(request.prompt_tokens) <= max_prefill for request in requests):
-            raise ValueError("Prompts must be nonempty and fit within max_prefill_size")
-        if any(len(request.prompt_tokens) >= self.config.max_seq_len for request in requests):
-            raise ValueError("Prompts must leave room for generation within max_seq_len")
+        for request in requests:
+            if error := self.config.prompt_length_error(len(request.prompt_tokens)):
+                raise ValueError(error)
         if any(request.n_generations < 1 for request in requests):
             raise ValueError("Every request must ask for at least one generation")
 

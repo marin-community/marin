@@ -43,7 +43,7 @@ from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.compat.hf_hub import load_tokenizer
 from levanter.tokenizers import MarinTokenizer
 from levanter.inference.engine import InferenceEngineConfig
-from levanter.inference.openai import (
+from levanter.inference.server import (
     ChatCompletionRequest,
     ChatMessage,
     CompletionRequest,
