@@ -253,3 +253,11 @@ def test_a_task_that_declares_a_judge_without_a_contract_fails_closed(tmp_path, 
     assert exit_info.value.code == 1
     assert json.loads(capsys.readouterr().out.splitlines()[0])["reason"] == "judge_unavailable"
     assert judge_server.requests == []
+
+
+def test_the_shipped_script_reads_only_the_declared_answer_path(monkeypatch):
+    """A config without the task's own answer path is a malformed task, not a different file to read."""
+    assert svg_grader.answer_file({"answer_path": "/workspace/drawing.svg"}) == Path("/workspace/drawing.svg")
+    monkeypatch.setenv("VERIFY_TASK_CONFIG", json.dumps({"canvas": [480.0, 360.0]}))
+    with pytest.raises(ValueError, match="answer_path"):
+        svg_grader.main()

@@ -73,6 +73,8 @@ def test_crawlshark_recipe_converts_an_upstream_row_to_the_svg_workspace_task(pr
         "min_ink": svg_figure.DEFAULT_MIN_INK,
         "require_judge": True,
     }
+    assert task.output_paths == (config["answer_path"],)
+    assert config["answer_path"] in task.context.events[0].content
     assert task.grader.judge is not None
     assert task.grader.judge.model == svg_vl_judge.JUDGE_MODEL
     assert task.grader.judge.question == prompt
