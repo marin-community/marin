@@ -42,6 +42,12 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    defect_keys: frozenset[str] = frozenset()
+    """Published task ids this release cannot grade, pinned from an audit of their own reference.
+
+    ``expected_rows`` counts the gradeable rows. Every pinned key must still be in the published
+    cohort, so a moved pin fails here instead of silently admitting a defective task.
+    """
 
     @property
     def intended_use(self) -> IntendedUse:
@@ -89,10 +95,24 @@ def _check_size(config: PrebuiltCohort, count: int) -> None:
         raise ValueError(f"{config.repo}@{config.revision} has {count} rows, expected {config.expected_rows}")
 
 
+def pinned_defect(task_id: str, config: PrebuiltCohort, absent: set[str]) -> bool:
+    """Whether the task is one the cohort pins as defective, dropping it from the outstanding pins."""
+    if task_id not in config.defect_keys:
+        return False
+    absent.discard(task_id)
+    return True
+
+
+def require_defects_pinned(config: PrebuiltCohort, absent: set[str]) -> None:
+    """Fail when the cohort no longer holds a task this source pins as defective."""
+    if absent:
+        raise ValueError(f"{config.repo}@{config.revision} no longer holds the pinned defective tasks {sorted(absent)}")
+
+
 def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = _published_task) -> str:
     """Return the local path to the validated release."""
     local = _download(config)
-    _check_size(config, sum(1 for _ in _canonical_rows(local, read_task)))
+    _check_size(config, sum(1 for _ in _canonical_rows(local, config, read_task)))
     return str(local)
 
 
@@ -110,24 +130,34 @@ def _qualified_name(function: Callable) -> str:
     return f"{function.__module__}.{function.__qualname__}"
 
 
-def _lowered_rows(local: Path) -> Iterator[dict]:
+def _lowered_rows(local: Path, config: PrebuiltCohort) -> Iterator[dict]:
+    absent = set(config.defect_keys)
     for row in _table_rows(local):
         envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
         lowered = LoweredSpec.from_document(envelope)
+        if pinned_defect(lowered.task.id, config, absent):
+            continue
         if not envelope.get("runtime"):
             raise ValueError(f"{row['path']}: envelope carries no runtime machines")
         reason = missing_environment(lowered.task)
         if reason is not None:
             raise ValueError(f"{row['path']}: {reason}")
         yield _normalized_row(NormalizedTask(lowered.task), row["path"], None)
+    require_defects_pinned(config, absent)
 
 
-def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[NormalizedTask, str | None]]:
+def _canonical_rows(
+    local: Path, config: PrebuiltCohort, read_task: ReadTask
+) -> Iterator[tuple[NormalizedTask, str | None]]:
+    """Each admitted canonical task, validated against its recorded hash, without the pinned defects."""
     seen = set()
+    absent = set(config.defect_keys)
     for row in _table_rows(local):
         document = row[TASK_SPEC_COLUMN]
         item = read_task(document)
         task = item.task
+        if pinned_defect(task.id, config, absent):
+            continue
         require_recorded_hash(document, row[TASK_SPEC_SHA256_COLUMN], task.id)
         if task.id in seen:
             raise ValueError(f"Duplicate published task: {task.id}")
@@ -136,6 +166,7 @@ def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[Normaliz
         if reason is not None:
             raise ValueError(f"{task.id}: {reason}")
         yield item, row.get("path")
+    require_defects_pinned(config, absent)
 
 
 def _table_rows(local: Path) -> Iterator[dict]:
@@ -158,8 +189,8 @@ def import_canonical_prebuilt(
 ) -> ArtifactStep[CampaignArtifact]:
     """Verify the published checksum, then apply ``reject_task`` to the repaired task."""
 
-    def rows(local: Path) -> Iterator[dict]:
-        for item, path in _canonical_rows(local, read_task):
+    def rows(local: Path, config: PrebuiltCohort) -> Iterator[dict]:
+        for item, path in _canonical_rows(local, config, read_task):
             yield _normalized_row(item, path, reject_task)
 
     reader = _qualified_name(read_task)
@@ -198,7 +229,7 @@ def _write_views(rows: Iterator[dict], normalized: Path, final: Path) -> tuple[i
 def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
-    read_rows: Callable[[Path], Iterator[dict]],
+    read_rows: Callable[[Path, PrebuiltCohort], Iterator[dict]],
     reader: str,
 ) -> ArtifactStep[CampaignArtifact]:
     if EXCLUDED_TAG in source.info.tags:
@@ -218,7 +249,7 @@ def _prebuilt_artifact(
         with TemporaryDirectory() as scratch:
             normalized = Path(scratch) / "normalize.parquet"
             final = Path(scratch) / "final.parquet"
-            admitted, rejections = _write_views(read_rows(local), normalized, final)
+            admitted, rejections = _write_views(read_rows(local, invocation.cohort), normalized, final)
             count = admitted + sum(rejections.values())
             _check_size(invocation.cohort, count)
 
