@@ -5,7 +5,7 @@
 
 Every task of the pinned release was converted into the grader's contract and its
 reference compiled with the toolchain ``lean.Dockerfile`` pins (Lean 4.34.1, Mathlib
-``d13f23b7``) by ``experiments/atlas_repair_lean_155/cohort_audit.py``: 67 of 69
+``d13f23b7``; audit recorded in ``marin-community/marin-logbooks#155``): 67 of 69
 validate. The two below do not, and their faults are in the frozen statements
 themselves, so no import, header or toolchain change can repair them: they are
 ``source_defect`` rows, and the declaration drops them.
