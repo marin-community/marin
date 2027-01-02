@@ -352,6 +352,19 @@ def test_checklist_scores_the_fraction_of_criteria_the_judge_passes(tmp_path, fa
     assert CRITERIA[1] in fake_judge.prompts[1] and CRITERIA[0] not in fake_judge.prompts[1]
 
 
+def test_checklist_format_retry_keeps_the_criterion_and_offers_only_binary_scores(tmp_path, fake_judge):
+    fake_judge.replies = ["The candidate meets this requirement.", "SCORE: 1", "SCORE: 0"]
+    workspace = _workspace(tmp_path, "candidate")
+    verdict = grade_judge.grade(JudgeSpec(rubric="checklist", criteria=CRITERIA[:2]), tmp_path, workspace)
+
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 0.5)
+    initial, correction, next_criterion = fake_judge.prompts
+    assert correction.startswith(initial)
+    assert correction.splitlines()[-2:] == ["SCORE: 0", "SCORE: 1"]
+    assert CRITERIA[1] in next_criterion and CRITERIA[0] not in next_criterion
+    assert [row["attempt_count"] for row in verdict.detail["criteria"]] == [2, 1]
+
+
 def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
     fake_judge.replies = ["SCORE: 1", "SCORE: 1", "SCORE: 0"]
     fake_judge.finish_reasons = ["length", "stop", "stop"]

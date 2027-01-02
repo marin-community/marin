@@ -926,12 +926,13 @@ def _judge_checklist(
 def _ask(
     spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, *, allowed_scores: tuple[float, ...]
 ) -> _ScoreResult:
-    """Parse a final SCORE, retrying truncated replies with the larger budget."""
+    """Parse a final SCORE, retrying truncation and correcting malformed replies."""
     attempts: list[_CompletionAttempt] = []
     budgets = _completion_budgets(spec)
+    retry_prompt = prompt
     for attempt in range(1, spec.parse_attempts + 1):
         for index, budget in enumerate(budgets):
-            response = _complete(spec, client, model, prompt, budget)
+            response = _complete(spec, client, model, retry_prompt, budget)
             choice = _completion_choice(response)
             attempts.append(
                 _CompletionAttempt(
@@ -952,6 +953,11 @@ def _ask(
             if score is not None:
                 return _ScoreResult(score, reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
+            score_lines = "\n".join(f"SCORE: {value:g}" for value in allowed_scores)
+            retry_prompt = (
+                f"{prompt}\n\nThe previous response did not contain a valid score. "
+                f"Apply the same rubric and return only one of these lines:\n{score_lines}"
+            )
             break
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
