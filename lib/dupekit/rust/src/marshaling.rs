@@ -1,15 +1,10 @@
 // Code for benchmarking purposes (measure the overhead of Py <-> Rust FFI marshaling)
 // The functions here are mostly passthrough (they return their inputs, only truncating the text to 100 chars)
 use arrow::array::{Array, RecordBatch, StringArray, StringBuilder};
-use arrow::compute::concat_batches;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::pyarrow::PyArrowType;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::arrow::ProjectionMask;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use std::fs::File;
-use std::path::Path;
 use std::sync::Arc;
 
 fn truncate_text(text: &str) -> String {
@@ -71,65 +66,6 @@ fn transform_arrow_batch_impl(
             Arc::new(head_builder.finish()),
         ],
     )
-}
-
-// Rust Native (Reads Parquet -> Transforms -> Returns Arrow Batch)
-#[pyfunction]
-pub fn process_native(path: String) -> PyResult<PyArrowType<RecordBatch>> {
-    let path = Path::new(&path);
-    let file = File::open(path)?;
-
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyIOError, _>(e.to_string()))?;
-
-    let file_metadata = builder.metadata().file_metadata();
-    let schema_descr = file_metadata.schema_descr();
-
-    // We need 'id' and 'text' columns
-    let id_idx = schema_descr
-        .columns()
-        .iter()
-        .position(|c| c.name() == "id")
-        .ok_or_else(|| PyErr::new::<pyo3::exceptions::PyValueError, _>("Column 'id' not found"))?;
-    let text_idx = schema_descr
-        .columns()
-        .iter()
-        .position(|c| c.name() == "text")
-        .ok_or_else(|| {
-            PyErr::new::<pyo3::exceptions::PyValueError, _>("Column 'text' not found")
-        })?;
-
-    // Select columns to project
-    // Deets in https://arrow.apache.org/rust/parquet/arrow/struct.ProjectionMask.html
-    let mask = ProjectionMask::leaves(schema_descr, [id_idx, text_idx]);
-    let reader = builder
-        .with_projection(mask)
-        .build()
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-
-    let mut processed_batches = Vec::new();
-    for batch_result in reader {
-        let batch = batch_result
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-        let processed = transform_arrow_batch_impl(&batch)
-            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-        processed_batches.push(processed);
-    }
-
-    if processed_batches.is_empty() {
-        let schema = Schema::new(vec![
-            Field::new("id", DataType::Utf8, true),
-            Field::new("head", DataType::Utf8, true),
-        ]);
-        let empty = RecordBatch::new_empty(Arc::new(schema));
-        return Ok(PyArrowType(empty));
-    }
-
-    let schema = processed_batches[0].schema();
-    let combined = concat_batches(&schema, &processed_batches)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?;
-
-    Ok(PyArrowType(combined))
 }
 
 // Arrow Batch (Single)

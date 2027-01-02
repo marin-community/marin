@@ -5,7 +5,7 @@ use arrow::array::Array;
 use arrow::datatypes::{Field, Schema};
 use arrow::pyarrow::PyArrowType;
 use arrow::record_batch::RecordBatch;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::sync::Arc;
 
@@ -105,12 +105,21 @@ impl Transformation {
     }
 }
 
+impl From<ops::OpsError> for PyErr {
+    fn from(err: ops::OpsError) -> Self {
+        match err {
+            ops::OpsError::InvalidInput(msg) => PyValueError::new_err(msg),
+            ops::OpsError::Runtime(msg) => PyRuntimeError::new_err(msg),
+        }
+    }
+}
+
 fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<RecordBatch> {
     match step {
         Transformation::SplitParagraphs { text_col, id_col } => {
-            let text_arr = ops::get_string_array(&batch, text_col)?;
-            let id_arr = ops::get_string_array(&batch, id_col)?;
-            let (para_text, para_span, doc_id) = ops::split_paragraphs(&text_arr, &id_arr)?;
+            let text_arr = ops::StringColumn::from_batch(&batch, text_col)?;
+            let id_arr = ops::StringColumn::from_batch(&batch, id_col)?;
+            let (para_text, para_span, doc_id) = ops::split_paragraphs(&text_arr, &id_arr);
             let schema = Arc::new(Schema::new(vec![
                 Field::new("doc_id", doc_id.data_type().clone(), true),
                 Field::new("paragraph_text", para_text.data_type().clone(), true),
@@ -125,20 +134,20 @@ fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<R
             output_col,
             algo,
         } => {
-            let input_arr = ops::get_string_array(&batch, input_col)?;
-            let hashed_arr = ops::hash_array(&input_arr, algo)?;
-            ops::add_column(&batch, output_col, hashed_arr)
+            let input_arr = ops::StringColumn::from_batch(&batch, input_col)?;
+            let hashed_arr = ops::hash_array(&input_arr, algo);
+            Ok(ops::add_column(&batch, output_col, hashed_arr)?)
         }
 
-        Transformation::SelectColumns { columns } => ops::select_columns(&batch, columns),
+        Transformation::SelectColumns { columns } => Ok(ops::select_columns(&batch, columns)?),
 
         Transformation::CleanText {
             input_col,
             output_col,
         } => {
-            let input_arr = ops::get_string_array(&batch, input_col)?;
-            let clean_arr = minhash_ops::clean_text(&input_arr)?;
-            ops::add_column(&batch, output_col, clean_arr)
+            let input_arr = ops::StringColumn::from_batch(&batch, input_col)?;
+            let clean_arr = minhash_ops::clean_text(&input_arr);
+            Ok(ops::add_column(&batch, output_col, clean_arr)?)
         }
 
         Transformation::MinHash {
@@ -148,10 +157,10 @@ fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<R
             ngram_size,
             seed,
         } => {
-            let input_arr = ops::get_string_array(&batch, input_col)?;
+            let input_arr = ops::StringColumn::from_batch(&batch, input_col)?;
             let signature_arr =
                 minhash_ops::compute_minhash(&input_arr, *num_perms, *ngram_size, *seed)?;
-            ops::add_column(&batch, output_col, signature_arr)
+            Ok(ops::add_column(&batch, output_col, signature_arr)?)
         }
 
         Transformation::MinHashLSH {
@@ -163,7 +172,7 @@ fn apply_transformation(batch: RecordBatch, step: &Transformation) -> PyResult<R
                 PyRuntimeError::new_err(format!("Column '{}' missing", input_col))
             })?;
             let buckets_arr = minhash_ops::compute_lsh(input_arr.as_ref(), *num_bands)?;
-            ops::add_column(&batch, output_col, buckets_arr)
+            Ok(ops::add_column(&batch, output_col, buckets_arr)?)
         }
     }
 }

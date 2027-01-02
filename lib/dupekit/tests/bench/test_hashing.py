@@ -19,7 +19,6 @@ def _py_blake2b(text: bytes) -> bytes:
     [
         pytest.param(_py_blake2b, "scalar", id="python_blake2b"),
         pytest.param(dupekit.hash_blake2, "scalar", id="rust_blake2"),
-        pytest.param(dupekit.hash_blake3, "scalar", id="rust_blake3"),
         pytest.param(dupekit.hash_xxh3_128, "scalar", id="rust_xxh3_128"),
         pytest.param(dupekit.hash_xxh3_64, "scalar", id="rust_xxh3_64_scalar"),
         pytest.param(dupekit.hash_xxh3_64_batch, "batch", id="rust_xxh3_64_batch"),
