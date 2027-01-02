@@ -1,0 +1,33 @@
+{
+  "release": {
+    "status": "released",
+    "repository": "marin-community/vllm",
+    "tag": "marin-vllm-gpu-mistral5-0df539f37-r2"
+  },
+  "validation": {
+    "status": "passed"
+  },
+  "source": {
+    "fork_commit": "0df539f37e6f9fb2653e195da412edf03b91e633"
+  },
+  "distribution": {
+    "version": "0.35.0rc1.dev1031+marin.0df539f37"
+  },
+  "abi": {
+    "cuda_variant": "cu132",
+    "torch_version": "2.14.0+cu132",
+    "cuda_toolchain_version": "13.2.78"
+  },
+  "platforms": [
+    {
+      "architecture": "x86_64",
+      "sm_targets": [
+        "9.0"
+      ],
+      "wheel": {
+        "filename": "vllm-0.35.0rc1.dev1031+marin.0df539f37-cp311-abi3-manylinux_2_28_x86_64.whl",
+        "sha256": "a2dfd9969319696059b1e90b1931209041a40546bf21bc46c71f13656a3f906e"
+      }
+    }
+  ]
+}
