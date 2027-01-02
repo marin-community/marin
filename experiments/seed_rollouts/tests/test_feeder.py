@@ -22,7 +22,7 @@ from daytona import DaytonaError, DaytonaTimeoutError
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
-from marin.rollouts.shard_queue import MAX_SHARD_ATTEMPTS, QueueConflict, TeacherQueue
+from marin.rollouts.shard_queue import MAX_SHARD_ATTEMPTS, QueueConflict, QueueEntry, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
@@ -925,7 +925,8 @@ def test_pass_uses_residual_capacity_in_two_accounts(tmp_path, monkeypatch, caps
     assert report["daytona_remaining_budget"] == {Account.DATA: 0, Account.EVAL: 0, Account.RL: 0}
 
 
-def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch, capsys, dry_run):
     route = replace(MISTRAL, name="deepseek-west", teacher="deepseek", concurrency=8, adaptive_admission=True)
     load = replace(
         WEST_LOAD, workers=10, running=50, waiting=10, average_waiting=4.0, kv_cache_usage=0.04, sequence_capacity=160
@@ -969,7 +970,14 @@ def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch
     log.query.return_value = pa.Table.from_pylist([])
     saturation = {route.name: feeder.SaturationEstimate(5.0)}
 
-    feeder.run_pass(
+    def submit_after_reservation(_client, name, _route, account, *_args, **_kwargs):
+        reserved = feeder.read_shared_snapshot(directory / "reservations" / f"{route.cluster}.json")
+        assert reserved["slots"][account] == 24
+        assert sorted(reserved["claimants"][account].values()) == [8, 8, 8]
+        return name
+
+    monkeypatch.setattr(feeder, "start_stream", submit_after_reservation)
+    launched = feeder.run_pass(
         client,
         log,
         config,
@@ -977,7 +985,7 @@ def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch
         directory,
         [],
         saturation,
-        dry_run=True,
+        dry_run=dry_run,
         cluster=route.cluster,
         parent=JobName.from_string("/benfeuer/feeder-west-test"),
         retiring=(),
@@ -990,6 +998,7 @@ def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     starts = [row for row in records if row.get("kind") == "launch-plans"]
     assert [row["concurrency"] for row in starts] == [8, 8, 8]
+    assert len(launched) == (0 if dry_run else 3)
     report = records[-1]
     assert report["routes"][0]["target_running_per_worker"] == 8
     assert report["daytona_remaining_budget"][Account.EVAL] == 0
@@ -1078,6 +1087,23 @@ def test_caps_follow_live_same_pin_registrations_across_job_replacements():
     assert set(cache.values()) == {1024}
     assert different_build in logs.query.call_args.args[0]
     assert automatic not in logs.query.call_args.args[0]
+
+
+def test_refill_snapshot_cannot_offer_reserved_shards_or_outlive_its_queue_policy():
+    first = QueueEntry("first", {"task_keys": ["first-key"], "source": "first-source"})
+    second = QueueEntry("second", {"task_keys": ["key-two", "key-three"], "source": "second-source"})
+    runway = feeder.QueueRunway("teacher", "/queue", "/receipt", (), (), 2, 0, 0, 3, None, None)
+    snapshot = feeder.QueueAdmissionSnapshot(200, "policy-a", {"teacher": runway}, {"teacher": [first, second]})
+
+    snapshot.consume({("/queue", first.shard_id), ("/another-queue", second.shard_id)})
+    remaining = snapshot.available()["teacher"]
+
+    assert snapshot.current(260, "policy-a")
+    assert (remaining.unclaimed, remaining.unclaimed_tasks, remaining.unclaimed_sources) == (1, 2, ("second-source",))
+    assert not snapshot.current(260, "policy-b")
+    assert not snapshot.current(200 + feeder.QUEUE_RECONCILE_INTERVAL, "policy-a")
+    snapshot.consume({("/queue", second.shard_id)})
+    assert not snapshot.current(261, "policy-a")
 
 
 def test_sustained_waiting_pauses_adaptive_claims_without_a_downward_ratchet():

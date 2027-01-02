@@ -12,9 +12,10 @@ import math
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -138,6 +139,8 @@ ADMISSION_TARGET_KV = 0.70
 ADMISSION_WAITING_PER_ENGINE = 1.0
 ADMISSION_GROWTH = 1.5
 CONTROLLER_INTERVAL_SECONDS = 60
+QUEUE_RECONCILE_INTERVAL = 240
+CONCURRENT_CLAIMANT_SUBMITS = 8
 SATURATION_RECOVERY_PASSES = 3
 DISCARD_WINDOW = 30 * 60
 CLAIMANT_WARMUP = 5 * 60
@@ -285,6 +288,41 @@ class QueueRunway:
     release_prefix: str | None = None
     canonical_shards: str | None = None
     unclaimed_sources: tuple[str, ...] = ()
+
+
+@dataclass
+class QueueAdmissionSnapshot:
+    """Previously verified queue stock for lightweight admission passes between reconciliations."""
+
+    refreshed_at: int = 0
+    eligible_config: str = ""
+    reports: dict[str, QueueRunway] = field(default_factory=dict)
+    ready: dict[str, list[QueueEntry]] = field(default_factory=dict)
+    prices: dict[tuple[str, str], SandboxBudget] = field(default_factory=dict)
+
+    def current(self, now: int, eligible_config: str) -> bool:
+        return (
+            0 <= now - self.refreshed_at < QUEUE_RECONCILE_INTERVAL
+            and self.eligible_config == eligible_config
+            and any(self.ready.values())
+        )
+
+    def available(self) -> dict[str, QueueRunway]:
+        return {
+            key: replace(
+                runway,
+                unclaimed=len(entries),
+                unclaimed_tasks=sum(len(entry.row["task_keys"]) for entry in entries),
+                unclaimed_sources=tuple(dict.fromkeys(str(entry.row["source"]) for entry in entries)),
+            )
+            for key, runway in self.reports.items()
+            for entries in (self.ready.get(key, []),)
+        }
+
+    def consume(self, offered: set[tuple[str, str]]) -> None:
+        for key, runway in self.reports.items():
+            if key in self.ready:
+                self.ready[key] = [entry for entry in self.ready[key] if (runway.root, entry.shard_id) not in offered]
 
 
 def one_waiting_request_below_half_load(route: Route, load: AliasLoad) -> bool:
@@ -1738,6 +1776,7 @@ def run_pass(
     throughput_sample: RateSample | None = None,
     queue_readers: dict[tuple[str, str], TeacherQueue] | None = None,
     verified_engine_limits: dict[str, int] | None = None,
+    queue_snapshot: QueueAdmissionSnapshot | None = None,
     hublot_sample_duration: float = 0.0,
 ) -> list[str]:
     pass_started = time.monotonic()
@@ -1773,23 +1812,45 @@ def run_pass(
             if route.teacher in configured and route.teacher not in reconciliation_sources and not route.handoff:
                 reconciliation_sources[route.teacher] = frozenset()
                 reconciliation_routes += (replace(route, cluster=RNO_CLUSTER, queue_receipt=None),)
-    _, held_sources = read_matrix_source_priority(out_root)
-    with ThreadPoolExecutor(max_workers=8) as claim_executor:
-        queue_reports = reconcile_queues(
-            config,
-            reconciliation_routes,
-            {candidate for route in handed_off for candidate in candidates[route]}
-            - {candidate for route in routes if route not in handed_off for candidate in candidates[route]},
-            rates,
-            directory,
-            dry_run=dry_run,
-            source_selection=reconciliation_sources,
-            lease=lease,
-            claim_executor=claim_executor,
-            held_sources=held_sources,
-            queue_readers=queue_readers,
-            ready_by_queue=ready_by_queue,
-        )
+    preferred_sources, held_sources = read_matrix_source_priority(out_root)
+    eligible_config = json.dumps(
+        [
+            feeder["queues"],
+            feeder.get("canonical_refill"),
+            sorted(route.name for route in handed_off),
+            sorted(preferred_sources),
+            sorted(held_sources),
+        ],
+        sort_keys=True,
+    )
+    cache = queue_snapshot if size_starts and not dry_run else None
+    fast_refill = cache is not None and cache.current(now, eligible_config)
+    if fast_refill and cache is not None:
+        queue_reports = cache.available()
+        ready_by_queue = cache.ready
+    else:
+        with ThreadPoolExecutor(max_workers=8) as claim_executor:
+            queue_reports = reconcile_queues(
+                config,
+                reconciliation_routes,
+                {candidate for route in handed_off for candidate in candidates[route]}
+                - {candidate for route in routes if route not in handed_off for candidate in candidates[route]},
+                rates,
+                directory,
+                dry_run=dry_run,
+                source_selection=reconciliation_sources,
+                lease=lease,
+                claim_executor=claim_executor,
+                held_sources=held_sources,
+                queue_readers=queue_readers,
+                ready_by_queue=ready_by_queue,
+            )
+        if cache is not None and ready_by_queue is not None:
+            cache.refreshed_at = int(time.time())
+            cache.eligible_config = eligible_config
+            cache.reports = queue_reports
+            cache.ready = ready_by_queue
+            cache.prices.clear()
     resume_queues = {key for key, runway in queue_reports.items() if runway.unclaimed_archive_resumes}
     route_queues: dict[Route, str] = {}
     for route, choices in candidates.items():
@@ -1948,10 +2009,11 @@ def run_pass(
     save_reservation()
     route_reports = []
     launched: list[str] = []
+    pending_launches: list[tuple[dict, Callable[[], str]]] = []
     fallback_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, StreamDecision, dict]] = []
     extra_candidates: list[tuple[Route, QueueRunway, AliasLoad, SaturationEstimate, tuple[Account, ...], dict]] = []
     queue_starts: Counter[tuple[str, str]] = Counter()
-    task_prices: dict[tuple[str, str], SandboxBudget] = {}
+    task_prices: dict[tuple[str, str], SandboxBudget] = cache.prices if cache is not None else {}
     windows: dict[Route, dict[Account, SizedShardWindow]] = {}
 
     def fit_windows(route: Route, queue_key: str, choices: tuple[Account, ...]) -> dict[Account, SizedShardWindow]:
@@ -2014,6 +2076,8 @@ def run_pass(
             available[account] -= concurrency
         if window is not None:
             offered.update((runway.root, shard_id) for shard_id in window.shard_ids)
+            if cache is not None:
+                cache.consume(offered)
         queue_starts[queue_id] += shard_count
         action: dict = {
             "action": "launch",
@@ -2034,8 +2098,10 @@ def run_pass(
         if window is not None:
             action["sandbox_budget"] = asdict(window.budget(concurrency))
             action["priced_shards"] = len(window.shard_ids)
-        record(directory, "launch-plans", action, dry_run=dry_run)
-        if not dry_run:
+        if dry_run:
+            record(directory, "launch-plans", action, dry_run=True)
+            record(directory, "actions", action, dry_run=True)
+        else:
             name = f"{route.prefix}{account}-{uuid4().hex[:12]}"
             reserved[account] += concurrency
             claimant = sandbox_claimant_id(str(parent.child(name)))
@@ -2045,9 +2111,8 @@ def run_pass(
                 price_tiers[account][claimant] = [asdict(cost) for cost in window.by_concurrency[: concurrency + 1]]
                 local_costs[account][claimant] = window.budget(concurrency)
                 scoped_shards[account][claimant] = [(runway.root, shard_id) for shard_id in window.shard_ids]
-            save_reservation()
-            check_admission(lease)
-            root = start_stream(
+            submit = partial(
+                start_stream,
                 client,
                 name,
                 replace(route, concurrency=concurrency, fallback_min_concurrency=None),
@@ -2068,10 +2133,15 @@ def run_pass(
                 str(handoff_marker) if route.handoff else None,
                 shard_count=None if continuous else shard_count,
             )
-            action["root"] = root
-            launched.append(root)
+            pending_launches.append((action, submit))
             last_launch[route.name] = now
-        record(directory, "actions", action, dry_run=dry_run)
+
+    def dispatch(action: dict, submit: Callable[[], str]) -> str:
+        check_admission(lease)
+        record(directory, "launch-plans", action, dry_run=False)
+        root = submit()
+        record(directory, "actions", {**action, "root": root}, dry_run=False)
+        return root
 
     unfenced_by_route = {
         route: [(job, org) for job, org in jobs[route] if not stop_marker(out_root, str(job.job_id)).exists()]
@@ -2299,8 +2369,16 @@ def run_pass(
             launch(route, runway, StreamDecision("remaining_serving_capacity", start=account))
             report["streams"] += 1
             report["admitted_slots"] += route.concurrency
-    if launched:
+    if pending_launches:
+        # All requested resources and shard offers are visible before the first child can start.
         save_reservation()
+        with ThreadPoolExecutor(max_workers=CONCURRENT_CLAIMANT_SUBMITS) as executor:
+            futures = [
+                executor.submit(copy_context().run, dispatch, action, submit) for action, submit in pending_launches
+            ]
+            launched.extend(future.result() for future in futures)
+    if cache is not None:
+        cache.consume(offered)
     record(
         directory,
         "passes",
@@ -2327,6 +2405,8 @@ def run_pass(
                 for route, load in route_loads.items()
                 if route.adaptive_admission and (load is None or load.sequence_capacity is None)
             ],
+            "queue_reconcile_mode": "refill" if fast_refill else "full",
+            "queue_snapshot_age": int(time.time()) - cache.refreshed_at if cache is not None else None,
             "phase_seconds": {
                 "hublot_sample": round(hublot_sample_duration, 3),
                 "queue_reads": round(queue_duration, 3),
@@ -2452,6 +2532,7 @@ def run_controller(
         saturation: dict[str, SaturationEstimate] = {}
         queue_readers: dict[tuple[str, str], TeacherQueue] = {}
         verified_engine_limits: dict[str, int] = {}
+        queue_snapshot = QueueAdmissionSnapshot()
         throughput_sample = None
         next_throughput_sample = 0.0
         while True:
@@ -2518,6 +2599,7 @@ def run_controller(
                                     throughput_sample=throughput_sample,
                                     queue_readers=queue_readers,
                                     verified_engine_limits=verified_engine_limits,
+                                    queue_snapshot=queue_snapshot,
                                     hublot_sample_duration=hublot_sample_duration,
                                 )
                                 if args.canary and launched:
