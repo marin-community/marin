@@ -8,6 +8,8 @@ manifest while omitting the 36 empty-go_ids NoGrader rows and replacing the 430
 truncated 3,000-character judge questions with the complete task text.
 """
 
+from taskcompendium.pipeline.models import IntendedUse
+
 from experiments.post_training.task_curation.datasets.seed155_pin_release import release
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
@@ -52,5 +54,6 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             resolved_at=RESOLVED_AT,
             build_path=BUILD_PATH,
             upstream_url=UPSTREAM_URL,
+            intended_use=IntendedUse.TRAIN,
         )
     ]

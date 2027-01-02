@@ -15,6 +15,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, ReadTask, import_canonical_prebuilt
@@ -163,6 +164,7 @@ def release(
     upstream_url: str | None = None,
     filter_reason: ReductionReason | None = None,
     manifest_subset_rows: int | None = None,
+    intended_use: IntendedUse = IntendedUse.TRAIN,
     defect_keys: Mapping[str, str] | None = None,
     read_task: ReadTask | None = None,
 ):
@@ -182,6 +184,7 @@ def release(
         repo=repo,
         revision=revision,
         expected_rows=rows,
+        intended_use=intended_use,
         defect_keys=frozenset(defect_keys or ()),
     )
     info = SourceInfo(
