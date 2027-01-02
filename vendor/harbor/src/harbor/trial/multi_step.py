@@ -21,7 +21,7 @@ from harbor.models.trial.config import (
 from harbor.models.trial.result import ExceptionInfo, StepResult, TimingInfo
 from harbor.models.verifier.result import VerifierResult
 from harbor.trial.hooks import TrialEvent
-from harbor.trial.errors import AgentTimeoutError
+from harbor.trial.errors import AgentTimeoutError, EnvironmentStopError
 from harbor.trial.trial import Trial
 
 
@@ -64,6 +64,14 @@ class MultiStepTrial(Trial):
 
             if self._should_stop_after_step(step, step_result):
                 break
+            if self._environment_cleanup_failed and index < len(steps):
+                await self._record_exception(
+                    EnvironmentStopError(
+                        f"Verifier teardown after step '{step.name}' was unconfirmed; remaining steps did not run"
+                    )
+                )
+                self.paths.cleanup_empty_mount_dirs()
+                return
 
         self.result.verifier_result = self._select_multi_step_reward()
 
