@@ -53,7 +53,12 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
+from shellbox.backends.daytona.errors import (
+    DAYTONA_CREATE_OPERATION,
+    daytona_error_identity,
+    daytona_operation_failure,
+    daytona_rate_limit_delay,
+)
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
@@ -133,6 +138,86 @@ def sandbox_json(sandbox_id: str, state: str, toolbox_url: str) -> dict:
         "state": state,
         "toolboxProxyUrl": toolbox_url,
     }
+
+
+def test_daytona_rates_a_400_with_rate_limit_headers_as_transient():
+    error = DaytonaError(
+        "rate limited", status_code=400, headers={"x-ratelimit-limit-sandbox-create": "30", "x-ratelimit-reset": "0"}
+    )
+
+    identity = daytona_error_identity(error, operation=DAYTONA_CREATE_OPERATION)
+
+    assert identity.retry_disposition is RetryDisposition.TRANSIENT
+
+
+def test_daytona_keeps_a_400_without_rate_limit_headers_permanent():
+    identity = daytona_error_identity(DaytonaError("invalid spec", status_code=400), operation=DAYTONA_CREATE_OPERATION)
+
+    assert identity.retry_disposition is RetryDisposition.PERMANENT
+
+
+def test_daytona_reads_a_rate_limit_delay_from_its_reset_instant_or_retry_after():
+    assert daytona_rate_limit_delay({"x-ratelimit-reset-sandbox-create": "1700000060"}, now=1700000000) == 60
+    assert daytona_rate_limit_delay({"retry-after-sandbox-create": "17"}) == 17
+    assert daytona_rate_limit_delay({"x-ratelimit-remaining": "0"}) is None
+    assert daytona_rate_limit_delay({"retry-after": "5"}, now=1700000000) == 5
+
+
+def test_daytona_creation_retries_a_rate_limit_answered_with_400(monkeypatch):
+    async def scenario():
+        requests = []
+        delays = []
+
+        async def wait(delay):
+            delays.append(delay)
+
+        monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
+
+        async def endpoint(request):
+            if request.headers.get("Upgrade", "").lower() == "websocket":
+                websocket = web.WebSocketResponse()
+                await websocket.prepare(request)
+                async for _ in websocket:
+                    pass
+                return websocket
+            requests.append(request.method)
+            if request.method == "POST" and requests.count("POST") == 1:
+                return web.json_response(
+                    {"message": "rate limited"},
+                    status=400,
+                    headers={"x-ratelimit-limit-sandbox-create": "30", "x-ratelimit-reset": "17"},
+                )
+            return web.json_response(sandbox_json("created-once", "started", "https://fixture.invalid/toolbox"))
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                sandbox = await _create_sandbox(
+                    client, CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture"), 60
+                )
+
+        assert sandbox.id == "created-once"
+        assert requests == ["POST", "POST"]
+        assert len(delays) == 1 and delays[0] >= 17
+
+    asyncio.run(scenario())
+
+
+def test_daytona_creation_labels_the_owning_iris_job(lifecycle_client, monkeypatch):
+    async def scenario():
+        monkeypatch.setattr("shellbox.backends.daytona.machine.owning_job_label", lambda: "/alice/seed-runner")
+        factory = DaytonaMachineFactory(lambda: lifecycle_client)
+        machine = await factory.create(MachineSpec(source=RegistryImage("fixture:latest")))
+        try:
+            assert lifecycle_client.params.labels["marin-job"] == "/alice/seed-runner"
+            assert lifecycle_client.params.labels["owner"] == "shellbox"
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("failure", ["rejected_post", "late_get", "prolonged_throttle", "deadline", "cancelled"])

@@ -21,6 +21,7 @@ class FakeSandbox:
         self.last_activity_at = timestamp
         self.updated_at = None
         self.state = SimpleNamespace(value=state)
+        self.labels = {}
         self.deleted = deleted
         self.fail = fail
 
@@ -60,10 +61,14 @@ class FakeClient:
     async def get(self, sandbox_id, request_timeout):
         row = next(row for row in self.rows if row.id == sandbox_id)
         if sandbox_id == "mismatched":
-            return SimpleNamespace(id="different", last_activity_at=row.last_activity_at, updated_at=None)
+            return SimpleNamespace(id="different", last_activity_at=row.last_activity_at, updated_at=None, labels={})
         if sandbox_id == "reactivated":
             return SimpleNamespace(
-                id=sandbox_id, last_activity_at=datetime.now(UTC).isoformat(), updated_at=None, state=row.state
+                id=sandbox_id,
+                last_activity_at=datetime.now(UTC).isoformat(),
+                updated_at=None,
+                state=row.state,
+                labels={},
             )
         if sandbox_id == "became-destroying":
             return SimpleNamespace(
@@ -71,6 +76,7 @@ class FakeClient:
                 last_activity_at=row.last_activity_at,
                 updated_at=None,
                 state=SimpleNamespace(value="destroying"),
+                labels={},
             )
         return row
 
