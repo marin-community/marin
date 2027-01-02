@@ -4,8 +4,8 @@
 r"""Grade mathematical answers, either symbolically or as a number with tolerance.
 
 The default anchored profile takes the last ``\boxed{}`` expression or reads a final answer from
-the last non-empty line. References and unboxed final answers parse as whole LaTeX expressions.
-Boxed answers and already-extracted candidates use math-verify's anchored parser. Other profiles
+the last non-empty line. References and final answers parse as whole LaTeX expressions.
+Already-extracted candidates use math-verify's anchored parser. Other profiles
 use task-controlled extraction and parser options.
 A single labelled choice accepts its letter or value. If its value cannot be parsed,
 the grader compares the value as text.
@@ -43,6 +43,7 @@ from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
     extract_boxed,
+    extract_boxed_line,
     final_math_claim,
     last_line,
     strip_math_delimiters,
@@ -302,13 +303,19 @@ def _parse_reference(text: str) -> tuple[list, bool]:
         raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
 
 
-def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
+def _parse_answer_candidate(text: str, strip_units: bool) -> list:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         return _parse_final_expression(text, strip_units)
-    except (Exception, TimeoutException):
-        # A failed candidate parse, including a deadline, scores as an unreadable reply.
+    except (NotImplementedError, RecursionError, TimeoutException):
+        # Unsupported operations, excessive nesting and per-answer deadlines score zero.
+        return []
+    except (ImportError, MemoryError, OSError, RuntimeError):
+        raise
+    except Exception:
+        # latex2sympy raises bare Exception for syntax errors and invokes SymPy operations
+        # on model-supplied operands. Even valid LaTeX such as \det(A) can raise AttributeError.
         return []
 
 
@@ -957,13 +964,11 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
     if spec.profile is MathProfile.RAW:
         return grade_math_candidate(spec, text)
-    if BOXED in text:
-        return grade_math_candidate(spec, extract_boxed(text) or "")
-    line = last_line(text) or ""
+    line = (extract_boxed_line(text) if BOXED in text else last_line(text)) or ""
     if spec.profile is not MathProfile.ANCHORED:
         return grade_math_candidate(spec, line)
 
-    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
+    return _grade_extracted_math(spec, final_math_claim(line), _parse_answer_candidate)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:

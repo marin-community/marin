@@ -421,7 +421,7 @@ A grader scores one acquired answer. Comparative scoring across several attempts
 | --- | --- | --- | --- |
 | `PlainText` | `plain_text` | The whole final message | `text`, `number` |
 | `StatedFormat` | `stated_format` | The whole final message; the task's own text sets the answer format, so no instruction is appended | `text`, `number` |
-| `Boxed` | `boxed` | The content of the last `\boxed{...}`, else the whole final message | `text`, `number` |
+| `Boxed` | `boxed` | The content of the last `\boxed{...}`, with line breaks replaced by spaces, else the whole final message | `text`, `number` |
 | `JsonAnswer` | `json_answer` | The nonempty string `answer` field of a JSON object, or a JSON number for a `number` task | `text`, `number` |
 | `JsonValueAnswer` | `json_value` | The whole final message as one JSON value | `json` |
 | `AnswerCall` | `answer_call` | The `answer` argument of one `submit_answer` call | `text`, `number` |
@@ -433,6 +433,8 @@ A `text`, `number`, `json`, or `native_action` task must use a format that carri
 Answer formats preserve the task's advertised functions. `AnswerCall` adds `submit_answer` with an answer string. `FinalAction(require_call=True)` requires a call, and `FinalAction(max_calls=1)` limits the submission to one call. Missing required calls and excessive call counts are `submission_failure` with reward `0.0`.
 
 `taskcompendium.submission` builds model requests from the task alone. `submission_instruction(answer_format)` returns the format's final-answer instruction, and `answer_call_tool()` returns the `submit_answer` tool definition. `chat_request(task)` and `render_instruction(task)` combine them with the public conversation and final tools. These helpers perform no execution.
+
+Use `Boxed()` for tasks that request a boxed final answer. It supplies the instruction and extracts the answer.
 
 `PlainText(instruction=...)` supplies a task-specific final-answer instruction while extracting the whole final message. `ConversationTranscript` appends no instruction: a transcript-level judge already reads the task's own policy and scenario, so the runtime leaves the conversation to its source text.
 

@@ -27,7 +27,7 @@ from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
 from verifyit.json_objects import unique_object
 from verifyit.judge_contract import validate_judge_spec
-from verifyit.modes.extract import extract_boxed, unwrap_enclosing_fence
+from verifyit.modes.extract import extract_boxed_line, unwrap_enclosing_fence
 from verifyit.spec import (
     DEFAULT_OUTPUT,
     DEFAULT_WORKSPACE,
@@ -783,14 +783,14 @@ class PlainText(BaseAnswerFormat):
 
 
 class Boxed(BaseAnswerFormat):
-    r"""The content of the last ``\boxed{...}`` in the final assistant message, else the whole message."""
+    r"""Read the last ``\boxed{...}`` as one line, or keep the whole message if absent."""
 
     kind: Literal["boxed"] = "boxed"
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
         text = _text_answer(attempt.conversation.events[-1])
-        boxed = extract_boxed(text)
+        boxed = extract_boxed_line(text)
         return TextSubmission(text if boxed is None else boxed)
 
 

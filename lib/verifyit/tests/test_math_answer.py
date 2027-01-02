@@ -625,16 +625,41 @@ def test_unknown_direct_math_profile_cannot_award_correct_answer():
         grade_math.grade_math_candidate(MathSpec("2", profile="unknown"), "2")
 
 
-@pytest.mark.parametrize("profile", ["anchored", "boxed"])
-def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, tmp_path, profile):
+@pytest.mark.parametrize(
+    "expression",
+    [
+        r"\det(A)",
+        r"\|v\|",
+        r"\frac{1}{\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}}",
+        r"\operatorname{eig}\left(\begin{pmatrix}1 & 1 \\ 0 & 1\end{pmatrix}\right)",
+        r"\operatorname{eigenvects}\left(\begin{pmatrix}1 & 2\end{pmatrix}\right)",
+        r"\operatorname{gcd}(\begin{pmatrix}1 & 2\end{pmatrix}, 2)",
+    ],
+)
+def test_unsupported_symbolic_operations_score_zero(expression):
+    result = grade_candidate(MathSpec(expected="2"), rf"\boxed{{{expression}}}", {})
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
 
-    def parser_failure(*args, **kwargs):
-        raise TimeoutError("parser budget exhausted")
 
-    monkeypatch.setattr(math_verify, "parse", parser_failure)
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
+@pytest.mark.parametrize(
+    "profile,backend,name",
+    [("anchored", latex2sympy2_extended, "latex2sympy"), ("boxed", math_verify, "parse")],
+)
+def test_parser_failure_cannot_trigger_fallback_or_positive_reward(
+    monkeypatch, tmp_path, profile, backend, name, failure
+):
+    parse = getattr(backend, name)
+
+    def parser_failure(text, **kwargs):
+        if "1+1" in text:
+            raise failure("candidate parser failed")
+        return parse(text, **kwargs)
+
+    monkeypatch.setattr(backend, name, parser_failure)
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(f'mode="math"\nexpected="2"\nprofile="{profile}"\n')
-    _answer(tmp_path, r"\boxed{2}")
+    _answer(tmp_path, r"\boxed{1+1}")
     result = run(spec_path, tmp_path)
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 
@@ -987,3 +1012,19 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
 def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
     spec = MathSpec(expected=expected, math_type=math_type)
     assert grade_math.grade_math_text_candidate(spec, text).reward == reward
+
+
+@pytest.mark.parametrize("profile", list(MathProfile))
+@pytest.mark.parametrize(
+    ("expected", "box", "reward"),
+    [
+        ("x^2+1", "x^2\n+ 1", 1.0),
+        ("1", "x^2\n+ 1", 0.0),
+        (r"\frac{5}{6}", "\\frac{1}{2}\r\n+ \\frac{1}{3}", 1.0),
+        (r"\frac{1}{3}", "\\frac{1}{2}\n+ \\frac{1}{3}", 0.0),
+        (r"\frac{1}{2}", "\\frac{1}\n{2}", 1.0),
+    ],
+)
+def test_a_boxed_expression_wrapped_across_lines_is_graded_whole(profile, expected, box, reward):
+    spec = MathSpec(expected=expected, profile=profile)
+    assert grade_math.grade_math_text_candidate(spec, f"So \\boxed{{{box}}}.").reward == reward

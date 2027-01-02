@@ -112,6 +112,14 @@ def extract_boxed(text: str) -> str | None:
     return None if end < 0 else text[body:end].strip()
 
 
+def extract_boxed_line(text: str) -> str | None:
+    """Read the last box as a single line, treating line breaks in LaTeX as spaces."""
+    boxed = extract_boxed(text)
+    if boxed is None:
+        return None
+    return " ".join(line.strip() for line in boxed.splitlines() if line.strip())
+
+
 def last_line(text: str) -> str | None:
     """The last non-empty line, stripped, or ``None`` when the text is blank."""
     for line in reversed(text.splitlines()):

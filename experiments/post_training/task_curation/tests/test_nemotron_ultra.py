@@ -23,7 +23,6 @@ from taskcompendium.models import (
     ConversationTrace,
     FinalAction,
     GradingAttempt,
-    PlainText,
     StatedFormat,
     TaskSpec,
     TextMessage,
@@ -38,7 +37,7 @@ from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, Impor
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import chat_request, submission_instruction
+from taskcompendium.submission import chat_request
 from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
@@ -657,24 +656,18 @@ def test_math_grader_compares_the_answer_symbolically_with_the_expected_answer(s
             r"So $x = \boxed{\frac{\sqrt[5]{2}+1}{\sqrt[5]{2}-1}}$.",
             "A first line that is not the answer\n\\frac{\\sqrt[5]{2}+1}{\\sqrt[5]{2}-1}",
         ),
-        ("ultra_sft_step3200_math_tir", r"The sum is $\boxed{4}$.", None),
+        ("ultra_sft_step3200_math_tir", "The sum is $\\boxed{1\n+3}$.", "1\n+4"),
     ],
 )
-def test_math_keeps_the_whole_reply_for_the_comparator(staged, path, reply, multiline):
-    """The appended instruction asks for \boxed{}, and the comparator extracts it from the whole reply."""
+def test_math_grades_the_whole_box(staged, path, reply, multiline):
     task = task_for(path, staged)
-    assert task.answer_format == PlainText(instruction=submission_instruction(Boxed()))
+    assert task.answer_format == Boxed()
     assert task.answer_type == AnswerType.TEXT
     assert text_grade(task, reply) == (Outcome.GRADED, 1.0)
-    # The box spans two lines and only its last line is the reference, so cutting the reply to
-    # the last line would score 1 where the whole box content does not parse as the reference.
-    if multiline is None:
-        return
     assert text_grade(task, f"\\boxed{{{multiline}}}") == (Outcome.GRADED, 0.0)
 
 
-def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
-    """The only appended turn on the no-tool path asks for the boxed answer the comparator reads."""
+def test_math_cot_appends_one_boxed_instruction(staged):
     task = task_for("ultra_sft_step3200_math_cot", staged)
     request = chat_request(task)
     instructions = [m["content"] for m in request["messages"] if m["role"] == "user"]
