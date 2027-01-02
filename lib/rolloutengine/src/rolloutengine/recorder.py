@@ -55,6 +55,7 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
+from rolloutengine.session import session_id_scope
 from rolloutengine.tool_stall import ToolAction, ToolBatch, ToolStallWindow
 from rolloutengine.trace import _token_trace
 
@@ -602,26 +603,28 @@ async def _run_harness(
 ) -> tuple[RolloutOperation, BaseException] | None:
     """Run the harness under the turn deadlines, and return its failure.
 
-    After the engine's ``attempt_deadline`` expires, the session refuses requests, and the attempt fails also
-    when the harness caught the cancellation.
+    The attempt's routing key is bound here, so every model request of the attempt carries it. After the
+    engine's ``attempt_deadline`` expires, the session refuses requests, and the attempt fails also when
+    the harness caught the cancellation.
     """
-    failure: Exception | None = None
-    recorder.turn_ended = time.monotonic()
-    # The recorder arms the total deadline when turns begin and the tool deadline after each turn.
-    total, tool = asyncio.timeout(None), asyncio.timeout(None)
-    try:
-        async with total, tool:
-            recorder.deadlines = _Deadlines(total, tool, attempt_deadline)
-            try:
-                await harness.run(context, recorder)
-            except Exception as error:
-                # The harness's own error, also when a deadline expired before it.
-                failure = error
-            finally:
-                # The recorder refuses later requests, and no rescheduled deadline fires.
-                recorder.close()
-    except TimeoutError:
-        pass
+    with session_id_scope(context.rollout_id):
+        failure: Exception | None = None
+        recorder.turn_ended = time.monotonic()
+        # The recorder arms the total deadline when turns begin and the tool deadline after each turn.
+        total, tool = asyncio.timeout(None), asyncio.timeout(None)
+        try:
+            async with total, tool:
+                recorder.deadlines = _Deadlines(total, tool, attempt_deadline)
+                try:
+                    await harness.run(context, recorder)
+                except Exception as error:
+                    # The harness's own error, also when a deadline expired before it.
+                    failure = error
+                finally:
+                    # The recorder refuses later requests, and no rescheduled deadline fires.
+                    recorder.close()
+        except TimeoutError:
+            pass
     refused = failure is None or isinstance(failure, RolloutEnded)
     if tool.expired() and refused:
         failure, refused = TimeoutError("Tool-turn deadline expired"), False

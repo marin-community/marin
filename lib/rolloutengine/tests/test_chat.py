@@ -65,13 +65,15 @@ def completion(
 
 @dataclass
 class ChatServer:
-    """An OpenAI-compatible chat endpoint that answers with ``responses`` in order and keeps each request body."""
+    """An OpenAI-compatible chat endpoint answering ``responses`` in order and recording each body and headers."""
 
     responses: list[dict[str, Any]]
     requests: list[dict[str, Any]] = field(default_factory=list)
+    headers: list[httpx.Headers] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
+        self.headers.append(request.headers)
         return httpx.Response(200, json=self.responses[len(self.requests) - 1])
 
     def model(self, **extra_body: Any) -> ChatModel:
@@ -203,6 +205,14 @@ async def test_a_managed_agent_runs_host_tools_against_a_chat_endpoint_with_no_m
         {"role": "assistant", "content": "", "tool_calls": [tool_call]},
         {"role": "tool", "tool_call_id": "call-1", "content": "12"},
     ]
+    assert [h.get("x-session-id") for h in server.headers] == [result.rollout.rollout_id, result.rollout.rollout_id]
+
+    second_server = ChatServer([completion({"content": "12"})])
+    second = await engine.run_task(
+        rollout_spec(task, harness="agent", trace=TraceMode.MESSAGES, max_total_tokens=100), second_server.model()
+    )
+    assert second_server.headers[0].get("x-session-id") == second.rollout.rollout_id
+    assert second.rollout.rollout_id != result.rollout.rollout_id
 
 
 async def test_a_response_without_usage_is_a_model_failure():
