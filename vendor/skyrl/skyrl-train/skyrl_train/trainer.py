@@ -28,7 +28,7 @@ from collections import deque
 import numpy as np
 from skyrl_train.dataset import PromptDataset
 from skyrl_train.utils.tracking import Tracking
-from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
+from skyrl_train.training_batch import STEP_WISE_MINI_BATCH_SIZE_KEY, TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.rollouts.activity import monitor_responses
 from skyrl_train.rollouts.workers import RolloutWorkerPool
 from skyrl_train.rollouts.buffer import RolloutGroup
@@ -122,7 +122,8 @@ from skyrl_train.utils.trainer_utils import (
     build_eval_dataloader,
 )
 from skyrl_train.utils.utils import configure_ray_worker_logging, policy_per_gpu_bundles_enabled, policy_force_cvd_mask_enabled
-from skyrl_train.config.driver_validation import moe_router_replay_requested
+from skyrl_train.config.driver_validation import data_parallel_batch_alignment, moe_router_replay_requested
+from skyrl_train.config.trajectory_selection import optimization_samples_per_prompt
 
 from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
@@ -219,6 +220,40 @@ def consumed_work(training_input: TrainingInputBatch) -> ConsumedWork:
         response_tokens=int(training_input["response_mask"][:real_rows].sum().item()),
         loss_tokens=int(training_input["loss_mask"][:real_rows].sum().item()),
     )
+
+
+def pad_policy_updates(
+    turns: TrainingInputBatch, *, updates: int, dp_size: int, micro_batch_size: int
+) -> TrainingInputBatch:
+    """Pack scored turns in rank order, with balanced real rows in each global update."""
+    # Mesh dispatch takes contiguous rank shards. Each shard holds one slice
+    # per update. Give the last slices one extra turn, so the global counts
+    # differ by at most one while retaining the original row order.
+    slices = dp_size * updates
+    rows, extra = divmod(len(turns), slices)
+    local_size = math.ceil(len(turns) / (slices * micro_batch_size)) * micro_batch_size
+    if len(turns) == slices * local_size:
+        batch = turns[:]
+    else:
+        padding = turns[:1].repeat(local_size - rows)
+        padding["loss_mask"].zero_()
+        if padding.get("ftpo_weights") is not None:
+            padding["ftpo_weights"].zero_()
+        pieces = []
+        start = 0
+        for index in range(slices):
+            size = rows + int(index >= slices - extra)
+            pieces.append(turns[start : start + size])
+            if size < local_size:
+                pieces.append(padding[: local_size - size])
+            start += size
+        batch = TrainingInputBatch.cat(pieces)
+
+    batch.metadata = {
+        "response_length": turns.metadata["response_length"],
+        STEP_WISE_MINI_BATCH_SIZE_KEY: local_size,
+    }
+    return batch
 
 
 @dataclass(frozen=True)
@@ -2409,11 +2444,7 @@ class RayPPOTrainer:
         elif ftpo is not None:
             training_input.metadata["avg_response_length"] = sum(map(len, response_ids)) / len(response_ids)
 
-        logger.info(f"Number of sequences before padding: {len(training_input['sequences'])}")
-        training_input = self.pad_batch(training_input)
-        logger.info(f"Number of sequences after padding: {len(training_input['sequences'])}")
-
-        return training_input
+        return self.pad_batch(training_input)
 
     @torch.no_grad()
     def postprocess_trajectory_batch(
@@ -2578,12 +2609,16 @@ class RayPPOTrainer:
             pickle.dump(data, destination)
 
     def pad_batch(self, training_input: TrainingInputBatch) -> TrainingInputBatch:
-        """Pad the batch to be divisible by dp size"""
-        dp_size = self.policy_model.actor_infos[0].rank.dp_size
-        if self.ref_model is not None:
-            dp_size = math.lcm(dp_size, self.ref_model.actor_infos[0].rank.dp_size)
+        """Pad fixed batches once. Keep turns unpadded through advantage estimation."""
+        if self.cfg.trainer.step_wise_training:
+            training_input.metadata["pad_size"] = 0
+            return training_input
 
-        pad_size = math.ceil(training_input.batch_size / dp_size) * dp_size - training_input.batch_size
+        policy_dp_size = self.policy_model.actor_infos[0].rank.dp_size
+        ref_dp_size = self.ref_model.actor_infos[0].rank.dp_size if self.ref_model is not None else None
+        rows = training_input.batch_size
+        _, pad_size = data_parallel_batch_alignment(rows, policy_dp_size, ref_dp_size)
+        logger.info("Policy batch has {} responses and {} rows after padding", rows, rows + pad_size)
         new_tensors = {}
         training_input.metadata["pad_size"] = pad_size
         if pad_size == 0:
@@ -2657,6 +2692,15 @@ class RayPPOTrainer:
         data_fwd_pass = forward_input(training_input)
         data_fwd_pass.metadata["global_step"] = self.global_step
 
+        def forward(model, data):
+            # Megatron uses one microbatch size for the whole scoring pass.
+            # Extra scores are sliced off before computing advantages.
+            multiple = model.actor_infos[0].rank.dp_size * self.cfg.trainer.micro_forward_batch_size_per_gpu
+            padding = -len(data) % multiple
+            if padding:
+                data = TrainingInputBatch.cat([data, data[:1].repeat(padding)])
+            return model.async_run_ray_method("mesh", "forward", data=data)
+
         def collect_results(actor_infos, results, key):
             ret_outputs: TrainingOutputBatch = concatenate_outputs_after_mesh_dispatch(actor_infos, results)
             return ret_outputs[key]
@@ -2674,7 +2718,7 @@ class RayPPOTrainer:
                 reference_data = forward_input(training_input)
                 reference_data["ftpo_chosen_mask"] = training_input["ftpo_chosen_mask"]
                 reference_data.metadata["global_step"] = self.global_step
-            reference_score_refs = self.ref_model.async_run_ray_method("mesh", "forward", data=reference_data)
+            reference_score_refs = forward(self.ref_model, reference_data)
 
         if self.ref_model is not None:
             # handle colocate policy and ref model
@@ -2690,7 +2734,7 @@ class RayPPOTrainer:
         if self.colocate_all:
             self.policy_model.backload_to_gpu(backload_optimizer=False, backload_model=True)
 
-        action_log_probs_refs = self.policy_model.async_run_ray_method("mesh", "forward", data=data_fwd_pass)
+        action_log_probs_refs = forward(self.policy_model, data_fwd_pass)
         if self.colocate_all:
             all_rank_action_log_probs: List[TrainingOutputBatch] = ray.get(action_log_probs_refs)
             action_log_probs = collect_results(self.policy_model.actor_infos, all_rank_action_log_probs, key="output")
@@ -2814,10 +2858,33 @@ class RayPPOTrainer:
 
         return data
 
+    def prepare_policy_batch(self, data: TrainingInputBatch) -> TrainingInputBatch:
+        """Split scored turns into complete policy updates."""
+        if not self.cfg.trainer.step_wise_training:
+            return data
+
+        # Only real turns can fill another configured global mini-batch.
+        mini_rows = self.cfg.trainer.policy_mini_batch_size * optimization_samples_per_prompt(self.cfg)
+        updates = max(1, len(data) // mini_rows)
+        batch = pad_policy_updates(
+            data,
+            updates=updates,
+            dp_size=self.policy_model.actor_infos[0].rank.dp_size,
+            micro_batch_size=self.cfg.trainer.micro_train_batch_size_per_gpu,
+        )
+        logger.info(
+            "Step-wise policy batch has {} turns, {} rows after padding and {} updates per epoch",
+            len(data),
+            len(batch),
+            updates,
+        )
+        return batch
+
     def train_policy(self, data: TrainingInputBatch):
         """
         Run the policy training step.
         """
+        data = self.prepare_policy_batch(data)
         data.metadata["global_step"] = self.global_step
         if self.colocate_all:
             with Timer("policy_train", self.all_timings):

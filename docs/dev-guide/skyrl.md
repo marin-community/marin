@@ -261,6 +261,41 @@ The driver builds batches by default. Recipes that support policy-worker slicing
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
 
+### Policy update sizes
+
+With one row per response, the driver pads the batch with zero-weight rows
+to divide it evenly across policy and reference replicas. For one update per
+epoch, set `trainer.policy_mini_batch_size` equal to `trainer.train_batch_size`.
+Each policy replica accumulates its full shard. For example, 1,024 responses on
+three replicas give 342 rows per replica. Choose a
+`trainer.micro_train_batch_size_per_gpu` that divides the padded row count
+per replica for each update.
+
+For multiple fixed mini-batches, choose sizes that avoid padding after trajectory
+selection. The batch must divide evenly across both sets of replicas.
+Each mini-batch must divide evenly across policy replicas. The driver pads only
+the end of the batch, so it cannot pad each mini-batch separately.
+
+Step-wise training produces one row per model turn. The driver pads each
+scoring pass to full forward microbatches on each replica. It discards the
+extra scores before computing advantages. The global target is the policy
+mini-batch size in prompts times the number of responses per prompt.
+To count updates, divide the number of real turns by this target and round
+down, with a minimum of one update per batch. The driver spreads the turns
+evenly across those updates and pads each replica's share to full microbatches.
+
+For example, with a target of 16 rows, 37 turns give two updates of 18 and
+19 real rows. On two policy replicas with four rows per microbatch, each
+replica processes 12 rows per update, including padding. With a target of
+ten rows, 18 turns give one update even on three replicas. Padding for
+reference scoring never adds a policy update.
+
+The step-wise batch log reports real turns, rows after padding and updates per
+epoch. A large microbatch can increase padding substantially. For example,
+the 37 turns above occupy 48 training rows. Padding has zero loss weight.
+PPO clip fractions average over microbatches, so a microbatch made entirely
+of padding can lower the reported fraction.
+
 ## S3 checkpoint staging
 
 SkyRL assigns checkpoint records to policy ranks before copying them into CPU

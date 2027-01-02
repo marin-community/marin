@@ -51,13 +51,12 @@ from skyrl_train.objective.reduction import StepCounts, policy_data_weights, ste
 from skyrl_train.distillation import student_topk_logprobs
 from skyrl_train.dataset.replay_buffer import Experience
 from skyrl_train.training_batch import (
+    STEP_WISE_MINI_BATCH_SIZE_KEY,
     TrainingBatchIterator,
     TrainingInputBatch,
     TrainingOutputBatch,
-    gradient_accumulation_steps,
-    per_data_parallel_batch_size,
 )
-from skyrl_train.config.trajectory_selection import optimization_samples_per_prompt
+from skyrl_train.config.driver_validation import policy_mini_batch_size_per_gpu
 from skyrl_train.utils.metrics import policy_progress_metrics, policy_training_metrics
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.models.grug_query_bias import (
@@ -944,17 +943,11 @@ class PolicyWorkerBase(Worker):
             await inference_engine_client.finish_weight_reload()
 
     def _normalize_mini_batch_size(self):
-        """
-        Normalize mini batch sizes to per-gpu mini batch sizes..
-        """
+        """Cache the fixed update size. Step-wise batches supply their size after rollout."""
         if not hasattr(self, "mesh_rank") or self.mesh_rank is None:
             raise RuntimeError("mesh_rank must be initialized before calling _normalize_mini_batch_size()")
 
-        self.policy_mini_batch_size_per_gpu = per_data_parallel_batch_size(
-            self.cfg.trainer.policy_mini_batch_size,
-            optimization_samples_per_prompt(self.cfg),
-            self.mesh_rank.dp_size,
-        )
+        self.policy_mini_batch_size_per_gpu = policy_mini_batch_size_per_gpu(self.cfg, self.mesh_rank.dp_size)
 
     def _grug_causal_lm(self) -> GrugMoeForCausalLM | None:
         """Return the local Grug CausalLM through the HF wrapper, if present."""
@@ -989,11 +982,14 @@ class PolicyWorkerBase(Worker):
 
     def ppo_train(self, train_data: TrainingInputBatch) -> TrainingOutputBatch:
         step = int(train_data.metadata["global_step"])
+        mini_batch_size = self.policy_mini_batch_size_per_gpu
+        if mini_batch_size is None:
+            mini_batch_size = train_data.metadata[STEP_WISE_MINI_BATCH_SIZE_KEY]
         with self._memory.span("ppo_train", step=step):
             timing = PhaseBreakdown("ppo_train", enabled=self._policy_train_spans)
             outcome = "failure"
             try:
-                output = self._ppo_train_impl(train_data, timing)
+                output = self._ppo_train_impl(train_data, timing, mini_batch_size)
                 outcome = "success"
             finally:
                 timing.publish(
@@ -1013,7 +1009,9 @@ class PolicyWorkerBase(Worker):
         with self._memory.span("broadcast_to_inference_engines", step=self._model_version_step):
             return await self._broadcast_to_inference_engines(inference_engine_client)
 
-    def _ppo_train_impl(self, train_data: TrainingInputBatch, timing: PhaseBreakdown) -> TrainingOutputBatch:
+    def _ppo_train_impl(
+        self, train_data: TrainingInputBatch, timing: PhaseBreakdown, mini_batch_size: int
+    ) -> TrainingOutputBatch:
         self._drain_r3_decentral_stagger(train_data)
 
         global_step = train_data.metadata["global_step"]
@@ -1023,12 +1021,7 @@ class PolicyWorkerBase(Worker):
         # Clear fragmented GPU memory before training to avoid OOM at step boundaries
         torch.cuda.empty_cache()
 
-        micro_batches_per_mini_batch = gradient_accumulation_steps(
-            self.policy_mini_batch_size_per_gpu,
-            self.cfg.trainer.micro_train_batch_size_per_gpu,
-        )
-        # The number of steps (over micro batches) to accumulate gradients before taking an optimizer step.
-        accumulation_steps = micro_batches_per_mini_batch
+        accumulation_steps = dataloader.accumulation_steps(mini_batch_size)
 
         status_list = []
         all_metrics = defaultdict(list)

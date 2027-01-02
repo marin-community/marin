@@ -59,15 +59,11 @@ def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
 
 
 def validate_batch_sizes(cfg: DictConfig):
-    """
-    Validate configured batch sizes.
+    """Validate the learner batch layout before rollout.
 
-    Explanation of how batching operates:
-    1. Each prompt creates `optimization_samples_per_prompt` learner rows after trajectory selection.
-    2. During training, these rows are split across data parallel (DP) workers.
-    3. Mini batches are normalized using that same post-selection row count.
-    4. Per-gpu train batch size must be divisble by per-gpu mini batch size, otherwise the last mini batch will be incomplete.
-    5. Per-gpu mini batch size must be divisible by per-gpu micro batch size, otherwise the last micro batch will be incomplete.
+    Use the response count after trajectory selection. Each policy shard must
+    hold complete updates made of full microbatches. For step-wise training,
+    the driver packs those updates after observing the actual turn count.
     """
     assert cfg.trainer.train_batch_size >= cfg.trainer.policy_mini_batch_size
     assert cfg.trainer.policy_mini_batch_size > 0, "policy_mini_batch_size must be greater than 0"
@@ -89,54 +85,71 @@ def validate_batch_sizes(cfg: DictConfig):
     assert cfg.trainer.train_batch_size % cfg.trainer.policy_mini_batch_size == 0, (
         f"train_batch_size {cfg.trainer.train_batch_size} should be divisible by policy_mini_batch_size {cfg.trainer.policy_mini_batch_size}"
     )
-    optimization_group_size = optimization_samples_per_prompt(cfg)
-    if (
-        cfg.trainer.batch_builder == BatchBuilder.WORKER
-        and cfg.trainer.train_batch_size * optimization_group_size % policy_dp_size
-    ):
+    policy_mini_batch_size_per_gpu(cfg, policy_dp_size)
+
+
+def data_parallel_batch_alignment(rows: int, policy_multiple: int, ref_dp_size: int | None) -> tuple[int, int]:
+    """Return the common replica multiple and the number of masked rows needed to reach it."""
+    multiple = math.lcm(policy_multiple, ref_dp_size or 1)
+    return multiple, -rows % multiple
+
+
+def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int | None:
+    """Return the fixed local update size, or None when the driver must count turns first."""
+    trainer = cfg.trainer
+    samples = optimization_samples_per_prompt(cfg)
+    if samples < 1 or policy_dp_size < 1:
+        raise ValueError(f"Expected positive learner rows per prompt ({samples}) and policy DP size ({policy_dp_size})")
+    train_rows = trainer.train_batch_size * samples
+    mini_rows = trainer.policy_mini_batch_size * samples
+    if trainer.batch_builder == BatchBuilder.WORKER and train_rows % policy_dp_size:
         raise ValueError("trainer.batch_builder=worker does not support rows requiring DP padding")
-    policy_mini_batch_size_per_gpu = cfg.trainer.policy_mini_batch_size * optimization_group_size // policy_dp_size
-    assert policy_mini_batch_size_per_gpu > 0, (
-        f"Invalid policy_mini_batch_size_per_gpu: {policy_mini_batch_size_per_gpu}. "
-        f"mini_batch_size={cfg.trainer.policy_mini_batch_size}, "
-        f"optimization_samples_per_prompt={optimization_group_size}, "
-        f"dp_size={policy_dp_size}"
-    )
-    assert policy_mini_batch_size_per_gpu % cfg.trainer.micro_train_batch_size_per_gpu == 0, (
-        f"normalized policy_mini_batch_size_per_gpu {policy_mini_batch_size_per_gpu} should be divisible by micro_train_batch_size_per_gpu {cfg.trainer.micro_train_batch_size_per_gpu}"
-    )
-    assert policy_mini_batch_size_per_gpu // cfg.trainer.micro_train_batch_size_per_gpu > 0, (
-        f"normalized policy_mini_batch_size_per_gpu {policy_mini_batch_size_per_gpu} should be larger than micro_train_batch_size_per_gpu {cfg.trainer.micro_train_batch_size_per_gpu}"
-    )
-    policy_train_batch_size_per_gpu = cfg.trainer.train_batch_size * optimization_group_size // policy_dp_size
 
-    # `train_batch_size_per_gpu` should be divisible by `policy_mini_batch_size_per_gpu`
-    assert policy_train_batch_size_per_gpu % policy_mini_batch_size_per_gpu == 0, (
-        f"normalized policy_train_batch_size_per_gpu (train_batch_size * optimization_samples_per_prompt // policy_dp_size) {policy_train_batch_size_per_gpu} should be divisible by policy_mini_batch_size_per_gpu (policy_mini_batch_size * optimization_samples_per_prompt // policy_dp_size) {policy_mini_batch_size_per_gpu}"
-    )
-
-    # Validate training batch size is larger than the least common multiple of the DP sizes of policy (and ref if used).
-    lcm_dp_size = policy_dp_size
-
-    use_ref_model = reference_model_required(cfg.trainer.algorithm)
-    if use_ref_model:
-        ref_world_size = cfg.trainer.placement.ref_num_nodes * cfg.trainer.placement.ref_num_gpus_per_node
-        pp = cfg.trainer.ref.megatron_config.pipeline_model_parallel_size
-        cp = cfg.trainer.ref.megatron_config.context_parallel_size
-        tp = cfg.trainer.ref.megatron_config.tensor_model_parallel_size
+    ref_dp_size = None
+    if reference_model_required(trainer.algorithm):
+        ref_world_size = trainer.placement.ref_num_nodes * trainer.placement.ref_num_gpus_per_node
+        pp = trainer.ref.megatron_config.pipeline_model_parallel_size
+        cp = trainer.ref.megatron_config.context_parallel_size
+        tp = trainer.ref.megatron_config.tensor_model_parallel_size
         assert ref_world_size % (pp * cp * tp) == 0, (
             f"ref_world_size {ref_world_size} should be divisible by (pp * cp * tp) {pp * cp * tp}. "
             "This ensures that the data parallel size is an integer."
         )
         ref_dp_size = ref_world_size // (pp * cp * tp)
-        lcm_dp_size = math.lcm(lcm_dp_size, ref_dp_size)
 
+    if trainer.step_wise_training:
+        # Each scoring pass and each policy update can be padded separately.
+        return None
+
+    lcm_dp_size, padding = data_parallel_batch_alignment(train_rows, policy_dp_size, ref_dp_size)
     assert cfg.trainer.train_batch_size >= lcm_dp_size, (
         f"train_batch_size ({cfg.trainer.train_batch_size}) should be larger than or equal to the least common multiple of the data parallel sizes of the enabled models: "
         f"policy_dp_size={policy_dp_size}, "
-        f"ref_dp_size={ref_dp_size if use_ref_model else 'None'}, "
+        f"ref_dp_size={ref_dp_size}, "
         f"lcm_dp_size={lcm_dp_size}"
     )
+
+    # RayPPOTrainer.pad_batch appends masked rows once, before contiguous DP sharding.
+    # With multiple steps that tail cannot pad each mini-batch independently.
+    if trainer.policy_mini_batch_size == trainer.train_batch_size:
+        mini_rows += padding
+    elif padding or mini_rows % policy_dp_size:
+        raise ValueError(
+            f"Cannot split {train_rows} training rows into mini-batches of {mini_rows} rows "
+            f"on {policy_dp_size} policy replicas with {padding} padding rows. "
+            f"Choose train_batch_size giving a multiple of {lcm_dp_size} rows and "
+            f"policy_mini_batch_size giving a multiple of {policy_dp_size} rows, "
+            "or set policy_mini_batch_size equal to train_batch_size."
+        )
+
+    local_rows = mini_rows // policy_dp_size
+    if local_rows % trainer.micro_train_batch_size_per_gpu:
+        raise ValueError(
+            f"Each policy replica receives {local_rows} rows per mini-batch after DP padding. "
+            f"Choose a micro_train_batch_size_per_gpu that divides {local_rows} "
+            f"(got {trainer.micro_train_batch_size_per_gpu})."
+        )
+    return local_rows
 
 
 _OUTCOME_LOSSES = frozenset(
