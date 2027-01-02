@@ -49,7 +49,14 @@ from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import Controls, ImportFailureKind, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import (
+    Controls,
+    ImportFailureKind,
+    ImportRejection,
+    IntendedUse,
+    RawRow,
+    WorkspaceFiles,
+)
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import prepare_repo2rlenv_package
@@ -1079,6 +1086,11 @@ def _upstream_license_evidence(rows: tuple[tuple[str, ...], ...]) -> tuple[Relea
     )
 
 
+def _scaler_negative(_task: TaskSpec) -> WorkspaceFiles:
+    """Submit an empty workspace for SCALER's answer-file grader."""
+    return WorkspaceFiles({})
+
+
 def _scaler_negative_reward(_task: TaskSpec) -> float:
     """SCALER's answer grader returns -1 for an empty or malformed answer."""
     return -1.0
@@ -1404,7 +1416,7 @@ RELEASES = (
             "overlays. Answers are graded by the package's own numerical tolerance contract."
         ),
         separate_verifier=True,
-        controls=Controls(negative_reward=_scaler_negative_reward),
+        controls=Controls(negative=_scaler_negative, negative_reward=_scaler_negative_reward),
     ),
 )
 """Every Repo2RLEnv release this module declares, pinned at its full upstream commit."""
