@@ -46,7 +46,7 @@ from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
 from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.distributed import DistributedConfig
-from levanter.grug.attention import AttentionMask as GrugAttentionMask
+from levanter.grug.attention import AttentionMask as GrugAttentionMask, attention
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
@@ -64,6 +64,7 @@ from levanter.models.snowball import (
     DenseMLP,
     GatedNorm,
     GrugMoeHfConfig,
+    SnowballAttention,
     SnowballConfig,
     SnowballLMHeadModel,
     SnowballMoEMLP,
@@ -445,11 +446,29 @@ def test_snowball_drop_fraction_supports_large_batches():
     assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
 
 
-def test_hf_reload_keeps_router_combine_fp32():
-    requested = _tiny_config(router_combine_fp32=True)
+def test_hf_reload_keeps_router_and_projection_settings():
+    requested = _tiny_config(router_combine_fp32=True, projection_implementation="fixed_schedule")
     reloaded = SnowballConfig.from_hf_config(requested.to_hf_config(requested.vocab_size))
     assert not reloaded.router_combine_fp32
-    assert preserve_hf_runtime_settings(reloaded, requested).router_combine_fp32
+    assert reloaded.projection_implementation == "native"
+    restored = preserve_hf_runtime_settings(reloaded, requested)
+    assert restored.router_combine_fp32
+    assert restored.projection_implementation == "fixed_schedule"
+
+
+def test_replacing_attention_config_switches_loaded_backend():
+    # The backend parity job swaps the attention implementation without reloading the checkpoint.
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        cfg = _tiny_config()
+        layer = SnowballAttention.init(cfg, key=random.key(3))
+        swapped = replace(layer, cfg=replace(cfg, attention_implementation="torch_order"))
+        q = _bf16(random.key(4), (1, 8, 4, 12), 1.0)
+        k = _bf16(random.key(5), (1, 8, 2, 12), 1.0)
+        v = _bf16(random.key(6), (1, 8, 2, 12), 1.0)
+        mask = GrugAttentionMask.causal()
+        expected = attention(q, k, v, mask, implementation="torch_order")
+        assert not np.array_equal(layer.attend(q, k, v, mask), expected)
+        np.testing.assert_array_equal(swapped.attend(q, k, v, mask), expected)
 
 
 def test_snowball_fp32_activations_is_a_runtime_setting():
@@ -1615,6 +1634,39 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.tpu
+@pytest.mark.skipif(
+    jax.default_backend() != "tpu"
+    or jax.devices()[0].device_kind != "TPU v4"
+    or jax.device_count() not in (1, 4)
+    or jax.device_count() != jax.local_device_count(),
+    reason="fixed-schedule dense projections require one or four local TPUv4 devices",
+)
+@pytest.mark.parametrize("weight_dtype", [jnp.bool_, jnp.bfloat16, jnp.float32])
+def test_snowball_fixed_projection_scores_and_differentiates(weight_dtype):
+    cfg = _tiny_config(num_layers=2, projection_implementation="fixed_schedule")
+    with jax.set_mesh(compact_grug_mesh()):
+        inputs = _device_batched_ids(cfg.vocab_size, 8)
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(77))
+        loss_weight = jnp.broadcast_to(LmExample.causal_loss_mask(inputs.array.shape[-1]), inputs.array.shape)
+        example = LmExample(tokens=inputs.array, loss_weight=loss_weight.astype(weight_dtype))
+
+        def score(m):
+            return m.evaluation_logits(example, inputs.resolve_axis("batch")), m.compute_next_token_loss(
+                example, reduction=None
+            )
+
+        logits, loss = jax.jit(score)(model)
+        host_logits = np.asarray(logits.array)
+        targets = np.asarray(inputs.array)[:, 1:, None]
+        selected = np.take_along_axis(host_logits[:, :-1], targets, axis=-1).squeeze(-1)
+        expected = np.logaddexp.reduce(host_logits[:, :-1], axis=-1) - selected
+        np.testing.assert_allclose(np.asarray(loss)[:, :-1], np.asarray(expected), atol=2e-6, rtol=0)
+        _, grad = jax.jit(jax.value_and_grad(lambda m: m.compute_next_token_loss(example)))(model)
+        gate_grad = np.asarray(grad.transformer.blocks[0].attn.attn_gate)
+        assert np.isfinite(gate_grad).all() and np.any(gate_grad != 0)
 
 
 @pytest.mark.tpu

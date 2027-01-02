@@ -20,10 +20,13 @@ guards against drift.
 """
 
 import dataclasses
-from collections.abc import Sequence
+import math
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, NamedTuple, Optional, Type, cast
+from functools import partial
+from typing import Any, Literal, NamedTuple, Optional, Type, cast, get_args
 
 import equinox as eqx
 import jax
@@ -37,8 +40,8 @@ from jax.sharding import get_abstract_mesh, reshard
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
+from haliax import Axis, NamedArray, NamedOrNumeric
 from haliax.partitioning import ResourceMapping
-from haliax import Axis, NamedArray
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
@@ -50,7 +53,13 @@ from levanter.grug.attention import (
     align_kv_heads,
     apply_rotary_embedding,
     attention,
+    reshard_sequence_axis,
     token_validity_from_attention_mask,
+)
+from levanter.grug.attention.fixed_schedule import (
+    FixedScheduleSpec,
+    fixed_schedule_attention,
+    materialize_contiguous_kv,
 )
 from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp, validate_captured_experts
 from levanter.grug.sharding import (
@@ -62,12 +71,18 @@ from levanter.grug.sharding import (
     unshard,
 )
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
+from levanter.kernels.logsumexp import batch_invariant_logsumexp, batch_invariant_selected_logprobs
+from levanter.kernels.pallas.fixed_schedule_linear import fixed_schedule_linear
+from levanter.kernels.pallas.autotune_utils import named_sharding_of
+from levanter.kernels.pallas.rms_norm import batch_invariant_rms_norm
+from levanter.kernels.pallas.xsa import xsa_forward
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache, StackedKvPageCache
 from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.layers.rms_norm import RmsNorm, RmsNormImplementation, rms_norm
 from levanter.metrics import Metric, ReductionType
-from levanter.models.lm_model import LmConfig, LmHeadModel
+from levanter.models.lm_model import LmConfig, LmHeadModel, split_activations
+from levanter.models.loss import next_token_ids, next_token_loss_weight
 from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import named_lm_inputs
 from levanter.sharding import partition_spec_of
@@ -154,6 +169,8 @@ _FUSED_APPEND_MAX_TOKENS = 32
 _LONG_ATTENTION_INTERVAL = 4
 _ROUTING_RENORM_SUM = 2.5
 _QK_RMS_NORM_EPS = 1e-6
+ProjectionImplementation = Literal["native", "fixed_schedule"]
+_FIXED_SCHEDULE: ProjectionImplementation = "fixed_schedule"
 # June 67B qk_mult (YaRN mscale 1.3*(0.1*ln(65536/8192)+1)); used as the field default and the
 # from_hf_config fallback so the two never drift. Real grug_moe exports always carry qk_mult.
 _DEFAULT_QK_MULT = 1.5703274004183786
@@ -173,14 +190,6 @@ def _activation_spec(*tail: Any) -> P:
 def _token_spec() -> P:
     context = _context_axis()
     return P((*_BATCH_AXES, context) if context is not None else _BATCH_AXES)
-
-
-def _reshard_sequence(x: jax.Array, axis: str | None) -> jax.Array:
-    sharding = jax.typeof(x).sharding if isinstance(x, core.Tracer) else x.sharding
-    if not isinstance(sharding, NamedSharding):
-        return x
-    spec = sharding.spec
-    return reshard(x, P(spec[0], axis, *spec[2:]))
 
 
 def _hf_attr(config: HfConfig, names: tuple[str, ...], default: Any = None) -> Any:
@@ -226,7 +235,15 @@ class SnowballConfig(HFCompatConfig):
     initializer_std: float = 0.0098821
     qk_mult: float = _DEFAULT_QK_MULT
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
-    attention_implementation: Optional[GrugAttentionImplementation] = None
+    attention_implementation: GrugAttentionImplementation | Literal["fixed_schedule"] | None = None
+    """Select Grug attention or the bounded fixed schedule shared with paged decode."""
+    projection_implementation: ProjectionImplementation = dataclasses.field(
+        default="native", metadata={"fingerprint_omit_value": "native"}
+    )
+    """Use fixed per-row dense projections in both learner and serving paths on TPUv4."""
+    replay_precision: Literal["standard", "zero_kl"] = dataclasses.field(
+        default="standard", metadata={"fingerprint_omit_value": "standard"}
+    )
     moe_implementation: Optional[MoeImplementation] = None
     """Training dispatch backend. The June H100 golden used ``"sonic"``."""
     decode_moe_implementation: Literal["auto", "ring"] = dataclasses.field(
@@ -254,6 +271,19 @@ class SnowballConfig(HFCompatConfig):
     tokenizer: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.replay_precision not in ("standard", "zero_kl"):
+            raise ValueError(f"Unknown replay precision: {self.replay_precision!r}")
+        if self.attention_implementation == "fixed_schedule":
+            _validate_fixed_shared_attention_config(self)
+        if self.strict_replay and (
+            self.projection_implementation != "fixed_schedule"
+            or self.attention_implementation != "fixed_schedule"
+            or self.moe_implementation != "ring"
+            or self.decode_moe_implementation != "ring"
+        ):
+            raise ValueError("Use SnowballConfig.with_zero_kl_replay() to select the complete replay profile")
+        if self.projection_implementation not in get_args(ProjectionImplementation):
+            raise ValueError(f"Unknown Snowball projection implementation: {self.projection_implementation!r}")
         if self.num_heads % self.num_kv_heads != 0:
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
         if self.num_experts_per_token > self.num_experts:
@@ -275,6 +305,61 @@ class SnowballConfig(HFCompatConfig):
             )
         _ = self.inferred_head_dim
 
+    def with_zero_kl_replay(self) -> "SnowballConfig":
+        """Select shared TPUv4 arithmetic for the bounded four-slot replay fixture.
+
+        Use FP32 parameters and activations, BF16 serving KV and raw policy scores.
+        The model pins native matmul precision to highest in both layer scans.
+        """
+        return dataclasses.replace(
+            self,
+            replay_precision="zero_kl",
+            attention_implementation="fixed_schedule",
+            projection_implementation="fixed_schedule",
+            moe_implementation="ring",
+            decode_moe_implementation="ring",
+        )
+
+    @property
+    def strict_replay(self) -> bool:
+        return self.replay_precision == "zero_kl"
+
+    def init_attention_backend(self) -> "_GrugAttention | _FixedAttention":
+        """Resolve device defaults at model initialization, after distributed setup."""
+        implementation = self.attention_implementation
+        if implementation == "fixed_schedule":
+            return _FixedAttention(self)
+        if implementation is None and jax.default_backend() == "gpu":
+            implementation = "gpu_fa4_cute"
+        return _GrugAttention(self, implementation)
+
+    @property
+    def projections(self) -> "_Projections":
+        return _FIXED_PROJECTIONS if self.projection_implementation == _FIXED_SCHEDULE else _NATIVE_PROJECTIONS
+
+    @property
+    def normalize_qk(self) -> Callable[[Array], Array]:
+        return _fixed_qk_norm if self.strict_replay else _native_qk_norm
+
+    @property
+    def xsa(self) -> Callable[[Array, Array], Array]:
+        return _fixed_xsa if self.strict_replay else _native_xsa
+
+    def project_vocabulary(self, x: Array, weight: Array, layout: P) -> Array:
+        """Apply the serving vocabulary projection to all rows or a sampled subset."""
+        if self.projection_implementation == _FIXED_SCHEDULE:
+            return _fixed_projection(x, weight)
+        return jnp.einsum("...d,dv->...v", x, weight, out_sharding=layout)
+
+    def matmul_precision(self):
+        return jax.default_matmul_precision("highest") if self.strict_replay else nullcontext()
+
+    def cache_layout(self, kv_axis: str, *, stacked: bool) -> P:
+        """Replicate the strict fixture, otherwise shard interleaved heads."""
+        if self.strict_replay:
+            return P()
+        return P(None, None, None, kv_axis, None) if stacked else P(None, None, kv_axis, None)
+
     def init_norm(self) -> RmsNorm:
         """Apply the learned scale in FP32 before rounding back to the activation dtype."""
         return RmsNorm.init(
@@ -284,6 +369,7 @@ class SnowballConfig(HFCompatConfig):
             use_bias=False,
             storage_spec=P(None),
             compute_spec=P(None),
+            implementation="batch_invariant_pallas_tpu" if self.strict_replay else "reference",
             reference_weight_dtype=jnp.float32,
         )
 
@@ -424,31 +510,106 @@ def sigmoid_fp32(x: jax.Array) -> jax.Array:
     return jax.nn.sigmoid(x.astype(jnp.float32)).astype(x.dtype)
 
 
+def _native_qk_norm(x: jax.Array) -> jax.Array:
+    return rms_norm(x, _QK_RMS_NORM_EPS)
+
+
+def _fixed_qk_norm(x: jax.Array) -> jax.Array:
+    original_sharding = named_sharding_of(x)
+    if original_sharding is not None and not original_sharding.mesh.empty:
+        row_axes = next(iter(original_sharding.spec), None)
+        x = reshard(x, P(row_axes, None, None, None))
+    weight = jnp.ones((x.shape[-1],), dtype=jnp.float32)
+    output = batch_invariant_rms_norm(x, weight, _QK_RMS_NORM_EPS, "pallas_tpu")
+    if original_sharding is not None and not original_sharding.mesh.empty:
+        return reshard(output, original_sharding)
+    return output
+
+
+def _native_xsa(y: jax.Array, v: jax.Array) -> jax.Array:
+    dot = jnp.sum(y * v, axis=-1, keepdims=True)
+    v_norm_sq = jnp.sum(v * v, axis=-1, keepdims=True)
+    return y - (dot / (v_norm_sq + 1e-6)) * v
+
+
+def _fixed_xsa(y: jax.Array, v: jax.Array) -> jax.Array:
+    return xsa_forward(y, v, "pallas_tpu")
+
+
+def _fixed_projection(x: jax.Array, weight: jax.Array) -> jax.Array:
+    contraction, output = weight.shape
+    flat = x.reshape(-1, contraction)
+    sharding = jax.typeof(flat).sharding if isinstance(flat, core.Tracer) else flat.sharding
+    if isinstance(sharding, NamedSharding):
+        flat = reshard(flat, P(next(iter(sharding.spec), None), None))
+        weight = reshard(weight, P())
+    projected = fixed_schedule_linear(flat, weight)
+    return projected.reshape((*x.shape[:-1], output))
+
+
+def _partition_match(aligned_v: jax.Array, attn_out: jax.Array) -> jax.Array:
+    """Match aligned_v's sharding to attn_out (backend attention can pick its own head sharding)."""
+    sharding = jax.typeof(attn_out).sharding if isinstance(attn_out, core.Tracer) else attn_out.sharding
+    if isinstance(sharding, NamedSharding):
+        return reshard(aligned_v, sharding.spec)
+    return reshard(aligned_v, _activation_spec(None, "model"))
+
+
+def _native_projection(x: jax.Array, weight: jax.Array) -> jax.Array:
+    return jnp.einsum("...d,dh->...h", x, weight)
+
+
+def _native_output(x: jax.Array, weight: jax.Array) -> jax.Array:
+    return jnp.einsum("bsh,hd->bsd", x, weight, out_sharding=_activation_spec())
+
+
+def _keep_layout(x: jax.Array, _target: jax.Array) -> jax.Array:
+    return x
+
+
+class _Projections(NamedTuple):
+    """Dense contractions and layout restoration for residual and gated operations."""
+
+    linear: Callable[[Array, Array], Array]
+    output: Callable[[Array, Array], Array]
+    align: Callable[[Array, Array], Array]
+
+
+_NATIVE_PROJECTIONS = _Projections(_native_projection, _native_output, _keep_layout)
+_FIXED_PROJECTIONS = _Projections(_fixed_projection, _fixed_projection, _partition_match)
+
+
 class GatedNorm(eqx.Module):
     """Learnable per-dimension gating (rank-128 low-rank gate on the RMS-normed input)."""
 
     w_down: jax.Array
     w_up: jax.Array
     fp32_activations: bool = eqx.field(static=True, default=False)
+    projections: _Projections = eqx.field(static=True, default=_NATIVE_PROJECTIONS)
 
     @staticmethod
     def init(
-        hidden_dim: int, initializer_std: float, *, key: PRNGKeyArray, fp32_activations: bool = False
+        hidden_dim: int,
+        initializer_std: float,
+        *,
+        key: PRNGKeyArray,
+        fp32_activations: bool = False,
+        projections: _Projections = _NATIVE_PROJECTIONS,
     ) -> "GatedNorm":
         k_down, k_up = random.split(key)
         return GatedNorm(
             w_down=_init_weight(k_down, (hidden_dim, _GATED_NORM_RANK), initializer_std, P(None, None)),
             w_up=_init_weight(k_up, (_GATED_NORM_RANK, hidden_dim), initializer_std, P(None, None)),
             fp32_activations=fp32_activations,
+            projections=projections,
         )
 
     @named_call
     def __call__(self, x: Float[Array, "... D"]) -> Float[Array, "... D"]:
         silu, sigmoid = (silu_fp32, sigmoid_fp32) if self.fp32_activations else (jax.nn.silu, jax.nn.sigmoid)
-        gate_hidden = jnp.einsum("...d,dr->...r", x, self.w_down)
-        gate_hidden = silu(gate_hidden)
-        gate = sigmoid(jnp.einsum("...r,rd->...d", gate_hidden, self.w_up))
-        return x * gate.astype(x.dtype)
+        project = self.projections.linear
+        gate = sigmoid(project(silu(project(x, self.w_down)), self.w_up))
+        return x * self.projections.align(gate.astype(x.dtype), x)
 
 
 def _inference_kv_heads(config: SnowballConfig, kv_axis: str) -> int:
@@ -459,6 +620,98 @@ def _inference_kv_heads(config: SnowballConfig, kv_axis: str) -> int:
         raise ValueError("Expert-sharded KV requires model_axis_size=1")
     expert_size = _mesh_axis_size(mesh, "expert")
     return (config.num_kv_heads + expert_size - 1) // expert_size * expert_size
+
+
+@dataclass(frozen=True)
+class _GrugAttention:
+    cfg: SnowballConfig
+    implementation: GrugAttentionImplementation | None
+
+    def __call__(self, q: Array, k: Array, v: Array, mask: AttentionMask) -> Array:
+        context = _context_axis()
+        out = attention(q, k, v, mask, implementation=self.implementation, context_axis=context)
+        return reshard_sequence_axis(out, context) if context is not None else out
+
+    def decode(
+        self,
+        q: Array,
+        k: Array,
+        v: Array,
+        cache: KvPageCache,
+        batch_info: PageBatchInfo,
+        pos_ids: Array,
+        *,
+        mode: Literal["short", "long"],
+        implementation: PagedAttentionImplementation | None,
+        kv_axis: Literal["model", "expert"],
+    ) -> tuple[Array, KvPageCache]:
+        cfg = self.cfg
+        head_dim = cfg.inferred_head_dim
+        kv_heads = _inference_kv_heads(cfg, kv_axis)
+        extra_heads = kv_heads - cfg.num_kv_heads
+        cache_k, cache_v = k[:, 0], v[:, 0]
+        q = q.reshape(q.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
+        if extra_heads:
+            cache_k = jnp.pad(cache_k, ((0, 0), (0, extra_heads), (0, 0)))
+            cache_v = jnp.pad(cache_v, ((0, 0), (0, extra_heads), (0, 0)))
+            q = jnp.pad(q, ((0, 0), (0, extra_heads), (0, 0), (0, 0)))
+        cache_k = reshard(cache_k, P(None, kv_axis, None))
+        cache_v = reshard(cache_v, P(None, kv_axis, None))
+        q = reshard(q, P(None, kv_axis, None, None))
+        # The scheduler assigns contiguous suffixes to exclusive writers.
+        out, pages = ragged_paged_attention_append(
+            q,
+            cache.kv_pages.array,
+            batch_info,
+            k=cache_k,
+            v=cache_v,
+            sm_scale=head_dim**-0.5,
+            sliding_window=cfg.sliding_window if mode == "short" else None,
+            implementation=implementation,
+            max_fused_append_tokens=_FUSED_APPEND_MAX_TOKENS,
+        )
+        if kv_axis == "expert":
+            out = reshard(out, P(_BATCH_AXES, None, None, None))[:, : cfg.num_kv_heads]
+        out = out.reshape(q.shape[0], 1, cfg.num_heads, head_dim)
+        return out, KvPageCache(hax.named(pages, cache.kv_pages.axes))
+
+
+@dataclass(frozen=True)
+class _FixedAttention:
+    cfg: SnowballConfig
+
+    def __call__(self, q: Array, k: Array, v: Array, mask: AttentionMask) -> Array:
+        if not mask.is_causal or mask.segment_ids is not None or mask.fa4_bounds is not None:
+            raise ValueError(
+                "Snowball fixed shared attention requires an unsegmented causal mask without custom bounds"
+            )
+        return _fixed_shared_attention_with_vjp(q, k, v, mask, self.cfg)
+
+    def decode(
+        self,
+        q: Array,
+        k: Array,
+        v: Array,
+        cache: KvPageCache,
+        batch_info: PageBatchInfo,
+        pos_ids: Array,
+        *,
+        mode: Literal["short", "long"],
+        implementation: PagedAttentionImplementation | None,
+        kv_axis: Literal["model", "expert"],
+    ) -> tuple[Array, KvPageCache]:
+        cfg = self.cfg
+        head_dim = cfg.inferred_head_dim
+        axes = (
+            batch_info.new_token_dests.axes[0],
+            Axis(_KV_HEAD_AXIS, cfg.num_kv_heads),
+            Axis("head_size", head_dim),
+        )
+        cache = cache.update(
+            batch_info, hax.named(reshard(k[:, 0], P()), axes), hax.named(reshard(v[:, 0], P()), axes)
+        )
+        out = _fixed_shared_attention_decode(q, cache, batch_info, pos_ids, use_long=mode == "long", cfg=cfg)
+        return out, cache
 
 
 class SnowballAttention(eqx.Module):
@@ -474,6 +727,17 @@ class SnowballAttention(eqx.Module):
     w_o: Float[Array, "NH D"]
     attn_gate: Float[Array, "D N"]
     cfg: SnowballConfig = eqx.field(static=True)
+    attend: _GrugAttention | _FixedAttention = eqx.field(static=True, init=False)
+    projections: _Projections = eqx.field(static=True, init=False)
+    normalize_qk: Callable[[Array], Array] = eqx.field(static=True, init=False)
+    xsa: Callable[[Array, Array], Array] = eqx.field(static=True, init=False)
+
+    def __post_init__(self):
+        # Replacing the config on a loaded block must also switch its kernels.
+        self.attend = self.cfg.init_attention_backend()
+        self.projections = self.cfg.projections
+        self.normalize_qk = self.cfg.normalize_qk
+        self.xsa = self.cfg.xsa
 
     @staticmethod
     def init(cfg: SnowballConfig, *, key: PRNGKeyArray) -> "SnowballAttention":
@@ -496,31 +760,18 @@ class SnowballAttention(eqx.Module):
         disable_rope: bool = False,
     ) -> Float[Array, "B S D"]:
         q, k, v = self._project_qkv(x, disable_rope=disable_rope)
-        context = _context_axis()
-        local_v = v
-        if context is not None:
-            q = _reshard_sequence(q, context)
-            k = _reshard_sequence(k, None)
-            v = _reshard_sequence(v, None)
-        implementation = self.cfg.attention_implementation
-        if implementation is None and jax.default_backend() == "gpu":
-            implementation = "gpu_fa4_cute"
-        attn_out = attention(q, k, v, mask, implementation=implementation)
-        if context is not None:
-            attn_out = _reshard_sequence(attn_out, context)
-        return self._project_output(x, attn_out, local_v)
+        out = self.attend(q, k, v, mask)
+        return self._project_output(x, out, v)
 
     def _project_qkv(
         self, x: jax.Array, *, disable_rope: bool, position_ids: jax.Array | None = None
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         head_dim = self.cfg.inferred_head_dim
-
-        q = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_q), "... (n d) -> ... n d", d=head_dim)
-        k = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_k), "... (m d) -> ... m d", d=head_dim)
-        v = rearrange(jnp.einsum("bsh,hd->bsd", x, self.w_v), "... (m d) -> ... m d", d=head_dim)
-
-        q = rms_norm(q, _QK_RMS_NORM_EPS)
-        k = rms_norm(k, _QK_RMS_NORM_EPS)
+        project = self.projections.linear
+        q = rearrange(project(x, self.w_q), "... (n d) -> ... n d", d=head_dim)
+        k = rearrange(project(x, self.w_k), "... (m d) -> ... m d", d=head_dim)
+        v = rearrange(project(x, self.w_v), "... (m d) -> ... m d", d=head_dim)
+        q, k = self.normalize_qk(q), self.normalize_qk(k)
         # Half-RoPE: rotary on the first half of head_dim only (second half is rope-free).
         if not disable_rope:
             half = head_dim // 2
@@ -532,27 +783,23 @@ class SnowballAttention(eqx.Module):
                 rope=self.cfg.rope,
                 position_ids=position_ids,
             )
-            q = jnp.concatenate([q_rot, q[..., half:]], axis=-1)
-            k = jnp.concatenate([k_rot, k[..., half:]], axis=-1)
+            q_tail, k_tail = q[..., half:], k[..., half:]
+            q = jnp.concatenate([self.projections.align(q_rot, q_tail), q_tail], axis=-1)
+            k = jnp.concatenate([self.projections.align(k_rot, k_tail), k_tail], axis=-1)
         return q * self.cfg.qk_mult, k, v
 
     def _project_output(self, x: jax.Array, attn_out: jax.Array, v: jax.Array) -> jax.Array:
         aligned_v = align_kv_heads(v, num_q_heads=attn_out.shape[2])
-        aligned_v = _partition_match(aligned_v, attn_out)
-        # Exclusive Self-Attention: subtract the component of y parallel to v, per head.
-        dot = jnp.sum(attn_out * aligned_v, axis=-1, keepdims=True)
-        v_norm_sq = jnp.sum(aligned_v * aligned_v, axis=-1, keepdims=True)
-        attn_out = attn_out - (dot / (v_norm_sq + 1e-6)) * aligned_v
-        # Headwise gating: 2 * sigmoid(x @ attn_gate), one scalar per head.
+        attn_out = self.xsa(attn_out, _partition_match(aligned_v, attn_out))
         sigmoid = sigmoid_fp32 if self.cfg.fp32_activations else jax.nn.sigmoid
-        gate = 2 * sigmoid(jnp.einsum("bsd,dn->bsn", x, self.attn_gate))[..., None]
-        attn_out = gate * attn_out
+        gate = (2 * sigmoid(self.projections.linear(x, self.attn_gate)))[..., None]
+        attn_out = self.projections.align(gate, attn_out) * attn_out
         attn_out = jnp.reshape(
             attn_out,
             (*attn_out.shape[:-2], attn_out.shape[-2] * attn_out.shape[-1]),
             out_sharding=_activation_spec("model"),
         )
-        return jnp.einsum("bsh,hd->bsd", attn_out, self.w_o, out_sharding=_activation_spec())
+        return self.projections.align(self.projections.output(attn_out, self.w_o), x)
 
     @named_call
     def decode(
@@ -567,44 +814,254 @@ class SnowballAttention(eqx.Module):
         kv_axis: Literal["model", "expert"] = "model",
     ) -> tuple[jax.Array, KvPageCache]:
         """Write the new keys and values, then attend over each request's cached prefix."""
-        cfg = self.cfg
-        head_dim = cfg.inferred_head_dim
         q, k, v = self._project_qkv(x, disable_rope=mode == "long", position_ids=pos_ids[:, None])
-        kv_heads = _inference_kv_heads(cfg, kv_axis)
-        extra_heads = kv_heads - cfg.num_kv_heads
-        cache_k, cache_v = k[:, 0], v[:, 0]
-        q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
-        if extra_heads:
-            cache_k = jnp.pad(cache_k, ((0, 0), (0, extra_heads), (0, 0)))
-            cache_v = jnp.pad(cache_v, ((0, 0), (0, extra_heads), (0, 0)))
-            q = jnp.pad(q, ((0, 0), (0, extra_heads), (0, 0), (0, 0)))
-        cache_k = reshard(cache_k, P(None, kv_axis, None))
-        cache_v = reshard(cache_v, P(None, kv_axis, None))
-        q = reshard(q, P(None, kv_axis, None, None))
-        # The scheduler assigns contiguous suffixes to exclusive writers.
-        out, pages = ragged_paged_attention_append(
-            q,
-            cache.kv_pages.array,
-            batch_info,
-            k=cache_k,
-            v=cache_v,
-            sm_scale=head_dim**-0.5,
-            sliding_window=cfg.sliding_window if mode == "short" else None,
-            implementation=implementation,
-            max_fused_append_tokens=_FUSED_APPEND_MAX_TOKENS,
+        out, cache = self.attend.decode(
+            q, k, v, cache, batch_info, pos_ids, mode=mode, implementation=implementation, kv_axis=kv_axis
         )
-        if kv_axis == "expert":
-            out = reshard(out, P(_BATCH_AXES, None, None, None))[:, : cfg.num_kv_heads]
-        out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
-        return self._project_output(x, out, v), KvPageCache(hax.named(pages, cache.kv_pages.axes))
+        return self._project_output(x, out, v), cache
 
 
-def _partition_match(aligned_v: jax.Array, attn_out: jax.Array) -> jax.Array:
-    """Match aligned_v's sharding to attn_out (backend attention can pick its own head sharding)."""
-    sharding = jax.typeof(attn_out).sharding if isinstance(attn_out, core.Tracer) else attn_out.sharding
-    if isinstance(sharding, NamedSharding):
-        return reshard(aligned_v, sharding.spec)
-    return reshard(aligned_v, _activation_spec(None, "model"))
+def _fixed_attention_spec(cfg: SnowballConfig, window: int | None) -> FixedScheduleSpec:
+    return FixedScheduleSpec(
+        num_q_heads=cfg.num_heads,
+        num_kv_heads=cfg.num_kv_heads,
+        head_dim=cfg.inferred_head_dim,
+        sliding_window=None if window is None else min(window, cfg.max_seq_len),
+    )
+
+
+def _fixed_grid_attention(q, pages, page_indices, valid, spec: FixedScheduleSpec) -> jax.Array:
+    # Both paths use the same full grid. The validity mask selects the live query rows.
+    positions = jnp.broadcast_to(jnp.arange(spec.max_kv_len, dtype=jnp.int32), (spec.max_num_seqs, spec.max_kv_len))
+    lengths = jnp.full((spec.max_num_seqs,), spec.max_kv_len, dtype=jnp.int32)
+    return fixed_schedule_attention(q, pages, lengths, page_indices, lengths, positions, valid, spec=spec)
+
+
+def _fixed_shared_attention_forward(
+    q: jax.Array, k: jax.Array, v: jax.Array, mask: AttentionMask, *, cfg: SnowballConfig
+) -> jax.Array:
+    """Run the bounded four-slot fixed forward for a causal layer schedule."""
+    spec = _fixed_attention_spec(cfg, mask.sliding_window)
+    if q.shape != (spec.max_num_seqs, spec.max_kv_len, spec.num_q_heads, spec.head_dim):
+        raise ValueError("Snowball fixed shared attention requires q shape [4, 256, Q, 128]")
+    expected_kv_shape = (spec.max_num_seqs, spec.max_kv_len, spec.num_kv_heads, spec.head_dim)
+    if k.shape != expected_kv_shape or v.shape != expected_kv_shape:
+        raise ValueError("Snowball fixed shared attention requires K/V shape [4, 256, KV, 128]")
+    page_indices = jnp.arange(spec.num_physical_pages, dtype=jnp.int32).reshape(spec.max_num_seqs, spec.pages_per_seq)
+    pages = materialize_contiguous_kv(k, v, page_indices, spec=spec)
+    valid = jnp.ones((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.bool_)
+    return _fixed_grid_attention(q.astype(jnp.float32), pages, page_indices, valid, spec)
+
+
+def _fixed_shared_attention_reference(
+    q: jax.Array, k: jax.Array, v: jax.Array, sliding_window: int | None
+) -> jax.Array:
+    """Evaluate contiguous grouped-query attention with the forward kernel’s cast order."""
+    if not get_abstract_mesh().empty:
+        # Training can annotate the singleton expert axis on sequence. Q and K
+        # form independent sequence dimensions, so contract with batch-only sharding.
+        q, k, v = (reshard(value, P("data", None, None, None)) for value in (q, k, v))
+    scale = jnp.asarray(1.0 / math.sqrt(q.shape[-1]), dtype=jnp.float32)
+    q_compute = q.astype(jnp.float32)
+    k_compute = k.astype(jnp.bfloat16)
+    v_compute = v.astype(jnp.bfloat16)
+    # Keep the BF16 head-reduction adjoint while making dot operands explicitly FP32.
+    k_aligned = align_kv_heads(k_compute, num_q_heads=q.shape[2]).astype(jnp.float32)
+    v_aligned = align_kv_heads(v_compute, num_q_heads=q.shape[2]).astype(jnp.float32)
+    scores = jnp.einsum(
+        "bqhd,bkhd->bhqk",
+        q_compute * scale,
+        k_aligned,
+        precision=jax.lax.Precision.HIGHEST,
+        preferred_element_type=jnp.float32,
+    )
+    positions = jnp.arange(q.shape[1])
+    allowed = positions[None, None, None, :] <= positions[None, None, :, None]
+    if sliding_window is not None:
+        allowed &= positions[None, None, None, :] > positions[None, None, :, None] - sliding_window
+    scores = jnp.where(allowed, scores, -1e9)
+    weights = jax.nn.softmax(scores, axis=-1)
+    return jnp.einsum(
+        "bhqk,bkhd->bqhd",
+        weights,
+        v_aligned,
+        precision=jax.lax.Precision.HIGHEST,
+        preferred_element_type=jnp.float32,
+    )
+
+
+@partial(jax.custom_vjp, nondiff_argnums=(3, 4))
+def _fixed_shared_attention_with_vjp(
+    q: jax.Array, k: jax.Array, v: jax.Array, mask: AttentionMask, cfg: SnowballConfig
+) -> jax.Array:
+    return _fixed_shared_attention_forward(q, k, v, mask, cfg=cfg)
+
+
+def _fixed_shared_attention_with_vjp_fwd(
+    q: jax.Array, k: jax.Array, v: jax.Array, mask: AttentionMask, cfg: SnowballConfig
+) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
+    return _fixed_shared_attention_forward(q, k, v, mask, cfg=cfg), (q, k, v)
+
+
+def _fixed_shared_attention_with_vjp_bwd(
+    mask: AttentionMask,
+    cfg: SnowballConfig,
+    residuals: tuple[jax.Array, jax.Array, jax.Array],
+    cotangent: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    del cfg
+    q, k, v = residuals
+    _, pullback = jax.vjp(
+        lambda q_, k_, v_: _fixed_shared_attention_reference(q_, k_, v_, mask.sliding_window), q, k, v
+    )
+    cotangent = cotangent.astype(jnp.float32)
+    if not get_abstract_mesh().empty:
+        cotangent = reshard(cotangent, P("data", None, None, None))
+    dq, dk, dv = pullback(cotangent)
+    return dq.astype(q.dtype), dk.astype(k.dtype), dv.astype(v.dtype)
+
+
+_fixed_shared_attention_with_vjp.defvjp(_fixed_shared_attention_with_vjp_fwd, _fixed_shared_attention_with_vjp_bwd)
+
+
+def _validate_fixed_decode_layout(
+    batch_info: PageBatchInfo, pos_ids: jax.Array, rows: int, spec: FixedScheduleSpec
+) -> None:
+    if batch_info.page_indices.array.shape != (
+        spec.max_num_seqs,
+        spec.pages_per_seq,
+    ) or batch_info.slot_ids.array.shape != (spec.max_num_seqs,):
+        raise ValueError("Snowball fixed shared decode requires four slots and two pages per slot")
+    if batch_info.page_size != spec.page_size:
+        raise ValueError("Snowball fixed shared decode requires page_size=128")
+    metadata = (batch_info.page_indices, batch_info.slot_ids, batch_info.seq_lens, batch_info.cu_q_lens)
+    if any(value.array.dtype != jnp.int32 for value in metadata):
+        raise ValueError("Snowball fixed shared decode requires int32 page and sequence metadata")
+    if batch_info.seq_lens.array.shape != (spec.max_num_seqs,) or batch_info.cu_q_lens.array.shape != (
+        spec.max_num_seqs + 1,
+    ):
+        raise ValueError("Snowball fixed shared decode requires four sequence lengths")
+    if pos_ids.shape != (rows,) or pos_ids.dtype != jnp.int32:
+        raise ValueError("Snowball fixed shared decode positions must be int32")
+
+
+def _fixed_suffix_positions(
+    lengths: jax.Array, offsets: jax.Array, used: jax.Array, positions: jax.Array
+) -> tuple[jax.Array, jax.Array]:
+    """Map packed queries to their sequences and check their absolute positions."""
+    rows = jnp.arange(positions.shape[0], dtype=jnp.int32)
+    sequences = jnp.clip(
+        jnp.sum((rows[:, None] >= offsets[None, :-1]) & used[None, :], axis=1) - 1, 0, lengths.size - 1
+    )
+    # Each packed span ends at the corresponding sequence's newest cached token.
+    expected = lengths[sequences] - (offsets[sequences + 1] - rows)
+    return sequences, (positions >= 0) & (positions == expected)
+
+
+def _fixed_shared_attention_decode(
+    q: jax.Array,
+    cache: KvPageCache,
+    batch_info: PageBatchInfo,
+    pos_ids: jax.Array,
+    *,
+    use_long: bool,
+    cfg: SnowballConfig,
+) -> jax.Array:
+    """Run fixed shared attention over the bounded cached four-slot layout."""
+    spec = _fixed_attention_spec(cfg, None if use_long else cfg.sliding_window)
+    _validate_fixed_decode_layout(batch_info, pos_ids, q.shape[0], spec)
+    used = jnp.arange(spec.max_num_seqs, dtype=jnp.int32) < batch_info.num_seqs
+    sequences, position_valid = _fixed_suffix_positions(
+        batch_info.seq_lens.array, batch_info.cu_q_lens.array, used, pos_ids
+    )
+    active = jnp.arange(q.shape[0], dtype=jnp.int32) < batch_info.num_new_tokens
+    safe_positions = jnp.clip(pos_ids, 0, spec.max_kv_len - 1)
+    grid = jnp.zeros((spec.max_num_seqs, spec.max_kv_len, cfg.num_heads, cfg.inferred_head_dim), dtype=jnp.float32)
+    valid = jnp.zeros((spec.max_num_seqs, spec.max_kv_len), dtype=jnp.bool_)
+    q_update = q[:, 0].astype(jnp.float32)
+    q_sharding = jax.typeof(q_update).sharding if isinstance(q_update, core.Tracer) else q_update.sharding
+    if not isinstance(q_sharding, NamedSharding):
+        raise ValueError("Snowball fixed shared decode requires an Explicit query sharding")
+    q_spec = tuple(q_sharding.spec)
+    grid_sharding = NamedSharding(q_sharding.mesh, P(q_spec[0], None, q_spec[1], q_spec[2]))
+    grid = jax.sharding.reshard(grid, grid_sharding)
+    grid = jax.lax.with_sharding_constraint(grid, grid_sharding)
+    # The engine pads packed batches with INVALID rows. Drop their writes;
+    # clipping them into the grid could overwrite a real query in that slot.
+    write_positions = jnp.where(active & position_valid, pos_ids, spec.max_kv_len)
+    grid = grid.at[sequences, write_positions].set(q_update, mode="drop", out_sharding=grid_sharding)
+    valid = valid.at[sequences, write_positions].set(True, mode="drop")
+    slots = batch_info.slot_ids.array
+    pages = batch_info.page_indices.array
+    needed = jnp.arange(spec.pages_per_seq)[None, :] * spec.page_size < batch_info.seq_lens.array[:, None]
+    visible_pages_valid = jnp.all(~(used[:, None] & needed) | ((pages >= 0) & (pages < spec.num_physical_pages)))
+    # Future pages may remain unallocated until a generated input reaches them.
+    # The fixed kernel still prefetches them, so provide an in-range address;
+    # its unchanged causal mask excludes these future keys from every query.
+    safe_pages = jnp.clip(pages, 0, spec.num_physical_pages - 1)
+    metadata_valid = (
+        (batch_info.num_seqs >= 0)
+        & (batch_info.num_seqs <= spec.max_num_seqs)
+        & (batch_info.cu_q_lens.array[0] == 0)
+        & (batch_info.num_new_tokens >= 0)
+        & (batch_info.num_new_tokens <= q.shape[0])
+        & jnp.all(
+            ~used
+            | (
+                (batch_info.cu_q_lens.array[1:] >= batch_info.cu_q_lens.array[:-1])
+                & (batch_info.cu_q_lens.array[1:] <= q.shape[0])
+            )
+        )
+        & jnp.all(~used | ((batch_info.seq_lens.array >= 0) & (batch_info.seq_lens.array <= spec.max_kv_len)))
+        & jnp.all(~used | ((slots >= 0) & (slots < spec.max_num_seqs)))
+        & jnp.all(
+            (slots[:, None] != slots[None, :])
+            | ~used[:, None]
+            | ~used[None, :]
+            | jnp.eye(spec.max_num_seqs, dtype=jnp.bool_)
+        )
+        & visible_pages_valid
+        & jnp.all(~active | position_valid)
+    )
+    out = _fixed_grid_attention(grid, cache.kv_pages.array, safe_pages, valid, spec)
+    out_sharding = NamedSharding(q_sharding.mesh, P(q_spec[0], q_spec[1], q_spec[2]))
+    out = out.at[sequences, safe_positions].get(out_sharding=out_sharding)[:, None, ...]
+    return jnp.where(metadata_valid, jnp.where(active[:, None, None, None], out, 0), jnp.nan)
+
+
+def _validate_fixed_shared_attention_config(cfg: SnowballConfig) -> None:
+    """Reject shapes outside the one qualified Snowball shared-forward fixture."""
+    expected = {
+        "hidden_dim": 128,
+        "intermediate_dim": 32,
+        "shared_expert_intermediate_dim": 32,
+        "num_experts": 2,
+        "num_experts_per_token": 1,
+        "num_layers": (1, 2),
+        "num_heads": 2,
+        "num_kv_heads": 1,
+        "head_dim": 128,
+        "vocab_size": 23,
+        "max_seq_len": 256,
+    }
+    actual = {name: cfg.inferred_head_dim if name == "head_dim" else getattr(cfg, name) for name in expected}
+    unsupported = {
+        name: (actual[name], value)
+        for name, value in expected.items()
+        if actual[name] not in (value if isinstance(value, tuple) else (value,))
+    }
+    if unsupported:
+        raise ValueError(f"Snowball fixed shared attention only supports the bounded fixture: {unsupported}")
+
+
+def _validate_fixed_shared_attention_public_mask(mask: AttentionMask) -> None:
+    if (
+        not mask.is_causal
+        or mask.sliding_window is not None
+        or mask.segment_ids is not None
+        or mask.fa4_bounds is not None
+    ):
+        raise ValueError("Snowball fixed shared attention requires an unsegmented causal mask without custom bounds")
 
 
 class DenseMLP(eqx.Module):
@@ -614,6 +1071,7 @@ class DenseMLP(eqx.Module):
     w_up: jax.Array
     w_down: jax.Array
     fp32_activations: bool = eqx.field(static=True, default=False)
+    projection_implementation: ProjectionImplementation = eqx.field(static=True, default="native")
 
     @staticmethod
     def init(
@@ -623,6 +1081,7 @@ class DenseMLP(eqx.Module):
         *,
         key: PRNGKeyArray,
         fp32_activations: bool = False,
+        projection_implementation: ProjectionImplementation = "native",
     ) -> "DenseMLP":
         k_gate, k_up, k_down = random.split(key, 3)
         return DenseMLP(
@@ -630,15 +1089,20 @@ class DenseMLP(eqx.Module):
             w_up=_init_weight(k_up, (hidden_dim, intermediate_dim), initializer_std, P(_FSDP_AXES, "model")),
             w_down=_init_weight(k_down, (intermediate_dim, hidden_dim), initializer_std, P("model", _FSDP_AXES)),
             fp32_activations=fp32_activations,
+            projection_implementation=projection_implementation,
         )
 
     @named_call
     def __call__(self, x: Float[Array, "B S D"]) -> Float[Array, "B S D"]:
+        silu = silu_fp32 if self.fp32_activations else jax.nn.silu
+        if self.projection_implementation == _FIXED_SCHEDULE:
+            gate = _fixed_projection(x, self.w_gate)
+            up = _fixed_projection(x, self.w_up)
+            return _partition_match(_fixed_projection(silu(gate) * up, self.w_down), x)
         b, s, _ = x.shape
         x_flat = jnp.reshape(x, (b * s, x.shape[-1]), out_sharding=_token_spec())
         gate = jnp.einsum("td,dm->tm", x_flat, self.w_gate)
         up = jnp.einsum("td,dm->tm", x_flat, self.w_up)
-        silu = silu_fp32 if self.fp32_activations else jax.nn.silu
         out_flat = jnp.einsum("tm,md->td", silu(gate) * up, self.w_down, out_sharding=_token_spec())
         return jax.lax.reshape(out_flat, (b, s, out_flat.shape[-1]), out_sharding=_activation_spec())
 
@@ -818,12 +1282,20 @@ class SnowballBlock(eqx.Module):
         return SnowballBlock(
             rms_attn=cfg.init_norm(),
             attn_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=gn_attn_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=gn_attn_key,
+                fp32_activations=cfg.fp32_activations,
+                projections=cfg.projections,
             ),
             attn=SnowballAttention.init(cfg, key=attn_key),
             rms_mlp=cfg.init_norm(),
             mlp_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=gn_mlp_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=gn_mlp_key,
+                fp32_activations=cfg.fp32_activations,
+                projections=cfg.projections,
             ),
             mlp=SnowballMoEMLP.init(cfg, key=mlp_key),
             shared=DenseMLP.init(
@@ -832,6 +1304,7 @@ class SnowballBlock(eqx.Module):
                 cfg.initializer_std,
                 key=shared_key,
                 fp32_activations=cfg.fp32_activations,
+                projection_implementation=cfg.projection_implementation,
             ),
         )
 
@@ -930,6 +1403,14 @@ class SnowballTransformer(eqx.Module):
     final_gated_norm: GatedNorm
     config: SnowballConfig = eqx.field(static=True)
 
+    def validate_replay(self) -> None:
+        """Check the strict profile before either forward or allocating the serving cache."""
+        if not self.config.strict_replay:
+            return
+        FixedScheduleSpec().attention_mesh()
+        if any(x.dtype != jnp.float32 for x in jax.tree.leaves(self) if eqx.is_inexact_array(x)):
+            raise ValueError("The zero-KL replay profile requires FP32 parameters")
+
     @staticmethod
     def init(cfg: SnowballConfig, *, key: PRNGKeyArray) -> "SnowballTransformer":
         embed_key, out_key, embed_gn_key, final_gn_key, *block_keys = random.split(key, cfg.num_layers + 4)
@@ -940,13 +1421,21 @@ class SnowballTransformer(eqx.Module):
             token_embed=token_embed,
             embed_norm=cfg.init_norm(),
             embed_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=embed_gn_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=embed_gn_key,
+                fp32_activations=cfg.fp32_activations,
+                projections=cfg.projections,
             ),
             output_proj=output_proj,
             blocks=blocks,
             final_norm=cfg.init_norm(),
             final_gated_norm=GatedNorm.init(
-                cfg.hidden_dim, cfg.initializer_std, key=final_gn_key, fp32_activations=cfg.fp32_activations
+                cfg.hidden_dim,
+                cfg.initializer_std,
+                key=final_gn_key,
+                fp32_activations=cfg.fp32_activations,
+                projections=cfg.projections,
             ),
             config=cfg,
         )
@@ -977,8 +1466,11 @@ class SnowballTransformer(eqx.Module):
         if self.embed_norm.implementation == "batch_invariant_pallas_tpu" and _context_axis() is not None:
             raise ValueError("Batch-invariant TPU RMSNorm requires an unsharded context axis")
         cfg = self.config
+        self.validate_replay()
         if mask is None:
             mask = AttentionMask.causal()
+        if cfg.attention_implementation == "fixed_schedule":
+            _validate_fixed_shared_attention_public_mask(mask)
         segment_ids = mask.segment_ids if isinstance(mask, AttentionMask) else None
         if token_valid is None and segment_ids is not None:
             # Padding (negative segment ids) must not take expert capacity from real tokens.
@@ -1017,9 +1509,10 @@ class SnowballTransformer(eqx.Module):
             return result.output, (result.routes, result.counts)
 
         # Bound routed-expert activation memory during the backward pass as well as forward.
-        hidden, (routes, counts) = jax.lax.scan(
-            jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, None if replay is None else replay[0])
-        )
+        with cfg.matmul_precision():
+            hidden, (routes, counts) = jax.lax.scan(
+                jax.checkpoint(_scan_layer), hidden, (stacked, long_schedule, None if replay is None else replay[0])
+            )
         return MoeForwardOutput(self.final_gated_norm(self.final_norm(hidden)), routes, counts)
 
 
@@ -1057,7 +1550,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     @property
     def inference_cache_axis_resources(self) -> ResourceMapping:
-        return {_KV_HEAD_AXIS: self._kv_axis}
+        return {_KV_HEAD_AXIS: () if self.config.strict_replay else self._kv_axis}
 
     def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":
         """Shard paged KV heads across the expert axis during generation."""
@@ -1065,6 +1558,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
         """Select the attention backend for cache-based generation."""
+        if self.config.attention_implementation == "fixed_schedule":
+            raise ValueError("Fixed-schedule attention owns both the full and paged forward")
         return dataclasses.replace(self, _paged_attention=implementation)
 
     def with_packed_experts(self) -> "SnowballLMHeadModel":
@@ -1079,6 +1574,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         require a hidden width divisible by 128. The Pallas TPU implementation
         also requires an unsharded context axis.
         """
+        if self.config.strict_replay and implementation != "batch_invariant_pallas_tpu":
+            raise ValueError("Zero-KL replay requires batch-invariant TPU RMSNorm")
         transformer = jax.tree.map(
             lambda layer: (
                 dataclasses.replace(layer, implementation=implementation) if isinstance(layer, RmsNorm) else layer
@@ -1273,6 +1770,48 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             )
         }
 
+    def project_logits(self, activations: NamedArray) -> NamedArray:
+        if self.config.projection_implementation != _FIXED_SCHEDULE:
+            return super().project_logits(activations)
+        logits = _fixed_projection(activations.array, self.transformer.output_proj)
+        return hax.named(logits, (*activations.axes[:-1], self.Vocab))
+
+    def _loss_from_activations(
+        self,
+        tokens: NamedArray,
+        weights: jax.Array,
+        activations: NamedArray | tuple[NamedArray, NamedOrNumeric],
+        *,
+        reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
+        reduction_axis: Optional[hax.AxisSelection] = None,
+        logsumexp_weight: Optional[float] = None,
+        loss_dtype: Optional[jnp.dtype] = jnp.float32,
+        logit_soft_cap: Optional[float] = None,
+    ) -> jnp.ndarray:
+        if self.config.projection_implementation != _FIXED_SCHEDULE:
+            return super()._loss_from_activations(
+                tokens,
+                weights,
+                activations,
+                reduction=reduction,
+                reduction_axis=reduction_axis,
+                logsumexp_weight=logsumexp_weight,
+                loss_dtype=loss_dtype,
+                logit_soft_cap=logit_soft_cap,
+            )
+        hidden, aux_loss = split_activations(activations)
+        # Objective weights can be boolean masks. Policy scores always use FP32.
+        logits = self.project_logits(hidden).astype(jnp.float32)
+        if logit_soft_cap is not None:
+            logits = hax.tanh(logits / logit_soft_cap) * logit_soft_cap
+        targets = next_token_ids(self.Pos.name, tokens)
+        loss = hax.named(-batch_invariant_selected_logprobs(logits.array, targets.array), logits.axes[:-1])
+        if logsumexp_weight:
+            normalizers = hax.named(batch_invariant_logsumexp(logits.array), logits.axes[:-1])
+            loss = loss + logsumexp_weight * hax.square(normalizers)
+        loss_weight = next_token_loss_weight(tokens.resolve_axis(self.Pos.name), hax.named(weights, tokens.axes))
+        return (hax.nn.loss.reduce_loss(loss, reduction, reduction_axis, weight=loss_weight) + aux_loss).array
+
     def get_lm_head(self) -> NamedArray:
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
 
@@ -1300,13 +1839,17 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         """Allocate interleaved KV pages directly on the model's head sharding."""
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
+        self.transformer.validate_replay()
+        if self.config.strict_replay and dtype != jnp.bfloat16:
+            raise ValueError("The zero-KL replay profile requires BF16 serving KV")
         axes = (
             Axis("page", spec.num_pages),
             Axis("slot", spec.page_size),
             Axis(_KV_HEAD_AXIS, 2 * _inference_kv_heads(self.config, self._kv_axis)),
             Axis("head_size", self.config.inferred_head_dim),
         )
-        sharding = _current_sharding(P(None, None, self._kv_axis, None))
+        layout = self.config.cache_layout(self._kv_axis, stacked=False)
+        sharding = _current_sharding(layout)
         pages = jnp.zeros(tuple(axis.size for axis in axes), dtype, out_sharding=sharding)
         return KvPageCache(hax.named(pages, axes))
 
@@ -1329,7 +1872,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pages = self.initial_layer_cache(spec, dtype=dtype).kv_pages
         stacked = pages.broadcast_axis(layer).rearrange((layer, ...))
         # Interleaved K/V heads stay adjacent within each head shard.
-        stacked = hax.named(reshard(stacked.array, P(None, None, None, self._kv_axis, None)), stacked.axes)
+        layout = self.config.cache_layout(self._kv_axis, stacked=True)
+        stacked = hax.named(reshard(stacked.array, layout), stacked.axes)
         cache = StackedKvPageCache(stacked)
         return _split_layer_cache(cache, self._kv_axis) if self._decode_mode is _DecodeMode.SPLIT_CACHE else cache
 
@@ -1349,18 +1893,17 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         When supplied, logit_positions indexes the flat input array. Its axes
         replace the input position axis in the returned logits.
         """
-        hidden, updated_cache = self._decode_hidden(
-            input_ids, kv_cache, batch_info, pos_ids, window_batch=window_batch
-        )
+        with self.config.matmul_precision():
+            hidden, updated_cache = self._decode_hidden(
+                input_ids, kv_cache, batch_info, pos_ids, window_batch=window_batch
+            )
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
         if logit_positions is not None:
             rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
-            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
+            logits = self.config.project_vocabulary(rows, self.transformer.output_proj, P())
             return hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache
 
-        logits = jnp.einsum(
-            "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
-        )
+        logits = self.config.project_vocabulary(hidden, self.transformer.output_proj, _activation_spec("model"))
         return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache
 
     def _decode_hidden(

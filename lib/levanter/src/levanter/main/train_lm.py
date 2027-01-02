@@ -139,6 +139,8 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
         router_dot_fp32=requested.router_dot_fp32,
         router_combine_fp32=requested.router_combine_fp32,
         attention_implementation=requested.attention_implementation,
+        replay_precision=requested.replay_precision,
+        projection_implementation=requested.projection_implementation,
         moe_implementation=requested.moe_implementation,
         decode_moe_implementation=requested.decode_moe_implementation,
         moe_capacity_factor=requested.moe_capacity_factor,

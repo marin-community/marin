@@ -13,7 +13,7 @@ import math
 
 import jax
 import jax.numpy as jnp
-from haliax.partitioning import _get_mesh
+from haliax.partitioning import MeshLike, _get_mesh
 from jax.experimental.pallas.ops.tpu.ragged_paged_attention import ragged_paged_attention
 from jax.experimental.pallas.ops.tpu.ragged_paged_attention.kernel import DEFAULT_MASK_VALUE
 from jax.sharding import NamedSharding, reshard
@@ -50,6 +50,21 @@ class FixedScheduleSpec:
             raise ValueError("the bounded prototype fixes query blocks to 128 and KV blocks to 1 page")
         if self.sliding_window is not None and not 0 < self.sliding_window <= self.max_kv_len:
             raise ValueError("sliding_window must be within the fixed KV capacity")
+
+    def attention_mesh(self) -> MeshLike:
+        """Require one explicit data shard per sequence slot before building the forward."""
+        mesh = _get_mesh()
+        if (
+            mesh is None
+            or getattr(mesh, "empty", False)
+            or int(mesh.shape.get("data", 0)) != self.max_num_seqs
+            or int(mesh.size) != self.max_num_seqs
+            or mesh.axis_types[mesh.axis_names.index("data")] != jax.sharding.AxisType.Explicit
+        ):
+            raise ValueError(
+                "fixed_schedule_attention requires a four-device explicit data mesh with singleton extra axes"
+            )
+        return mesh
 
 
 def _page_map_contract(
@@ -249,18 +264,7 @@ def fixed_schedule_attention(
     if page_indices.shape != (spec.max_num_seqs, spec.pages_per_seq) or page_indices.dtype != jnp.int32:
         raise ValueError("page_indices must be int32 with the fixed [4, 2] shape")
 
-    mesh = _get_mesh()
-    if (
-        mesh is None
-        or getattr(mesh, "empty", False)
-        or int(mesh.shape.get("data", 0)) != spec.max_num_seqs
-        or int(mesh.size) != spec.max_num_seqs
-        or mesh.axis_types[mesh.axis_names.index("data")] != jax.sharding.AxisType.Explicit
-    ):
-        raise ValueError(
-            "fixed_schedule_attention requires a four-device explicit data mesh with singleton extra axes"
-        )
-
+    mesh = spec.attention_mesh()
     in_specs = (
         P("data", None, None, None),
         P(),
