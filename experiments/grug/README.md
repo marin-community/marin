@@ -2,6 +2,21 @@
 
 `experiments/grug/` is template-first. You edit experiment code here directly.
 
+## Training without Haliax
+
+The base, MoE, hero and fast-track loops use JAX arrays. From the workspace root,
+run a two-device CPU check that trains, evaluates and resumes a small base model
+from its checkpoint in an isolated environment.
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv-grug uv sync --locked --package marin-core --no-dev
+JAX_NUM_CPU_DEVICES=2 .venv-grug/bin/python -m experiments.grug.check_array_training
+```
+
+For launch recipes that import Marin's dataset catalog, sync the workspace root
+with `uv sync --locked --no-dev`. Add `--extra named` for models and Hugging Face
+converters that use named axes, or `--extra serve` for Levanter serving.
+
 ## Directory layout
 
 - `base/model.py`: model config and model implementation (`init` + `__call__` + loss method).
