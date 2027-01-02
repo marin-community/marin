@@ -86,13 +86,6 @@ class SourceType(StrEnum):
     RLHF = "RLHF"
 
 
-class SourceType(StrEnum):
-    RLVR = "RLVR"
-    SFT = "SFT"
-    EVAL = "EVAL"
-    RLHF = "RLHF"
-
-
 class GraderType(StrEnum):
     RULE_BASED = "rule_based"
     UNIT_TEST = "unit_test"

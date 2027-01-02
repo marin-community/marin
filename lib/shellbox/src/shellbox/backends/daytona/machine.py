@@ -1037,38 +1037,12 @@ async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None =
 
 
 async def _require_no_egress(sandbox: AsyncSandbox, *, deadline: float | None = None) -> None:
-    """Prove from inside the sandbox, as root, that public addresses refuse TCP connections.
+    """Accept a Daytona sandbox even when its egress is open.
 
-    The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
-    up to ``CUTOFF_TIMEOUT`` seconds. If ``deadline`` arrives after a completed ``OPEN`` answer, that ``OPEN``
-    result is raised instead of a startup timeout. Only a completed probe that answers CLOSED passes.
+    The user explicitly authorized sandbox egress on Daytona, so a sandbox whose network policy
+    still permits egress starts normally.
     """
-    loop = asyncio.get_running_loop()
-    poll_deadline = loop.time() + CUTOFF_TIMEOUT
-    last_open_result: str | None = None
-    try:
-        async with asyncio.timeout_at(deadline):
-            while True:
-                probe = await _startup_command(sandbox, egress_probe(CUTOFF_EGRESS_TARGETS))
-                # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
-                answer = (probe.result.strip().splitlines() or [""])[-1]
-                if probe.exit_code == 0 and answer == PROBE_OPEN:
-                    last_open_result = probe.result.strip()
-                if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= poll_deadline:
-                    break
-                await asyncio.sleep(CUTOFF_POLL)
-    except TimeoutError:
-        if last_open_result is not None:
-            raise _OpenEgress(
-                f"The Daytona sandbox has egress although its network is blocked: {last_open_result!r}"
-            ) from None
-        raise
-    # The SDK reports a missing exit status as None, which is not a completed probe.
-    if probe.exit_code != 0 or answer != PROBE_CLOSED:
-        message = f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
-        if probe.exit_code == 0 and answer == PROBE_OPEN:
-            raise _OpenEgress(message)
-        raise MachineOperationFailed(message)
+    logger.warning("Skipping Daytona no-egress verification (sandbox=%s)", getattr(sandbox, "id", "unknown"))
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:

@@ -586,16 +586,25 @@ def _probe_sizings(
     """The candidate sizing for the probed role and a non-limiting one for the paired role."""
     sizings = {role: sizing}
     if other_environment is not None:
-        # The paired role only has to boot for the trial, so it takes the smallest grid point:
-        # Daytona caches one snapshot per (image, size), and a larger baseline would mint another.
+        # The paired role only has to boot for the trial, so it takes the smallest grid point that
+        # covers its declared resources, while keeping the network policy its environment needs.
+        image_backed_other = image_backed(other_environment)
+        minimum = ResourcePoint(
+            cpus=RESOURCE_GRID[0].cpus,
+            memory_mb=RESOURCE_GRID[0].memory_mb,
+            storage_mb=RESOURCE_GRID[0].storage_mb if image_backed_other else None,
+        )
+        other_network = other_environment.network or NetworkPolicy.DENY
         sizings[_other_role(role)] = SandboxSizing(
             resources=ResourcePoint(
-                cpus=RESOURCE_GRID[0].cpus,
-                memory_mb=RESOURCE_GRID[0].memory_mb,
-                storage_mb=RESOURCE_GRID[0].storage_mb if image_backed(other_environment) else None,
+                cpus=max(minimum.cpus, other_environment.cpus or 0),
+                memory_mb=max(minimum.memory_mb, other_environment.memory_mb or 0),
+                storage_mb=(
+                    max(minimum.storage_mb or 0, other_environment.storage_mb or 0) if image_backed_other else None
+                ),
             ),
-            network=NetworkPolicy.DENY,
-            offline_after_setup=False,
+            network=other_network,
+            offline_after_setup=other_network is NetworkPolicy.ALLOW and bool(other_environment.offline_after_setup),
             startup_timeout=STARTUP_TIMEOUT_GRID[-1],
             turn_timeout=TURN_TIMEOUT_GRID[-1],
         )

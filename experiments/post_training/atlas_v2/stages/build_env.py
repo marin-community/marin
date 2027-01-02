@@ -127,9 +127,8 @@ class ShellboxAdmissionProfile:
 
 
 DEFAULT_ADMISSION_PROFILES: tuple[ShellboxAdmissionProfile, ...] = (
-    # Local-only run branch: admit AMD64 workloads on the LOCAL shellbox backend instead of
-    # preferring Daytona, so Stage 5 start probes create no Daytona sandboxes or snapshots.
-    ShellboxAdmissionProfile(platform=TargetPlatform.AMD64, backends=(Backend.SHELLSIM, Backend.LOCAL)),
+    ShellboxAdmissionProfile(platform=TargetPlatform.AMD64),
+    ShellboxAdmissionProfile(platform=TargetPlatform.ARM64),
 )
 
 

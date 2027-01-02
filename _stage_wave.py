@@ -211,12 +211,15 @@ def upload_bytes(uri: str, data: bytes, *, attempts: int = 4) -> None:
         local.unlink(missing_ok=True)
 
 
-def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, together_key: str, max_sandboxes: int, control_backend: str = "daytona", snapshot_recorder: list[str] | None = None):
+def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, together_key: str, max_sandboxes: int, control_backend: str = "daytona", snapshot_recorder: list[str] | None = None, image_build: str = "declarative"):
     daytona_client_factory = DaytonaConnection(api_key=daytona_key).client_factory()
     env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
 
-    daytona_factory = DaytonaMachineFactory(client_factory=daytona_client_factory)
+    daytona_factory = DaytonaMachineFactory(
+        client_factory=daytona_client_factory,
+        image_build=DaytonaImageBuild(image_build),
+    )
     start_prober = DaytonaStartProber(daytona_factory)
 
     chat_client = OpenAIChatClient(base_url=TOGETHER_BASE_URL, token=together_key, timeout=300.0)
@@ -264,6 +267,7 @@ def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, tog
         ),
         env_builder=env_builder,
         start_prober=start_prober,
+        start_probe_concurrency=max_sandboxes,
         runtime_runner=_CappedControlExecutor(executor, max_sandboxes=max_sandboxes),
         sandbox_probe=probe,
         triage_judge=triage_judge,
@@ -285,7 +289,8 @@ def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, tog
 @click.option("--worker-branch", required=True)
 @click.option("--max-sandboxes", default=8, show_default=True, type=int)
 @click.option("--stop-after", default="runtime_check", show_default=True)
-@click.option("--control-backend", type=click.Choice(["local", "daytona"]), default="local", show_default=True)
+@click.option("--control-backend", type=click.Choice(["local", "daytona"]), default="daytona", show_default=True)
+@click.option("--image-build", type=click.Choice(["snapshot", "declarative"]), default="declarative", show_default=True)
 def main(
     wave: str,
     sources: str,
@@ -298,6 +303,7 @@ def main(
     max_sandboxes: int,
     stop_after: str,
     control_backend: str,
+    image_build: str,
 ) -> None:
     gc.callbacks.clear()  # Prevent jax _xla_gc_callback from swallowing math_verify SIGALRM TimeoutException
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(name)s] %(message)s")
@@ -357,6 +363,7 @@ def main(
         max_sandboxes,
         control_backend=control_backend,
         snapshot_recorder=snapshot_recorders,
+        image_build=image_build,
     )
     db = LocalAtlasDb(str(local_db))
     stop_stage = StageName(stop_after)

@@ -155,22 +155,6 @@ def declared_source_tags(source: RlDataSource[Any]) -> tuple[str, ...]:
     return tuple(source.declaration.tags)
 
 
-def _declared_source_type(decl: dict[str, Any], intended_use: str) -> SourceType:
-    """Resolve the declaration's canonical type the way the served catalog does."""
-    declared = str(decl.get("type") or "").strip().lower()
-    family = str(decl.get("family") or "").strip().lower()
-    use = intended_use.strip().lower()
-    if declared == "sft" or family == "sft":
-        return SourceType.SFT
-    if declared == "eval" or use == "eval":
-        return SourceType.EVAL
-    if declared in {"alignment", "rlhf"}:
-        return SourceType.RLHF
-    if declared in {"rlvr", "agentic", ""}:
-        return SourceType.RLVR
-    raise ValueError(f"{decl.get('id')}: unrecognized declared source type {declared!r}")
-
-
 def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -> RLSource:
     """Bind one declaration to the code and grader configuration in this checkout."""
     decl = source.declaration.model_dump(mode="json")
