@@ -62,7 +62,6 @@ def main(config: EvalLmConfig):
     levanter.trainer.initialize(config)
     tokenizer = config.data.the_tokenizer
 
-    Batch = config.trainer.EvalBatch
     Pos = config.model.max_Pos.resize(config.max_eval_length)
 
     if config.eval_on_train:
@@ -83,7 +82,7 @@ def main(config: EvalLmConfig):
 
     compute_axis_mapping = config.trainer.compute_axis_mapping
     parameter_axis_mapping = config.trainer.parameter_axis_mapping
-    placement = ModelPlacement(parameter_axis_mapping, compute_axis_mapping, config.trainer.batch_axis_name)
+    placement = ModelPlacement(parameter_axis_mapping, compute_axis_mapping)
     if explicit:
         compute_axis_mapping = placement.evaluation_mapping(config.trainer.device_mesh)
 
@@ -107,22 +106,22 @@ def main(config: EvalLmConfig):
         mp: jmp.Policy = config.trainer.mp
 
         def eval_loss_fn(model: LmHeadModel, batch: LmExample) -> LossFnOutput:
-            return lm_eval_loss(model, batch, EvalBatch=Batch, mp=mp)
+            with hax.axis_mapping(compute_axis_mapping):
+                return lm_eval_loss(model, batch, mp=mp)
 
         evaluator = TaggedEvaluator(
-            EvalBatch=Batch,
+            batch_size=config.trainer.eval_batch_size,
             tagged_eval_sets=datasets,
             loss_fn=eval_loss_fn,
             tokenizer=tokenizer,
-            device_mesh=config.trainer.device_mesh,
-            axis_mapping=compute_axis_mapping,
+            batch_sharding=config.trainer.batch_sharding,
             max_examples_per_dataset=max_examples,
         )
 
         @hax.named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = mp.cast_to_compute(model)
-            return model.evaluation_logits(example, config.trainer.EvalBatch)
+            return model.evaluation_logits(example)
 
         # initialize the model
         if config.checkpoint_path is not None:

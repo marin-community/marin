@@ -4,7 +4,8 @@
 """Reading an OpenROAD-flow-scripts run's reports and scoring its PPA against the task's targets.
 
 ORFS writes one log per stage under ``logs/<platform>/<design>/<variant>`` and the final timing and
-area summary to ``6_report.log``; KLayout writes a ``.lyrdb`` DRC database and netgen a LVS log. The
+area summary across ``6_report.log`` and ``reports/<platform>/<design>/<variant>/6_finish.rpt``;
+KLayout writes a ``.lyrdb`` DRC database and netgen a LVS log. The
 functions here turn those files into the timing, area and power numbers the reward uses — total
 negative slack is reported beside them, not scored — plus the DRC and LVS verdicts. The converter
 states the targets and the grader applies them, so both read one definition.
@@ -20,12 +21,12 @@ DESIGN_DIRECTORY = "chip_layout_task"
 TIMING_WEIGHT = 0.6
 AREA_WEIGHT = 0.25
 POWER_WEIGHT = 0.15
-WNS = re.compile(r"worst slack max\s+(-?[0-9.]+)")
-TNS = re.compile(r"tns max\s+(-?[0-9.eE+]+)")
-AREA = re.compile(r"Design area\s+([0-9.]+)\s+u\^2")
-POWER = re.compile(r"Total power\s+([0-9.eE+-]+)")
+WNS = re.compile(r"worst slack max\s+(-?[0-9.eE+-]+)")
+TNS = re.compile(r"tns max\s+(-?[0-9.eE+-]+)")
+AREA = re.compile(r"Design area\s+([0-9.]+)\s+um\^2")
+POWER = re.compile(r"^Total\s+[0-9.eE+-]+\s+[0-9.eE+-]+\s+[0-9.eE+-]+\s+([0-9.eE+-]+)\b", re.MULTILINE)
 LYRDB_ITEM = re.compile(r"<item\b")
-LVS_MATCH = "Circuits match uniquely"
+LVS_MATCH = "Netlists match"
 
 INVARIANT_CONFIG_KEYS = frozenset(
     {
@@ -96,7 +97,6 @@ ALLOWED_SDC_SUBCOMMANDS = frozenset(
         "all_inputs",
         "all_outputs",
         "all_registers",
-        "remove_from_collection",
     }
 )
 SDC_BRACKET_COMMAND = re.compile(r"\[\s*([A-Za-z_][A-Za-z0-9_]*)")
@@ -212,7 +212,7 @@ def validate_constraint_sdc(submitted: str, period_ns: float) -> str:
 
 
 def final_metrics(log: str) -> dict[str, float]:
-    """The timing, area and power summary of a completed ``6_report`` run."""
+    """The timing, area and power summary of a completed ``6_report`` run and ``6_finish.rpt``."""
     metrics: dict[str, float] = {}
     if match := WNS.search(log):
         metrics["wns_ns"] = float(match.group(1))
@@ -234,7 +234,7 @@ def drc_violations(report: str) -> int:
 
 
 def lvs_matches(log: str) -> bool:
-    """Whether netgen reported a unique circuit match."""
+    """Whether netgen reported that the layout and schematic netlists match."""
     return LVS_MATCH in log
 
 
