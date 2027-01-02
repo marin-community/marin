@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ThinkingMode, type ThinkingMode as ThinkingModeValue } from '../lib/chat_template'
+import { DEFAULT_THINKING_MODE, ThinkingMode, type ThinkingMode as ThinkingModeValue } from '../lib/chat_template'
 import type { SamplingParams } from '../lib/types'
 
 defineProps<{
@@ -8,7 +8,7 @@ defineProps<{
 }>()
 
 const system = defineModel<string>('system', { default: '' })
-const thinkingMode = defineModel<ThinkingModeValue>('thinkingMode', { default: ThinkingMode.TemplateDefault })
+const thinkingMode = defineModel<ThinkingModeValue>('thinkingMode', { default: DEFAULT_THINKING_MODE })
 const customInstructions = defineModel<string>('customInstructions', { default: '' })
 </script>
 
@@ -70,16 +70,19 @@ const customInstructions = defineModel<string>('customInstructions', { default: 
       <span>Sent as a <code>role: "system"</code> message in the conversation.</span>
     </label>
     <label v-if="showChatControls" class="flex min-w-44 flex-col gap-1 text-xs text-text-muted">
-      Thinking
+      Thinking effort
       <select
         v-model="thinkingMode"
+        data-testid="sampling-thinking-effort"
         class="rounded-lg border border-surface-border bg-surface px-2 py-1.5 text-[0.8rem] text-text"
       >
+        <option :value="ThinkingMode.Low">Low (snappy chat)</option>
+        <option :value="ThinkingMode.Medium">Medium (brief thinking)</option>
+        <option :value="ThinkingMode.Enabled">High (deep thinking)</option>
+        <option :value="ThinkingMode.Disabled">Off (no thinking)</option>
         <option :value="ThinkingMode.TemplateDefault">Template default</option>
-        <option :value="ThinkingMode.Enabled">Enabled</option>
-        <option :value="ThinkingMode.Disabled">Disabled</option>
       </select>
-      <span>Passed to the active model template as <code>enable_thinking</code>. Templates may ignore it.</span>
+      <span>Passed via <code>enable_thinking</code> / <code>custom_instructions</code>. Low skips thinking on easy chat.</span>
     </label>
     <label v-if="showChatControls" class="flex min-w-72 flex-1 flex-col gap-1 text-xs text-text-muted">
       Custom template instructions

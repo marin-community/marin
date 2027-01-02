@@ -1,16 +1,16 @@
-import { ThinkingMode } from './chat_template'
+import { DEFAULT_THINKING_MODE, ThinkingMode } from './chat_template'
 import { DEFAULT_MAX_TOKENS, defaultMaxTokensForContext } from './voice_config'
 import type { Conversation, SamplingParams } from './types'
 
 export { DEFAULT_MAX_TOKENS, defaultMaxTokensForContext }
 
 const CONVERSATIONS_KEY = 'marin-serve:conversations:v1'
-const PARAMS_KEY = 'marin-serve:params:v3'
-const LEGACY_PARAMS_KEYS = ['marin-serve:params:v2', 'marin-serve:params:v1'] as const
+const PARAMS_KEY = 'marin-serve:params:v4'
+const LEGACY_PARAMS_KEYS = ['marin-serve:params:v3', 'marin-serve:params:v2', 'marin-serve:params:v1'] as const
 const SIDEBAR_OPEN_KEY = 'marin-serve:sidebar-open:v1'
 const MAX_CONVERSATIONS = 100
 
-const LEGACY_DEFAULT_MAX_TOKENS = new Set([1024, 4096])
+const LEGACY_DEFAULT_MAX_TOKENS = new Set([1024, 4096, 16384])
 
 export const DEFAULT_PARAMS: SamplingParams = {
   temperature: 0.7,
@@ -63,7 +63,7 @@ export function newConversation(model: string, defaultSystem = ''): Conversation
     pythonTools: '',
     shellWorkspace: null,
     webSearch: false,
-    thinkingMode: ThinkingMode.TemplateDefault,
+    thinkingMode: DEFAULT_THINKING_MODE,
     customInstructions: '',
     createdAt: now,
     updatedAt: now,
@@ -84,7 +84,7 @@ export function loadConversations(): Conversation[] {
         ? { repositoryUrl: '', commits: [], ...conversation.shellWorkspace }
         : null,
       webSearch: conversation.webSearch ?? false,
-      thinkingMode: conversation.thinkingMode ?? ThinkingMode.TemplateDefault,
+      thinkingMode: conversation.thinkingMode ?? DEFAULT_THINKING_MODE,
       customInstructions: conversation.customInstructions ?? '',
     }))
   } catch {

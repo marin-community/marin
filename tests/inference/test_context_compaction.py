@@ -67,7 +67,7 @@ def test_dashboard_compacts_history_preserving_system_recent_and_current_turn():
             model="mochi-test",
             backend="vllm",
             tensor_parallel_size=1,
-            max_model_len=20000,
+            max_model_len=40000,
             dtype="bfloat16",
             has_chat_template=True,
             endpoint="/serve/mochi",
@@ -81,15 +81,15 @@ def test_dashboard_compacts_history_preserving_system_recent_and_current_turn():
             # /info exposes the documented compaction threshold.
             compaction_meta = client.get("/info").json()["context_compaction"]
             assert compaction_meta["enabled"] is True
-            assert compaction_meta["default_max_tokens"] == 16384
-            assert compaction_meta["prompt_budget_at_default_max_tokens"] == 20000 - 16384 - 512
+            assert compaction_meta["default_max_tokens"] == 32768
+            assert compaction_meta["prompt_budget_at_default_max_tokens"] == 40000 - 32768 - 512
 
             # Short conversation passes through unmodified without compaction headers.
             short_resp = client.post(
                 "/v1/chat/completions",
                 json={
                     "model": "mochi-test",
-                    "max_tokens": 16384,
+                    "max_tokens": 32768,
                     "messages": [
                         {"role": "system", "content": "You are Marin Mochi Snappy."},
                         {"role": "user", "content": "Hello!"},
@@ -100,16 +100,36 @@ def test_dashboard_compacts_history_preserving_system_recent_and_current_turn():
             assert "x-marin-context-compacted" not in short_resp.headers
             assert len(forwarded_payloads[-1]["messages"]) == 2
 
-            # Long history exceeding prompt_budget (3104 tokens) triggers automatic summarization compaction.
+            # Empty-content assistant turns are stripped and adjacent user turns coalesced before forwarding.
+            sanitized_resp = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "mochi-test",
+                    "max_tokens": 32768,
+                    "messages": [
+                        {"role": "system", "content": "You are Marin Mochi Snappy."},
+                        {"role": "user", "content": "First question"},
+                        {"role": "assistant", "content": "", "reasoning_content": "orphan reasoning"},
+                        {"role": "user", "content": "Second question"},
+                    ],
+                },
+            )
+            assert sanitized_resp.status_code == 200
+            assert forwarded_payloads[-1]["messages"] == [
+                {"role": "system", "content": "You are Marin Mochi Snappy."},
+                {"role": "user", "content": "First question\n\nSecond question"},
+            ]
+
+            # Long history exceeding prompt_budget (6720 tokens) triggers automatic summarization compaction.
             long_messages = [{"role": "system", "content": "SYSTEM_IDENTITY_KEEP_ME"}]
-            for i in range(10):
-                long_messages.append({"role": "user", "content": f"Old turn {i}: " + ("alpha " * 120)})
-                long_messages.append({"role": "assistant", "content": f"Old reply {i}: " + ("beta " * 120)})
+            for i in range(18):
+                long_messages.append({"role": "user", "content": f"Old turn {i}: " + ("alpha " * 140)})
+                long_messages.append({"role": "assistant", "content": f"Old reply {i}: " + ("beta " * 140)})
             long_messages.append({"role": "user", "content": "CURRENT_TURN_MUST_STAY"})
 
             compacted_resp = client.post(
                 "/v1/chat/completions",
-                json={"model": "mochi-test", "max_tokens": 16384, "messages": long_messages},
+                json={"model": "mochi-test", "max_tokens": 32768, "messages": long_messages},
             )
             assert compacted_resp.status_code == 200
             assert compacted_resp.headers.get("x-marin-context-compacted") == "true"
@@ -118,13 +138,13 @@ def test_dashboard_compacts_history_preserving_system_recent_and_current_turn():
             assert sent[0]["content"] == "SYSTEM_IDENTITY_KEEP_ME"
             assert sent[-1]["content"] == "CURRENT_TURN_MUST_STAY"
             assert any("[Earlier conversation summary]" in str(m.get("content", "")) for m in sent)
-            assert _fake_token_count(sent) <= 20000 - 16384 - 512
+            assert _fake_token_count(sent) <= 40000 - 32768 - 512
 
             # When summarization fails, compaction falls back cleanly to deterministic turn trimming.
             summary_fail["fail"] = True
             trimmed_resp = client.post(
                 "/v1/chat/completions",
-                json={"model": "mochi-test", "max_tokens": 16384, "messages": long_messages},
+                json={"model": "mochi-test", "max_tokens": 32768, "messages": long_messages},
             )
             assert trimmed_resp.status_code == 200
             assert trimmed_resp.headers.get("x-marin-context-compacted") == "true"
@@ -132,4 +152,4 @@ def test_dashboard_compacts_history_preserving_system_recent_and_current_turn():
             sent_trimmed = forwarded_payloads[-1]["messages"]
             assert sent_trimmed[0]["content"] == "SYSTEM_IDENTITY_KEEP_ME"
             assert sent_trimmed[-1]["content"] == "CURRENT_TURN_MUST_STAY"
-            assert _fake_token_count(sent_trimmed) <= 20000 - 16384 - 512
+            assert _fake_token_count(sent_trimmed) <= 40000 - 32768 - 512

@@ -6,16 +6,18 @@ const props = defineProps<{
   /** True while the model is still emitting reasoning (before visible content). */
   active: boolean
   seconds: number | null
+  /** Keep reasoning expanded when the turn ended without producing a final answer. */
+  keepOpen?: boolean
 }>()
 
-const open = ref(props.active)
+const open = ref(props.active || Boolean(props.keepOpen))
 const body = ref<HTMLElement | null>(null)
 
-// Follow the stream: expanded while reasoning, collapsed once the answer starts.
+// Follow the stream: expanded while reasoning, collapsed once the answer starts (unless no answer was produced).
 watch(
-  () => props.active,
-  (active) => {
-    open.value = active
+  () => [props.active, Boolean(props.keepOpen)] as const,
+  ([active, keepOpen]) => {
+    open.value = active || keepOpen
   },
 )
 

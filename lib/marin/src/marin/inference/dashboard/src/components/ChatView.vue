@@ -8,7 +8,7 @@ import {
   isAbortError,
   requestCompletion,
 } from '../lib/api'
-import { chatTemplateRequestFields } from '../lib/chat_template'
+import { chatTemplateRequestFields, ThinkingMode } from '../lib/chat_template'
 import { COMPOSER_HINT, isSendKey } from '../lib/composer_keys'
 import { CHAT_EXAMPLES } from '../lib/examples'
 import type { ChatExample } from '../lib/examples'
@@ -71,6 +71,7 @@ const props = defineProps<{
   hasChatTemplate: boolean
   chatTemplateProtocol: ChatTemplateProtocol | null
   streaming: boolean
+  maxModelLen?: number | null
   baseUrl?: string
   composerMode?: 'embedded' | 'external'
   webSearchAvailable?: boolean
@@ -504,6 +505,9 @@ async function send(text?: string) {
   } finally {
     busy.value = false
     abort = null
+    if (handsFreeActive.value && !transcribing.value) {
+      voiceStatus.value = 'Hands-free listening…'
+    }
     persistConversation(conversation)
   }
 }
@@ -638,87 +642,154 @@ async function complete(
   templateFields: ReturnType<typeof chatTemplateRequestFields>,
   signal: AbortSignal,
 ) {
-  let rawContent = ''
-  let reasoningStream = ''
-  let thinkingStartedAt: number | null = null
-  const structuredCalls = createToolCallAccumulator()
-  const speechSplitter = new SentenceStreamSplitter()
   const shouldSpeak = () => props.composerMode !== 'external' && voiceSettings.speakReplies && !signal.aborted
+  let speechEnqueued = false
   if (shouldSpeak()) {
     voiceQueue.beginReply(effectiveVoiceId.value, props.audioInfo)
   }
 
-  const debugEnabled = showVllmDebug.value
-  const body: Record<string, unknown> = {
-    model: props.model,
-    messages,
-    stream: props.streaming,
-    temperature: props.params.temperature,
-    max_tokens: props.params.maxTokens,
-    top_p: props.params.topP,
-    ...templateFields,
-    ...vllmDebugStreamOptions(debugEnabled, props.streaming),
-  }
-  let requestDebug: VllmRequestDebug | null = null
-  if (tools.length) {
-    // Permit model-native call generation without requiring vLLM auto-tool parsing.
-    // The response handling below also accepts structured calls when a server emits them.
-    body.tool_choice = null
-  }
-  await requestCompletion('v1/chat/completions', body, props.streaming, signal, (data) => {
-    if (debugEnabled) requestDebug = requestDebugData(data) ?? requestDebug
-    const choice = data.choices?.[0]
-    if (choice?.finish_reason) reply.finishReason = choice.finish_reason
-    const delta = choice?.delta ?? choice?.message
-    if (!delta) return
-    const reasoning = delta.reasoning_content ?? delta.reasoning
-    if (reasoning) reasoningStream += reasoning
-    if (delta.content) rawContent += delta.content
-    reply.rawContent = rawContent
-    reply.rawReasoning = reasoningStream
-    if (tools.length && delta.tool_calls !== undefined) appendToolCallDelta(structuredCalls, delta.tool_calls)
+  const runPass = async (
+    passTemplateFields: ReturnType<typeof chatTemplateRequestFields>,
+    passMaxTokens: number,
+    preserveThinking: { thinking: string; seconds: number | null } | null,
+  ): Promise<void> => {
+    let rawContent = ''
+    let reasoningStream = ''
+    let thinkingStartedAt: number | null = null
+    const structuredCalls = createToolCallAccumulator()
+    const speechSplitter = new SentenceStreamSplitter()
 
-    const split = splitThinking(rawContent, props.chatTemplateProtocol)
-    const reasoningSplit = splitThinking(reasoningStream, props.chatTemplateProtocol)
-    const streamedThinking = [reasoningSplit.thinking, reasoningSplit.visible].filter(Boolean).join('\n')
-    reply.thinking = [streamedThinking, split.thinking].filter(Boolean).join('\n')
+    const debugEnabled = showVllmDebug.value
+    const body: Record<string, unknown> = {
+      model: props.model,
+      messages,
+      stream: props.streaming,
+      temperature: props.params.temperature,
+      max_tokens: passMaxTokens,
+      top_p: props.params.topP,
+      ...passTemplateFields,
+      ...vllmDebugStreamOptions(debugEnabled, props.streaming),
+    }
+    let requestDebug: VllmRequestDebug | null = null
     if (tools.length) {
+      // Permit model-native call generation without requiring vLLM auto-tool parsing.
+      // The response handling below also accepts structured calls when a server emits them.
+      body.tool_choice = null
+    }
+    await requestCompletion('v1/chat/completions', body, props.streaming, signal, (data) => {
+      if (debugEnabled) requestDebug = requestDebugData(data) ?? requestDebug
+      const choice = data.choices?.[0]
+      if (choice?.finish_reason) reply.finishReason = choice.finish_reason
+      const delta = choice?.delta ?? choice?.message
+      if (!delta) return
+      const reasoning = delta.reasoning_content ?? delta.reasoning
+      if (reasoning) reasoningStream += reasoning
+      if (delta.content) rawContent += delta.content
+      reply.rawContent = rawContent
+      reply.rawReasoning = reasoningStream
+      if (tools.length && delta.tool_calls !== undefined) appendToolCallDelta(structuredCalls, delta.tool_calls)
+
+      const split = splitThinking(rawContent, props.chatTemplateProtocol)
+      const reasoningSplit = splitThinking(reasoningStream, props.chatTemplateProtocol)
+      const streamedThinking = [reasoningSplit.thinking, reasoningSplit.visible].filter(Boolean).join('\n')
+      const passThinking = [streamedThinking, split.thinking].filter(Boolean).join('\n')
+      reply.thinking = preserveThinking?.thinking
+        ? [preserveThinking.thinking, passThinking].filter(Boolean).join('\n\n')
+        : passThinking
+      if (tools.length) {
+        const inline = inlineToolCalls(split.visible, props.chatTemplateProtocol, newId)
+        reply.content = inline.visible
+        reply.toolCalls = structuredCalls.calls.size ? [] : inline.calls
+      } else {
+        reply.content = split.visible
+        reply.toolCalls = []
+      }
+      if (reply.thinking && thinkingStartedAt === null) thinkingStartedAt = performance.now()
+      if (
+        preserveThinking === null &&
+        thinkingStartedAt !== null &&
+        reply.thinkingSeconds === null &&
+        (reply.content || reply.toolCalls.length)
+      ) {
+        reply.thinkingSeconds = (performance.now() - thinkingStartedAt) / 1000
+      }
+      if (shouldSpeak() && reply.content) {
+        for (const sentence of speechSplitter.push(reply.content)) {
+          speechEnqueued = true
+          voiceQueue.enqueue(sentence, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
+        }
+      }
+    }, props.baseUrl)
+    if (debugEnabled && !signal.aborted) reply.requestDebug = requestDebug ?? { metrics: null, usage: null }
+
+    if (preserveThinking !== null) {
+      reply.thinkingSeconds = preserveThinking.seconds
+    } else if (thinkingStartedAt !== null && reply.thinkingSeconds === null) {
+      reply.thinkingSeconds = (performance.now() - thinkingStartedAt) / 1000
+    }
+    if (tools.length) {
+      const split = splitThinking(rawContent, props.chatTemplateProtocol)
       const inline = inlineToolCalls(split.visible, props.chatTemplateProtocol, newId)
       reply.content = inline.visible
-      reply.toolCalls = structuredCalls.calls.size ? [] : inline.calls
-    } else {
-      reply.content = split.visible
-      reply.toolCalls = []
-    }
-    if (reply.thinking && thinkingStartedAt === null) thinkingStartedAt = performance.now()
-    if (thinkingStartedAt !== null && reply.thinkingSeconds === null && (reply.content || reply.toolCalls.length)) {
-      reply.thinkingSeconds = (performance.now() - thinkingStartedAt) / 1000
+      reply.toolCalls = structuredCalls.calls.size ? finalizeToolCalls(structuredCalls, newId) : inline.calls
     }
     if (shouldSpeak() && reply.content) {
       for (const sentence of speechSplitter.push(reply.content)) {
+        speechEnqueued = true
         voiceQueue.enqueue(sentence, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
       }
+      const tail = speechSplitter.flush()
+      if (tail) {
+        speechEnqueued = true
+        voiceQueue.enqueue(tail, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
+      }
     }
-  }, props.baseUrl)
-  if (debugEnabled && !signal.aborted) reply.requestDebug = requestDebug ?? { metrics: null, usage: null }
+  }
 
-  if (thinkingStartedAt !== null && reply.thinkingSeconds === null) {
-    reply.thinkingSeconds = (performance.now() - thinkingStartedAt) / 1000
-  }
-  if (tools.length) {
-    const split = splitThinking(rawContent, props.chatTemplateProtocol)
-    const inline = inlineToolCalls(split.visible, props.chatTemplateProtocol, newId)
-    reply.content = inline.visible
-    reply.toolCalls = structuredCalls.calls.size ? finalizeToolCalls(structuredCalls, newId) : inline.calls
-  }
-  if (shouldSpeak() && reply.content) {
-    for (const sentence of speechSplitter.push(reply.content)) {
-      voiceQueue.enqueue(sentence, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
+  await runPass(templateFields, props.params.maxTokens, null)
+
+  // Auto-continue once if the model stopped inside thinking (premature EOS or max_tokens) with no visible content.
+  if (!signal.aborted && !reply.content.trim() && !reply.toolCalls?.length && !reply.error) {
+    const firstFinishReason = reply.finishReason
+    const savedThinking = reply.thinking
+    const savedSeconds = reply.thinkingSeconds
+    const maxCap = props.maxModelLen && props.maxModelLen > 2048 ? props.maxModelLen - 2048 : 65536
+    const retryMaxTokens =
+      firstFinishReason === 'length'
+        ? Math.min(Math.max(props.params.maxTokens * 2, 32768), maxCap)
+        : props.params.maxTokens
+    const retryTemplateFields: ReturnType<typeof chatTemplateRequestFields> = {
+      ...templateFields,
+      chat_template_kwargs: {
+        ...(templateFields.chat_template_kwargs ?? {}),
+        enable_thinking: false,
+      },
     }
-    const tail = speechSplitter.flush()
-    if (tail) voiceQueue.enqueue(tail, effectiveVoiceId.value, props.audioInfo, props.baseUrl)
+    reply.finishReason = undefined
+    try {
+      await runPass(retryTemplateFields, retryMaxTokens, { thinking: savedThinking, seconds: savedSeconds })
+      if (reply.content.trim()) {
+        reply.autoContinued = true
+      } else if (firstFinishReason === 'length') {
+        reply.finishReason = 'length'
+      }
+    } catch (error) {
+      if (isAbortError(error)) throw error
+      reply.thinking = savedThinking
+      reply.thinkingSeconds = savedSeconds
+      if (firstFinishReason === 'length') reply.finishReason = 'length'
+      reply.error = error instanceof Error ? error.message : String(error)
+    }
   }
-  reply.completed = !signal.aborted && reply.finishReason !== 'length'
+
+  if (!speechEnqueued) {
+    voiceQueue.stop()
+  }
+  reply.completed =
+    !signal.aborted &&
+    !reply.error &&
+    reply.finishReason !== 'length' &&
+    Boolean(reply.content.trim() || reply.toolCalls?.length)
 }
 
 </script>
@@ -844,6 +915,26 @@ async function complete(
             </label>
           </div>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <label
+              class="flex items-center gap-1.5 text-xs font-medium text-text-muted"
+              title="Thinking effort: Low skips thinking on easy questions, Medium thinks briefly, High thinks deeply"
+            >
+              <span>Thinking</span>
+              <select
+                v-model="conversation.thinkingMode"
+                data-testid="thinking-effort-select"
+                aria-label="Thinking effort"
+                :disabled="busy"
+                class="rounded-lg border border-surface-border bg-surface px-1.5 py-1 text-base text-text outline-none transition-colors focus:border-accent sm:py-0.5 sm:text-xs"
+                @change="persistConversation(conversation)"
+              >
+                <option :value="ThinkingMode.Low">Low</option>
+                <option :value="ThinkingMode.Medium">Medium</option>
+                <option :value="ThinkingMode.Enabled">High</option>
+                <option :value="ThinkingMode.Disabled">Off</option>
+                <option :value="ThinkingMode.TemplateDefault">Default</option>
+              </select>
+            </label>
             <label
               class="hidden cursor-pointer items-center gap-2 text-xs font-medium text-text-muted sm:flex"
               :class="{ 'text-accent': voiceSettings.speakReplies }"

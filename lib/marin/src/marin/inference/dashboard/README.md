@@ -34,10 +34,12 @@ sent to a server.
 
 ## Chat template controls
 
-The Chat view's **More settings** panel exposes two arguments to the active
-model template. **Thinking** sends `enable_thinking=true`, sends
-`enable_thinking=false`, or omits the argument for the model default. Marin's
-current template renders those boolean values as `/think` and `/nothink`.
+The Chat view exposes a **Thinking effort** control (inline in the chat controls
+bar and inside **More settings**): **Low** (default, passes `enable_thinking="low"`,
+skipping thinking on easy chat while thinking lightly on harder prompts),
+**Medium** (`enable_thinking=true` plus a concise-thinking template instruction),
+**High** (`enable_thinking=true`, full `/think`), **Off** (`enable_thinking=false`,
+`/nothink`), and **Template default** (omits `enable_thinking`).
 **Custom template instructions** sends `custom_instructions`; Marin's current
 template places it in an auxiliary system header. Other templates may interpret
 or ignore these arguments. This differs from **System prompt**, which adds a
@@ -48,11 +50,14 @@ template arguments. Functions entered in **Python tools** are converted to the
 standard OpenAI `tools` request field so the served model's active template
 formats them.
 
-When a reply reaches **Max tokens**, Chat warns that it may be incomplete. This
-applies whether the model stopped during thinking or after starting an answer.
-The dashboard defaults **Max tokens** to `16384` (clamped only when the served
-context minus 1,024 prompt tokens is smaller) so reasoning-heavy replies finish.
-Increase **Max tokens** and retry the prompt if needed.
+When a reply reaches **Max tokens** or stops during thinking without producing
+visible output, Chat auto-continues once (with an expanded budget on length stops
+and `enable_thinking=false`), and if no final answer is produced it leaves the
+reasoning expanded, shows a visible status banner, unlocks input, and omits
+empty-content assistant turns from later history (both client-side and on the
+dashboard proxy) so subsequent turns never stall or repeat. The dashboard
+defaults **Max tokens** to `32768` (clamped only when the served context minus
+1,024 prompt tokens is smaller) so **High** thinking replies finish cleanly.
 
 ### Automatic server-side conversation compaction
 
@@ -61,8 +66,8 @@ automatically compacts older turns on `POST /v1/chat/completions` whenever
 conversation history plus requested output tokens exceeds the served context:
 
 - **Threshold:** `prompt_tokens > max_model_len - requested_max_tokens - 512`
-  (for example, `114,176` prompt tokens when `max_model_len = 131,072` and
-  `max_tokens = 16,384`). Conversations below 75% of the prompt budget skip
+  (for example, `97,792` prompt tokens when `max_model_len = 131,072` and
+  `max_tokens = 32,768`). Conversations below 75% of the prompt budget skip
   upstream `/tokenize` checks completely.
 - **Preservation guarantee:** leading `system`/`developer` prompts, the most
   recent complete turns that fit in budget, and the current turn are always kept

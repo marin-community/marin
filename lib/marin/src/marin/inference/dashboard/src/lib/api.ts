@@ -189,6 +189,28 @@ export async function fetchChatShare(shareId: string): Promise<unknown> {
   throw new Error(`chat share returned ${response.status}: ${await response.text()}`)
 }
 
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 120_000
+
+async function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          void reader.cancel().catch(() => {})
+          reject(new Error('Response stream stalled without completing. Input is unlocked — please try again.'))
+        }, idleTimeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
 /** POST an OpenAI request and invoke onData for either buffered JSON or SSE events. */
 export async function requestCompletion(
   path: string,
@@ -197,6 +219,7 @@ export async function requestCompletion(
   signal: AbortSignal,
   onData: (data: any) => void,
   baseUrl?: string,
+  streamIdleTimeoutMs = DEFAULT_STREAM_IDLE_TIMEOUT_MS,
 ): Promise<void> {
   const response = await postJson(path, body, signal, baseUrl)
   if (!response.ok || !response.body) {
@@ -209,23 +232,35 @@ export async function requestCompletion(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) continue
-      const payload = trimmed.slice(5).trim()
-      if (payload === '[DONE]') return
-      try {
-        onData(JSON.parse(payload))
-      } catch {
-        // Skip keepalives and partial frames.
+  const emitLine = (line: string): boolean => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) return false
+    const payload = trimmed.slice(5).trim()
+    if (payload === '[DONE]') return true
+    try {
+      onData(JSON.parse(payload))
+    } catch {
+      // Skip keepalives and partial frames.
+    }
+    return false
+  }
+  try {
+    while (true) {
+      const { done, value } = await readChunkWithIdleTimeout(reader, streamIdleTimeoutMs)
+      if (done) {
+        buffer += decoder.decode()
+        if (buffer.trim()) emitLine(buffer)
+        return
+      }
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        if (emitLine(line)) return
       }
     }
+  } finally {
+    reader.releaseLock()
   }
 }
 

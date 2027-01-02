@@ -79,6 +79,8 @@ export interface AssistantMessage {
   /** The model request finished; partial or failed responses stay unrated. */
   completed?: boolean
   finishReason?: string
+  /** True when the client auto-continued once after an empty/truncated thinking pass. */
+  autoContinued?: boolean
   toolCalls?: ToolCall[]
   requestDebug?: VllmRequestDebug
 }

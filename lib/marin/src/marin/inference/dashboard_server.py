@@ -48,7 +48,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 
 from marin.inference.chat_template_protocol import ChatTemplateProtocol
-from marin.inference.context_compaction import compact_chat_request, compaction_policy_info
+from marin.inference.context_compaction import compact_chat_request, compaction_policy_info, sanitize_chat_messages
 from marin.inference.http_proxy import forwardable_request_headers, forwardable_response_headers
 from marin.inference.model_feedback import save_feedback_report
 from marin.inference.python_tool_routes import (
@@ -329,22 +329,31 @@ def build_dashboard_app(
         target = worker_metrics_url if request.url.path == "/metrics" and worker_metrics_url else request.url.path
         override_body: bytes | None = None
         extra_headers: dict[str, str] | None = None
-        if request.method == "POST" and request.url.path == "/v1/chat/completions" and info.max_model_len:
+        if request.method == "POST" and request.url.path == "/v1/chat/completions":
             raw_body = await request.body()
             try:
                 payload = json.loads(raw_body)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 payload = None
             if isinstance(payload, dict) and isinstance(payload.get("messages"), list):
-                compaction = await compact_chat_request(
-                    state["client"],
-                    payload,
-                    model_id=str(payload.get("model") or model_id),
-                    max_model_len=info.max_model_len,
-                )
-                if compaction.compacted:
-                    override_body = json.dumps(compaction.payload, ensure_ascii=False).encode("utf-8")
-                    extra_headers = compaction.response_headers()
+                sanitized_messages, sanitized_changed = sanitize_chat_messages(payload["messages"])
+                working_payload = {**payload, "messages": sanitized_messages} if sanitized_changed else payload
+                if info.max_model_len:
+                    compaction = await compact_chat_request(
+                        state["client"],
+                        working_payload,
+                        model_id=str(working_payload.get("model") or model_id),
+                        max_model_len=info.max_model_len,
+                    )
+                    if compaction.compacted:
+                        override_body = json.dumps(compaction.payload, ensure_ascii=False).encode("utf-8")
+                        extra_headers = compaction.response_headers()
+                    elif sanitized_changed:
+                        override_body = json.dumps(working_payload, ensure_ascii=False).encode("utf-8")
+                    else:
+                        override_body = raw_body
+                elif sanitized_changed:
+                    override_body = json.dumps(working_payload, ensure_ascii=False).encode("utf-8")
                 else:
                     override_body = raw_body
             else:

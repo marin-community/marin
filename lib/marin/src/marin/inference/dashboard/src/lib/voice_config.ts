@@ -2,10 +2,10 @@
 
 import type { AudioVoiceInfo, ServingAudioInfo } from './types'
 
-export const DEFAULT_MAX_TOKENS = 16384
+export const DEFAULT_MAX_TOKENS = 32768
 const DEFAULT_PROMPT_HEADROOM = 1024
 
-/** Pick default maxTokens (16,384), clamping gracefully only when served context minus headroom is smaller. */
+/** Pick default maxTokens (32,768), clamping gracefully only when served context minus headroom is smaller. */
 export function defaultMaxTokensForContext(
   maxModelLen: number | null | undefined,
   promptHeadroom = DEFAULT_PROMPT_HEADROOM,

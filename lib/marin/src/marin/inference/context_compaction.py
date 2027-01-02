@@ -4,7 +4,7 @@
 """Automatic server-side conversation compaction for chat completion proxies.
 
 When a ``/v1/chat/completions`` request's conversation history plus requested
-output budget (defaulting to 16,384 tokens) would exceed the served context
+output budget (defaulting to 32,768 tokens) would exceed the served context
 window (``max_model_len``), this module preserves leading system prompts, recent
 turns, and the current turn verbatim while summarizing or trimming older turns
 so long voice and reasoning sessions never fail with context-length errors.
@@ -12,9 +12,9 @@ so long voice and reasoning sessions never fail with context-length errors.
 Compaction threshold:
     ``prompt_tokens > max_model_len - requested_max_tokens - COMPACTION_SAFETY_MARGIN_TOKENS``
 
-    With ``max_model_len = 131,072``, ``max_tokens = 16,384``, and
+    With ``max_model_len = 131,072``, ``max_tokens = 32,768``, and
     ``COMPACTION_SAFETY_MARGIN_TOKENS = 512``, compaction triggers once rendered
-    conversation history exceeds ``114,176`` tokens. Fast character estimation
+    conversation history exceeds ``97,792`` tokens. Fast character estimation
     triggers exact upstream ``/tokenize`` checks once history exceeds 75% of the
     prompt budget so short conversations add zero extra latency.
 """
@@ -30,7 +30,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CHAT_MAX_TOKENS = 16384
+DEFAULT_CHAT_MAX_TOKENS = 32768
 COMPACTION_SAFETY_MARGIN_TOKENS = 512
 MIN_OUTPUT_TOKENS = 256
 RECENT_VERBATIM_TURNS = 2
@@ -120,6 +120,52 @@ def _message_text(message: dict[str, Any]) -> str:
     if tool_calls:
         parts.append(str(tool_calls))
     return "\n".join(parts)
+
+
+def _has_nonempty_content(content: Any) -> bool:
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict):
+                if item.get("type") != "text" or str(item.get("text") or "").strip():
+                    return True
+            elif isinstance(item, str) and item.strip():
+                return True
+        return False
+    return content is not None
+
+
+def sanitize_chat_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Drop empty-content assistant turns (no visible text or tool calls) and merge adjacent user turns.
+
+    Chat templates such as Marin's render ``{"role": "assistant", "content": ""}`` as a bare
+    ``<|start_header_id|>assistant<|end_header_id|>\\n<|eot_id|>`` turn, which biases later turns
+    toward premature ``<|eot_id|>`` stops and verbatim repetition.
+    """
+    sanitized: list[dict[str, Any]] = []
+    changed = False
+    for msg in messages:
+        role = msg.get("role")
+        if role == "assistant" and not _has_nonempty_content(msg.get("content")) and not msg.get("tool_calls"):
+            changed = True
+            continue
+        if (
+            role == "user"
+            and sanitized
+            and sanitized[-1].get("role") == "user"
+            and isinstance(sanitized[-1].get("content"), str)
+            and isinstance(msg.get("content"), str)
+        ):
+            merged = dict(sanitized[-1])
+            prev_text = merged["content"].strip()
+            next_text = msg["content"].strip()
+            merged["content"] = f"{prev_text}\n\n{next_text}" if (prev_text and next_text) else (prev_text or next_text)
+            sanitized[-1] = merged
+            changed = True
+            continue
+        sanitized.append(msg)
+    return sanitized, changed
 
 
 def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:

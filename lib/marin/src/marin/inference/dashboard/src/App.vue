@@ -9,7 +9,7 @@ import ReportIssueDialog from './components/ReportIssueDialog.vue'
 import SamplingControls from './components/SamplingControls.vue'
 import { useServing } from './composables/useServing'
 import { createChatShare, fetchChatShare, type ReportInput, submitFeedback } from './lib/api'
-import { ThinkingMode } from './lib/chat_template'
+import { DEFAULT_THINKING_MODE } from './lib/chat_template'
 import { loadComparison } from './lib/comparison_storage'
 import {
   conversationFromSharedChat,
@@ -63,7 +63,7 @@ const userPickedMode = ref(false)
 const savedCompareSettings = loadComparison()?.left
 const compareSettings = reactive({
   system: savedCompareSettings?.system ?? '',
-  thinkingMode: savedCompareSettings?.thinkingMode ?? ThinkingMode.TemplateDefault,
+  thinkingMode: savedCompareSettings?.thinkingMode ?? DEFAULT_THINKING_MODE,
   customInstructions: savedCompareSettings?.customInstructions ?? '',
 })
 const settingsTarget = computed(() => mode.value === 'compare' ? compareSettings : active.value)
@@ -101,7 +101,7 @@ onMounted(async () => {
   }
   try {
     const snapshot = await fetchChatShare(sharedChatId)
-    const imported = conversationFromSharedChat(snapshot, newId(), Date.now(), ThinkingMode.TemplateDefault)
+    const imported = conversationFromSharedChat(snapshot, newId(), Date.now(), DEFAULT_THINKING_MODE)
     if (!imported) throw new Error('Invalid shared chat snapshot')
     active.value = imported
     persist()
@@ -357,6 +357,7 @@ function clearHistory() {
           :has-chat-template="info ? info.has_chat_template : true"
           :chat-template-protocol="info?.chat_template_protocol ?? null"
           :streaming="info ? info.streaming : true"
+          :max-model-len="info?.max_model_len ?? null"
           :web-search-available="info?.web_search ?? false"
           :audio-info="info?.audio ?? null"
           @persist="persist"
