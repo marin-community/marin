@@ -8,7 +8,10 @@ from typing import Any
 from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE
 
 from rolloutengine.harness.finance import FINANCE_SEC_SEARCH_INTERFACE, FinanceSecSearchToolProvider
-from rolloutengine.harness.openresearcher import OpenResearcherProvider
+from rolloutengine.harness.openresearcher import (
+    OPENRESEARCHER_COMMAND_TIMEOUT,
+    OpenResearcherProvider,
+)
 from rolloutengine.harness.shell import ToolProvider
 
 
@@ -16,5 +19,5 @@ def default_tool_providers(*, client: Any | None = None, model: str | None = Non
     """Every host tool interface the seed-task runner can serve."""
     return {
         FINANCE_SEC_SEARCH_INTERFACE: FinanceSecSearchToolProvider(client=client, model=model),
-        OPENRESEARCHER_ACTION_INTERFACE: OpenResearcherProvider(command_timeout=None),
+        OPENRESEARCHER_ACTION_INTERFACE: OpenResearcherProvider(command_timeout=OPENRESEARCHER_COMMAND_TIMEOUT),
     }

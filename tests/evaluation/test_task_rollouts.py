@@ -1693,6 +1693,56 @@ class FlakyProviderFactory(ShellSimMachineFactory):
         return await super().create(spec)
 
 
+class HungToolFactory(ShellSimMachineFactory):
+    """ShellSim machines whose shell command waits forever, leaving the tool call unanswered."""
+
+    async def create(self, spec):
+        machine = await super().create(spec)
+        run = machine.run
+
+        async def stuck(command):
+            if "hang" in command.argv:
+                await asyncio.Future()
+            return await run(command)
+
+        machine.run = stuck
+        return machine
+
+
+@pytest.mark.asyncio
+async def test_agent_episode_with_an_unanswered_tool_call_is_infrastructure_not_zero(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, (STALL,), ShellAgent())
+
+    async def model(_request):
+        call = {
+            "id": "hung",
+            "type": "function",
+            "function": {"name": "shell", "arguments": json.dumps({"command": "hang"})},
+        }
+        message = {"role": "assistant", "content": "", "tool_calls": [call]}
+        return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,),
+            output,
+            config,
+            model,
+            factory=HungToolFactory(),
+            harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+        )
+
+    reader = ReadView(output)
+    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert finished["outcome"] == "infra_error"
+    raw = json.loads(reader.read_blob(finished["result_blob"]))
+    assert raw["stop_reason"] == "total_turn_timeout"
+    assert raw["grade"]["status"] == "infra_error"
+    assert raw["grade"]["reward"] is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_timeout", [None, 0.3, 0.9])
 async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failures(

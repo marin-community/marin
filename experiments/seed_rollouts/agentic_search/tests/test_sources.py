@@ -36,6 +36,8 @@ def test_abstention_prompt_and_reward_are_bound_per_grader() -> None:
     spec = verifyit_spec(grader)
     assert spec.references == ("Stuart Rosenberg",)
     assert spec.model == sources.JUDGE_MODEL == "zai-org/GLM-5.3-Flash"
+    assert spec.max_completion_tokens == sources.JUDGE_MAX_COMPLETION_TOKENS
+    assert spec.incomplete_retry_tokens == sources.JUDGE_INCOMPLETE_RETRY_TOKENS
     assert spec.label_scores == {"A": 1.0, "B": 0.0, "C": sources.ABSTENTION_REWARD}
     assert spec.exact_gate_answers == (sources.ABSTENTION_TOKEN,)
     assert spec.exact_gate_label == "C"
@@ -49,6 +51,8 @@ def test_open_deep_research_grader_judges_the_request_text() -> None:
     spec = verifyit_spec(sources.open_deep_research_grader(request))
     assert spec.references == (request,)
     assert spec.rubric == "labels"
+    assert spec.max_completion_tokens == 8192
+    assert spec.incomplete_retry_tokens == 16384
     assert "ABSTAIN" in sources.open_deep_research_prompt(request)
     verdict = grade_judge_candidate(spec, "ABSTAIN", connection=None, runtime=None)
     assert verdict.reward == sources.ABSTENTION_REWARD

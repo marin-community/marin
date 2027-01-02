@@ -16,7 +16,11 @@ from shellbox.machine import Command, ExitReason, Result
 from taskcompendium.models import ProviderRequirement
 from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE, OpenResearcherState
 
-from rolloutengine.harness.openresearcher import OpenResearcherProvider
+from rolloutengine.harness.openresearcher import (
+    OPENRESEARCHER_COMMAND_TIMEOUT,
+    OpenResearcherProvider,
+)
+from rolloutengine.harness.providers import default_tool_providers
 from rolloutengine.harness.shell import ToolContext
 
 PINNED_STATE = {
@@ -165,3 +169,35 @@ def test_the_provider_rejects_a_foreign_action_interface():
     requirement = ProviderRequirement(action_interface="fetch-v1", initial_state=PINNED_STATE)
     with pytest.raises(ValueError, match="Unsupported OpenResearcher interface"):
         OpenResearcherProvider(command_timeout=None).tools(requirement)
+
+
+class TimedOutMachine:
+    """Return a timed-out result for every retrieval producer and succeed for the document cleanup."""
+
+    async def run(self, command: Command) -> Result:
+        if command.argv[:1] == ("rm",):
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+        return Result(None, b"", b"detailed failure", False, False, ExitReason.TIMED_OUT)
+
+    async def upload(self, source: Path, target: str) -> None:
+        raise AssertionError("upload should not run")
+
+    async def download(self, source: str, target: Path) -> None:
+        raise AssertionError("download should not run")
+
+
+@pytest.mark.asyncio
+async def test_a_timed_out_retrieval_returns_a_tool_error_observation():
+    machine = TimedOutMachine()
+    session = await OpenResearcherProvider(command_timeout=7).open(ToolContext(machine, research_requirement()))
+    for name, arguments in (("search", {"query": "q"}), ("get_document", {"docid": "doc"})):
+        observation = json.loads((await session.call(name, arguments)).content)
+        assert observation["reason"] == "timed_out"
+        assert observation["timeout"] == 7
+        assert "7 seconds" in observation["error"]
+        assert "detailed failure" in observation["stderr"]
+
+
+def test_default_tool_providers_bound_the_offline_retrieval_timeout():
+    provider = default_tool_providers()[OPENRESEARCHER_ACTION_INTERFACE]
+    assert provider.command_timeout == OPENRESEARCHER_COMMAND_TIMEOUT == 120.0

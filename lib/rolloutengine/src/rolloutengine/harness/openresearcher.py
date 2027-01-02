@@ -18,7 +18,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pydantic import JsonValue
-from shellbox.machine import Command, Machine, Result
+from shellbox.machine import Command, ExitReason, Machine, Result
 from taskcompendium.models import FunctionDefinition, ProviderRequirement
 from taskcompendium.openresearcher import (
     OPENRESEARCHER_DOCUMENT_TOOL,
@@ -33,6 +33,8 @@ from rolloutengine.harness.shell import ToolCallResult, ToolContext
 
 OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
 """The most bytes a captured stream may carry, which bounds one search answer."""
+OPENRESEARCHER_COMMAND_TIMEOUT = 120.0
+"""The limit of one offline retrieval request, so a stuck producer returns a tool error."""
 INVALID_ARGUMENTS = json.dumps({"error": "Invalid offline search tool or arguments"})
 
 
@@ -44,6 +46,21 @@ def retrieval_output(result: Result) -> bytes:
             f"truncated={result.stdout_truncated}): {result.stderr.decode(errors='replace')[-2000:]}"
         )
     return result.stdout
+
+
+def timeout_observation(result: Result, timeout: float | None) -> str | None:
+    """A tool error observation for a timed-out producer, leaving the command failure visible to the model."""
+    if result.reason is not ExitReason.TIMED_OUT:
+        return None
+    detail: dict[str, object] = {
+        "error": "Offline retrieval timed out",
+        "reason": result.reason.value,
+        "stderr": result.stderr.decode(errors="replace")[-2000:],
+    }
+    if timeout is not None:
+        detail["error"] = f"Offline retrieval timed out after {timeout:g} seconds"
+        detail["timeout"] = timeout
+    return json.dumps(detail, ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -78,7 +95,11 @@ class OfflineSearchSession:
             return ToolCallResult(INVALID_ARGUMENTS)
         if name == OPENRESEARCHER_DOCUMENT_TOOL:
             return await self.document(command)
-        observation = json.loads(retrieval_output(await self.machine.run(command)))
+        result = await self.machine.run(command)
+        timed_out = timeout_observation(result, self.command_timeout)
+        if timed_out is not None:
+            return ToolCallResult(timed_out)
+        observation = json.loads(retrieval_output(result))
         return ToolCallResult(json.dumps(observation, ensure_ascii=False))
 
     async def document(self, command: Command) -> ToolCallResult:
@@ -87,7 +108,11 @@ class OfflineSearchSession:
         producer = replace(command, argv=("sh", "-c", f"{shlex.join(command.argv)} > {shlex.quote(remote)}"))
         failure: Exception | None = None
         try:
-            retrieval_output(await self.machine.run(producer))
+            result = await self.machine.run(producer)
+            timed_out = timeout_observation(result, command.timeout)
+            if timed_out is not None:
+                return ToolCallResult(timed_out)
+            retrieval_output(result)
             with TemporaryDirectory(prefix="openresearcher-document-") as directory:
                 local = Path(directory) / "document.json"
                 await self.machine.download(remote, local)

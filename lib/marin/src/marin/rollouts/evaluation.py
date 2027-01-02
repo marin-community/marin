@@ -56,6 +56,7 @@ from rolloutengine.likelihood import (
     encode_pair,
 )
 from rolloutengine.models import (
+    TOTAL_TURN_TIMEOUT_STOP_REASON,
     GradedRolloutInterrupted,
     Model,
     ModelRequest,
@@ -135,7 +136,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.14"
+EVALUATION_EXECUTION_REVISION = "2027.01.02"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -287,6 +288,19 @@ def _verifier_timed_out(grade: GradeResult) -> bool:
     """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
     setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
     return grade.failure in (GradingFailure.GRADER_TIMEOUT, GradingFailure.VERIFIER_DEADLINE)
+
+
+def _ended_on_hung_tool_call(operation: Any, rollout: Rollout) -> bool:
+    """Whether a turn timeout stopped an agent while a tool call was still unanswered."""
+    if not isinstance(operation, AgentEpisode) or rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON:
+        return False
+    conversations = [conversation for conversation in rollout.conversations if conversation.steps]
+    if not conversations:
+        return False
+    last = conversations[-1].steps[-1]
+    message = last.turn.message
+    tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
+    return bool(tool_calls) and not last.transition.observations
 
 
 class RunModel(BaseModel):
@@ -1082,6 +1096,10 @@ async def _score_rollout(
         if isinstance(task.grader, NoGrader):
             # A task that declares no grader has nothing to score: its rollout is complete when the harness ends.
             grade = dataclasses.replace(grade, status=Outcome.GRADED, reward=None, error=None)
+        if _ended_on_hung_tool_call(operation, rollout):
+            grade = GradeResult(
+                Outcome.INFRA_ERROR, None, "The rollout ended at the turn timeout while a tool call was unanswered"
+            )
     except UnsupportedTask as error:
         # The harness rejected the task before any machine started.
         rollout = Rollout("", (), "error")
