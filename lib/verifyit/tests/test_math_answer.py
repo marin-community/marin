@@ -946,6 +946,154 @@ def test_a_candidate_sympy_cannot_build_scores_zero(profile):
     assert result.reward == 0
 
 
+@pytest.mark.parametrize("profile", [MathProfile.ANCHORED, MathProfile.BOXED, MathProfile.RAW])
+@pytest.mark.parametrize(
+    ("expected", "candidate", "reward"),
+    [
+        (r"\frac{13}{3}", r"\boxed{2 = 13/3}", 0.0),
+        (r"\frac{13}{3}", r"\boxed{1 + 1 = 13/3}", 0.0),
+        (r"\frac{13}{3}", r"\boxed{\pi = 13/3}", 0.0),
+        ("13", r"\boxed{5! = 13}", 0.0),
+        ("5040", r"\boxed{7! = 5040}", 1.0),
+        ("120", r"\boxed{\binom{10}{3} = 120}", 1.0),
+        ("1024", r"\boxed{2^{10} = 1024}", 1.0),
+        (r"\frac{1}{2}", r"\boxed{\cos(\pi/3) = \frac{1}{2}}", 1.0),
+        (r"\frac{13}{3}", r"\boxed{x = 13/3}", 1.0),
+        (r"\frac{13}{3}", r"\boxed{z = 13/3}", 1.0),
+        (r"\frac{13}{3}", r"\boxed{f(0) = 13/3}", 1.0),
+        ("7", r"\boxed{a + b = 7}", 1.0),
+        ("7", r"\boxed{a - b = 7}", 1.0),
+        ("7", r"\boxed{a^2 + b^2 = 7}", 1.0),
+    ],
+)
+def test_math_scalar_rejects_false_closed_equations_and_keeps_true_identities(profile, expected, candidate, reward):
+    spec = MathSpec(expected=expected, profile=profile)
+    assert grade_math.grade_math_text_candidate(spec, candidate).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("expected", "math_type", "candidate", "reward"),
+    [
+        (r"\{-1, 3\}", MathType.SET, r"\boxed{-1 < x < 3}", 0.0),
+        (r"\{-1, 3\}", MathType.SET, r"\boxed{3 > x > -1}", 0.0),
+        (r"\{-1, 3\}", MathType.SET, r"\boxed{x > -1}", 0.0),
+        (r"\{0\}", MathType.SET, r"\boxed{x^2 \leq 0}", 1.0),
+        (r"x^2 \leq 0", MathType.SCALAR, r"\boxed{\{0\}}", 1.0),
+        (r"-1 < x < 3", MathType.SCALAR, r"\boxed{\{-1, 3\}}", 0.0),
+        (r"-1 < x < 3", MathType.SCALAR, r"\boxed{(-1, 3)}", 1.0),
+        (r"(-1, 3)", MathType.INTERVAL, r"\boxed{-1 < x < 3}", 1.0),
+        (r"\{1\}", MathType.SET, r"\boxed{x = 1}", 1.0),
+        (r"\{-1, 3\}", MathType.SET, r"\boxed{x = -1 \text{ or } x = 3}", 1.0),
+        (r"\{-2,-1,0,1,2\}", MathType.SET, r"\boxed{\{-2,-1,0,1,2,\ldots\}}", 0.0),
+        (r"\{-2,-1,0,1,2\}", MathType.SET, r"\boxed{\{-2,-1,0,1,2,\dots\}}", 0.0),
+        (r"\{-2,-1,0,1,2\}", MathType.SET, r"\boxed{\{-2,-1,0,1,2,...\}}", 0.0),
+        (r"\{-2,-1,0,1,2\}", MathType.SET, r"\boxed{\{-2,-1,0,1,2,\cdots\}}", 0.0),
+        (r"\{1, 2, 10\}", MathType.SET, r"\boxed{\{1, 2, \ldots, 10\}}", 0.0),
+        ("1, 2, 3", MathType.SCALAR, r"\boxed{1, 2, 3, \ldots}", 0.0),
+        (r"\{-2,-1,0,1,2\}", MathType.SET, r"\boxed{\{-2,-1,0,1,2\}}", 1.0),
+    ],
+)
+def test_math_finite_set_rejects_inequalities_and_ellipses(expected, math_type, candidate, reward):
+    spec = MathSpec(expected=expected, math_type=math_type)
+    assert grade_math.grade_math_text_candidate(spec, candidate).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("expected", "math_type", "candidate", "reward"),
+    [
+        (r"30^\circ, 60^\circ, 90^\circ", MathType.SET, r"\boxed{30\%, 60\%, 90\%}", 0.0),
+        (r"30^\circ", MathType.SCALAR, r"\boxed{30\%}", 0.0),
+        (r"30^\circ", MathType.SCALAR, r"\boxed{50\% \cdot 60^\circ}", 1.0),
+        (r"30\%", MathType.SCALAR, r"\boxed{30^\circ}", 0.0),
+        (r"30\circ", MathType.SCALAR, r"\boxed{30\%}", 0.0),
+        ("10", MathType.SCALAR, r"\boxed{10\%}", 1.0),
+        (r"30^\circ", MathType.SCALAR, r"\boxed{30}", 1.0),
+        (r"30^\circ, 60^\circ, 90^\circ", MathType.SET, r"\boxed{30°, 60°, 90°}", 1.0),
+        (r"30^\circ, 60^\circ, 90^\circ", MathType.SET, r"\boxed{30\circ, 60\circ, 90\circ}", 1.0),
+        (r"\cos 66^\circ", MathType.SCALAR, r"\boxed{\cos 66°}", 1.0),
+        ("30°", MathType.SCALAR, r"\boxed{30^\circ}", 1.0),
+        (r"2 \cdot 3", MathType.SCALAR, r"\boxed{2 \circ 3}", 0.0),
+    ],
+)
+def test_math_degrees_normalize_and_reject_percent_mismatch(expected, math_type, candidate, reward):
+    spec = MathSpec(expected=expected, math_type=math_type)
+    assert grade_math.grade_math_text_candidate(spec, candidate).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("expected", "candidate", "reward"),
+    [
+        ("1000", r"\boxed{1000 \text{ truth-tellers and no liars}}", 0.0),
+        ("1000", r"The answer is 1000 \text{ truth-tellers and no liars}", 0.0),
+        ("1000", r"\boxed{1000 \text{ is wrong}}", 0.0),
+        ("1000", r"\boxed{1000 \text{ is wrong} \text{ m}}", 0.0),
+        ("1000", r"\boxed{1000 \text{, not 500}}", 0.0),
+        ("1000", r"\boxed{1000 \text{ (not possible)}}", 0.0),
+        ("2", r"\boxed{2 \text{ or 3}}", 0.0),
+        ("1000", r"\boxed{1000 \text{ meters}}", 1.0),
+        ("42", r"\boxed{42 \text{ ways}}", 1.0),
+        ("1000", r"\boxed{1000 \text{ square meters}}", 1.0),
+        ("1000", r"\boxed{1000 \text{ meters per second}}", 1.0),
+        ("42", r"\boxed{42 \text{ kilograms per cubic meter}}", 1.0),
+        ("25", r"\boxed{25 \text{ (square units)}}", 1.0),
+        ("12", r"\boxed{12 \text{ (cm)}}", 1.0),
+        ("3", r"\boxed{3 \text{ o'clock}}", 1.0),
+    ],
+)
+def test_math_unit_stripping_keeps_non_unit_text_suffixes(expected, candidate, reward):
+    assert grade_math.grade_math_text_candidate(MathSpec(expected=expected), candidate).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("expected", "candidate", "reward"),
+    [
+        (r"30^\circ", r"\boxed{30\%}", 0.0),
+        (r"30^\circ", r"\boxed{30°}", 1.0),
+        (r"30^\circ", r"\boxed{50\% \cdot 60^\circ}", 1.0),
+        (r"\{1, 2, 3\}", r"\boxed{\{1, 2, 3, \ldots\}}", 0.0),
+        ("1000", r"\boxed{1000 \text{ truth-tellers and no liars}}", 0.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{p+q+r \over 3}", 1.0),
+    ],
+)
+def test_math_boxed_profile_applies_preprocessing_and_mismatch_guards(expected, candidate, reward):
+    spec = MathSpec(expected=expected, profile=MathProfile.BOXED)
+    assert grade_math.grade_math_text_candidate(spec, candidate).reward == reward
+
+
+@pytest.mark.parametrize(
+    ("expected", "candidate", "reward"),
+    [
+        (r"\frac{p+q+r}{3}", r"\boxed{\text{(p+q+r)/3}}", 1.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{p+q+r \over 3}", 1.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{{p+q+r \over 3}}", 1.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{x = {p+q+r \over 3}}", 1.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{\text{p+q+r \over 3}}", 1.0),
+        (r"1 + \frac{p+q}{3}", r"\boxed{1 + {p+q \over 3}}", 1.0),
+        (r"1 + \frac{p+q}{3}", r"\boxed{1 + \left(p+q \over 3\right)}", 1.0),
+        (r"\sqrt{\frac{p+q}{3}}", r"\boxed{\sqrt{p+q \over 3}}", 1.0),
+        (r"\frac{1}{2}", r"\boxed{\sqrt {1 \over 4}}", 1.0),
+        (r"x < \frac{1}{2}", r"\boxed{x < 1 \over 2}", 1.0),
+        (r"x \leq \frac{1}{2}", r"\boxed{x \leq 1 \over 2}", 1.0),
+        (r"\frac{2}{3}", r"\boxed{\frac{1 \over 3}{1 \over 2}}", 1.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{p+q+r \over 4}", 0.0),
+        (r"\frac{p+q+r}{3}", r"\boxed{\text{(p+q)/3}}", 0.0),
+    ],
+)
+def test_math_unwraps_text_math_and_rewrites_tex_over(expected, candidate, reward):
+    assert grade_math.grade_math_text_candidate(MathSpec(expected=expected), candidate).reward == reward
+
+
+def test_math_preprocessing_handles_deep_nesting_and_repeated_text_groups():
+    deep_over = "{" * 1200 + r"1 \over 2" + "}" * 1200
+    assert grade_math.grade_math_text_candidate(MathSpec(expected="1"), rf"\boxed{{{deep_over}}}").reward == 0.0
+    repeated_units = "1 " + (r"\text{m} " * 2000).strip()
+    assert grade_math.grade_math_text_candidate(MathSpec(expected="1"), rf"\boxed{{{repeated_units}}}").reward == 1.0
+    repeated_with_prose = repeated_units + r" \text{ is wrong}"
+    assert (
+        grade_math.grade_math_text_candidate(MathSpec(expected="1"), rf"\boxed{{{repeated_with_prose}}}").reward == 0.0
+    )
+
+
 @pytest.mark.parametrize(
     ("expected", "math_type", "text", "reward"),
     [
