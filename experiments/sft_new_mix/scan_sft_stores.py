@@ -43,7 +43,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
-from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.store.cache import CacheLedger
 from levanter.store.jagged_array import JaggedArrayStore
 from rigging.filesystem.cluster_config import StoreType
