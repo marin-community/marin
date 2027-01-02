@@ -6,24 +6,28 @@
 import math
 import re
 
-# One letter per token: a path may write its commands together (``zM``) or apart (``z M``), and both
-# spellings carry the same command sequence.
-TOKEN = re.compile(r"[A-Za-z]|[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+TOKEN = re.compile(rf"[A-Za-z]+|{NUMBER}")
+PATH_TOKEN = re.compile(rf"[A-Za-z]|{NUMBER}")
 SEPARATOR = re.compile(r"\s*,?\s*")
 
 
-def string_tokens(value: str) -> tuple[str | float, ...] | None:
-    """The single letters and numbers of a string, or ``None`` when it carries anything else.
+def string_tokens(value: str, *, single_letters: bool = False) -> tuple[str | float, ...] | None:
+    """The letter runs and numbers of a string, or ``None`` when it carries anything else.
 
     A caller that declares spelling-insensitive strings accepts one token sequence written with or
-    without separators: ``M33,59`` and ``M 33 59`` both read as ``M``, ``33``, ``59``, and ``zM``
-    reads as ``z``, ``M`` exactly as ``z M`` does. Separators that carry meaning still distinguish
-    values, because merging tokens changes the sequence (``M 33 59`` is not ``M3359``), a comma is
-    only a separator between two numbers, and letters keep their case.
+    without separators: ``M33,59`` and ``M 33 59`` both read as ``M``, ``33``, ``59``. Separators
+    that carry meaning still distinguish values, because merging tokens changes the sequence
+    (``M 33 59`` is not ``M3359``), a comma is only a separator between two numbers, and letters keep
+    their case.
+
+    ``single_letters`` splits a letter run into one token per character, which is what an SVG path
+    needs: its commands may abut (``zM``) as readily as they are spaced (``z M``). Text values keep
+    runs, so ``home`` is not a spelling of ``h ome``.
     """
     tokens: list[str | float] = []
     position = 0
-    matches = list(TOKEN.finditer(value))
+    matches = list((PATH_TOKEN if single_letters else TOKEN).finditer(value))
     for match in matches:
         separator = value[position : match.start()]
         if SEPARATOR.fullmatch(separator) is None:
@@ -49,9 +53,9 @@ def string_tokens(value: str) -> tuple[str | float, ...] | None:
     return tuple(tokens)
 
 
-def tokens_equal(expected: str, actual: str) -> bool:
+def tokens_equal(expected: str, actual: str, *, single_letters: bool = False) -> bool:
     """Whether two strings carry the same token sequence, or are literally equal when unreadable."""
-    tokens = string_tokens(expected)
+    tokens = string_tokens(expected, single_letters=single_letters)
     if tokens is None:
         return expected == actual
-    return tokens == string_tokens(actual)
+    return tokens == string_tokens(actual, single_letters=single_letters)
