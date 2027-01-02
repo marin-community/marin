@@ -19,7 +19,6 @@ from typing import Literal
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import named_call
 from jax import random
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
@@ -34,6 +33,7 @@ from levanter.grug.attention import (
 from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss
 from levanter.grug.sharding import Pembed_vocab, Plm_head, unshard
 from levanter.layers.stacked import ArrayStacked
+from levanter.utils.profiling import named_call
 
 from experiments.june_tpu_67b_a2b.moe.model import DenseMLP
 

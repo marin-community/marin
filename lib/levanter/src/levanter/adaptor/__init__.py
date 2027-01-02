@@ -32,9 +32,9 @@ from haliax.partitioning import named_jit
 from levanter.compat.hf_checkpoints import (
     GenerationConfigDict,
     HfLmCheckpointConverter,
-    RepoRef,
     save_hf_checkpoint_callback,
 )
+from levanter.compat.hf_config import RepoRef
 from levanter.dpo import DpoModel
 from levanter.adaptor.lora import (
     LoraConfig,

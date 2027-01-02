@@ -8,7 +8,7 @@ import logging
 import os
 import warnings
 from collections import defaultdict
-from typing import Callable, Generic, Optional, Sequence, TypeVar
+from typing import Callable, Generic, NamedTuple, Optional, Protocol, Sequence, TypeVar
 
 import equinox as eqx
 import fsspec
@@ -17,37 +17,36 @@ import jax.numpy as jnp
 import jmp
 import numpy as np
 from jax._src import config as jax_config
+from jax._src.mesh import get_concrete_mesh
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from jaxtyping import Array, Float, Int
 from tqdm_loggable.auto import tqdm
 
-import haliax as hax
-from haliax.partitioning import ResourceMapping
-
 import levanter.tracker
 from levanter.callbacks import ProgressEvent, StepInfo, progress_event_scope
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
-from levanter.data.text.examples import GrugLmExample, LabeledLmExample, LossLabelSpec
-from levanter.data.text.named_examples import named_lm_example_from_grug, named_lm_example_from_labeled
-from levanter.models.lm_model import ArrayLmLoss, LmExample, LmHeadModel
-from levanter.models.loss import next_token_ids
+from levanter.data.array_loader import ArrayDataLoader
+from levanter.data.text.examples import LmExample, LabeledLmExample, LossLabelSpec
+from levanter.grug.loss import next_token_ids
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.hf_utils import byte_length_of_token
 from levanter.utils.jax_utils import axis_resource_is_explicit
 from levanter.utils.logging import LoadingTimeTrackerIterator
+from levanter.utils.mesh import AxisMapping
 from levanter.utils.stat_utils import RunningMean
+from levanter.utils.types import NamedAxis
 from levanter.utils.tree_utils import inference_mode
 
 
 logger = logging.getLogger(__name__)
 _TAGGED_EVAL_SHUFFLE_SEED = 0
+_EVAL_BUFFER = 100
 
 
 T = TypeVar("T")
 M = TypeVar("M")
 Ex = TypeVar("Ex")
-LmEvalExample = LmExample | GrugLmExample
+
 LossFnOutput = tuple[jax.Array, jax.Array, jax.Array]
 LabeledLossFnOutput = tuple[jax.Array, jax.Array, jax.Array]
 TagArray = Int[Array, "tag"]
@@ -188,7 +187,37 @@ def _calculate_bytes_per_token_type(tokenizer: MarinTokenizer) -> Optional[Int[A
     return jnp.array(byte_lengths)
 
 
-def _per_pos_out_sharding(device_mesh, axis_mapping, EvalBatch: hax.Axis) -> Optional[NamedSharding]:
+class EvalLm(Protocol):
+    def compute_next_token_loss(self, example: LmExample, *, reduction: None, batch_axis: str) -> jax.Array: ...
+
+
+def _batch_name(batch: NamedAxis | int) -> str:
+    return "batch" if isinstance(batch, int) else batch.name
+
+
+def _eval_loader_and_jit(dataset, batch, mesh, axis_mapping):
+    """Integer batch sizes use leading-axis JAX sharding. Named batches use the model's axis mapping."""
+    if isinstance(batch, int):
+        if mesh is None:
+            mesh = get_concrete_mesh()
+            if mesh.empty:
+                mesh = jax.make_mesh((jax.device_count(),), ("data",))
+        resource = (axis_mapping or {}).get("batch")
+        if isinstance(resource, list):
+            resource = tuple(resource)
+        loader = ArrayDataLoader(
+            dataset, batch, batch_sharding=NamedSharding(mesh, P(resource)), max_buffered_batches=_EVAL_BUFFER
+        )
+        return loader, eqx.filter_jit
+
+    from haliax.partitioning import named_jit  # noqa: PLC0415 - optional named evaluation
+    from levanter.data.loader import DataLoader  # noqa: PLC0415 - optional named evaluation
+
+    loader = DataLoader(dataset, batch, max_buffered_batches=_EVAL_BUFFER, mesh=mesh, axis_resources=axis_mapping)
+    return loader, named_jit(axis_resources=axis_mapping)
+
+
+def _per_pos_out_sharding(device_mesh, axis_mapping, EvalBatch: NamedAxis | int) -> Optional[NamedSharding]:
     """Sharding for the `[EvalBatch, Token]` per-position eval outputs.
 
     Returns ``None`` unless the batch axis is explicitly sharded over the mesh, in which case
@@ -196,100 +225,72 @@ def _per_pos_out_sharding(device_mesh, axis_mapping, EvalBatch: hax.Axis) -> Opt
     """
     if device_mesh is None or axis_mapping is None:
         return None
-    batch_axis_resource = axis_mapping.get(EvalBatch.name, axis_mapping.get("batch"))
+    batch_axis_resource = axis_mapping.get(_batch_name(EvalBatch), axis_mapping.get("batch"))
     if batch_axis_resource is not None and axis_resource_is_explicit(device_mesh, batch_axis_resource):
         return NamedSharding(device_mesh, P(batch_axis_resource, None))
     return None
 
 
-def _ensure_named_lm_example(batch: LmEvalExample, *, EvalBatch: hax.Axis, model_pos: hax.Axis) -> LmExample:
-    if isinstance(batch, LmExample):
-        return batch
-    if not isinstance(batch, GrugLmExample):
-        raise TypeError(f"Unsupported eval batch type: {type(batch)}")
+class TokenLoss(NamedTuple):
+    losses: jax.Array
+    weights: jax.Array
+    target_ids: jax.Array
 
-    if batch.tokens.ndim == 1:
-        Pos = model_pos.resize(batch.tokens.shape[0])
-        return named_lm_example_from_grug(batch, Pos=Pos)
-    if batch.tokens.ndim == 2:
-        Pos = model_pos.resize(batch.tokens.shape[1])
-        return named_lm_example_from_grug(batch, Pos=Pos, batch_axis=EvalBatch)
 
-    raise ValueError(f"GrugLmExample tokens must be rank-1 or rank-2 for eval, got rank={batch.tokens.ndim}")
+class LabeledTokenLoss(NamedTuple):
+    losses: jax.Array
+    labels: jax.Array
+    target_ids: jax.Array
+
+
+def _unweighted_lm_loss(
+    model: EvalLm, batch: LmExample | LabeledLmExample, eval_batch: NamedAxis | int, mp: jmp.Policy | None
+) -> jax.Array:
+    model = inference_mode(model, True)
+    if mp is not None:
+        model = mp.cast_to_compute(model)
+    # Evaluators apply the weights or labels when aggregating each domain.
+    dtype = batch.loss_weight.dtype if isinstance(batch, LmExample) else jnp.float32
+    example = LmExample(batch.tokens, jnp.ones_like(batch.tokens, dtype=dtype), batch.attn_mask)
+    return model.compute_next_token_loss(example, reduction=None, batch_axis=_batch_name(eval_batch))
 
 
 def lm_eval_loss(
-    model: LmHeadModel,
-    batch: LmEvalExample,
+    model: EvalLm,
+    batch: LmExample,
     *,
-    EvalBatch: hax.Axis,
+    EvalBatch: NamedAxis | int,
     mp: jmp.Policy | None,
-) -> LossFnOutput:
+) -> TokenLoss:
     """Compute per-position losses for tagged evaluation in the model's compute precision."""
-    model = inference_mode(model, True)
-    if mp is not None:
-        model = mp.cast_to_compute(model)
-    if isinstance(batch, GrugLmExample) and isinstance(model, ArrayLmLoss):
-        return model.raw_eval_loss(batch)
-    named_batch = _ensure_named_lm_example(batch, EvalBatch=EvalBatch, model_pos=model.Pos)
-    per_pos_loss = model.compute_next_token_loss(named_batch, reduction=None, reduction_axis=()).array
-    per_pos_weight = named_batch.loss_weight.array
-    per_pos_token_id = next_token_ids(model.Pos.name, named_batch.tokens).array
-    return per_pos_loss, per_pos_weight, per_pos_token_id
-
-
-def _ensure_named_labeled_lm_example(
-    batch: LabeledLmExample,
-    *,
-    batch_axis_name: str,
-    pos_axis_name: str,
-) -> tuple[LmExample, hax.NamedArray]:
-    if not isinstance(batch, LabeledLmExample):
-        raise TypeError(f"Unsupported labeled eval batch type: {type(batch)}")
-
-    if batch.tokens.ndim == 1:
-        Pos = hax.Axis(pos_axis_name, batch.tokens.shape[0])
-        return named_lm_example_from_labeled(batch, Pos=Pos)
-    if batch.tokens.ndim == 2:
-        Pos = hax.Axis(pos_axis_name, batch.tokens.shape[1])
-        return named_lm_example_from_labeled(batch, Pos=Pos, batch_axis=batch_axis_name)
-
-    raise ValueError(f"LabeledLmExample tokens must be rank-1 or rank-2 for eval, got rank={batch.tokens.ndim}")
+    losses = _unweighted_lm_loss(model, batch, EvalBatch, mp)
+    return TokenLoss(losses=losses, weights=batch.next_token_weights(), target_ids=next_token_ids(batch.tokens))
 
 
 def _default_labeled_lm_eval_loss_fn(
-    model: LmHeadModel,
+    model: EvalLm,
     batch: LabeledLmExample,
     *,
-    EvalBatch: hax.Axis,
+    EvalBatch: NamedAxis | int,
     mp: jmp.Policy | None,
-) -> LabeledLossFnOutput:
-    model = inference_mode(model, True)
-    named_batch, loss_labels = _ensure_named_labeled_lm_example(
-        batch,
-        batch_axis_name=EvalBatch.name,
-        pos_axis_name=model.Pos.name,
-    )
-    if mp is not None:
-        model = mp.cast_to_compute(model)
-    per_pos_loss = model.compute_next_token_loss(named_batch, reduction=None, reduction_axis=()).array
-    per_pos_token_id = next_token_ids(model.Pos.name, named_batch.tokens).array
-    return per_pos_loss, loss_labels.array, per_pos_token_id
+) -> LabeledTokenLoss:
+    losses = _unweighted_lm_loss(model, batch, EvalBatch, mp)
+    return LabeledTokenLoss(losses=losses, labels=batch.loss_labels, target_ids=next_token_ids(batch.tokens))
 
 
 def cb_tagged_lm_evaluate(
-    EvalBatch: hax.Axis,
-    tagged_eval_sets: Sequence[tuple[AsyncDataset[LmEvalExample], Sequence[str]]],
+    EvalBatch: NamedAxis | int,
+    tagged_eval_sets: Sequence[tuple[AsyncDataset[LmExample], Sequence[str]]],
     tokenizer: Optional[MarinTokenizer] = None,
     device_mesh: Optional[Mesh] = None,
-    axis_mapping: ResourceMapping | None = None,
+    axis_mapping: AxisMapping | None = None,
     max_examples_per_dataset: Optional[int] = None,
     eval_current: bool = True,
     eval_ema: bool = True,
     prefix: str = "eval",
     mp: jmp.Policy | None = None,
     checkpoint_path: Optional[str] = None,
-    loss_fn: Callable[[LmHeadModel, LmEvalExample], LossFnOutput] | None = None,
+    loss_fn: Callable[[EvalLm, LmExample], LossFnOutput] | None = None,
 ) -> Callable[[StepInfo], None]:
     """
     Evaluates multiple tagged datasets using a given evaluation function.
@@ -319,7 +320,7 @@ def cb_tagged_lm_evaluate(
 
     if loss_fn is None:
 
-        def loss_fn(model: LmHeadModel, batch: LmEvalExample) -> LossFnOutput:
+        def loss_fn(model: EvalLm, batch: LmExample) -> LossFnOutput:
             return lm_eval_loss(model, batch, EvalBatch=EvalBatch, mp=mp)
 
     evaluator = TaggedEvaluator(
@@ -509,7 +510,7 @@ class TaggedEvaluator(Generic[Ex, M]):
 
     def __init__(
         self,
-        EvalBatch: hax.Axis | int,
+        EvalBatch: NamedAxis | int,
         tagged_eval_sets: Sequence[tuple[AsyncDataset[Ex], Sequence[str]]],
         loss_fn: Callable[[M, Ex], LossFnOutput],
         tokenizer: Optional[MarinTokenizer] = None,
@@ -518,24 +519,15 @@ class TaggedEvaluator(Generic[Ex, M]):
         max_examples_per_dataset=None,
         shuffle: bool = False,
     ):
-        if isinstance(EvalBatch, int):
-            EvalBatch = hax.Axis("batch", EvalBatch)
         self.loss_fn = loss_fn
         self.dataset = DomainTaggedDataset(tagged_eval_sets, max_examples_per_dataset)
         loader_dataset = self.dataset.as_async_dataset()
         if shuffle:
             # Keep evaluation order reproducible across hosts and repeated evaluations.
             loader_dataset = loader_dataset.shuffle(jax.random.PRNGKey(_TAGGED_EVAL_SHUFFLE_SEED))
-        self.loader = DataLoader(
-            loader_dataset,
-            EvalBatch,
-            max_buffered_batches=100,
-            mesh=device_mesh,
-            axis_resources=axis_mapping,
-        )
+        self.loader, self._jit = _eval_loader_and_jit(loader_dataset, EvalBatch, device_mesh, axis_mapping)
         self.device_mesh = device_mesh
         self.tokenizer = tokenizer
-        self.axis_mapping = axis_mapping
         self.per_pos_out_sharding = _per_pos_out_sharding(device_mesh, axis_mapping, EvalBatch)
 
         self.bytes_per_token = _calculate_bytes_per_token_type(tokenizer)
@@ -548,7 +540,7 @@ class TaggedEvaluator(Generic[Ex, M]):
         per_tag_out_sharding = None if self.device_mesh is None else NamedSharding(self.device_mesh, P(None))
         per_pos_out_sharding = self.per_pos_out_sharding
 
-        @hax.named_jit(axis_resources=self.axis_mapping)
+        @self._jit
         def accum_for_batch(model: M, state: _EvalRunningMeans, batch: Ex, tags: BatchedTagArray):
             losses, weights, token_ids = self.loss_fn(model, batch)
             weighted_loss = losses * weights  # b t
@@ -563,7 +555,7 @@ class TaggedEvaluator(Generic[Ex, M]):
             this_weights_per_tag = jnp.einsum("bt,bk->k", weights, tags, out_sharding=per_tag_out_sharding)
             this_loss_per_tag = jnp.einsum("bt,bk->k", weighted_loss, tags, out_sharding=per_tag_out_sharding)
 
-            mean = state.token_avg_loss.add(this_loss / jnp.maximum(this_weights, 1.0), this_weights)
+            mean = state.token_avg_loss.add(this_loss / jnp.where(this_weights > 0, this_weights, 1.0), this_weights)
             state = dataclasses.replace(state, token_avg_loss=mean)
 
             if len(self.dataset.tag_to_index) > 0:
@@ -579,8 +571,8 @@ class TaggedEvaluator(Generic[Ex, M]):
                     "bt,bt,bk->k", bytes_per_pos, weights, tags, out_sharding=per_tag_out_sharding
                 )
 
-                bpb = this_loss / jnp.maximum(this_bytes, 1.0) * log2e
-                bpb_per_tag = this_loss_per_tag / jnp.maximum(bytes_per_tag, 1.0) * log2e
+                bpb = this_loss / jnp.where(this_bytes > 0, this_bytes, 1.0) * log2e
+                bpb_per_tag = this_loss_per_tag / jnp.where(bytes_per_tag > 0, bytes_per_tag, 1.0) * log2e
 
                 bpb_mean = state.bpb.add(bpb, this_weights)
                 state = dataclasses.replace(state, bpb=bpb_mean)
@@ -598,7 +590,6 @@ class TaggedEvaluator(Generic[Ex, M]):
 
         state = _EvalRunningMeans.zeros_like(total_loss, mean_losses_per_tag)
         del total_loss, mean_losses_per_tag
-        state = hax.shard(state)
 
         iterator = LoadingTimeTrackerIterator(self.loader)
 
@@ -685,7 +676,7 @@ class LabeledEvaluator(Generic[Ex, M]):
 
     def __init__(
         self,
-        EvalBatch: hax.Axis | int,
+        EvalBatch: NamedAxis | int,
         eval_set: AsyncDataset[Ex],
         label_spec: LossLabelSpec,
         loss_fn: Callable[[M, Ex], LabeledLossFnOutput],
@@ -693,24 +684,17 @@ class LabeledEvaluator(Generic[Ex, M]):
         device_mesh=None,
         axis_mapping=None,
     ):
-        if isinstance(EvalBatch, int):
-            EvalBatch = hax.Axis("batch", EvalBatch)
         if not label_spec.aggregate_names:
             raise ValueError("label_spec must define at least one aggregate to score")
 
         self.loss_fn = loss_fn
         self.dataset = eval_set
         self.label_spec = label_spec
-        self.loader = DataLoader(
-            self.dataset.as_async_dataset(),
-            EvalBatch,
-            max_buffered_batches=100,
-            mesh=device_mesh,
-            axis_resources=axis_mapping,
+        self.loader, self._jit = _eval_loader_and_jit(
+            self.dataset.as_async_dataset(), EvalBatch, device_mesh, axis_mapping
         )
         self.device_mesh = device_mesh
         self.tokenizer = tokenizer
-        self.axis_mapping = axis_mapping
         self.aggregate_names = label_spec.aggregate_names
         self.aggregate_label_ids = self._padded_aggregate_label_ids(label_spec)
         self.per_pos_out_sharding = _per_pos_out_sharding(device_mesh, axis_mapping, EvalBatch)
@@ -721,7 +705,7 @@ class LabeledEvaluator(Generic[Ex, M]):
     @classmethod
     def for_labeled_examples(
         cls,
-        EvalBatch: hax.Axis | int,
+        EvalBatch: NamedAxis | int,
         eval_set: AsyncDataset[LabeledLmExample],
         label_spec: LossLabelSpec,
         *,
@@ -729,16 +713,13 @@ class LabeledEvaluator(Generic[Ex, M]):
         device_mesh=None,
         axis_mapping=None,
         mp: jmp.Policy | None = None,
-    ) -> "LabeledEvaluator[LabeledLmExample, LmHeadModel]":
-        if isinstance(EvalBatch, int):
-            EvalBatch = hax.Axis("batch", EvalBatch)
-        resolved_eval_batch = EvalBatch
+    ) -> "LabeledEvaluator[LabeledLmExample, EvalLm]":
 
-        def loss_fn(model: LmHeadModel, batch: LabeledLmExample) -> LabeledLossFnOutput:
-            return _default_labeled_lm_eval_loss_fn(model, batch, EvalBatch=resolved_eval_batch, mp=mp)
+        def loss_fn(model: EvalLm, batch: LabeledLmExample) -> LabeledLossFnOutput:
+            return _default_labeled_lm_eval_loss_fn(model, batch, EvalBatch=EvalBatch, mp=mp)
 
         return cls(
-            EvalBatch=resolved_eval_batch,
+            EvalBatch=EvalBatch,
             eval_set=eval_set,
             label_spec=label_spec,
             loss_fn=loss_fn,
@@ -754,7 +735,7 @@ class LabeledEvaluator(Generic[Ex, M]):
         log2e = jnp.log2(jnp.e)
         per_pos_out_sharding = self.per_pos_out_sharding
 
-        @hax.named_jit(axis_resources=self.axis_mapping)
+        @self._jit
         def accum_for_batch(model: M, state: _LabeledEvalRunningMeans, batch: Ex):
             losses, labels, token_ids = self.loss_fn(model, batch)
 
@@ -794,7 +775,6 @@ class LabeledEvaluator(Generic[Ex, M]):
     def evaluate(self, model: M) -> LabeledEvalResult:
         per_label = jnp.zeros((len(self.aggregate_names),), dtype=jnp.float32)
         state = _LabeledEvalRunningMeans.zeros_like(per_label)
-        state = hax.shard(state)
 
         iterator = LoadingTimeTrackerIterator(self.loader)
 

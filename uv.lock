@@ -4468,7 +4468,7 @@ wheels = [
 [[package]]
 name = "lm-eval"
 version = "0.4.9.1"
-source = { git = "https://github.com/stanford-crfm/lm-evaluation-harness.git?rev=d5e3391f22cde186c827674d5c3ec7c5f4fe0cab#d5e3391f22cde186c827674d5c3ec7c5f4fe0cab" }
+source = { git = "https://github.com/marin-community/lm-evaluation-harness.git?rev=40ee133f7e591d78f1876a952c8b8c0d8c985a8d#40ee133f7e591d78f1876a952c8b8c0d8c985a8d" }
 dependencies = [
     { name = "datasets" },
     { name = "dill" },
@@ -4613,9 +4613,8 @@ dependencies = [
     { name = "marin-evalrecords" },
     { name = "marin-finestore" },
     { name = "marin-fray" },
-    { name = "marin-haliax" },
     { name = "marin-iris" },
-    { name = "marin-levanter", extra = ["serve"] },
+    { name = "marin-levanter" },
     { name = "marin-rigging", extra = ["prometheus"] },
     { name = "marin-rolloutengine" },
     { name = "marin-skyrlrecipe" },
@@ -4681,8 +4680,14 @@ gpu = [
     { name = "torchvision", version = "0.28.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'linux' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
     { name = "triton", version = "3.7.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'linux'" },
 ]
+named = [
+    { name = "marin-levanter", extra = ["named"] },
+]
 rocm = [
     { name = "marin-levanter", extra = ["rocm"], marker = "(extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
+]
+serve = [
+    { name = "marin-levanter", extra = ["serve"] },
 ]
 tpu = [
     { name = "jax", version = "0.11.1", source = { registry = "https://pypi.org/simple" } },
@@ -4701,6 +4706,7 @@ vizier = [
 dev = [
     { name = "click" },
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "marin-levanter", extra = ["serve"] },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "mkdocs" },
     { name = "mkdocs-git-authors-plugin" },
@@ -4746,6 +4752,7 @@ lint = [
 ]
 test = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
+    { name = "marin-levanter", extra = ["serve"] },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "plotly" },
     { name = "pytest" },
@@ -4789,10 +4796,11 @@ requires-dist = [
     { name = "marin-evalrecords", editable = "lib/evalrecords" },
     { name = "marin-finestore", editable = "lib/finestore" },
     { name = "marin-fray", editable = "lib/fray" },
-    { name = "marin-haliax", editable = "lib/haliax" },
     { name = "marin-iris", editable = "lib/iris" },
+    { name = "marin-levanter", editable = "lib/levanter" },
+    { name = "marin-levanter", extras = ["named"], marker = "extra == 'named'", editable = "lib/levanter" },
     { name = "marin-levanter", extras = ["rocm"], marker = "extra == 'rocm'", editable = "lib/levanter" },
-    { name = "marin-levanter", extras = ["serve"], editable = "lib/levanter" },
+    { name = "marin-levanter", extras = ["serve"], marker = "extra == 'serve'", editable = "lib/levanter" },
     { name = "marin-rigging", extras = ["prometheus"], editable = "lib/rigging" },
     { name = "marin-rolloutengine", editable = "lib/rolloutengine" },
     { name = "marin-shellbox", extras = ["daytona"], marker = "extra == 'daytona'", editable = "lib/shellbox" },
@@ -4838,12 +4846,13 @@ requires-dist = [
     { name = "triton", marker = "sys_platform == 'linux' and extra == 'gpu'", specifier = ">=3.7.1,<3.8" },
     { name = "wandb", specifier = ">0.24.0" },
 ]
-provides-extras = ["gpu", "tpu", "cpu", "rocm", "vizier", "dedup", "daytona", "datakit"]
+provides-extras = ["named", "serve", "gpu", "tpu", "cpu", "rocm", "vizier", "dedup", "daytona", "datakit"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "click", specifier = ">=8.0" },
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "marin-levanter", extras = ["serve"], editable = "lib/levanter" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "mkdocs", specifier = ">=1.5.0" },
     { name = "mkdocs-git-authors-plugin", specifier = ">=0.9.0" },
@@ -4889,6 +4898,7 @@ lint = [
 ]
 test = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
+    { name = "marin-levanter", extras = ["serve"], editable = "lib/levanter" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "plotly" },
     { name = "pytest", specifier = ">=8.3.2" },
@@ -5000,7 +5010,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "marin-dupekit-native", specifier = ">=0.1.14.dev44059082845" },
+    { name = "marin-dupekit-native", specifier = ">=0.1.15.dev53054813967" },
     { name = "pytest-benchmark", marker = "extra == 'benchmark'", specifier = ">=5.2.3" },
     { name = "pytest-memray", marker = "extra == 'benchmark'", specifier = ">=1.8.0" },
 ]
@@ -5024,17 +5034,17 @@ test = [
 
 [[package]]
 name = "marin-dupekit-native"
-version = "0.1.14.dev44059082845"
+version = "0.1.15.dev53054813967"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pyarrow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ef/e5/259373970fc4c9aeedb1e65fb81e54eeeb494b15edaf0bdff6613132e8fb/marin_dupekit_native-0.1.14.dev44059082845.tar.gz", hash = "sha256:73aa57b82a4fa47f22ccdf426625bcb7defa6da58fe4f2a7336fabc07defecd5", size = 21946, upload-time = "2026-11-17T10:13:50.686Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9d/43/f40d78e271c52665e9b4c1b816839ff889cfbdb8e9b5b7a82b4ebefe9b2c/marin_dupekit_native-0.1.15.dev53054813967.tar.gz", hash = "sha256:0d996f13537cbaef79e71f023104564b97d8db1877c19e468cf5daaad51e5ec3", size = 21937, upload-time = "2026-12-31T23:27:55.358Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ce/43/3b6e73a8660938eb480dd49749526342287398dd23d8811480a639d08d49/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a4d95cafd8b1f675da3b8d97c934452669cb99411c3fc9292ddb49abadc3fb31", size = 4336850, upload-time = "2026-11-17T10:13:42.526Z" },
-    { url = "https://files.pythonhosted.org/packages/1d/8b/0377c8b0b0019fffdd2b54b0c132f8751e61941ff5e60033e56f9b5305b2/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:49f9fcdcac46c3de035f5b707ea4c334c4340e5d3da4fa6d46d65134a45ea58d", size = 3978870, upload-time = "2026-11-17T10:13:44.211Z" },
-    { url = "https://files.pythonhosted.org/packages/f6/41/a99a1a522cbd5a4e8ba313975b9eabe5a249ea4af3245075b052fa2c4494/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:77d6f250a57cc3a43201b2d0b3512dcf1a12c132f9cb06535e305176a0b787cf", size = 4162455, upload-time = "2026-11-17T10:13:46.262Z" },
-    { url = "https://files.pythonhosted.org/packages/3d/cc/b6e03e90b5d6fe5b37749d906e2f86e92cb45c47b04c3a0e8f2c77c41433/marin_dupekit_native-0.1.14.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:6324205e4408c499550bdefdc49e4a6911d1e6eefe8042d764d90753c87b0edd", size = 4494273, upload-time = "2026-11-17T10:13:48.276Z" },
+    { url = "https://files.pythonhosted.org/packages/00/a0/eba6643fe2a8b7db4cee5e465e4611848406dd9e43dbfea3f4c2786fc756/marin_dupekit_native-0.1.15.dev53054813967-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a38b1e75a3dacf307ab880e7fe656f784605e3b78c6243054c58a9266c1dc40b", size = 4265596, upload-time = "2026-12-31T23:27:48.033Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/55/ec718ec58c6a0f0278ba54c2881430216235dd87e3ac02d7558cdbc4b21c/marin_dupekit_native-0.1.15.dev53054813967-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:819ca0941c0fa3834ee70fa2504cb7803f4aad204f736873dd4b20a3bcf523e5", size = 3913084, upload-time = "2026-12-31T23:27:49.701Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/0e/6ff99d20060166f91cfd44b0f943480b0faf58fa213613c683a910d5a498/marin_dupekit_native-0.1.15.dev53054813967-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:af49e0d96c3491382db79e5443eaa807250029f14562838b4c073de69c00ff92", size = 4099493, upload-time = "2026-12-31T23:27:51.519Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/fe/062a8e888f266840a4b8b6564e11531793746ccdaf6e3b3eace5d5ac9e68/marin_dupekit_native-0.1.15.dev53054813967-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:f9d5942e59f22d22f77cf16da4e2af915201546ff188dd419e3c4876c4491998", size = 4414726, upload-time = "2026-12-31T23:27:53.223Z" },
 ]
 
 [[package]]
@@ -5137,14 +5147,14 @@ test = [
 
 [[package]]
 name = "marin-finelog-server"
-version = "0.2.100.dev48888538976"
+version = "0.2.102.dev51170006614"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b3/a9/45dc8ef9a72cb5738f6540371f84fd8366c336d3ea818175ffb912305211/marin_finelog_server-0.2.100.dev48888538976.tar.gz", hash = "sha256:ce7f0c018d0d7d2395a0cc619be702c7a2eaf0895c327ceb22d6b92cfb24f6da", size = 712381, upload-time = "2026-12-11T22:48:13.426Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9b/ac/abb97cd007d7a5577469c8d9affcbe21be4e353bbb6db27be0149efce5b9/marin_finelog_server-0.2.102.dev51170006614.tar.gz", hash = "sha256:3a3e11a8d99b06d4e74f7f072dd3e23d7e2cce3f2a4a7da1cc950ac816153777", size = 712255, upload-time = "2026-12-22T21:23:12.027Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/03/228158d5c36e03716e13fbd757fbf2cd95efbe91372acead0ae017474eb5/marin_finelog_server-0.2.100.dev48888538976-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6e2e952bc9ddf3259624cb6bb1209520762deabe1a2ca4b6b45a63162034cf73", size = 16989132, upload-time = "2026-12-11T22:48:00.444Z" },
-    { url = "https://files.pythonhosted.org/packages/ce/8b/3ee61556a154f71884352d425ad5f02853d4a955cc4bc726c7825a6b1368/marin_finelog_server-0.2.100.dev48888538976-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:4409991a1ee7be73a8b3527ce80f5b59f79bebb8073a51dcd6cdb2246d90f994", size = 17450733, upload-time = "2026-12-11T22:48:02.815Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/4f/f5e80d68b18cbdd26a082562706cd8f1d59201ab7f0a93241758b380768d/marin_finelog_server-0.2.100.dev48888538976-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:6046720ba4acbff01dc9deca758ee27eff6c3901ed0229dc1cc380814e987f0c", size = 20108792, upload-time = "2026-12-11T22:48:05.843Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/e8/79392373b191b5da774d12543d253dc3e909971f7bd13d54c66248c181bd/marin_finelog_server-0.2.100.dev48888538976-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:ac2cdb26c8f560ad879c419a245a251028fa8e0a4e160b538e38758d78e20d4c", size = 19447113, upload-time = "2026-12-11T22:48:08.637Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/b1/e5ab1c3937bfa623d69382486458ebc54ecd6acdde7b161b957cf22d57e4/marin_finelog_server-0.2.102.dev51170006614-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6ae6dfce3a14b5531e2ebe6d48c6fcfcadc3495e2f9f150b26094793eb364d14", size = 16989139, upload-time = "2026-12-22T21:22:59.639Z" },
+    { url = "https://files.pythonhosted.org/packages/63/e8/72ee162bb9b04b00f513ee13334f52cb1e8d923a0ed401b784e6e3121ced/marin_finelog_server-0.2.102.dev51170006614-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:506f6350906e165b576b59f8126b69c1a631813c8d9f543d6580c3c3debfe31b", size = 17450734, upload-time = "2026-12-22T21:23:02.612Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/f5/33b065edcf4062e2cb3607842f99f789f5a290d9f53c1a68e4769383ca03/marin_finelog_server-0.2.102.dev51170006614-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:100ed9036508f4b021cb8cf8ae182e291a09457935e6bc727b9a1a86e3cd981b", size = 20108772, upload-time = "2026-12-22T21:23:05.625Z" },
+    { url = "https://files.pythonhosted.org/packages/72/d7/57c050d6139b64c2a16c6c407bbb3370497f88c869928148d5e197391e6e/marin_finelog_server-0.2.102.dev51170006614-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:ce6108108cf099f0ce727dff019b2ef2315a54138def3a32af9930ab6f3305e2", size = 19447111, upload-time = "2026-12-22T21:23:08.489Z" },
 ]
 
 [[package]]
@@ -5480,7 +5490,7 @@ requires-dist = [
     { name = "humanfriendly", specifier = ">=10.0" },
     { name = "kubernetes", marker = "extra == 'controller'", specifier = ">=31.0.0,!=36.0.0,<37" },
     { name = "marin-finelog", editable = "lib/finelog" },
-    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.100.dev48888538976" },
+    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.102.dev51170006614" },
     { name = "marin-finestore", editable = "lib/finestore" },
     { name = "marin-iris-native", specifier = ">=0.1.22.dev49602446303" },
     { name = "marin-rigging", editable = "lib/rigging" },
@@ -5622,6 +5632,11 @@ kernels = [
 lm-eval = [
     { name = "lm-eval" },
     { name = "marin-haliax" },
+    { name = "torch", version = "2.13.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-10-marin-core-cpu') or (platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
+    { name = "torch", version = "2.13.0", source = { registry = "https://download.pytorch.org/whl/cpu/torch/" }, marker = "(platform_machine != 'aarch64' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-10-marin-core-gpu') or (platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-10-marin-core-gpu') or (platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-10-marin-core-rocm') or (sys_platform == 'darwin' and extra != 'extra-10-marin-core-cpu' and extra != 'extra-10-marin-core-gpu' and extra != 'extra-10-marin-core-rocm' and extra != 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
+    { name = "torch", version = "2.13.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra == 'extra-10-marin-core-cpu') or (platform_machine != 'arm64' and extra == 'extra-10-marin-core-tpu') or (sys_platform != 'darwin' and extra == 'extra-10-marin-core-cpu') or (sys_platform != 'darwin' and extra == 'extra-10-marin-core-tpu') or (sys_platform != 'darwin' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
+    { name = "torch", version = "2.13.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu/torch/" }, marker = "(platform_machine == 'aarch64' and sys_platform == 'darwin' and extra == 'extra-10-marin-core-gpu') or (platform_machine != 'arm64' and extra == 'extra-10-marin-core-rocm') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-10-marin-core-gpu') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-10-marin-core-cpu' and extra != 'extra-10-marin-core-tpu' and extra != 'extra-10-marin-root-pipeline' and extra != 'extra-14-marin-levanter-gpu') or (sys_platform == 'linux' and extra != 'extra-10-marin-core-cpu' and extra != 'extra-10-marin-core-gpu' and extra != 'extra-10-marin-core-tpu' and extra != 'extra-10-marin-root-pipeline' and extra != 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
+    { name = "torch", version = "2.13.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-gpu') or (sys_platform == 'linux' and extra == 'extra-10-marin-core-gpu') or (sys_platform == 'linux' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
 ]
 named = [
     { name = "marin-haliax" },
@@ -5645,6 +5660,7 @@ rocm = [
 ]
 serve = [
     { name = "fastapi" },
+    { name = "grpcio" },
     { name = "marin-haliax" },
     { name = "openai" },
     { name = "uvicorn", extra = ["standard"] },
@@ -5727,6 +5743,7 @@ requires-dist = [
     { name = "google-auth", marker = "extra == 'gcp'" },
     { name = "google-cloud-storage", marker = "extra == 'gcp'" },
     { name = "google-cloud-storage-transfer", marker = "extra == 'gcp'" },
+    { name = "grpcio", marker = "extra == 'serve'", specifier = ">=1.76.0" },
     { name = "humanfriendly", specifier = "==10.0" },
     { name = "immutabledict" },
     { name = "jax", specifier = ">=0.9.2,<0.13" },
@@ -5743,7 +5760,7 @@ requires-dist = [
     { name = "jmp", specifier = ">=0.0.3" },
     { name = "lenses" },
     { name = "libtpu", marker = "extra == 'tpu'", specifier = "==0.0.46.*" },
-    { name = "lm-eval", marker = "extra == 'lm-eval'", git = "https://github.com/stanford-crfm/lm-evaluation-harness.git?rev=d5e3391f22cde186c827674d5c3ec7c5f4fe0cab" },
+    { name = "lm-eval", marker = "extra == 'lm-eval'", git = "https://github.com/marin-community/lm-evaluation-harness.git?rev=40ee133f7e591d78f1876a952c8b8c0d8c985a8d" },
     { name = "marin-finelog", editable = "lib/finelog" },
     { name = "marin-finestore", editable = "lib/finestore" },
     { name = "marin-fray", editable = "lib/fray" },
@@ -5760,7 +5777,7 @@ requires-dist = [
     { name = "optax", specifier = ">=0.1.9,<0.2.7" },
     { name = "peft", marker = "extra == 'torch-test'", specifier = ">=0.12.0" },
     { name = "pillow" },
-    { name = "protobuf", specifier = ">=6" },
+    { name = "protobuf", specifier = ">=6.31.1" },
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pydantic", specifier = "<3" },
     { name = "pytimeparse", specifier = ">=1.1.8" },
@@ -5778,6 +5795,7 @@ requires-dist = [
     { name = "tokamax", marker = "extra == 'kernels'" },
     { name = "tokenizers", specifier = ">=0.15.2" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'gpu'", specifier = "==2.13.0", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "marin-levanter", extra = "gpu" } },
+    { name = "torch", marker = "extra == 'lm-eval'", specifier = ">=2.7.0" },
     { name = "torch", marker = "extra == 'torch-test'", specifier = ">=2.7.0" },
     { name = "tqdm-loggable", specifier = ">=0.2" },
     { name = "transformers", specifier = ">=5.10.0,<6.0" },
@@ -6067,7 +6085,6 @@ dependencies = [
     { name = "marin-dupekit" },
     { name = "marin-finelog" },
     { name = "marin-fray" },
-    { name = "marin-haliax" },
     { name = "marin-iris" },
     { name = "marin-levanter" },
     { name = "marin-marina" },
@@ -6082,6 +6099,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+named = [
+    { name = "marin-core", extra = ["named"] },
+]
 pipeline = [
     { name = "flash-attn-4", extra = ["cu13"], marker = "(sys_platform == 'linux' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-10-marin-root-pipeline') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-root-pipeline' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-root-pipeline' and extra == 'group-10-marin-iris-test') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
     { name = "jax", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, extra = ["cuda13"], marker = "extra == 'extra-10-marin-root-pipeline' or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-cpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-10-marin-core-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-10-marin-core-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-10-marin-core-rocm' and extra == 'group-10-marin-iris-test') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-gpu') or (extra == 'extra-10-marin-core-tpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-rocm') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-gpu' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'extra-14-marin-levanter-tpu') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-fray-fray-tpu-test') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-dev') or (extra == 'extra-14-marin-levanter-rocm' and extra == 'group-10-marin-iris-test')" },
@@ -6095,6 +6115,14 @@ pipeline = [
     { name = "torch", version = "2.13.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
     { name = "triton", version = "3.6.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'linux'" },
 ]
+serve = [
+    { name = "marin-core", extra = ["serve"] },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "marin-haliax" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -6104,12 +6132,13 @@ requires-dist = [
     { name = "jax-triton", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = "==0.3.1" },
     { name = "jaxpp", marker = "extra == 'pipeline'", git = "https://github.com/NVIDIA/jaxpp.git?rev=46b8443eed01f54688dd24ae451203a504b1cff8" },
     { name = "marin-core", editable = "lib/marin" },
+    { name = "marin-core", extras = ["named"], marker = "extra == 'named'", editable = "lib/marin" },
+    { name = "marin-core", extras = ["serve"], marker = "extra == 'serve'", editable = "lib/marin" },
     { name = "marin-deploy", editable = "infra/deploy" },
     { name = "marin-ducky", editable = "lib/ducky" },
     { name = "marin-dupekit", editable = "lib/dupekit" },
     { name = "marin-finelog", editable = "lib/finelog" },
     { name = "marin-fray", editable = "lib/fray" },
-    { name = "marin-haliax", editable = "lib/haliax" },
     { name = "marin-iris", editable = "lib/iris" },
     { name = "marin-levanter", editable = "lib/levanter" },
     { name = "marin-levanter", marker = "extra == 'pipeline'", editable = "lib/levanter" },
@@ -6129,7 +6158,10 @@ requires-dist = [
     { name = "triton", marker = "sys_platform == 'linux' and extra == 'pipeline'", specifier = ">=3.6.0,<3.7" },
     { name = "watchdog" },
 ]
-provides-extras = ["pipeline"]
+provides-extras = ["named", "serve", "pipeline"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "marin-haliax", editable = "lib/haliax" }]
 
 [[package]]
 name = "marin-shellbox"
