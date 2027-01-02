@@ -127,6 +127,38 @@ def test_a_resolved_task_trove_pointer_is_non_runnable_and_names_a_runnable_repl
         assert replacement_source.name in runnable, replacement
 
 
+DEPRECATED_P0_POINTERS = {
+    "Nvidia:Nemotron-RL-Agentic-Finance-v1": (
+        "Nvidia:Nemotron-RL-Finance-Tool-Calling-v1",
+        "nvidia/Nemotron-RL-Agentic-Finance-v1",
+        "1f0014d9db3a9102d5e0821edac1a2416dd0b975",
+    ),
+    "TaskTrove:smartie-swesmith-admitted-41200e0b-taskcompendium-20261112": (
+        "TaskTrove:smartie-swesmith-admitted",
+        "open-athena/campaign-release-smartie-swesmith-admitted-41200e0b-taskcompendium-20261112",
+        "25cdd6a2737bb0f19ceee68eebbc78e1a75ccf1d",
+    ),
+}
+"""The superseded P0 pointers, and the exact upstream coordinates and replacement each carries."""
+
+
+def test_the_superseded_p0_sources_are_deprecated_pointers_pinned_to_their_upstream():
+    """Each superseded P0 stays declared as a non-runnable Deprecated pointer naming its replacement."""
+    sources = all_sources()
+    runnable_ids = {source.info.id for source in runnable_sources().values()}
+    for source_id, (replacement, repo, revision) in DEPRECATED_P0_POINTERS.items():
+        source = sources[source_id]
+        declaration = source.declaration
+        assert declaration.status == "Deprecated", source_id
+        assert declaration.pipeline is None, source_id
+        assert source_id not in runnable_ids, source_id
+        assert declaration.notes and replacement in declaration.notes, source_id
+        assert declaration.dataset_id == repo, source_id
+        assert declaration.dataset_revision == revision, source_id
+        assert declaration.url == f"https://huggingface.co/datasets/{repo}/tree/{revision}", source_id
+        assert replacement in sources, replacement
+
+
 def test_non_agentic_sources_are_daytona_safe_without_an_authored_value():
     source = RlDataSource(
         info=SourceInfo(
