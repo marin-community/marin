@@ -95,6 +95,9 @@ ones stay out of `final/`.
 | [terminal_p1.py](terminal_p1.py) | P1 terminal and SWE Harbor cohorts staged from their task directories: `obiwan96/endless-terminals` (schema 0.1 relabeled to 1.0), `Lego-X/LegoFlow-SWE` (`tasks/`), and `camel-ai/SETA-Env` (`SETA_Synth` and `SETA_Evolve`). Each package is lowered onto its digest-pinned base image plus a setup overlay. |
 | [nemotron_terminal.py](nemotron_terminal.py) | `nvidia/Nemotron-Terminal-Synthetic-Tasks` mixed skill-based tarballs: nested task directories read as reproducible package archives, with the private `docker_image` field dropped so the public Dockerfile is lowered. |
 | [agent_world_model.py](agent_world_model.py) | `Snowflake/AgentWorldModel-1K` inventory declaration: 1,000 synthetic SQL-backed FastAPI tool-use scenarios (10,000 tasks) with CC-BY-4.0 card evidence. Pending a custom REST/MCP tool harness the Harbor importer cannot lower yet. |
+| [openenv.py](openenv.py) | Pinned OpenEnv environment packages at `meta-pytorch/OpenEnv@5aa41a88`: `OpenEnv:calendar_env` and `OpenEnv:llm_capacity_env` are Inventory/Pending (BSD-3-Clause code plus CC-BY-4.0 BurstGPT trace; MCP service harness needed); `OpenEnv:qed_math_env` is excluded duplicate-of-source of `lm-provers:FineProofs-RL` (wrapper only, one toy bootstrap problem, example dataset is FineProofs-RL). |
+| [tmax_harbor.py](tmax_harbor.py) | `TMaxxx/TMax-15K-Harbor` at `48a77eb0`: 14,601 Harbor packages read from `tasks.zip` and lowered onto the shared `ubuntu:22.04` base; ODC-BY lineage from `allenai/TMax-15K@e3ded940` (assigned `laion/TMax-15K-Harbor` URL is 404). |
+| [mmcircuiteval.py](mmcircuiteval.py) | `charlie314159/MMCircuitEval` at `44a663da`: 2,871 multimodal circuit QA rows with no dataset or repository license and unidentified third-party textbook/datasheet terms; excluded license-missing at Stage 1. |
 
 ## Judge-graded sources
 
