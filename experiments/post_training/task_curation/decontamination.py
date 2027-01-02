@@ -14,12 +14,13 @@ and the evals and items it matched. Selection drops the flagged digests before s
 :mod:`selection` so RL launch code importing selection does not load the Datakit eval code.
 """
 
+import logging
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from finestore.schema import arrow_schema
 from marin.datakit.decon import ITEMS_SUBDIR
-from marin.execution.artifact import Artifact
+from marin.execution.artifact import Artifact, is_mutable_version
 from marin.execution.lazy import ArtifactStep, StepContext
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import prefix_join
@@ -27,7 +28,7 @@ from taskcompendium.identity import stored_task_digest
 from taskcompendium.models import TaskSpec, TextMessage
 from zephyr.writers import write_parquet_file
 
-from experiments.datakit.decontam.items import ITEMS_RELATIVE, ITEMS_VERSION
+from experiments.datakit.decontam.items import ITEMS_BUILT, ITEMS_RELATIVE, ITEMS_VERSION
 from experiments.post_training.task_curation.decon_shingles import (
     SHINGLE_RULE_VERSION,
     Pair,
@@ -54,9 +55,9 @@ from experiments.post_training.task_curation.selection import (
     task_selection_step,
 )
 
+logger = logging.getLogger(__name__)
+
 DECONTAMINATION_PREFIX = "rl-data/decontamination"
-# Build date of the item table at ``ITEMS_RELATIVE``; the adopted step's name carries the table's identity.
-ITEMS_BUILT = "2026.11.24"
 # The eval item table and matcher a decontaminated selection was built with; locks record it.
 DECONTAMINATION_VERSION = f"{ITEMS_VERSION}+shingles-v{SHINGLE_RULE_VERSION}"
 
@@ -78,10 +79,10 @@ FLAGGED_SCHEMA = arrow_schema(FlaggedTask)
 
 
 def task_text(task: TaskSpec) -> str:
-    """The text of every user message of *task*."""
-    return "\n".join(
-        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"
-    )
+    """The user messages of *task*, or all its text messages if it has no user turn."""
+    messages = [event for event in task.context.events if isinstance(event, TextMessage)]
+    users = [message for message in messages if message.role == "user"]
+    return "\n".join(message.content for message in users or messages)
 
 
 @dataclass(frozen=True)
@@ -92,7 +93,7 @@ class DecontaminationConfig:
     items: str
     output_path: str
     # Fingerprints the matcher, so a rule change rebuilds the step.
-    version: str = DECONTAMINATION_VERSION
+    version: str
 
 
 def _flagged_rows(source: TaskSource, questions: QuestionShingles) -> Iterator[FlaggedTask]:
@@ -124,7 +125,10 @@ def decontaminate(config: DecontaminationConfig) -> None:
     ]
     questions = question_shingles((*item_questions(prefix_join(config.items, ITEMS_SUBDIR)), *panel))
     inputs: tuple[TaskSource, ...] = (*config.sources, *config.released)
-    flagged = [row.model_dump() for source in inputs for row in _flagged_rows(source, questions)]
+    flagged = []
+    for index, source in enumerate(inputs, start=1):
+        logger.info("Scanning source %d/%d for evaluation questions: %s", index, len(inputs), source.source_id)
+        flagged.extend(row.model_dump() for row in _flagged_rows(source, questions))
     write_parquet_file(
         iter(flagged),
         prefix_join(config.output_path, DECONTAMINATION_FILENAME),
@@ -163,25 +167,37 @@ def decontamination_step(curated: dict[str, ArtifactStep], recipe: SelectionReci
     items = eval_items_step()
 
     def build_config(ctx: StepContext) -> DecontaminationConfig:
+        def input_path(step: ArtifactStep) -> str:
+            # Lock adopts the same corpus under each selection version. Fingerprint the pinned files so
+            # changing sampling quotas or the seed can reuse the scan.
+            if ctx.is_fingerprint and (pin := step.adopt_source or step.override_path):
+                return pin
+            return ctx.artifact_path(step)
+
         return DecontaminationConfig(
             tuple(
-                SelectionInput(source_id, recipe.sources[source_id], ctx.artifact_path(step))
+                SelectionInput(source_id, recipe.sources[source_id], input_path(step))
                 for source_id, step in inputs.items()
             ),
             recipe.released,
-            tuple((label, source.model_copy(update={"uri": ctx.artifact_path(step)})) for label, source, step in panels),
-            ctx.artifact_path(items),
+            tuple((label, source.model_copy(update={"uri": input_path(step)})) for label, source, step in panels),
+            input_path(items),
             ctx.output_path,
+            DECONTAMINATION_VERSION,
         )
 
-    return ArtifactStep(
+    step = ArtifactStep(
         name=f"{DECONTAMINATION_PREFIX}/{recipe.name}",
-        version=recipe.version,
+        version="dev",
         artifact_type=Artifact,
         deps=(*inputs.values(), *(step for *_, step in panels), items),
         run=decontaminate,
         build_config=build_config,
     )
+    if any(is_mutable_version(dep.version) for dep in step.deps):
+        return step
+    # Anchor the calendar version to the item table. The revision covers the sources, panels and matcher.
+    return replace(step, version=f"{ITEMS_BUILT}.{int(step.fingerprint(), 16)}")
 
 
 def selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
