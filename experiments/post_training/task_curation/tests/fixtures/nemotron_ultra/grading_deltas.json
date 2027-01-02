@@ -1,0 +1,270 @@
+{
+  "rewards": [
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_calendar_v2",
+      "reply": "<think>Plan.</think>[{\"event_id\": 0, \"start_time\": \"10:30\", \"duration\": 30}]",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_calendar_v2",
+      "reply": "[{\"event_id\": 0, \"start_time\": \"09:00\", \"duration\": 30}]",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_calendar_v2",
+      "reply": "I cannot schedule that.",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_ds2_freeform",
+      "reply": "- apple\n- pear\n- plum",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_ds2_freeform",
+      "reply": "apple, pear and plum",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_ds2_freeform",
+      "reply": "",
+      "status": "submission_failure",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_stem_mcqa",
+      "reply": "\\boxed{B}",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_stem_mcqa",
+      "reply": "\\boxed{A}",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 0.0,
+      "changed": true,
+      "component": "ultra_sft_step3200_stem_mcqa",
+      "reply": "Answer: B",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 1.0,
+      "changed": true,
+      "component": "ultra_sft_step3200_stem_mcqa",
+      "reply": "\\boxed{B} or A",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_stem_mcqa",
+      "reply": "",
+      "status": "submission_failure",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_comp_coding",
+      "reply": "```python\nimport sys\na, b = map(int, sys.stdin.buffer.read().split())\nprint(a + b)\n```",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_comp_coding",
+      "reply": "```python\nprint(0)\n```",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_comp_coding",
+      "reply": "I cannot write that program.",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_structured_outputs_v2",
+      "reply": "{\"count\": 3}",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_structured_outputs_v2",
+      "reply": "```json\n{\"count\": 3}\n```",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_structured_outputs_v2",
+      "reply": "{\"count\": \"three\"}",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_structured_outputs_v2",
+      "reply": "",
+      "status": "submission_failure",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_v3_agentic_rl_step73_structured_outputs_v2",
+      "reply": "",
+      "status": "graded",
+      "tool_call": [
+        {
+          "arguments": {
+            "count": 3
+          },
+          "call_id": "1",
+          "name": "report"
+        }
+      ]
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_v3_agentic_rl_step73_structured_outputs_v2",
+      "reply": "",
+      "status": "graded",
+      "tool_call": [
+        {
+          "arguments": {
+            "count": "three"
+          },
+          "call_id": "1",
+          "name": "report"
+        }
+      ]
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_reasoning_gym",
+      "reply": "x = 50 - 8, so <answer>42</answer>",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.11764705882352941,
+      "before": 0.11764705882352941,
+      "changed": false,
+      "component": "ultra_sft_step3200_reasoning_gym",
+      "reply": "Work through the grid.\n\n## Answer\n\n**The result is 42.**\n\n---\nExtra notes.",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_reasoning_gym",
+      "reply": "<answer>58</answer>",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_reasoning_gym",
+      "reply": "I need to find the prime factorization.",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 1.0,
+      "before": 1.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_rdkit",
+      "reply": "((1))",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": 0.0,
+      "before": 0.0,
+      "changed": false,
+      "component": "ultra_sft_step3200_rdkit",
+      "reply": "((91))",
+      "status": "graded",
+      "tool_call": null
+    },
+    {
+      "after": null,
+      "before": 1.0,
+      "component": "ultra_sft_step3200_lean",
+      "note": "Lean image not built; not replayed",
+      "reply": "```lean4\nby trivial\n```",
+      "tool_call": null
+    },
+    {
+      "after": null,
+      "before": 0.0,
+      "component": "ultra_sft_step3200_lean",
+      "note": "Lean image not built; not replayed",
+      "reply": "```lean4\nby no_such_tactic\n```",
+      "tool_call": null
+    }
+  ]
+}
