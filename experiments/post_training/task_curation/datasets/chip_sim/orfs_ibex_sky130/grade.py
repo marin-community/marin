@@ -108,6 +108,7 @@ def _reports(flow: Path, platform: str) -> dict[str, str]:
     reports = flow / "reports" / platform / NICKNAME / variant
     return {
         "log": _read(logs / "6_report.log"),
+        "report": _read(reports / "6_finish.rpt"),
         "drc": _read(reports / "6_drc.lyrdb") or _read(logs / "5_route_drc.log"),
         "lvs": _read(logs / "6_lvs.log") or _read(logs / "lvs.log"),
         "gds": str(flow / "results" / platform / NICKNAME / variant / "6_final.gds"),
@@ -142,7 +143,7 @@ def grade(config: dict) -> tuple[float, dict]:
         report["reason"] = "DRC and LVS must both pass"
         return 0.0, report
     try:
-        metrics = final_metrics(reports["log"])
+        metrics = final_metrics(reports["log"] + "\n" + reports["report"])
     except FlowError as error:
         report["reason"] = str(error)
         return 0.0, report

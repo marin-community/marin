@@ -21,7 +21,13 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
 from shellbox.image import TaskResource
-from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
+from taskcompendium.convert.answers import (
+    BOXED_ANSWER_FORMAT,
+    instruction_constraints,
+    math_type,
+    source_defect,
+    unsupported,
+)
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
     THREAD_ENVIRONMENT,
@@ -77,7 +83,6 @@ from verifyit.spec import (
     DEFAULT_OUTPUT,
     RUBRIC_CHECKLIST,
     RUBRIC_LABELS,
-    Constraint,
     EmptyOutputPolicy,
     JudgeSpec,
     MathSpec,
@@ -353,27 +358,14 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     request = text_request(row.data, ("instruction_following_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
-    names = request.contract.get("instruction_id_list")
-    parameters = request.contract.get("kwargs")
-    if (
-        not isinstance(names, list)
-        or not isinstance(parameters, list)
-        or len(names) != len(parameters)
-        or not names
-        or not all(
-            isinstance(name, str) and (arguments is None or isinstance(arguments, dict))
-            for name, arguments in zip(names, parameters, strict=True)
-        )
-    ):
-        return source_defect(
-            "invalid_instruction_constraints", "Instruction names and parameter objects must be nonempty and aligned"
-        )
     if request.contract.get("grading_mode", "binary") != "binary":
         return unsupported("unsupported_instruction_grading_mode", str(request.contract.get("grading_mode")))
-    constraints = tuple(
-        Constraint(name, {key: value for key, value in (arguments or {}).items() if value is not None})
-        for name, arguments in zip(names, parameters, strict=True)
-    )
+    try:
+        constraints = instruction_constraints(
+            request.contract.get("instruction_id_list"), request.contract.get("kwargs")
+        )
+    except ValueError as error:
+        return source_defect("invalid_instruction_constraints", str(error))
     try:
         resolve_checks(constraints)
     except (InvalidTask, ValueError) as error:

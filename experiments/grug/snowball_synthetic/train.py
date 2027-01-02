@@ -44,6 +44,7 @@ from levanter.data.text.examples import synthetic_examples
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import GrugAttentionImplementation
 from levanter.models.snowball import SnowballConfig, num_long_attention_layers
+from levanter.named_training import NamedTrainingLayout
 from levanter.optim.config import AdamConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
 from levanter.trainer import StepInfo, Trainer, TrainerConfig
@@ -254,7 +255,13 @@ def main() -> None:
         if not force and info.step >= FIRST_TIMED_STEP:
             step_durations.append(info.step_duration)
 
-    with Trainer(trainer_cfg, optimizer, loss_function, add_default_hooks=False) as trainer:
+    with Trainer(
+        trainer_cfg,
+        optimizer,
+        loss_function,
+        layout=NamedTrainingLayout.from_config(trainer_cfg),
+        add_default_hooks=False,
+    ) as trainer:
         Pos = model_cfg.max_Pos.resize(seq_len)
         Vocab = Axis("vocab", model_cfg.vocab_size)
         model_key, training_key = jrandom.split(jrandom.PRNGKey(trainer_cfg.seed))

@@ -28,6 +28,7 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
+from experiments.post_training.task_curation.datasets import systemverilog_rl_12k
 from experiments.post_training.task_curation.datasets.seed155_pin_release import (
     UPSTREAM_RECIPE_BUILD_PATH,
     ReductionReason,
@@ -262,48 +263,27 @@ def sources() -> list[RlDataSource]:
             (
                 "Full eligible population of AI-Institute-BSC/SystemVerilog-RL-12k converted to canonical"
                 " TaskSpecs with the #155 repair: 11,902 upstream rows, 1,337 user-excluded rows and 2 Atlas QC BAD"
-                " rows withheld,"
-                " 10,563 published tasks. Upstream pin"
+                " rows withheld, 10,563 published tasks, 9,161 admitted tasks. Every published task grades with"
+                " one shared script that counted a mutant which cannot compile against a task-plan testbench as a"
+                " survivor; the declaration grades with the maintained copy"
+                " (datasets/systemverilog_rl_12k_grade.py) and fails closed if the published script moves."
+                " Published tasks whose own reference or grader contract is broken are dropped, each with its"
+                " typed defect recorded in datasets/systemverilog_rl_12k_defects.json. Upstream pin"
                 " ['AI-Institute-BSC/SystemVerilog-RL-12k@68e44713d828dd25867b00303439c4f7044f6e5f']. Private"
                 " canonical release"
                 " open-athena/seed155-ai-institute-bsc-systemverilog-rl-12k@d20f2987a088fbf83fbc6b36a2a992d790e53903."
             ),
             "open-athena/seed155-ai-institute-bsc-systemverilog-rl-12k",
             "d20f2987a088fbf83fbc6b36a2a992d790e53903",
-            10563,
+            9161,
             "65958632f416d9e5e02b2c5e53d4785ec58493150afa1ce0ebaf88e3f4d772f5",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
             upstream_rows=11902,
-            filter_reason=ReductionReason.USER_EXCLUDED_ROWS,
+            filter_reason=ReductionReason.QC_REJECTED_ROWS,
             manifest_subset_rows=10565,
-        ),
-        _release(
-            "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
-            SourceOrigin.TASKTROVE,
-            "laion__nemotron-gym-instruction-following-freeform-v2",
-            None,
-            None,
-            "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
-            "instruction-following",
-            ("agentic", "instruction-following"),
-            (
-                "Full upstream task population of"
-                " TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2 converted to canonical"
-                " TaskSpecs with the #155 repair: 8,869 upstream tasks, 8,869 published tasks, 0 dropped."
-                " Upstream pin ['open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a']. Private"
-                " canonical release"
-                " open-athena/seed155-tasktrove-laion-nemotron-gym-instruction-following-freeform-v2@"
-                "e1ce6767a1c9700e1e21b7af9abec76b148410ff."
-            ),
-            "open-athena/seed155-tasktrove-laion-nemotron-gym-instruction-following-freeform-v2",
-            "e1ce6767a1c9700e1e21b7af9abec76b148410ff",
-            8869,
-            "83c83a43037499ff8fc6183fc780fb2be54ecb1cba0b944b0ff7bf364aa49cce",
-            ["apache-2.0"],
-            "Upstream source license: apache-2.0",
-            upstream_rows=8869,
-            manifest_subset_rows=8869,
+            defect_keys=systemverilog_rl_12k.content_defects(),
+            read_task=systemverilog_rl_12k.repair_task,
         ),
         _release(
             "TaskTrove:laion__toolscale-v4",
