@@ -25,7 +25,7 @@ from transformers import LlamaConfig as HfLlamaConfig
 
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
 from levanter.compat.hf_config import hf_rope_config
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
 from levanter.layers.attention import AttentionBackend, AttentionMask
@@ -39,7 +39,7 @@ from levanter.layers.rotary import (
 from levanter.models.llama import LlamaConfig
 from levanter.sharding import partition_spec_of
 from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaModel, NativeLlamaSharding
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement
+from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.mesh import DEFAULT_DP_AXES
@@ -509,37 +509,11 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         # on each participant. Storage remains FSDP/tensor-parallel.
         return hax.named(reshard(self.native.get_lm_head(), P(None, None)), (self.Vocab, self.Embed))
 
-    def raw_loss(self, batch: GrugLmExample, *, key=None, logsumexp_weight: float | None = None) -> jax.Array:
-        """Compute the weighted mean for an explicit-layout training microbatch."""
-        return self.native.next_token_loss(
-            reshard(batch.tokens, P(self._batch_partition, None)),
-            batch.loss_weight,
-            mask=batch.attn_mask,
-            key=key,
-            logsumexp_weight=logsumexp_weight,
-        )
-
-    def raw_eval_loss(self, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
-        """Return unweighted losses, scoring weights and targets for tagged evaluation."""
-        tokens = reshard(batch.tokens, P(self._batch_partition, None))
-        # TaggedEvaluator applies the example weights when it aggregates each domain.
-        losses = self.native.next_token_loss(
-            tokens, jnp.ones_like(batch.loss_weight), mask=batch.attn_mask, reduction="none"
-        )
-        # TaggedEvaluator combines these with tag and byte counts in the input layout.
-        spec = partition_spec_of(batch.tokens)
-        if spec is None:
-            spec = P(self._batch_partition, None)
-        return (
-            reshard(losses, spec),
-            reshard(batch.loss_weight.at[:, -1].set(0), spec),
-            reshard(jnp.roll(tokens, -1, axis=-1), spec),
-        )
-
     def compute_next_token_loss(
         self,
         example: LmExample,
         *,
+        batch_axis: str = "batch",
         key=None,
         reduction: Optional[hax.ReductionFunction] = cast(hax.ReductionFunction, hax.mean),
         reduction_axis: Optional[hax.AxisSelection] = None,
@@ -547,27 +521,35 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
     ):
-        mapping = {}
-        tokens = example.tokens.rearrange((..., self.Pos.name))
-        weights = example.loss_weight.broadcast_to(tokens.axes)
-        batch_axes = tuple(axis for axis in tokens.axes if axis.name != self.Pos.name)
-        batch_partition = self._batch_partition
-        if batch_axes and batch_partition is not None:
-            mapping[batch_axes[0].name] = batch_partition
-        token_spec = P(batch_partition, None) if batch_axes else P(None)
-        # Unit-size mesh axes are physically replicated. Canonicalize them before
-        # jnp.roll: its empty slice can otherwise lose those axes and make the
-        # explicit-sharding concatenate reject a single-example microbatch.
-        example = dataclasses.replace(
-            example,
-            tokens=hax.named(reshard(tokens.array, token_spec), tokens.axes).rearrange(example.tokens.axes),
-            loss_weight=hax.named(reshard(weights.array, token_spec), weights.axes),
-        )
-        # The loss's shard_map must agree with explicit array types, independently
-        # of a caller's named-axis compute mapping.
+        spec = P(self._batch_partition, None) if example.tokens.ndim == 2 else P(None)
+        tokens = reshard(example.tokens, spec)
+        weights = reshard(example.loss_weight, spec)
+        if (
+            tokens.ndim == 2
+            and reduction_axis is None
+            and logit_soft_cap is None
+            and reduction in (None, hax.mean, hax.sum)
+        ):
+            loss = self.native.next_token_loss(
+                tokens,
+                weights,
+                mask=example.attn_mask,
+                key=key,
+                logsumexp_weight=logsumexp_weight,
+                loss_dtype=loss_dtype or jnp.float32,
+                reduction="none" if reduction is None else "mean" if reduction is hax.mean else "sum",
+            )
+            if reduction is None:
+                original = partition_spec_of(example.tokens)
+                return reshard(loss, original if original is not None else spec)
+            return loss
+
+        # Named reductions can select individual axes.
+        mapping = {batch_axis: self._batch_partition} if self._batch_partition is not None else {}
         with hax.axis_mapping(mapping):
             return super().compute_next_token_loss(
-                example,
+                dataclasses.replace(example, tokens=tokens, loss_weight=weights),
+                batch_axis=batch_axis,
                 key=key,
                 reduction=reduction,
                 reduction_axis=reduction_axis,

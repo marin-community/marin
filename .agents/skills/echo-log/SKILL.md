@@ -44,11 +44,10 @@ EOF
 
 ## Access
 
-The CLI uses the shared Marin IAP login (`iris login`) or ambient
-service-account credentials. See
-[Echo setup and access](../../../infra/marina/apps/echo/README.md).
+The CLI uses Marina's Cloudflare Access session or a service token.
+See [Echo CLI access](../../../infra/marina/apps/echo/README.md#cli).
 
-If the caller has no credentials or no IAP access, `recent`, `projects`, and
+If the caller lacks credentials or access, `recent`, `projects`, and
 `show` exit 1 with the error, and `add` prints `Work-log entry not written` and
 exits 0. After the first such refusal, do not use the work log again in this
 session. Do not retry, change credentials, or debug access for the work log.
