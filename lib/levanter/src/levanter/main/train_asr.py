@@ -24,6 +24,7 @@ from levanter.data.audio import AudioIODatasetConfig, AudioMixtureDatasetConfig,
 from levanter.models.asr_model import ASRConfig, AudioTextExample
 from levanter.models.whisper import WhisperConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.utils.jax_utils import parameter_count
 
@@ -103,7 +104,7 @@ def main(config: TrainASRConfig):
     # 1. Sets the device mesh
     # 2. Sets the axis mapping (for fsdp)
     # 3. Sets the global metrics tracker
-    with Trainer(config.trainer, optimizer, compute_loss) as trainer:  # type: ignore
+    with Trainer(config.trainer, optimizer, compute_loss, layout=NamedTrainingLayout.from_config(config.trainer)) as trainer:  # type: ignore
         # randomness in jax is tightly controlled by "keys" which are the states of the random number generators
         # this makes deterministic training pretty easy
         seed = config.trainer.seed
@@ -111,12 +112,10 @@ def main(config: TrainASRConfig):
 
         # We have two axis_mappings: one for storing the model and optimizer states, and one for compute
         # This allows Zero-3-style parameter sharding, where we shard the parameters and optimizer state across the mesh
-        compute_axis_mapping = trainer.compute_axis_mapping
-        parameter_axis_mapping = trainer.parameter_axis_mapping
+        compute_axis_mapping = trainer.config.compute_axis_mapping
+        parameter_axis_mapping = trainer.config.parameter_axis_mapping
 
         # some axes we need
-        Batch = config.trainer.TrainBatch
-        EvalBatch = config.trainer.EvalBatch
         Pos = config.model.max_Pos
         KeyPos = config.model.KeyPos
 
@@ -204,9 +203,9 @@ def main(config: TrainASRConfig):
             logprobs = model.compute_loss(example, key=None, reduction=None)
             # roll forward to get the loss for each predicted token
             logprobs = hax.roll(logprobs, 1, Pos)
-            return logprobs.rearrange((EvalBatch, Pos)).array
+            return logprobs.rearrange(("batch", Pos)).array
 
-        train_loader = trainer.data_loader(train_dataset, Batch).iter_from_step(state.step)
+        train_loader = trainer.data_loader(train_dataset).iter_from_step(state.step)
 
         ## OK, actually run training!
         trainer.train(state, train_loader)
