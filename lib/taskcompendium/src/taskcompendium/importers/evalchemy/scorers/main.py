@@ -35,6 +35,10 @@ def score(scorer: str, config: dict[str, Any], response: str, judge: JudgeSpec |
         from .math import grade_minerva_completion
 
         return grade_minerva_completion(config["document"], response)
+    if scorer == "minerva_math_verify":
+        from .math import grade_minerva_math_verify
+
+        return grade_minerva_math_verify(config["document"], response)
     if scorer == "bbh_cot":
         from .choices import grade_bbh_cot
 
