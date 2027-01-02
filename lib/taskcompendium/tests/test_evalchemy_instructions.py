@@ -313,6 +313,8 @@ def multiple_choice_reply(
 
 # Each case id starts with its finding id in the marin-community/marin#10060 audit,
 # https://github.com/XiaoyuanWang111/ifbench-audit/blob/a31c6841dae2632dafda740bd51496843d9e5f38/reports/AUDIT.md,
+# or with I2, the word-level checker row of the marin-community/marin#13183 grader audit,
+# https://github.com/marin-community/marin/issues/13183#issuecomment-7676614550,
 # and each expected verdict follows the instruction text.
 IFBENCH_CASES = {
     "F1-word-indices": (
@@ -405,6 +407,37 @@ IFBENCH_CASES = {
         True,
     ),
     "F43-number-alone-on-a-line": ("format:emoji", {}, "42.\n", False),
+    "F25-contraction": ("format:title_case", {}, "Don't Stop Believing", True),
+    "I2-cannot-and-curly-possessive": ("format:title_case", {}, "Elias\u2019s Dog Cannot Sleep", True),
+    "F25-lowercase-contraction": ("format:title_case", {}, "Please don't Stop", False),
+    "F36-contraction": (
+        "words:keywords_specific_position",
+        {"keyword": "giggle", "n": 1, "m": 4},
+        "I don't like giggle much.",
+        True,
+    ),
+    "I2-possessive-before-keyword": (
+        "words:keywords_specific_position",
+        {"keyword": "giggle", "n": 1, "m": 4},
+        "The building's old giggle echoed.",
+        True,
+    ),
+    "I2-cannot-is-one-word": (
+        "words:keywords_specific_position",
+        {"keyword": "giggle", "n": 1, "m": 4},
+        "We cannot giggle here.",
+        False,
+    ),
+    "I2-contraction-as-first-word": (
+        "words:words_position",
+        {"keyword": "vibrant"},
+        "It's vibrant and vibrant now.",
+        True,
+    ),
+    "I2-spaced-dash-alphabet": ("words:alphabet", {}, "Apples bring cheer \u2014 delightful eating.", True),
+    "I2-spaced-dash-consonants": ("words:consonants", {}, "Strong winds \u2014 storms crash.", True),
+    "I2-spaced-dash-prime-lengths": ("words:prime_lengths", {}, "Prime words \u2014 are in.", True),
+    "F31-bullet-markers": ("words:consonants", {}, "- strong brands\n- thrive", True),
 }
 
 
