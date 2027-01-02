@@ -93,6 +93,7 @@ def train_native_lm(config: TrainNativeLmConfig) -> None:
             num_layers=model.num_layers,
             num_kv_heads=model.num_kv_heads,
             num_heads=model.num_heads,
+            head_dim=model.actual_head_dim,
             seq_len=length,
             vocab_size=model.vocab_size,
             glu=True,
