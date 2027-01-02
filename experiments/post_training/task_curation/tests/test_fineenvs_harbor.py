@@ -17,6 +17,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import (
+    MUSIC_ABCMIDI_SETUP,
     convert_fineproof,
     convert_mimo,
     convert_repo2rlenv_package,
@@ -41,7 +42,8 @@ DECLARED_IDS = frozenset(
         "FineEnvs:repo2rlenv-commit-runtime",
     }
 )
-PERMISSIVE_IDS = DECLARED_IDS - {"FineEnvs:repo2rlenv-cli-gym"}
+EXCEPTED_IDS = {"FineEnvs:repo2rlenv-cli-gym"}
+PERMISSIVE_IDS = DECLARED_IDS - EXCEPTED_IDS
 
 
 def _archive(files: Mapping[str, str]) -> bytes:
@@ -150,6 +152,20 @@ def test_a_mimo_package_without_a_healthcheck_keeps_no_setup_step():
     assert isinstance(task, TaskSpec)
     assert task.environment_requirements.readiness is None
     assert not any("mimo" in command for command in task.environment_requirements.setup_commands)
+
+
+def test_the_music_source_appends_its_setup_to_the_package_setup():
+    convert = _source("fineenvs-mimo-music").config.convert
+    package = mimo_package(healthcheck="bash /opt/mimo/setup.sh")
+    task = convert(_row(package), ConversionContext({}, None))
+    code_task = convert_mimo(_row(package), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec) and isinstance(code_task, TaskSpec)
+    assert task.environment_requirements.setup_commands == (
+        *code_task.environment_requirements.setup_commands,
+        MUSIC_ABCMIDI_SETUP,
+    )
+    assert task.environment_requirements.network is NetworkPolicy.ALLOW
 
 
 def repo2rlenv_package(*, compose: str | None = None) -> dict[str, str]:

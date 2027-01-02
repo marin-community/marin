@@ -16,7 +16,14 @@ For the [Native Llama array APIs](reference/Native-Llama.md), install
 `marin-levanter` without extras. This environment runs the model, `LmDataConfig`, array data loader,
 `Trainer`, `TaggedEvaluator`, Adam optimizer and checkpoint APIs without Haliax.
 Pass the sequence length as an integer to `train_mixture` and `tagged_eval_sets`.
-An integer evaluation batch size selects the JAX array loader. Add the appropriate accelerator
+Tagged and labeled evaluation use an integer `batch_size` and a JAX `NamedSharding`
+for the leading batch dimension, such as `NamedSharding(mesh, PartitionSpec("data"))`.
+
+`Trainer` defaults to explicit JAX sharding even when the `named` extra is installed.
+For models that use named arrays, pass `layout=NamedTrainingLayout.from_config(config)`
+from `levanter.named_training`.
+
+Add the appropriate accelerator
 extra for your platform. For example, use `marin-levanter[gpu]` for the array
 APIs on NVIDIA GPUs or `marin-levanter[gpu,named]` for CLI training.
 
