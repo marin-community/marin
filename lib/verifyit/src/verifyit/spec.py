@@ -53,6 +53,7 @@ class Mode(StrEnum):
     CASCADE = "cascade"
     LITMUS = "litmus"
     CALENDAR = "calendar"
+    COMPILE = "compile"
     SMILES = "smiles"
 
 
@@ -91,6 +92,9 @@ class Compare(StrEnum):
     TOKENS = "tokens"
     FLOAT = "float"
     DECIMAL_LINES = "decimal_lines"
+
+
+DEFAULT_FLOAT_TOLERANCE = 1e-6
 
 
 class ProgramRunner(StrEnum):
@@ -366,7 +370,7 @@ class StdioSpec:
     special_judge: str | None = None
     per_case_timeout: float = 10.0
     min_cases: int = 1
-    float_tolerance: float = 1e-6
+    float_tolerance: float = DEFAULT_FLOAT_TOLERANCE
     workspace: str = DEFAULT_WORKSPACE
     runner: ProgramRunner = ProgramRunner.SHELL
     output: str | None = None
@@ -599,6 +603,25 @@ class CalendarSpec:
 
 
 @dataclass(frozen=True)
+class CompileSpec:
+    """Compile a completion of a fixed scaffold with the grader image's toolchain.
+
+    The program is ``prologue``, the candidate's code and ``epilogue``, so a task that asks the
+    model to fill a hole in a fixed file does not need a per-source compiler. A completion that
+    restates the prologue is accepted. Success is the toolchain accepting the program without a
+    ``sorry`` warning and without an axiom the completion declares; a compiler timeout or an
+    unavailable toolchain is an infrastructure failure, not a wrong answer.
+    """
+
+    language: str
+    prologue: str = ""
+    epilogue: str = ""
+    timeout: float = 90.0
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
 class LitmusSpec:
     """A Nemotron litmus-bench answer contract graded by its source scorer.
 
@@ -636,6 +659,7 @@ Spec = (
     | CascadeSpec
     | LitmusSpec
     | CalendarSpec
+    | CompileSpec
     | SmilesSpec
 )
 
@@ -716,6 +740,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     Mode.CASCADE: ModeDescriptor(CascadeSpec, "grade_cascade"),
     Mode.LITMUS: ModeDescriptor(LitmusSpec, "grade_litmus"),
     Mode.CALENDAR: ModeDescriptor(CalendarSpec, "grade_calendar"),
+    Mode.COMPILE: ModeDescriptor(CompileSpec, "grade_compile"),
     Mode.SMILES: ModeDescriptor(
         SmilesSpec, "grade_smiles", CandidateEntrypoints("validate_smiles", "grade_smiles_candidate")
     ),

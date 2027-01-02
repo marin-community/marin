@@ -70,6 +70,7 @@ def coerce_scalar(value: Any, target_type: str | list[str]) -> Any:
     """
     if isinstance(target_type, list):
         if (value is None or value == "") and "null" in target_type:
+
             return None
         for member in target_type:
             if member == "null":

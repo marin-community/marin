@@ -53,7 +53,10 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import accepted_submission_types, submission_compatibility
+from taskcompendium.submission import (
+    accepted_submission_types,
+    submission_compatibility,
+)
 
 ANSWER_FILE = "/app/answer.txt"
 GRADING_ENVIRONMENT = EnvironmentRequirements(
