@@ -27,6 +27,64 @@ returns `NormalizedTask` when it records changes to the source (for example a
 prompt rewrite), and `ImportRejection` with a stable reason code for rows it
 cannot convert.
 
+## Targeted repairs
+
+A targeted repair detects a named defect in a pinned input and verifies one
+candidate against that same contract. A repair callable does not publish a
+release or change a source pin. A bulk backfill consumes these callables
+separately, with its own execution, staging, and publishing policy.
+
+| Repair and defect | Supported input | Detector / callable | Verification |
+| --- | --- | --- | --- |
+| `pytest.missing-submission-import`: an empty pytest submission cannot import an expected deliverable | Pinned TaskSpecs, forced-empty grades, and private reviewed controls as needed | [`detect_pytest_missing_submission_import`](pytest_missing_submission_import.py) / [`run_pytest_missing_import_repair`](pytest_missing_submission_import_job.py) | Reproduce the original import failure; replay empty = 0 and known-correct = 1 in the declared grader environment. |
+
+Use [repair records](repair_records.py) for a finding and an audit receipt:
+repair ID/version, defect, pinned source, input digest, outcome, and verified
+output digest. Keep artifacts with private submissions separate from receipts.
+For a second repair, run its detector on the first repair's verified output;
+never reuse a finding for a row whose input digest changed. Add new repairs to
+this table by defect and link to the detector and repair callable.
+
+### Missing pytest submission imports
+
+[`run_pytest_missing_import_repair`](pytest_missing_submission_import_job.py) takes a pinned canonical TaskSpec
+Parquet and saved forced-empty verifier results (`task_id`, `status`, `error`
+JSONL). It reclassifies the evidence against the source TaskSpec. It can add a
+missing package declaration or replace a verifier's `solution` import with a
+reviewed prompt-owned module. It does not guess dependencies or act on
+unattributed errors.
+
+Python callers await `run_pytest_missing_import_repair` with their staged inputs and an
+optional, already-entered `ShellboxContext`. The caller owns the context and
+chooses how to trigger the job. A caller that already has decoded tasks and
+empty grades can iterate `repair_missing_import_rows` to get audit records and verified
+replacements without writing Parquet. Both paths use the same detection and
+verification logic.
+
+For a manual run, the CLI reads the review and deployment configuration and
+calls the same job:
+
+```bash
+uv run --package marin-taskcompendium --extra pipeline python -m \
+  taskcompendium.pipeline.pytest_missing_submission_import_job \
+  --source URI --source-sha256 SHA256 --cases empty-controls.jsonl \
+  --review reviewed-controls.json --output NEW_DIRECTORY
+```
+
+The optional review file is a JSON object keyed by task ID. Each entry may
+supply `replacement_module` for a test import mismatch and `correct_files`, a
+map from `/app` paths to base64-encoded conforming submission files. Keep
+correct controls private. Without `--deployment SHELLBOX_JSON`, the job only
+plans candidates. With a deployment it replays the original and patched
+verifiers in their declared environments. A candidate enters
+`verified-tasks.parquet` only if the original failure reproduces and the
+patched grader scores an empty submission zero and the known-correct
+submission one. `repair-audit.jsonl` records each disposition; completed
+attempts on recognized findings include a shared `RepairReceipt`. Planned rows
+and rows waiting on a control have no receipt. Input and output digests cover
+the canonical TaskSpec JSON. The Parquet contains only verified replacements.
+Nothing publishes or repins the input.
+
 ## Conversion without a recipe
 
 Caller-owned ingestion supplies decoded `RawRow` values and source provenance to
