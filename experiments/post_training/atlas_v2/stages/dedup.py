@@ -4,7 +4,6 @@
 """Stage 4: dedup (within-source dedup via taskcompendium.pipeline.fingerprints and static metadata)."""
 
 import hashlib
-import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -29,7 +28,7 @@ from taskcompendium.models import (
     grades_with_judge,
 )
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
-from taskcompendium.pipeline.fingerprints import deduplication_key
+from taskcompendium.pipeline.fingerprints import exact_task_digest, normalized_prompt_text
 from taskcompendium.task_key import parse_task_key
 
 from experiments.post_training.atlas_v2.db import AtlasDb, commit_stage_exclusion
@@ -51,8 +50,12 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 DEDUP_LEASE_TTL = 600
-DEFAULT_DEDUP_VERSION = "v2"
-_WHITESPACE_RE = re.compile(r"\s+")
+DEFAULT_DEDUP_VERSION = "v3"
+"""``v3`` identifies the exact-duplicate identity: the whole canonical task rather than
+taskcompendium's prompt-and-environment grouping key. It is part of the immutable output prefix, so
+the bump rebuilds every source instead of colliding with the ``v2`` artifacts."""
+DEDUP_BASIS_EMBEDDED_SPEC = "taskcompendium_spec"
+DEDUP_BASIS_ATLAS_ROW = "atlas_row"
 _MINHASH_NUM_BANDS = 16
 VALID_SHARED_VS_SEPARATE_GRADER: frozenset[str] = frozenset({"separate", "shared", "none"})
 VALID_DEDUP_GRADER_TYPES: frozenset[str] = frozenset({*(g.value for g in GraderType), "mixed"})
@@ -74,11 +77,9 @@ class DedupOutput:
     unique_tasks: list[TaskSpec]
     fingerprints: list[TaskFingerprint]
     duplicate_count: int
+    duplicate_groups: int
+    identity_basis_counts: dict[str, int]
     metadata: StaticAtlasMetadata
-
-
-def normalize_prompt(prompt: str) -> str:
-    return _WHITESPACE_RE.sub(" ", prompt.strip().lower())
 
 
 def compute_minhash_signature(normalized_prompt: str, num_hashes: int = _MINHASH_NUM_BANDS) -> list[int]:
@@ -149,12 +150,29 @@ def _to_taskcompendium_spec(task: TaskSpec) -> TaskCompendiumSpec:
     return TaskCompendiumSpec(
         id=task.task_id,
         source=Source(dataset="atlas_v2", revision="0" * 40, row=task.task_id, importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=normalize_prompt(task.prompt)),)),
+        context=ConversationInput(events=(TextMessage(role="user", content=normalized_prompt_text(task.prompt)),)),
         grader=NoGrader(reason="atlas_v2_dedup_projection"),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
     )
+
+
+def _exact_task_key(task: TaskSpec) -> tuple[str, str]:
+    """Return the exact-duplicate identity of one task and the basis it was computed from.
+
+    The identity is the whole canonical task, not a prompt or a grouping key: two rows collapse
+    only when prompt, grader, environment, resources, and every other semantic field agree. Only
+    import identity is left out (``task_id`` and the ``taskcompendium_spec`` ``id``/``source``), and
+    the prompt text is normalized first so formatting-only variants still collapse. Two tasks that
+    share a template prompt but differ in grader, files, or per-instance data both survive.
+    """
+    embedded = task.grader_config.get(TASKCOMPENDIUM_SPEC_KEY)
+    if isinstance(embedded, dict):
+        return exact_task_digest(TaskCompendiumSpec.model_validate(embedded)), DEDUP_BASIS_EMBEDDED_SPEC
+    row = {key: value for key, value in task.to_row().items() if key not in ("task_id", "task_json")}
+    row["prompt"] = normalized_prompt_text(task.prompt)
+    return sha256_json(row), DEDUP_BASIS_ATLAS_ROW
 
 
 def qc_drop_task_digest(task: TaskSpec) -> str:
@@ -201,21 +219,28 @@ def _recorded_qc_drops(receipts: list[StageReceipt], store: ObjectStore) -> set[
 
 
 def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
-    """Deduplicate tasks via taskcompendium.pipeline.fingerprints, build fingerprints, and derive static metadata."""
+    """Collapse exact-duplicate tasks, build prompt fingerprints, and derive static metadata.
+
+    Two tasks collapse only when their whole canonical task agrees; a repeated template prompt
+    with per-instance data, a different grader, or different files keeps both rows.
+    """
     seen_keys: set[str] = set()
     unique_tasks: list[TaskSpec] = []
     fingerprints: list[TaskFingerprint] = []
     duplicate_count = 0
+    duplicate_groups: set[str] = set()
+    basis_counts: Counter[str] = Counter()
 
     for task in tasks:
-        tc_spec = _to_taskcompendium_spec(task)
-        dedup_key = deduplication_key(tc_spec)
+        dedup_key, basis = _exact_task_key(task)
+        basis_counts[basis] += 1
         if dedup_key in seen_keys:
             duplicate_count += 1
+            duplicate_groups.add(dedup_key)
             continue
         seen_keys.add(dedup_key)
         unique_tasks.append(task)
-        norm = normalize_prompt(task.prompt)
+        norm = normalized_prompt_text(task.prompt)
         fingerprints.append(
             TaskFingerprint(
                 task_id=task.task_id,
@@ -228,6 +253,8 @@ def dedup_fingerprint_and_tag(tasks: list[TaskSpec]) -> DedupOutput:
         unique_tasks=unique_tasks,
         fingerprints=fingerprints,
         duplicate_count=duplicate_count,
+        duplicate_groups=len(duplicate_groups),
+        identity_basis_counts=dict(sorted(basis_counts.items())),
         metadata=derive_static_metadata(unique_tasks),
     )
 
@@ -382,6 +409,10 @@ def dedup_output_ref(
         "input_tasks": input_tasks,
         "unique_tasks": len(dedup_out.unique_tasks),
         "within_source_duplicates": dedup_out.duplicate_count,
+        "exact_duplicate_tasks": dedup_out.duplicate_count,
+        "exact_duplicate_groups": dedup_out.duplicate_groups,
+        "dedup_identity": "full_task_spec",
+        "dedup_identity_basis_counts": dedup_out.identity_basis_counts,
         "shape_tags": dedup_out.metadata.shape_tags,
         "requires_image": dedup_out.metadata.requires_image,
         "grader_type": dedup_out.metadata.grader_type,
