@@ -159,6 +159,8 @@ class ModelTurn:
     """The response as plain text. A harness that reads tags in the text, not tool calls, uses it."""
     metadata: dict[str, Any] = field(default_factory=dict)
     """Extra data from the transport, such as top-k log probabilities. The engine passes it on unread."""
+    chat_template_arguments: dict[str, Any] | None = None
+    """The chat template arguments this turn's request carried, when it rendered a template."""
     usage: TokenUsage | None = None
     """Token counts that the transport reports. The token budget counts them instead of the token IDs."""
     reasoning_violation: ReasoningViolation | None = None

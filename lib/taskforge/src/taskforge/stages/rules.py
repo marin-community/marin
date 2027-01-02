@@ -4,10 +4,9 @@
 
 """Review complete evidence before accepting or requesting author repair."""
 
-import math
 from collections import Counter
 
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import scored_passed
 
 from taskforge.model.review import (
     Accept,
@@ -29,15 +28,6 @@ from taskforge.model.workpiece import Workpiece
 from taskforge.stages.classify import CAUSE_DECISIONS
 
 NO_CONTROLS = "The task has no controls: add controls that test its grader"
-
-
-def passed(grade: GradeResult) -> bool:
-    if grade.status is Outcome.SUBMISSION_FAILURE:
-        return False
-    if grade.passed is not None:
-        return grade.passed
-    reward, score_max = grade.reward or 0.0, grade.score_max
-    return reward >= score_max or math.isclose(reward, score_max, rel_tol=1e-9, abs_tol=1e-9)
 
 
 def exhausted_notes(result: ValidationResult) -> tuple[str, ...]:
@@ -123,7 +113,7 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
     )
     solved = sum(
-        passed(trial.grade)
+        scored_passed(trial.grade)
         for trial in result.solver
         if trial.grade is not None and trial.cause is not Cause.GENERATION_LIMIT
     )
