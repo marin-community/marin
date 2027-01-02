@@ -1686,11 +1686,12 @@ def test_snowball_engine_capture_preserves_samples_and_predictor_routes(expert_a
             max_prefill_size=12,
         )
         prompt = [2, 7, 4, 9, 6]
+        pending_prompt = [18, 7, 3, 5, 12]
         params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4))
         # The first request reserves all six KV pages while leaving two slots free.
         requests = [
             Request(prompt, request_id=10, decode_params=params, n_generations=2),
-            Request(prompt, request_id=11, decode_params=params, n_generations=1),
+            Request(pending_prompt, request_id=11, decode_params=params, n_generations=1),
         ]
         capture_engine = InferenceEngine.from_model_with_config(
             model, tokenizer=None, config=replace(config, enable_return_routed_experts=True)
@@ -1702,9 +1703,10 @@ def test_snowball_engine_capture_preserves_samples_and_predictor_routes(expert_a
         assert captured.routed_experts is not None
         assert captured.tokens == plain.tokens
         np.testing.assert_allclose(captured.logprobs, plain.logprobs, atol=1e-5, rtol=0)
-        for generated, routes in zip(captured.tokens, captured.routed_experts, strict=True):
+        choice_prompts = [prompt, prompt, pending_prompt]
+        for prefix, generated, routes in zip(choice_prompts, captured.tokens, captured.routed_experts, strict=True):
             # Give the full forward one sequence per expert shard.
-            tokens = hax.named(jnp.asarray([prompt + generated] * expert_axis_size), ("batch", "position"))
+            tokens = hax.named(jnp.asarray([prefix + generated] * expert_axis_size), ("batch", "position"))
             num_predictors = tokens.axis_size("position") - 1
             _, expected_routes = model.activations_with_routes(tokens)
             np.testing.assert_array_equal(routes.valid, [True] * num_predictors + [False])
