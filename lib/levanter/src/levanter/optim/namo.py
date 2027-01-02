@@ -56,14 +56,14 @@ import haliax
 from haliax.nn import Linear
 
 from levanter.optim.config import OptimizerConfig
+from levanter.optim.muon import CoefficientType
 from levanter.optim.util import (
-    CoefficientType,
     flatten_linear_layers,
     label_linear_like_module,
     unflatten_linear_layers,
     zeropower_via_newtonschulz5,
 )
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 
 
 PyTree: TypeAlias = Any

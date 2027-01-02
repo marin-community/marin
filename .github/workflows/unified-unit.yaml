@@ -107,6 +107,22 @@ jobs:
         if: matrix.setup == 'rust'
         run: python3 scripts/rust_mode.py dev
 
+      - name: Train and resume Grug without Haliax
+        if: matrix.label == 'marin' || startsWith(matrix.label, 'marin 1/')
+        env:
+          JAX_NUM_CPU_DEVICES: "2"
+        run: |
+          uv sync --package marin-core --no-dev --locked
+          uv run --no-sync python -m experiments.grug.check_array_training
+
+      - name: Exercise Native Llama without Haliax
+        if: matrix.label == 'levanter' || startsWith(matrix.label, 'levanter 1/')
+        env:
+          JAX_NUM_CPU_DEVICES: "2"
+        run: |
+          uv sync --package marin-levanter --no-dev --locked
+          uv run --no-sync python lib/levanter/scripts/check_native_llama.py
+
       - env:
           # A job-local JAX compilation cache lets xdist workers and tests reuse each
           # other's compiled programs. Entries are keyed by host CPU type, which varies
@@ -368,7 +384,8 @@ jobs:
         run: >-
           uv run --package marin-rolloutengine --frozen --group test pytest
           -c lib/rolloutengine/pyproject.toml lib/rolloutengine/tests
-          lib/shellbox/tests/test_docker_machine.py lib/shellbox/tests/test_daytona_machine.py lib/shellbox/tests/test_daytona_process.py -q
+          lib/shellbox/tests/test_docker_machine.py lib/shellbox/tests/test_daytona_machine.py
+          lib/shellbox/tests/test_daytona_process.py lib/shellbox/tests/test_daytona_inventory.py -q
 
       - name: Test Docker and Daytona guest execution
         # Pull through Google's Docker Hub mirror: unauthenticated Docker Hub pulls from

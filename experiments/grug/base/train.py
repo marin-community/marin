@@ -15,8 +15,6 @@ import levanter.callbacks as callbacks
 import levanter.tracker
 import optax
 from fray.cluster import ResourceConfig
-from haliax import Axis
-from haliax.partitioning import set_mesh
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.tree_util import register_dataclass
@@ -33,11 +31,11 @@ from levanter.analysis.backward_flow import (
 )
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.eval import TaggedEvaluator, cb_tagged_evaluate
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.optim.config import AdamConfig, OptimizerConfig
@@ -109,25 +107,22 @@ def build_train_dataset(
     max_seq_len: int,
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
-) -> MixtureDataset[GrugLmExample]:
-    return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
+) -> MixtureDataset[LmExample]:
+    return data_config.train_mixture(max_seq_len, batch_schedule, key=key)
 
 
 def build_train_loader(
-    dataset: AsyncDataset[GrugLmExample],
+    dataset: AsyncDataset[LmExample],
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
     batch_pspec: P = P(("replica_dcn", "data")),
-) -> DataLoader[GrugLmExample]:
-    # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
+) -> ArrayDataLoader[LmExample]:
     axis_resource = batch_pspec[0]
-    return DataLoader(
+    return ArrayDataLoader(
         dataset,
         batch_schedule.schedule,
-        mesh=mesh,
-        axis_resources={"__BATCH__": axis_resource},
-        batch_axis_name="__BATCH__",
+        batch_sharding=NamedSharding(mesh, P(axis_resource)),
         allow_nondivisible_batch_size=False,
     )
 
@@ -138,9 +133,8 @@ def build_tagged_evaluator(
     max_seq_len: int,
     mesh: Mesh,
     eval_cfg: GrugEvalConfig,
-) -> TaggedEvaluator[GrugLmExample, Transformer] | None:
-    pos = Axis("position", max_seq_len)
-    tagged_eval_sets = data_config.raw_tagged_eval_sets(pos)
+) -> TaggedEvaluator[LmExample, Transformer] | None:
+    tagged_eval_sets = data_config.tagged_eval_sets(max_seq_len)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None
@@ -152,10 +146,9 @@ def build_tagged_evaluator(
     tokenizer = data_config.the_tokenizer if eval_cfg.compute_bpb else None
     batch_axis_resource = eval_cfg.eval_batch_pspec[0]
     eval_axis_mapping = {"batch": batch_axis_resource}
-    eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(batch_axis_resource, None))
 
-    def eval_loss_fn(model: Transformer, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
+    def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
         per_pos_loss = model.next_token_loss(
             batch.tokens,
             loss_weight=None,
@@ -169,7 +162,7 @@ def build_tagged_evaluator(
         return per_pos_loss, per_pos_weight, per_pos_token_id
 
     return TaggedEvaluator(
-        EvalBatch=eval_batch,
+        EvalBatch=eval_cfg.eval_batch_size,
         tagged_eval_sets=tagged_eval_sets,
         loss_fn=eval_loss_fn,
         tokenizer=tokenizer,
@@ -226,7 +219,7 @@ def _make_mixture_stage_callback(train_dataset: MixtureDataset, batch_schedule: 
 def _build_backward_flow_graph(
     *,
     params: Transformer,
-    batch: GrugLmExample,
+    batch: LmExample,
     mp: jmp.Policy,
     z_loss_weight: float,
 ) -> BackwardFlowGraph:
@@ -432,7 +425,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
     # Keep the mesh compact so P(("replica_dcn", "data")) spans slices directly.
     mesh = compact_grug_mesh()
     checkpointer = trainer.checkpointer.create(run_id)
-    with set_mesh(mesh), TrainingDashboard(config, checkpointer.request_checkpoint, run_id):
+    with jax.set_mesh(mesh), TrainingDashboard(config, checkpointer.request_checkpoint, run_id):
         batch_schedule = trainer.batch_schedule
 
         train_dataset = build_train_dataset(

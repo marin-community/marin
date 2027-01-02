@@ -135,16 +135,22 @@ def test_accumulate_fp8_gradients_preserves_largest_amax_and_scale():
 
 @pytest.mark.timeout(120)
 @pytest.mark.multidevice
-def test_microbatch_explicit_batch_and_context_sharding_matches_full_batch():
+@pytest.mark.parametrize("raw_inputs", [False, True])
+def test_microbatch_explicit_batch_and_context_sharding_matches_full_batch(raw_inputs):
     with use_test_devices(4) as devices:
-        mesh = Mesh(np.asarray(devices).reshape(2, 2), ("data", "context"), axis_types=(AxisType.Explicit,) * 2)
+        mesh = Mesh(np.asarray(devices).reshape(2, 2), ("replica", "context"), axis_types=(AxisType.Explicit,) * 2)
         Batch, Pos = hax.Axis("batch", 8), hax.Axis("position", 8)
-        mapping = {"batch": "data", "position": "context"}
+        mapping = {"batch": "replica", "position": "context"}
         with jax.set_mesh(mesh), hax.axis_mapping(mapping):
             inputs = hax.shard(hax.named(jnp.arange(64, dtype=jnp.float32).reshape(8, 8) / 64, (Batch, Pos)))
             weight = hax.shard(hax.named(jnp.arange(8, dtype=jnp.float32) / 8, Pos))
 
+            if raw_inputs:
+                inputs = inputs.array
+
             def objective(w, x):
+                if raw_inputs:
+                    x = hax.named(x, (Batch.resize(x.shape[0]), Pos))
                 return hax.mean(hax.square(w * x)).scalar(), LossAux({})
 
             gradient = eqx.filter_value_and_grad(objective, has_aux=True)

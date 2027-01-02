@@ -3,11 +3,16 @@
 
 """Answer formats extract submissions and shape model-visible requests without revealing the answer."""
 
+import json
+
 import pytest
+from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
+    RUBRIC_LABELS,
     EmptyOutputPolicy,
     ExactSpec,
     FunctionCall,
+    JudgeSpec,
     NumericSpec,
     PredictedActionSpec,
     StructuredExactSpec,
@@ -15,7 +20,7 @@ from verifyit.spec import (
 
 from taskcompendium.ejection import enable_ejection, mark_unsolvable
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading import answer_submission, grade_answer
+from taskcompendium.grading import answer_submission, grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     ActionSubmission,
@@ -26,6 +31,7 @@ from taskcompendium.models import (
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
+    ConversationTranscript,
     EnvironmentRequirements,
     FinalAction,
     FunctionDefinition,
@@ -37,9 +43,11 @@ from taskcompendium.models import (
     StatedFormat,
     TaskSpec,
     TextMessage,
+    TextSubmission,
+    ToolCallArgument,
     ToolResult,
 )
-from taskcompendium.submission import chat_request, render_instruction, submission_compatibility
+from taskcompendium.submission import chat_request, render_instruction, submission_compatibility, submission_instruction
 
 
 def _revised(task: TaskSpec, **update) -> TaskSpec:
@@ -424,6 +432,64 @@ def test_unsupported_runtime_does_not_become_unsolvable(specification):
         chat_request(enable_ejection(task))
 
 
+def _tool_argument_call(answer: str, name: str = "submit_final_result", field: str = "final_result"):
+    return AssistantToolCalls(calls=(ConversationToolCall(call_id="call-submit", name=name, arguments={field: answer}),))
+
+
+@pytest.mark.parametrize(
+    "response,status,reward",
+    [
+        (_tool_argument_call("12"), Outcome.GRADED, 1.0),
+        (_tool_argument_call("13"), Outcome.GRADED, 0.0),
+        (_tool_argument_call("12", name="lookup"), Outcome.SUBMISSION_FAILURE, 0.0),
+        (_tool_argument_call("12", field="answer"), Outcome.SUBMISSION_FAILURE, 0.0),
+        (_reply("12"), Outcome.SUBMISSION_FAILURE, 0.0),
+    ],
+)
+def test_tool_call_argument_grades_its_named_tool_argument(specification, response, status, reward):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ToolCallArgument(tool_name="submit_final_result", argument_name="final_result"),
+        final_tools=(
+            FunctionDefinition(
+                name="submit_final_result",
+                parameters={"type": "object", "properties": {"final_result": {"type": "string"}}},
+            ),
+        ),
+        grader=verifyit_package(ExactSpec(expected=("12",))).grader,
+    )
+    result = grade_answer(task, _attempt(task, response))
+    assert (result.status, result.reward) == (status, reward)
+
+
+def test_tool_call_argument_leaves_the_source_submission_tool_alone(specification):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ToolCallArgument(tool_name="submit_final_result", argument_name="final_result"),
+        final_tools=(FunctionDefinition(name="submit_final_result", parameters={"type": "object"}),),
+        grader=verifyit_package(ExactSpec(expected=("12",))).grader,
+    )
+    request = chat_request(task)
+    assert [tool["function"]["name"] for tool in request["tools"]] == ["submit_final_result"]
+    assert request.get("tool_choice") is None
+    assert "submit_answer" not in render_instruction(task)
+    assert "12" not in render_instruction(task)
+
+
+def test_tool_call_argument_round_trips_through_the_schema(specification):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ToolCallArgument(tool_name="submit_final_result", argument_name="final_result"),
+        final_tools=(FunctionDefinition(name="submit_final_result", parameters={"type": "object"}),),
+    )
+    restored = TaskSpec.model_validate_json(task.model_dump_json())
+    assert restored == task
+    assert restored.schema_version == task.schema_version
+
+
 def test_continuation_after_ejection_cannot_use_gradeable_empty_answer(specification):
     task = enable_ejection(
         _revised(
@@ -446,3 +512,103 @@ def test_continuation_after_ejection_cannot_use_gradeable_empty_answer(specifica
     )
     result = grade_answer(task, attempt)
     assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+
+
+TRANSCRIPT_REFERENCE = "<policy>\nSubscription support policy\n</policy>"
+
+
+def _transcript_grader():
+    return verifyit_package(
+        JudgeSpec(
+            references=(TRANSCRIPT_REFERENCE,),
+            rubric=RUBRIC_LABELS,
+            prompt_template="Scene:\n{reference}\n\nSteps:\n{candidate}",
+            label_scores={"true": 1.0, "false": 0.0},
+            label_scan="json",
+            label_field="representative_success",
+            response_format={"type": "json_object"},
+            model="fixture-judge",
+        )
+    ).grader
+
+
+def _transcript_task(specification):
+    return _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=ConversationTranscript(),
+        grader=_transcript_grader(),
+    )
+
+
+def _transcript_messages():
+    return [
+        {"role": "user", "content": "What is 7 + 5?"},
+        {"role": "assistant", "content": "Let me look that up."},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-lookup",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"query":"плюс"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-lookup", "content": "Found the sum."},
+        {"role": "assistant", "content": "The sum is 12."},
+    ]
+
+
+def _transcript_attempt(task):
+    return GradingAttempt(
+        ConversationTrace(
+            events=(
+                *task.context.events,
+                _reply("Let me look that up."),
+                AssistantToolCalls(
+                    calls=(ConversationToolCall(call_id="call-lookup", name="lookup", arguments={"query": "плюс"}),)
+                ),
+                ToolResult(call_id="call-lookup", content="Found the sum."),
+                _reply("The sum is 12."),
+            )
+        )
+    )
+
+
+def test_conversation_transcript_submits_the_whole_interaction_as_json_messages(specification):
+    task = _transcript_task(specification)
+    submission = answer_submission(task, _transcript_attempt(task))
+    assert isinstance(submission, TextSubmission)
+    assert json.loads(submission.value) == _transcript_messages()
+    # Judges read the transcript as text, so non-ASCII content stays readable instead of escaping.
+    assert "плюс" in submission.value
+
+
+@pytest.mark.parametrize(
+    "verdict,reward",
+    [({"representative_success": True}, 1.0), ({"representative_success": False}, 0.0)],
+)
+def test_conversation_transcript_judges_the_whole_interaction(judge_server, specification, verdict, reward):
+    judge_server.reply = json.dumps(verdict)
+    task = _transcript_task(specification)
+    connection = JudgeConnection(f"http://127.0.0.1:{judge_server.server_port}/v1", "secret")
+    result = grade_remote_judge_answer(task, _transcript_attempt(task), connection)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+    [request] = judge_server.requests
+    scene, steps = request["messages"][-1]["content"].split("\n\nSteps:\n")
+    assert scene.endswith(TRANSCRIPT_REFERENCE)
+    assert json.loads(steps) == _transcript_messages()
+
+
+def test_conversation_transcript_appends_no_answer_instruction(specification):
+    task = _transcript_task(specification)
+    assert submission_instruction(task.answer_format) == ""
+    assert chat_request(task) == {"messages": [{"role": "user", "content": "What is 7 + 5?"}]}
+    assert render_instruction(task) == "User:\nWhat is 7 + 5?\n"
+
+
+def test_conversation_transcript_cannot_carry_a_json_answer(specification):
+    with pytest.raises(ValueError, match="cannot carry a json answer"):
+        _revised(specification, answer_type=AnswerType.JSON, answer_format=ConversationTranscript())

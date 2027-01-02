@@ -30,11 +30,11 @@ from experiments.sft.launcher import (
     DatasetSpec,
     HFModel,
     ModelSource,
-    PreparedData,
     SFTPreset,
     SFTSpec,
     main,
 )
+from experiments.sft.prepared_data import PreparedData
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
 HF_REVISION = "058ecaf27b9e4f37219df221a51e7d490d58ec3d"

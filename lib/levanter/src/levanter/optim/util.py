@@ -3,24 +3,23 @@
 
 import dataclasses
 import functools
-from typing import Any, Callable, Literal, TypeVar
+from typing import Any, Callable, TypeVar
 
 import chex
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import optax.tree_utils
 from jax.sharding import PartitionSpec
 from jaxtyping import PyTree
-from optax import GradientTransformation, GradientTransformationExtraArgs
+from optax import GradientTransformation
 from optax._src.base import init_empty_state
 
 import haliax as hax
 from haliax.nn import Linear
 
-from levanter.models.linear import has_linear_like_marker
-import levanter.tracker
 from levanter.layers.stacked import ArrayStacked, layer_in_axes
+from levanter.models.linear import has_linear_like_marker
+from levanter.optim.muon import NEWTON_SCHULZ_COEFFICIENTS, CoefficientType
 
 
 T = TypeVar("T")
@@ -68,22 +67,6 @@ def label_linear_like_module(module: Any, *, weight_label: str, bias_label: str)
     if not dataclasses.is_dataclass(module):
         raise TypeError(f"Expected a dataclass module for mask labeling, got {type(module)}")
     return dataclasses.replace(module, weight=weight_label, bias=masked_bias)
-
-
-def log_norm_passthrough(desc: str) -> GradientTransformation:
-    """
-    Creates a gradient transformation that logs the L2 norm of the updates
-    and returns the updates unchanged.
-    """
-
-    def init_fn(params):
-        return None
-
-    def update_fn(updates, state, params, **extra_args):
-        levanter.tracker.jit_log({desc: optax.tree_utils.tree_l2_norm(updates)})
-        return updates, None
-
-    return GradientTransformationExtraArgs(init_fn, update_fn)
 
 
 def scan_aware_clip_by_block_rms(threshold: float) -> GradientTransformation:
@@ -234,38 +217,6 @@ def map_flattened_linear_layers(
     # params = eqx.combine(masked_nodes, flattened_linear, is_leaf=is_leaf)
 
     return unflatten_linear_layers(params, flattened_linear)
-
-
-# Newton-Schulz coefficient options for zeropower iteration
-CoefficientType = Literal["simple", "quintic", "polar_express", "aol"]
-
-# Coefficient sets from https://github.com/NVIDIA-NeMo/Emerging-Optimizers
-NEWTON_SCHULZ_COEFFICIENTS = {
-    "simple": [(3.4445, -4.7750, 2.0315)],
-    "quintic": [
-        (4.0848, -6.8946, 2.9270),
-        (3.9505, -6.3029, 2.6377),
-        (3.7418, -5.5913, 2.3037),
-        (2.8769, -3.1427, 1.2046),
-        (2.8366, -3.0525, 1.2012),
-    ],
-    "polar_express": [
-        (8.2051, -22.9019, 16.4607),
-        (4.0664, -2.8612, 0.5184),
-        (3.9096, -2.8234, 0.5250),
-        (3.2856, -2.4153, 0.4853),
-        (2.2779, -1.6198, 0.3985),
-        (1.8726, -1.2307, 0.3585),
-        (1.8564, -1.2132, 0.3568),
-        (1.8750, -1.2500, 0.3750),
-    ],
-    "aol": [
-        (4.0098, -7.0585, 2.4635),
-        (3.4585, -5.5479, 2.5959),
-        (2.7573, -3.2939, 1.4254),
-        (2.7215, -3.0494, 1.3169),
-    ],
-}
 
 
 def zeropower_via_newtonschulz5(X, steps: int = 5, eps: float = 1e-7, coefficient_type: CoefficientType = "quintic"):

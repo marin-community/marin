@@ -17,6 +17,7 @@ from haliax.partitioning import ResourceAxis
 from levanter.data.dataset import AsyncDataset, ListAsyncDataset
 from levanter.data.loader import DataLoader, check_sharded_consistency
 from levanter.data.mixture import MixtureDataset
+from levanter.data.text.examples import LmExample
 from levanter.schedule import ScheduleStep
 
 from levanter.testing.helpers import skip_if_not_enough_devices, use_test_mesh
@@ -58,6 +59,40 @@ def test_local_batched_data_loading_model_axis_1():
         batches = list(loader)
         for batch in batches:
             check_sharded_consistency(batch, check_disjoint_indices_are_different=True)
+
+
+@skip_if_not_enough_devices(2)
+def test_prefetch_keeps_batch_and_feature_sharding_for_mixed_examples():
+    width = Axis("width", 4)
+    rows = np.arange(4 * len(jax.devices()), dtype=np.int32).reshape(-1, 4)
+    dataset = ListAsyncDataset([(row, haliax.named(row, width)) for row in rows])
+    with use_test_mesh(tensor_parallelism=2) as mesh, haliax.axis_mapping({"batch": "data", "width": "model"}):
+        loader = DataLoader(dataset, len(rows), mesh=mesh, max_buffered_batches=2)
+        ((raw, named),) = loader
+
+    np.testing.assert_array_equal(raw, rows)
+    np.testing.assert_array_equal(named.array, rows)
+    assert named.axes == (Axis("batch", len(rows)), width)
+    assert raw.addressable_shards[0].data.shape == (2, 4)
+    assert named.array.addressable_shards[0].data.shape == (2, 2)
+
+
+@pytest.mark.multidevice
+@skip_if_not_enough_devices(2)
+def test_loader_shards_packed_lm_examples_by_position():
+    rows = np.arange(4 * len(jax.devices()), dtype=np.int32).reshape(-1, 4)
+    segments = np.array([0, 0, 1, 1], dtype=np.int32)
+    dataset = ListAsyncDataset([LmExample.causal(row, segment_ids=segments) for row in rows])
+    with use_test_mesh(tensor_parallelism=2) as mesh:
+        loader = DataLoader(dataset, len(rows), mesh=mesh, axis_resources={"batch": "data", "position": "model"})
+        (batch,) = loader
+
+    np.testing.assert_array_equal(batch.tokens, rows)
+    query, key = batch.attn_mask.segment_ids
+    np.testing.assert_array_equal(query, np.broadcast_to(segments, rows.shape))
+    for array in (batch.tokens, batch.loss_weight, query):
+        assert array.addressable_shards[0].data.shape == (2, 2)
+    assert key.addressable_shards[0].data.shape == (2, 4)
 
 
 def test_loader_rejects_empty_finite_dataset():

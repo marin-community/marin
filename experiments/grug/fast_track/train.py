@@ -21,8 +21,6 @@ import levanter.tracker
 import numpy as np
 import optax
 from fray.cluster import ResourceConfig
-from haliax import Axis
-from haliax.partitioning import set_mesh
 from jax._src import config as jax_config
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
@@ -30,11 +28,11 @@ from jax.tree_util import register_dataclass
 from jaxtyping import PRNGKeyArray
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.eval import TaggedEvaluator, cb_tagged_evaluate, eval_model
 from levanter.grug.grug_moe import MoeImplementation
 from levanter.grug.sharding import compact_grug_mesh
@@ -199,8 +197,8 @@ def build_train_dataset(
     max_seq_len: int,
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
-) -> MixtureDataset[GrugLmExample]:
-    return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
+) -> MixtureDataset[LmExample]:
+    return data_config.train_mixture(max_seq_len, batch_schedule, key=key)
 
 
 _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
@@ -210,22 +208,19 @@ _TRAIN_LOADER_FETCH_BATCH_SIZE = 4
 
 
 def build_train_loader(
-    dataset: AsyncDataset[GrugLmExample],
+    dataset: AsyncDataset[LmExample],
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
-) -> DataLoader[GrugLmExample]:
-    # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
+) -> ArrayDataLoader[LmExample]:
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
-    return DataLoader(
+    return ArrayDataLoader(
         dataset,
         batch_schedule.schedule,
         max_buffered_batches=_TRAIN_LOADER_BUFFER_SIZE,
-        mesh=mesh,
-        axis_resources={"__BATCH__": _BATCH_AXES},
+        batch_sharding=NamedSharding(mesh, P(_BATCH_AXES)),
         fetch_batch_size=_TRAIN_LOADER_FETCH_BATCH_SIZE,
-        batch_axis_name="__BATCH__",
         allow_nondivisible_batch_size=False,
     )
 
@@ -271,9 +266,8 @@ def build_tagged_evaluator(
     eval_cfg: GrugEvalConfig,
     mp: jmp.Policy,
     model_transform: Callable[[Transformer], Transformer] | None = None,
-) -> TaggedEvaluator[GrugLmExample, Transformer] | None:
-    pos = Axis("position", max_seq_len)
-    tagged_eval_sets = data_config.raw_tagged_eval_sets(pos)
+) -> TaggedEvaluator[LmExample, Transformer] | None:
+    tagged_eval_sets = data_config.tagged_eval_sets(max_seq_len)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None
@@ -283,10 +277,9 @@ def build_tagged_evaluator(
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
     eval_axis_mapping = {"batch": _BATCH_AXES}
-    eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
-    def eval_loss_fn(model: Transformer, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
+    def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
         # Evaluate at the compute dtype, as the train step does at `mp.cast_to_compute(params)`.
         # Parameters are stored float32, and `gpu_fa4_cute` accepts only bf16/fp16, so without this
         # every eval raises `TypeError: ... supports only bf16/fp16, got float32` on Blackwell. The
@@ -307,7 +300,7 @@ def build_tagged_evaluator(
         return per_pos_loss, per_pos_weight, per_pos_token_id
 
     return TaggedEvaluator(
-        EvalBatch=eval_batch,
+        EvalBatch=eval_cfg.eval_batch_size,
         tagged_eval_sets=tagged_eval_sets,
         loss_fn=eval_loss_fn,
         tokenizer=tokenizer,
@@ -427,6 +420,8 @@ def log_device_memory(step_info) -> None:
 
     """
     stats = jax.local_devices()[0].memory_stats()
+    if stats is None:
+        return
     levanter.tracker.log(
         {
             "memory/peak_gib": stats["peak_bytes_in_use"] / 1024**3,
@@ -716,7 +711,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
     dashboard = (
         TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
     )
-    with set_mesh(mesh), dashboard:
+    with jax.set_mesh(mesh), dashboard:
         batch_schedule = trainer.batch_schedule
 
         @jax.jit
@@ -790,7 +785,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                 # (e.g. `log2e`, the byte-per-token table, output shardings) is bound to the eval mesh
                 # rather than the ambient train mesh; otherwise those leak a train-mesh aval into the
                 # eval jit and fail the explicit-mesh check.
-                with set_mesh(dropless_eval_mesh):
+                with jax.set_mesh(dropless_eval_mesh):
                     dropless_evaluator = build_tagged_evaluator(
                         data_config=config.data,
                         max_seq_len=config.model.max_seq_len,
@@ -879,7 +874,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     # the expert axis lands replicated, and the copy is much larger than the
                     # train-mesh params. The train step needs almost the whole device budget for
                     # its temporary buffer, thus this copy must die before the next step.
-                    with set_mesh(_mesh):
+                    with jax.set_mesh(_mesh):
                         model = _reshard_tree_to_mesh(step.model, _mesh)
                         with jax_config.enable_pgle(False):
                             log_dict = eval_model(_ev, model, prefix=_prefix)

@@ -45,9 +45,16 @@ sequenceDiagram
     Apply->>DB: fresh transition snapshot
     Apply->>State: exact task updates
     State-->>Apply: transition effects
-    Apply->>Apply: apply health events
-    Apply-->>Loop: effects + reaped workers
-    Loop->>Prov: remove_capacity(reaped workers), after commit
+    opt Non-empty effects
+        Apply->>DB: write transaction
+        opt Sequence advanced
+            Apply->>DB: reload state inside the write transaction
+            Apply->>State: project observations again
+        end
+        Apply->>DB: commit reconcile effects
+    end
+    Apply->>Apply: fold transport + build health events
+    Loop->>Prov: remove_capacity(reaped workers)
 ```
 
 ## Pure compute vs. transport
@@ -63,11 +70,12 @@ each plan with its worker address and passes the complete target list through
 ([`backends/rpc/backend.py`](../src/iris/cluster/backends/rpc/backend.py))
 which fans them out concurrently, capped by `self.parallelism`. The backend
 translates worker-protocol responses into the same `TaskUpdate` records returned
-by a direct provider and returns `ReconcileObservation`. The controller-owned
-[`apply_observation`](../src/iris/cluster/controller/ops/reconcile.py) applies
-task and worker-health facts once; its task operation reloads current state after
-that I/O, and exact Attempt UIDs prevent late observations from mutating a
-recreated workload.
+by a direct provider and returns `ReconcileObservation`. The controller [applies task and health observations](../src/iris/cluster/controller/ops/reconcile.py)
+against a snapshot taken after that I/O, so steady ticks take no write lock. If
+effects are non-empty and another commit advanced the database sequence before
+the write transaction starts, it repeats the projection inside the write
+transaction. It then folds transport health events and accepted build failures
+through one `WorkerHealthTracker.apply` call.
 
 ## Worker side
 

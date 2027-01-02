@@ -13,6 +13,7 @@ import warnings
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cached_property, partial
+from importlib.util import find_spec
 from pathlib import Path
 from typing import (
     Any,
@@ -31,18 +32,14 @@ from typing import (
 )
 
 import equinox as eqx
-import haliax as hax
 from rigging.filesystem.storage_path import StoragePath
-import haliax.tree_util
 import jax
 import jax.numpy as jnp
 import jmp
 import numpy as np
 from draccus import field
-from haliax import Axis
-from haliax.partitioning import ResourceMapping, named_jit
 from jax.experimental import multihost_utils
-from jax.sharding import AxisType, Mesh, PartitionSpec
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 from jax.tree_util import register_dataclass
 from jaxtyping import PRNGKeyArray, PyTree
 from optax import GradientTransformation
@@ -79,11 +76,9 @@ from levanter.field_dtype_overrides import check_field_dtype_overrides, with_fie
 from levanter.cutlass_kernel_cache import cutlass_kernel_cache
 from levanter.cutlass_kernel_cache import install as install_cutlass_kernel_cache
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
-from levanter.data.loader import _round_to_nearest_multiple
+from levanter.data.array_loader import ArrayDataLoader, _round_up_to_multiple
 from levanter.distributed import DistributedConfig
 from levanter.grad_accum import microbatched_arrays
-from levanter.named_grad_accum import microbatched
 from levanter.quantization import QuantizationConfig, quantize_linear_layers
 from levanter.metrics import Metric, auto_metric_from_name, unwrap_metrics
 from levanter.optim.model_averaging import ModelAveragingConfig
@@ -94,10 +89,9 @@ from levanter.tracker.wandb import WandbConfig
 from levanter.trainer_state import InsideJitInfo, TrainerState, saveable_training_mask
 from levanter.utils import cloud_utils
 from levanter.utils.hardware_topology import hardware_topology_summary
-from levanter.utils.jax_utils import zeros_like_tree
-from levanter.utils.mesh import MeshConfig, create_mesh_from_axis_specs
+from levanter.utils.mesh import AxisMapping, MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import FilterSpec, LossAux, LossMetrics, Scalar, loss_aux
+from levanter.utils.types import NamedAxis, FilterSpec, LossAux, LossMetrics, Scalar, loss_aux
 
 logger = pylogging.getLogger(__name__)
 
@@ -113,62 +107,22 @@ class ComputeLossFunction[Model, Input](Protocol):
         self,
         model: Model,
         *inputs: Input,
-        reduction: hax.ReductionFunction | None = ...,
-        reduction_axis: hax.AxisSelection | None = None,
         **kwargs,
-    ) -> Scalar | hax.NamedArray | tuple[Scalar | hax.NamedArray, LossMetrics | LossAux[LossMetrics]]: ...
+    ) -> Scalar | tuple[Scalar, LossMetrics | LossAux[LossMetrics]]: ...
 
+
+def _batch_axis(name: str, size: int):
+    from haliax import Axis  # noqa: PLC0415 - named batch API
+
+    return Axis(name, size)
+
+
+_TRAINER_MAX_BUFFERED_BATCHES = 128
 
 DEFAULT_JAX_CONFIG: Dict[str, JsonAtom] = {
     "jax_threefry_partitionable": True,
     "jax_softmax_custom_jvp": True,
 }
-
-
-@dataclass(frozen=True)
-class NamedTrainingLayout:
-    """Haliax parameter and computation mappings on a training mesh."""
-
-    mesh: Mesh
-    parameter_mapping: ResourceMapping
-    compute_mapping: ResourceMapping
-
-    def mesh_context(self):
-        return haliax.partitioning.set_mesh(self.mesh)
-
-    def parameter_context(self):
-        return hax.axis_mapping(self.parameter_mapping)
-
-    def compute_context(self):
-        return hax.axis_mapping(self.compute_mapping)
-
-    def jit_step(self, step):
-        return named_jit(
-            step,
-            axis_resources=self.parameter_mapping,
-            out_axis_resources=self.parameter_mapping,
-            donate_args=(True,),
-        )
-
-    def place_step_result(self, result):
-        return hax.shard_with_axis_mapping(result, self.parameter_mapping)
-
-    def place_state(self, state):
-        return hax.shard(state, self.parameter_mapping)
-
-    def loader_mapping(self, _batch_name: str) -> ResourceMapping:
-        return self.compute_mapping
-
-    def microbatch_size(self, config: "TrainerConfig") -> int | None:
-        return config.microbatch_size
-
-    def accumulate(self, grad_fn, size, batch_name, batch, batch_kwargs):
-        axis = _resolve_axis_in_tree((batch, batch_kwargs), batch_name)
-        return (
-            grad_fn
-            if size is None
-            else microbatched(grad_fn, axis, size, self.parameter_mapping, self.compute_mapping)
-        )
 
 
 @dataclass(frozen=True)
@@ -212,13 +166,19 @@ class ExplicitTrainingLayout:
     def place_state(self, state):
         return state
 
-    def loader_mapping(self, batch_name: str) -> ResourceMapping:
+    def data_loader(self, dataset, batch_size, _batch_name, allow_nondivisible, *, max_buffered_batches):
         if any(axis is not None for axis in self.batch_spec[1:]):
             raise ValueError(
                 "Explicit data loaders only shard the leading example dimension; "
                 "provide feature-sharded batches directly to train_step"
             )
-        return {batch_name: self.batch_axes or ()}
+        return ArrayDataLoader(
+            dataset,
+            batch_size,
+            batch_sharding=NamedSharding(self.mesh, PartitionSpec(self.batch_axes)),
+            max_buffered_batches=max_buffered_batches,
+            allow_nondivisible_batch_size=allow_nondivisible,
+        )
 
     def microbatch_size(self, config: "TrainerConfig") -> int | None:
         if config.per_device_parallelism < 0:
@@ -235,9 +195,6 @@ class ExplicitTrainingLayout:
         if len(batch) != 1:
             raise ValueError("Explicit training accepts one positional batch pytree")
         return grad_fn if size is None else microbatched_arrays(grad_fn, size)
-
-
-TrainingLayout = NamedTrainingLayout | ExplicitTrainingLayout
 
 
 # A note on the semantics of "step" vs "next_step":
@@ -301,7 +258,7 @@ class TrainerHooks:
             new_s = jax.lax.cond(
                 force or fires,
                 lambda: hook.fn.inside_step(state, jit_info),
-                lambda: zeros_like_tree(hook_shape),
+                lambda: jax.tree.map(jnp.zeros_like, hook_shape),
             )
             hook_infos.append(new_s)
 
@@ -357,13 +314,13 @@ class WrappedLossFunction:
 
     _raw_fn: ComputeLossFunction
     _mp: jmp.Policy
-    _compute_axis_mapping: ResourceMapping | None
+    _compute_axis_mapping: AxisMapping | None
 
     def __init__(
         self,
         raw_fn: ComputeLossFunction,
         mp: jmp.Policy,
-        compute_axis_mapping: ResourceMapping | None,
+        compute_axis_mapping: AxisMapping | None,
     ):
         """
         Args:
@@ -382,7 +339,16 @@ class WrappedLossFunction:
 
     def with_aux(self, model, *batch, **batch_kwargs) -> tuple[Scalar, LossAux[dict[str, Metric]]]:
         """Return the loss, wrapped metrics, and the weight of the loss mean."""
-        with nullcontext() if self._compute_axis_mapping is None else hax.axis_mapping(self._compute_axis_mapping):
+        if self._compute_axis_mapping is None:
+            context = nullcontext()
+            reduce_loss = jnp.mean
+        else:
+            from levanter.named_training import named_loss_mean  # noqa: PLC0415 - optional named loss
+            from haliax import axis_mapping  # noqa: PLC0415
+
+            context = axis_mapping(self._compute_axis_mapping)
+            reduce_loss = named_loss_mean
+        with context:
             model = self._mp.cast_to_compute(model)
             result = self._raw_fn(model, *batch, **batch_kwargs)
 
@@ -405,8 +371,7 @@ class WrappedLossFunction:
                 # Infer type from name and wrap
                 wrapped_metrics[key] = auto_metric_from_name(key, value)
 
-        mean_loss = loss.mean() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
-        return _ensure_scalar(mean_loss), LossAux(wrapped_metrics, aux.weight)
+        return reduce_loss(loss), LossAux(wrapped_metrics, aux.weight)
 
 
 class Trainer:
@@ -425,7 +390,7 @@ class Trainer:
         loss_fn: ComputeLossFunction,
         *,
         add_default_hooks: bool = True,
-        layout: TrainingLayout | None = None,
+        layout: ExplicitTrainingLayout | None = None,
     ):
         """
         Args:
@@ -434,11 +399,13 @@ class Trainer:
             loss_fn: a JIT-compatible, side-effect-free function of the model and batch inputs that returns a scalar
                 loss or ``(loss, aux)``. Use a metrics mapping for ``aux``, or a ``LossAux`` with the metrics and the
                 denominator of a weighted mean loss. Metrics are logged with train and evaluation prefixes.
-            layout: Placement for model state and batches. Defaults to the configured Haliax mappings.
+            layout: Placement for model state and batches. Defaults to explicit JAX placement in an array-only installation.
         """
         self.hooks = TrainerHooks()
         self.config = config
         self.optimizer = optimizer
+        if layout is None and find_spec("haliax") is None:
+            layout = config.array_layout
         self._layout = layout
         if isinstance(layout, ExplicitTrainingLayout):
             if config.quantization is not None:
@@ -470,9 +437,11 @@ class Trainer:
         self._logged_jaxprs: set[str] = set()
 
     @cached_property
-    def layout(self) -> TrainingLayout:
+    def layout(self):
         if self._layout is not None:
             return self._layout
+        from levanter.named_training import NamedTrainingLayout  # noqa: PLC0415 - optional named layout
+
         return NamedTrainingLayout(
             self.config.device_mesh, self.config.parameter_axis_mapping, self.config.compute_axis_mapping
         )
@@ -487,7 +456,7 @@ class Trainer:
         return WrappedLossFunction(
             self._raw_loss_function,
             self.mp,
-            self.layout.compute_mapping if isinstance(self.layout, NamedTrainingLayout) else None,
+            None if isinstance(self.layout, ExplicitTrainingLayout) else self.layout.compute_mapping,
         )
 
     @property
@@ -537,13 +506,13 @@ class Trainer:
         self._checkpointer.request_checkpoint(retention)
 
     @property
-    def parameter_axis_mapping(self) -> ResourceMapping:
+    def parameter_axis_mapping(self) -> AxisMapping:
         if isinstance(self.layout, ExplicitTrainingLayout):
             raise ValueError("Explicit training layouts have no Haliax parameter mapping")
         return self.layout.parameter_mapping
 
     @property
-    def compute_axis_mapping(self) -> ResourceMapping:
+    def compute_axis_mapping(self) -> AxisMapping:
         if isinstance(self.layout, ExplicitTrainingLayout):
             raise ValueError("Explicit training layouts have no Haliax compute mapping")
         return self.layout.compute_mapping
@@ -562,11 +531,13 @@ class Trainer:
 
     @property
     def EvalBatch(self):
+        return _batch_axis(self.config.batch_axis_name, self.eval_batch_size)
+
+    @property
+    def eval_batch_size(self) -> int:
         if isinstance(self.layout, ExplicitTrainingLayout):
-            return Axis(
-                self.config.batch_axis_name, self.config.per_device_eval_parallelism * self.layout.data_axis_size
-            )
-        return self.config.EvalBatch
+            return self.config.per_device_eval_parallelism * self.layout.data_axis_size
+        return self.config.eval_batch_size
 
     def __enter__(self):
         if len(self._cmanagers) > 0:
@@ -867,7 +838,7 @@ class Trainer:
         self._xla_dump_upload = self.config.xla_dump_upload.build(self.run_id)
 
     def add_eval_hook(self, eval_dataset, name: Optional[str] = None):
-        eval_loader = self.data_loader(eval_dataset, self.EvalBatch)
+        eval_loader = self.data_loader(eval_dataset, self.eval_batch_size)
 
         if eval_loader and (self.config.max_eval_batches is None or self.config.max_eval_batches > 0):
 
@@ -885,7 +856,7 @@ class Trainer:
                 every=self.config.steps_per_eval,
             )
 
-    def data_loader(self, dataset: AsyncDataset[X], batch: Optional[hax.Axis | int] = None) -> DataLoader[X]:
+    def data_loader(self, dataset: AsyncDataset[X], batch: Optional[NamedAxis | int] = None) -> ArrayDataLoader[X]:
         """Creates a data loader for the given dataset and batch axis.
 
         Explicit raw-array loading shards only the leading example dimension.
@@ -909,15 +880,12 @@ class Trainer:
             batch_name = self.config.batch_axis_name
             batch_size = self.config.train_batch_size
 
-        return DataLoader(
+        return self.layout.data_loader(
             dataset,
-            batch_size=batch_size,
-            max_buffered_batches=128,
-            mesh=self.device_mesh,
-            axis_resources=self.layout.loader_mapping(batch_name),
-            fetch_batch_size=32,
-            batch_axis_name=batch_name,
-            allow_nondivisible_batch_size=self.config.allow_nondivisible_batch_size,
+            batch_size,
+            batch_name,
+            self.config.allow_nondivisible_batch_size,
+            max_buffered_batches=_TRAINER_MAX_BUFFERED_BATCHES,
         )
 
     @cached_property
@@ -1147,19 +1115,19 @@ class TrainerConfig:
     def TrainBatch(self):
         if not isinstance(self.train_batch_size, int):
             raise ValueError("TrainBatch is only valid for a single batch size. Use batch_axis_at_step instead")
-        return Axis(self.batch_axis_name, self.train_batch_size)
+        return _batch_axis(self.batch_axis_name, self.train_batch_size)
 
     @cached_property
     def batch_schedule(self):
         return BatchSchedule(self.train_batch_size)
 
-    def batch_axis_at_step(self, step: int) -> Axis:
+    def batch_axis_at_step(self, step: int):
         bs = value_at_step(self.train_batch_size, step)
-        return Axis(self.batch_axis_name, bs)
+        return _batch_axis(self.batch_axis_name, bs)
 
     @property
     def EvalBatch(self):
-        return Axis(self.batch_axis_name, self.eval_batch_size)
+        return _batch_axis(self.batch_axis_name, self.eval_batch_size)
 
     @property
     def microbatch_size(self) -> int | None:
@@ -1208,21 +1176,20 @@ class TrainerConfig:
 
     @property
     def device_mesh(self) -> Mesh:
+        return self._build_mesh(AxisType.Explicit if self.use_explicit_mesh_axes else AxisType.Auto)
+
+    @property
+    def array_layout(self) -> ExplicitTrainingLayout:
+        """Use explicit JAX sharding for the model and the configured batch axes."""
+        return ExplicitTrainingLayout(self._build_mesh(AxisType.Explicit), PartitionSpec(self.batch_axes))
+
+    def _build_mesh(self, axis_type: AxisType) -> Mesh:
         ici, dcn = self.mesh.axis_shapes(jax.device_count(), self.num_slices)
-        axis_types = None
-        if self.use_explicit_mesh_axes:
-            axis_names = list(ici.keys()) + [k for k in dcn.keys() if k not in ici]
-            axis_types = tuple(AxisType.Explicit for _ in axis_names)
-        return create_mesh_from_axis_specs(ici_axes=ici, dcn_axes=dcn, axis_types=axis_types)
+        return create_mesh_from_axis_specs(ici_axes=ici, dcn_axes=dcn, axis_types=(axis_type,) * (len(ici) + len(dcn)))
 
     def use_device_mesh(self) -> ContextManager[None]:
-        """
-        Context manager that sets the device mesh for jax, using Haliax's wrapper.
-
-        In recent jax, this is the same as `jax.set_mesh(self.device_mesh)`, but we use Haliax's wrapper for
-        compatibility with older jax versions.
-        """
-        return haliax.partitioning.set_mesh(self.device_mesh)
+        """Activate the configured JAX device mesh."""
+        return jax.set_mesh(self.device_mesh)
 
     @property
     def eval_batch_size(self):
@@ -1248,8 +1215,8 @@ class TrainerConfig:
         return self._mesh_axis_totals.get(axis, 1)
 
     @property
-    def data_axis_size(self):
-        """size of the data parallel/batch parallel axis."""
+    def batch_axes(self):
+        """Physical mesh axes mapped to the leading batch dimension."""
         batch_map = self.compute_axis_mapping.get(self.batch_axis_name, self.compute_axis_mapping.get("batch"))
         if batch_map is None:
             raise ValueError(
@@ -1261,6 +1228,12 @@ class TrainerConfig:
                                  batch: [replica_dcn, replica, data]
                              """
             )
+        return batch_map
+
+    @property
+    def data_axis_size(self):
+        """Size of the data parallel batch axis."""
+        batch_map = self.batch_axes
         axes = batch_map if isinstance(batch_map, tuple) else (batch_map,)
         prod_size = 1
         for ax in axes:
@@ -1268,12 +1241,12 @@ class TrainerConfig:
         return prod_size
 
     @property
-    def compute_axis_mapping(self) -> ResourceMapping:
+    def compute_axis_mapping(self) -> AxisMapping:
         """Mapping from logical axis to physical axis for compute."""
         return self.mesh.resolved_compute_mapping
 
     @property
-    def parameter_axis_mapping(self) -> ResourceMapping:
+    def parameter_axis_mapping(self) -> AxisMapping:
         return self.mesh.resolved_param_mapping
 
     def _initialize_jax_config(self):
@@ -1349,7 +1322,7 @@ class TrainerConfig:
             if self.per_device_parallelism == -1:
                 tbs = max(distinct_values(self.train_batch_size))
                 self.per_device_eval_parallelism = (
-                    _round_to_nearest_multiple(tbs, self.data_axis_size) // self.data_axis_size
+                    _round_up_to_multiple(tbs, self.data_axis_size) // self.data_axis_size
                 )
             else:
                 self.per_device_eval_parallelism = self.per_device_parallelism
@@ -1370,24 +1343,3 @@ def initialize(config: TrainerConfig | AllConfig):
 
     trainer_config.initialize()
     levanter.tracker.log_configuration(config)
-
-
-def _ensure_scalar(x: hax.types.Scalar | hax.NamedArray) -> hax.types.Scalar:
-    if isinstance(x, hax.NamedArray):
-        return x.scalar()
-    else:
-        return x
-
-
-def _resolve_axis_in_tree(tree, axis):
-    """
-    Resolves an axis in a tree of NamedArrays. This is useful for finding the batch axis in a batch of data.
-    """
-    for leaf in haliax.tree_util.tree_leaves(tree):
-        if isinstance(leaf, haliax.NamedArray):
-            try:
-                return leaf.resolve_axis(axis)
-            except ValueError:
-                pass
-
-    raise ValueError(f"Could not find axis {axis} in tree {tree}")
