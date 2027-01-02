@@ -556,7 +556,8 @@ def test_multiple_extra_streams_charge_each_slot_and_stop_at_queue_limit():
 def test_handoff_can_refill_a_replica_already_serving_above_the_startup_target():
     route = replace(MISTRAL, running_per_worker=16, concurrency=8)
     inherited = replace(WEST_LOAD, workers=1, running=74, waiting=0, kv_cache_usage=0.60)
-    target = update_saturation(route, inherited, None)
+    before_metrics = update_saturation(route, None, None)
+    target = update_saturation(route, inherited, before_metrics)
     after_drain = replace(inherited, running=61)
     decision = decide_streams(
         route,
