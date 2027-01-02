@@ -748,30 +748,36 @@ def validate_math(spec: MathSpec) -> None:
         raise InvalidTask("positive_symbols requires scalar math_type")
 
 
+@dataclass(frozen=True, slots=True)
+class _MathReply:
+    expression: str
+    parse: Callable[[str, bool], list]
+    alternatives: tuple[str, ...] = ()
+
+
 def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
     """Score extracted math content under the task's parsing profile."""
-    return _grade_extracted_math(spec, candidate, _parse)
+    return _grade_extracted_math(spec, _MathReply(candidate, _parse))
 
 
-def _grade_extracted_math(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
-) -> Reward:
+def _grade_extracted_math(spec: MathSpec, reply: _MathReply) -> Reward:
     validate_math(spec)
     if threading.current_thread() is threading.main_thread():
-        return _grade_with_deadlines(spec, candidate, parse_candidate, other_claims)
-    return _grade_in_child(spec, candidate, parse_candidate, other_claims)
+        return _grade_with_deadlines(spec, reply)
+    return _grade_in_child(spec, reply)
 
 
-def _grade_with_deadlines(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
-) -> Reward:
+def _grade_with_deadlines(spec: MathSpec, reply: _MathReply) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
-        verdict = _grade_math_candidate(spec, candidate, parse_candidate)
+        verdict = _grade_math_candidate(spec, reply.expression, reply.parse)
         if verdict.reward == 1.0:
-            for box in other_claims:
-                if box != candidate and (not box or _grade_math_candidate(spec, box, parse_candidate).reward != 1.0):
+            for claim in reply.alternatives:
+                if claim != reply.expression and (
+                    not claim or _grade_math_candidate(spec, claim, reply.parse).reward != 1.0
+                ):
+                    # Preserve the recorded diagnostic code used by existing receipts and probes.
                     return scored(0.0, reason="conflicting_boxed_answers", expected=spec.expected)
         return verdict
     except _ComparisonDeadline:
@@ -780,7 +786,7 @@ def _grade_with_deadlines(
             0.0,
             reason=MATH_VERIFIER_DEADLINE,
             phase=MATH_DEADLINE_COMPARISON,
-            extracted=candidate,
+            extracted=reply.expression,
             expected=spec.expected,
         )
     except TimeoutException as error:
@@ -790,9 +796,7 @@ def _grade_with_deadlines(
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
-def _grade_in_child(
-    spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list], other_claims: tuple[str, ...] = ()
-) -> Reward:
+def _grade_in_child(spec: MathSpec, reply: _MathReply) -> Reward:
     """Grade in a forked child, whose main thread arms math-verify's timeouts.
 
     A thread running SymPy cannot be stopped, so a child that misses
@@ -803,9 +807,7 @@ def _grade_in_child(
         return call_forked(
             _grade_with_deadlines,
             spec,
-            candidate,
-            parse_candidate,
-            other_claims,
+            reply,
             timeout=GRADE_PROCESS_TIMEOUT,
             preload=(__name__, "math_verify"),
         )
@@ -1087,13 +1089,6 @@ def _strict_math_claims(text: str, boxes: tuple[str, ...], displays: tuple[re.Ma
     return (*boxes, *display, *marked, *trailing_numeric_literals(lines))
 
 
-@dataclass(frozen=True, slots=True)
-class _MathReply:
-    expression: str
-    parse: Callable[[str, bool], list]
-    alternatives: tuple[str, ...]
-
-
 def _math_reply(spec: MathSpec, text: str) -> _MathReply:
     alternatives = ()
     if spec.reject_conflicting_boxes and spec.profile is not MathProfile.RAW:
@@ -1129,8 +1124,7 @@ def final_math_answer(spec: MathSpec, text: str) -> str:
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
-    reply = _math_reply(spec, text)
-    return _grade_extracted_math(spec, reply.expression, reply.parse, reply.alternatives)
+    return _grade_extracted_math(spec, _math_reply(spec, text))
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:

@@ -101,7 +101,7 @@ def test_closed_form_requires_a_declared_verifier_and_scripts_cannot_call_remote
 def test_math_reverse_hedge_matches_the_declared_conflict_policy(strict: bool) -> None:
     task = arithmetic_task(
         grader=verifyit_package(MathSpec("208", reject_conflicting_boxes=strict)).grader,
-        resources=ResourceGroups(oracle=(inline_resource("solution/answer.txt", b"208"),)),
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, b"208"),)),
     )
     probes = {probe.name: probe for probe in contract_probes(task, QualityProfile.CLOSED_FORM)}
     expected = ProbeExpectation.ZERO if strict else ProbeExpectation.FULL
