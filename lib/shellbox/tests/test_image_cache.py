@@ -15,8 +15,37 @@ from pathlib import Path
 import pytest
 from shellbox.backends.local.images import prepare_local_image
 from shellbox.backends.qemu.image import QemuAssets, stage_qemu_image
-from shellbox.image import DockerfileSource, ImageCache, PreparedImage, RegistryImage, prepared_image_workdir
+from shellbox.image import (
+    DockerfileSource,
+    ImageCache,
+    PreparedImage,
+    RegistryImage,
+    image_source_key,
+    prepared_image_workdir,
+    qualify_registry_reference,
+    strip_redundant_tag,
+)
 from shellbox.machine import UnsupportedMachineSpec
+
+
+def test_strip_redundant_tag_drops_a_tag_only_when_a_digest_is_present():
+    digest = "sha256:" + "a" * 64
+    tagged = RegistryImage(f"registry.test:5000/org/image:release@{digest}")
+    plain = RegistryImage(f"registry.test:5000/org/image@{digest}")
+
+    assert strip_redundant_tag(tagged.reference) == plain.reference
+    assert strip_redundant_tag(plain.reference) == plain.reference
+    assert strip_redundant_tag("registry.test:5000/org/image:release") == "registry.test:5000/org/image:release"
+    assert image_source_key(tagged) == image_source_key(plain)
+
+
+def test_qualify_registry_reference_names_docker_hub_images():
+    digest = "sha256:" + "a" * 64
+
+    assert qualify_registry_reference(f"alexgshaw/image@{digest}") == f"docker.io/alexgshaw/image@{digest}"
+    assert qualify_registry_reference(f"ghcr.io/org/image@{digest}") == f"ghcr.io/org/image@{digest}"
+    assert qualify_registry_reference("localhost:5000/org/image") == "localhost:5000/org/image"
+    assert qualify_registry_reference("ubuntu:24.04") == "docker.io/library/ubuntu:24.04"
 
 
 @pytest.mark.parametrize("working_directory,expected", [("/task workspace", "/task workspace"), ("", "/")])
