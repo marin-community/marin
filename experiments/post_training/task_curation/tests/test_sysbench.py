@@ -7,7 +7,7 @@ from finestore.rl.licenses import LicenseCheckVerdict, LicenseClass, check_licen
 from taskcompendium.models import TaskSpec, verifyit_spec
 from taskcompendium.pipeline.models import IntendedUse
 from verifyit.modes.ifeval import CONSTRAINTS
-from verifyit.spec import Constraint, JudgeSpec
+from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.datasets import nvidia_sysbench
 from experiments.post_training.task_curation.tests.conversion import converted_task
@@ -78,14 +78,20 @@ def test_sysbench_builds_constraints_and_checklist_criteria_with_normalized_rela
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     assert spec.model == "zai-org/GLM-5.3-Flash"
-    assert spec.constraints == (
-        Constraint("detectable_format:heading_depth", {"levels": [2]}),
-        Constraint("detectable_format:number_bullet_lists", {"num_bullets": 2, "relation": "equal"}),
-    )
-    assert any("names two vendors" in criterion for criterion in spec.criteria)
-    assert any("stylistic:tone_formality" in criterion for criterion in spec.criteria)
+    assert spec.constraints == ()
+    assert len(spec.criteria) == 1
+    combined = spec.criteria[0]
+    assert combined.startswith("The response satisfies ALL of the following requirements; every one must hold:")
+    assert "detectable_format:heading_depth" in combined
+    assert '{"levels": [2]}' in combined
+    assert "detectable_format:number_bullet_lists" in combined
+    assert '"relation": "equal"' in combined
+    assert "names two vendors" in combined
+    assert "stylistic:tone_formality" in combined
     assert task.labels["native_id"] == "54753"
     assert task.labels["source_id"] == "Nvidia:Nemotron-RL-SysBench-v1"
+    negative = nvidia_sysbench.negative_control(task)
+    assert negative is not None and "cannot help" in negative.event.content
 
 
 def test_verifif_checks_accept_markdown_headings_and_relation_counts():

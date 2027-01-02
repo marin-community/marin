@@ -75,12 +75,15 @@ def test_dataworld_part2_task_downloads_pinned_data_and_grades_the_rubric(monkey
     )
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
-    assert spec.criteria == criteria
+    assert len(spec.criteria) == 1
+    assert criteria[0] in spec.criteria[0] and criteria[1] in spec.criteria[0]
     assert spec.model == "zai-org/GLM-5.3-Flash"
     assert task.labels["task_dir"] == "dataworld-p000500-consequence-2"
     assert task.labels["world"] == "p000500"
     assert "license:apache-2.0" in task.tags
     assert "rlvr" in task.tags
+    negative = dataworld_part2.negative_control(task)
+    assert negative is not None and "cannot help" in negative.event.content
 
 
 def test_dataworld_part2_rejects_a_malformed_task_directory(monkeypatch):

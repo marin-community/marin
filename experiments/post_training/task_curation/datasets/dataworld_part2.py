@@ -68,13 +68,16 @@ WORLD_PATTERN = re.compile(r"^p(\d+)$")
 TASK_DIR_PATTERN = re.compile(r"^dataworld-p\d+-(?:cause|consequence)-\d+$")
 FETCH_TIMEOUT = 120.0
 FETCH_ATTEMPTS = 5
+JUDGE_MAX_COMPLETION_TOKENS = 8192
+JUDGE_INCOMPLETE_RETRY_TOKENS = 16384
 
 NOTES = (
     "TRAIN 1,538 DataWorld-Train-2k-part2 tasks (world ids p000500 and above) at ecfa08c2b878. Each task "
     "is a data-analysis question over a self-contained world data tree and a detailed rubric; the "
     "setup command downloads the task's data files from the pinned revision into /app/data (the repository "
     "is ~292 GB, so data is fetched per task rather than staged), and the standard verifyit checklist judge "
-    "grades the final response over the rubric criteria. Card declares apache-2.0."
+    "grades the final response against one all-requirements criterion over the rubric criteria. Card "
+    "declares apache-2.0."
 )
 
 RUBRIC = """
@@ -269,12 +272,15 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     prompt = instruction
     if "final response" not in instruction.lower():
         prompt = instruction + FINAL_RESPONSE_NOTE
+    combined = "The response satisfies ALL of the following rubric criteria; every one must hold:\n" + "\n".join(
+        f"- {criterion}" for criterion in criteria
+    )
     spec = standard_judge(
         rubric=RUBRIC_CHECKLIST,
-        criteria=criteria,
+        criteria=(combined,),
         question="Evaluate the candidate data-analysis report against the task's rubric criteria.",
-        max_completion_tokens=4096,
-        incomplete_retry_tokens=8192,
+        max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
         parse_attempts=2,
     )
     evidence = {
@@ -312,8 +318,8 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
 
 
 def negative_control(task: TaskSpec) -> ControlSubmission | None:
-    """An empty reply must score zero."""
-    return answer_reply(task, "")
+    """A non-answer the all-requirements judge must score zero remotely."""
+    return answer_reply(task, "I cannot help with this request.")
 
 
 CONTROLS = Controls(negative=negative_control)

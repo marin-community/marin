@@ -6,9 +6,10 @@
 The pinned release holds 1,010 system-message-following records (1,008 after dropping the two exact
 duplicates ``atlas_duplicate_drop_ids.jsonl`` names: 55453 duplicates 54265 and 55230 duplicates
 54753). Each record carries a multi-turn Responses API conversation, structured VerifIF
-``instructions`` and ``llm_judge`` checks. Deterministic instructions become verifyit IFEval
-constraints, and the remaining VerifIF/LLM-judge checks become checklist judge criteria; the reward
-is zero when any deterministic constraint fails and otherwise the fraction of judge criteria met.
+``instructions`` and ``llm_judge`` checks. The deterministic VerifIF/IFEval instructions (validated
+against the ported VerifIF constraint registry) and the LLM-judge checks are bundled into one
+all-requirements checklist criterion, so a task scores 1 only when every constraint and judge check
+holds.
 """
 
 from __future__ import annotations
@@ -98,9 +99,9 @@ LLM_INSTRUCTIONS = frozenset(
 NOTES = (
     "TRAIN 1,008 canonical Nemotron-RL-SysBench-v1 instruction-following tasks at 1425326b0e14, the "
     "original release behind TaskTrove:laion__nemotron-gym-sysbench-v4. Two exact duplicates (55453 "
-    "of 54265, 55230 of 54753) are dropped per the #155 duplicate-drop list. Deterministic VerifIF "
-    "instructions run as verifyit IFEval constraints (all must pass) and the remaining VerifIF and "
-    "llm_judge checks are checklist judge criteria; card declares cc-by-4.0."
+    "of 54265, 55230 of 54753) are dropped per the #155 duplicate-drop list. The deterministic VerifIF "
+    "instructions (validated against the ported VerifIF/IFEval registry) and the LLM-judge checks are "
+    "bundled into one all-requirements checklist judge criterion; card declares cc-by-4.0."
 )
 
 RUBRIC = """
@@ -193,7 +194,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTas
     if request.agent != AGENT:
         return unsupported("unsupported_agent", f"Expected {AGENT}, got {request.agent}")
     constraints: list[Constraint] = []
-    criteria: list[str] = []
+    requirements: list[str] = []
     for instruction in row.data.get("instructions") or []:
         if not isinstance(instruction, dict):
             continue
@@ -201,23 +202,27 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTas
         if not label:
             continue
         if label in LLM_INSTRUCTIONS:
-            criteria.append(_llm_instruction_criterion(instruction))
+            requirements.append(_llm_instruction_criterion(instruction))
         else:
-            constraints.append(Constraint(name=label, params=_clean_params(instruction)))
+            params = _clean_params(instruction)
+            constraints.append(Constraint(name=label, params=params))
+            requirements.append(f"{label}: {json.dumps(params, ensure_ascii=False, sort_keys=True)}")
     for item in row.data.get("llm_judge") or []:
         if isinstance(item, dict) and isinstance(item.get("content"), str) and item["content"].strip():
-            criteria.append(item["content"].strip())
-    if not criteria:
-        criteria.append("The response follows the system instructions.")
+            requirements.append(item["content"].strip())
+    if not requirements:
+        requirements.append("The response follows the system instructions.")
     if constraints:
         try:
             resolve_checks(tuple(constraints))
         except (InvalidTask, ValueError) as error:
             return unsupported("unsupported_ifeval_constraint", str(error))
+    combined = "The response satisfies ALL of the following requirements; every one must hold:\n" + "\n".join(
+        f"- {requirement}" for requirement in requirements
+    )
     spec = JudgeSpec(
         rubric=RUBRIC_CHECKLIST,
-        criteria=tuple(criteria),
-        constraints=tuple(constraints),
+        criteria=(combined,),
         exact_gate=False,
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
         incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
@@ -246,8 +251,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTas
 
 
 def negative_control(task: TaskSpec) -> ControlSubmission | None:
-    """An empty reply must score zero through the empty-output policy or constraint gate."""
-    return answer_reply(task, "")
+    """A non-answer the all-requirements judge must score zero remotely."""
+    return answer_reply(task, "I cannot help with this request.")
 
 
 CONTROLS = Controls(negative=negative_control)
