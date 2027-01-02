@@ -132,8 +132,8 @@ SYSBENCH_DROPPED_TASKS: dict[str, SysBenchDrop] = {
 }
 """SysBench task id suffix to typed drop (``allfail-qc/sysbench/atlas_duplicate_drop_ids.jsonl``)."""
 
-SYSBENCH_BULLET_RELATIONS = {"equal to": "equal", "less_than": "less than"}
-"""VerifIF bullet-count relation spellings mapped to the IFEval relation vocabulary."""
+SYSBENCH_RELATION_ALIASES = {"equal to": "equal", "less_than": "less than"}
+"""VerifIF relation spellings mapped to the IFEval relation vocabulary."""
 
 
 IMAGE_LITMUS = (
@@ -384,12 +384,11 @@ def _llm_instruction_criterion(instruction: dict[str, Any]) -> str:
 
 
 def _sysbench_constraint(label: str, params: dict[str, Any]) -> Constraint:
-    if label == "detectable_format:number_bullet_lists" and isinstance(params.get("relation"), str):
-        params = {
-            **params,
-            "relation": SYSBENCH_BULLET_RELATIONS.get(params["relation"], params["relation"]),
-        }
-    return Constraint(name=label, params=params)
+    normalized = {
+        key: SYSBENCH_RELATION_ALIASES.get(value, value) if "relation" in key and isinstance(value, str) else value
+        for key, value in params.items()
+    }
+    return Constraint(name=label, params=normalized)
 
 
 def _sysbench_grader(row: dict[str, Any]) -> Grader:

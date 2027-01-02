@@ -7,7 +7,7 @@ import pyarrow.parquet as pq
 from experiments.seed_rollouts.agentic_tools import build_pool
 
 
-def test_sysbench_bullet_relations_use_the_ifeval_vocabulary():
+def test_sysbench_relations_use_the_ifeval_vocabulary():
     assert build_pool._sysbench_constraint(
         "detectable_format:number_bullet_lists", {"relation": "equal to", "num_bullets": 2}
     ).params == {"relation": "equal", "num_bullets": 2}
@@ -16,7 +16,16 @@ def test_sysbench_bullet_relations_use_the_ifeval_vocabulary():
     ).params == {"relation": "less than", "num_bullets": 1}
     assert build_pool._sysbench_constraint(
         "detectable_format:numbered_list", {"relation": "equal to", "num_numbered_items": 5}
-    ).params == {"relation": "equal to", "num_numbered_items": 5}
+    ).params == {"relation": "equal", "num_numbered_items": 5}
+    assert build_pool._sysbench_constraint(
+        "keywords:frequency", {"keyword": "cat", "relation": "equal to", "frequency": 2}
+    ).params == {"keyword": "cat", "relation": "equal", "frequency": 2}
+    assert build_pool._sysbench_constraint(
+        "change_case:capital_word_frequency", {"capital_relation": "less_than", "capital_frequency": 2}
+    ).params == {"capital_relation": "less than", "capital_frequency": 2}
+    assert build_pool._sysbench_constraint(
+        "keywords:letter_frequency", {"letter": "z", "let_relation": "equal to", "let_frequency": 2}
+    ).params == {"letter": "z", "let_relation": "equal", "let_frequency": 2}
 
 
 def test_sysbench_duplicate_drops_are_typed():
