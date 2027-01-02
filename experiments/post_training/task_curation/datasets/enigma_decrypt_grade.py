@@ -4,7 +4,8 @@
 """Grade one EnigmaDecrypt key submission.
 
 The Enigma I simulator and scoring follow EnvCommons/EnigmaDecrypt (MIT) at revision
-ae1cf9aa01a71b38dff31d8c52eea60f5962a71b.
+ae1cf9aa01a71b38dff31d8c52eea60f5962a71b. The verifier resource is the converter's flat
+``/tests/meta.json`` record (``plaintext``, ``ciphertext``, ``cribs``), which ``_score`` reads directly.
 """
 
 import json
@@ -29,6 +30,7 @@ REFLECTORS = {
 RANDOM_MATCH_P = 1 / 25
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 SUBMISSION_PATH = Path("/workspace/submit_key.json")
+META_PATH = Path("/tests/meta.json")
 
 
 @dataclass(frozen=True)
@@ -202,13 +204,13 @@ def main() -> None:
         REWARD_PATH.write_text("0.0\n", encoding="utf-8")
         return
     try:
-        meta = json.loads(Path("/tests/meta.json").read_text(encoding="utf-8"))
+        meta = json.loads(META_PATH.read_text(encoding="utf-8"))
         raw = SUBMISSION_PATH.read_text(encoding="utf-8")
         data = json.loads(raw)
         if isinstance(data, dict) and "key" in data and isinstance(data["key"], dict):
             data = data["key"]
         key = parse_key(data)
-        reward = _score(meta["task"], key)
+        reward = _score(meta, key)
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         reward = 0.0
     REWARD_PATH.write_text(f"{reward:.6f}\n", encoding="utf-8")

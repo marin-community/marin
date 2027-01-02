@@ -51,14 +51,15 @@ def train_and_restore(directory: Path):
         log_xla_hlo=False,
     )
     training.initialize()
-    placement = training.array_layout
-    optimizer = AdamConfig(learning_rate=1e-3, warmup=0, weight_decay=0.1).build(num_train_steps=10)
+    optimizer = AdamConfig(learning_rate=1e-3, warmup=0, weight_decay=0.1, update_rms_clipping=1.0).build(
+        num_train_steps=10
+    )
     layout = NativeLlamaSharding(batch_axes=("data",), fsdp_axis="data", model_axis="model")
     config = NativeLlamaConfig(
         vocab_size=128, hidden_dim=64, intermediate_dim=128, num_layers=2, num_heads=4, num_kv_heads=2
     )
 
-    with Trainer(training, optimizer, compute_loss, layout=placement) as trainer:
+    with Trainer(training, optimizer, compute_loss) as trainer:
         model = config.build(key=jax.random.key(42), sharding=layout)
         sequences = np.array([[3, 87, 3, 121], [2, 7, 90, 7]], dtype=np.int32)
         dataset = ListAsyncDataset(list(sequences)).map(LmExample.causal)
@@ -76,9 +77,7 @@ def train_and_restore(directory: Path):
         updated = info.state
         assert int(updated.step) == 1
 
-    with Trainer(
-        replace(training, load_checkpoint=True), optimizer, compute_loss, layout=placement, add_default_hooks=False
-    ) as trainer:
+    with Trainer(replace(training, load_checkpoint=True), optimizer, compute_loss, add_default_hooks=False) as trainer:
         restored = trainer.initial_state(
             jax.random.PRNGKey(99), model_init=lambda: config.build(key=jax.random.key(98), sharding=layout)
         )

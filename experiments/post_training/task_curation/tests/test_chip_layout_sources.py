@@ -250,11 +250,11 @@ def test_the_orfs_converter_refuses_a_block_without_measured_targets():
 
 def test_a_finished_flow_is_scored_on_slack_area_and_power_and_fails_without_drc_and_lvs():
     log = """
-report_worst_slack -max: -0.20
 worst slack max -0.20
 tns max -1.20
-Design area 1000.00 u^2 40% utilization.
-Total power 1.0e-03 Watts
+Design area 1000.00 um^2 40% utilization.
+Group                  Internal  Switching    Leakage      Total
+Total                  1.00e-03   0.00e+00   0.00e+00   1.00e-03 100.0%
 """
     metrics = flow.final_metrics(log)
     assert metrics == {"wns_ns": -0.2, "tns_ns": -1.2, "area_um2": 1000.0, "power_mw": 1.0}
@@ -262,7 +262,7 @@ Total power 1.0e-03 Watts
     assert ratios == {"timing": pytest.approx(0.75), "area": 1.0, "power": 1.0}
     assert reward == pytest.approx(0.6 * 0.75 + 0.25 + 0.15)
     assert flow.drc_violations("<report><items><item/><item/></items></report>") == 2
-    assert flow.lvs_matches("Result: Circuits match uniquely.")
+    assert flow.lvs_matches("INFO : Congratulations! Netlists match.")
     assert not flow.lvs_matches("Result: Netlists do not match.")
     with pytest.raises(flow.FlowError):
         flow.final_metrics("no summary here")
