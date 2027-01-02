@@ -523,6 +523,7 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
     "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_instruction_following": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_inductive": ANSWER_FORMAT_RECIPE_VERSION,

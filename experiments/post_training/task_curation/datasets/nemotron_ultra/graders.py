@@ -410,7 +410,8 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
     )
-    normalized = blend_task(row, request, package)
+    # The conversation states the constraints the grader checks, so no format instruction is appended.
+    normalized = blend_task(row, request, package, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following", "multi-turn")})
     return NormalizedTask(task, normalized.changes)
 

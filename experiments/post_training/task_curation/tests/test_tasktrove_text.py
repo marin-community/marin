@@ -737,6 +737,11 @@ def test_ifeval_rejects_an_exclusive_non_latin_language_with_a_mandatory_latin_w
     assert (rejection.kind, rejection.reason) == (ImportFailureKind.SOURCE_DEFECT, "exclusive_language_positional_word")
 
 
+def test_ifeval_appends_no_format_instruction():
+    task = task_of("tasktrove-ifeval", ROWS["tasktrove-ifeval"])
+    assert isinstance(task.answer_format, StatedFormat)
+
+
 def test_ifeval_rejects_unknown_constraints():
     row = ifeval_row("Describe autumn.", ["made_up:constraint"], [{}])
     assert rejection_of("tasktrove-ifeval", row).reason == "invalid_constraints"

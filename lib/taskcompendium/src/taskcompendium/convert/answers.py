@@ -40,6 +40,7 @@ from taskcompendium.models import (
     NormalAnswerFormat,
     PlainText,
     ResourceGroups,
+    StatedFormat,
     TaskSpec,
     TextMessage,
 )
@@ -229,13 +230,22 @@ def ifeval_task(
     constraints: tuple[Constraint, ...],
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec | ImportRejection:
-    """Grade the fraction of instruction-following constraints the reply satisfies."""
+    """Grade the fraction of instruction-following constraints the reply satisfies.
+
+    The prompt states the format its constraints check, so ``StatedFormat`` appends no instruction.
+    """
     instruction = nonempty_text(prompt)
     if instruction is None:
         return source_defect("missing_prompt", "The instruction must be a nonempty string")
     if not constraints:
         return unsupported("invalid_constraints", "At least one constraint is required")
-    return answer_task(row, prompt=instruction, spec=IfevalSpec(constraints=constraints), evidence=evidence)
+    return answer_task(
+        row,
+        prompt=instruction,
+        spec=IfevalSpec(constraints=constraints),
+        answer_format=StatedFormat(),
+        evidence=evidence,
+    )
 
 
 def json_schema_task(
