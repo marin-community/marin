@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import click
 import pyarrow as pa
@@ -29,7 +30,7 @@ from marin.execution.artifact import (
     validate_path_segment,
 )
 from marin.execution.fingerprint import fingerprint_hash
-from marin.execution.lazy import OUT, ArtifactStep, apply, artifact_identity
+from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact_identity
 from marin.rl.skyrl import (
     IRIS_HUB_CLUSTER_CONFIG,
     ArtifactDataSource,
@@ -52,7 +53,7 @@ from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
-from skyrlrecipe import RecipePatch, SkyRLRecipe, sections
+from skyrlrecipe import ContextBudget, RecipePatch, SkyRLRecipe, sections
 from skyrlrecipe.declared import EvaluationProfile, shellbox_options
 from skyrlrecipe.documents import MISSING, get_path, merge_mappings, set_path
 from skyrlrecipe.settings import parse_setting as typed_setting_value
@@ -76,6 +77,7 @@ from experiments.post_training.task_curation.selection import (
     SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
     TASK_SPEC_COLUMN,
+    VALIDATION_FILENAME,
     GraderKind,
     curriculum_holdout_step,
 )
@@ -86,6 +88,8 @@ REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
 # Version of the stored run artifact. Preset versions are composed configuration hashes.
 RUN_ARTIFACT_VERSION = "2026.11.25"
+# A -dev artifact is mutable and accumulates scan rollouts across launches.
+SCAN_ARTIFACT_VERSION = "scan-dev"
 
 
 def override_document(settings: tuple[str, ...]) -> dict:
@@ -127,7 +131,7 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "generator.inference_engine_expert_parallel_size",
     }
 )
-RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally"}
+RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally", "generator.scan_stages"}
 _GATED_KEYS = frozenset(
     {
         "trainer.max_steps",
@@ -657,13 +661,14 @@ def run_spec(
     evaluation_data = []
     profiles = {}
     expected_tasks = 0
+    scanning = bool(config.generator.scan_stages)
     for index, evaluation in enumerate(chosen):
         evaluation_tasks = evaluation_source(
-            evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
+            evaluation, training_selection if scanning or holdout else selection, default, preset.held_out_tasks
         )
         # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
         if holdout is None:
-            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+            _refuse_judged(summary if scanning else selection_summary(evaluation_tasks), evaluation.file)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
@@ -677,12 +682,17 @@ def run_spec(
         sampling = evaluation.profile.sampling_params
         if index == 0:
             validation_data = sources
+            if scanning and summary.get("validation_rows"):
+                _refuse_judged(summary, "validation")
+                validation_data += (ArtifactDataSource(tasks_for_evaluation, relative_path=VALIDATION_FILENAME),)
             answer_count = (
                 holdout.count * evaluation.answers
                 if holdout is not None
-                else evaluation_answer_count(evaluation, evaluation_tasks)
+                else evaluation_answer_count(evaluation, selection if scanning else evaluation_tasks)
             )
             expected_tasks = answer_count // evaluation.answers
+            if scanning:
+                answer_count = workload.plan.num_inference_engines * config.generator.max_num_seqs
             config = config.merge(
                 RecipePatch(
                     trainer=sections.Trainer(eval_num_prompts=None, dump_eval_results=True),
@@ -721,7 +731,7 @@ def run_spec(
     plan = workload.plan
     return SkyRLSpec(
         name=name,
-        version=RUN_ARTIFACT_VERSION,
+        version=SCAN_ARTIFACT_VERSION if scanning else RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
         model_family=model_family,
@@ -762,12 +772,85 @@ def _recipe_env(value: object) -> Iterator[str]:
             yield from _recipe_env(child)
 
 
+# Raise the generation when code changes rollout behavior without changing a keyed setting.
+SCAN_GENERATION = 1
+SCAN_ROLLOUT_KEYS = (
+    "context_budget",
+    "generator.model_dtype",
+    "generator.chat_template",
+    "generator.chat_template_kwargs",
+    "generator.engine_init_kwargs.tool_parser",
+    "generator.engine_init_kwargs.enable_auto_tools",
+    "generator.eval_sampling_params",
+    "generator.eval_n_samples_per_prompt",
+    "generator.error_handling",
+    "generator.loop_judge",
+    "generator.trajectory_reward_shaping",
+    "generator.speculative_decoding",
+    "generator.rope_scaling",
+    "generator.rope_theta",
+    "trainer.rope_scaling",
+    "trainer.rope_theta",
+    "trainer.policy.model.lora.adapter_path",
+    "environment.task_sessions.factory_order",
+    "environment.task_sessions.local",
+    "environment.task_sessions.remote_judge",
+    "environment.task_sessions.daytona",
+    "environment.task_sessions.evaluation_backend_options",
+    "environment.task_sessions.retry",
+    "environment.task_sessions.agent_harnesses",
+    "environment.task_sessions.task_spec",
+)
+_SCAN_DEFAULTS = REPO_ROOT / "vendor/skyrl/skyrl-train/skyrl_train/config"
+
+
+def _normalize(value: Any) -> Any:
+    if isinstance(value, dict):
+        if value.get("enabled") is False:
+            return {}
+        return {key: item for key, child in value.items() if (item := _normalize(child)) not in (None, {}, [])}
+    return [_normalize(item) for item in value] if isinstance(value, list) else value
+
+
+def _effective_scan_settings(config: dict) -> dict:
+    defaults = yaml.safe_load((_SCAN_DEFAULTS / "ppo_base_config.yaml").read_text())
+    sessions = yaml.safe_load((_SCAN_DEFAULTS / "task_session_config/default.yaml").read_text())
+    effective = merge_mappings(merge_mappings(defaults, {"environment": {"task_sessions": sessions}}), config)
+    for key, value in ContextBudget.model_validate(config["context_budget"]).derived_values().items():
+        set_path(effective, key, value)
+    sampling = effective["generator"]["eval_sampling_params"]
+    if sampling.get("max_generate_length") == "${generator.sampling_params.max_generate_length}":
+        sampling["max_generate_length"] = effective["generator"]["sampling_params"]["max_generate_length"]
+    for key in ("rope_scaling", "rope_theta"):
+        if effective["generator"].get(key) == f"${{trainer.{key}}}":
+            effective["generator"][key] = effective["trainer"][key]
+    return _normalize({key: val for key in SCAN_ROLLOUT_KEYS if (val := get_path(effective, key)) is not MISSING})
+
+
+def _scan_name(spec: SkyRLSpec, settings: dict) -> str:
+    model = spec.model
+    if not isinstance(model, ResolvedModelLocator):
+        model = model.resolve(StepContext.for_fingerprint(deps=model.deps()))
+    digest = canonical_sha256(
+        {
+            "model": (model.identity, model.uri, model.tokenizer_uri, model.tokenizer_revision),
+            "config": settings,
+        }
+    )
+    model_name = "-".join(PurePosixPath(model.identity.partition("@")[0]).parts[-2:])
+    return f"{spec.model_family or 'model'}-{model_name}-g{SCAN_GENERATION}-{digest}"
+
+
 def run_step(
     preset: presets.Preset, spec: SkyRLSpec, *, wandb_entity: str | None = None, forward_env: tuple[str, ...] = ()
 ) -> ArtifactStep[SkyRLRun]:
     """Bind an RL specification to its declared execution resources."""
     layout = preset.recipe.layout
     config = yaml.safe_load(spec.config_yaml)
+    scan_prefix = None
+    if config.get("generator", {}).get("scan_stages"):
+        scan_prefix = prefix_join(artifact_prefix(layout.cluster), "rl-data/task-scans")
+        spec = replace(spec, name=_scan_name(spec, _effective_scan_settings(config)))
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
@@ -777,7 +860,7 @@ def run_step(
     for name in (*Backend, "evaluation_backend_options"):
         task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
-    return skyrl_step(
+    step = skyrl_step(
         spec,
         IrisSkyRLExecution(
             cluster=layout.cluster,
@@ -797,7 +880,9 @@ def run_step(
             role_topology=layout.role_topology,
         ),
         export_hf=preset.export != "none",
+        receipt_per_attempt=scan_prefix is not None,
     )
+    return replace(step, output_path_prefix=scan_prefix) if scan_prefix else step
 
 
 def evaluation_source(

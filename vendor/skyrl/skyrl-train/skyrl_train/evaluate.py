@@ -192,7 +192,7 @@ async def _collect_evaluation_rollouts(
 
 
 @asynccontextmanager
-async def evaluation_session(trajectory_runner, cfg, global_step):
+async def evaluation_session(trajectory_runner, cfg, global_step, *, concurrency=None):
     """Reserve the whole rollout pool once for all validation sources."""
     await trajectory_runner.start_eval_session(
         run_name=getattr(cfg.trainer, "run_name", None) or "eval",
@@ -200,8 +200,7 @@ async def evaluation_session(trajectory_runner, cfg, global_step):
         val_set_name=None,
     )
     try:
-        concurrency = cfg.trajectory_runner.max_concurrent_tasks
-        async with EvaluationPool(concurrency) as pool:
+        async with EvaluationPool(concurrency or cfg.trajectory_runner.max_concurrent_tasks) as pool:
             yield pool
     finally:
         await trajectory_runner.stop_eval_session()

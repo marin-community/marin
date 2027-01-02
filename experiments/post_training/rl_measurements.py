@@ -469,7 +469,11 @@ def evaluation_status(
     status_rows: list[Comparison] | None = None,
 ) -> EvaluationStatus:
     """Read successful-attempt evaluation summaries and invariants for status and publication."""
-    if not (launch.validation_data or launch.evaluation_data) or attempt.native.result.state != "succeeded":
+    if (
+        preset.recipe.config.generator.scan_stages
+        or not (launch.validation_data or launch.evaluation_data)
+        or attempt.native.result.state != "succeeded"
+    ):
         return EvaluationStatus()
     try:
         effective = preset.with_updates(launch.max_steps if launch.max_steps is not None else preset.updates)

@@ -39,6 +39,7 @@ from experiments.post_training.rl_presets import (
     Training,
     WindowStatistic,
     curriculum_preset,
+    scan_preset,
 )
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
 from experiments.post_training.task_sets import task_set_ref
@@ -442,6 +443,7 @@ _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
+        scan_preset(_BIG_MOCHI),
         _BIG_MOCHI,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,

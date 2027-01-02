@@ -117,6 +117,12 @@ class _InferenceGeometry:
     inference_engine_expert_parallel_size: int
     n_samples_per_prompt: int
 
+    def _cross_host_engines(self, gpus_per_node: int) -> bool:
+        return (
+            self.inference_engine_tensor_parallel_size == self.inference_engine_pipeline_parallel_size == 1
+            and self.inference_engine_expert_parallel_size == self.inference_engine_data_parallel_size > gpus_per_node
+        )
+
     @property
     def engine_gpus(self) -> int:
         return (
@@ -158,20 +164,17 @@ class SkyRLRolePlan(_InferenceGeometry):
         return self.policy_num_gpus_per_node
 
     @property
+    def policy_gpus(self) -> int:
+        return self.policy_num_nodes * self.policy_num_gpus_per_node
+
+    @property
     def colocate_policy_ref(self) -> bool:
         return self.reference_num_nodes is None
 
     @property
     def uses_expert_parallel_placement(self) -> bool:
         """Whether rollout uses cross-host, one-GPU expert-parallel workers."""
-        return (
-            not self.colocate_all
-            and self.inference_engine_tensor_parallel_size == 1
-            and self.inference_engine_pipeline_parallel_size == 1
-            and self.inference_engine_expert_parallel_size
-            == self.inference_engine_data_parallel_size
-            > self.policy_num_gpus_per_node
-        )
+        return not self.colocate_all and self._cross_host_engines(self.policy_num_gpus_per_node)
 
     @property
     def num_nodes(self) -> int:
@@ -328,12 +331,18 @@ class SkyRLGenerationPlan(_InferenceGeometry):
 
     gpus_per_node: int
 
+    policy_gpus = 0
+    colocate_all = False
+    colocate_policy_ref = True
+
     @property
     def entrypoint(self) -> str:
         return RLEntrypoint.GENERATE.value
 
     @property
     def num_nodes(self) -> int:
+        if self._cross_host_engines(self.gpus_per_node):
+            return (self.num_inference_engines * self.engine_gpus + self.gpus_per_node - 1) // self.gpus_per_node
         return _inference_nodes(self)
 
     def config_values(self) -> dict[str, object]:
@@ -347,7 +356,8 @@ class SkyRLGenerationPlan(_InferenceGeometry):
         _validate_inference_geometry(self)
         if self.num_inference_engines <= 0 or self.n_samples_per_prompt <= 0:
             raise ValueError("SkyRL generation engines and samples per prompt must be positive")
-        _validate_engine_fits_node(self, topology)
+        if not self._cross_host_engines(self.gpus_per_node):
+            _validate_engine_fits_node(self, topology)
         if topology.num_nodes != self.num_nodes:
             raise ValueError("SkyRL generation topology must allocate exactly the inference engine nodes")
         if self.gpus_per_node != topology.gpus_per_node:
@@ -1033,7 +1043,7 @@ def _launch_config_yaml(
             raise ValueError("NVLink role placement requires four-GPU NVL72 hosts")
         plan = spec.topology.role_plan
         locality = plan_nvlink_roles(
-            policy_gpus=plan.policy_num_nodes * plan.policy_num_gpus_per_node,
+            policy_gpus=plan.policy_gpus,
             num_inference_engines=plan.num_inference_engines,
             tensor_parallel_size=plan.inference_engine_tensor_parallel_size,
             pipeline_parallel_size=plan.inference_engine_pipeline_parallel_size,
@@ -1130,6 +1140,7 @@ def skyrl_step(
     execution: IrisSkyRLExecution,
     *,
     export_hf: bool = False,
+    receipt_per_attempt: bool = False,
 ) -> ArtifactStep[SkyRLRun]:
     """Build a versioned SkyRL training artifact."""
     step_name = spec.name
@@ -1157,6 +1168,7 @@ def skyrl_step(
                 ttl_days=spec.retention.temporary_storage_ttl_days,
             )
         attempts_root = prefix_join(temporary_root, "attempts")
+        receipt_prefix = f"{EXPORTS_SUBDIRECTORY}/{attempt_id}/" if receipt_per_attempt else ""
         output = SkyRLOutputPaths(
             checkpoint_root=prefix_join(
                 ctx.output_path if spec.retention.checkpoints_in_run_output else temporary_root, "checkpoints"
@@ -1164,7 +1176,7 @@ def skyrl_step(
             export_root=prefix_join(ctx.output_path, EXPORTS_SUBDIRECTORY),
             attempts_root=attempts_root,
             resolved_config_uri=prefix_join(ctx.output_path, RESOLVED_LAUNCH_FILENAME),
-            terminal_manifest_uri=prefix_join(ctx.output_path, TERMINAL_RECEIPT_FILENAME),
+            terminal_manifest_uri=prefix_join(ctx.output_path, receipt_prefix + TERMINAL_RECEIPT_FILENAME),
             # Judge traces must outlive the attempts root, which sits under the
             # TTL-managed temporary root; keep them with the durable run output.
             trace_jobs_root=prefix_join(ctx.output_path, _TRACE_JOBS_SUBDIR),

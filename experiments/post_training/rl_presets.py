@@ -38,6 +38,7 @@ from skyrlrecipe.declared import (
     PooledCheckpointEvaluation,
 )
 from skyrlrecipe.locality import RoleTopologyMode
+from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training.rl_checkpoint_eval import (
     CHECKPOINT_EVALUATION_TIMEOUT,
@@ -558,6 +559,48 @@ def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, wi
         temporary_output=False,
         retention=replace(preset.retention, checkpoints_in_run_output=True),
         budget=f"{preset.updates} RL updates",
+    )
+
+
+def scan_preset(base: Preset) -> Preset:
+    """Reuse a training preset's rollout recipe for staged generation."""
+    stages = (8, 32, 64)
+    recipe = base.recipe
+    plan = recipe.layout.workload.plan
+    generation = SkyRLGenerationPlan(
+        gpus_per_node=plan.gpus_per_node,
+        num_inference_engines=plan.num_inference_engines,
+        inference_engine_tensor_parallel_size=plan.inference_engine_tensor_parallel_size,
+        inference_engine_pipeline_parallel_size=plan.inference_engine_pipeline_parallel_size,
+        inference_engine_data_parallel_size=plan.inference_engine_data_parallel_size,
+        inference_engine_expert_parallel_size=plan.inference_engine_expert_parallel_size,
+        n_samples_per_prompt=plan.n_samples_per_prompt,
+    )
+    sampling = recipe.config.generator.sampling_params.model_dump()
+    sampling.update(min_tokens=0, logprobs=None, ignore_eos=recipe.fixed_reply_tokens is not None)
+    policy = sections.Policy(megatron_config=sections.PolicyMegatronConfig(moe_router_replay=False))
+    config = recipe.config.merge(
+        RecipePatch(generator=sections.Generator(scan_stages=stages), trainer=sections.Trainer(policy=policy))
+    )
+    profile = EvaluationProfile(n_samples_per_prompt=stages[0], sampling_params=EvalSamplingParams(**sampling))
+    return Preset(
+        name="data-scan",
+        model=base.model,
+        tasks=base.tasks,
+        seed=base.seed,
+        sample_namespace=base.sample_namespace,
+        wandb_entity=base.wandb_entity,
+        retention=base.retention,
+        updates=0,
+        measured=range(1),
+        tasks_input="required",
+        accepts_settings=False,
+        accepts_init=True,
+        checkpoints="none",
+        default_draft=base.default_draft,
+        optional_drafts=base.optional_drafts,
+        evaluations=(Evaluation("scan", "train", profile, source="tasks"),),
+        recipe=replace(recipe, config=config, layout=replace(recipe.layout, workload=Generation(generation))),
     )
 
 

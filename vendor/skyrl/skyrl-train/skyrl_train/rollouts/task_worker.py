@@ -17,6 +17,7 @@ from uuid import uuid4
 from jinja2 import TemplateError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
+from finestore.rl.task_scan import SCAN_EVALUATION
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
 from rigging.secrets import require_secret
@@ -733,9 +734,9 @@ class TaskRolloutWorker:
         if self.dataset_overrides and request.rows:
             limits_by_row = [dict(self.dataset_overrides.get(row.spec.task.source.dataset, {})) for row in request.rows]
             caps = {limits.pop("max_tokens", sampling["max_tokens"]) for limits in limits_by_row}
-            if metadata.training_phase == "train":
+            if metadata.training_phase == "train" or metadata.evaluation == SCAN_EVALUATION:
                 if len(caps) > 1:
-                    raise ValueError("A training request must use one reply token limit")
+                    raise ValueError("A training or scan request must use one reply token limit")
                 sampling["max_tokens"] = caps.pop()
             rows = tuple(
                 replace(row, spec=row.spec.model_copy(update={"limits": row.spec.limits.model_copy(update=limits)}))
@@ -776,6 +777,16 @@ class TaskRolloutWorker:
         async with self._record_group(request, group_id) as (group, request):
             outputs = await self._generate(request, group, finish_response)
             batch = await self.training_batch(request, outputs)
+            if (hits := batch.get("reward_shaping_loop_family_hits")) is not None:
+                excluded = batch.get("exclude_from_baseline") or [False] * len(hits)
+                final = batch.get("is_last_step") or [True] * len(hits)
+                judged = {
+                    key.to_string(): hit
+                    for key, hit, skip, last in zip(batch["trajectory_ids"], hits, excluded, final, strict=True)
+                    if last and not skip
+                }
+                for index, finished in group.rollouts.items():
+                    group.rollouts[index] = replace(finished, loop_hit=judged.get(finished.trajectory_id.to_string()))
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch

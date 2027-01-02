@@ -59,6 +59,7 @@ class CompletedRollout:
     finished_at_ms: int
     machine_wait: float | None = None
     task_wait: float | None = None
+    loop_hit: bool | None = None
 
 
 class RolloutArchive:
@@ -144,6 +145,8 @@ class RolloutArchive:
             retry_index=finished.retry_index,
             finished_at_ms=finished.finished_at_ms,
             task_id=rollout.task_id,
+            task_digest=task.metadata.evaluation_identity.task_digest if task.metadata.evaluation_identity else None,
+            loop_hit=finished.loop_hit,
             native_uid=task.metadata.uid,
             harness=task.spec.harness,
             input_row=task.input_row,

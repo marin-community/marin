@@ -89,6 +89,19 @@ def test_checkpoint_export_keeps_trainer_local_without_inference(tmp_path):
     assert topology.locality.group_sizes == (8,)
 
 
+def test_generation_launch_applies_engine_selectors(tmp_path, monkeypatch):
+    path = launch_config(tmp_path, nodes=32, engines=8, dp=16)
+    raw = yaml.safe_load(path.read_text())
+    raw["runtime"]["entrypoint"] = "skyrl_train.entrypoints.main_generate"
+    raw["skyrl"]["entrypoint"] = "generate"
+    path.write_text(yaml.safe_dump(raw))
+    captured = []
+    monkeypatch.setattr("skyrl_train.entrypoints.main_generate.run", captured.append)
+    assert derive_launch_topology(raw).role_topology.locality.group_sizes == (16, 16)
+    run_config(path)
+    assert captured[0].runtime.placement == {"engines": [{LOCALITY_GROUP_LABEL: str(i // 4)} for i in range(8)]}
+
+
 @pytest.mark.slow
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize("locality,dp", [(True, 1), (False, 1), (True, 8)])
