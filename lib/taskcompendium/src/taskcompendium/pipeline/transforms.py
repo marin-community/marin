@@ -11,10 +11,9 @@ from typing import Any
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec, grader_environment
 from taskcompendium.pipeline.conversion import ConvertedRow, convert_record
-from taskcompendium.pipeline.filtering import task_decision
+from taskcompendium.pipeline.filtering import check_filter_status, task_decision
 from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_digest
 from taskcompendium.pipeline.models import (
-    REJECTING_CHECK_STATUSES,
     RESOURCES_OVER_BUDGET,
     CheckResult,
     Confidence,
@@ -201,9 +200,10 @@ def filter_row(row: dict[str, Any], policy: FilterPolicy) -> dict[str, Any]:
     ):
         # These are source-level decisions, not missing per-task model responses.
         # Cheap failures always retain their own rejection evidence.
-        failed = [f"check:{check['check']}" for check in row["checks"] if check["status"] in REJECTING_CHECK_STATUSES]
-        if failed:
-            return {**row, "filter_status": "reject", "filter_reasons": failed}
+        status = check_filter_status([CheckResult.model_validate(check) for check in row["checks"]])
+        if status is not None:
+            filter_status, reasons = status
+            return {**row, "filter_status": filter_status, "filter_reasons": reasons}
         if row["quality_basis"] == QualityBasis.INFERRED_FROM_SOURCE and policy.minimum_confidence == Confidence.HIGH:
             return {**row, "filter_status": "defer", "filter_reasons": ["source_quality:requires_direct_review"]}
         return row

@@ -169,12 +169,14 @@ class CheckStatus(StrEnum):
 
     ``DEFECT``: the grader ran cleanly and rewarded a submission that should earn nothing, such as an
     empty reply to a constraint an empty reply satisfies. The task is trivially satisfiable; the grader
-    is not at fault.
+    is not at fault. ``UNKNOWN``: the check could not decide from static evidence, so its row waits for
+    the QC rubric instead of being rejected.
     """
 
     PASS = "pass"
     FAIL = "fail"
     DEFECT = "defect"
+    UNKNOWN = "unknown"
     SKIPPED = "skipped"
     UNSUPPORTED = "unsupported"
     INFRA_ERROR = "infra_error"
@@ -182,6 +184,16 @@ class CheckStatus(StrEnum):
 
 REJECTING_CHECK_STATUSES = frozenset({CheckStatus.FAIL, CheckStatus.DEFECT})
 """Check outcomes that reject the checked row with a ``check:<name>`` reason."""
+
+PROMPT_CONTRACT_CHECK = "prompt_contract"
+"""The static output-contract check that requires a prompt to name every grader output.
+
+Its failure routes the row to repair and its undecidable outcome to the QC rubric; neither
+rejects the source. See ``taskcompendium.pipeline.prompt_contract``.
+"""
+
+REPAIR_CHECK_NAMES = frozenset({PROMPT_CONTRACT_CHECK})
+"""Checks whose failing outcome holds the row for repair rather than rejecting the source."""
 
 
 class GraderReadiness(StrEnum):

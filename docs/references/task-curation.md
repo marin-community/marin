@@ -318,6 +318,31 @@ across runs because the endpoint can change. The
 it reports aggregate accuracy only at 90% scored coverage or higher. Keep
 calibration and replay results in a linked artifact.
 
+## Prompt output contract
+
+Every converted row is checked statically against its `TaskSpec`. The checker
+extracts each output the verifier depends on — workspace files the grader program
+reads, declared `output_paths`, collected grading artifacts, and the answer
+formats, tags, keys or serializations a declared verifier specification demands —
+and requires the task's prompt or a mounted instruction text to name it. The
+runtime's own files (the captured answer, the conversation transcript,
+`judge.toml`, verifier resources under `/tests`) and any file the task mounts or
+its setup commands install are inputs, not solver outputs.
+
+A row whose required output no visible text names reports `FAIL` and is deferred
+for repair; the source stays `Pending` and is never `Excluded` for this stage,
+because the repair is a prompt or converter edit rather than a source-quality
+defect. A grader that builds its paths dynamically (globs, formatted templates,
+directory scans), whose program is not a readable verifier resource, or whose
+workspace mode declares no candidate file is undecidable: the row reports
+`UNKNOWN`, keeps its review, and routes to the QC rubric item
+*"does the prompt specify every output the grader needs?"* with the checker's
+undecided reasons.
+
+`experiments/post_training/task_curation/scripts/prompt_contract_backfill.py`
+runs the same check over a live source's retained `final_tasks_uri` payload and
+publishes one JSON report with the per-source hit list, so repairs can be
+prioritised before the next conversion.
 ## Published SWE-rebench cohorts
 
 A sealed SWE-rebench package carries its grading controller, so a repaired
@@ -434,7 +459,8 @@ Sample and full modes run the reviewed procedure below.
 1. Download the pinned files once per distinct pin
    (`task-curation/download/<hash>`).
 2. Draw at most 100 raw rows with a seeded sample, convert them and run cheap
-   checks.
+   checks: resource layout, answer-format and prompt-output-contract agreement,
+   and in-process grader controls.
 3. With a rubric, send the panel in bounded batches to the GLM reviewer. More
    than 50% known defects, over the whole panel, rejects the source; otherwise
    it is accepted. Uncertain judgments, unsupported conversions and duplicate
@@ -550,7 +576,9 @@ Each source artifact `data/rl/<name>-<hash>` contains:
 | `identity.json` | Resolved input, converter, grader, control and execution identities for recipe SAMPLE/FULL runs |
 
 Every row's `admission` is `admitted`, `rejected`, `deferred`, `no_grader` or
-`unverified`; `final/` holds the admitted rows. Sidecars
+`unverified`; `final/` holds the admitted rows. A failed prompt output contract
+defers its row rather than rejecting the source, so repair keeps the source in
+`Pending`. Undecided contracts keep their row and reach the QC rubric. Sidecars
 join on `task_id`, `source_locator`, `raw_input_sha256` and decoded
 `raw_sha256`. Artifact identities cover source pins, inputs, explicit code versions,
 grader environments, resource budgets, rubrics, controls and pipeline settings.

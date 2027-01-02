@@ -14,9 +14,10 @@ from pydantic import BaseModel, ConfigDict
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import NoGrader, ScriptGrader, VerifyitGrader, grader_environment
+from taskcompendium.pipeline.filtering import check_outcome
 from taskcompendium.pipeline.models import (
-    REJECTING_CHECK_STATUSES,
     Confidence,
+    Disposition,
     Quality,
     ReferenceStatus,
     ReviewRecord,
@@ -101,13 +102,19 @@ def assessment(record: ReviewRecord) -> Assessment:
 
 
 def quality_exclusion(audit: TaskAudit) -> str | None:
-    """Identify rows outside the unique, structurally usable review population."""
+    """Identify rows outside the unique, structurally usable review population.
+
+    A failed output contract leaves the row out of the review panel but does not count as a
+    source defect: the source waits for prompt repair and is never Excluded for it.
+    """
     if audit.normalization_rejection is not None:
         return f"normalization:{audit.normalization_rejection.kind}"
     # A failed preparation check is a source defect, whatever decision it produced;
     # other decisions (duplicates, unsupported conversions) are neutral exclusions.
-    if any(check.status in REJECTING_CHECK_STATUSES for check in audit.checks):
-        return "check:failed"
+    outcome = check_outcome(audit.checks)
+    if outcome is not None:
+        disposition, reasons = outcome
+        return "check:failed" if disposition is Disposition.REJECT else f"{reasons[0]}:repair"
     if audit.decision is not None:
         return audit.decision.reasons[0]
     return None

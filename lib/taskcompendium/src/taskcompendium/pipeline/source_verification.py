@@ -29,6 +29,7 @@ from zephyr.writers import write_parquet_file
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.execution_telemetry import PhaseTelemetry, execute_phase
+from taskcompendium.pipeline.filtering import check_filter_status
 from taskcompendium.pipeline.fingerprints import callable_identity
 from taskcompendium.pipeline.models import (
     REJECTING_CHECK_STATUSES,
@@ -450,9 +451,14 @@ def gate_source_row(
             "checks": [check.model_dump(mode="json") for check in checks],
             "grader_readiness": grader_readiness(checks).value,
         }
-        failed = [f"check:{check.check}" for check in checks if check.status in REJECTING_CHECK_STATUSES]
-        if failed:
-            row = {**row, "filter_status": "reject", "filter_reasons": [*row["filter_reasons"], *sorted(set(failed))]}
+        filters = check_filter_status(checks)
+        if filters is not None:
+            filter_status, reasons = filters
+            row = {
+                **row,
+                "filter_status": filter_status,
+                "filter_reasons": [*row["filter_reasons"], *sorted(set(reasons))],
+            }
     if not is_accepted(row):
         return row
     if status == SourceVerificationStatus.VALIDATED:

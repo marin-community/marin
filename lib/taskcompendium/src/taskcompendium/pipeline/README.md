@@ -47,10 +47,13 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    read in `parts` draws its row indices from the parts' row counts and produces
    only the drawn rows; its ledger has no `raw_input_sha256` for the others.
 2. **Normalize and prepare.** Convert the sample and run cheap structural checks
-   (`verify_task`): resource layout, answer-format compatibility, and
-   reference/wrong-answer checks for in-process numeric, MCQ, exact and action
-   graders. The driver deduplicates the checked panel and saves its review
-   batches.
+   (`verify_task`): resource layout, answer-format compatibility, prompt
+   output-contract agreement (every file and answer marker the grader reads must
+   be named by the prompt or a mounted instruction), and reference/wrong-answer
+   checks for in-process numeric, MCQ, exact and action graders. The driver
+   deduplicates the checked panel and saves its review batches. An undecidable
+   output contract keeps its row and adds its QC rubric item to the review
+   request; a failed one defers the row for repair instead of rejecting it.
 3. **Review.** With a rubric, the GLM reviewer judges the sample. These reviews
    are the only model reviews of the source: more than 50% known defects reject
    it, and otherwise it is accepted. The fraction uses the whole panel as the
@@ -103,7 +106,7 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    | --- | --- |
    | `admitted` | Kept, and the grader runs in process, is a verifyit judge, passed its controls, or is covered by a passing control sample. |
    | `rejected` | Rejected by conversion, checks, review or verification. |
-   | `deferred` | Held back for unavailable review or inconclusive verification. |
+   | `deferred` | Held back for unavailable review, inconclusive verification, or a failed prompt output contract awaiting repair. |
    | `no_grader` | The converter found no runnable grader (`NoGrader`). |
    | `unverified` | A sandbox grader, other than a judge, without controls or a passing control sample. |
 
@@ -121,6 +124,12 @@ telemetry.json Zephyr execution IDs, counters and phase wall times
 
 The manifest's `admission` field summarizes the source: `admitted` when any row
 is admitted, otherwise `none`.
+
+A failed `prompt_contract` check is a neutral exclusion: it removes the row from
+the quality panel without counting as a source defect, so the source stays
+available for prompt repair instead of being exhausted. Undecided rows stay in the
+review population with the QC criterion
+`does the prompt specify every output the grader needs?`.
 
 ## Verification trials
 
