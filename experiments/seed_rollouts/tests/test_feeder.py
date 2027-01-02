@@ -22,7 +22,7 @@ from daytona import DaytonaError, DaytonaTimeoutError
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
-from marin.rollouts.shard_queue import QueueConflict, TeacherQueue
+from marin.rollouts.shard_queue import MAX_SHARD_ATTEMPTS, QueueConflict, TeacherQueue
 from rigging.filesystem import distributed_lock
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.daytona.connection import Account
@@ -1281,17 +1281,24 @@ def test_canonical_refill_publishes_new_work_and_reuses_existing_shard(tmp_path,
         }
 
     base = manifest_row("existing", "spreadsheet", ["existing-key"])
+    exhausted = manifest_row("retry-exhausted", "spreadsheet", ["exhausted-key"])
     discarded = manifest_row("obsolete", "spreadsheet", ["obsolete-key"])
     partial = manifest_row("partial-parent", "spreadsheet", ["indexed-key", "legacy-key", "remaining-key"])
     postgres = manifest_row("held-parent", feeder.POSTGRES_HOLD_SOURCE, ["held-key"])
     queue = TeacherQueue(str(tmp_path / "queue"), "mistral")
-    queue.publish([base, discarded], release="base", source="original.parquet")
+    queue.publish([base, exhausted, discarded], release="base", source="original.parquet")
+    for _ in range(MAX_SHARD_ATTEMPTS):
+        claim = queue.claim_next(owner="feeder", eligible=lambda entry: entry.shard_id == "retry-exhausted")
+        assert claim is not None
+        queue.complete(
+            claim, rollout_parquet="partial.parquet", rows_written=0, region=feeder.RNO_CLUSTER, state="partial"
+        )
     coverage = tmp_path / "coverage.json"
     coverage.write_text(json.dumps({"mistral": {"digest": queue.plan.digest, "covered_shards": []}}))
     manifest = tmp_path / "manifest.v96.parquet"
-    pq.write_table(pa.Table.from_pylist([base, partial, postgres]), manifest)
+    pq.write_table(pa.Table.from_pylist([base, exhausted, partial, postgres]), manifest)
     assignments = tmp_path / "assignments.parquet"
-    keys = [*base["task_keys"], *partial["task_keys"], *postgres["task_keys"]]
+    keys = ["existing-key", "exhausted-key", "indexed-key", "legacy-key", "remaining-key", "held-key"]
     pq.write_table(pa.table({"teacher": ["mistral"] * len(keys), "pool_task_key": keys}), assignments)
     owners = tmp_path / "owners.json"
     legacy_manifest = tmp_path / "legacy.parquet"
@@ -1320,13 +1327,19 @@ def test_canonical_refill_publishes_new_work_and_reuses_existing_shard(tmp_path,
     def canonical_lookup(request):
         refresh = "2026-12-28T22:00:00Z"
         if request.method == "POST":
-            assert json.loads(request.content)["keys"] == ["existing-key", "indexed-key", "remaining-key"]
+            assert json.loads(request.content)["keys"] == [
+                "exhausted-key",
+                "existing-key",
+                "indexed-key",
+                "remaining-key",
+            ]
             return httpx.Response(200, json={"refreshed_at": refresh, "indexed_keys": ["indexed-key"]})
         return httpx.Response(
             200,
             json={
                 "refreshed_at": refresh,
                 "shards": [
+                    {"shard_id": "retry-exhausted", "source": "spreadsheet", "state": "partial"},
                     {"shard_id": "partial-parent", "source": "spreadsheet", "state": "partial"},
                     {"shard_id": "existing", "source": "spreadsheet", "state": "not_started"},
                     {"shard_id": "held-parent", "source": feeder.POSTGRES_HOLD_SOURCE, "state": "not_started"},

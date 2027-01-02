@@ -1214,12 +1214,12 @@ def publish_hublot_stock(
         for key in row["task_keys"]
         if key in assigned and key not in blocked
     }
-    owned = queue.receipt_ids() | set(queue.live_claims())
+    unavailable_shards = queue.terminal_shard_ids() | set(queue.live_claims())
     allowed = []
     for entry in existing:
         row = entry.row
         keys = [(row["source"], row.get("pool_revision"), key) for key in row.get("task_keys", ())]
-        if keys and entry.shard_id not in owned and all(key in key_order for key in keys):
+        if keys and entry.shard_id not in unavailable_shards and all(key in key_order for key in keys):
             allowed.append((min(key_order[key] for key in keys), entry.shard_id, row["source"]))
     allowed.sort()
     shard_sizes = {entry.shard_id: len(entry.row["task_keys"]) for entry in existing}

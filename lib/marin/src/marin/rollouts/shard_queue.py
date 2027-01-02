@@ -362,6 +362,10 @@ class TeacherQueue:
         imported = self._completed_ids(snapshots) - partial.archive_resumes - partial.attempts.keys()
         return self.receipt_ids() | imported | exhausted
 
+    def terminal_shard_ids(self) -> set[str]:
+        """Return shard IDs whose receipts, completion markers, or retry limits prevent further claims."""
+        return self._done_ids(self._partial_state())
+
     def _finished_since_snapshot(self, shard_id: str) -> bool:
         """Check a single completion receipt again after acquiring a claim."""
         return self._receipt_file(shard_id).exists()
