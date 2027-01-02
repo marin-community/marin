@@ -26,24 +26,29 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.machine import Machine as ShellboxMachine
-from verifyit.spec import SchemaFormat
+from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import RUBRIC_CHECKLIST, Constraint, JudgeSpec, SchemaFormat
 
 from taskcompendium.convert.answers import (
     json_schema_task,
     numeric_answer_task,
 )
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ArtifactKind,
+    ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
     GraderMachine,
     NoGrader,
+    PlainText,
     ResourceGroups,
     ScriptGrader,
     Source,
     TaskSpec,
+    TextMessage,
     VerifierArtifact,
     VerifierCommand,
 )
@@ -545,3 +550,62 @@ def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_th
     setup_only = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW, offline_after_setup=True)
     spec = control_machine_spec(setup_only, Controls())
     assert spec.offline_after_setup and spec.network is NetworkPolicy.ALLOW
+
+
+def test_a_judge_constraint_gate_negative_control_passes_without_a_remote_verdict():
+    spec = JudgeSpec(
+        criteria=("Follows instructions.",),
+        rubric=RUBRIC_CHECKLIST,
+        constraints=(Constraint("keywords:existence", {"keywords": ["cat"]}),),
+        model="fixture",
+        request_timeout=1.0,
+        transport_attempts=1,
+        transport_budget=1.0,
+    )
+    package = verifyit_package(spec)
+    task = TaskSpec(
+        id="constraint-task",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Say cat."),)),
+        environment_requirements=EnvironmentRequirements(),
+        resources=ResourceGroups(verifier=package.resources),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=package.grader,
+    )
+    report = run_controls(
+        task,
+        controls=Controls(negative=lambda _: Reply(TextMessage(role="assistant", content="dog"))),
+        machines=None,
+        judge_connection=JudgeConnection("http://127.0.0.1:9/v1", "fixture"),
+    )
+    assert [(check.check, check.status) for check in report.checks] == [("negative", PASS)]
+
+
+def test_a_judge_empty_output_negative_control_is_not_evidence():
+    spec = JudgeSpec(
+        criteria=("Follows instructions.",),
+        rubric=RUBRIC_CHECKLIST,
+        model="fixture",
+        request_timeout=1.0,
+        transport_attempts=1,
+        transport_budget=1.0,
+    )
+    package = verifyit_package(spec)
+    task = TaskSpec(
+        id="empty-task",
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content="Answer."),)),
+        environment_requirements=EnvironmentRequirements(),
+        resources=ResourceGroups(verifier=package.resources),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=package.grader,
+    )
+    report = run_controls(
+        task,
+        controls=Controls(negative=lambda _: Reply(TextMessage(role="assistant", content=""))),
+        machines=None,
+        judge_connection=JudgeConnection("http://127.0.0.1:9/v1", "fixture"),
+    )
+    assert [(check.check, check.status) for check in report.checks] == [("negative", FAIL)]
