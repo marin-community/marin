@@ -708,6 +708,10 @@ class LocalMachine(ProcessMachine):
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
                 )
+                # pidfd_open fails with ESRCH once the keeper has exited and been
+                # reaped, which hides why startup failed behind a host errno.
+                if self._keeper.returncode is not None:
+                    raise SandboxUnavailable("Persistent bubblewrap keeper exited before startup completed")
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
             expected = self.root.stat()
             expected_uid = 0 if self.image is not None else os.geteuid()
