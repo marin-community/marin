@@ -617,11 +617,16 @@ class IrisHubStack(pulumi.ComponentResource):
 
         config_json = serialize_iris_hub_config(args.config_path)
         configmap_manifest = build_iris_hub_configmap_manifest(config_json)
+        # Live hub rollouts own cm/iris-hub-config's config.json (see docs/ops/coreweave-operations.md),
+        # matching spoke rollouts; Pulumi seeds the bootstrap ConfigMap without overwriting live updates.
         self.configmap = k8s.core.v1.ConfigMap(
             "iris-hub-config",
             metadata=configmap_manifest["metadata"],
             data=configmap_manifest["data"],
-            opts=child_opts(depends_on=ns_deps or None),
+            opts=child_opts(
+                depends_on=ns_deps or None,
+                ignore_changes=["data"],
+            ),
         )
 
         middleware_manifest = build_iris_hub_cloudflare_middleware_manifest()
@@ -646,11 +651,19 @@ class IrisHubStack(pulumi.ComponentResource):
             image=args.image,
             checkpoint_interval=args.checkpoint_interval,
         )
+        # Hub rollouts advance the container image and set kubectl.kubernetes.io/restartedAt;
+        # ignore both so Pulumi does not downgrade the live controller or strip rollout annotations.
         self.deployment = k8s.apps.v1.Deployment(
             "iris-hub-controller",
             metadata=deploy_manifest["metadata"],
             spec=deploy_manifest["spec"],
-            opts=child_opts(depends_on=deploy_deps),
+            opts=child_opts(
+                depends_on=deploy_deps,
+                ignore_changes=[
+                    "spec.template.spec.containers[0].image",
+                    "spec.template.metadata.annotations",
+                ],
+            ),
         )
 
         service_manifest = build_iris_hub_service_manifest()
