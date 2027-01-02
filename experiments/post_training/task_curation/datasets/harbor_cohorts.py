@@ -528,6 +528,33 @@ def convert_package(row: RawRow, _context: ConversionContext) -> TaskSpec | Impo
         return lower_directory(directory, row)
 
 
+UNRESOLVABLE_IMAGE_PREFIX = "Cannot resolve image"
+"""Prefix the Harbor image resolver uses when a package names an unreachable local image."""
+
+
+def convert_package_or_defect(
+    row: RawRow,
+    context: ConversionContext,
+    *,
+    prepare: Callable[[Path], None] | None = None,
+) -> TaskSpec | ImportRejection:
+    """Lower one package, turning an unresolvable image reference into a row-level source defect.
+
+    A registry that does not serve a package's local image is a defect of that row, not of the
+    conversion run.
+    """
+    try:
+        return convert_package_with_shared_bases(row, context, prepare=prepare)
+    except RuntimeError as error:
+        if str(error).startswith(UNRESOLVABLE_IMAGE_PREFIX):
+            return ImportRejection(
+                kind=ImportFailureKind.SOURCE_DEFECT,
+                reason="unresolvable_image",
+                detail=str(error)[:300],
+            )
+        raise
+
+
 def scale_swe_package(row: RawRow, directory: Path) -> Path:
     """Write the Harbor package a Scale-SWE row describes: its image, repository state and released tests."""
     workdir = row.data["workdir"]

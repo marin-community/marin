@@ -281,6 +281,9 @@ class SourceOrigin(StrEnum):
     REASONING_CORE = "reasoning-core"
     TRL_LAB = "trl-lab"
     DEEPAUTONOMY = "DeepAutonomy"
+    OPENENV = "OpenEnv"
+    TMAXXX = "TMaxxx"
+    CHARLIE314159 = "charlie314159"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
