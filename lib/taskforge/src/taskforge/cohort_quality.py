@@ -115,6 +115,7 @@ class FamilyQuality:
     category_counts: Mapping[str, int]
     seed_pool: SeedPoolEvidence | None = None
     near_duplicate_rate: float | None = None
+    grader_probes: Mapping[str, CheckReport] = field(default_factory=dict)
 
 
 FAMILY_POLICIES = TypeAdapter(tuple[FamilyPolicy, ...])
@@ -163,30 +164,38 @@ def final_quality(workpiece: Workpiece) -> TaskQuality | None:
     return latest.quality if latest is not None else None
 
 
+def check_report(observations: Sequence[tuple[str, QualityStatus]]) -> CheckReport:
+    counts = Counter(status for _, status in observations)
+    order = (QualityStatus.FAIL, QualityStatus.FLAGGED, QualityStatus.UNMEASURED, QualityStatus.PASS)
+    status = next((value for value in order if counts[value]), QualityStatus.NOT_APPLICABLE)
+    failures = tuple(sorted(workpiece_id for workpiece_id, outcome in observations if outcome is QualityStatus.FAIL))
+    return CheckReport(status, dict(counts), failures)
+
+
 def check_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
-    receipts = tuple((workpiece.id, final_quality(workpiece)) for workpiece in workpieces)
-    names = sorted({check.check.value for _, quality in receipts if quality is not None for check in quality.checks})
-    counts: dict[str, Counter[QualityStatus]] = {name: Counter() for name in names}
-    failed: dict[str, list[str]] = defaultdict(list)
-    for workpiece_id, quality in receipts:
+    receipts = []
+    for workpiece in workpieces:
+        quality = final_quality(workpiece)
         results = {check.check.value: check.status for check in quality.checks} if quality is not None else {}
-        for name in names:
-            status = results.get(name, QualityStatus.UNMEASURED)
-            counts[name][status] += 1
-            if status is QualityStatus.FAIL:
-                failed[name].append(workpiece_id)
+        receipts.append((workpiece.id, results))
+    names = sorted({name for _, results in receipts for name in results})
     if not names:
         return {
             "validation_receipt": CheckReport(QualityStatus.UNMEASURED, {QualityStatus.UNMEASURED: len(receipts)}, ())
         }
+    return {
+        name: check_report([(key, results.get(name, QualityStatus.UNMEASURED)) for key, results in receipts])
+        for name in names
+    }
 
-    def status(count: Counter[QualityStatus]) -> QualityStatus:
-        for value in (QualityStatus.FAIL, QualityStatus.FLAGGED, QualityStatus.UNMEASURED, QualityStatus.PASS):
-            if count[value]:
-                return value
-        return QualityStatus.NOT_APPLICABLE
 
-    return {name: CheckReport(status(count), dict(count), tuple(sorted(failed[name]))) for name, count in counts.items()}
+def replay_reports(workpieces: Sequence[Workpiece]) -> dict[str, CheckReport]:
+    observations: dict[str, list[tuple[str, QualityStatus]]] = defaultdict(list)
+    for workpiece in workpieces:
+        if (quality := final_quality(workpiece)) is not None:
+            for probe in quality.replay:
+                observations[probe.probe].append((workpiece.id, probe.status))
+    return {name: check_report(results) for name, results in sorted(observations.items())}
 
 
 def cohort_finding(check: str, passed: bool, detail: str, ids: Iterable[str] = ()) -> CohortFinding:
@@ -292,6 +301,7 @@ def summarize_family(family: str, workpieces: Sequence[Workpiece], policy: Famil
         {name: len(ids) for name, ids in sorted(categories.items())},
         pool,
         pool.near_duplicate_seeds / pool.sample_size if pool is not None and pool.sample_size else None,
+        grader_probes=replay_reports(workpieces),
     )
 
 

@@ -1,7 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
+import pytest
+from pydantic import JsonValue
 from rolloutengine.test_support import arithmetic_task
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     AgentMachine,
@@ -12,12 +17,13 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import StructuredExactSpec
 
 from taskforge.model.controls import Candidate, Control, ControlKind, RewardBand
-from taskforge.model.quality import QualityCheck, QualityStatus
+from taskforge.model.quality import QualityCheck, QualityFinding, QualityStatus
 from taskforge.model.review import ControlResult
 from taskforge.model.workpiece import Submission
-from taskforge.stages.quality import CANONICAL_REPLY, oracle_check, task_quality
+from taskforge.stages.quality import CANONICAL_REPLY, oracle_check, task_quality, visible_leaks
 
 
 def test_script_paths_checked_against_runtime_mounts() -> None:
@@ -99,3 +105,22 @@ def test_document_only_is_a_run_policy_and_visible_inputs_are_screened() -> None
         assert by_check[QualityCheck.KNOWLEDGE_SCOPE].status is expected
         assert by_check[QualityCheck.EVAL_AWARENESS].findings[0].location == "brief.txt"
         assert by_check[QualityCheck.VISIBLE_LEAK].findings[0].location == CANONICAL_REPLY
+
+
+@pytest.mark.parametrize(
+    ("visible", "leaks"),
+    [
+        ("Example: [[0,1,1,2,2,0,1,2,1,0,2,2,1,0,0]]", False),
+        ("Example: [[0,1,1,2,2],[0,1,2,1,0],[2,2,1,0,1]]", False),
+        ('Example: {"frame": [[0,1,1,2,2],[0,1,2,1,0],[2,2,1,0,0]]}', True),
+        ("Example:\n0 1 1 2 2\n0 1 2 1 0\n2 2 1 0 0", True),
+    ],
+)
+def test_grid_answer_leak_requires_the_complete_visible_grid(visible: str, leaks: bool) -> None:
+    grid: list[JsonValue] = [[0, 1, 1, 2, 2], [0, 1, 2, 1, 0], [2, 2, 1, 0, 0]]
+    task = arithmetic_task(
+        grader=verifyit_package(StructuredExactSpec(expected=grid)).grader,
+        resources=ResourceGroups(oracle=(inline_resource(CANONICAL_REPLY, json.dumps(grid).encode()),)),
+    )
+    findings = visible_leaks(task, (("training illustration", visible),)).findings
+    assert findings == ((QualityFinding("canonical_reply_overlap", "training illustration"),) if leaks else ())

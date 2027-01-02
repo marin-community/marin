@@ -10,11 +10,23 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import AgentMachine, PlainText, ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import MathSpec
+from verifyit.spec import MathSpec, ScriptSpec, StdioSpec
 
+from taskforge.cohort_quality import summarize_quality
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
-from taskforge.model.quality import QualityCheck, QualityFinding, QualityProfile, QualityResult, QualityStatus
+from taskforge.lowering import SCRIPT_JUSTIFICATION, verifyit_mode_findings
+from taskforge.model.quality import (
+    QualityCheck,
+    QualityFinding,
+    QualityProfile,
+    QualityResult,
+    QualityStatus,
+    ReplayObservation,
+    TaskQuality,
+)
+from taskforge.model.review import ValidationResult
+from taskforge.model.workpiece import Repaired, Submission, Workpiece
 from taskforge.resources.grading import GradeCandidate
 from taskforge.stages.quality import CANONICAL_REPLY, field_leaks, visible_checks
 from taskforge.stages.quality_contract import (
@@ -146,3 +158,68 @@ def test_formula_flag_stays_separate_from_rejectable_cues() -> None:
     cues, formula = split_semantic_checks(result, QualityProfile.PHYSICS)
     assert cues.status is QualityStatus.PASS
     assert formula.status is QualityStatus.FLAGGED
+
+
+def test_cohort_reports_named_probes_only_for_matching_task_versions() -> None:
+    submission = Submission(arithmetic_task(), (), "")
+    superseded = ValidationResult(
+        "superseded",
+        (),
+        (),
+        (),
+        quality=TaskQuality(
+            (),
+            replay=(ReplayObservation("hedge_plain", QualityStatus.PASS, 0.0),),
+        ),
+    )
+    final = ValidationResult(
+        submission.digest,
+        (),
+        (),
+        (),
+        quality=TaskQuality(
+            (),
+            replay=(ReplayObservation("hedge_plain", QualityStatus.FAIL, 1.0),),
+        ),
+    )
+    piece = Workpiece("affected", Repaired(submission), submission=submission, evidence=(superseded, final))
+    (family,) = summarize_quality((piece,), ())
+    assert family.grader_probes["hedge_plain"].counts == {QualityStatus.FAIL: 1}
+    assert family.grader_probes["hedge_plain"].offending_workpiece_ids == ("affected",)
+
+
+def test_verifyit_policy_rejects_both_script_wrappers_and_stdio_custom_checkers() -> None:
+    base = arithmetic_task()
+    scripts = (
+        ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine()),
+        verifyit_package(ScriptSpec("grade.py"), placement=AgentMachine()).grader,
+    )
+    for grader in scripts:
+        result = verifyit_mode_findings(base.model_copy(update={"grader": grader}), ("math",))
+        assert [finding.rule for finding in result] == ["verifyit_mode_required"]
+
+    stdio = StdioSpec("python3 solution.py", special_judge="custom_checker")
+    grader = verifyit_package(stdio, placement=AgentMachine()).grader
+    result = verifyit_mode_findings(base.model_copy(update={"grader": grader}), ("stdio",))
+    assert [finding.rule for finding in result] == ["verifyit_custom_scorer"]
+    clean = verifyit_package(replace(stdio, special_judge=None), placement=AgentMachine()).grader
+    assert verifyit_mode_findings(base.model_copy(update={"grader": clean}), ("stdio",)) == ()
+
+
+def test_verifyit_script_exception_requires_documented_standard_and_declarative_alternatives() -> None:
+    base = arithmetic_task(grader=verifyit_package(ScriptSpec("grade.py"), placement=AgentMachine()).grader)
+    modes = ("pytest", "script")
+    assert [finding.rule for finding in verifyit_mode_findings(base, modes)] == ["verifyit_script_needs_justification"]
+    label = {
+        "standard_modes": {"pytest": "The existing suite has no entry point for the external result format."},
+        "declarative_mode": "The task requires comparing two parsed reports under a project-specific recurrence.",
+    }
+    justified = base.model_copy(update={"labels": {**base.labels, SCRIPT_JUSTIFICATION: json.dumps(label)}})
+    assert verifyit_mode_findings(justified, modes) == ()
+    assert [finding.rule for finding in verifyit_mode_findings(justified, ("math", "pytest", "script"))] == [
+        "verifyit_script_needs_justification"
+    ]
+    like = ScriptGrader(argv=("python", "/tests/grade.py"), placement=AgentMachine())
+    assert [
+        finding.rule for finding in verifyit_mode_findings(justified.model_copy(update={"grader": like}), modes)
+    ] == ["verifyit_mode_required"]
