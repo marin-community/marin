@@ -1,9 +1,11 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml
-  sha256: 3e500b014be5191855d4f379ec737e4b41507d04fc9093dec9e540498a5ffd02
+  sha256: 31f6da81efd73a303c01599d5fa8d462b14e7547c15946d9832cb9fc95ffe2e3
 - target: experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py
   sha256: d425703663fe7e6e2abde09612c97248f5601135e188fdb193740d13403a0861
+- target: experiments/evaluation/serve/vllm_plugins/k2_horizon_each_call.py
+  sha256: ad62102ba8ec5304ddc9efc836e302725d8a0e21d4dcc797be4556196bf59543
 ---
 # K2 Horizon 375B-A23B
 
@@ -33,9 +35,9 @@ code_anchors:
 | Weight loading | `stream` |
 | Request timeout | 7,200 s (2 h) |
 | Reasoning parser | `k2_horizon_any_think_end` |
-| Tool-call parser | `k2_horizon` |
+| Tool-call parser | `k2_horizon_each_call` |
 | Custom chat template | Yes (inline Jinja override in catalog YAML) |
-| Extra vLLM args | `--enable-prefix-caching` `--enable-expert-parallel` `--trust-remote-code` `--chat-template-content-format` `string` `--reasoning-parser-plugin` `experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py` |
+| Extra vLLM args | `--enable-prefix-caching` `--enable-expert-parallel` `--trust-remote-code` `--chat-template-content-format` `string` `--reasoning-parser-plugin` `experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py` `--tool-parser-plugin` `experiments/evaluation/serve/vllm_plugins/k2_horizon_each_call.py` |
 | Thinking-off override | `reasoning_effort=low` |
 | Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:k2-horizon-375b-a23b -->
@@ -55,4 +57,5 @@ Because the 758 GB bf16 weights exceed a single 4x GB200 node, K2 Horizon serves
 - **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=low` ([`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml)) and must be labeled accordingly, not as non-thinking ([Policy Governance](../governance.md)).
 - **Patched chat template:** Uses an inline copy of the pinned `chat_template.jinja` in [`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml) that renders an empty `<ifm|think>\n</ifm|think>` block when an assistant history turn omits a thinking field (where the upstream template raises, [PR #12366](https://github.com/marin-community/marin/pull/12366)).
 - **Workspace reasoning parser plugin:** Uses `k2_horizon_any_think_end` ([`k2_horizon_any_think_end.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py)) so low- and medium-effort replies that close with `</ifm|think>` split cleanly into reasoning and content instead of leaking into content ([vllm-project/vllm#62743](https://github.com/vllm-project/vllm/issues/62743)).
+- **Workspace tool-call parser plugin:** Uses `k2_horizon_each_call` ([`k2_horizon_each_call.py`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/vllm_plugins/k2_horizon_each_call.py)) so a call that names an unknown tool or has malformed arguments no longer cancels the other calls of its reply. vLLM 0.34.0's `k2_horizon` parser returns no calls for such a reply, which ends a Pi episode ([#13346](https://github.com/marin-community/marin/issues/13346)).
 - **Served below native context:** Served at 262,144 tokens rather than its 512K native context window ([`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml)).
