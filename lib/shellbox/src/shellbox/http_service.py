@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from shellbox import http_service_guest
 from shellbox.machine import Command, Machine, MachineCapability, ProcessMachine, ProcessSession, UnsupportedMachineSpec
-from shellbox.process_session import finish_owned, own_cleanup
+from shellbox.process_session import await_cleanup, finish_owned, own_cleanup
 
 logger = logging.getLogger(__name__)
 MAX_BODY = http_service_guest.MAX_BODY
@@ -194,14 +194,27 @@ async def serve_http(
     if not isinstance(machine, ProcessMachine):
         raise UnsupportedMachineSpec("HTTP services require persistent process sessions")
     source = Path(http_service_guest.__file__).read_text()
-    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port), str(effective_timeout))))
+    command = Command(("python3", "-u", "-c", source, str(port), str(effective_timeout)))
+    session = await machine.open_process(command)
     pump: asyncio.Task[None] | None = None
     primary: BaseException | None = None
 
     try:
         frames = _Frames(session)
         async with asyncio.timeout(TRANSPORT_TIMEOUT):
-            _ReadyFrame.model_validate_json(await frames.receive())
+            for startup_attempt in range(2):
+                try:
+                    _ReadyFrame.model_validate_json(await frames.receive())
+                    break
+                except HttpServiceEnded:
+                    if startup_attempt:
+                        raise
+                    await await_cleanup(own_cleanup(session.close()))
+                    if session.stderr:
+                        raise
+                    logger.info("Retrying the sandbox HTTP service after it exited before readiness")
+                    session = await machine.open_process(command)
+                    frames = _Frames(session)
         pump = task_group.create_task(_pump(frames, handler, request_timeout=effective_timeout))
         yield f"http://127.0.0.1:{port}"
     except BaseException as error:

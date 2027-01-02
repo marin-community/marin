@@ -195,6 +195,40 @@ def test_http_capability_rejects_malformed_guest_body_before_host_dispatch(body)
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("stderr", ["", "helper failed to start"])
+def test_http_capability_recovers_one_silent_startup_exit(stderr: str) -> None:
+    class ExitsOnce(ProcessMachine):
+        async def open_process(self, command: Command) -> SubprocessSession:
+            if not self.processes:
+                script = f"import sys; sys.stderr.write({stderr!r}); sys.exit(1)"
+                command = replace(command, argv=("python3", "-c", script))
+            return await super().open_process(command)
+
+    async def check() -> None:
+        machine = ExitsOnce()
+
+        async def handler(request: HttpRequest) -> HttpResponse:
+            return HttpResponse(200, b"ready")
+
+        async def visit() -> None:
+            async with (
+                asyncio.TaskGroup() as service_tasks,
+                serve_http(machine, handler, task_group=service_tasks, port=available_port()) as url,
+                httpx.AsyncClient(trust_env=False) as client,
+            ):
+                response = await client.get(url)
+                assert (response.status_code, response.content) == (200, b"ready")
+
+        if stderr:
+            with pytest.RaisesGroup(pytest.RaisesExc(HttpServiceEnded, match="process ended")):
+                await visit()
+        else:
+            await visit()
+        assert all(process.returncode is not None for process in machine.processes)
+
+    asyncio.run(check())
+
+
 def test_http_capability_helper_exit_interrupts_idle_context_and_reaps_process():
     async def check():
         machine = ProcessMachine()
