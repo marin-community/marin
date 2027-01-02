@@ -8,6 +8,7 @@ import threading
 import pytest
 from omegaconf import DictConfig, OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rolloutengine.models import RolloutLimits, TaskRolloutSpec
 from skyrl_gym.verification import VerificationResult
 from skyrl_train.config.driver_validation import validate_loop_judge_config
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
@@ -16,6 +17,7 @@ from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
 from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
+from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchMetadata,
@@ -23,7 +25,12 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryID,
 )
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
+from taskcompendium.convert.answers import numeric_answer_task
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import Source, TaskSpec
+from taskcompendium.pipeline.models import RawRow
 from verifyit.modes.grade_judge import JudgeReply
+from verifyit.spec import JudgeSpec
 
 
 class Tokenizer:
@@ -416,6 +423,78 @@ def test_worker_build_rejects_judging_without_a_remote_judge_session(monkeypatch
     spec = TaskRolloutWorkerSpec(config(False), [])
     with pytest.raises(ValueError, match="remote_judge"):
         spec.build(Tokenizer(), None)
+
+
+def test_worker_build_forwards_remote_judge_provider_pin_and_enforces_allowlist(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    monkeypatch.setenv("JUDGE_KEY", "test-key")
+    provider_pin = {"provider": {"only": ["mistral", "together"], "allow_fallbacks": False}}
+    cfg = OmegaConf.create(
+        {
+            "generator": {
+                "backend": "vllm",
+                "http_endpoint_host": "127.0.0.1",
+                "http_endpoint_port": 8000,
+                "weight_sync_pause_timeout_seconds": 30.0,
+                "sampling_params": {
+                    "max_generate_length": 64,
+                    "temperature": 1.0,
+                    "top_p": 1.0,
+                    "top_k": -1,
+                    "min_p": 0.0,
+                    "logprobs": None,
+                },
+                "loop_judge": {"enabled": False},
+            },
+            "environment": {
+                "task_sessions": {
+                    "factory_order": ["shellsim"],
+                    "retry": {},
+                    "max_verifier_workers": 0,
+                    "remote_judge": {
+                        "base_url": "https://openrouter.ai/api/v1",
+                        "api_key_env": "JUDGE_KEY",
+                        "models": ["mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"],
+                        "extra_body": provider_pin,
+                    },
+                }
+            },
+            "trajectory_runner": {"max_concurrent_tasks": 1, "shutdown_timeout": 1.0},
+            "trainer": {"step_wise_training": False, "export_path": str(tmp_path)},
+            "runtime": {"attempt_id": "test-attempt", "run_id": "test-run"},
+        }
+    )
+    worker = TaskRolloutWorkerSpec(cfg, []).build(Tokenizer(), None)
+    assert worker.judge_connection is not None
+    assert worker.judge_connection.extra_body == provider_pin
+
+    source = Source(dataset="fixture", revision="0" * 64, row="0", importer_revision="1")
+    task = numeric_answer_task(
+        RawRow("judged-task", source, {}), prompt="What is 3 + 4?", answer="7", tolerance_abs=0, tolerance_rel=0
+    )
+    assert isinstance(task, TaskSpec)
+    disallowed = task.model_copy(
+        update={"grader": verifyit_package(JudgeSpec(references=("7",), model="unlisted/model")).grader}
+    )
+    limits = RolloutLimits(
+        max_turns=1,
+        max_total_tokens=None,
+        model_turn_timeout=30.0,
+        tool_turn_timeout=30.0,
+        total_turn_timeout=60.0,
+        attempt_timeout=60.0,
+        verifier_timeout=30.0,
+        cleanup_timeout=10.0,
+    )
+    spec = TaskRolloutSpec(
+        task=disallowed, harness="exact_chat", task_machine=None, verifier_machine=None, limits=limits
+    )
+    request = TaskRequestBatch(
+        rows=(TaskInput(spec=spec, metadata=TrajectoryMetadata(uid="judged-task", metric_class="default")),)
+    )
+    with pytest.raises(ValueError, match="outside task_sessions.remote_judge.models"):
+        asyncio.run(worker.generate(request))
 
 
 def test_judge_opt_in_requires_the_effective_timeout_treatment_to_be_mask():

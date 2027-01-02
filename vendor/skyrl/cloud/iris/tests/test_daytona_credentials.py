@@ -103,7 +103,12 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
             "factory_order": ["daytona"],
             "daytona": {"api_key_env": "TRAIN_TEST_KEY"},
             "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_TEST_KEY"}},
-            "remote_judge": {"base_url": "https://api.together.ai/v1", "api_key_env": "JUDGE_TEST_KEY"},
+            "remote_judge": {
+                "base_url": "https://openrouter.ai/api/v1",
+                "api_key_env": "JUDGE_TEST_KEY",
+                "models": ["mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"],
+                "extra_body": {"provider": {"only": ["mistral", "together"], "allow_fallbacks": False}},
+            },
         }
     }
     config_path = tmp_path / "launch.yaml"
@@ -124,4 +129,4 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "submission_client", submission_client)
     monkeypatch.setattr(launcher, "find_project_root", lambda _path: tmp_path)
     assert launcher.IrisBackend().launch(config_path).job_state == "submitted"
-    assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "api.together.ai"}
+    assert set(submitted["egress_allow"]) == {*DAYTONA_EGRESS, "openrouter.ai"}

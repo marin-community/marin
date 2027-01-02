@@ -72,6 +72,7 @@ from experiments.post_training.rl_checkpoint_eval import (
 from experiments.post_training.rl_presets import Evaluation, HfInitializer, PolicyInitializer, Preset, StoredInitializer
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.selection import (
+    REMOTE_JUDGE_MODEL_COUNTS,
     SELECTION_PREFIX,
     SUMMARY_FILENAME,
     TASK_MANIFEST_FILENAME,
@@ -81,6 +82,7 @@ from experiments.post_training.task_curation.selection import (
 )
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
 from experiments.post_training.task_sets import check_content
+from vendor.skyrl.marinskyrl.runtime_options import RemoteJudgeSettings
 
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
@@ -542,9 +544,19 @@ def _training_config(
     return config
 
 
-def _refuse_judged(summary: dict, filename: str) -> None:
-    if summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
+def _check_judge_bindings(summary: dict, filename: str, remote_judge: object) -> None:
+    count = summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0)
+    if not count:
+        return
+    if not isinstance(remote_judge, dict):
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
+    try:
+        settings = RemoteJudgeSettings(**remote_judge)
+    except (TypeError, ValueError) as error:
+        raise click.BadParameter(f"invalid task_sessions.remote_judge: {error}") from error
+    models = summary.get(REMOTE_JUDGE_MODEL_COUNTS, {}).get(filename, {})
+    if sum(models.values()) != count or any(not model or model not in settings.models for model in models):
+        raise click.BadParameter("Every selected remote judge must declare a model in task_sessions.remote_judge.models")
 
 
 def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
@@ -630,7 +642,8 @@ def run_spec(
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
-    _refuse_judged(summary, "train")
+    remote_judge = get_path(authored, "environment.task_sessions.remote_judge")
+    _check_judge_bindings(summary, "train", remote_judge)
     training_selection = _training_selection(selection, summary, authored)
     holdout = preset.training_holdout
     if holdout is not None:
@@ -661,9 +674,9 @@ def run_spec(
         evaluation_tasks = evaluation_source(
             evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
         )
-        # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
+        # A holdout publishes at run time from the training rows checked above; its summary does not exist yet.
         if holdout is None:
-            _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+            _check_judge_bindings(selection_summary(evaluation_tasks), evaluation.file, remote_judge)
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(

@@ -1363,6 +1363,37 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
     assert not (output / "summary.json").exists()
 
 
+def test_selection_summary_counts_remote_judge_models(tmp_path):
+    tasks = [
+        source_task("judge-a").model_copy(
+            update={"grader": verifyit_package(JudgeSpec(references=("7",), model="mistralai/mistral-5-flash")).grader}
+        ),
+        source_task("judge-b").model_copy(
+            update={
+                "grader": (
+                    verifyit_package(JudgeSpec(references=("8",), model="deepseek/deepseek-v4.1-flash-1214")).grader
+                )
+            }
+        ),
+    ]
+    settings = recipe(tmp_path).model_copy(
+        update={
+            "sources": {"fixture:first": "calendar"},
+            "family_limits": {"calendar": 2},
+            "heldout": (),
+            "admitted_graders": LOCAL_GRADERS | {GraderKind.REMOTE_JUDGE},
+        }
+    )
+    output = Path(
+        run(task_selection_step({"fixture:first": admitted_source(tmp_path / "src", tasks)}, settings))[0].path
+    )
+    summary = json.loads((output / SUMMARY_FILENAME).read_text())
+    assert summary["grader_kind_counts"]["train"]["remote_judge"] == 2
+    assert summary["remote_judge_model_counts"] == {
+        "train": {"mistralai/mistral-5-flash": 1, "deepseek/deepseek-v4.1-flash-1214": 1}
+    }
+
+
 def test_full_campaign_corpus_can_lock_and_reselect(tmp_path, monkeypatch):
     declared = next(source for source in skyrl_math.sources() if source.name == "math500")
     assert declared.config is not None

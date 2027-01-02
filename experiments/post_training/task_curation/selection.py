@@ -56,7 +56,7 @@ from taskcompendium.models import (
     grader_environment,
     grades_in_agent_machine,
     grades_in_process,
-    grades_with_judge,
+    judge_spec,
 )
 from taskcompendium.pipeline.fingerprints import deduplication_key
 from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, RawRow
@@ -77,6 +77,7 @@ PASS_RATE_ATTEMPTS = 8
 TRAIN_FILENAME = "train.parquet"
 VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
+REMOTE_JUDGE_MODEL_COUNTS = "remote_judge_model_counts"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
 TASK_MANIFEST_FILENAME = "task_manifest.parquet"
 # Flagged task digests written by the decontamination step.
@@ -598,7 +599,7 @@ def _grader_environments(sources: tuple[SelectionInput, ...]) -> dict[str, Envir
 def _grader_kind(task: TaskSpec) -> GraderKind:
     if isinstance(task.grader, NoGrader):
         return GraderKind.HARNESS
-    if grades_with_judge(task.grader):
+    if judge_spec(task.grader) is not None:
         return GraderKind.REMOTE_JUDGE
     if grades_in_process(task.grader):
         return GraderKind.IN_PROCESS
@@ -645,10 +646,20 @@ def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator
         )
 
 
-def _grader_counts(path: Path) -> dict[str, int]:
+def _grader_counts(path: Path) -> tuple[dict[str, int], dict[str, int]]:
+    """Count grader kinds and count remote judges by their bound model."""
     rows = _parquet_rows(StoragePath(str(path)), TASK_SPEC_COLUMN)
-    counts = Counter(_grader_kind(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])) for row in rows)
-    return {kind.value: counts[kind] for kind in GraderKind}
+    counts: Counter[GraderKind] = Counter()
+    models: Counter[str] = Counter()
+    for row in rows:
+        task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+        kind = _grader_kind(task)
+        counts[kind] += 1
+        if kind == GraderKind.REMOTE_JUDGE:
+            judge = judge_spec(task.grader)
+            assert judge is not None
+            models[judge.model] += 1
+    return {kind.value: counts[kind] for kind in GraderKind}, dict(models)
 
 
 def write_training(
@@ -871,9 +882,11 @@ def prepare(config: SelectionConfig) -> None:
 
 
 def _publish_selection(directory: Path, output_path: str, task_files: tuple[str, ...], summary: dict[str, Any]) -> None:
-    """Upload the task files and manifest, then the summary with each task file's grader-kind counts."""
-    grader_kinds = {name.removesuffix(".parquet"): _grader_counts(directory / name) for name in task_files}
-    summary = {**summary, "grader_kind_counts": grader_kinds}
+    """Upload the task files and manifest, then the summary with grader-kind and remote-judge model counts."""
+    graders = {name.removesuffix(".parquet"): _grader_counts(directory / name) for name in task_files}
+    summary = {**summary, "grader_kind_counts": {name: counts for name, (counts, _) in graders.items()}}
+    if judged := {name: models for name, (_, models) in graders.items() if models}:
+        summary[REMOTE_JUDGE_MODEL_COUNTS] = judged
     (directory / SUMMARY_FILENAME).write_text(json.dumps(summary))
     read_selection_manifest(str(directory))
     destination = StoragePath(output_path)
