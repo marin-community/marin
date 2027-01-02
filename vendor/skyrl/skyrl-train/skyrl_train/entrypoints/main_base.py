@@ -522,10 +522,9 @@ class BasePPOExp:
             RayPPOTrainer: The trainer.
         """
         from skyrl_train.rollouts.context import TrainingContext  # noqa: PLC0415
-        from skyrl_train.trainer import RayPPOTrainer  # noqa: PLC0415
         from skyrl_train.callbacks.builtin import create_default_callbacks  # noqa: PLC0415
 
-        return RayPPOTrainer(
+        return self.trainer_class()(
             context=TrainingContext.from_config(cfg, train_dataset, trajectory_runner),
             cfg=cfg,
             tracker=tracker,
@@ -540,6 +539,17 @@ class BasePPOExp:
             ray_teardown_owner=self._ray_teardown_owner,
             shutdown_watchdog_timeout=self._shutdown_watchdog_timeout,
         )
+
+    def trainer_class(self):
+        from skyrl_train.trainer import RayPPOTrainer  # noqa: PLC0415
+
+        return RayPPOTrainer
+
+    def start_policy(self, trainer) -> int:
+        """Start the policy and return the number of policy actors for logging."""
+        policy, reference = self.get_worker_classes()
+        trainer.build_models(policy, reference, policy_pg=self.policy_pg)
+        return len(trainer.policy_model.actor_infos)
 
     def get_worker_classes(self):
         """Return policy and reference Ray actor classes."""
@@ -571,8 +581,6 @@ class BasePPOExp:
         os.makedirs(self.cfg.trainer.export_path, exist_ok=True)
         os.makedirs(self.cfg.trainer.ckpt_path, exist_ok=True)
 
-        PolicyWorker, RefWorker = self.get_worker_classes()
-
         tokenizer = self.tokenizer
         from skyrl_train.teacher_runtime import prepare_distillation_runtime, start_distillation_runtime  # noqa: PLC0415
 
@@ -595,11 +603,11 @@ class BasePPOExp:
         # Pass the policy placement group reserved before inference startup.
         logger.info("Starting policy workers: strategy={}", self.cfg.trainer.strategy)
         try:
-            trainer.build_models(PolicyWorker, RefWorker, policy_pg=self.policy_pg)
+            count = self.start_policy(trainer)
             logger.info(
                 "Policy workers ready: strategy={} count={}",
                 self.cfg.trainer.strategy,
-                len(trainer.policy_model.actor_infos),
+                count,
             )
             distillation_runtime = asyncio.run(start_distillation_runtime(self.cfg, prepared_distillation))
             if distillation_runtime is not None:

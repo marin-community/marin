@@ -60,6 +60,8 @@ def _engine_trainer_metrics(engines: tuple[VLLMEngineStatsSnapshot, ...]) -> dic
     intervals = [engine.interval for engine in engines]
     count = len(intervals)
     finished = sum(item.finished_requests for item in intervals)
+    samples = sum(item.samples for item in intervals)
+    active_samples = sum(item.active_samples for item in intervals)
     cumulative = [engine.cumulative for engine in engines]
     spec_drafts = sum(item.spec_decode_drafts for item in cumulative)
     spec_draft_tokens = sum(item.spec_decode_draft_tokens for item in cumulative)
@@ -99,8 +101,10 @@ def _engine_trainer_metrics(engines: tuple[VLLMEngineStatsSnapshot, ...]) -> dic
         "vllm/latency_ttft_p90": max(item.latency_ttft_p90 for item in intervals),
         "vllm/total_finished_requests": float(finished),
         "vllm/total_preempted_reqs": float(sum(item.preempted_reqs for item in intervals)),
-        "vllm/total_samples": float(sum(item.samples for item in intervals)),
-        "vllm/total_active_samples": float(sum(item.active_samples for item in intervals)),
+        "vllm/total_samples": float(samples),
+        "vllm/total_active_samples": float(active_samples),
+        # A sample counts as active when the engine has running or waiting requests.
+        **({"vllm/active_sample_fraction": active_samples / samples} if samples else {}),
         "vllm/spec_decode_drafts_total": float(spec_drafts),
         "vllm/spec_decode_draft_tokens_total": float(spec_draft_tokens),
         "vllm/spec_decode_accepted_tokens_total": float(spec_accepted_tokens),

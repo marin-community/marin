@@ -6,7 +6,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -41,6 +41,19 @@ class OnlineBatch:
     rows: tuple[ReplayRow, ...]
     staleness: tuple[np.ndarray, ...]
     captured_tokens: int
+
+
+class _CompactRoutes(Protocol):
+    rows: tuple[np.ndarray, ...]
+
+
+class _TrainingInput(Protocol):
+    """CPU TrainingInputBatch with compact RoutedExpertRows after SkyRL finalizes credit."""
+
+    metadata: Mapping[str, Any] | None
+    routed_expert_rows: _CompactRoutes | None
+
+    def get(self, key: str) -> Any: ...
 
 
 def _frozen(value) -> np.ndarray:
@@ -112,6 +125,85 @@ def generated_replay(
                 replay_experts=_frozen(output["routed_experts"][i]),
                 score_topk_indices=None if candidates is None else _frozen(candidates[i]),
                 score_behavior_logprobs=None if scores is None else _frozen(scores[i]),
+            )
+        )
+    return _online_batch(rows, ages, max_staleness_steps)
+
+
+def skyrl_replay(data: _TrainingInput, *, max_staleness_steps: int) -> OnlineBatch:
+    """Consume a finalized SkyRL by-value optimizer batch before data-parallel dispatch.
+
+    Prompt padding is on the left and response padding on the right. Keep masked
+    response tokens in the context. Remove whole-row DP clones from the token ledger.
+    """
+    if data.get("rewards") is not None or data.get("loop_advantages") is not None:
+        raise ValueError("SkyRL must finalize advantages and drop reward and loop inputs first")
+    unsupported = (
+        "teacher_action_log_probs",
+        "teacher_topk_indices",
+        "student_topk_indices",
+        "ftpo_weights",
+        "pair_roles",
+    )
+    if any(data.get(key) is not None for key in unsupported):
+        raise ValueError("Mochi PPO does not support distillation, FTPO or preference targets")
+    required = (
+        "sequences",
+        "attention_mask",
+        "response_mask",
+        "loss_mask",
+        "advantages",
+        "rollout_logprobs",
+        "rollout_staleness",
+    )
+    if any(data.get(key) is None for key in required) or data.routed_expert_rows is None:
+        raise ValueError("Missing finalized SkyRL tensors or compact expert routes")
+    tokens, attention, response, mask, advantages, behavior, staleness = (np.asarray(data.get(key)) for key in required)
+    routes = data.routed_expert_rows.rows
+    meta = data.metadata or {}
+    batch, width = tokens.shape
+    prompt_width = width - response.shape[1]
+    size = batch - int(meta.get("pad_size", 0))
+    if not 0 < size <= batch or len(routes) != batch or np.any(mask[size:]):
+        raise ValueError("Inconsistent batch size, route count or DP padding")
+    if attention.shape != tokens.shape or response.shape != (batch, meta.get("response_length")) or prompt_width <= 0:
+        raise ValueError("Expected one prompt and response per SkyRL row")
+    prompts = attention[:, :prompt_width]
+    if (
+        not np.array_equal(response, attention[:, prompt_width:])
+        or not np.all((attention == 0) | (attention == 1))
+        or np.any(prompts[:, 1:] < prompts[:, :-1])
+        or np.any(response[:, 1:] > response[:, :-1])
+    ):
+        raise ValueError("Expected left-padded prompts and right-padded responses")
+    if any(x.shape != response.shape for x in (advantages, behavior, staleness, mask)) or np.any(mask[response == 0]):
+        raise ValueError("Invalid response channels or nonzero loss on padding")
+
+    def channel(key: str, i: int, n: int) -> np.ndarray | None:
+        values = data.get(key)
+        if values is None:
+            return None
+        if values.shape[:2] != response.shape:
+            raise ValueError(f"Misaligned SkyRL channel {key}")
+        return _frozen(values[i, :n])
+
+    rows, ages = [], []
+    for i in range(size):
+        start = prompt_width - int(prompts[i].sum())
+        n = int(response[i].sum())
+        ages.append(_frozen(staleness[i, :n]))
+        rows.append(
+            ReplayRow(
+                tokens=_frozen(tokens[i, start : prompt_width + n]),
+                loss_mask=_frozen(mask[i, :n]),
+                advantages=_frozen(advantages[i, :n]),
+                old_logprobs=channel("action_log_probs", i, n),
+                rollout_logprobs=_frozen(behavior[i, :n]),
+                replay_experts=_frozen(routes[i]),
+                correction_weights=channel("correction_weights", i, n),
+                score_topk_indices=channel("score_topk_indices", i, n),
+                score_behavior_logprobs=channel("score_behavior_logprobs", i, n),
+                score_old_logprobs=channel("score_old_logprobs", i, n),
             )
         )
     return _online_batch(rows, ages, max_staleness_steps)
