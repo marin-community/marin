@@ -104,13 +104,25 @@ def test_terminal_receipt_releases_a_foreign_manifest_slice_but_a_live_owner_kee
     }
     client = Mock()
     client.job_state.side_effect = ConnectError(Code.NOT_FOUND, "outside the local controller")
-    assert feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, region, receipt)
-    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 1, region, receipt)
-    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, feeder.RNO_CLUSTER, receipt)
+    assert feeder.retired_owner_is_terminal(
+        client, owner, manifest, teacher, 0, region, receipt, observer_cluster=feeder.RNO_CLUSTER
+    )
+    assert not feeder.retired_owner_is_terminal(
+        client, owner, manifest, teacher, 1, region, receipt, observer_cluster=feeder.RNO_CLUSTER
+    )
+    assert not feeder.retired_owner_is_terminal(
+        client, owner, manifest, teacher, 0, region, receipt, observer_cluster=region
+    )
+    rno_receipt = {**receipt, "region": feeder.RNO_CLUSTER}
+    assert feeder.retired_owner_is_terminal(
+        client, owner, manifest, teacher, 0, feeder.RNO_CLUSTER, rno_receipt, observer_cluster=region
+    )
 
     client.job_state.side_effect = None
     client.job_state.return_value = JobState.RUNNING
-    assert not feeder.retired_owner_is_terminal(client, owner, manifest, teacher, 0, region, receipt)
+    assert not feeder.retired_owner_is_terminal(
+        client, owner, manifest, teacher, 0, region, receipt, observer_cluster=feeder.RNO_CLUSTER
+    )
 
 
 @pytest.mark.asyncio

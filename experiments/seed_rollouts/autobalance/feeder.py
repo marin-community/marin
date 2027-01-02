@@ -1191,7 +1191,15 @@ def teacher_sources(sources: list[str], teachers: set[str]) -> dict[str, frozens
 
 
 def retired_owner_is_terminal(
-    client: IrisClient, owner: str, manifest: str, teacher: str, stream: int, region: str | None, receipt: dict
+    client: IrisClient,
+    owner: str,
+    manifest: str,
+    teacher: str,
+    stream: int,
+    region: str | None,
+    receipt: dict,
+    *,
+    observer_cluster: str,
 ) -> bool:
     """Accept a matching regional terminal receipt when the owner is outside the local controller."""
     if receipt["owner"] != owner or receipt["manifest"] != manifest:
@@ -1205,7 +1213,7 @@ def retired_owner_is_terminal(
             raise
         return (
             region in CLUSTER_REGIONS
-            and region != RNO_CLUSTER
+            and region != observer_cluster
             and receipt.get("region") == region
             and receipt.get("teacher") == teacher
             and int(receipt.get("stream", -1)) == stream
@@ -1235,7 +1243,9 @@ def hublot_reserved_keys(config: dict, route: Route, queue: TeacherQueue, client
         retirement_path = settings.get("retirement_receipts", {}).get(owner)
         if owner and retirement_path:
             retirement = json.loads(StoragePath(retirement_path).read_text())
-            if retired_owner_is_terminal(client, owner, slot, teacher, stream, region, retirement):
+            if retired_owner_is_terminal(
+                client, owner, slot, teacher, stream, region, retirement, observer_cluster=route.cluster
+            ):
                 protected_shards = retirement["protected_shards"]
                 unavailable.update(retirement.get("packed_task_keys", ()))
         unavailable.update(
