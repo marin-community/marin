@@ -130,6 +130,18 @@ _LABEL_SCAN_JSON = "json"
 _LABEL_SCAN_PATTERN = "pattern"
 
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+BINARY_SCORE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "criterion_score",
+        "schema": {
+            "type": "object",
+            "properties": {"score": {"type": "integer", "enum": [0, 1]}},
+            "required": ["score"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 logger = logging.getLogger(__name__)
 
@@ -930,9 +942,11 @@ def _ask(
     attempts: list[_CompletionAttempt] = []
     budgets = _completion_budgets(spec)
     retry_prompt = prompt
+    request_spec = spec
+    structured = False
     for attempt in range(1, spec.parse_attempts + 1):
         for index, budget in enumerate(budgets):
-            response = _complete(spec, client, model, retry_prompt, budget)
+            response = _complete(request_spec, client, model, retry_prompt, budget)
             choice = _completion_choice(response)
             attempts.append(
                 _CompletionAttempt(
@@ -949,19 +963,40 @@ def _ask(
                 reply = _completed_text(choice)
             except RuntimeError as error:
                 raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
-            score = _score(reply, allowed_scores)
+            score = _binary_json_score(reply) if structured else _score(reply, allowed_scores)
             if score is not None:
-                return _ScoreResult(score, reply, tuple(attempts))
+                return _ScoreResult(score, f"SCORE: {score:g}" if structured else reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
-            score_lines = "\n".join(f"SCORE: {value:g}" for value in allowed_scores)
-            retry_prompt = (
-                f"{prompt}\n\nThe previous response did not contain a valid score. "
-                f"Apply the same rubric and return only one of these lines:\n{score_lines}"
-            )
+            if (
+                allowed_scores == (0.0, 1.0) and model == "zai-org/GLM-5.3-Flash"
+                and client.api.base_url.host == "api.together.ai" and not spec.response_format
+            ):
+                request_spec = replace(spec, response_format=BINARY_SCORE_FORMAT)
+                structured = True
+                retry_prompt = (
+                    f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field."
+                )
+            else:
+                score_lines = "\n".join(f"SCORE: {value:g}" for value in allowed_scores)
+                retry_prompt = (
+                    f"{prompt}\n\nThe previous response did not contain a valid score. "
+                    f"Apply the same rubric and return only one of these lines:\n{score_lines}"
+                )
             break
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
     )
+
+
+def _binary_json_score(reply: str) -> float | None:
+    try:
+        result = json.loads(reply, object_pairs_hook=unique_object)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or result.keys() != {"score"}:
+        return None
+    score = result["score"]
+    return float(score) if type(score) is int and score in (0, 1) else None
 
 
 def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionAttempt]) -> dict[str, object]:
