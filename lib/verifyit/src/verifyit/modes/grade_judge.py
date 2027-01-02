@@ -944,7 +944,6 @@ def _ask(
     budgets = _completion_budgets(spec)
     retry_prompt = prompt
     request_spec = spec
-    structured = False
     for attempt in range(1, spec.parse_attempts + 1):
         for index, budget in enumerate(budgets):
             response = _complete(request_spec, client, model, retry_prompt, budget)
@@ -964,41 +963,45 @@ def _ask(
                 reply = _completed_text(choice)
             except RuntimeError as error:
                 raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
+            structured = request_spec is not spec
             score = _binary_json_score(reply) if structured else _score(reply, allowed_scores)
             if score is not None:
                 return _ScoreResult(score, f"SCORE: {score:g}" if structured else reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
-            if (
-                allowed_scores == BINARY_SCORES
-                and client.score_retry_format is ScoreRetryFormat.BINARY_JSON
-                and not spec.response_format
-            ):
-                request_spec = replace(
-                    spec,
-                    response_format={
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "criterion_score",
-                            "schema": {
-                                "type": "object",
-                                "properties": {"score": {"type": "integer", "enum": list(map(int, BINARY_SCORES))}},
-                                "required": ["score"],
-                                "additionalProperties": False,
-                            },
-                        },
-                    },
-                )
-                structured = True
-                retry_prompt = f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field."
-            else:
-                score_lines = "\n".join(f"SCORE: {value:g}" for value in allowed_scores)
-                retry_prompt = (
-                    f"{prompt}\n\nThe previous response did not contain a valid score. "
-                    f"Apply the same rubric and return only one of these lines:\n{score_lines}"
-                )
+            request_spec, retry_prompt = _score_correction(spec, prompt, allowed_scores, client.score_retry_format)
             break
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
+    )
+
+
+def _score_correction(
+    spec: JudgeSpec,
+    prompt: str,
+    scores: tuple[float, ...],
+    retry_format: ScoreRetryFormat,
+) -> tuple[JudgeSpec, str]:
+    if scores == BINARY_SCORES and retry_format is ScoreRetryFormat.BINARY_JSON and not spec.response_format:
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "criterion_score",
+                "schema": {
+                    "type": "object",
+                    "properties": {"score": {"type": "integer", "enum": list(map(int, scores))}},
+                    "required": ["score"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        return (
+            replace(spec, response_format=response_format),
+            f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field.",
+        )
+    lines = "\n".join(f"SCORE: {value:g}" for value in scores)
+    return spec, (
+        f"{prompt}\n\nThe previous response did not contain a valid score. "
+        f"Apply the same rubric and return only one of these lines:\n{lines}"
     )
 
 

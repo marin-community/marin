@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from shellbox.context import ShellboxContext
+from verifyit.modes.grade_judge import ScoreRetryFormat
 
 from taskforge.resources.clock import Clock
 from taskforge.resources.env import EnvFactory
@@ -32,7 +33,7 @@ class Resources:
     role_inference: Mapping[str, InferenceClient] = field(default_factory=dict)
 
     verifiers: RoundVerifier | None = None
-    hosted_judge_url: str = ""
+    judge_score_retry_format: ScoreRetryFormat = ScoreRetryFormat.TEXT
 
     async def close_round(self) -> None:
         if self.verifiers is not None:

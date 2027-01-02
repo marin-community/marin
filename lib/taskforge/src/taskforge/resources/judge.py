@@ -34,7 +34,7 @@ class JudgeEngine:
     engine: Engine
     ctx: Context
     client: InferenceClient
-    hosted_base_url: str = ""
+    score_retry_format: ScoreRetryFormat = ScoreRetryFormat.TEXT
 
     async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
         connection = spec.judge_connection
@@ -127,11 +127,8 @@ class JudgeEngine:
                 raise _EffectFailure(error) from error
 
         retry_format = connection.score_retry_format
-        if (
-            connection.default_model == "zai-org/GLM-5.3-Flash"
-            and httpx.URL(self.hosted_base_url).host == "api.together.ai"
-        ):
-            retry_format = ScoreRetryFormat.BINARY_JSON
+        if self.score_retry_format is not ScoreRetryFormat.TEXT:
+            retry_format = self.score_retry_format
         spec = spec.model_copy(
             update={
                 "judge_connection": replace(

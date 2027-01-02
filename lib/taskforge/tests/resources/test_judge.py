@@ -12,6 +12,7 @@ from shellbox.context import ShellboxContext
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import GraderMachine, ScriptGrader
+from verifyit.modes.grade_judge import ScoreRetryFormat
 from verifyit.spec import JudgeSpec
 
 from taskforge.effects.context import Context
@@ -29,7 +30,7 @@ from taskforge.resources.judge import JudgeEngine
 from taskforge.wiring import install
 
 
-async def test_together_binary_schema_is_forwarded_through_the_host_judge() -> None:
+async def test_binary_schema_is_forwarded_through_the_host_judge() -> None:
     ctx = Context(log=EventLog())
     client = FakeInference((Completion("SCORE: 1\nThe candidate is correct."), Completion('{"score":1}')))
     task = arithmetic_task(
@@ -48,7 +49,7 @@ async def test_together_binary_schema_is_forwarded_through_the_host_judge() -> N
         rollout_engine(machines, command_timeout=None),
         ctx,
         client,
-        hosted_base_url="https://api.together.ai/v1",
+        score_retry_format=ScoreRetryFormat.BINARY_JSON,
     )
 
     result = await GradingResource(engine, "judge").grade(GradeCandidate(spec, Candidate("Twelve")))

@@ -377,28 +377,12 @@ def test_checklist_format_retry_keeps_the_criterion_and_offers_only_binary_score
         ('{"score": 1, "alternative": 0}', None),
     ],
 )
-def test_checklist_with_structured_retry_rejects_malformed_scores(retry_reply, expected):
-    requests = []
+def test_checklist_with_structured_retry_rejects_malformed_scores(fake_judge, retry_reply, expected):
     model = "fixture-model"
-
-    def respond(request):
-        requests.append(json.loads(request.content))
-        reply = retry_reply if len(requests) > 1 else "The candidate meets the requirement."
-        return httpx.Response(
-            200,
-            json={
-                "id": "criterion-grade",
-                "created": 0,
-                "model": model,
-                "object": "chat.completion",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
-            },
-        )
-
+    fake_judge.replies = ["The candidate meets the requirement.", retry_reply]
     connection = grade_judge.JudgeConnection(
-        "https://judge.example/v1",
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
         "fixture-key",
-        transport=httpx.MockTransport(respond),
         score_retry_format=grade_judge.ScoreRetryFormat.BINARY_JSON,
     )
     spec = JudgeSpec(rubric="checklist", criteria=(CRITERIA[0],), model=model)
@@ -409,7 +393,7 @@ def test_checklist_with_structured_retry_rejects_malformed_scores(retry_reply, e
         verdict = grade_judge.grade_judge_candidate(spec, "candidate", connection=connection)
         assert verdict.reward == expected
 
-    initial, correction = requests
+    initial, correction = fake_judge.requests
     assert "response_format" not in initial
     assert correction["messages"][-1]["content"].startswith(initial["messages"][-1]["content"])
     shape = correction["response_format"]["json_schema"]["schema"]

@@ -23,6 +23,7 @@ from shellbox.image import TaskResource
 from shellbox.machine import Backend
 from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import EnvironmentRequirements
+from verifyit.modes.grade_judge import ScoreRetryFormat
 
 from taskforge.arms import transitions
 from taskforge.config import TaskforgeConfig
@@ -111,15 +112,12 @@ def install(ctx: Context, resources: Resources) -> None:
 
     rollouts, grading = resources.rollouts, resources.grading
     if (judge := resources.role_inference.get("judge")) is not None:
-        rollouts = replace(rollouts, engine=JudgeEngine(rollouts.engine, ctx, judge, resources.hosted_judge_url))
+        retry_format = resources.judge_score_retry_format
+        rollouts = replace(rollouts, engine=JudgeEngine(rollouts.engine, ctx, judge, retry_format))
         grading = replace(
             grading,
-            engine=JudgeEngine(grading.engine, ctx, judge, resources.hosted_judge_url),
-            fresh_engine=(
-                JudgeEngine(grading.fresh_engine, ctx, judge, resources.hosted_judge_url)
-                if grading.fresh_engine
-                else None
-            ),
+            engine=JudgeEngine(grading.engine, ctx, judge, retry_format),
+            fresh_engine=(JudgeEngine(grading.fresh_engine, ctx, judge, retry_format) if grading.fresh_engine else None),
         )
     ctx.observe(Resolved, cleanup_notes)
     if resources.verifiers is not None:
@@ -164,14 +162,16 @@ def build_resources(
     machines: ShellboxContext,
     web: WebClient,
     *,
-    hosted_judge_url: str = "",
+    judge_score_retry_format: ScoreRetryFormat = ScoreRetryFormat.TEXT,
 ) -> Resources:
     settings = lowering_settings(policy)
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(machines, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
     execution = digest(
-        (settings, command_timeout, hosted_judge_url) if hosted_judge_url else (settings, command_timeout)
+        (settings, command_timeout, judge_score_retry_format)
+        if judge_score_retry_format is not ScoreRetryFormat.TEXT
+        else (settings, command_timeout)
     )
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
@@ -180,7 +180,7 @@ def build_resources(
             client,
             digest(
                 (
-                    {**provider, "hosted_judge": hosted_judge_url} if role == "judge" and hosted_judge_url else provider,
+                    provider,
                     role,
                     policy.setting(f"{'solver' if role == 'judge' else role}.context_tokens", int),
                     policy.entries.get(f"{role}.pool", policy.setting("provider.pool", str)),
@@ -204,7 +204,7 @@ def build_resources(
         web,
         inference,
         verifiers,
-        hosted_judge_url=hosted_judge_url,
+        judge_score_retry_format=judge_score_retry_format,
     )
 
 
@@ -333,7 +333,7 @@ async def runtime(
     headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
-        hosted_judge_url = ""
+        judge_score_retry_format = ScoreRetryFormat.TEXT
         roles = (
             ("author", "solver", "adversary", "judge")
             if policy.setting("judge.model", str)
@@ -346,8 +346,12 @@ async def runtime(
             if role == "judge":
                 role_source = PooledEndpoint(role_source, Pool(policy.setting("judge.pool", str)))
             endpoint_url = role_source.current().base_url
-            if role == "judge" and isinstance(source, FixedEndpoint):
-                hosted_judge_url = endpoint_url
+            if (
+                role == "judge"
+                and model == "zai-org/GLM-5.3-Flash"
+                and httpx.URL(endpoint_url).host == "api.together.ai"
+            ):
+                judge_score_retry_format = ScoreRetryFormat.BINARY_JSON
             logging.info("MODEL role=%s model=%s endpoint=%s", role, model, endpoint_url)
             client = await owned.enter_async_context(GlmClient(role_source, provider, limit_output=False))
             clients[role] = WaitingBackend(
@@ -361,7 +365,13 @@ async def runtime(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )
         machines = await owned.enter_async_context(deployment.context())
-        resources = build_resources(policy, clients, machines, ParallelWeb(http), hosted_judge_url=hosted_judge_url)
+        resources = build_resources(
+            policy,
+            clients,
+            machines,
+            ParallelWeb(http),
+            judge_score_retry_format=judge_score_retry_format,
+        )
         if resources.verifiers is not None:
             owned.push_async_callback(resources.verifiers.shutdown)
         yield build_config(policy, arm, machines), resources
