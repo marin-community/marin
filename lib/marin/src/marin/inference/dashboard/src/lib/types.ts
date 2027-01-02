@@ -10,6 +10,25 @@ export interface ChatTemplateProtocol {
   tool_call_format: 'delimited' | 'json' | null
 }
 
+export interface AudioVoiceInfo {
+  id: string
+  name: string
+  language: string
+  description: string
+}
+
+export interface ServingAudioInfo {
+  tts: boolean
+  stt: boolean
+  tts_model: string | null
+  tts_backend: string | null
+  tts_streaming: boolean
+  sample_rate: number | null
+  default_voice: string | null
+  voices: AudioVoiceInfo[]
+  stt_model: string | null
+}
+
 /** Static serving metadata returned by the dashboard server's /info route. */
 export interface ServingInfo {
   model: string
@@ -25,6 +44,12 @@ export interface ServingInfo {
   web_search: boolean
   /** The server saves model-feedback reports to Marin storage at /feedback. */
   feedback: boolean
+  /** Default system prompt configured by the server for new chats, or null. */
+  default_system_prompt?: string | null
+  /** Optional friendly display name shown in the dashboard header instead of raw model ID. */
+  display_name?: string | null
+  /** Hosted audio sidecar capabilities, or null when no audio sidecar is attached. */
+  audio?: ServingAudioInfo | null
 }
 
 export type ServerStatus = 'connecting' | 'ok' | 'loading' | 'bad'
@@ -54,6 +79,8 @@ export interface AssistantMessage {
   /** The model request finished; partial or failed responses stay unrated. */
   completed?: boolean
   finishReason?: string
+  /** True when the client auto-continued once after an empty/truncated thinking pass. */
+  autoContinued?: boolean
   toolCalls?: ToolCall[]
   requestDebug?: VllmRequestDebug
 }

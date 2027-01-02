@@ -34,10 +34,12 @@ sent to a server.
 
 ## Chat template controls
 
-The Chat view's **More settings** panel exposes two arguments to the active
-model template. **Thinking** sends `enable_thinking=true`, sends
-`enable_thinking=false`, or omits the argument for the model default. Marin's
-current template renders those boolean values as `/think` and `/nothink`.
+The Chat view exposes a **Thinking effort** control (inline in the chat controls
+bar and inside **More settings**): **Low** (default, passes `enable_thinking="low"`,
+skipping thinking on easy chat while thinking lightly on harder prompts),
+**Medium** (`enable_thinking=true` plus a concise-thinking template instruction),
+**High** (`enable_thinking=true`, full `/think`), **Off** (`enable_thinking=false`,
+`/nothink`), and **Template default** (omits `enable_thinking`).
 **Custom template instructions** sends `custom_instructions`; Marin's current
 template places it in an auxiliary system header. Other templates may interpret
 or ignore these arguments. This differs from **System prompt**, which adds a
@@ -48,9 +50,35 @@ template arguments. Functions entered in **Python tools** are converted to the
 standard OpenAI `tools` request field so the served model's active template
 formats them.
 
-When a reply reaches **Max tokens**, Chat warns that it may be incomplete. This
-applies whether the model stopped during thinking or after starting an answer.
-Increase **Max tokens** and retry the prompt.
+When a reply reaches **Max tokens** or stops during thinking without producing
+visible output, Chat auto-continues once (with an expanded budget on length stops
+and `enable_thinking=false`), and if no final answer is produced it leaves the
+reasoning expanded, shows a visible status banner, unlocks input, and omits
+empty-content assistant turns from later history (both client-side and on the
+dashboard proxy) so subsequent turns never stall or repeat. The dashboard
+defaults **Max tokens** to `32768` (clamped only when the served context minus
+1,024 prompt tokens is smaller) so **High** thinking replies finish cleanly.
+
+### Automatic server-side conversation compaction
+
+When the serving backend reports `max_model_len`, the dashboard proxy
+automatically compacts older turns on `POST /v1/chat/completions` whenever
+conversation history plus requested output tokens exceeds the served context:
+
+- **Threshold:** `prompt_tokens > max_model_len - requested_max_tokens - 512`
+  (for example, `97,792` prompt tokens when `max_model_len = 131,072` and
+  `max_tokens = 32,768`). Conversations below 75% of the prompt budget skip
+  upstream `/tokenize` checks completely.
+- **Preservation guarantee:** leading `system`/`developer` prompts, the most
+  recent complete turns that fit in budget, and the current turn are always kept
+  verbatim; the current turn is never dropped, and tool-call/tool-result pairs
+  stay atomic.
+- **Method:** dropped older turns are condensed into an
+  `[Earlier conversation summary]` system message via the upstream model,
+  falling back cleanly to deterministic turn-boundary trimming if summarization
+  fails or budget is too tight. Compacted responses include
+  `X-Marin-Context-Compacted: true` and drop-count headers, and `/info` exposes
+  the active threshold under `context_compaction`.
 
 Enable **Raw chat** above the Chat composer to replace the rendered messages
 with one plain-text transcript of the entire chat. The transcript includes the
@@ -257,3 +285,49 @@ secret and pass `web_search=parallel_web_search_from_secret()` from
 `marin.inference.web_search`. In brokered mode, the model worker jobs do not
 receive the key; in direct mode, the model server shares the dashboard's task
 and can read it.
+
+## Voice chat (ears and speech)
+
+Chat includes a microphone button and a **Speak replies** toggle so any served
+model can be used by voice.
+
+- **Microphone input (Ears):** defaults to browser-side Whisper
+  (`onnx-community/whisper-large-v3-turbo`, pinned by commit SHA) running on
+  WebGPU (with WASM fallback) via `@huggingface/transformers`, loaded lazily on
+  first use so the single-file dashboard stays compact. The transcript submits
+  as a normal chat message. When the server is launched with `--stt-model`, a
+  **Mic: Server Whisper** option routes recordings to `/v1/audio/transcriptions`.
+- **Spoken replies (Voice):** when **Speak replies** is enabled, visible
+  assistant text emits the opening clause eagerly (once at least 3 words and 22
+  characters arrive before a natural clause boundary) and then splits at
+  sentence boundaries while pipelining up to two concurrent PCM streams into
+  gapless WebAudio playback. Thinking blocks, tool calls, and fenced code blocks
+  are skipped.
+- **Hands-free voice mode (VAD):** toggle **Hands-free** (**Auto** on mobile)
+  for continuous listening backed by an `AudioWorklet` capture pipeline (with
+  `ScriptProcessorNode` fallback), sample-clock VAD, echo cancellation, barge-in
+  interruption, tunable silence detection (`500–1500 ms`, default `800 ms`), and
+  automatic `AudioContext` and mic-track recovery across tab or background
+  switches.
+- **Hosted TTS sidecar:** launch `marin-serve iris` (or `marin-serve local`)
+  with `--tts` to run the default Qwen3-TTS sidecar
+  (`Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, Apache 2.0, CUDA-graph streaming via
+  `faster-qwen3-tts==0.3.2`, default `chunk_size=4`). In co-located mode,
+  `--audio-device auto` places the sidecar on the last local GPU (off DP rank 0),
+  caps CPU threads to 2, limits pending requests (`--max-pending-tts 2`), and
+  paces steady-state chunks (`--tts-target-rtf 0.85`) after a 1 s full-speed
+  burst. Pass `--audio-dedicated-host` on Iris to give audio its own GPU task
+  inside the same job (dedicated `cuda:0` for unthrottled TTS at `chunk_size=4`
+  plus dedicated `cuda:1` for hosted Whisper when 2+ GPUs are present, with
+  independent locks and a 16-request pending queue). Evaluated alternatives documented for future consideration:
+  `openbmb/VoxCPM2` (Apache 2.0, 48 kHz native streaming, ~5-6 GiB VRAM) and
+  `Zyphra/ZONOS3-Mini` (Apache 2.0, 44.1 kHz, 27 voices, non-streaming). The
+  dashboard discovers hosted voices from `/info` and routes requests at the same
+  origin.
+- **Consistent voice fallback and barge-in:** hosted chunks retry transient
+  errors (`429`/`502`/`503`/`504`) in the same model voice and never switch to a
+  browser/robot voice mid-reply. Browser Kokoro-82M
+  (`onnx-community/Kokoro-82M-v1.0-ONNX`, pinned by commit SHA) is used only as
+  a whole-reply fallback when hosted TTS is unavailable up front, with a logged
+  warning. Clicking the mic button, clicking **Stop audio**, or speaking in
+  hands-free mode immediately halts playback and aborts pending requests.

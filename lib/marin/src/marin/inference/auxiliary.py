@@ -25,7 +25,14 @@ AUXILIARY_ROUTES = (
     ("GET", "/metrics"),
     ("POST", "/tokenize"),
     ("POST", "/detokenize"),
+    ("GET", "/v1/audio/voices"),
+    ("POST", "/v1/audio/speech"),
+    ("POST", "/v1/audio/transcriptions"),
 )
+
+
+def is_audio_auxiliary_path(path: str) -> bool:
+    return path.startswith("/v1/audio/")
 
 
 def is_auxiliary_request(method: str, path: str) -> bool:
@@ -71,8 +78,13 @@ async def auxiliary_response(
     return response
 
 
-def build_auxiliary_app(*, upstream_base_url: str, request_timeout_seconds: float) -> Starlette:
-    """Expose only model-info, metrics, and tokenization routes to a local backend."""
+def build_auxiliary_app(
+    *,
+    upstream_base_url: str,
+    request_timeout_seconds: float,
+    audio_base_url: str | None = None,
+) -> Starlette:
+    """Expose model-info, metrics, tokenization, and optional audio routes to a local backend."""
     client = httpx.AsyncClient(timeout=request_timeout_seconds)
 
     @asynccontextmanager
@@ -81,6 +93,11 @@ def build_auxiliary_app(*, upstream_base_url: str, request_timeout_seconds: floa
             yield
 
     async def forward(request: Request) -> Response:
+        target_base_url = upstream_base_url
+        if is_audio_auxiliary_path(request.url.path):
+            if audio_base_url is None:
+                return JSONResponse({"error": "audio sidecar is not enabled on this worker"}, status_code=501)
+            target_base_url = audio_base_url
         forwarded = InferenceRequest(
             request_id="auxiliary",
             method=request.method,
@@ -90,7 +107,7 @@ def build_auxiliary_app(*, upstream_base_url: str, request_timeout_seconds: floa
             headers=tuple(request.headers.items()),
         )
         try:
-            return await forward_auxiliary_request(client, upstream_base_url, forwarded)
+            return await forward_auxiliary_request(client, target_base_url, forwarded)
         except httpx.TimeoutException as error:
             return JSONResponse({"error": f"auxiliary upstream timed out: {error}"}, status_code=504)
         except httpx.RequestError as error:

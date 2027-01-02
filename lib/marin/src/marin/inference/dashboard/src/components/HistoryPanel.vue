@@ -4,8 +4,8 @@ import type { Conversation } from '../lib/types'
 defineProps<{
   conversations: Conversation[]
   activeId: string
-  /** Below the md breakpoint the panel renders as an overlay drawer. */
-  mobileOpen: boolean
+  /** Whether the chat history sidebar is expanded (drawer on mobile, docked column on desktop). */
+  open: boolean
 }>()
 
 const emit = defineEmits<{
@@ -13,6 +13,7 @@ const emit = defineEmits<{
   new: []
   remove: [id: string]
   clear: []
+  close: []
 }>()
 
 function timeAgo(timestamp: number): string {
@@ -29,16 +30,34 @@ function confirmClear() {
 </script>
 
 <template>
+  <div
+    v-if="open"
+    class="fixed inset-0 z-10 bg-black/30 md:hidden"
+    aria-hidden="true"
+    @click="emit('close')"
+  ></div>
   <aside
-    class="w-64 shrink-0 flex-col border-r border-surface-border bg-surface-raised md:static md:z-auto md:flex md:shadow-none"
-    :class="mobileOpen ? 'absolute inset-y-0 left-0 z-20 flex shadow-xl' : 'hidden'"
+    data-testid="history-sidebar"
+    class="w-64 shrink-0 flex-col border-r border-surface-border bg-surface-raised"
+    :class="open ? 'absolute inset-y-0 left-0 z-20 flex shadow-xl md:static md:z-auto md:shadow-none' : 'hidden'"
   >
-    <div class="p-3">
+    <div class="flex items-center gap-2 p-3">
       <button
-        class="w-full rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-surface transition-colors hover:bg-accent-hover"
+        class="flex-1 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-surface transition-colors hover:bg-accent-hover"
         @click="emit('new')"
       >
         New chat
+      </button>
+      <button
+        type="button"
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-surface-border text-text-muted transition-colors hover:text-text"
+        title="Collapse chat history"
+        aria-label="Collapse chat history"
+        @click="emit('close')"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M15 18l-6-6 6-6" />
+        </svg>
       </button>
     </div>
     <div class="flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">

@@ -149,12 +149,12 @@ def iris_vllm_launch(geometry: ServingGeometry) -> Iterator[IrisVllmLaunch]:
     job_info = get_job_info()
     if job_info is None:
         raise RuntimeError("Iris vLLM launch must run inside an Iris job")
-    if job_info.num_tasks != geometry.task_count:
-        raise ValueError(f"vLLM geometry requires {geometry.task_count} Iris tasks, got {job_info.num_tasks}")
+    if job_info.num_tasks < geometry.task_count:
+        raise ValueError(f"vLLM geometry requires at least {geometry.task_count} Iris tasks, got {job_info.num_tasks}")
 
     endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
     coordinator_name = f"{endpoint_namespace}-vllm-coordinator"
-    identity = IrisGangCoordinator(coordinator_name, job_info.task_index, job_info.num_tasks)
+    identity = IrisGangCoordinator(coordinator_name, job_info.task_index, geometry.task_count)
     with iris_gang_coordinator(identity, job_info.advertise_host, job_info.advertise_host) as master_addr:
         yield _build_task_launch(
             job_info,
@@ -480,7 +480,7 @@ def _build_task_launch(
         "--data-parallel-size-local",
         str(local_dp),
         "--nnodes",
-        str(job_info.num_tasks),
+        str(geometry.task_count),
         "--node-rank",
         str(job_info.task_index),
         "--master-addr",
@@ -509,7 +509,7 @@ def _build_task_launch(
     host_ip, gloo_interface = _node_network(job_info)
     return IrisVllmLaunch(
         task_index=job_info.task_index,
-        num_tasks=job_info.num_tasks,
+        num_tasks=geometry.task_count,
         extra_cli_args=args,
         host_ip=host_ip,
         gloo_interface=gloo_interface,

@@ -278,6 +278,63 @@ class VllmCompilationCacheMode(StrEnum):
     CALLER_MANAGED = "caller_managed"
 
 
+DEFAULT_TTS_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+DEFAULT_AUDIO_DEVICE = "auto"
+DEFAULT_AUDIO_MAX_PENDING_TTS = 2
+DEFAULT_AUDIO_TTS_TARGET_RTF = 0.85
+DEFAULT_AUDIO_CPU_THREADS = 2
+# 4 codec frames (320 ms audio/chunk) gave ~0.34x RTF (~3x real-time) and ~190 ms warm TTFA on GB200;
+# chunk_size=2 doubled vocoder calls and degraded RTF to ~0.71x.
+DEFAULT_AUDIO_TTS_CHUNK_SIZE = 4
+
+
+def resolve_audio_device(device: str, *, gpus_per_task: int) -> str:
+    """Resolve ``auto`` to the last local GPU (off DP rank 0) when multiple GPUs are present."""
+    if device != "auto":
+        return device
+    if gpus_per_task > 1:
+        return f"cuda:{gpus_per_task - 1}"
+    if gpus_per_task == 1:
+        return "cuda:0"
+    return "cpu"
+
+
+@dataclass(frozen=True)
+class AudioSidecarConfig:
+    """Configuration for the co-located OpenAI-compatible audio sidecar.
+
+    Runs Qwen3-TTS CustomVoice (and optional hosted Whisper STT) inside the
+    leader serving task, piggybacking on existing GPU headroom so voice chat
+    shares the dashboard origin without requesting a separate GPU job.
+    """
+
+    tts_model: str | None = DEFAULT_TTS_MODEL
+    tts_voice: str | None = None
+    stt_model: str | None = None
+    device: str = DEFAULT_AUDIO_DEVICE
+    startup_timeout_seconds: int = 600
+    max_pending_tts: int = DEFAULT_AUDIO_MAX_PENDING_TTS
+    tts_target_rtf: float | None = DEFAULT_AUDIO_TTS_TARGET_RTF
+    cpu_threads: int = DEFAULT_AUDIO_CPU_THREADS
+    tts_chunk_size: int = DEFAULT_AUDIO_TTS_CHUNK_SIZE
+    dedicated_task: bool = False
+    extra_requirements: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.tts_model and not self.stt_model:
+            raise ValueError("AudioSidecarConfig requires at least one of tts_model or stt_model")
+        if self.tts_chunk_size < 1:
+            raise ValueError(f"tts_chunk_size must be positive, got {self.tts_chunk_size}")
+        if self.startup_timeout_seconds <= 0:
+            raise ValueError("AudioSidecarConfig.startup_timeout_seconds must be positive")
+        if self.max_pending_tts < 1:
+            raise ValueError("AudioSidecarConfig.max_pending_tts must be at least 1")
+        if self.tts_target_rtf is not None and self.tts_target_rtf <= 0:
+            raise ValueError("AudioSidecarConfig.tts_target_rtf must be positive or None")
+        if self.cpu_threads < 1:
+            raise ValueError("AudioSidecarConfig.cpu_threads must be at least 1")
+
+
 @dataclass(frozen=True)
 class ResolvedModelLocator:
     """An immutable model source resolved before inference is launched."""
@@ -614,8 +671,11 @@ class IrisConfig:
             raise ValueError("Each inference instance must use exactly one Iris task")
         device = self.worker_resources.device
         if geometry is not None:
-            if self.worker_resources.replicas != geometry.task_count:
-                raise ValueError("worker resource replicas must equal serving geometry task_count")
+            if self.worker_resources.replicas not in (geometry.task_count, geometry.task_count + 1):
+                raise ValueError(
+                    "worker resource replicas must equal serving geometry task_count "
+                    "(or task_count + 1 with dedicated audio)"
+                )
             if not isinstance(device, GpuConfig) or device.count != geometry.gpus_per_task:
                 raise ValueError("serving geometry requires matching GPU resources per task")
         if isinstance(device, CpuConfig):
@@ -636,6 +696,7 @@ class RemoteInferenceConfig:
     instances: int = 1
     broker: BrokerConfig | None = None
     capability_origin: str | None = None
+    audio: AudioSidecarConfig | None = None
 
     def __post_init__(self) -> None:
         if self.instances <= 0:
@@ -650,6 +711,13 @@ class RemoteInferenceConfig:
             if self.model.object_store_load_mode is not ObjectStoreLoadMode.STREAM:
                 raise ValueError("multi-host TPU serving requires shared weights with stream loading")
         geometry = self.iris.serving_geometry
+        if geometry is not None and isinstance(resources, ResourceConfig):
+            expected_replicas = geometry.task_count + (1 if (self.audio and self.audio.dedicated_task) else 0)
+            if resources.replicas != expected_replicas:
+                raise ValueError(
+                    f"worker resource replicas ({resources.replicas}) must equal "
+                    f"expected task count ({expected_replicas})"
+                )
         session_routing = isinstance(self.engine, VllmEngineConfig) and self.engine.router is not None
         if (
             geometry is not None

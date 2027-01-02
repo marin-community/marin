@@ -37,6 +37,7 @@ from rigging.log_setup import configure_logging
 from rigging.secrets import SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration
 
+from marin.inference.audio_sidecar import run_audio_sidecar
 from marin.inference.auxiliary import build_auxiliary_app
 from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.broker import InferenceBroker
@@ -44,6 +45,7 @@ from marin.inference.chat_template_protocol import protocol_for_chat_template
 from marin.inference.config import (
     INFERENCE_JOB_TAGS,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
+    AudioSidecarConfig,
     BrokerConfig,
     EffectiveServing,
     IrisConfig,
@@ -53,6 +55,7 @@ from marin.inference.config import (
     ServedModelConfig,
     VllmEngineConfig,
     levanter_data_parallel_size,
+    resolve_audio_device,
     uses_native_vllm_group,
 )
 from marin.inference.dashboard_server import (
@@ -244,6 +247,9 @@ class IrisServiceConfig:
     # Covers both the Iris proxy and dashboard upstream client for long generations.
     controller_proxy_timeout_seconds: float = 12 * 60 * 60
     port_name: str | None = "http"
+    audio: AudioSidecarConfig | None = None
+    default_system_prompt: str | None = None
+    display_name: str | None = None
 
     def __post_init__(self) -> None:
         RemoteInferenceConfig(
@@ -252,6 +258,7 @@ class IrisServiceConfig:
             iris=self.iris,
             instances=self.instances,
             broker=self.broker,
+            audio=self.audio,
         )
 
 
@@ -486,6 +493,96 @@ def _model_tool_chat_template(model: ServedModelConfig) -> str | None:
     return read_tool_chat_template(model.tokenizer or model.weights, model.effective_tokenizer_revision)
 
 
+def _gpus_per_task_for_iris(iris: IrisConfig) -> int:
+    if iris.serving_geometry is not None:
+        return iris.serving_geometry.gpus_per_task
+    return iris.worker_resources.chip_count() if iris.worker_resources.device.kind == "gpu" else 0
+
+
+def _dedicated_audio_endpoint_name() -> str:
+    job_info = get_job_info()
+    if job_info is None:
+        raise RuntimeError("Dedicated audio task requires an Iris job")
+    endpoint_namespace = str(job_info.job_id).strip("/").replace("/", "-")
+    return f"/serve/{endpoint_namespace}-audio"
+
+
+def _wait_for_dedicated_audio_endpoint(
+    audio: AudioSidecarConfig,
+    check_alive: Callable[[], None],
+) -> str:
+    """Resolve and health-check the dedicated audio task registered inside the same Iris job."""
+    audio_endpoint = _dedicated_audio_endpoint_name()
+    deadline = Deadline.from_seconds(audio.startup_timeout_seconds)
+    while True:
+        check_alive()
+        deadline.raise_if_expired(
+            f"Dedicated audio task endpoint {audio_endpoint!r} did not become healthy within "
+            f"{audio.startup_timeout_seconds}s"
+        )
+        try:
+            address = iris_ctx().client.resolve_endpoint(audio_endpoint).rstrip("/")
+            response = requests.get(f"{address}/health", timeout=5.0)
+            if response.status_code == 200:
+                logger.info("Connected to dedicated audio host at %s: %s", address, response.json())
+                return address
+        except (requests.RequestException, ConnectError):
+            pass
+        time.sleep(1.0)
+
+
+def _run_dedicated_audio_task(service: IrisServiceConfig) -> None:
+    """Run the audio sidecar on its own dedicated GPU host inside a multi-host Iris job."""
+    assert service.audio is not None
+    job_info = get_job_info()
+    if job_info is None:
+        raise RuntimeError("Dedicated audio task requires an Iris job")
+    audio_port = job_info.ports.get("http")
+    # Dedicated host owns its GPUs exclusively: run unthrottled with generous pending queue
+    # and dedicated GPUs for TTS (cuda:0) and STT (cuda:1 when available).
+    dedicated_cfg = replace(
+        service.audio,
+        device="cuda:0" if service.audio.device == "auto" else service.audio.device,
+        tts_target_rtf=None,
+        max_pending_tts=max(service.audio.max_pending_tts, 16),
+        cpu_threads=max(service.audio.cpu_threads, 8),
+    )
+    audio_endpoint = _dedicated_audio_endpoint_name()
+    with run_audio_sidecar(dedicated_cfg, host=job_info.advertise_host, port=audio_port) as sidecar:
+        with iris_ctx().registry.registered(audio_endpoint, sidecar.base_url):
+            logger.info("Registered dedicated audio host %s -> %s", audio_endpoint, sidecar.base_url)
+            _block_until_timeout(sidecar.check_alive, service.timeout_hours)
+
+
+@contextlib.contextmanager
+def _audio_sidecar_context(
+    audio: AudioSidecarConfig | None,
+    check_alive: Callable[[], None],
+    *,
+    iris: IrisConfig | None = None,
+) -> Iterator[tuple[str | None, Callable[[], None]]]:
+    """Start or connect to the optional audio sidecar and compose its liveness check."""
+    if audio is None:
+        yield None, check_alive
+        return
+    if audio.dedicated_task:
+        audio_url = _wait_for_dedicated_audio_endpoint(audio, check_alive)
+        yield audio_url, check_alive
+        return
+    resolved_audio = audio
+    if audio.device == "auto" and iris is not None:
+        resolved_audio = replace(
+            audio, device=resolve_audio_device(audio.device, gpus_per_task=_gpus_per_task_for_iris(iris))
+        )
+    with run_audio_sidecar(resolved_audio) as sidecar:
+
+        def combined_check_alive() -> None:
+            check_alive()
+            sidecar.check_alive()
+
+        yield sidecar.base_url, combined_check_alive
+
+
 @contextlib.contextmanager
 def _register_dashboard(
     service: IrisServiceConfig,
@@ -496,6 +593,7 @@ def _register_dashboard(
     streaming: bool,
     chat_template_content: str | None,
     worker_metrics_url: str | None = None,
+    audio_base_url: str | None = None,
 ) -> Iterator[None]:
     job_info = get_job_info()
     if job_info is None:
@@ -511,6 +609,8 @@ def _register_dashboard(
         has_chat_template=has_chat_template,
         endpoint=service.endpoint_name,
         streaming=streaming,
+        default_system_prompt=service.default_system_prompt,
+        display_name=service.display_name,
         chat_template_protocol=protocol_for_chat_template(chat_template_content),
     )
     app = build_dashboard_app(
@@ -519,6 +619,7 @@ def _register_dashboard(
         info=info,
         request_timeout_seconds=service.controller_proxy_timeout_seconds,
         worker_metrics_url=worker_metrics_url,
+        audio_base_url=audio_base_url,
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
@@ -575,16 +676,22 @@ def run_iris_service(service: IrisServiceConfig) -> None:
     if broker is None:
         with _prepared_local_inference(service.model, service.engine, service.iris) as local_session:
             tensor_parallel_size = cast(int, local_session.tensor_parallel_size)
-            with _register_dashboard(
-                service,
-                local_session.model,
-                tensor_parallel_size=tensor_parallel_size,
-                backend_name=local_session.backend_name,
-                streaming=True,
-                chat_template_content=local_session.chat_template_content,
-                worker_metrics_url=local_session.metrics_url,
+            # Start the co-located audio sidecar after vLLM/Levanter claims its GPU memory.
+            with _audio_sidecar_context(service.audio, local_session.check_alive, iris=service.iris) as (
+                audio_base_url,
+                check_alive,
             ):
-                _block_until_timeout(local_session.check_alive, service.timeout_hours)
+                with _register_dashboard(
+                    service,
+                    local_session.model,
+                    tensor_parallel_size=tensor_parallel_size,
+                    backend_name=local_session.backend_name,
+                    streaming=True,
+                    chat_template_content=local_session.chat_template_content,
+                    worker_metrics_url=local_session.metrics_url,
+                    audio_base_url=audio_base_url,
+                ):
+                    _block_until_timeout(check_alive, service.timeout_hours)
         return
 
     with remote_inference(
@@ -594,6 +701,7 @@ def run_iris_service(service: IrisServiceConfig) -> None:
             iris=service.iris,
             instances=service.instances,
             broker=broker,
+            audio=service.audio,
         )
     ) as session:
         with _register_dashboard(
@@ -603,6 +711,7 @@ def run_iris_service(service: IrisServiceConfig) -> None:
             backend_name=session.backend_name,
             streaming=session.streaming,
             chat_template_content=_model_tool_chat_template(service.model),
+            audio_base_url=_server_root(session.model) if service.audio is not None else None,
         ):
             _block_until_timeout(session.check_alive, service.timeout_hours)
 
@@ -623,23 +732,28 @@ def _vllm_model_spec(model: ServedModelConfig, num_chips: int, tensor_parallel_s
 
 
 @contextlib.contextmanager
-def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, backend_name):
-    """Wait for vLLM and its router, then publish the serving endpoint."""
+def _ready_vllm_dashboard(
+    service, model, environment, *, tensor_parallel_size, backend_name, check_alive: Callable[[], None]
+) -> Iterator[Callable[[], None]]:
+    """Wait for vLLM and its router, start optional audio sidecar, then publish the endpoint."""
     environment.wait_until_ready()
     running_model = RunningModel(
         endpoint=OpenAIEndpoint(base_url=environment.server_url, model=model.model_id),
         tokenizer=model.tokenizer,
     )
-    with _register_dashboard(
-        service,
-        running_model,
-        tensor_parallel_size=tensor_parallel_size,
-        backend_name=backend_name,
-        streaming=True,
-        chat_template_content=_model_tool_chat_template(model),
-        worker_metrics_url=environment.metrics_url,
-    ):
-        yield
+    # Start the co-located audio sidecar only after vLLM finishes KV-cache and CUDA-graph setup.
+    with _audio_sidecar_context(service.audio, check_alive, iris=service.iris) as (audio_base_url, combined_check_alive):
+        with _register_dashboard(
+            service,
+            running_model,
+            tensor_parallel_size=tensor_parallel_size,
+            backend_name=backend_name,
+            streaming=True,
+            chat_template_content=_model_tool_chat_template(model),
+            worker_metrics_url=environment.metrics_url,
+            audio_base_url=audio_base_url,
+        ):
+            yield combined_check_alive
 
 
 def _run_tpu_service(service: IrisServiceConfig) -> None:
@@ -692,18 +806,19 @@ def _serve_tpu_leader(service: IrisServiceConfig, gang: TpuRayGang) -> None:
                 subprocess_env=gang.subprocess_env,
                 on_compilation_cache_ready=functools.partial(share_iris_vllm_compilation_cache, gang.identity),
             ) as environment:
+
+                def base_check_alive() -> None:
+                    gang.check_alive()
+                    environment.check_alive()
+
                 with _ready_vllm_dashboard(
                     service,
                     model,
                     environment,
                     tensor_parallel_size=cast(int, model.tensor_parallel_size),
                     backend_name=backend.name,
-                ):
-
-                    def check_alive() -> None:
-                        gang.check_alive()
-                        environment.check_alive()
-
+                    check_alive=base_check_alive,
+                ) as check_alive:
                     _block_until_timeout(check_alive, service.timeout_hours)
 
 
@@ -713,6 +828,15 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     geometry = service.iris.serving_geometry
     assert geometry is not None
     assert isinstance(service.engine, VllmEngineConfig)
+    job_info = get_job_info()
+    if (
+        service.audio is not None
+        and service.audio.dedicated_task
+        and job_info is not None
+        and job_info.task_index == geometry.task_count
+    ):
+        _run_dedicated_audio_task(service)
+        return
     model, num_chips = _resolved_model(service.model, service.iris)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
     # Followers that finish staging before the leader wait for its coordinator. The leader's
@@ -728,8 +852,9 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         environment,
                         tensor_parallel_size=geometry.tensor_parallel_size,
                         backend_name=backend.name,
-                    ):
-                        _block_until_timeout(environment.check_alive, service.timeout_hours)
+                        check_alive=environment.check_alive,
+                    ) as check_alive:
+                        _block_until_timeout(check_alive, service.timeout_hours)
             else:
                 wait_for_iris_vllm_shutdown(launch, environment.check_alive)
                 environment.publish_compilation_cache()
@@ -940,11 +1065,19 @@ def _start_direct_inference(
 
 @contextlib.contextmanager
 def _worker_auxiliary_endpoint(
-    worker_id: str, model: RunningModel, request_timeout_seconds: float
+    worker_id: str,
+    model: RunningModel,
+    request_timeout_seconds: float,
+    *,
+    audio_base_url: str | None = None,
 ) -> Iterator[tuple[str, BackgroundServer]]:
     job_info = get_job_info()
     assert job_info is not None
-    app = build_auxiliary_app(upstream_base_url=_server_root(model), request_timeout_seconds=request_timeout_seconds)
+    app = build_auxiliary_app(
+        upstream_base_url=_server_root(model),
+        request_timeout_seconds=request_timeout_seconds,
+        audio_base_url=audio_base_url,
+    )
     with bind_serving_socket(job_info.advertise_host, 0) as sock:
         address = f"http://{job_info.advertise_host}:{sock.getsockname()[1]}"
         with (
@@ -963,11 +1096,18 @@ def _run_broker_worker(
     iris: IrisConfig,
     broker_config: BrokerConfig,
     broker: InferenceRequestProvider,
+    audio: AudioSidecarConfig | None = None,
 ) -> None:
     configure_logging()
     with (
         _prepared_local_inference(model, engine, iris) as local_session,
-        _worker_auxiliary_endpoint(worker_id, local_session.model, broker_config.worker.request_timeout_seconds) as (
+        _audio_sidecar_context(audio, local_session.check_alive, iris=iris) as (audio_base_url, check_alive),
+        _worker_auxiliary_endpoint(
+            worker_id,
+            local_session.model,
+            broker_config.worker.request_timeout_seconds,
+            audio_base_url=audio_base_url,
+        ) as (
             auxiliary_url,
             auxiliary_server,
         ),
@@ -984,7 +1124,7 @@ def _run_broker_worker(
         )
         with run_inference_worker(worker, max_in_flight=broker_config.worker.max_in_flight):
             while True:
-                local_session.check_alive()
+                check_alive()
                 if not auxiliary_server.is_alive():
                     raise RuntimeError("Inference auxiliary server stopped")
                 time.sleep(_TIMEOUT_POLL_SECONDS)
@@ -1028,7 +1168,7 @@ def _submit_broker_workers(
                     timeout=iris.task_timeout,
                     entrypoint=Entrypoint.from_callable(
                         _run_broker_worker,
-                        args=(worker_id, config.model, config.engine, iris, broker, request_provider),
+                        args=(worker_id, config.model, config.engine, iris, broker, request_provider, config.audio),
                     ),
                     resources=iris.worker_resources,
                     environment=_child_worker_environment(iris.worker_environment),

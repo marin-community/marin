@@ -20,11 +20,28 @@ const thinkingActive = computed(
 const maxTokensReached = computed(
   () => props.message.role === 'assistant' && props.message.finishReason === 'length',
 )
+const emptyAfterThinking = computed(
+  () =>
+    props.message.role === 'assistant' &&
+    !props.streaming &&
+    !props.message.content.trim() &&
+    Boolean(props.message.thinking) &&
+    !props.message.toolCalls?.length &&
+    !props.message.error &&
+    !maxTokensReached.value,
+)
+const keepThinkingOpen = computed(
+  () =>
+    props.message.role === 'assistant' &&
+    !props.streaming &&
+    !props.message.content.trim() &&
+    !props.message.toolCalls?.length,
+)
 const empty = computed(
   () =>
     props.message.role === 'assistant' &&
     !props.streaming &&
-    !props.message.content &&
+    !props.message.content.trim() &&
     !props.message.thinking &&
     !props.message.toolCalls?.length &&
     !props.message.error &&
@@ -73,13 +90,27 @@ async function copy() {
         :thinking="message.thinking"
         :active="thinkingActive"
         :seconds="message.thinkingSeconds"
+        :keep-open="keepThinkingOpen"
       />
       <p
         v-if="maxTokensReached"
         role="status"
+        data-testid="truncated-notice"
         class="mb-2 rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2 text-sm text-status-danger"
       >
-        The response hit the Max tokens limit and may be incomplete. Increase Max tokens and try again.
+        {{
+          !message.content.trim() && message.thinking
+            ? 'Thinking hit the Max tokens limit before producing a final response. Reasoning so far is shown above and input is unlocked — increase Max tokens or send another message.'
+            : 'The response hit the Max tokens limit and may be incomplete. Increase Max tokens and try again.'
+        }}
+      </p>
+      <p
+        v-if="emptyAfterThinking"
+        role="status"
+        data-testid="empty-after-thinking-notice"
+        class="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300"
+      >
+        The model stopped during thinking without producing a final response. Reasoning so far is shown above and input is unlocked — send another message to continue.
       </p>
       <details v-if="showVllmDebug && message.requestDebug" class="mb-2 rounded-lg border border-surface-border bg-surface-sunken px-3 py-2 text-xs text-text-secondary">
         <summary class="cursor-pointer font-medium text-text-muted">Request stats</summary>
@@ -115,7 +146,12 @@ async function copy() {
         <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-text-muted [animation-delay:300ms]"></span>
       </div>
       <div v-if="empty" class="text-sm italic text-text-muted">(no output)</div>
-      <div v-if="message.error" class="mt-1 whitespace-pre-wrap break-words font-mono text-sm text-status-danger">
+      <div
+        v-if="message.error"
+        role="alert"
+        data-testid="reply-error"
+        class="mt-1 whitespace-pre-wrap break-words rounded-lg border border-status-danger/40 bg-status-danger/10 px-3 py-2 font-mono text-sm text-status-danger"
+      >
         {{ message.error }}
       </div>
       <button

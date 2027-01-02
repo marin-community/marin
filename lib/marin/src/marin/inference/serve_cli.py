@@ -11,6 +11,7 @@ from pathlib import Path
 import click
 
 from marin.external_dependencies import VLLM_FORK_REQUIREMENT
+from marin.inference.audio_sidecar import run_audio_sidecar
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
     LevanterEngineConfig,
@@ -23,6 +24,8 @@ from marin.inference.config import (
 )
 from marin.inference.iris_cli import (
     LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
+    audio_sidecar_options,
+    build_audio_sidecar_config,
     levanter_expert_parallel_option,
     parse_tokenizer_option,
     reject_backend_options,
@@ -98,6 +101,7 @@ def main() -> None:
 @click.option("--max-seqs", type=int, default=16)
 @click.option("--page-size", type=int, default=128)
 @click.option("--hbm-utilization", type=float, default=0.8)
+@audio_sidecar_options
 @levanter_expert_parallel_option
 def local(
     model: str,
@@ -122,6 +126,14 @@ def local(
     max_seqs: int,
     page_size: int,
     hbm_utilization: float,
+    tts: bool,
+    tts_model: str | None,
+    tts_voice: str | None,
+    stt_model: str | None,
+    audio_device: str,
+    max_pending_tts: int,
+    tts_target_rtf: float,
+    audio_dedicated_host: bool,
     levanter_expert_parallel_size: int,
 ) -> None:
     """Start one inference server on the current host."""
@@ -177,14 +189,35 @@ def local(
             hbm_utilization=hbm_utilization,
             expert_parallel_size=levanter_expert_parallel_size,
         )
+    audio_config = build_audio_sidecar_config(
+        tts=tts,
+        tts_model=tts_model,
+        tts_voice=tts_voice,
+        stt_model=stt_model,
+        audio_device=audio_device,
+        max_pending_tts=max_pending_tts,
+        tts_target_rtf=tts_target_rtf,
+    )
+
     if backend == "vllm" and launcher_type is VllmLauncherType.TPU:
         click.echo(f"Using pinned TPU vLLM {VLLM_FORK_REQUIREMENT}")
-    with local_inference(model_config, engine, host=host, port=port) as session:
+    with contextlib.ExitStack() as stack:
+        session = stack.enter_context(local_inference(model_config, engine, host=host, port=port))
+        check_alive = session.check_alive
+        if audio_config is not None:
+            audio_sidecar = stack.enter_context(run_audio_sidecar(audio_config, host=host))
+            click.echo(f"Audio sidecar:   {audio_sidecar.base_url}/v1/audio/speech")
+
+            def check_both() -> None:
+                session.check_alive()
+                audio_sidecar.check_alive()
+
+            check_alive = check_both
         click.echo(f"OpenAI endpoint: {session.model.endpoint.base_url}")
         click.echo("Press Ctrl-C to stop.")
         with contextlib.suppress(KeyboardInterrupt):
             while True:
-                session.check_alive()
+                check_alive()
                 time.sleep(30)
 
 
