@@ -401,6 +401,11 @@ def test_livecodebench_program_cannot_read_expected_outputs_or_decide_comparison
     assert livecodebench_reward(tmp_path, cases, program) == reward
 
 
+def test_livecodebench_stdin_program_may_write_bytes_to_stdout_buffer(tmp_path: Path):
+    program = "import sys\na, b = map(int, sys.stdin.buffer.read().split())\nsys.stdout.buffer.write(b'%d\\n' % (a + b))"
+    assert livecodebench_reward(tmp_path, STDIN_ADD, program) == 1.0
+
+
 def test_livecodebench_program_that_stalls_mid_message_fails_at_the_deadline(tmp_path: Path):
     assert livecodebench_reward(tmp_path, STDIN_ADD, STALLS_MID_MESSAGE, total_timeout_seconds=10.0) == 0.0
 
