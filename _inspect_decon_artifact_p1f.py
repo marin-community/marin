@@ -9,41 +9,39 @@ import fsspec
 
 
 def main() -> None:
-    out = {}
-    for prefix in (
-        "s3://marin-us-east-02a/marin/datakit/decontam",
-        "s3://marin-us-east-02a/marin/datakit/decontam/items",
-        "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2",
-    ):
-        fs, path = fsspec.core.url_to_fs(prefix)
+    out: dict = {}
+    keys_root = "s3://marin-us-east-02a/marin/datakit/decontam"
+    fs, root = fsspec.core.url_to_fs(keys_root)
+    entries = [str(entry) for entry in fs.ls(root, detail=False)]
+    out["keys_artifacts"] = {}
+    for entry in sorted(entries):
+        name = entry.rstrip("/").split("/")[-1]
+        if not name.startswith("_keys_"):
+            continue
+        artifact_path = f"marin-us-east-02a/marin/datakit/decontam/{name}/.artifact.json"
         try:
-            entries = fs.ls(path, detail=False)
-            out[prefix] = sorted(str(entry) for entry in entries)[:200]
+            artifact = json.loads(fs.cat(artifact_path).decode("utf-8"))
+            out["keys_artifacts"][name] = {
+                "items_dir": (artifact.get("result") or {}).get("items_dir"),
+                "counters": (artifact.get("result") or {}).get("counters"),
+                "width": (artifact.get("result") or {}).get("width"),
+                "deps_items": [dep for dep in artifact.get("deps", []) if "items" in dep],
+            }
         except Exception as error:  # noqa: BLE001
-            out[prefix] = f"{type(error).__name__}: {error}"
-    for item in out.get("s3://marin-us-east-02a/marin/datakit/decontam/items", []):
-        if isinstance(item, str) and item.endswith("items"):
-            try:
-                fs, path = fsspec.core.url_to_fs(item)
-                out[item] = sorted(str(entry) for entry in fs.ls(path, detail=False))[:10]
-            except Exception as error:  # noqa: BLE001
-                out[item] = f"{type(error).__name__}: {error}"
-    keys_prefix = "s3://marin-us-east-02a/marin/datakit/decontam/_keys_28c60fc2"
-    try:
-        fs, path = fsspec.core.url_to_fs(keys_prefix)
-        for name in ("manifest.json", "keys.json", "artifact.json"):
-            candidate = f"{path.rstrip('/')}/{name}"
-            if fs.exists(candidate):
-                out[f"keys/{name}"] = fs.cat(candidate).decode("utf-8", errors="replace")[:3000]
-        files = fs.ls(path, detail=False)
-        for file in files:
-            if str(file).lower().endswith(".json"):
-                out[f"file:{file}"] = fs.cat(file).decode("utf-8", errors="replace")[:3000]
-    except Exception as error:  # noqa: BLE001
-        out["keys_error"] = f"{type(error).__name__}: {error}"
-    print("DECON-INSPECT-BEGIN", flush=True)
+            out["keys_artifacts"][name] = f"{type(error).__name__}: {error}"
+    items_root = "s3://marin-us-east-02a/marin/datakit/decontam/items"
+    fs, items_path = fsspec.core.url_to_fs(items_root)
+    items = {}
+    for entry in sorted(str(e) for e in fs.ls(items_path, detail=False)):
+        try:
+            inner = sorted(str(e) for e in fs.ls(entry, detail=False))
+            items[entry.rstrip("/").split("/")[-1]] = [p.rstrip("/").split("/")[-1] for p in inner][:20]
+        except Exception as error:  # noqa: BLE001
+            items[entry] = f"{type(error).__name__}: {error}"
+    out["items_dirs"] = items
+    print("DECON-INSPECT2-BEGIN", flush=True)
     print(json.dumps(out, indent=1, sort_keys=True), flush=True)
-    print("DECON-INSPECT-END", flush=True)
+    print("DECON-INSPECT2-END", flush=True)
 
 
 if __name__ == "__main__":
