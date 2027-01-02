@@ -16,11 +16,14 @@ from iac.buckets.coreweave import (
     IAC_STATE_BUCKET,
     IAC_STATE_BUCKET_ZONE,
     IAC_STATE_OIDC_ROLE_CLAIM,
+    MARINA_DATA_BUCKET,
+    MARINA_PUBLIC_RO_OIDC_ROLE,
     OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL,
     POSTGRES_BACKUPS_BUCKET,
     POSTGRES_BACKUPS_BUCKET_ZONE,
     CoreweaveIacStateBucket,
     CoreweavePostgresBackupsBucket,
+    coreweave_bucket_policy,
     coreweave_iac_state_bucket_policy,
     coreweave_postgres_backups_bucket_policy,
 )
@@ -34,13 +37,11 @@ EXPECTED_DENIED_WORKLOAD_ROLES = (
     "cw-finelog-hub",
     "cw-finelog-spoke",
     "cw-openbao-backup",
-)
-
-EXPECTED_POSTGRES_BACKUP_DENIED_WORKLOAD_ROLES = (
-    *EXPECTED_DENIED_WORKLOAD_ROLES,
     "cw-marina",
     "cw-marina-public-ro",
 )
+
+EXPECTED_POSTGRES_BACKUP_DENIED_WORKLOAD_ROLES = EXPECTED_DENIED_WORKLOAD_ROLES
 
 
 class _RecordingMocks(Mocks):
@@ -71,9 +72,13 @@ def _statement_matches(
     cw_principal = statement["Principal"]["CW"]
     if not _matches_any(cw_principal, principal):
         return False
-    if not _matches_any(statement["Action"], action):
+    if "Action" in statement and not _matches_any(statement["Action"], action):
         return False
-    if not _matches_any(statement["Resource"], resource):
+    if "NotAction" in statement and _matches_any(statement["NotAction"], action):
+        return False
+    if "Resource" in statement and not _matches_any(statement["Resource"], resource):
+        return False
+    if "NotResource" in statement and _matches_any(statement["NotResource"], resource):
         return False
     for operator, conditions in statement.get("Condition", {}).items():
         if operator != "StringEquals":
@@ -338,3 +343,27 @@ def test_postgres_backups_bucket_component_creates_protected_versioned_bucket_an
         )
 
     _run()
+
+
+def test_marina_public_ro_reads_confined_to_marina_data() -> None:
+    policy = coreweave_bucket_policy(MARINA_DATA_BUCKET, "marin-us-east-08a")
+    oidc_principal = OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL.removesuffix("*") + "entity-marina-public-applets"
+    public_ro_claims = {
+        "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
+        IAC_STATE_OIDC_ROLE_CLAIM: MARINA_PUBLIC_RO_OIDC_ROLE,
+    }
+    marina_claims = {
+        "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
+        IAC_STATE_OIDC_ROLE_CLAIM: "cw-marina",
+    }
+
+    marina_data_obj = f"arn:aws:s3:::{MARINA_DATA_BUCKET}/marin/marina-data/applets/demo/index.html"
+    other_obj = f"arn:aws:s3:::{MARINA_DATA_BUCKET}/marin/grug/hero-run/manifest.json"
+
+    assert _is_allowed(
+        policy, principal=oidc_principal, action="s3:GetObject", resource=marina_data_obj, claims=public_ro_claims
+    )
+    assert _is_explicitly_denied(
+        policy, principal=oidc_principal, action="s3:GetObject", resource=other_obj, claims=public_ro_claims
+    )
+    assert _is_allowed(policy, principal=oidc_principal, action="s3:GetObject", resource=other_obj, claims=marina_claims)
