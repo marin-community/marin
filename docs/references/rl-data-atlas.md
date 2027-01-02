@@ -1,6 +1,6 @@
 # RL Data Atlas
 
-[RL Data Atlas](https://applets.marina.oa.dev/a/fb11c931-5861-4878-8bb5-a964d652b45f/)
+[RL Data Atlas](https://applets.marina.oa.dev/a/c9742a15-fb46-4d56-bc88-aa916351ebd3/)
 reads a Postgres copy of the published [curation catalog](task-curation.md#run-catalog).
 Curation owns source declarations, admission decisions, executed controls and
 sampled GLM judgments. Atlas displays those records and their task packets.
@@ -220,11 +220,11 @@ Publish code when the schema or UI changes, then load data explicitly:
 ```bash
 uv run marina validate infra/marina/apps/rl_data_catalog
 uv run marina release-status infra/marina/apps/rl_data_catalog --json
-uv run marina apps versions fb11c931-5861-4878-8bb5-a964d652b45f --json
+uv run marina apps versions c9742a15-fb46-4d56-bc88-aa916351ebd3 --json
 uv run marina release infra/marina/apps/rl_data_catalog --base-version CURRENT_VERSION
 
 uv run python infra/marina/apps/rl_data_catalog/load.py \
-  --app-id fb11c931-5861-4878-8bb5-a964d652b45f
+  --app-id c9742a15-fb46-4d56-bc88-aa916351ebd3
 ```
 
 `applet.toml` declares the existing app's UUID. Any authenticated internal
