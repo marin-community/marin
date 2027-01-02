@@ -27,7 +27,7 @@ from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
-from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_IMAGE
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_PROOF_CONTROLS,
     proof_task,
@@ -172,7 +172,7 @@ def source() -> RlDataSource[CurationRecipe]:
             convert=convert,
             intended_use=IntendedUse.TRAIN,
             controls=LEAN_PROOF_CONTROLS,
-            grader=LEAN_KERNEL_GRADER_PACKAGES,
+            grader=LEAN_KERNEL_GRADER_IMAGE,
         ),
     )
 

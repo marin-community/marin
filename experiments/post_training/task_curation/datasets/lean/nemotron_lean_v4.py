@@ -31,7 +31,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
-from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_IMAGE
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_GRADER_MEMORY_MB,
     LEAN_GRADER_STORAGE_MB,
@@ -185,7 +185,7 @@ def _source(subset: str) -> RlDataSource[CurationRecipe]:
             convert=convert_statement,
             intended_use=IntendedUse.TRAIN,
             controls=LEAN_PROOF_CONTROLS,
-            grader=LEAN_KERNEL_GRADER_PACKAGES,
+            grader=LEAN_KERNEL_GRADER_IMAGE,
         )
         notes = (
             "The statements subset of robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1: 368,218 "
@@ -204,7 +204,7 @@ def _source(subset: str) -> RlDataSource[CurationRecipe]:
             convert=convert_proof,
             intended_use=IntendedUse.TRAIN,
             controls=PROOF_CONTROLS,
-            grader=LEAN_KERNEL_GRADER_PACKAGES,
+            grader=LEAN_KERNEL_GRADER_IMAGE,
         )
         notes = (
             "The proofs subset of robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1: 421,675 verified "
