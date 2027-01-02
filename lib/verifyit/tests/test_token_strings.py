@@ -19,6 +19,15 @@ from verifyit.token_strings import string_tokens, tokens_equal
         ("Lot 7", "Lot7", True),
         ("M 33 59 Z", "M 33 59 Z L 1 1", False),
         ("#ffcc00", "#FFCC00", False),
+        # Commands may abut, because SVG writes ``zM`` for the same command sequence as ``z M``.
+        ("M 0 0 z M 1 1", "M0 0zM1 1", True),
+        ("M 0 0 z M 1 1", "M 0 0 z M 1 2", False),
+        # A comma separates coordinates only: a run, a comma after a command, or a trailing comma
+        # is not another spelling of the same path.
+        ("M 33 59 Z", "M,,,33,,59,,,Z", False),
+        ("M 33 59", "M,33 59", False),
+        ("M 33 59", "M 33 59,", False),
+        ("M 33 59", "M 33 59 Z,", False),
     ],
 )
 def test_tokens_compare_a_value_regardless_of_its_separators(expected, actual, equal):
