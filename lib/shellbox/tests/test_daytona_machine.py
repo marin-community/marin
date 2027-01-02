@@ -1419,6 +1419,25 @@ def test_daytona_launch_acknowledges_after_detaching(tmp_path: Path, monkeypatch
 
 
 @pytest.mark.requires_host_setsid
+def test_daytona_short_command_finishes_without_waiting_for_an_exit_poll(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "COMMAND_POLL_SECONDS", 30)
+
+    async def scenario() -> None:
+        client = LocalDaytona()
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+        )
+        try:
+            command = Command(("/bin/sh", "-c", "sleep 1; printf done; exit 3"))
+            result = await asyncio.wait_for(machine.run(command), timeout=8)
+        finally:
+            await machine.close()
+        assert (result.exit_code, result.stdout, result.reason) == (3, b"done", ExitReason.EXITED)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
 def test_daytona_reattach_names_the_status_and_request_age(tmp_path: Path, caplog) -> None:
     """The reattach line carries the provider status and the request's age, which the old line hid."""
 

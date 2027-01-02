@@ -110,6 +110,8 @@ EXIT_PREFIX = "SHELLBOX_EXIT="
 # the episode; the exit code is read from the completion file with short control calls instead. The provider
 # closes any request at 3600 s of age with a 504, which a long FACET episode always reaches.
 LAUNCHED_MARKER = "SHELLBOX_LAUNCHED"
+COMMAND_FAST_PATH_SECONDS = 2.5
+COMMAND_LAUNCH_CHECK_SECONDS = 0.05
 COMMAND_POLL_SECONDS = 25.0
 GONE_MARKER = "SHELLBOX_GONE"
 CLAIMED_MARKER = "SHELLBOX_CLAIMED"
@@ -903,16 +905,26 @@ class DaytonaMachine(ProcessMachine):
                     completed = shlex.quote(completed_path)
                     # Acknowledge only after the detached process publishes its state. The provider may
                     # reclaim the launch request's process group as soon as the request returns.
+                    # Give quick commands a chance to finish in the launch request, since otherwise they
+                    # can wait a full polling interval before the caller sees their result.
+                    fast_path_checks = (
+                        round(COMMAND_FAST_PATH_SECONDS / COMMAND_LAUNCH_CHECK_SECONDS)
+                        if command.timeout is None or command.timeout > COMMAND_FAST_PATH_SECONDS
+                        else 0
+                    )
                     script = (
                         f"if ! mkdir {claim} 2>/dev/null; then "
                         f"if [ -d {claim} ]; then echo {CLAIMED_MARKER}; exit 0; fi; "
                         "echo 'Cannot claim Daytona command directory' >&2; exit 125; fi; "
                         f"{shlex.join(argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
                         f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)} & "
-                        "launcher=$!; "
+                        "launcher=$!; checks=0; "
                         f'while kill -0 "$launcher" 2>/dev/null; do '
-                        f"if [ -s {pid} ] || [ -s {completed} ]; then echo {LAUNCHED_MARKER}; exit 0; fi; "
-                        "sleep 0.05; done; "
+                        f"if [ -s {completed} ]; then echo {LAUNCHED_MARKER}; exit 0; fi; "
+                        f'if [ -s {pid} ] && [ "$checks" -ge {fast_path_checks} ]; then '
+                        f"echo {LAUNCHED_MARKER}; exit 0; fi; "
+                        "checks=$((checks + 1)); "
+                        f"sleep {COMMAND_LAUNCH_CHECK_SECONDS}; done; "
                         'wait "$launcher"; status=$?; '
                         f"if [ -s {completed} ]; then echo {LAUNCHED_MARKER}; exit 0; fi; "
                         '[ "$status" -ne 0 ] || status=125; exit "$status"'
