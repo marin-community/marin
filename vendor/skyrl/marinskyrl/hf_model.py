@@ -40,9 +40,22 @@ class GenerationConfigTokenizer(Protocol):
 def _token_ids(value: int | list[int] | None) -> list[int]:
     if value is None:
         return []
-    if isinstance(value, int):
-        return [value]
-    return list(value)
+    if isinstance(value, bool) or not isinstance(value, (int, list)):
+        raise ValueError(f"eos_token_id must be an int or non-empty list of ints, got {value!r}")
+    return [value] if isinstance(value, int) else list(value)
+
+
+def _validate_eos_token_ids(config: Mapping[str, Any], *, vocab_size: int | None = None) -> list[int]:
+    raw_ids = _token_ids(config.get("eos_token_id"))
+    if not raw_ids:
+        raise ValueError(f"generation_config must set a non-empty eos_token_id: {dict(config)}")
+    for token_id in raw_ids:
+        if isinstance(token_id, bool) or not isinstance(token_id, int):
+            raise ValueError(f"eos_token_id contains non-int value: {token_id!r}")
+        if token_id < 0 or (vocab_size is not None and token_id >= vocab_size):
+            bound = f"[0, {vocab_size})" if vocab_size is not None else ">= 0"
+            raise ValueError(f"eos_token_id {token_id!r} is outside the tokenizer vocabulary {bound}")
+    return sorted(set(raw_ids))
 
 
 def export_generation_config(
@@ -56,15 +69,12 @@ def export_generation_config(
     eos_ids = set(_token_ids(config.get("eos_token_id")))
     if tokenizer.eos_token_id is not None:
         eos_ids.add(tokenizer.eos_token_id)
+    vocab = tokenizer.get_vocab()
     if chat_template:
-        vocab = tokenizer.get_vocab()
         eos_ids.update(vocab[token] for token in END_OF_TURN_TOKENS if token in chat_template and token in vocab)
-    vocab_size = len(tokenizer)
-    for token_id in eos_ids:
-        if not isinstance(token_id, int) or not 0 <= token_id < vocab_size:
-            raise ValueError(f"eos_token_id {token_id!r} is outside the tokenizer vocabulary [0, {vocab_size})")
-    if eos_ids:
-        config["eos_token_id"] = sorted(eos_ids)
+    else:
+        eos_ids.update(vocab[token] for token in END_OF_TURN_TOKENS if token in vocab)
+    config["eos_token_id"] = _validate_eos_token_ids({"eos_token_id": list(eos_ids)}, vocab_size=len(tokenizer))
     if "bos_token_id" not in config and tokenizer.bos_token_id is not None:
         config["bos_token_id"] = tokenizer.bos_token_id
     if config.get("do_sample", True):
@@ -76,6 +86,7 @@ def export_generation_config(
 
 def write_generation_config(directory: str, config: Mapping[str, Any]) -> Path:
     """Write a deterministic generation config in a local model directory."""
+    _validate_eos_token_ids(config)
     path = Path(directory) / GENERATION_CONFIG_NAME
     path.write_text(json.dumps(dict(config), indent=2, sort_keys=True) + "\n")
     return path

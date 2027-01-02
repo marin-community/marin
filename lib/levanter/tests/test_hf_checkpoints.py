@@ -826,6 +826,45 @@ def test_save_pretrained_writes_complete_generation_config(local_gpt2_tokenizer_
     assert json.loads((tmp_path / "generation_config.json").read_text()) == expected
 
 
+def test_save_pretrained_without_tokenizer_requires_eos_token_id(local_gpt2_tokenizer_path, tmp_path):
+    gpt2_config = Gpt2Config(
+        num_layers=1, num_heads=1, hidden_dim=8, use_flash_attention=False, tokenizer=local_gpt2_tokenizer_path
+    )
+    converter = replace(
+        gpt2_config.hf_checkpoint_converter(),
+        tokenizer=None,
+        reference_checkpoint=None,
+    )
+
+    with use_test_mesh():
+        model = Gpt2LMHeadModel.init(Axis("vocab", 64), gpt2_config, key=PRNGKey(0))
+        # Explicit generation_config without eos_token_id fails instead of writing an incomplete export.
+        with pytest.raises(ValueError, match="eos_token_id"):
+            converter.save_pretrained(
+                model,
+                str(tmp_path / "missing-eos"),
+                save_reference_code=False,
+                save_tokenizer=False,
+                generation_config={"temperature": 0.6},
+            )
+
+        # Model config without eos_token_id and no tokenizer/generation_config fails instead of omitting the file.
+        converter_no_eos = converter.with_config_overrides({"eos_token_id": None})
+        with pytest.raises(ValueError, match="generation_config.json"):
+            converter_no_eos.save_pretrained(
+                model,
+                str(tmp_path / "no-config-eos"),
+                save_reference_code=False,
+                save_tokenizer=False,
+            )
+
+        # When model config carries eos_token_id, save_pretrained still writes generation_config.json.
+        converter_with_eos = converter.with_config_overrides({"eos_token_id": 2, "bos_token_id": 1})
+        out = tmp_path / "from-model-config"
+        converter_with_eos.save_pretrained(model, str(out), save_reference_code=False, save_tokenizer=False)
+        assert json.loads((out / "generation_config.json").read_text()) == {"bos_token_id": 1, "eos_token_id": [2]}
+
+
 def test_causal_lm_architecture_name_is_torch_free():
     """The degrade path derives `architectures` from the model type without importing torch."""
     assert _causal_lm_architecture_name(HfGpt2Config) == "GPT2LMHeadModel"

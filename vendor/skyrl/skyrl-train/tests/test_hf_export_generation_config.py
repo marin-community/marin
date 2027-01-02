@@ -45,3 +45,22 @@ def test_policy_export_completes_source_generation_config(tmp_path, source_confi
     write_export_generation_config(str(export), str(source), tokenizer, tokenizer.chat_template)
 
     assert json.loads((export / "generation_config.json").read_text()) == expected
+
+
+def test_policy_export_base_tokenizer_without_chat_template_includes_eot_and_rejects_missing_eos(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    export = tmp_path / "export"
+    export.mkdir()
+    tokenizer = _chat_tokenizer()
+    tokenizer.chat_template = None
+
+    write_export_generation_config(str(export), str(source), tokenizer, None)
+    assert json.loads((export / "generation_config.json").read_text())["eos_token_id"] == [2, 3]
+
+    no_eos = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel(vocab={"[UNK]": 0, "hello": 1}, unk_token="[UNK]")),
+        unk_token="[UNK]",
+    )
+    with pytest.raises(ValueError, match="eos_token_id"):
+        write_export_generation_config(str(tmp_path / "empty"), str(source), no_eos, None)

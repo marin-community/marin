@@ -9,7 +9,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from levanter.compat.hf_export import HFShardRecord, HFShardResume, write_export_json
-from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME, GenerationConfigDict
+from levanter.compat.hf_generation_config import (
+    GENERATION_CONFIG_FILENAME,
+    GenerationConfigDict,
+    validated_eos_token_ids,
+)
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
@@ -81,20 +85,13 @@ def export_request(implementation: ExportImplementation, config: dict, hf_config
     them decodes past the turn end.
     """
     generation_config: GenerationConfigDict | None = config.get("generation_config")
-    ids = generation_config.get("eos_token_id") if isinstance(generation_config, dict) else None
     vocab_size = hf_config["vocab_size"]
-    in_vocab = (
-        isinstance(ids, list)
-        and bool(ids)
-        and all(
-            isinstance(token_id, int) and not isinstance(token_id, bool) and 0 <= token_id < vocab_size
-            for token_id in ids
-        )
-    )
-    if not in_vocab:
+    try:
+        validated_eos_token_ids(generation_config, vocab_size=vocab_size)
+    except ValueError as exc:
         raise ValueError(
             f"Export generation config must pin eos_token_id ids within [0, {vocab_size}): {generation_config}"
-        )
+        ) from exc
     return {
         "export_version": EXPORT_VERSION,
         "implementation": implementation,

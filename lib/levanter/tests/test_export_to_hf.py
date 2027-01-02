@@ -129,6 +129,7 @@ def test_export_lm_to_hf_custom_subpath_without_tokenizer():
             model=model_config,
             save_tokenizer=False,
             override_vocab_size=vocab_size,
+            config_overrides={"eos_token_id": 2},
             max_shard_size=512,
             use_cpu=True,
         )
@@ -140,6 +141,7 @@ def test_export_lm_to_hf_custom_subpath_without_tokenizer():
         assert hf_config["n_layer"] == 1
         assert hf_config["n_head"] == 2
         assert not os.path.exists(os.path.join(output_dir, "tokenizer.json"))
+        assert json.loads(open(os.path.join(output_dir, "generation_config.json")).read())["eos_token_id"] == [2]
         assert os.path.exists(os.path.join(output_dir, SAFE_TENSORS_INDEX_NAME))
         assert len(glob.glob(os.path.join(output_dir, "*.safetensors"))) > 1
 
@@ -151,7 +153,10 @@ def test_export_dpo_policy_subtree_to_bfloat16(tmp_path, model_kind):
             num_layers=1, num_heads=2, max_seq_len=16, use_flash_attention=False, hidden_dim=16
         )
     else:
-        tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(64)})))
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(64)})),
+            eos_token="t0",
+        )
         tokenizer_path = tmp_path / "tokenizer"
         tokenizer.save_pretrained(tokenizer_path)
         model_config = SnowballConfig(
@@ -191,6 +196,7 @@ def test_export_dpo_policy_subtree_to_bfloat16(tmp_path, model_kind):
             model=model_config,
             save_tokenizer=False,
             override_vocab_size=Vocab.size,
+            config_overrides={"eos_token_id": 2} if model_kind == "gpt2" else None,
             max_shard_size=512,
             export_dtype="bfloat16",
             use_cpu=True,
@@ -207,7 +213,10 @@ def test_export_dpo_policy_subtree_to_bfloat16(tmp_path, model_kind):
 
 def test_export_lm_to_hf_keeps_field_dtype_overrides(tmp_path):
     """export_dtype rounds the model to bfloat16 except the overridden float32 router biases."""
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(64)})))
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(64)})),
+        eos_token="t0",
+    )
     tokenizer.save_pretrained(tmp_path / "tokenizer")
     model_config = SnowballConfig(
         vocab_size=64,
@@ -269,9 +278,13 @@ def test_export_lm_to_hf_keeps_field_dtype_overrides(tmp_path):
 
 
 def test_export_pinned_tokenizer_revision(tmp_path, monkeypatch):
-    old_tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "old": 1})))
+    old_tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "old": 1})),
+        eos_token="[UNK]",
+    )
     pinned_tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "old": 1, "pinned": 2}))
+        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "old": 1, "pinned": 2})),
+        eos_token="[UNK]",
     )
     snapshots = {("test/tokenizer", None): old_tokenizer, ("test/tokenizer", "snapshot"): pinned_tokenizer}
 

@@ -11,7 +11,7 @@ from typing import Any, Protocol
 GENERATION_CONFIG_FILENAME = "generation_config.json"
 
 END_OF_TURN_TOKENS = ("<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<end_of_turn>")
-"""Turn-boundary tokens added as stop tokens when the exported chat template emits them."""
+"""Turn-boundary tokens added as stop tokens when emitted by the chat template or present in a base vocab."""
 
 
 GenerationConfigDict = dict[str, Any]
@@ -32,22 +32,80 @@ class ExportTokenizer(Protocol):
 
 
 def stop_token_ids(tokenizer: ExportTokenizer, chat_template: str | None) -> list[int]:
-    """Return the tokenizer EOS id and turn-boundary tokens emitted by the chat template."""
+    """Return the tokenizer EOS id and turn-boundary stop tokens.
+
+    When ``chat_template`` is present, only turn-boundary tokens referenced by
+    that template are included. When ``chat_template`` is absent (for example on
+    base or merged exports), any turn-boundary tokens present in the tokenizer
+    vocabulary are included so inference servers stop at turn boundaries.
+    """
     ids = set()
     if tokenizer.eos_token_id is not None:
         ids.add(tokenizer.eos_token_id)
+    vocab = tokenizer.get_vocab()
     if chat_template:
-        vocab = tokenizer.get_vocab()
         ids.update(vocab[token] for token in END_OF_TURN_TOKENS if token in chat_template and token in vocab)
+    else:
+        ids.update(vocab[token] for token in END_OF_TURN_TOKENS if token in vocab)
     return sorted(ids)
 
 
 def _token_id_list(value: int | list[int] | None) -> list[int]:
     if value is None:
         return []
-    if isinstance(value, int):
-        return [value]
-    return list(value)
+    if isinstance(value, bool) or not isinstance(value, (int, list)):
+        raise ValueError(f"eos_token_id must be an int or non-empty list of ints, got {value!r}")
+    return [value] if isinstance(value, int) else list(value)
+
+
+def validated_eos_token_ids(config: Mapping[str, Any] | None, *, vocab_size: int | None = None) -> list[int]:
+    """Return the sorted, deduplicated in-vocab ``eos_token_id`` list from ``config``.
+
+    Raises:
+        ValueError: If ``config`` is not a mapping, lacks a non-empty
+            ``eos_token_id``, or contains non-int/boolean/out-of-range ids.
+    """
+    if not isinstance(config, Mapping):
+        raise ValueError(f"generation_config must be a mapping with eos_token_id, got {config!r}")
+    raw_ids = _token_id_list(config.get("eos_token_id"))
+    if not raw_ids:
+        raise ValueError(f"generation_config must set a non-empty eos_token_id: {dict(config)}")
+    for token_id in raw_ids:
+        if isinstance(token_id, bool) or not isinstance(token_id, int):
+            raise ValueError(f"eos_token_id contains non-int value: {token_id!r}")
+        if token_id < 0 or (vocab_size is not None and token_id >= vocab_size):
+            bound = f"[0, {vocab_size})" if vocab_size is not None else ">= 0"
+            raise ValueError(f"eos_token_id {token_id!r} is outside the tokenizer vocabulary {bound}")
+    return sorted(set(raw_ids))
+
+
+def _apply_sampling_defaults(
+    config: GenerationConfigDict, sampling_defaults: Mapping[str, Any] | None
+) -> GenerationConfigDict:
+    if config.get("do_sample", True):
+        for key, value in (sampling_defaults or {}).items():
+            config.setdefault(key, value)
+    return config
+
+
+def generation_config_from_model_config(
+    model_config: Mapping[str, Any],
+    *,
+    vocab_size: int,
+    sampling_defaults: Mapping[str, Any] | None = None,
+) -> GenerationConfigDict:
+    """Build a validated generation config from a model config when no tokenizer is available."""
+    if model_config.get("eos_token_id") is None:
+        raise ValueError(
+            f"Cannot export without {GENERATION_CONFIG_FILENAME}: provide a tokenizer, "
+            "explicit generation_config with eos_token_id, or a model config with eos_token_id"
+        )
+    config: GenerationConfigDict = {
+        "eos_token_id": validated_eos_token_ids(model_config, vocab_size=vocab_size),
+    }
+    if model_config.get("bos_token_id") is not None:
+        config["bos_token_id"] = model_config["bos_token_id"]
+    return _apply_sampling_defaults(config, sampling_defaults)
 
 
 def compatible_reference_config(
@@ -90,30 +148,25 @@ def export_generation_config(
 
     Explicit fields win over caller-supplied sampling defaults. ``eos_token_id``
     is the union of the explicit ids, the tokenizer EOS id, and turn-boundary
-    tokens emitted by the exported chat template. Greedy configs do not receive
+    tokens emitted by the exported chat template (or present in the vocabulary
+    when exporting without a chat template). Greedy configs do not receive
     sampling defaults.
 
     Raises:
-        ValueError: If a stop token id is outside the tokenizer vocabulary.
+        ValueError: If no valid ``eos_token_id`` can be derived or an id is
+            outside the tokenizer vocabulary.
     """
     config: GenerationConfigDict = dict(explicit or {})
-    eos_ids = sorted(set(_token_id_list(config.get("eos_token_id"))) | set(stop_token_ids(tokenizer, chat_template)))
-    vocab_size = len(tokenizer)
-    for token_id in eos_ids:
-        if not isinstance(token_id, int) or not 0 <= token_id < vocab_size:
-            raise ValueError(f"eos_token_id {token_id!r} is outside the tokenizer vocabulary [0, {vocab_size})")
-    if eos_ids:
-        config["eos_token_id"] = eos_ids
+    merged_eos = _token_id_list(config.get("eos_token_id")) + stop_token_ids(tokenizer, chat_template)
+    config["eos_token_id"] = validated_eos_token_ids({"eos_token_id": merged_eos}, vocab_size=len(tokenizer))
     if "bos_token_id" not in config and tokenizer.bos_token_id is not None:
         config["bos_token_id"] = tokenizer.bos_token_id
-    if config.get("do_sample", True):
-        for key, value in (sampling_defaults or {}).items():
-            config.setdefault(key, value)
-    return config
+    return _apply_sampling_defaults(config, sampling_defaults)
 
 
 def write_generation_config(directory: str, config: Mapping[str, Any]) -> Path:
-    """Write a deterministic ``generation_config.json`` in ``directory``."""
+    """Write a validated, deterministic ``generation_config.json`` in ``directory``."""
+    validated_eos_token_ids(config)
     path = Path(directory) / GENERATION_CONFIG_FILENAME
     path.write_text(json.dumps(dict(config), indent=2, sort_keys=True) + "\n")
     return path
