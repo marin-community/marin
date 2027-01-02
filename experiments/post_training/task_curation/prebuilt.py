@@ -42,16 +42,13 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    intended_use: IntendedUse = IntendedUse.TRAIN
     defect_keys: frozenset[str] = frozenset()
     """Published task ids this release cannot grade, pinned from an audit of their own reference.
 
     ``expected_rows`` counts the gradeable rows. Every pinned key must still be in the published
     cohort, so a moved pin fails here instead of silently admitting a defective task.
     """
-
-    @property
-    def intended_use(self) -> IntendedUse:
-        return IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
