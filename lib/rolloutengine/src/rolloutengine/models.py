@@ -562,7 +562,8 @@ class RolloutLimits(BaseModel):
     verifier_timeout: float | None = Field(gt=0)
     cleanup_timeout: float = Field(gt=0)
     repeat_stall_copies: int | None = Field(default=None, ge=2)
-    """End a Shell rollout after this many identical copies of a tool cycle with an action beyond waiting."""
+    """End an attempt after this many identical copies of a completed action cycle with an action beyond waiting.
+    ``None`` disables the stop, and grading still runs on the final state."""
 
 
 class TaskRolloutSpec(BaseModel):

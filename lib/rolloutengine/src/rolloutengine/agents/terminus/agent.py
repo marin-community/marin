@@ -15,6 +15,7 @@ The harness records every request, including the summarization subagents', so ea
 
 import asyncio
 import itertools
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -47,8 +48,15 @@ from rolloutengine.agents.terminus.tmux_session import (
     encode_model_output,
 )
 from rolloutengine.harness.core import HarnessContext, UnsupportedTask
-from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import RolloutEnded
+from rolloutengine.harness.external import (
+    AgentCompletion,
+    AgentHarness,
+    LengthStopPolicy,
+    ReplyMatch,
+    StallActions,
+)
+from rolloutengine.models import LENGTH_STOP_REASON, ModelTurn, RolloutEnded
+from rolloutengine.tool_stall import ToolAction, is_wait_command
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +140,35 @@ def terminus_harness(options: TerminusOptions) -> AgentHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_terminus(options, context, complete)
 
-    return AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT)
+    return AgentHarness(
+        run,
+        length_stop=LengthStopPolicy.NEW_CONVERSATION,
+        reply_match=ReplyMatch.EXACT,
+        stall_actions=terminus_stall_actions(options.parser),
+    )
+
+
+def terminus_stall_actions(kind: TerminusParser) -> StallActions:
+    """Return the reader of the commands in one Terminus reply for response format ``kind``."""
+    parser = terminus_parser(kind)
+
+    def actions(turn: ModelTurn) -> tuple[ToolAction, ...]:
+        content = turn.message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return ()
+        if turn.stop_reason == LENGTH_STOP_REASON:
+            # A cut reply runs only what ``_recover_output_overflow`` salvages from it; without salvage it
+            # asks for a reissued batch, so it names no action.
+            content = parser.salvage_truncated_response(content) or ""
+        result = parser.parse_response(content)
+        if result.error or not result.commands:
+            return ()
+        keystrokes = tuple(command.keystrokes for command in result.commands)
+        return (
+            ToolAction("terminus", json.dumps(list(keystrokes)), is_wait=all(is_wait_command(x) for x in keystrokes)),
+        )
+
+    return actions
 
 
 async def run_terminus(options: TerminusOptions, context: HarnessContext, complete: AgentCompletion) -> None:
@@ -234,6 +270,14 @@ class TerminusResponseParser(Protocol):
         ...
 
 
+def terminus_parser(kind: TerminusParser) -> TerminusResponseParser:
+    match kind:
+        case TerminusParser.JSON:
+            return TerminusJSONPlainParser()
+        case TerminusParser.XML:
+            return TerminusXMLPlainParser()
+
+
 class Terminus2:
     """One attempt of Terminus-2: its chat, its terminal and its context recovery."""
 
@@ -246,7 +290,7 @@ class Terminus2:
             temperature=options.temperature,
             reasoning_effort=options.reasoning_effort,
         )
-        self._parser = self._get_parser()
+        self._parser = terminus_parser(options.parser)
         self._prompt_template = self._get_prompt_template_path().read_text()
         self._timeout_template = (TEMPLATES / "timeout.txt").read_text()
         self._context_window_manager = ContextWindowManager(self._llm)
@@ -264,14 +308,6 @@ class Terminus2:
         self._proactive_summarization_threshold = options.proactive_summarization_threshold
         self._interleaved_thinking = options.interleaved_thinking
         self._chat = Chat(self._llm, interleaved_thinking=self._interleaved_thinking)
-
-    def _get_parser(self) -> TerminusResponseParser:
-        """Return the appropriate parser instance for this format."""
-        match self._parser_name:
-            case TerminusParser.JSON:
-                return TerminusJSONPlainParser()
-            case TerminusParser.XML:
-                return TerminusXMLPlainParser()
 
     def _get_prompt_template_path(self) -> Path:
         """Return the path to the prompt template for this format."""

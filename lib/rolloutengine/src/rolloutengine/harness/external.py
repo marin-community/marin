@@ -5,7 +5,7 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -16,6 +16,10 @@ from rolloutengine.cleanup import _retain_task
 from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, reply_options_match
 from rolloutengine.harness.shell import task_prompt
 from rolloutengine.models import LENGTH_STOP_REASON, ContextRecovery, ModelTurn, Prompt, RolloutEnded, RolloutLimits
+from rolloutengine.tool_stall import ToolAction, is_wait_command
+
+_SHELL_TOOL_NAMES = frozenset({"bash", "execute_bash", "execute_command", "shell"})
+"""Tool names whose ``command`` argument decides whether the action only waits."""
 
 
 class AgentCompletion(Protocol):
@@ -24,6 +28,9 @@ class AgentCompletion(Protocol):
 
 AgentRun = Callable[[HarnessContext, AgentCompletion], Coroutine[Any, Any, None]]
 """An agent: it gets the attempt's context and a completion function, and sends one prompt at a time."""
+
+StallActions = Callable[[ModelTurn], tuple[ToolAction, ...]]
+"""The actions of one model turn, for the optional stall limit."""
 
 
 class LengthStopPolicy(StrEnum):
@@ -56,7 +63,9 @@ def _normalized_message(message: dict[str, Any]) -> dict[str, Any]:
     result = {
         key: value
         for key, value in message.items()
-        if value is not None and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
+        if value is not None
+        and (key not in {"reasoning", "reasoning_content", "content"} or value != "")
+        and (key != "annotations" or value != [])
     }
     if result.get("tool_calls"):
         result["tool_calls"] = [_normalized_tool_call(call) for call in result["tool_calls"]]
@@ -74,44 +83,46 @@ def _normalized_tool_call(call: dict[str, Any]) -> dict[str, Any]:
     return {**call, "function": {**function, "arguments": arguments}}
 
 
-async def complete_agent_prompt(
-    session: ModelSession,
-    prompt: Prompt,
-    last: tuple[Prompt, ModelTurn] | None,
-    length_stop: LengthStopPolicy = LengthStopPolicy.END,
-    reply_match: ReplyMatch = ReplyMatch.NORMALIZED,
-) -> ModelTurn:
-    """Serve an external agent's prompt as a repeat, reply, or new conversation.
-
-    A prompt that extends the last turn exactly is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose
-    messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
-    decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
-    conversation.
-    """
-    if last is not None:
-        previous, turn = last
-        if prompt == previous:
-            return turn
-        history = (*previous.messages, turn.message)
-        prefix = prompt.messages[: len(history)]
-        cut = turn.stop_reason == LENGTH_STOP_REASON
-        exact_reply = (
-            prefix == history
-            and prompt.options == previous.options
-            and not (cut and length_stop is LengthStopPolicy.NEW_CONVERSATION)
-        )
-        text_reply = (
-            reply_match is ReplyMatch.NORMALIZED
-            and prompt.token_ids is None
-            and not cut
-            and reply_options_match(previous.options, prompt.options)
-            and _messages_equal(prefix, history)
-        )
-        if exact_reply or text_reply:
-            return await session.reply(
-                prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
+def default_stall_actions(turn: ModelTurn) -> tuple[ToolAction, ...]:
+    """The tool calls of one assistant message, or its normalized text when it has none."""
+    message = turn.message
+    actions = []
+    for call in message.get("tool_calls") or ():
+        if not isinstance(call, Mapping):
+            continue
+        function = call.get("function")
+        function = function if isinstance(function, Mapping) else {}
+        name = call.get("name") or function.get("name") or ""
+        arguments, command = _arguments(call.get("arguments") or function.get("arguments"))
+        actions.append(
+            ToolAction(
+                name,
+                arguments,
+                is_wait=name in _SHELL_TOOL_NAMES and command is not None and is_wait_command(command),
             )
-    return await session.start(prompt)
+        )
+    if actions:
+        return tuple(actions)
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return (ToolAction("text", json.dumps(" ".join(content.split())), is_wait=False),)
+    return ()
+
+
+def _arguments(arguments: Any) -> tuple[str, str | None]:
+    """A call's canonical arguments and, when they name one, its shell command.
+
+    Arguments that are not JSON keep their exact text, so two different malformed calls stay different.
+    """
+    if isinstance(arguments, str):
+        try:
+            parsed = json.loads(arguments)
+        except ValueError:
+            return json.dumps({"unparsed": arguments}), None
+    else:
+        parsed = arguments
+    command = parsed.get("command") if isinstance(parsed, Mapping) else None
+    return json.dumps(parsed, sort_keys=True, default=str), command if isinstance(command, str) else None
 
 
 @dataclass(frozen=True)
@@ -119,7 +130,8 @@ class AgentHarness(Harness):
     """A harness for an agent that owns its prompts and tool loop.
 
     ``length_stop`` decides what a prompt that extends a turn cut by its output limit does, and ``reply_match``
-    which prompts continue the conversation. When the attempt
+    which prompts continue the conversation. ``stall_actions`` reads the actions from one assistant message
+    for the optional stall limit; an agent with its own response format supplies its own. When the attempt
     ends, calls wait until the cleanup, which cancels the agent before the engine grades. See the task rollouts
     reference for conversation, cancellation, and shutdown rules.
     """
@@ -129,6 +141,7 @@ class AgentHarness(Harness):
     agent: AgentRun
     length_stop: LengthStopPolicy = LengthStopPolicy.END
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED
+    stall_actions: StallActions = default_stall_actions
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         # The agent does not get the tools that the task's own prompt advertises. A shell binding is exempt,
@@ -140,7 +153,8 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(session, self.length_stop, self.reply_match)
+        stall_actions = self.stall_actions if context.limits.repeat_stall_copies is not None else None
+        completions = _Completions(session, self, stall_actions)
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -157,13 +171,59 @@ class AgentHarness(Harness):
             agent.result()
 
 
+async def complete_agent_prompt(
+    session: ModelSession,
+    prompt: Prompt,
+    last: tuple[Prompt, ModelTurn] | None,
+    harness: AgentHarness,
+    stall_actions: StallActions | None,
+) -> ModelTurn:
+    """Serve an external agent's prompt as a repeat, reply, or new conversation.
+
+    An exact repeat of the last prompt returns the same turn. A prompt that repeats the last turn's messages,
+    with the same options, is a reply. Under ``ReplyMatch.NORMALIZED``, so is one whose messages match after
+    normalization and that pins no tokens, unless that turn was cut by its output limit. ``length_stop``
+    decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
+    conversation. A request that answers the last turn reports that turn's calls for the stall limit and the
+    messages the agent added. On the new-conversation path the prompt already holds those messages.
+    """
+    if last is None:
+        return await session.start(prompt)
+    previous, turn = last
+    if prompt == previous:
+        return turn
+    history = (*previous.messages, turn.message)
+    prefix = prompt.messages[: len(history)]
+    cut = turn.stop_reason == LENGTH_STOP_REASON
+    extends_history = _messages_equal(prefix, history)
+    observations = prompt.messages[len(history) :] if extends_history else ()
+    actions = stall_actions(turn) if extends_history and stall_actions is not None else ()
+    exact_reply = (
+        prefix == history
+        and prompt.options == previous.options
+        and not (cut and harness.length_stop is LengthStopPolicy.NEW_CONVERSATION)
+    )
+    text_reply = (
+        harness.reply_match is ReplyMatch.NORMALIZED
+        and prompt.token_ids is None
+        and not cut
+        and reply_options_match(previous.options, prompt.options)
+        and extends_history
+    )
+    if exact_reply or text_reply:
+        return await session.reply(
+            observations, token_ids=prompt.token_ids, options=prompt.options, tool_actions=actions
+        )
+    return await session.start(prompt, observations=observations, tool_actions=actions)
+
+
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(self, session: ModelSession, length_stop: LengthStopPolicy, reply_match: ReplyMatch):
+    def __init__(self, session: ModelSession, harness: AgentHarness, stall_actions: StallActions | None):
         self.session = session
-        self.length_stop = length_stop
-        self.reply_match = reply_match
+        self.harness = harness
+        self.stall_actions = stall_actions
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -178,7 +238,13 @@ class _Completions:
         await asyncio.sleep(0)
         if not self.ended.done():
             try:
-                turn = await complete_agent_prompt(self.session, prompt, self.last, self.length_stop, self.reply_match)
+                turn = await complete_agent_prompt(
+                    self.session,
+                    prompt,
+                    self.last,
+                    self.harness,
+                    self.stall_actions,
+                )
             except RolloutEnded:
                 self.end()
             else:
