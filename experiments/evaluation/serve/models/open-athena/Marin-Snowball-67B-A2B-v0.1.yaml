@@ -18,6 +18,7 @@ serve:
   hf_hub_disable_xet: true
   tensor_parallel_size: 1
   data_parallel_size: 4
+  router: {}
   max_model_len: 131072
   max_num_batched_tokens: 7168
   max_num_seqs: 32
@@ -26,6 +27,7 @@ serve:
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel
+  - --enable-prefix-caching
   - --model-loader-extra-config
   - '{"distributed":true}'
 agent:
