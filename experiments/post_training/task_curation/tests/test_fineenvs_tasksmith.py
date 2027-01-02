@@ -9,7 +9,7 @@ from collections.abc import Mapping
 
 from finestore.rl.licenses import LicenseCheckRule, LicenseCheckVerdict, check_license
 from shellbox.machine import NetworkPolicy
-from taskcompendium.models import GraderMachine, Source, TaskSpec
+from taskcompendium.models import GraderMachine, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
@@ -21,9 +21,9 @@ PACKAGE = {
     "instruction.md": "Fix the failing fixture test.\n",
     "task.toml": (
         'version = "1.0"\n\n'
-        '[verifier]\ntimeout_sec = 60.0\n\n'
+        "[verifier]\ntimeout_sec = 60.0\n\n"
         '[verifier.environment]\ncpus = 1\nmemory_mb = 2048\nnetwork_mode = "no-network"\n\n'
-        '[agent]\ntimeout_sec = 30.0\n\n'
+        "[agent]\ntimeout_sec = 30.0\n\n"
         '[environment]\nworkdir = "/workspace"\ncpus = 1\nmemory_mb = 2048\nnetwork_mode = "no-network"\n'
     ),
     "environment/Dockerfile": "FROM ubuntu:24.04\nWORKDIR /workspace\nRUN echo agent\n",
