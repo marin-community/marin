@@ -198,6 +198,8 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
             }
             for name, extra in sorted((recipe.inputs or {}).items())
             if isinstance(extra, HfSource)
+            and (extra.repo, extra.revision)
+            != (getattr(recipe.source, "repo", None), getattr(recipe.source, "revision", None))
         ]
         if input_upstreams:
             converter_config["input_upstreams"] = input_upstreams
