@@ -115,7 +115,10 @@ One snapshot corresponds to one image source and one CPU, memory, disk and GPU
 request. Registry images are identified by reference; Docker build contexts by
 their current contents. Memory and disk round up to whole GiB. The name is
 `shellbox-` plus the first 40 hex characters of
-`sha256(image_source_key(source) + json(resources))`.
+`sha256(image_source_key(source) + json(resources))`. For a Docker build context
+the hashed text also ends with `CONTEXT_KEY_VERSION`, the version of the key
+under which shellbox uploads the context, so changing that key renames the
+snapshot.
 
 `snapshot_request_for_spec` derives the snapshot identity from a `MachineSpec`,
 and `SnapshotRequest.as_dict`/`from_dict` are the JSON interchange for preflight.

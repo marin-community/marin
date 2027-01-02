@@ -202,6 +202,20 @@ def prepared_image_workdir(image: PreparedImage) -> str:
     return config.get("config", {}).get("WorkingDir") or "/"
 
 
+def tree_fingerprint_parts(root: Path) -> Iterator[bytes]:
+    """Yield what identifies each path under ``root``: its name, mode, and link target or bytes.
+
+    Paths come in sorted order. A ``root`` that is a file or a link is one entry named ``.``.
+    """
+    paths = sorted(root.rglob("*")) if root.is_dir() and not root.is_symlink() else [root]
+    for path in paths:
+        yield f"{path.relative_to(root)}\0{path.lstat().st_mode}\0".encode()
+        if path.is_symlink():
+            yield os.readlink(path).encode()
+        elif path.is_file():
+            yield path.read_bytes()
+
+
 def image_source_key(source: RegistryImage | DockerfileSource) -> str:
     """Identify a registry reference or the current contents of a build context."""
     if isinstance(source, RegistryImage):
@@ -211,15 +225,8 @@ def image_source_key(source: RegistryImage | DockerfileSource) -> str:
     digest = hashlib.sha256()
     dockerfile_name = str(dockerfile.relative_to(context)) if dockerfile.is_relative_to(context) else "<external>"
     digest.update(f"{dockerfile_name}\0".encode())
-    for path in sorted(context.rglob("*")):
-        relative = path.relative_to(context)
-        digest.update(f"{relative}\0".encode())
-        stat = path.lstat()
-        digest.update(f"{stat.st_mode}\0".encode())
-        if path.is_symlink():
-            digest.update(os.readlink(path).encode())
-        elif path.is_file():
-            digest.update(path.read_bytes())
+    for part in tree_fingerprint_parts(context):
+        digest.update(part)
     if not dockerfile.is_relative_to(context):
         digest.update(dockerfile.read_bytes())
     return f"dockerfile:{digest.hexdigest()}"
