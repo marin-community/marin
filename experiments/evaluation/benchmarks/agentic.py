@@ -62,6 +62,8 @@ SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 OT_TBLITE_VERSION = "2026.12.14"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
+# Science Ramp's onemould allows its agent 8 hours and its verifier 1 hour.
+SCIENCE_RAMP_ATTEMPT_TIMEOUT = 10 * 60 * 60
 
 TERMINAL_BENCH_2 = HarborDataset(
     recipe="terminal-bench-2.0",
@@ -223,6 +225,20 @@ TERMINAL_BENCH_2_1 = HarborDataset(
     ),
     version=VERSION,
     attempt_timeout=TERMINAL_BENCH_ATTEMPT_TIMEOUT,
+)
+SCIENCE_RAMP = HarborDataset(
+    recipe="science-ramp",
+    benchmark="science-ramp",
+    title="Science Ramp",
+    # Tag v0.1.0.
+    source=github_packages(
+        "AllenGrahamHart/science-ramp",
+        "0d572a4629b4b86656ef0346a5c5525ed97ed372",
+        "f0ed4385b36ff0301726ffbc4926df00a58a0d76e860bafd271892fa254055e9",
+        root="tasks",
+    ),
+    version="2026.12.26",
+    attempt_timeout=SCIENCE_RAMP_ATTEMPT_TIMEOUT,
 )
 LONG_MAX_INPUT_TOKENS = 65536
 LONG_MAX_OUTPUT_TOKENS = 16384
@@ -562,6 +578,7 @@ HARBOR_DATASETS = {
         SWEBENCH_VERIFIED_MINI_SWE,
         SWEBENCH_MULTILINGUAL,
         SWEBENCH_MULTILINGUAL_100,
+        SCIENCE_RAMP,
         *SWEBENCH_PRO_DATASETS,
     )
 }
@@ -709,6 +726,13 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
             protocol=FULL_CONTEXT_PROTOCOL,
             job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        # The agent machines are offline, but every image already has tmux.
+        harbor_source(
+            SCIENCE_RAMP,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            protocol=FULL_CONTEXT_PROTOCOL,
         ),
         *(
             harbor_source(
