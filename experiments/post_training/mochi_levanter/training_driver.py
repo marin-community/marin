@@ -9,11 +9,10 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 import numpy as np
 import ray
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, LEARNER_WRITER_FILENAME, learner_checkpoint_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
@@ -36,14 +35,6 @@ from experiments.post_training.mochi_levanter.training_group import LevanterPoli
 from experiments.post_training.mochi_levanter.validation import validate_learner
 
 logger = logging.getLogger(__name__)
-
-
-def learner_checkpoint_path(policy_dir: str, attempt_id: str, step: int) -> str:
-    """Isolate writes abandoned before SkyRL commits its marker from the next attempt."""
-    if not attempt_id:
-        raise ValueError("Native checkpoints require a SkyRL attempt ID")
-    root = join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
-    return join_resource_path(root, f"step-{step}")
 
 
 def _identity(section: DictConfig) -> str:
@@ -270,6 +261,9 @@ class MochiTrainer(RayPPOTrainer):
         checkpoint = self.policy_model.save(path)
         if checkpoint != path:
             raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
+        # The trainer publishes the step marker only after staging the policy and its writer.
+        writer = {"step": self.global_step, "attempt_id": self.cfg.runtime.attempt_id}
+        io.write_bytes_atomic(join_resource_path(policy_save_dir, LEARNER_WRITER_FILENAME), json.dumps(writer).encode())
 
     def _finish_policy_checkpoint(self) -> None:
         # Native writes include all shards and a barrier before save() returns.

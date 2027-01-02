@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
     LATEST_CHECKPOINT_FILE,
+    learner_checkpoint_path,
     policy_export_path,
 )
 from marinskyrl.resource_locator import join_resource_path
@@ -31,7 +32,7 @@ from skyrl_train.rollouts.loader import PromptLoaderState
 from skyrl_train.timing_observability import StepWallTime
 from skyrl_train.trainer import CheckpointSnapshot
 
-from experiments.post_training.mochi_levanter.training_driver import MochiTrainer, learner_checkpoint_path
+from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
 
 logger = logging.getLogger(__name__)
 

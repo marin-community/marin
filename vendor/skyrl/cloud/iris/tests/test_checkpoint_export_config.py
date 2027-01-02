@@ -1,14 +1,19 @@
 """Behavior tests for config-native checkpoint export derivation."""
 
 import json
+import shlex
 import subprocess
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import numpy as np
 from safetensors.numpy import save
 from omegaconf import OmegaConf, open_dict
+
+from iris.rpc import job_pb2
 
 from cloud.iris import export_hf_checkpoint, launch
 from cloud.iris.artifacts import CHECKPOINT_MARKER_FILENAME
@@ -426,6 +431,112 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     if outcome == "success":
         (Path(checkpoint) / "trainer_state.pt").unlink()
         assert export_hf_checkpoint.export_checkpoint_step(training, 17, output) == str(policy)
+
+
+def _native_checkpoint(tmp_path, latest_step, *, revision="a" * 40, writer_step=17):
+    checkpoints, stock = tmp_path / "checkpoints", tmp_path / "stock" / "exports"
+    for step in (17, 20):
+        checkpoint = checkpoints / f"global_step_{step}"
+        checkpoint.mkdir(parents=True)
+        (checkpoint / "trainer_state.pt").write_bytes(b"complete")
+        (checkpoint / "data.pt").touch()
+    (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text(str(latest_step))
+    checkpoint = str(checkpoints / "global_step_17")
+    document = raw_launch_config()
+    run_output = tmp_path / "training-run"
+    document["artifacts"].update(
+        checkpoint_root=str(checkpoints), export_root=str(stock), resolved_config_uri=str(run_output / "resolved.yaml")
+    )
+    document["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
+    document["skyrl"]["entrypoint"] = "levanter_train"
+    document["skyrl"]["trainer"]["strategy"] = "levanter"
+    document["iris"]["priority"] = "production"
+    document["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
+    document["skyrl"]["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
+    document["skyrl"]["generator"].update(
+        weight_sync_transport="expert_block",
+        expert_block_sync={"verify": True},
+        num_inference_engines=1,
+        inference_engine_data_parallel_size=4,
+        inference_engine_expert_parallel_size=4,
+        engine_init_kwargs={"moe_backend": "triton"},
+    )
+    document["run"]["index"] = {"source_revision": revision}
+    document["inputs"]["model"]["tokenizer_revision"] = "b" * 40
+    training = tmp_path / "training.json"
+    training.write_text(json.dumps(document))
+    writer = Path(checkpoint) / "policy" / "learner_writer.json"
+    writer.parent.mkdir()
+    writer.write_text(json.dumps({"step": writer_step, "attempt_id": "saved-writer"}))
+    return training, checkpoint
+
+
+@pytest.mark.parametrize(("revision", "writer_step", "message"), [
+    ("ab1234", 17, "source_revision must be a 40-character"),
+    ("a" * 40, 16, "Invalid learner writer"),
+])
+def test_native_export_rejects_inconsistent_provenance(tmp_path, revision, writer_step, message):
+    training, checkpoint = _native_checkpoint(tmp_path, 20, revision=revision, writer_step=writer_step)
+    with pytest.raises(ValueError, match=message):
+        export_hf_checkpoint.export_checkpoint_step(training, 17, str(tmp_path / "export"))
+    assert not Path(score_export_lease_path(checkpoint)).exists()
+
+
+@pytest.mark.parametrize("outcome", ["retained", "terminal", "terminal-failure"])
+def test_native_export_uses_committed_writer_and_holds_lease(tmp_path, monkeypatch, capsys, outcome):
+    terminal = outcome != "retained"
+    training, checkpoint = _native_checkpoint(tmp_path / "training run", 17 if terminal else 20)
+    checkpoints = Path(checkpoint).parent
+    request = export_hf_checkpoint._training_export_request(load_launch_config(training), 17)
+    output = str(tmp_path / "scores")
+    policy = Path(policy_export_path(request.export_path if terminal else output, 17))
+    if terminal:
+        write_hf_export_request(request)
+        export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
+        preview = shlex.split(capsys.readouterr().out.splitlines()[-1])[1:]
+
+    def submit(*, entrypoint, priority_band, **_):
+        assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION
+        argv = entrypoint.command
+        if terminal:
+            assert preview == list(argv)
+        options = dict(zip(argv[3::2], argv[4::2], strict=True))
+        assert options["--checkpoint"] == f"{checkpoint}/policy/attempt-saved-writer/step-17"
+        assert (options["--destination"], options["--step"], options["--source-revision"]) == (
+            str(policy), "17", "a" * 40,
+        )
+
+        def wait(**_):
+            assert protected_hf_export_steps(str(checkpoints)) == {17}
+            if terminal:
+                assert read_hf_export_request(checkpoint).status is HFExportStatus.IN_PROGRESS
+            if outcome == "terminal-failure":
+                return SimpleNamespace(state=export_hf_checkpoint.JobState.FAILED)
+            _write_verified_policy(policy)
+            return SimpleNamespace(state=export_hf_checkpoint.JobState.SUCCEEDED)
+
+        return SimpleNamespace(job_id="cpu-export", wait=wait)
+
+    @contextmanager
+    def submission_client(*_):
+        yield SimpleNamespace(submit=submit), None
+
+    monkeypatch.setattr(export_hf_checkpoint, "submission_client", submission_client)
+
+    if outcome == "terminal-failure":
+        with pytest.raises(export_hf_checkpoint.ExportFailed, match="ended in FAILED"):
+            export_hf_checkpoint.export_terminal_policy(training)
+        assert read_hf_export_request(checkpoint).status is HFExportStatus.PENDING
+    elif terminal:
+        export_hf_checkpoint.export_terminal_policy(training)
+        assert read_hf_export_request(checkpoint).status is HFExportStatus.COMPLETE
+        assert policy.exists()
+    else:
+        assert export_hf_checkpoint.export_checkpoint_step(training, 17, output) == str(policy)
+        assert read_hf_export_request(checkpoint) is None
+        assert policy.exists()
+    expected_protection = {17} if outcome == "terminal-failure" else set()
+    assert protected_hf_export_steps(str(checkpoints)) == expected_protection
 
 
 @pytest.mark.parametrize(("selection", "expected_step", "private"), [("best", 15, False), ("latest", 20, True)])

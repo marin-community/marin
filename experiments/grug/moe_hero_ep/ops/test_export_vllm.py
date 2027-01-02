@@ -500,3 +500,23 @@ def test_cpu_export_matches_device_bytes_and_reads_expert_chunks_once(
     expected_native_bytes = sum(x.size * x.dtype.itemsize for x in jax.tree.leaves(model))
     pending_bytes = request.model.num_layers * request.model.num_experts * np.dtype(np.float32).itemsize
     assert completed["read_bytes"] == expected_native_bytes + pending_bytes
+
+
+def test_learner_export_preserves_stored_fp32_router_bias(tmp_path):
+    native, _ = native_fixture(str(tmp_path / "checkpoint"), master=True)
+    request = cpu_export.CpuExportConfig(
+        checkpoint=native.checkpoint,
+        metadata_digest=native.metadata_digest,
+        model=native.model,
+        destination=native.destination,
+        source_revision=native.source_revision,
+        generation_config=native.generation_config,
+        stored_router_bias=True,
+    )
+    cpu_export.export(request)
+    cpu_export.export(request, accept_completed=True)
+    _, weights = reload_export(Path(request.destination))
+    for layer in range(native.model.num_layers):
+        bias = weights[f"model.layers.{layer}.mlp.router.bias"]
+        assert bias.dtype == np.float32
+        np.testing.assert_array_equal(bias, np.full(native.model.num_experts, 9.0))

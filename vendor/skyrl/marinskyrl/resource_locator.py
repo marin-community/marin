@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 import os
 import posixpath
+import re
 from urllib.parse import quote, urlsplit, urlunsplit
 
 CLOUD_URI_SCHEMES = frozenset({"s3", "gs", "gcs"})
@@ -19,6 +20,12 @@ class RolloutModelLoading(StrEnum):
 
 class ModelLocatorError(ValueError):
     """A serialized or CLI model locator cannot be resolved unambiguously."""
+
+
+def validate_export_source_revision(revision: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        raise ValueError("source_revision must be a 40-character lowercase hexadecimal Marin commit")
+    return revision
 
 
 def is_cloud_uri(path: str) -> bool:
