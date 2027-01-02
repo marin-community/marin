@@ -6,12 +6,13 @@
 import hashlib
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from itertools import count
 from pathlib import Path
 
 import pytest
 from shellbox.image import PreparedImage, RegistryImage
+from shellbox.machine import Command, Machine, OutputRetention
 
 HOST_REQUIREMENTS = {
     "requires_host_setsid": "The local Linux guest fake needs the host setsid executable",
@@ -70,3 +71,20 @@ def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]]
         return PreparedImage(layout, str(manifest["digest"]), RegistryImage("offline-fixture"))
 
     return build
+
+
+@pytest.fixture
+def tail_retention() -> Callable[[Machine], Awaitable[None]]:
+    """Check one backend keeps stdout's last bytes when the caller retains the tail."""
+
+    async def check(machine: Machine) -> None:
+        tail = await machine.run(
+            Command(
+                ("/bin/sh", "-c", "printf 0123456789abcdef"),
+                output_limit_bytes=4,
+                retain_output=OutputRetention.TAIL,
+            )
+        )
+        assert (tail.stdout, tail.stdout_truncated) == (b"cdef", True)
+
+    return check

@@ -22,10 +22,13 @@ from shellbox.machine import (
     MachineSpec,
     MachineStartupRefused,
     NetworkPolicy,
+    OutputRetention,
     ProcessMachine,
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
+    exited_result,
+    extend_bounded_window,
     matches_execution_requirements,
 )
 from shellbox.process_session import (
@@ -59,7 +62,10 @@ class DockerCommandResult:
 
 
 async def _read_limited(
-    stream: asyncio.StreamReader, limit: int, process_group: asyncio.Future[int] | None = None
+    stream: asyncio.StreamReader,
+    limit: int,
+    process_group: asyncio.Future[int] | None = None,
+    retention: OutputRetention = OutputRetention.HEAD,
 ) -> bytes:
     header = bytearray()
     if process_group is not None:
@@ -75,7 +81,8 @@ async def _read_limited(
     # Docker can send exec-start errors before the wrapper emits its header.
     retained = header[: limit + 1]
     while chunk := await stream.read(OUTPUT_READ_CHUNK_BYTES):
-        retained.extend(chunk[: max(0, limit + 1 - len(retained))])
+        # One extra byte makes the final length distinguish an exactly-at-limit stream.
+        extend_bounded_window(retained, chunk, limit + 1, retention)
     return bytes(retained)
 
 
@@ -85,6 +92,7 @@ async def docker(
     timeout: float | None = None,
     output_limit_bytes: int | None = None,
     process_group: asyncio.Future[int] | None = None,
+    retention: OutputRetention = OutputRetention.HEAD,
 ) -> DockerCommandResult:
     assert process_group is None or output_limit_bytes is not None
     process = await asyncio.create_subprocess_exec(
@@ -97,8 +105,12 @@ async def docker(
                 stdout, stderr = await process.communicate(stdin)
             else:
                 async with asyncio.TaskGroup() as readers:
-                    stdout_task = readers.create_task(_read_limited(process.stdout, output_limit_bytes, process_group))
-                    stderr_task = readers.create_task(_read_limited(process.stderr, output_limit_bytes))
+                    stdout_task = readers.create_task(
+                        _read_limited(process.stdout, output_limit_bytes, process_group, retention)
+                    )
+                    stderr_task = readers.create_task(
+                        _read_limited(process.stderr, output_limit_bytes, retention=retention)
+                    )
                     try:
                         process.stdin.write(stdin)
                         await process.stdin.drain()
@@ -223,6 +235,7 @@ class DockerMachine(ProcessMachine):
                 timeout=command.timeout,
                 output_limit_bytes=command.output_limit_bytes,
                 process_group=process_group,
+                retention=command.retain_output,
             )
         except (TimeoutError, asyncio.CancelledError) as interruption:
             try:
@@ -241,15 +254,7 @@ class DockerMachine(ProcessMachine):
         except Exception:
             await self.close()
             raise
-        limit = command.output_limit_bytes
-        return Result(
-            completed.exit_code,
-            completed.stdout[:limit],
-            completed.stderr[:limit],
-            len(completed.stdout) > limit,
-            len(completed.stderr) > limit,
-            ExitReason.EXITED,
-        )
+        return exited_result(completed.exit_code, completed.stdout, completed.stderr, command)
 
     async def _interrupt(self, process_group: int, user: str | None) -> None:
         args = ["exec"]
