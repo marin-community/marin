@@ -19,6 +19,7 @@ from experiments.post_training.task_curation.datasets.swe_polybench import conve
 
 INSTANCE = "sveltejs__svelte-416"
 DIGEST = "sha256:" + "0" * 64
+GRADER_PREFIX = ("python3", "/tests/swe_polybench_grade.py", "/tests")
 RELEASED_TEST = "packages/svelte/tests/runtime-runes/suite/a.test.js"
 TEST_PATCH = (
     f"diff --git a/{RELEASED_TEST} b/{RELEASED_TEST}\n"
@@ -54,7 +55,11 @@ def _row(**overrides) -> RawRow:
 
 @pytest.fixture(autouse=True)
 def published_image(monkeypatch):
-    monkeypatch.setattr(swe_polybench, "PUBLISHED_IMAGES", {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST)})
+    monkeypatch.setattr(
+        swe_polybench,
+        "PUBLISHED_IMAGES",
+        {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST, workdir="/testbed")},
+    )
 
 
 def _convert(row: RawRow | None = None) -> TaskSpec:
@@ -70,10 +75,30 @@ def test_the_task_runs_in_the_released_image_and_its_own_test_command():
     subprocess.run(("bash", "-n", "-c", environment.setup_commands[0]), check=True)
     assert isinstance(task.grader, ScriptGrader)
     assert isinstance(task.grader.placement, AgentMachine)
-    assert task.grader.argv == ("python3", "/tests/swe_polybench_grade.py", "/tests", "/testbed")
+    assert task.grader.argv == (*GRADER_PREFIX, "/testbed")
     assert isinstance(task.grader.reward, FileReward)
     assert [reward.path for reward in task.grader.reward.files] == ["/logs/verifier/reward.txt"]
     assert task.tags == ("eval", "agentic", "multi-turn", "swe", "swe-repo", "benchmark", "language:javascript")
+
+
+def test_the_published_image_workdir_covers_images_built_with_a_different_root(monkeypatch, tmp_path: Path):
+    """Some released images put their checkout at /app although the row's Dockerfile says /testbed."""
+    monkeypatch.setattr(
+        swe_polybench,
+        "PUBLISHED_IMAGES",
+        {INSTANCE: swe_polybench.PublishedImage(digest=DIGEST, workdir=str(tmp_path))},
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/x.js").write_text("a\n", encoding="utf-8")
+    subprocess.run(("git", "init", "-q"), cwd=tmp_path, check=True)
+    task = _convert()
+
+    assert task.environment_requirements.working_directory == str(tmp_path)
+    assert task.grader.argv == (*GRADER_PREFIX, str(tmp_path))
+    command = golden_fix(task)
+    assert command is not None
+    subprocess.run(("bash", "-lc", command.command), cwd=tmp_path, check=True)
+    assert (tmp_path / "src/x.js").read_text(encoding="utf-8") == "b\n"
 
 
 def test_the_instruction_carries_the_issue_and_the_released_ids():

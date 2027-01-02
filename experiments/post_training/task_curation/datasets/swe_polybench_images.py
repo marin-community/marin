@@ -17,6 +17,7 @@ Usage: ``python -m experiments.post_training.task_curation.datasets.swe_polybenc
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -45,14 +46,31 @@ class Published:
     instance: str
     tag: str
     digest: str
+    workdir: str
+
+
+def _image_workdir(reference: str) -> str:
+    """The workdir the published image config declares for its repository checkout."""
+    config = subprocess.run(
+        ("skopeo", "inspect", "--config", f"docker://{reference}"),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    workdir = str(json.loads(config).get("config", {}).get("WorkingDir") or "")
+    if not workdir:
+        raise RuntimeError(f"Published image {reference!r} declares no WorkingDir")
+    return workdir
 
 
 def resolve(instance_id: str) -> Published | None:
-    """The first published tag for ``instance_id`` and its manifest digest, or ``None``."""
+    """The first published tag for ``instance_id``, its manifest digest and image workdir, or ``None``."""
     for tag in IMAGE_TAGS:
-        reference = f"{RELEASE_IMAGE.format(instance=instance_id.lower())}:{tag}"
+        repository = RELEASE_IMAGE.format(instance=instance_id.lower())
+        reference = f"{repository}:{tag}"
         try:
-            return Published(instance_id, tag, resolve_image_digest(reference))
+            digest = resolve_image_digest(reference)
+            return Published(instance_id, tag, digest, _image_workdir(f"{repository}@{digest}"))
         except RuntimeError as error:
             if not any(marker in str(error) for marker in UNPUBLISHED):
                 raise
@@ -85,7 +103,10 @@ def main() -> None:
     for repository, (hit, total) in sorted(per_repository.items()):
         print(f"{repository}: {hit}/{total}")
 
-    document = {instance: {"tag": entry.tag, "digest": entry.digest} for instance, entry in sorted(published.items())}
+    document = {
+        instance: {"tag": entry.tag, "digest": entry.digest, "workdir": entry.workdir}
+        for instance, entry in sorted(published.items())
+    }
     print("--- json ---")
     print(json.dumps(document, indent=2, sort_keys=True))
 
