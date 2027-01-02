@@ -93,7 +93,7 @@ NUM_TRAIN_STEPS = 100
 
 def build() -> ArtifactStep[LevanterCheckpoint]:
     return train_lm(
-        name="checkpoints/marin-nano-tinystories",
+        name="checkpoints/marin-native-nano-tinystories",
         version="2026.06.28",
         model=llama_nano,
         optimizer=AdamConfig(learning_rate=6e-4, weight_decay=0.1),
@@ -165,7 +165,7 @@ After the run, your prefix directory contains:
 ```
 local_store/
   tokenized/tinystories/2026.06.28/    # the tokenized dataset cache
-  checkpoints/marin-nano-tinystories/2026.06.28/  # the model checkpoint
+  checkpoints/marin-native-nano-tinystories/2026.06.28/  # the model checkpoint
 ```
 
 Each artifact is at a stable, human-readable path determined by its `name` and `version`.
@@ -203,7 +203,7 @@ uv run python -m experiments.tutorials.train_tiny_model \
 
 If the launcher appears to do nothing, check whether `--run` was omitted. TinyStories and
 WikiText tokenize a 1,000-document sample; `fineweb-edu` downloads a prebuilt tokenized cache
-from Hugging Face and trains `llama_150m` from `experiments/llama.py`.
+from Hugging Face and trains the native `llama_150m` configuration from `experiments/tutorials/train_tiny_model.py`.
 
 ### Running the launcher on a cluster
 

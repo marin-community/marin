@@ -105,5 +105,5 @@ Logs are relayed from the CoreWeave peer. `job describe` reads the mirrored job
 state and can be more current than a busy log stream.
 
 After the `dev` run finishes, check
-`<MARIN_PREFIX>/users/<username>/checkpoints/tiny-wikitext-h100x8/dev/tracker_metrics.jsonl`.
+`<MARIN_PREFIX>/users/<username>/checkpoints/tiny-native-wikitext-h100x8/dev/tracker_metrics.jsonl`.
 Its `summary["throughput/device_kind"]` value should name the requested accelerator.
