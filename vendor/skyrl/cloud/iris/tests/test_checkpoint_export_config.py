@@ -280,9 +280,9 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
         selected_export_checkpoint(str(tmp_path), "best", 20)
 
 
-@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "complete", "failed"])
+@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "complete", "in_progress"])
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
-    checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
+    checkpoints, exports = tmp_path / "checkpoints", tmp_path / "resume" / "exports"
     for step in (15, 20):
         checkpoint = checkpoints / f"global_step_{step}"
         checkpoint.mkdir(parents=True)
@@ -295,17 +295,19 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
             selection = {"step": 0, "model_format": "hf", "model_uri": initial_model}
         (checkpoints / "best_checkpoint.json").write_text(json.dumps(selection))
     document = raw_launch_config()
-    document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(exports))
+    previous_exports = str(tmp_path / "train" / "exports")
+    document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=previous_exports)
     path = tmp_path / "training.yaml"
     OmegaConf.save(OmegaConf.create(document), path)
-    if mode in ("complete", "failed"):
-        foreign = str(tmp_path / "checkpoint-scores" / "old-attempt" / "exports")
+    if mode in ("complete", "in_progress"):
         request = HFExportRequest.from_trainer(
-            load_launch_config(path).skyrl.trainer, step=15, checkpoint_root=str(checkpoints), export_root=foreign
+            load_launch_config(path).skyrl.trainer, step=15, checkpoint_root=str(checkpoints), export_root=previous_exports
         ).with_status(HFExportStatus(mode))
         write_hf_export_request(request)
         if mode == "complete":
-            _write_verified_policy(Path(policy_export_path(foreign, 15)))
+            _write_verified_policy(Path(policy_export_path(previous_exports, 15)))
+    document["artifacts"]["export_root"] = str(exports)
+    OmegaConf.save(OmegaConf.create(document), path)
 
     def child_export(command, *, stdout):
         args = launch.create_parser().parse_args(command[3:])
@@ -325,7 +327,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     else:
         export_hf_checkpoint.main()
     request = read_hf_export_request(str(checkpoints / "global_step_15"))
-    if mode in ("export", "complete", "failed"):
+    if mode in ("export", "complete", "in_progress"):
         assert request.status is HFExportStatus.COMPLETE
         assert request.export_path == str(exports)
         assert not (exports / "global_step_20").exists()
@@ -432,7 +434,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
 def test_trainer_records_export_request_for_selected_checkpoint(tmp_path: Path, selection, expected_step, private) -> None:
     config = get_default_config()
     config.trainer.ckpt_path = str(tmp_path / "checkpoints")
-    config.trainer.export_path = str(tmp_path / "exports")
+    config.trainer.export_path = str(tmp_path / "resume" / "exports")
     config.trainer.hf_export_checkpoint = selection
     config.trainer.export_hf_artifact = True
     trainer_recipe = Trainer(hf_hub_repo_id="org/model")
@@ -453,9 +455,12 @@ def test_trainer_records_export_request_for_selected_checkpoint(tmp_path: Path, 
     trainer.all_timings = {}
     selected = root / f"global_step_{expected_step}"
     if selection == "latest":
-        write_hf_export_request(HFExportRequest.from_trainer(
-            config.trainer, step=expected_step, checkpoint_root=str(root), export_root=str(tmp_path / "scoring-exports")
-        ).with_status(HFExportStatus.COMPLETE))
+        config.trainer.export_path = str(tmp_path / "train" / "exports")
+        trainer.handle_hf_export()
+        previous = read_hf_export_request(str(selected))
+        assert previous is not None
+        write_hf_export_request(previous.with_status(HFExportStatus.IN_PROGRESS))
+        config.trainer.export_path = str(tmp_path / "resume" / "exports")
     trainer.handle_hf_export()
     request = read_hf_export_request(str(selected))
     assert request is not None
