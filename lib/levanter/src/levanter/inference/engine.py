@@ -32,11 +32,12 @@ from levanter.inference.jit_scheduler import (
     _DecodeOutputs,
 )
 from levanter.inference.page_table import PageBatchInfo, PageTable
+from levanter.inference.paged_decode import DecodeRoutes
 from levanter.inference.utils import INVALID, is_valid
 from levanter.inference.window_page_map import WindowPageMap
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.layers.attention import AttentionMask
-from levanter.layers.kv_cache import DecodeRoutes, ListCache, PageCache
+from levanter.layers.kv_cache import ListCache, PageCache
 from levanter.layers.sampler import LogprobMode, Sampler
 from levanter.models.lm_model import LmHeadModel
 from levanter.models.snowball import SnowballLMHeadModel
