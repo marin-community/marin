@@ -21,6 +21,13 @@ StateDict = dict[str, Any]
 InAxesSpec = AxisSpec | tuple[Any, Any]
 
 
+@runtime_checkable
+class LayerStack(Protocol):
+    stacked: Any
+
+    def vmap_via(self, fn) -> Callable: ...
+
+
 class ModuleInit(Protocol[M]):
     def __call__(self, *args, **kwargs) -> M: ...
 
