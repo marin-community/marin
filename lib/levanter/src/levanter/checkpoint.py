@@ -1078,12 +1078,9 @@ def load_checkpoint(
         if equinox.is_array(leaf) or isinstance(leaf, jax.ShapeDtypeStruct):
             return restore_sharding(leaf, mesh)
 
-        import haliax as hax  # noqa: PLC0415 - optional dependency for named templates
+        from levanter.utils.named_sharding import named_restore_sharding  # noqa: PLC0415 - optional model layout
 
-        if hax.is_named_array(leaf):
-            sharding = hax.partitioning.sharding_for_axis(leaf.axes, axis_mapping, mesh)
-            return jax.tree.map(lambda _: sharding, leaf)
-        return restore_sharding(leaf, mesh)
+        return named_restore_sharding(leaf, axis_mapping, mesh)
 
     ser, non_ser = equinox.partition(tree, is_arrayish)
     shardings = jax.tree.map(placement, ser, is_leaf=is_arrayish)
@@ -1197,11 +1194,9 @@ def load_checkpoint_or_initialize(
             is_arrayish(leaf) and not (equinox.is_array(leaf) or isinstance(leaf, jax.ShapeDtypeStruct))
             for leaf in jax.tree.leaves(state_shape, is_leaf=is_arrayish)
         ):
-            from haliax import named_jit  # noqa: PLC0415 - optional compiler for named layouts
+            from levanter.utils.named_sharding import named_checkpoint_merge  # noqa: PLC0415 - optional model layout
 
-            merge = named_jit(
-                init_and_merge, axis_resources=axis_mapping, out_axis_resources=axis_mapping, donate_args=donate_args
-            )
+            merge = named_checkpoint_merge(init_and_merge, axis_mapping, donate_args)
         else:
             merge = equinox.filter_jit(init_and_merge, donate="all" if donate_args else "none")
         return merge(loaded_state, *args, **kwargs)
