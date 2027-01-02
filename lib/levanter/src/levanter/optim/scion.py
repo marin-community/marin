@@ -13,8 +13,8 @@ from optax import tree_utils as otu
 import haliax
 
 from levanter.optim.config import OptimizerConfig
+from levanter.optim.muon import CoefficientType
 from levanter.optim.util import (
-    CoefficientType,
     label_linear_like_module,
     map_flattened_linear_layers,
     zeropower_via_newtonschulz5,
