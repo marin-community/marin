@@ -15,7 +15,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # Dolma 1.7 is stored at a fixed path that predates the versioning system.
 _DOLMA_V1_7 = "raw/dolma/v1.7"

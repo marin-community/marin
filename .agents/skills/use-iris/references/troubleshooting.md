@@ -12,14 +12,14 @@ the matching `OPS.md` section:
 
 | Symptom | Read |
 |---|---|
-| Stuck job, scheduling failure, resource leak, controller stalled | `lib/iris/OPS.md` → SQL Queries, Process Inspection & Profiling, Known Bugs, Troubleshooting |
+| Stuck job, scheduling failure, resource leak, controller stalled | `lib/iris/OPS.md` → SQL Queries, Process Inspection & Profiling, Troubleshooting |
 | Iris task misbehaving, container inspection, profiling a running task | `lib/iris/OPS.md` → Task Operations, Process Inspection & Profiling |
 | Zephyr pipeline slow / stragglers / data skew / worker failures | `lib/zephyr/OPS.md` → Diagnostic Patterns, Observability |
-| TPU bad node (`No accelerator found`, `FAILED_PRECONDITION`, `Device or resource busy`) | `lib/iris/OPS.md` → TPU Bad-Node Recovery |
+| Suspected TPU fault on a separate GCP cluster | Collect task events and attempt logs under Task Operations in `lib/iris/OPS.md`. Escalate to the cluster owner. |
 
 Read the guardrails beside the commands. Never modify the controller database,
 prefer `iris process profile` over SSH, and never run a full
-`iris cluster restart` without approval. After a TPU recovery or Zephyr fix,
+`iris cluster restart` without approval. After recovery,
 return to the active Iris or [Zephyr monitoring](monitor-zephyr.md) loop.
 
 For an explicitly requested Gemini analysis of an oversized log, read

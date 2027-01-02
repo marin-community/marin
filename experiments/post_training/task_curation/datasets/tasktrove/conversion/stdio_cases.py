@@ -4,6 +4,7 @@
 """Case files and explicit numeric tolerance clauses for ``stdio`` converters."""
 
 import re
+from dataclasses import dataclass
 
 from verifyit.modes.extract import collapse_whitespace
 from verifyit.spec import Compare
@@ -48,20 +49,26 @@ def comparison_from_instruction(instruction: str, default: Compare) -> tuple[Com
     return Compare.FLOAT, tolerance
 
 
-def case_files(inputs: list[str], outputs: list[str]) -> dict[str, bytes]:
-    """Case files from parallel input and output lists, numbered from 0."""
-    if len(inputs) != len(outputs):
-        raise ValueError(f"{len(inputs)} inputs but {len(outputs)} outputs")
-    files: dict[str, bytes] = {}
-    for index, (stdin, stdout) in enumerate(zip(inputs, outputs, strict=True)):
-        files[f"{CASES_DIR}/input_{index}.txt"] = stdin.encode()
-        files[f"{CASES_DIR}/output_{index}.txt"] = stdout.encode()
-    return files
+@dataclass(frozen=True)
+class StdioCase:
+    """One pair of grader files with the source case identifier."""
+
+    number: str
+    input: bytes
+    output: bytes
 
 
-def case_files_from_dirs(task: TaskFiles) -> dict[str, bytes]:
-    """Case files from a template that ships ``inputs/input_<n>.txt`` and ``outputs/output_<n>.txt``."""
-    files: dict[str, bytes] = {}
+def cases_from_lists(inputs: list[str], outputs: list[str]) -> list[StdioCase]:
+    """Pair the input and output lists in source order."""
+    return [
+        StdioCase(str(index), stdin.encode(), stdout.encode())
+        for index, (stdin, stdout) in enumerate(zip(inputs, outputs, strict=True))
+    ]
+
+
+def cases_from_dirs(task: TaskFiles) -> list[StdioCase]:
+    """Pair each input with its expected output in the archive."""
+    cases = {}
     for path, data in task.under("tests/inputs/").items():
         name = path.rsplit("/", 1)[-1]
         if not (name.startswith("input_") and name.endswith(".txt")):
@@ -70,22 +77,29 @@ def case_files_from_dirs(task: TaskFiles) -> dict[str, bytes]:
         expected = task.files.get(f"tests/outputs/output_{number}.txt")
         if expected is None:
             raise ValueError(f"no expected output for case {number}")
-        files[f"{CASES_DIR}/input_{number}.txt"] = data
-        files[f"{CASES_DIR}/output_{number}.txt"] = expected
+        cases[number] = StdioCase(number, data, expected)
+    return list(cases.values())
+
+
+def case_files(cases: list[StdioCase]) -> dict[str, bytes]:
+    """Build the file layout that VerifyIt reads."""
+    files = {}
+    for case in cases:
+        files[f"{CASES_DIR}/input_{case.number}.txt"] = case.input
+        files[f"{CASES_DIR}/output_{case.number}.txt"] = case.output
     return files
 
 
-def hidden_case_rejection(files: dict[str, bytes], instruction: str) -> Rejected | None:
+def hidden_case_rejection(cases: list[StdioCase], instruction: str) -> Rejected | None:
     """Reject a case set that cannot grade: none at all, or every input already printed in the prompt.
 
     A task whose only hidden inputs are the samples in the problem statement is solved by printing
     the sample outputs. Case count alone is not the signal: in codeforces most one-case tasks hold
     an input the prompt never shows, while in TACO and code-contests they are almost all samples.
     """
-    inputs = [data.decode(errors="replace") for path, data in files.items() if path.startswith(CASES_DIR + "/input_")]
-    if not inputs:
+    if not cases:
         return Rejected(ConvertStatus.NULL_GRADER, "no stdio cases")
     prompt = collapse_whitespace(instruction)
-    if all(collapse_whitespace(stdin) in prompt for stdin in inputs):
-        return Rejected(ConvertStatus.GOLD_IN_INSTRUCTION, f"all {len(inputs)} hidden inputs are samples in the prompt")
+    if all(collapse_whitespace(case.input.decode(errors="replace")) in prompt for case in cases):
+        return Rejected(ConvertStatus.GOLD_IN_INSTRUCTION, f"all {len(cases)} hidden inputs are samples in the prompt")
     return None

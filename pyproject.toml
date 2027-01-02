@@ -12,7 +12,6 @@ dependencies = [
     # workspaces
     "marin-iris",
     "marin-fray",
-    "marin-haliax",
     "marin-levanter",
     "marin-core",
     # [secrets] so `iris cluster up` on a Kubernetes cluster can resolve the
@@ -59,7 +58,12 @@ fast-track = "experiments.grug.fast_track.launch:main"
 # Data Belay, which tests a Hugging Face dataset on the fast_track dense model: `uv run data-belay ...`.
 data-belay = "experiments.data_belay.__main__:cli"
 
+[dependency-groups]
+dev = ["marin-haliax"]
+
 [project.optional-dependencies]
+named = ["marin-core[named]"]
+serve = ["marin-core[serve]"]
 # Keep this CUDA stack separate from marin-levanter[gpu] while JaxPP requires
 # JAX <=0.11.0 and Levanter GPU pins 0.11.1. Once those versions align, make
 # this extra depend on marin-levanter[gpu] instead of listing its GPU packages.
@@ -104,6 +108,8 @@ constraint-dependencies = [
     "werkzeug>=3.1.9",
     # CVE-2026-111497: reject vulnerable transitive Brotli releases.
     "brotli>=1.2.1",
+    # PyArrow wheels bundle their own Brotli decoder.
+    "pyarrow>=26.0.1",
     # Reject affected transitive releases while retaining upstream requirements.
     "dnspython>=2.9.0",
     "msgpack>=1.2.3",
