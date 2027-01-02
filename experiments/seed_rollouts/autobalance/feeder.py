@@ -312,6 +312,9 @@ def update_saturation(route: Route, load: AliasLoad | None, previous: Saturation
     measured = measured_saturation(route, load)
     if measured is not None:
         return SaturationEstimate(measured)
+    if previous is None and load is not None and load.workers > 0 and not has_serving_pressure(load):
+        # A handoff can inherit a healthy replica already serving above its configured startup target.
+        return SaturationEstimate(max(route.running_per_worker, load.running / load.workers))
     target = previous or SaturationEstimate(route.running_per_worker)
     if (
         load is None

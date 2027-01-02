@@ -553,6 +553,28 @@ def test_multiple_extra_streams_charge_each_slot_and_stop_at_queue_limit():
     assert feeder.extra_stream_accounts(route, load, 16, 2, budget, order) == (Account.EVAL, Account.EVAL)
 
 
+def test_handoff_can_refill_a_replica_already_serving_above_the_startup_target():
+    route = replace(MISTRAL, running_per_worker=16, concurrency=8)
+    inherited = replace(WEST_LOAD, workers=1, running=74, waiting=0, kv_cache_usage=0.60)
+    target = update_saturation(route, inherited, None)
+    after_drain = replace(inherited, running=61)
+    decision = decide_streams(
+        route,
+        after_drain,
+        (),
+        starting=False,
+        unclaimed_tasks=256,
+        headroom={Account.EVAL: 8},
+        handed_off=False,
+        measured_running_per_worker=target.running_per_worker,
+    )
+
+    assert decision.start is Account.EVAL
+
+    cache_pressure = replace(inherited, kv_cache_usage=feeder.HIGH_KV)
+    assert update_saturation(route, cache_pressure, None).running_per_worker == 16
+
+
 def test_unpressured_route_recovers_low_target_under_the_sandbox_reserve():
     route = replace(MISTRAL, running_per_worker=35, concurrency=8)
     load = replace(WEST_LOAD, workers=1, running=12, kv_cache_usage=0.24)
