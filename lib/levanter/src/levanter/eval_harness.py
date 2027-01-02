@@ -43,7 +43,7 @@ from haliax import NamedArray
 from jax.sharding import PartitionSpec
 
 import levanter.tracker
-from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.data.packing import (
     PromptCompletion,
     greedy_pack_prompt_completions,
@@ -55,9 +55,10 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig
 from levanter.inference.engine import Request as GenRequest
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.utils import INVALID
-from levanter.layers.attention import AttentionMask
+from levanter.grug.attention import AttentionMask
+from levanter.data.text.named_examples import lm_batch_pspecs, named_lm_inputs
 from levanter.models.gpt2 import Gpt2Config
-from levanter.models.loss import fused_cross_entropy_loss_and_logsumexp_penalty, next_token_loss_weight
+from levanter.models.loss import fused_cross_entropy_loss_and_logsumexp_penalty
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.background_iterable import BackgroundIterator
 from levanter.utils.py_utils import set_global_rng_seeds
@@ -84,9 +85,11 @@ import levanter.config
 from levanter.callbacks import StepInfo
 from levanter.data.loader import stack_batches
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
+from levanter.models.lm_model import LmConfig, LmHeadModel, split_activations
+from levanter.data.text.examples import LmExample
 from levanter.trainer import TrainerConfig
-from levanter.utils.jax_utils import broadcast_shard, parameter_count
+from levanter.utils.named_sharding import broadcast_shard
+from levanter.utils.jax_utils import parameter_count
 from levanter.utils.py_utils import FailSafeJSONEncoder
 from levanter.utils.tree_utils import inference_mode
 
@@ -278,16 +281,14 @@ class _LmEvalHarnessWorker:
             if self.mp is not None:
                 model = self.mp.cast_to_compute(model)
 
-            activations, _ = split_activations(
-                model.activations(packed_example.tokens, attn_mask=packed_example.attn_mask)
-            )
+            tokens, mask = named_lm_inputs(packed_example, model.Pos, self.EvalBatch)
+            activations, _ = split_activations(model.activations(tokens, attn_mask=mask))
 
             pred_embeddings = activations.astype(jnp.float32)
             pred_lm_head = model.get_lm_head().astype(jnp.float32)
             Pos = pred_embeddings.resolve_axis(self.EvalPos.name)
 
-            target_y = hax.roll(packed_example.tokens, -1, Pos)
-            loss_weight = next_token_loss_weight(Pos, packed_example.loss_weight.astype(jnp.float32))
+            target_y = hax.roll(tokens, -1, Pos)
 
             loss, pred_targets = fused_cross_entropy_loss_and_logsumexp_penalty(
                 pred_embeddings,
@@ -296,7 +297,7 @@ class _LmEvalHarnessWorker:
                 Label=model.Vocab,
                 target_y=target_y,
                 reduction=None,
-                weight=loss_weight,
+                weight=None,
                 logsumexp_weight=0.0,
                 return_argmax=True,
             )
@@ -306,20 +307,17 @@ class _LmEvalHarnessWorker:
             is_correct = target_y == pred_targets
 
             # we need + 1 because we use -1 as a padding value for segments
-            max_Segments = hax.Axis("Segments", size=self.max_packed_segments + 1)
-
-            batched_segment_ids, batched_per_segment_losses = hax.vmap(per_segment_loss, self.EvalBatch)(
-                packed_example, loss, max_Segments
+            max_segments = self.max_packed_segments + 1
+            ids, per_loss = jax.vmap(per_segment_loss, in_axes=(0, 0, None))(
+                packed_example, loss.rearrange((self.EvalBatch, Pos)).array, max_segments
             )
-
-            _, batched_per_segment_correct = hax.vmap(per_segment_correct, self.EvalBatch)(
-                packed_example, is_correct, max_Segments
+            _, per_correct = jax.vmap(per_segment_correct, in_axes=(0, 0, None))(
+                packed_example, is_correct.rearrange((self.EvalBatch, Pos)).array, max_segments
             )
-
-            segments = hax.flatten(batched_segment_ids, "segment")
-            losses = hax.flatten(batched_per_segment_losses, "segment")
-            correct = hax.flatten(batched_per_segment_correct, "segment")
-
+            segment = hax.Axis("segment", ids.size)
+            segments = hax.named(ids.reshape(-1), segment)
+            losses = hax.named(per_loss.reshape(-1), segment)
+            correct = hax.named(per_correct.reshape(-1), segment)
             return segments, -losses, correct
 
         # no sharded outputs
@@ -362,30 +360,16 @@ class _LmEvalHarnessWorker:
         return message.item()
 
     def _receive_payload(self):
-        payload = broadcast_shard(
-            self._dummy_batch,
-            hax.partitioning.infer_resource_partitions(
-                self._dummy_batch,
-                resource_mapping=self.axis_resources,
-            ),
-        )
-        return payload
+        return self._broadcast_payload(self._dummy_batch)
 
     def _send_message(self, message):
         assert jax.process_index() == 0
         out = broadcast_shard(np.array(message), PartitionSpec())
         return out
 
-    def _send_payload(self, payload):
-        assert jax.process_index() == 0
-        out = broadcast_shard(
-            payload,
-            hax.partitioning.infer_resource_partitions(
-                payload,
-                resource_mapping=self.axis_resources,
-            ),
-        )
-        return out
+    def _broadcast_payload(self, payload: LmExample):
+        specs = lm_batch_pspecs(payload, self.EvalBatch, self.axis_resources, Pos=self.EvalPos)
+        return broadcast_shard(payload, specs)
 
     def process_loglikelihood(self, packed_request):
         out = self._jit_loglikelihood(self.model, packed_request)
@@ -393,7 +377,7 @@ class _LmEvalHarnessWorker:
 
     def dispatch_loglikelihood(self, packed_request):
         self._send_message(_Message.LOGLIKELIHOOD)
-        packed_request = self._send_payload(packed_request)
+        packed_request = self._broadcast_payload(packed_request)
         return self.process_loglikelihood(packed_request)
 
     def stop(self):
@@ -416,7 +400,7 @@ def get_segment_ids_from_batch(batch: LmExample, max_segments_per_ex: int) -> li
     if attn_mask.segment_ids is None:
         segment_ids = []
     else:
-        segment_ids = jax.device_get(attn_mask.segment_ids[0].array)
+        segment_ids = jax.device_get(attn_mask.segment_ids[0])
 
     unique_segs = np.unique(segment_ids).tolist()
 
@@ -433,7 +417,7 @@ def get_padding_count_from_batch(batch: LmExample, pad_token_id: int) -> tuple[i
     """
     Extract padding statistics from a batch (on host).
     """
-    tokens = jax.device_get(batch.tokens.array)
+    tokens = jax.device_get(batch.tokens)
     padding_count = int(np.sum(tokens == pad_token_id))
     total_tokens = batch.tokens.size
     return padding_count, total_tokens
@@ -1218,11 +1202,6 @@ class EvalHarnessMainConfig:
     trainer: TrainerConfig = dataclasses.field(default_factory=TrainerConfig)
     model: LmConfig = dataclasses.field(default_factory=Gpt2Config)
 
-    @property
-    def EvalBatch(self):
-        """Get the evaluation batch axis from the trainer configuration."""
-        return self.trainer.EvalBatch
-
     @cached_property
     def the_tokenizer(self):
         """Load and return the tokenizer from the specified path."""
@@ -1233,7 +1212,7 @@ def run_lm_eval_harness(
     config: LmEvalHarnessConfig,
     model,
     tokenizer,
-    EvalBatch: haliax.Axis | int,
+    batch_size: int,
     axis_resources: ResourceMapping,
     mp: jmp.Policy | None,
     profiler_config: ProfilerConfig | None = None,
@@ -1245,7 +1224,7 @@ def run_lm_eval_harness(
         config: Configuration for the evaluation harness
         model: The Levanter model to evaluate
         tokenizer: Tokenizer for the model
-        EvalBatch: Batch axis for evaluation, or an integer batch size.
+        batch_size: Global number of examples per evaluation batch.
         axis_resources: Resource mapping for distributed computation
         mp: Mixed precision policy
         profiler_config: Optional ProfilerConfig for profiling during evaluation
@@ -1259,7 +1238,7 @@ def run_lm_eval_harness(
     tasks_to_run = config.to_task_dict()
 
     outputs = _actually_run_eval_harness(
-        config, model, tasks_to_run, tokenizer, EvalBatch, axis_resources, mp, profiler_config
+        config, model, tasks_to_run, tokenizer, batch_size, axis_resources, mp, profiler_config
     )
 
     return outputs
@@ -1270,7 +1249,7 @@ def _actually_run_eval_harness(
     model: LmHeadModel,
     tasks_to_run: dict,
     tokenizer: MarinTokenizer,
-    EvalBatch: haliax.Axis | int,
+    batch_size: int,
     axis_resources: ResourceMapping,
     mp: jmp.Policy | None,
     profiler_config: ProfilerConfig | None = None,
@@ -1284,8 +1263,6 @@ def _actually_run_eval_harness(
         - "averages": A dictionary with macro and micro averages for all metrics.
 
     """
-    if isinstance(EvalBatch, int):
-        EvalBatch = hax.Axis("batch", EvalBatch)
 
     max_examples = config.max_examples
     max_length = config.max_length
@@ -1295,13 +1272,13 @@ def _actually_run_eval_harness(
     EvalPos = model.Pos if max_length is None else model.Pos.resize(max_length)
     num_parameters = parameter_count(model)
     logger.info(
-        f"Evaluating with max length {EvalPos.size} and batch size {EvalBatch.size}. There are"
+        f"Evaluating with max length {EvalPos.size} and batch size {batch_size}. There are"
         f" {num_parameters} parameters in the model."
     )
     logger.info("Running eval harness...")
 
     worker = _LmEvalHarnessWorker(
-        EvalBatch,
+        hax.Axis("batch", batch_size),
         EvalPos,
         model,
         axis_resources,
@@ -1489,7 +1466,7 @@ def run_eval_harness_main(config: EvalHarnessMainConfig):
             config.eval_harness,
             model,
             tokenizer,
-            config.EvalBatch,
+            config.trainer.eval_batch_size,
             axis_resources=compute_axis_mapping,
             mp=config.trainer.mp,
             profiler_config=profiler_config,
@@ -1554,7 +1531,7 @@ def log_report_to_tracker(prefix: str, report: dict, tracker: Optional[levanter.
 def lm_eval_harness(
     config: LmEvalHarnessConfig,
     tokenizer,
-    EvalBatch: haliax.Axis | int,
+    batch_size: int,
     axis_resources: ResourceMapping,
     mp: jmp.Policy | None,
 ):
@@ -1564,7 +1541,7 @@ def lm_eval_harness(
     Args:
         config: Configuration for the evaluation harness
         tokenizer: Tokenizer for the model
-        EvalBatch: Batch axis for evaluation, or an integer batch size.
+        batch_size: Global number of examples per evaluation batch.
         axis_resources: Resource mapping for distributed computation
         mp: Mixed precision policy
 
@@ -1586,7 +1563,7 @@ def lm_eval_harness(
             model,
             tasks_to_run,
             tokenizer,
-            EvalBatch,
+            batch_size,
             axis_resources,
             mp,
             profiler_config=None,
@@ -1690,7 +1667,7 @@ def _pack_requests(
     packed_iterator = _iterate_tokenized_requests(requests, tokenizer, Pos.size, batch_size=128)
     # TODO: use a better packing algorithm?
     return greedy_pack_prompt_completions(
-        Pos,
+        Pos.size,
         packed_iterator,
         max_segments_per_example=max_pack_size,
         pad_token=pad_token_id,
@@ -1698,13 +1675,12 @@ def _pack_requests(
 
 
 def _make_dummy_batch(EvalBatch, EvalPos):
-    dummy_batch = hax.vmap(LmExample.causal, EvalBatch)(
-        hax.zeros(EvalPos, dtype=jnp.int32),
-        loss_weight=hax.zeros(EvalPos, dtype=jnp.float32),
-        segment_ids=hax.zeros(EvalPos, dtype=jnp.int32),
+    shape = (EvalBatch.size, EvalPos.size)
+    return jax.vmap(LmExample.causal)(
+        jnp.zeros(shape, dtype=jnp.int32),
+        loss_weight=jnp.zeros(shape, dtype=jnp.float32),
+        segment_ids=jnp.zeros(shape, dtype=jnp.int32),
     )
-    out = hax.shard(dummy_batch, {})
-    return out
 
 
 if __name__ == "__main__":

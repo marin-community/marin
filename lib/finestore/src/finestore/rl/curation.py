@@ -214,6 +214,7 @@ class SourceOrigin(StrEnum):
     SHUNZOU05 = "shunzou05"
     SPREADSHEET_RL = "Spreadsheet-RL"
     SWE_REBENCH = "SWE-rebench"
+    SWE_BENCH_LIVE = "SWE-bench-Live"
     SYNTHLABS = "SynthLabs"
     SYSUSELAB = "SYSUSELab"
     TANKOHA = "Tankoha"
@@ -271,6 +272,7 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    DEEPAUTONOMY = "DeepAutonomy"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:

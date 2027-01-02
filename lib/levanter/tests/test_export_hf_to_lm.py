@@ -15,7 +15,7 @@ import haliax
 import levanter.main.export_hf_to_lm as export_hf_to_lm
 import levanter.main.export_lm_to_hf as export_lm_to_hf
 from levanter.checkpoint import load_checkpoint, save_checkpoint
-from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.gradients import is_inexact_arrayish
 from levanter.testing.helpers import use_test_mesh

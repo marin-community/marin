@@ -28,11 +28,10 @@ import jax
 import jax.numpy as jnp
 import jmp
 import optax
-from haliax.partitioning import set_mesh
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from levanter.callbacks._core import ProgressEvent
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.grug.attention import AttentionMask
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.recovery import detection, faults
@@ -57,7 +56,7 @@ _MP_POLICY = jmp.get_policy("params=float32,compute=bfloat16,output=float32")
 _BATCH_PSPEC = P(("replica_dcn", "data"), None)
 
 
-def _make_synthetic_batch(config: RecoveryRunConfig, mesh) -> GrugLmExample:
+def _make_synthetic_batch(config: RecoveryRunConfig, mesh) -> LmExample:
     """One reusable synthetic batch, sharded over the batch axes."""
     key = jax.random.PRNGKey(config.seed + 1)
     tokens = jax.random.randint(key, (config.batch_size, config.seq_len), 0, config.model.vocab_size, dtype=jnp.int32)
@@ -65,7 +64,7 @@ def _make_synthetic_batch(config: RecoveryRunConfig, mesh) -> GrugLmExample:
     sharding = NamedSharding(mesh, _BATCH_PSPEC)
     tokens = jax.device_put(tokens, sharding)
     loss_weight = jax.device_put(loss_weight, sharding)
-    return GrugLmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=AttentionMask.causal())
+    return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=AttentionMask.causal())
 
 
 def _heartbeat_path() -> str:
@@ -91,7 +90,7 @@ def recovery_train(config: RecoveryRunConfig) -> None:
         replica_axis_size=config.replica_axis_size,
         model_axis_size=config.model_axis_size,
     )
-    with set_mesh(mesh):
+    with jax.set_mesh(mesh):
 
         @jax.jit
         def _init() -> GrugTrainState:

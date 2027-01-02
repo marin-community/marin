@@ -120,6 +120,11 @@ recipe would invent a second provenance. Set `SourceInfo.independent_qc` so the
 Atlas presents the release's own verdict, method, counts and pinned evidence URL.
 A superseded upstream pin stays beside the family that owns its replacement release,
 as [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py) does.
+A source whose licence and pins are resolved but whose released environment cannot be
+served yet, such as ScienceCUA's VMware guest, lives in its own dataset module (e.g.
+[sciencecua.py](sciencecua.py), not `unconverted.py`): its note names the repair and
+the census receipt beside the pin, and it is Inventory rather than excluded for the
+missing infrastructure, since a declaration carries a status only once a recipe exists.
 These entries remain visible in the
 Atlas and are omitted from campaign execution. Add a recipe when a source's
 conversion is implemented, retaining its stable source ID.
