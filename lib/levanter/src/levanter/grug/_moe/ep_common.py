@@ -206,16 +206,15 @@ def _expert_granular_a2a_params(
     shard_id: Int[Array, ""],
     *,
     local_expert_size: int,
+    sent: Int[Array, "S E"] | None = None,
 ) -> tuple[ExpertA2aParams, ExpertA2aParams]:
     """Build dispatch and return ``ragged_all_to_all`` parameters at (peer, expert) granularity.
 
     One update per (destination shard, local expert). Sender reads each global-expert
-    group at its *unclipped* offset with its *clipped* size, so accepted rows need no
-    compaction: they are the prefix of each group. Receiver offsets pack arriving rows
-    expert-major (sender-major within each expert), so the received buffer needs no local
-    permute before the grouped MLP. The return direction is the exact mirror: it reads the
-    expert-major receiver buffer and writes valid prefixes back to the sender's unclipped
-    positions, leaving dropped rows at the output operand's values.
+    group from its original offset plus any rows already sent in earlier rounds.
+    Advancing both directions leaves each assignment in its original slot on return.
+    Receiver offsets pack arriving rows expert-major (sender-major within each expert),
+    so the grouped MLP can read them directly. The return direction is the exact mirror.
     """
     num_shards = all_group_sizes.shape[0]
 
@@ -223,9 +222,11 @@ def _expert_granular_a2a_params(
     clipped = clipped_group_sizes.reshape(num_shards, num_shards, local_expert_size)
 
     # Sender side: unclipped group starts in this shard's expert-sorted buffer.
-    unclipped_starts = jnp.cumsum(all_group_sizes, axis=1) - all_group_sizes
+    sender_starts = jnp.cumsum(all_group_sizes, axis=1) - all_group_sizes
+    if sent is not None:
+        sender_starts = sender_starts + sent
     my_send = clipped[shard_id]  # [dest, e]
-    dispatch_input_offsets = unclipped_starts[shard_id].reshape(num_shards, local_expert_size)
+    dispatch_input_offsets = sender_starts[shard_id].reshape(num_shards, local_expert_size)
 
     # Receiver side: expert-major segment starts on each destination, sender-major within.
     dest_totals = jnp.sum(clipped, axis=0)  # [dest, e]
@@ -249,7 +250,7 @@ def _expert_granular_a2a_params(
     senders_before = jnp.cumsum(inbound, axis=0) - inbound  # [src, e]
     return_input_offsets = my_expert_starts[None, :] + senders_before
     my_global_experts = jnp.arange(local_expert_size, dtype=jnp.int32) + shard_id * local_expert_size
-    return_output_offsets = unclipped_starts[:, my_global_experts]  # [src, e]
+    return_output_offsets = sender_starts[:, my_global_experts]  # [src, e]
 
     ret = ExpertA2aParams(
         return_input_offsets.reshape(-1),

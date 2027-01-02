@@ -166,6 +166,54 @@ def test_overflow_rounds_follow_the_busiest_receiver_across_groups():
 
 
 @pytest.mark.tpu
+def test_overflow_preserves_identical_tokens_across_senders(expert_mesh: Mesh):
+    """Identical tokens have the same BF16 output and input gradient across overflow rounds."""
+    hidden, intermediate = _dims()
+    keys = jax.random.split(jax.random.key(17), 5)
+    token_spec = NamedSharding(expert_mesh, P(("data", "expert"), None))
+    expert_spec = NamedSharding(expert_mesh, P("expert", None, None))
+
+    def copies(rows):
+        return jax.device_put(jnp.tile(rows, (_SHARDS, 1)), token_spec)
+
+    # Expert 0 gets 128 rows. The first pass fits 104, so only the last sender
+    # spills. Each of the other six capacity blocks receives at most 64 rows.
+    routes = jnp.array([[0, 2, 4, 6], [0, 8, 10, 12]], dtype=jnp.int32)
+    selected = copies(jnp.tile(routes, (_TOKENS_PER_SHARD // 2, 1)))
+    x = copies(jax.random.normal(keys[0], (_TOKENS_PER_SHARD, hidden)).astype(jnp.bfloat16))
+    weights = copies(jax.nn.softmax(jax.random.normal(keys[1], (_TOKENS_PER_SHARD, _TOPK))).astype(jnp.bfloat16))
+    dy = copies(jax.random.normal(keys[2], (_TOKENS_PER_SHARD, hidden)).astype(jnp.bfloat16))
+    w13 = jax.random.normal(keys[3], (_NUM_EXPERTS, hidden, 2 * intermediate)) / math.sqrt(hidden)
+    w2 = jax.random.normal(keys[4], (_NUM_EXPERTS, intermediate, hidden)) / math.sqrt(intermediate)
+    w13 = jax.device_put(w13.astype(jnp.bfloat16), expert_spec)
+    w2 = jax.device_put(w2.astype(jnp.bfloat16), expert_spec)
+
+    def backend(x):
+        return moe_mlp(
+            x,
+            selected,
+            weights,
+            w13,
+            w2,
+            implementation="ragged_all_to_all",
+            mesh=expert_mesh,
+            capacity_factor=1.625,
+            overflow_rounds=OverflowRounds(),
+            report_capacity_overflow=True,
+        )
+
+    with jax.set_mesh(expert_mesh):
+        y, pullback, counts = jax.vjp(jax.jit(backend), x, has_aux=True)
+        (dx,) = pullback(dy)
+
+    assert int(counts.dropped) == 0
+    assert counts.overflow_round_count == 1
+    for values in (y, dx):
+        by_sender = np.asarray(values).reshape(_SHARDS, _TOKENS_PER_SHARD, hidden)
+        np.testing.assert_array_equal(by_sender, np.broadcast_to(by_sender[0], by_sender.shape))
+
+
+@pytest.mark.tpu
 @pytest.mark.parametrize(
     ("capacity_factor", "shadow", "padded", "overflow_rounds", "expected_drops", "expected_rounds"),
     [
