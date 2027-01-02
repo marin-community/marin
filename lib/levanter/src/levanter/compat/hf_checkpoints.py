@@ -9,11 +9,8 @@ import functools
 import json
 import logging
 import os
-import random
 import shutil
 import tempfile
-import time
-import urllib.parse
 import warnings
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +18,6 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Callable, Generic, Optional, Protocol, Self, Tuple, Type, TypeVar, Union, cast
 
-import draccus
 import equinox as eqx
 import haliax
 import huggingface_hub
@@ -29,8 +25,6 @@ import humanfriendly
 import jax
 import jax.numpy as jnp
 import mergedeep
-import requests
-import transformers.utils.hub
 from fsspec import AbstractFileSystem
 from fsspec.asyn import get_loop
 from fsspec.asyn import sync as fsspec_sync
@@ -39,9 +33,8 @@ from haliax._src.state_dict import flatten_modules_for_export, to_state_dict
 from haliax.jax_utils import is_jax_array_like, sync_global_devices
 from haliax.partitioning import ResourceMapping
 from haliax.state_dict import StateDict, from_torch_compatible_state_dict
-from huggingface_hub import HfApi, ModelInfo, hf_hub_download, repo_exists, snapshot_download
-from huggingface_hub.errors import HfHubHTTPError, RemoteEntryNotFoundError
-from huggingface_hub.file_download import repo_folder_name
+from huggingface_hub import HfApi, hf_hub_download, repo_exists, snapshot_download
+from huggingface_hub.errors import RemoteEntryNotFoundError
 from huggingface_hub.utils import EntryNotFoundError, GatedRepoError, HFValidationError
 from jax import ShapeDtypeStruct
 from jax._src.mesh import get_concrete_mesh
@@ -56,6 +49,14 @@ from tqdm_loggable.auto import tqdm
 from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from levanter.callbacks import StepInfo
 from levanter.compat.fsspec_safetensor import DEFAULT_STAGING_BUDGET_BYTES, read_safetensors_fsspec
+from levanter.compat.hf_config import RepoRef
+from levanter.compat.hf_hub import (
+    TRANSFORMERS_V5_FAST_TOKENIZER_CLASS,
+    hf_hub_retry,
+    is_url_like,
+    patch_hf_hub_download,
+    load_tokenizer,
+)
 from levanter.compat.hf_export import run_on_export_writer, save_hf_shards
 from levanter.compat.hf_generation_config import (
     GENERATION_CONFIG_FILENAME,
@@ -69,7 +70,6 @@ from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.tokenizers import MarinTokenizer
 from levanter.utils.cloud_utils import temp_dir_before_upload
 from levanter.utils.byte_budget import HostByteBudget
-from levanter.utils.hf_utils import HfTokenizer
 from levanter.utils.jax_utils import best_effort_sharding, use_cpu_device
 from levanter.utils.logging import silence_transformer_nag
 from levanter.utils.py_utils import dataclass_with_default_init
@@ -78,13 +78,11 @@ silence_transformer_nag()
 from transformers import (  # noqa: E402  # noqa: E402
     AutoConfig,
     AutoProcessor,
-    AutoTokenizer,
     BaseImageProcessor,
     FeatureExtractionMixin,
     PreTrainedTokenizerBase,
     PreTrainedTokenizerFast,
     ProcessorMixin,
-    TokenizersBackend,
 )
 from transformers import PretrainedConfig as HfConfig  # noqa: E402
 from transformers.tokenization_utils_base import (  # noqa: E402
@@ -94,13 +92,11 @@ from transformers.tokenization_utils_base import (  # noqa: E402
     TOKENIZER_CONFIG_FILE,
 )
 from transformers.dynamic_module_utils import get_class_from_dynamic_module  # noqa: E402
-from transformers.models.auto.tokenization_auto import get_tokenizer_config  # noqa: E402
 
 DEFAULT_MAX_SHARD_SIZE = int(5e9)
 MAX_CONCURRENT_HF_SHARDS = 16
 DEFAULT_EXPORT_HOST_BUDGET_BYTES = DEFAULT_STAGING_BUDGET_BYTES
 _PORTABLE_FAST_TOKENIZER_CLASS = "PreTrainedTokenizerFast"
-_TRANSFORMERS_V5_FAST_TOKENIZER_CLASS = "TokenizersBackend"
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +229,7 @@ def _normalize_fast_tokenizer_class(tokenizer: PreTrainedTokenizerBase, local_pa
     # Custom tokenizers own their class resolution through auto_map.
     if "auto_map" in tokenizer_config:
         return
-    if tokenizer_config.get("tokenizer_class") != _TRANSFORMERS_V5_FAST_TOKENIZER_CLASS:
+    if tokenizer_config.get("tokenizer_class") != TRANSFORMERS_V5_FAST_TOKENIZER_CLASS:
         return
 
     tokenizer_config["tokenizer_class"] = _PORTABLE_FAST_TOKENIZER_CLASS
@@ -255,39 +251,6 @@ def _save_tokenizer_pretrained(
     hf_tokenizer.save_pretrained(local_path)
     _normalize_fast_tokenizer_class(hf_tokenizer, local_path)
     _embed_chat_template_in_tokenizer_config(hf_tokenizer, local_path, chat_template=chat_template)
-
-
-@dataclass(frozen=True)
-class RepoRef:
-    """Represents a reference to a model (or similar) in a remote repository or local file system, and
-    optionally a revision. This lets you load particular revisions or branches of a model.
-
-    The string syntax is <model_name_or_path>@<revision>.
-
-    """
-
-    model_name_or_path: str
-    revision: Optional[str] = None
-
-    @staticmethod
-    def from_string(s: str) -> "RepoRef":
-        if "@" not in s:
-            return RepoRef(s)
-        model_name_or_path, revision = s.split("@")
-        return RepoRef(model_name_or_path, revision)
-
-    def __str__(self) -> str:
-        if self.revision is None:
-            return self.model_name_or_path
-        return f"{self.model_name_or_path}@{self.revision}"
-
-    def __repr__(self) -> str:
-        return f"RemoteRev({self.model_name_or_path!r}, {self.revision!r})"
-
-
-# register draccus parsing
-draccus.decode.register(RepoRef, RepoRef.from_string)
-draccus.encode.register(RepoRef, str)
 
 
 class HFCompatConfig(LmConfig["LmWithHfSerializationMixin"]):
@@ -595,7 +558,7 @@ class HfCheckpointIO(Generic[LevConfig]):
             if ref is None:
                 raise ValueError("Must provide either config class or reference_checkpoint")
             path, rev = ref.model_name_or_path, ref.revision
-            with _patch_hf_hub_download():
+            with patch_hf_hub_download():
                 config = AutoConfig.from_pretrained(path, revision=rev, trust_remote_code=trust_remote_code)
             clss = type(config)
         elif isinstance(hf_config_class, str):
@@ -634,7 +597,7 @@ class HfCheckpointIO(Generic[LevConfig]):
     def hf_config_from_hf_checkpoint(self, ref: Optional[Union[str, RepoRef]] = None) -> HfConfig:
         path, rev = self._get_ref(ref)
 
-        with _patch_hf_hub_download():
+        with patch_hf_hub_download():
             config = AutoConfig.from_pretrained(path, revision=rev, trust_remote_code=self.trust_remote_code)
         return config
 
@@ -678,7 +641,7 @@ class HfCheckpointIO(Generic[LevConfig]):
             except HFValidationError:
                 pass
 
-        with _patch_hf_hub_download() as hf_hub_download:
+        with patch_hf_hub_download() as hf_hub_download:
             # TODO: load models from gcs etc.
             if os.path.exists(os.path.join(id, SAFE_TENSORS_MODEL)):
                 state_dict = _load_safe_tensors(os.path.join(id, SAFE_TENSORS_MODEL), dtype)
@@ -696,7 +659,7 @@ class HfCheckpointIO(Generic[LevConfig]):
 
     def _load_shards(self, id: str, index_file: str, rev: Optional[str], dtype) -> dict:
         """Load model from sharded files based on the provided index."""
-        with _patch_hf_hub_download() as hf_hub_download:
+        with patch_hf_hub_download() as hf_hub_download:
             index_path = os.path.join(id, index_file)
             if not os.path.exists(index_path):
                 # Download the index file if not found locally
@@ -854,7 +817,7 @@ class HfCheckpointIO(Generic[LevConfig]):
         # as a heuristic, we'll use .gitattributes to decide what to save: anything not in LFS will be saved
         # need to also save the .gitattributes file itself
         # TODO: .gitignore too? it's not used a lot with the hub
-        if _is_url_like(repo):
+        if is_url_like(repo):
             remote_attributes = StoragePath(repo) / ".gitattributes"
             attributes_path = str(remote_attributes) if remote_attributes.exists() else None
         elif os.path.exists(repo):
@@ -913,7 +876,7 @@ class HfCheckpointIO(Generic[LevConfig]):
                 DEFAULT_COMPLETE_MARKER,
             ]
         )
-        if _is_url_like(repo):
+        if is_url_like(repo):
             reference_root = StoragePath(repo)
             walked_root = None
             for directory, _, filenames in reference_root.walk():
@@ -966,7 +929,7 @@ class HfCheckpointIO(Generic[LevConfig]):
 
         save_reference_code_flag = self._resolve_save_reference_code(save_reference_code)
 
-        if not _is_url_like(path):
+        if not is_url_like(path):
             os.makedirs(path, exist_ok=True)
 
         hf_repo_ref: Optional[RepoRef] = None
@@ -1380,7 +1343,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
     def _read_reference_file(self, filename: str) -> bytes | None:
         """Return ``filename`` from the pinned reference checkpoint, or ``None`` when the checkpoint lacks it."""
         repo, revision = self._get_ref(self.reference_checkpoint)
-        if _is_url_like(repo) or os.path.isdir(repo):
+        if is_url_like(repo) or os.path.isdir(repo):
             try:
                 return (StoragePath(repo) / filename).read_bytes()
             except FileNotFoundError:
@@ -1395,7 +1358,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
     def _reference_vocab(self) -> dict[str, int] | None:
         """Load the reference vocabulary, including tokens from tokenizer metadata."""
         repo, revision = self._get_ref(self.reference_checkpoint)
-        if _is_url_like(repo):
+        if is_url_like(repo):
             root = StoragePath(repo)
             with tempfile.TemporaryDirectory() as directory:
                 if not fetch_file_atomic(
@@ -1632,10 +1595,6 @@ def _load_pretrained_model(converter, initialize, ref, axis_mapping, dtype, *, t
     return restore(state_dict)
 
 
-def _is_url_like(path):
-    return urllib.parse.urlparse(path).scheme != ""
-
-
 def save_hf_checkpoint_callback(
     base_path,
     converter: HfLmCheckpointConverter,
@@ -1685,85 +1644,15 @@ def save_hf_checkpoint_callback(
     return cb
 
 
-T = TypeVar("T")
-
-
-def _hf_hub_retry(fn: Callable[[], T], *, action: str, max_attempts: int = 8, max_sleep_seconds: float = 60.0) -> T:
-    """Retry HuggingFace Hub operations that fail transiently (e.g. 5xx/429/timeouts).
-
-    Args:
-        fn: Callable to execute.
-        action: Human-readable description of what we're doing (used for logs).
-        max_attempts: Maximum number of attempts.
-        max_sleep_seconds: Maximum sleep between retries.
-    """
-    for attempt in range(1, max_attempts + 1):
-        try:
-            return fn()
-        except Exception as exc:
-            if attempt >= max_attempts or not _is_retryable_hf_exception(exc):
-                raise
-
-            base_sleep_seconds = min(max_sleep_seconds, 2.0**attempt)
-            sleep_seconds = base_sleep_seconds * (0.5 + random.random())  # [0.5, 1.5) jitter
-            logger.warning(
-                "HuggingFace Hub request failed while trying to %s. Retrying in %.1fs (%d/%d). Error: %s",
-                action,
-                sleep_seconds,
-                attempt,
-                max_attempts,
-                exc,
-            )
-            time.sleep(sleep_seconds)
-
-    raise RuntimeError(f"Unreachable: failed to {action} after {max_attempts} attempts.")
-
-
-def _is_retryable_hf_exception(exc: Exception) -> bool:
-    if isinstance(exc, HfHubHTTPError):
-        status_code = getattr(getattr(exc, "response", None), "status_code", None)
-        return status_code in {408, 429} or (status_code is not None and 500 <= status_code < 600)
-
-    return isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
-
-
-def load_tokenizer(model_name_or_path, revision=None, local_cache_dir=None, trust_remote_code=True) -> HfTokenizer:
-    """Load a tokenizer from Hugging Face or an fsspec path."""
-    with _patch_hf_hub_download():
-        tokenizer_config = _hf_hub_retry(
-            lambda: get_tokenizer_config(model_name_or_path, revision=revision, cache_dir=local_cache_dir),
-            action=f"read tokenizer config for {model_name_or_path!r}",
-        )
-        # AutoTokenizer parses the model config first, which can fail for models with a usable generic tokenizer.
-        tokenizer_class = (
-            TokenizersBackend
-            if tokenizer_config.get("tokenizer_class") == _TRANSFORMERS_V5_FAST_TOKENIZER_CLASS
-            and "auto_map" not in tokenizer_config
-            else AutoTokenizer
-        )
-        return cast(
-            HfTokenizer,
-            _hf_hub_retry(
-                lambda: tokenizer_class.from_pretrained(
-                    model_name_or_path,
-                    revision=revision,
-                    cache_dir=local_cache_dir,
-                    trust_remote_code=trust_remote_code,
-                ),
-                action=f"load tokenizer {model_name_or_path!r}",
-            ),
-        )
-
-
 def load_processor(
     model_name_or_path, revision=None, local_cache_dir=None, trust_remote_code=True
 ) -> "ProcessorMixin":
     """Like AutoProcessor.from_pretrained, but works with gs:// paths or anything on fsspec"""
-    with _patch_hf_hub_download():
+    with patch_hf_hub_download():
         # AutoProcessor.from_pretrained is stubbed with a broad union return; the runtime value is a ProcessorMixin.
         return cast(
             "ProcessorMixin",
-            _hf_hub_retry(
+            hf_hub_retry(
                 lambda: AutoProcessor.from_pretrained(
                     model_name_or_path,
                     revision=revision,
@@ -1915,77 +1804,3 @@ def _shard_best_effort(array_or_slice, dtype) -> jax.Array:
         return arr
 
     return jax.make_array_from_callback(tuple(shape), sharding, get_slice)
-
-
-@contextlib.contextmanager
-def _patch_hf_hub_download():
-    """
-    Temporarily monkeypatch `hf_hub_download` to handle fsspec URLs, ensuring the temporary directory
-    persists for the lifetime of the context manager.
-    """
-    original_hf_hub_download = transformers.utils.hub.hf_hub_download
-
-    # Create a temporary directory that persists through the context manager
-    with tempfile.TemporaryDirectory() as tmpdir:
-
-        def custom_hf_hub_download(*args, **kwargs):
-            """
-            Custom implementation of hf_hub_download to handle fsspec URLs.
-            """
-            repo_id = kwargs.get("repo_id", args[0] if len(args) > 0 else None)
-            filename = kwargs.get("filename", args[1] if len(args) > 1 else None)
-            cache_dir = kwargs.get("cache_dir", tmpdir)
-            repo_type = kwargs.get("repo_type")
-            revision = kwargs.get("revision")
-            if repo_type is None:
-                repo_type = "model"
-
-            if revision is None:
-                revision = "main"
-
-            if repo_id and filename and _is_url_like(repo_id):
-                remote_path = StoragePath(repo_id) / filename
-                local_path = os.path.join(
-                    cache_dir, repo_folder_name(repo_id=repo_id, repo_type=repo_type), "snapshots", revision, filename
-                )
-                os.makedirs(os.path.dirname(local_path), exist_ok=True)
-
-                if not fetch_file_atomic(str(remote_path), local_path):
-                    raise EntryNotFoundError(f"File {remote_path} not found")
-                return local_path
-
-            # Fallback to the original implementation
-            return original_hf_hub_download(*args, **kwargs)
-
-        # Monkeypatch hf_hub_download
-        transformers.utils.hub.hf_hub_download = custom_hf_hub_download
-
-        # we also need to monkeypatch huggingface_hub/utils/_validators.py:106 validate_repo_id
-        # to allow fsspec paths
-        original_validate_repo_id = huggingface_hub.utils._validators.validate_repo_id
-
-        def custom_validate_repo_id(repo_id):
-            if _is_url_like(repo_id):
-                return
-            return original_validate_repo_id(repo_id)
-
-        huggingface_hub.utils._validators.validate_repo_id = custom_validate_repo_id
-
-        # transformers calls  model_info in _patch_mistral_regex to check if model is a base Mistral model
-        original_model_info = huggingface_hub.hf_api.model_info
-
-        def custom_model_info(repo_id, *args, **kwargs) -> ModelInfo:
-            if _is_url_like(repo_id):
-                # `tags=None` makes is_base_mistral return False, skipping the problematic code path
-                return ModelInfo(id="monkeypatched", tags=None)
-            return original_model_info(repo_id, *args, **kwargs)
-
-        huggingface_hub.hf_api.model_info = custom_model_info
-
-        try:
-            yield custom_hf_hub_download
-        finally:
-            # Restore the original implementation
-            transformers.utils.hub.hf_hub_download = original_hf_hub_download
-            huggingface_hub.utils._validators.validate_repo_id = original_validate_repo_id
-            huggingface_hub.hf_api.model_info = original_model_info

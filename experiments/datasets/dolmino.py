@@ -15,7 +15,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # Dolmino revision bb54cab downloaded to this fixed path (allenai/dolmino-mix-1124).
 _DOLMINO_BASE = "raw/dolmino-mix-1124-157960/bb54cab/data"

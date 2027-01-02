@@ -25,7 +25,7 @@ path CUDA vLLM is provisioned in an isolated ``uv`` tool env — stock PyPI vLLM
 or Marin's vLLM fork with ``--vllm-source marin-fork`` (needed for Marin-custom architectures like
 grug_moe); on the vLLM TPU path, vLLM always runs from an isolated ``uv`` tool env holding Marin's
 forked TPU vLLM, so the worker venv only needs the ``tpu`` extra for the serving glue's JAX/libtpu.
-The Levanter backend needs no vLLM at all: it serves from the worker venv's JAX.
+Levanter workers install the accelerator extra and the ``serve`` extra to run inference in-process.
 
 ``--cluster`` selects the controller to submit to; ``--target-cluster`` federates the job to a
 named peer. The slice's tensor-parallel size and (for clamped-RoPE models) max sequence length are
@@ -102,10 +102,8 @@ from marin.inference.vllm_release import load_vllm_gpu_release
 # subprocess; CUDA vLLM is provisioned in an isolated uv-tool env (not the workspace
 # lock), so the worker venv needs no accelerator extra at all — base Marin suffices.
 _GPU_WORKER_EXTRAS: tuple[str, ...] = ()
-# Levanter serves in-process, so the worker venv needs the accelerator's JAX and nothing else:
-# marin-core already depends on marin-levanter[serve] for the FastAPI/uvicorn surface.
-_LEVANTER_TPU_EXTRAS = ("tpu",)
-_LEVANTER_GPU_EXTRAS = ("gpu",)
+_LEVANTER_TPU_EXTRAS = ("tpu", "serve")
+_LEVANTER_GPU_EXTRAS = ("gpu", "serve")
 _ENDPOINT_READY_POLL_SECONDS = 5.0
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
@@ -192,10 +190,9 @@ def _resolve_serving_plan(
     """Pick the backend, the slice's device, and the extras the worker venv needs to run it.
 
     ``vllm`` and ``levanter`` arrive carrying the knobs the user set; what is decided here is which
-    of them serves, and where its runtime comes from. Levanter computes in the worker venv, so that
-    venv carries the accelerator's JAX and nothing else; vLLM runs as a subprocess, either from the
-    vllm on the worker's PATH (a GPU task image) or from an isolated uv-tool env (the TPU forks or
-    the CUDA fork/upstream release).
+    of them serves, and where its runtime comes from. Levanter runs in the worker environment.
+    vLLM runs as a subprocess from the worker's PATH (a GPU task image) or an isolated uv tool
+    environment (the TPU forks or the CUDA fork/upstream release).
     """
     if vllm_source is VllmSource.MARIN_FORK and (gpu is None or backend != "vllm"):
         raise click.ClickException("--vllm-source marin-fork requires --gpu with the vLLM backend.")

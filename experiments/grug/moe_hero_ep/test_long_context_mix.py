@@ -7,7 +7,6 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-import haliax as hax
 import jax
 import numpy as np
 import pytest
@@ -153,7 +152,7 @@ def test_statistics_weight_bucket_sampling_and_preserve_cell_share(fake_store, s
 
 def test_virtual_buckets_contain_each_source_token_once(fake_store):
     data = fake_store.data_config()
-    sources = data.train_sets(hax.Axis("position", SEQ_LEN), key=jax.random.PRNGKey(0))
+    sources = data.train_sets(SEQ_LEN, key=jax.random.PRNGKey(0))
     assert set(sources) == {"c01q0/short", "c01q0/long", "c02q3/short"}
     for (cell, partition), first_id in FIRST_ID.items():
         bucket = sources[f"{cell}/{'long' if partition == 'gt_64k' else 'short'}"].as_sync_dataset()
@@ -161,7 +160,7 @@ def test_virtual_buckets_contain_each_source_token_once(fake_store):
         actual = np.concatenate([np.asarray(example.tokens) for example in examples])
         expected = np.arange(first_id, first_id + TOKENS[cell][partition == "gt_64k"])
         np.testing.assert_array_equal(np.sort(actual), expected)
-    assert data.validation_sets(hax.Axis("position", SEQ_LEN)) == {}
+    assert data.validation_sets(SEQ_LEN) == {}
 
 
 def test_read_length_tokens(fake_store):

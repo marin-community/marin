@@ -43,7 +43,7 @@ from experiments.grug.moe_hero_fsdp.train import (
     run_grug,
     run_grug_ablation_sweep,
 )
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 DEFAULT_HERO_STEPS = 25
 DEFAULT_WANDB_PROJECT = "marin_moe"

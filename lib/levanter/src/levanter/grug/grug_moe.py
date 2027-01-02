@@ -15,6 +15,7 @@ Implementation overview:
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from typing import cast
 
@@ -403,7 +404,8 @@ class MoEExpertMlp(eqx.Module):
     """Expert MLP weights for routed MoE calls."""
 
     w_gate: jax.Array
-    w_up: jax.Array
+    """Gate projection, followed by the up projection when packed."""
+    w_up: jax.Array | None
     w_down: jax.Array
     implementation: MoeImplementation = eqx.field(static=True)
     activation: MoeActivation = eqx.field(static=True)
@@ -455,6 +457,26 @@ class MoEExpertMlp(eqx.Module):
             overflow_rounds=overflow_rounds,
         )
 
+    @property
+    def w_gate_up(self) -> tuple[jax.Array, jax.Array] | jax.Array:
+        """Expose the kernel layout while keeping native checkpoint paths for w_gate and w_up."""
+        return self.w_gate if self.w_up is None else (self.w_gate, self.w_up)
+
+    def with_packed_gate_up(self) -> "MoEExpertMlp":
+        """Store both projections in the layout consumed by grouped experts."""
+        gate_up = self.w_gate_up
+        if not isinstance(gate_up, tuple):
+            return self
+        return replace(self, w_gate=jnp.concatenate(gate_up, axis=-1), w_up=None)
+
+    def split_gate_up(self) -> tuple[jax.Array, jax.Array]:
+        """Return the separate gate and up weights, in that order."""
+        gate_up = self.w_gate_up
+        if isinstance(gate_up, tuple):
+            return gate_up
+        gate, up = jnp.split(gate_up, 2, axis=-1)
+        return gate, up
+
     @named_call
     def __call__(
         self,
@@ -470,7 +492,7 @@ class MoEExpertMlp(eqx.Module):
             x,
             selected_experts,
             combine_weights,
-            (self.w_gate, self.w_up),
+            self.w_gate_up,
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,
