@@ -234,6 +234,24 @@ class LicenseReceipt(BaseModel):
         return LicenseClass.UNKNOWN
 
 
+class LicenseBanException(BaseModel):
+    """Provenance for a source-scoped ban reversal at one upstream pin and use.
+
+    This record does not change the shared license classifier. Callers must still
+    obtain a passing license check after resolving the applicable registry ban.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    upstream_revision: str = Field(min_length=1)
+    use: str = Field(min_length=1)
+    receipt_sha256: str = Field(min_length=1)
+    rationale: str = Field(min_length=1)
+    evidence_urls: list[str] = Field(min_length=1)
+    decided_at: str = Field(min_length=1)
+    decision_by: str = Field(min_length=1)
+
+
 class LicenseBan(BaseModel):
     """A source-wide user decision; lifting it requires a new recorded permissive grant."""
 
@@ -249,6 +267,7 @@ class LicenseBan(BaseModel):
     decided_at: str = Field(min_length=1)
     decision_by: str = Field(min_length=1)
     issue_url: str
+    exception: LicenseBanException | None = None
 
     @field_validator("issue_url")
     @classmethod
