@@ -10,10 +10,8 @@ from typing import TypeVar, cast
 
 from draccus.utils import DataclassInstance
 from fray.types import CpuConfig, ResourceConfig, TpuConfig
-from levanter.adaptor import NoAdaptorConfig
 from levanter.infra import cli_helpers
-from levanter.main.train_dpo import TrainDpoConfig
-from levanter.main.train_lm import TrainLmConfig
+from levanter.main.train_native_lm import TrainNativeLmConfig, train_native_lm
 from rigging.filesystem.cluster_config import check_gcs_paths_same_region
 from rigging.filesystem.storage_path import prefix_join
 
@@ -27,34 +25,38 @@ from marin.training.training import (
 
 logger = logging.getLogger(__name__)
 
-TrainConfigT = TypeVar("TrainConfigT")
+TrainConfigT = TypeVar("TrainConfigT", bound=DataclassInstance)
 
 
 def apply_output_path(train_config: TrainConfigT, output_path: str) -> TrainConfigT:
     """Set every run-scoped path on ``train_config`` from ``output_path``.
 
-    Points the checkpointer at ``output_path``, sets ``hf_save_path`` to ``<output_path>/hf``, and applies
-    Marin's generation defaults when LM or DPO callers did not provide their own.
+    All runs save Levanter checkpoints under ``output_path``. Named LM and DPO runs
+    also export to ``<output_path>/hf`` with Marin's generation defaults unless overridden.
     Adapter LM/DPO exports PEFT rather than a merged HF model, so for those the merged ``hf_save_path``
     is cleared and ``peft_save_path`` takes the HF location.
     """
     load_checkpoint_path = train_config.trainer.load_checkpoint_path
     if load_checkpoint_path is None:
         load_checkpoint_path = checkpoint_resume_paths(output_path)
-    config = replace(  # type: ignore[bad-specialization]
+    config = replace(
         train_config,
         trainer=replace(
             train_config.trainer,
             checkpointer=resolve_checkpointer_output_path(train_config.trainer.checkpointer, output_path),
             load_checkpoint_path=load_checkpoint_path,
         ),
-        hf_save_path=prefix_join(output_path, DEFAULT_HF_CHECKPOINTS_PATH),
     )
+    if isinstance(config, TrainNativeLmConfig):
+        return config
 
-    if isinstance(config, (TrainDpoConfig, TrainLmConfig)) and config.hf_generation_config_defaults is None:
+    from levanter.adaptor import NoAdaptorConfig  # noqa: PLC0415 - named LM and DPO export
+
+    config = replace(config, hf_save_path=prefix_join(output_path, DEFAULT_HF_CHECKPOINTS_PATH))
+    if config.hf_generation_config_defaults is None:
         config = replace(config, hf_generation_config_defaults=dict(MARIN_GENERATION_CONFIG_DEFAULTS))
 
-    if isinstance(config, (TrainDpoConfig, TrainLmConfig)) and not isinstance(config.adapter, NoAdaptorConfig):
+    if not isinstance(config.adapter, NoAdaptorConfig):
         peft_save_path = config.peft_save_path
         if peft_save_path is None and config.hf_save_steps is not None:
             peft_save_path = config.hf_save_path
@@ -80,7 +82,7 @@ def _resolve_run_id(
     if not run_id:
         run_id = cli_helpers.default_run_id()
         logger.warning("Run ID not set. Using default: %s", run_id)
-    updated = replace(train_config, trainer=replace(train_config.trainer, id=run_id))  # type: ignore[bad-specialization]
+    updated = replace(train_config, trainer=replace(train_config.trainer, id=run_id))
     return updated, run_id
 
 
@@ -89,7 +91,7 @@ def _maybe_override_auto_build_caches(config: TrainConfigT, auto_build: bool) ->
     if data.auto_build_caches != auto_build:
         logger.info("Overriding auto_build_caches to %s", auto_build)
         data = dataclasses.replace(cast(DataclassInstance, data), auto_build_caches=auto_build)
-        config = cast(TrainConfigT, replace(cast(DataclassInstance, config), data=data))
+        config = replace(config, data=data)
     return config
 
 
@@ -102,7 +104,7 @@ def _prepare_training_run(
     environment dict that callers should merge into ``os.environ`` before
     invoking the Levanter main.
     """
-    train_config = config.train_config
+    train_config = cast(DataclassInstance, config.train_config)
     if config.output_path is not None:
         logger.info(f"Using output path: {config.output_path}")
         train_config = apply_output_path(train_config, config.output_path)
@@ -122,7 +124,7 @@ def _prepare_training_run(
     # disable accelerator requirement when running without GPU/TPU resources
     if config.resources.device.kind == "cpu":
         trainer = replace(train_config.trainer, require_accelerator=False)
-        train_config = replace(cast(DataclassInstance, train_config), trainer=trainer)
+        train_config = replace(train_config, trainer=trainer)
 
     if not isinstance(config.resources.device, CpuConfig):
         doublecheck_paths(config)
@@ -156,6 +158,11 @@ def run_levanter_train_lm(config: TrainLmOnPodConfig):
     """
     config, train_config, env = _prepare_training_run(config)
 
+    _apply_env_to_process(env)
+    if isinstance(train_config, TrainNativeLmConfig):
+        train_native_lm(train_config)
+        return
+
     model_config = train_config.model
     logger.info(
         "Model config: type=%s seq_len=%d hidden=%d batch=%s device=%s",
@@ -166,7 +173,6 @@ def run_levanter_train_lm(config: TrainLmOnPodConfig):
         config.resources.device,
     )
 
-    _apply_env_to_process(env)
     importlib.import_module("levanter.main.train_lm").main(train_config)
 
 

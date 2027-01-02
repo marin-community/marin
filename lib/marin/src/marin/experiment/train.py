@@ -22,20 +22,18 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Protocol
 
 import jmp
 from fray.types import GpuConfig, JobTags, ResourceConfig
-from haliax.partitioning import ResourceAxis
 from iris.cluster.types import JobCategory
-from levanter.adaptor import NoAdaptorConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.eval_harness import LmEvalHarnessConfig
-from levanter.main.train_lm import TrainLmConfig
-from levanter.models.lm_model import LmConfig
+from levanter.main.train_native_lm import TrainNativeLmConfig
+from levanter.models.llama_native import NativeLlamaConfig
 from levanter.optim.config import OptimizerConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
-from levanter.utils.mesh import MeshConfig
+from levanter.utils.mesh import DEFAULT_DP_AXES, MeshConfig
 from rigging.timing import Duration
 
 from marin.evaluation.evaluation_config import EvalTaskConfig, convert_to_levanter_task_config
@@ -54,14 +52,14 @@ from marin.training.training import LevanterCheckpoint, TrainLmOnPodConfig
 # deliberate experiment, but it is the same across essentially every marin LM run.
 MARIN_PRECISION = "p=f32,c=bfloat16"
 
-# The marin token axis maps onto the data-parallel mesh. This is hardware plumbing, not
-# an experiment choice: it says nothing about what is computed, only how the sequence
-# axis is laid out across the pod.
-_TOKEN_AXES = (ResourceAxis.REPLICA_DCN, ResourceAxis.REPLICA, ResourceAxis.DATA)
-
 # Rolling resumption checkpoint cadence. Operational (it governs recovery, not the
 # trained model), so it is not an experiment knob.
 _RESUMPTION_INTERVAL = timedelta(minutes=10)
+
+
+class LanguageModelConfig(Protocol):
+    @property
+    def max_seq_len(self) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -80,7 +78,7 @@ def _marin_mesh(tensor_parallel_size: int) -> MeshConfig:
     """
     return MeshConfig(
         axes={"replica": 1, "data": -1, "model": tensor_parallel_size},
-        compute_mapping={"token": _TOKEN_AXES, "token_repeat": _TOKEN_AXES},
+        compute_mapping={"token": DEFAULT_DP_AXES, "token_repeat": DEFAULT_DP_AXES},
     )
 
 
@@ -106,7 +104,7 @@ def train_job(pod_config: TrainLmOnPodConfig, *, timeout: Duration | None = None
 def train_lm(
     *,
     name: str,
-    model: LmConfig,
+    model: LanguageModelConfig,
     optimizer: OptimizerConfig,
     datasets: Mapping[ArtifactStep[TokenizedCache], float],
     batch_size: int,
@@ -160,6 +158,8 @@ def train_lm(
     the per-user namespacing), so a driver can set it once for the whole run via
     :mod:`marin.experiment.cli`.
     """
+    if not 0 < seq_len <= model.max_seq_len:
+        raise ValueError(f"Training length {seq_len} outside model context [1, {model.max_seq_len}]")
     version = resolve_version(name, version)
     if (num_train_steps is None) == (num_train_epochs is None):
         raise ValueError("Exactly one of num_train_steps or num_train_epochs must be set.")
@@ -172,9 +172,8 @@ def train_lm(
                 f"{len(datasets)}. Pass num_train_steps directly for a mixture."
             )
 
-    harness = (
-        LmEvalHarnessConfig(task_spec=convert_to_levanter_task_config(list(evals.tasks))) if evals is not None else None
-    )
+    if isinstance(model, NativeLlamaConfig) and evals is not None:
+        raise ValueError("Native Llama supports tagged validation only. Set evals=None and use validation.")
     all_deps = (*datasets, *validation, *((init_from,) if init_from is not None else ()))
 
     def resolve_num_train_steps(ctx: StepContext) -> int:
@@ -198,37 +197,61 @@ def train_lm(
         init_path = (
             LevanterCheckpoint(path=ctx.artifact_path(init_from)).checkpoint_dir if init_from is not None else None
         )
-        inner = TrainLmConfig(
-            data=mixture(ctx, datasets, validation=validation),
-            trainer=TrainerConfig(
-                id=run_id,
-                tracker=WandbConfig(
-                    project=wandb_project,
-                    name=run_id,
-                    tags=[*tags],
-                    group=wandb_group,
-                    # Mirror metrics next to the run's output so they outlive the job.
-                    replicate_path=ctx.output_path,
-                ),
-                mp=jmp.get_policy(mp),
-                train_batch_size=batch_size,
-                per_device_parallelism=-1,
-                num_train_steps=resolve_num_train_steps(ctx),
-                steps_per_eval=steps_per_eval,
-                checkpointer=CheckpointerConfig(save_interval=_RESUMPTION_INTERVAL, keep=[]),
-                mesh=_marin_mesh(tensor_parallel_size),
-                per_device_eval_parallelism=-1,
-                allow_nondivisible_batch_size=True,
+        data = mixture(ctx, datasets, validation=validation)
+        trainer = TrainerConfig(
+            use_explicit_mesh_axes=isinstance(model, NativeLlamaConfig),
+            id=run_id,
+            tracker=WandbConfig(
+                project=wandb_project,
+                name=run_id,
+                tags=[*tags],
+                group=wandb_group,
+                # Mirror metrics next to the run's output so they outlive the job.
+                replicate_path=ctx.output_path,
             ),
-            model=model,
-            optimizer=optimizer,
-            z_loss_weight=z_loss_weight,
-            train_seq_len=seq_len,
-            initialize_from_checkpoint_path=init_path,
-            eval_harness=harness,
-            eval_harness_steps=evals.every if evals is not None else None,
-            adapter=NoAdaptorConfig(),
+            mp=jmp.get_policy(mp),
+            train_batch_size=batch_size,
+            per_device_parallelism=-1,
+            num_train_steps=resolve_num_train_steps(ctx),
+            steps_per_eval=steps_per_eval,
+            checkpointer=CheckpointerConfig(save_interval=_RESUMPTION_INTERVAL, keep=[]),
+            mesh=_marin_mesh(tensor_parallel_size),
+            per_device_eval_parallelism=-1,
+            allow_nondivisible_batch_size=True,
         )
+        if isinstance(model, NativeLlamaConfig):
+            inner = TrainNativeLmConfig(
+                data=data,
+                trainer=trainer,
+                model=model,
+                optimizer=optimizer,
+                z_loss_weight=z_loss_weight,
+                train_seq_len=seq_len,
+                initialize_from_checkpoint_path=init_path,
+            )
+        else:
+            from levanter.eval_harness import LmEvalHarnessConfig  # noqa: PLC0415 - optional named training
+            from levanter.main.train_lm import TrainLmConfig  # noqa: PLC0415
+            from levanter.models.lm_model import LmConfig  # noqa: PLC0415
+
+            if not isinstance(model, LmConfig):
+                raise TypeError(f"Unsupported language model config: {type(model).__name__}")
+            harness = (
+                LmEvalHarnessConfig(task_spec=convert_to_levanter_task_config(list(evals.tasks)))
+                if evals is not None
+                else None
+            )
+            inner = TrainLmConfig(
+                data=data,
+                trainer=trainer,
+                model=model,
+                optimizer=optimizer,
+                z_loss_weight=z_loss_weight,
+                train_seq_len=seq_len,
+                initialize_from_checkpoint_path=init_path,
+                eval_harness=harness,
+                eval_harness_steps=evals.every if evals is not None else None,
+            )
         return TrainLmOnPodConfig(
             train_config=inner,
             resources=ctx.runtime_arg("train_resources"),

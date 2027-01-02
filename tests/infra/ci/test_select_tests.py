@@ -464,10 +464,17 @@ def test_loom_workflow_change_runs_the_iac_suite(tmp_path: Path, path: str) -> N
     assert scopes_in(select_matrix([path], tmp_path)) == {"iac"}
 
 
-def test_native_llama_script_change_selects_levanter(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "script,scope",
+    [
+        ("lib/levanter/scripts/check_native_llama.py", "levanter"),
+        ("lib/marin/scripts/check_native_training.py", "marin"),
+    ],
+)
+def test_native_llama_script_change_selects_owning_suite(tmp_path: Path, script: str, scope: str) -> None:
+    write(tmp_path, "tests/test_training.py", "def test_training(): pass\n")
     write(tmp_path, "lib/levanter/tests/test_native_llama_core.py", "def test_forward(): pass\n")
-    matrix = select_matrix(["lib/levanter/scripts/check_native_llama.py"], tmp_path)
-    assert scopes_in(matrix) == {"levanter"}
+    assert scopes_in(select_matrix([script], tmp_path)) == {scope}
 
 
 def test_every_github_file_read_by_loom_tests_selects_the_iac_suite() -> None:

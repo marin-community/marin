@@ -17,7 +17,7 @@ from haliax.jax_utils import maybe_rng_split
 from haliax.nn.scan import ScanCheckpointPolicy as NamedScanCheckpointPolicy
 from haliax.partitioning import round_axis_for_partitioning
 from haliax.state_dict import ModuleWithStateDictSerialization
-from jax.sharding import AbstractMesh, AxisType, Mesh, PartitionSpec as P, get_abstract_mesh, reshard
+from jax.sharding import AbstractMesh, Mesh, PartitionSpec as P, get_abstract_mesh, reshard
 from jaxtyping import PRNGKeyArray
 from transformers import PreTrainedTokenizerBase
 from transformers import PretrainedConfig as HfConfig
@@ -38,63 +38,22 @@ from levanter.layers.rotary import (
 )
 from levanter.models.llama import LlamaConfig
 from levanter.sharding import partition_spec_of
-from levanter.models.llama_native import NativeLlamaConfig, NativeLlamaModel, NativeLlamaSharding
+from levanter.models.llama_native import (
+    NATIVE_LLAMA_MODEL_TYPE,
+    NativeLlamaConfig,
+    NativeLlamaModel,
+    NativeLlamaSharding,
+)
 from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
 from levanter.tokenizers import MarinTokenizer
-from levanter.utils.activation import ActivationFunctionEnum
-from levanter.utils.mesh import DEFAULT_DP_AXES
 
 
-_LEVANTER_MODEL_METADATA_KEY = "levanter_model"
-_NATIVE_CHECKPOINT_VERSION = 1
-_NATIVE_MODEL_TYPE = "llama_native"
 _FSDP_AXIS = "data"
 _TENSOR_PARALLEL_AXIS = "model"
 _REFERENCE_ATTENTION: Final = "reference"
 
 
-def _native_llama_sharding(mesh: AbstractMesh) -> NativeLlamaSharding:
-    return NativeLlamaSharding(
-        batch_axes=tuple(axis for axis in DEFAULT_DP_AXES if axis in mesh.shape),
-        fsdp_axis=_FSDP_AXIS if _FSDP_AXIS in mesh.shape else None,
-        model_axis=_TENSOR_PARALLEL_AXIS if _TENSOR_PARALLEL_AXIS in mesh.shape else None,
-    )
-
-
-def _checkpoint_architecture(config: NativeLlamaConfig) -> dict[str, Any]:
-    _, rope_scaling = config.rope.to_hf_config()
-    architecture: dict[str, Any] = {
-        "hidden_dim": config.hidden_dim,
-        "intermediate_dim": config.intermediate_dim,
-        "num_layers": config.num_layers,
-        "num_heads": config.num_heads,
-        "num_kv_heads": config.num_kv_heads,
-        "head_dim": config.actual_head_dim,
-        "layer_norm_epsilon": float(config.layer_norm_epsilon),
-        "tie_word_embeddings": config.tie_word_embeddings,
-        "use_bias": config.use_bias,
-        "use_layer_norm_weight": config.use_layer_norm_weight,
-        "input_embedding_norm": config.input_embedding_norm,
-        "hybrid_norm": config.hybrid_norm,
-        "use_qk_norm": config.use_qk_norm,
-        "upcast_attn": config.upcast_attn,
-        "rope_theta": float(config.rope.theta),
-        "rope_factor": float((rope_scaling or {}).get("factor", 1.0)),
-    }
-    # SiLU/default-linear metadata is already a checkpoint wire contract.
-    # Other activations and scaled RoPE add their semantic fields without
-    # changing that existing shape.
-    if config.activation_function is not ActivationFunctionEnum.silu:
-        architecture["activation_function"] = config.activation_function.value
-    if not isinstance(config.rope, DefaultRotaryEmbeddingsConfig):
-        architecture["rope_type"] = "llama3" if isinstance(config.rope, Llama3RotaryEmbeddingsConfig) else "yarn"
-        architecture.update(
-            {name: value for name, value in dataclasses.asdict(config.rope).items() if name not in {"theta", "factor"}}
-        )
-    return architecture
-
-
-@LmConfig.register_subclass(_NATIVE_MODEL_TYPE)
+@LmConfig.register_subclass(NATIVE_LLAMA_MODEL_TYPE)
 @dataclass(frozen=True)
 class NativeLlamaLmConfig(LlamaConfig):
     """Llama training configuration with raw-array parameters and explicit placement.
@@ -132,7 +91,7 @@ class NativeLlamaLmConfig(LlamaConfig):
 
     def vocab_axis_for_mesh(self, Vocab: Axis, placement: ModelPlacement) -> Axis:
         mesh = get_abstract_mesh()
-        sharding = _native_llama_sharding(mesh)
+        sharding = NativeLlamaSharding.from_mesh(mesh)
         batch = placement.batch_axes
         batch_axes = (batch,) if isinstance(batch, str) else batch or ()
         if tuple(axis for axis in batch_axes if mesh.shape[axis] > 1) != tuple(
@@ -307,61 +266,10 @@ class NativeLlamaLmConfig(LlamaConfig):
     def validate_sharding(
         self, sharding: NativeLlamaSharding, mesh: Mesh | AbstractMesh, vocab_size: int | None = None
     ) -> None:
-        """Validate a native model's dimensions against the explicit mesh shape."""
-        if mesh.empty or any(axis_type != AxisType.Explicit for axis_type in mesh.axis_types):
-            raise ValueError("llama_native requires an active mesh with explicit axis types")
-        for axis in (*sharding.batch_axes, sharding.fsdp_axis, sharding.model_axis):
-            if axis is not None and axis not in mesh.shape:
-                raise ValueError(f"llama_native placement axis {axis} is missing from the mesh")
-        if sharding.fsdp_axis is not None and self.hidden_dim % mesh.shape[sharding.fsdp_axis]:
-            raise ValueError("llama_native hidden_dim must be divisible by the FSDP mesh size")
-        if sharding.model_axis is not None:
-            model_size = mesh.shape[sharding.model_axis]
-            if self.num_kv_heads % model_size:
-                raise ValueError("llama_native num_kv_heads must be divisible by the tensor-parallel mesh size")
-            if self.intermediate_dim % model_size:
-                raise ValueError("llama_native intermediate_dim must be divisible by the tensor-parallel mesh size")
-            if vocab_size is not None and vocab_size % model_size:
-                raise ValueError("llama_native source vocabulary must be divisible by the tensor-parallel mesh size")
+        self.native_config(vocab_size or 1).validate_sharding(sharding, mesh, vocab_size)
 
     def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:
-        """Validate native checkpoint semantics and recover its complete model vocabulary.
-
-        Checkpoints without model metadata retain the explicit-config initialization path.
-        """
-        if _LEVANTER_MODEL_METADATA_KEY not in metadata:
-            return None
-        identity = metadata[_LEVANTER_MODEL_METADATA_KEY]
-        if not isinstance(identity, dict) or set(identity) != {"version", "type", "vocab_size", "architecture"}:
-            raise ValueError("Malformed native checkpoint model metadata")
-        if (
-            type(identity["version"]) is not int
-            or identity["version"] != _NATIVE_CHECKPOINT_VERSION
-            or identity["type"] != _NATIVE_MODEL_TYPE
-        ):
-            raise ValueError("Unsupported checkpoint model metadata version or implementation")
-        vocab_size = identity["vocab_size"]
-        if type(vocab_size) is not int or vocab_size <= 0:
-            raise ValueError("Malformed native checkpoint vocabulary")
-        expected = _checkpoint_architecture(self.native_config(vocab_size))
-        actual = identity["architecture"]
-        if (
-            not isinstance(actual, dict)
-            or set(actual) != set(expected)
-            or any(
-                type(value) in (int, bool) and type(actual[name]) is not type(value)
-                for name, value in expected.items()
-            )
-            or any(
-                type(actual[name]) not in (int, float)
-                or (type(actual[name]) is float and not math.isfinite(actual[name]))
-                for name, value in expected.items()
-                if type(value) is float
-            )
-            or actual != expected
-        ):
-            raise ValueError("Native checkpoint architecture does not match the configured model semantics")
-        return vocab_size
+        return self.native_config(1).checkpoint_vocab_size(metadata)
 
     def native_config(self, vocab_size: int) -> NativeLlamaConfig:
         """Resolve tokenizer vocabulary and the supported architecture fields."""
@@ -402,15 +310,7 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         return Axis("vocab", self.native.config.vocab_size)
 
     def checkpoint_metadata(self) -> Mapping[str, Any]:
-        """Describe the actual stored model without source paths or runtime placement policy."""
-        return {
-            _LEVANTER_MODEL_METADATA_KEY: {
-                "version": _NATIVE_CHECKPOINT_VERSION,
-                "type": _NATIVE_MODEL_TYPE,
-                "vocab_size": self.Vocab.size,
-                "architecture": _checkpoint_architecture(self.native.config),
-            }
-        }
+        return self.native.config.checkpoint_metadata()
 
     @property
     def _batch_partition(self) -> tuple[str, ...] | None:
@@ -426,7 +326,7 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         key: PRNGKeyArray,
     ) -> "NativeLlamaLmHeadModel":
         mesh = get_abstract_mesh()
-        sharding = _native_llama_sharding(mesh)
+        sharding = NativeLlamaSharding.from_mesh(mesh)
         config.validate_sharding(sharding, mesh, Vocab.size)
         return cls(config.native_config(Vocab.size).build(key=key, sharding=sharding), config)
 
