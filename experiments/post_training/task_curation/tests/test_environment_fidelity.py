@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.environment import dockerfile_instr
 from experiments.post_training.task_curation.environment_fidelity import (
     PINNED_BASES,
     UnlowerableRecipe,
+    compile_package_environment,
     environment_unused,
     lower_environment,
     missing_environment,
@@ -138,3 +139,49 @@ def test_dockerfile_instructions_skip_heredoc_bodies():
     text = "FROM ubuntu:24.04\nRUN python3 - <<'PY'\nfrom pathlib import Path\nPY\nUSER root\n"
 
     assert dockerfile_instructions(text) == ["FROM", "RUN", "USER"]
+
+
+def test_dockerfile_instructions_keep_an_exec_form_heredoc_marker_in_the_argument():
+    text = (
+        "FROM ubuntu:24.04\n"
+        'RUN ["bash","-lc","python3 - <<\'PY\' > /tmp/env.sh\\\\nprint(1)\\\\nPY\\\\n"]\n'
+        "USER root\n"
+    )
+
+    instructions = dockerfile_instructions(text)
+
+    assert instructions == ["FROM", "RUN", "USER"]
+
+
+def test_overlay_drops_an_environment_a_step_declares_later(tmp_path):
+    # The machine runs the overlay with the environment's final variables; a RUN before the ENV that
+    # sets PIP_CONSTRAINT must not see it, exactly as the Docker build would not.
+    text = (
+        "FROM ubuntu:24.04\n"
+        "RUN python3 -m pip install cmake\n"
+        "RUN printf 'pytest<9\\n' > /etc/pip-constraint.txt\n"
+        "ENV PIP_CONSTRAINT=/etc/pip-constraint.txt\n"
+    )
+    (tmp_path / "Dockerfile").write_text(text, encoding="utf-8")
+
+    overlay = compile_package_environment(tmp_path, archive_name="fixtures.tar.gz", script_name="setup.sh")
+
+    lines = overlay.setup_script.splitlines()
+    assert "unset PIP_CONSTRAINT 2>/dev/null || true" in lines
+    assert lines.index("unset PIP_CONSTRAINT 2>/dev/null || true") < next(
+        index for index, line in enumerate(lines) if "pip install cmake" in line
+    )
+    assert "export PIP_CONSTRAINT=/etc/pip-constraint.txt" in lines
+
+
+def test_overlay_keeps_the_environment_its_own_script_needs(tmp_path):
+    # Unsetting PATH would break the script itself before it reaches the Dockerfile's own ENV PATH.
+    (tmp_path / "Dockerfile").write_text(
+        "FROM ubuntu:24.04\nENV PATH=/opt/tool/bin:$PATH\nENV LATE=1\nRUN echo hi\n", encoding="utf-8"
+    )
+
+    overlay = compile_package_environment(tmp_path, archive_name="fixtures.tar.gz", script_name="setup.sh")
+
+    unset = next(line for line in overlay.setup_script.splitlines() if line.startswith("unset "))
+    assert "PATH" not in unset.split()
+    assert "LATE" in unset.split()

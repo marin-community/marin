@@ -76,6 +76,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     validate_output_paths,
 )
+from taskcompendium.pipeline.inputs import BlobPublisher
 from taskcompendium.runtime.environment import task_shell
 
 INSTRUCTION = "instruction.md"
@@ -222,14 +223,20 @@ def _readiness(healthcheck: Healthcheck | None) -> ReadinessRequirement | None:
     )
 
 
-def _environment_files(config: HarborTaskConfig, directory: Path, sources: _PrimarySources) -> tuple[TaskResource, ...]:
+def _environment_files(
+    config: HarborTaskConfig,
+    directory: Path,
+    sources: _PrimarySources,
+    *,
+    blobs: BlobPublisher | None = None,
+) -> tuple[TaskResource, ...]:
     """Harbor copies ``environment/`` into the working directory of a prebuilt image without build inputs."""
     environment_dir = directory / ENVIRONMENT_DIR
     if not isinstance(sources.main, ImageSource) or sources.compose is not None:
         return ()
     if (environment_dir / DOCKERFILE).exists():
         return ()
-    files = directory_resources(environment_dir)
+    files = directory_resources(environment_dir, blobs=blobs)
     if not files:
         return ()
     workdir = config.environment.workdir
@@ -373,6 +380,7 @@ def lower_package(
     rule: GradingRule,
     image_digests: Mapping[str, str],
     job: JobSettings,
+    blobs: BlobPublisher | None = None,
 ) -> HarborTask:
     """Lower a package as ``job`` runs it; ``image_digests`` maps each :func:`image_references` entry to a digest.
 
@@ -398,11 +406,11 @@ def lower_package(
         source=source,
         resources=ResourceGroups(
             worker=(
-                *directory_resources(directory / SETUP_FILES_DIR, f"{SETUP_FILES_DIR}/"),
-                *_environment_files(config, directory, sources),
+                *directory_resources(directory / SETUP_FILES_DIR, f"{SETUP_FILES_DIR}/", blobs=blobs),
+                *_environment_files(config, directory, sources, blobs=blobs),
             ),
-            oracle=directory_resources(directory / SOLUTION_DIR, f"{SOLUTION_DIR}/"),
-            verifier=directory_resources(directory / TESTS_DIR),
+            oracle=directory_resources(directory / SOLUTION_DIR, f"{SOLUTION_DIR}/", blobs=blobs),
+            verifier=directory_resources(directory / TESTS_DIR, blobs=blobs),
         ),
         labels=_labels(config, directory),
     )

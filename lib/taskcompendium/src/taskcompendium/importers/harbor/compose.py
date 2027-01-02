@@ -14,6 +14,11 @@ Harbor's own are accepted and dropped: the ``${CONTEXT_DIR}`` build of ``environ
 ``${MAIN_IMAGE_NAME}`` tag, the idle command, the log-directory volumes, ``TEST_DIR=${TEST_DIR}``,
 ``deploy`` limits of ``${CPUS}`` and ``${MEMORY}``, which restate ``task.toml``'s resources, and
 the default network. ``network_mode: none`` denies the agent network access.
+
+A ``build`` mapping may omit ``context``; Compose then builds the Compose file's own directory, which
+is ``environment/``. A whole-value ``${NAME...}`` build argument is dropped with the other host
+templates: Harbor's build reads no host variables, so the Dockerfile's own ``ARG`` default applies. A
+literal build argument would change the image and is rejected.
 """
 
 import re
@@ -76,7 +81,8 @@ class ComposeHealthcheck(ComposeModel):
 
 
 class BuildRecipe(ComposeModel):
-    context: str
+    context: str = "."
+    """Compose builds the Compose file's own directory when a build mapping names no context."""
     dockerfile: str = DOCKERFILE
     args: dict[str, str] = Field(default_factory=dict)
 
@@ -162,6 +168,17 @@ def _environment(value: dict[str, str | int | float] | list[str]) -> dict[str, s
     return resolved
 
 
+def _build_recipe(build: str | BuildRecipe | None) -> BuildRecipe | None:
+    """A service's build inputs, without host-templated arguments the Dockerfile's defaults supply."""
+    if build is None:
+        return None
+    recipe = BuildRecipe(context=build) if isinstance(build, str) else build
+    literal = sorted(name for name, value in recipe.args.items() if _WHOLE_TEMPLATE.fullmatch(value) is None)
+    if literal:
+        raise UnsupportedHarborFeature(f"Compose build arguments {', '.join(literal)} set a literal value")
+    return BuildRecipe(context=recipe.context, dockerfile=recipe.dockerfile)
+
+
 def _readiness(healthcheck: ComposeHealthcheck | None) -> ReadinessRequirement | None:
     if healthcheck is None:
         return None
@@ -198,8 +215,8 @@ def _check_main(main: ComposeService, services: dict[str, ComposeService]) -> No
         raise UnsupportedHarborFeature("the main Compose service cannot override its process or publish endpoints")
     if main.image not in (None, HARBOR_MAIN_IMAGE):
         raise UnsupportedHarborFeature("the main Compose service image comes from task.toml or environment/Dockerfile")
-    builds = (*HARBOR_BUILD_CONTEXTS, *(BuildRecipe(context=context) for context in HARBOR_BUILD_CONTEXTS))
-    if main.build is not None and main.build not in builds:
+    build = _build_recipe(main.build)
+    if build is not None and (build.context not in HARBOR_BUILD_CONTEXTS or build.dockerfile != DOCKERFILE):
         raise UnsupportedHarborFeature("the main Compose service builds only environment/Dockerfile")
     if set(main.volumes) - HARBOR_LOG_VOLUMES:
         raise UnsupportedHarborFeature("Compose volumes other than Harbor's log-directory mounts")
@@ -262,13 +279,13 @@ def read_compose(environment_dir: Path) -> ComposeGroup | None:
 
 def sidecar_source(group: ComposeGroup, name: str) -> ContainerSource:
     service = group.sidecars[name]
-    if service.build is None:
+    recipe = _build_recipe(service.build)
+    if recipe is None:
         if service.image is None:
             raise UnsupportedHarborFeature(f"Compose service {name!r} declares neither an image nor a build")
         return ImageSource(service.image)
-    recipe = BuildRecipe(context=service.build) if isinstance(service.build, str) else service.build
-    if recipe.dockerfile != DOCKERFILE or recipe.args:
-        raise UnsupportedHarborFeature(f"Compose service {name!r} builds with a renamed Dockerfile or build args")
+    if recipe.dockerfile != DOCKERFILE:
+        raise UnsupportedHarborFeature(f"Compose service {name!r} builds with a renamed Dockerfile")
     root = group.environment_dir.resolve()
     context = (root / recipe.context).resolve()
     if not context.is_relative_to(root) or not (context / DOCKERFILE).is_file():

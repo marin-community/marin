@@ -9,11 +9,18 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import ObjectFile
 
 from taskcompendium.models import EnvironmentRequirements
 
 type StagedInputs = Mapping[str, StoragePath]
 """Staged auxiliary input roots by name."""
+
+
+class BlobPublisher(Protocol):
+    """Publishes lowered file bytes once and returns the object that references them."""
+
+    def publish(self, data: bytes) -> ObjectFile: ...
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,8 @@ class ConversionContext:
 
     inputs: StagedInputs
     grader_environment: EnvironmentRequirements | None
+    blobs: BlobPublisher | None = None
+    """Where a converter publishes a large fixture once instead of inlining it in every task row."""
 
 
 def required_grader_environment(context: ConversionContext) -> EnvironmentRequirements:

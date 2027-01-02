@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
+from rigging.filesystem.storage_path import StoragePath
 
 OCI_TAG = "image"
 
@@ -61,13 +62,41 @@ class InlineFile(BaseModel):
         return value
 
 
+class ObjectFile(BaseModel):
+    """File bytes stored once in object storage, addressed by their content hash.
+
+    A lowered row references a large fixture this way instead of carrying its base64, so one release
+    stores a shared toolchain archive once rather than once per task.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["object_file"] = "object_file"
+    uri: str = Field(min_length=1)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int | None = Field(default=None, ge=0, strict=True)
+
+
+def resource_bytes(source: InlineFile | ObjectFile) -> bytes:
+    """The bytes a resource source names, verifying an object's recorded content hash."""
+    if isinstance(source, InlineFile):
+        return base64.b64decode(source.content_base64)
+    data = StoragePath(source.uri).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != source.sha256:
+        raise ValueError(f"Resource {source.uri} has sha256 {digest}, expected {source.sha256}")
+    if source.size is not None and len(data) != source.size:
+        raise ValueError(f"Resource {source.uri} has {len(data)} bytes, expected {source.size}")
+    return data
+
+
 class TaskResource(BaseModel):
-    """One inline regular file in a workspace or build context."""
+    """One regular file in a workspace or build context, inline or referenced in object storage."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: str
-    source: InlineFile
+    source: InlineFile | ObjectFile
     mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
     mtime_ns: int | None = Field(default=None, strict=True)
 
@@ -79,8 +108,8 @@ class TaskResource(BaseModel):
 
 
 def write_resource(resource: TaskResource, target: Path) -> None:
-    """Materialize an inline file with its declared metadata."""
-    target.write_bytes(base64.b64decode(resource.source.content_base64))
+    """Materialize a resource file with its declared metadata."""
+    target.write_bytes(resource_bytes(resource.source))
     target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
     if resource.mtime_ns is not None:
         os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))

@@ -774,3 +774,26 @@ async def test_verifyit_grader_with_environment_runs_verifyit_cli_in_grading_mac
     )
 
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result.error
+
+
+@pytest.mark.asyncio
+async def test_grader_setup_directory_is_replaced_by_captured_candidate_file():
+    environment = GRADER_ENVIRONMENT.model_copy(
+        update={
+            "working_directory": "/app",
+            "setup_commands": ("mkdir solution.txt && echo fixture > solution.txt/fixture",),
+        }
+    )
+    grader = ScriptGrader(
+        argv=("sh", "-c", 'test -f solution.txt && test "$(cat solution.txt)" = solved'),
+        cwd="/app",
+        answer_path=None,
+        reward=ExitCodeReward(),
+        placement=GraderMachine(environment=environment),
+    )
+    task = arithmetic_task(grader).model_copy(update={"output_paths": ("/app/solution.txt",)})
+    attempt = replace(answered(task, "12"), files={"/app/solution.txt": b"solved\n"})
+
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((FixtureImageFactory(),)), GRADER_MACHINE)
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error

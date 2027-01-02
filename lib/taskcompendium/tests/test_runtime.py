@@ -4,6 +4,7 @@
 """Executable task evidence, reset behavior and curation replay."""
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -19,7 +20,7 @@ import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
-from shellbox.image import DockerBuildContext
+from shellbox.image import DockerBuildContext, ObjectFile, TaskResource
 from shellbox.machine import (
     Backend,
     Command,
@@ -91,7 +92,7 @@ from taskcompendium.runtime.grading import (
     grade_in_sandbox,
 )
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.runtime.shell import CONTROL_PATH, OUTPUT_PATH
 from taskcompendium.runtime.task_grading import grade_task
 
@@ -148,6 +149,13 @@ class FileMachine(ShellboxMachine):
                     assert stream is not None
                     self.files["/" + member.name] = stream.read()
             return EXITED
+        if command.argv[:2] == ("sh", "-c") and command.argv[3:4] == ("grading-input-conflicts",):
+            for kind, path in zip(command.argv[4::2], command.argv[5::2], strict=True):
+                self.files.pop(path, None)
+                if kind == "f" or kind == "o":
+                    for name in [known for known in self.files if known.startswith(path + "/")]:
+                        del self.files[name]
+            return EXITED
         if command.argv[:2] == ("rm", "-f"):
             for path in command.argv[2:]:
                 self.files.pop(path, None)
@@ -184,6 +192,8 @@ class CodePreparationMachine(FileMachine):
     """Model a code grader whose preparation requires the staged answer."""
 
     async def run(self, command: Command):
+        if command.argv[:2] == ("sh", "-c") and command.argv[3:4] == ("grading-input-conflicts",):
+            return await super().run(command)
         prepares = any("/tests/prepare.py" in argument for argument in command.argv)
         runs = any("/app/program.py" in argument for argument in command.argv)
         if prepares:
@@ -967,9 +977,27 @@ async def test_agent_machine_script_grader_stages_the_captured_answer_file(shell
 
 
 @pytest.mark.asyncio
-async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task, tmp_path):
+@pytest.mark.parametrize(
+    "setup_command,preserved_path",
+    [
+        pytest.param("test ! -e solution.txt && echo initial > solution.txt", None, id="file"),
+        pytest.param(
+            "test ! -e solution.txt && mkdir solution.txt && echo initial > solution.txt/initial",
+            None,
+            id="directory",
+        ),
+        pytest.param(
+            "test ! -e solution.txt && echo keep > elsewhere && ln -s elsewhere solution.txt",
+            "elsewhere",
+            id="symlink",
+        ),
+    ],
+)
+async def test_grader_setup_cannot_overwrite_captured_candidate_files(
+    shell_task, tmp_path, setup_command, preserved_path
+):
     grader = ScriptGrader(
-        argv=("sh", "-c", 'test "$(cat solution.txt)" = solved'),
+        argv=("sh", "-c", 'test -f solution.txt && test "$(cat solution.txt)" = solved'),
         cwd="/app",
         answer_path=None,
         reward=ExitCodeReward(),
@@ -977,7 +1005,7 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
             environment=GRADER_ENVIRONMENT.model_copy(
                 update={
                     "working_directory": "/app",
-                    "setup_commands": ("test ! -e solution.txt && echo initial > solution.txt",),
+                    "setup_commands": (setup_command,),
                 }
             )
         ),
@@ -990,6 +1018,8 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
         GRADER_MACHINE,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+    if preserved_path is not None:
+        assert (tmp_path / "app" / preserved_path).read_text() == "keep\n"
 
 
 @pytest.mark.asyncio
@@ -1062,3 +1092,14 @@ async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_respons
             },
         ),
     ]
+
+
+def test_resource_bytes_reads_an_object_backed_resource_from_storage(tmp_path) -> None:
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"shared toolchain")
+    resource = TaskResource(
+        path="setup_files/fixtures.tar.gz",
+        source=ObjectFile(uri=str(blob), sha256=hashlib.sha256(b"shared toolchain").hexdigest(), size=16),
+    )
+
+    assert resource_bytes(resource) == b"shared toolchain"

@@ -53,6 +53,10 @@ ENVIRONMENT_DOCKERFILE = f"{ENVIRONMENT_PREFIX}Dockerfile"
 COPY_GLOB_CHARACTERS = "$*?["
 """Shell glob syntax a Docker COPY treats as a pattern rather than a literal path."""
 SETUP_ROOT = "/setup_files"
+SCRIPT_ENVIRONMENT = frozenset({"PATH", "HOME", "SHELL", "TERM", "USER", "LANG", "LC_ALL", "TMPDIR"})
+"""Variables the overlay script itself needs before a Dockerfile's ENV declares them."""
+CONTEXT_DIR = "context"
+"""Where a lowered package stages its build-context files as individual resources."""
 """Where Harbor and TaskCompendium stage per-task setup files."""
 EXTERNAL_IMAGE_COPY_SUPPORT = "requires_external_image_copy_support"
 """Why a package copies files from an external image stage the overlay cannot replay."""
@@ -187,7 +191,9 @@ def parse_dockerfile_instructions(text: str) -> tuple[DockerfileInstruction, ...
         keyword, _, arguments = logical.partition(" ")
         keyword = keyword.upper()
         bodies: list[str] = []
-        if keyword in {"RUN", "COPY", "ADD"}:
+        # A heredoc exists only in the shell form; an exec-form argument carries its "<<term" (and its
+        # terminator) inside one JSON string, with escaped newlines, and has no body to collect.
+        if keyword in {"RUN", "COPY", "ADD"} and not arguments.lstrip().startswith("["):
             for match in HEREDOC.finditer(arguments):
                 dash, single, double, bare = match.groups()
                 marker = single or double or bare
@@ -513,8 +519,17 @@ def compile_package_environment(
     *,
     archive_name: str,
     script_name: str,
+    context_dir: str | None = None,
+    setup_root: str = SETUP_ROOT,
 ) -> PackageOverlay:
-    """Compile a Harbor package's Dockerfile into a base reference, setup script and fixtures."""
+    """Compile a Harbor package's Dockerfile into a base reference, setup script and fixtures.
+
+    ``context_dir`` stages the build context as individual resource files under ``setup_root``
+    instead of one archive the overlay extracts, so a fixture shared by many packages is stored and
+    fetched once per content hash rather than once per task archive. ``setup_root`` is where the
+    caller stages the resources: the agent overlay uses ``/setup_files`` and a separate verifier
+    overlay stages its own files under ``/tests``.
+    """
     dockerfile = environment_dir / "Dockerfile"
     if not dockerfile.is_file():
         raise EnvironmentLoweringError("missing_environment_dockerfile")
@@ -552,13 +567,29 @@ def compile_package_environment(
     stage_workdirs: dict[int, str] = {}
     stage_aliases: dict[str, int] = {}
     execution_user: str | None = None
-    commands = [
-        "#!/bin/sh",
-        "set -eu",
+    # The machine runs this script with the environment's final variables, but a Dockerfile's ENV takes
+    # effect only where it is declared: a step before that point must not see it. The script re-exports
+    # each ENV in place, so it first drops the final values the caller injected.
+    declared_environment = sorted(
+        {
+            name
+            for instruction in instructions
+            if instruction.keyword == "ENV"
+            for name, _ in _parse_overlay_environment(instruction.arguments)
+            if _ENV_NAME.fullmatch(name) and name not in SCRIPT_ENVIRONMENT
+        }
+    )
+    commands = ["#!/bin/sh", "set -eu"]
+    if declared_environment:
+        commands.append(f"unset {' '.join(shlex.quote(name) for name in declared_environment)} 2>/dev/null || true")
+    commands += [
         "stage=$(mktemp -d /tmp/harbor-overlay.XXXXXXXX)",
         "trap 'rm -rf \"$stage\"' EXIT",
-        f'tar -xzf {SETUP_ROOT}/{archive_name} -C "$stage"',
     ]
+    if context_dir is None:
+        commands.append(f'tar -xzf {setup_root}/{archive_name} -C "$stage"')
+    else:
+        commands.append(f'if [ -d {setup_root}/{context_dir} ]; then cp -a {setup_root}/{context_dir}/. "$stage"/; fi')
     fixture_files: dict[str, FixtureFile] = {}
 
     for instruction in instructions:
@@ -672,12 +703,12 @@ def compile_package_environment(
         else:
             raise EnvironmentLoweringError("requires_instruction_support:" + keyword.lower())
 
-    commands.extend(
-        (
-            f"rm -f {SETUP_ROOT}/{archive_name} {SETUP_ROOT}/{script_name}",
-            f"rmdir {SETUP_ROOT} 2>/dev/null || true",
-        )
+    cleanup = (
+        f"rm -f {setup_root}/{archive_name} {setup_root}/{script_name}"
+        if context_dir is None
+        else f"rm -rf {setup_root}/{context_dir} {setup_root}/{script_name}"
     )
+    commands.extend((cleanup, f"rmdir {setup_root} 2>/dev/null || true"))
     return PackageOverlay(
         base_reference=base_reference,
         workdir=workdir,

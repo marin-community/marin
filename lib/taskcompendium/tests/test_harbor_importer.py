@@ -8,11 +8,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from shellbox.image import ObjectFile
 from shellbox.machine import CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 from shellbox.requirements import EndpointRequirement, ReadinessRequirement, apply_machine_requirements
 
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeLimits, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
+from taskcompendium.importers.harbor.dockerfile import dockerfile_images
 from taskcompendium.importers.harbor.package import (
     AnswerFile,
     HarborTask,
@@ -21,6 +23,7 @@ from taskcompendium.importers.harbor.package import (
     image_references,
     lower_package,
 )
+from taskcompendium.importers.harbor.sources import INLINE_RESOURCE_LIMIT, directory_resources
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
@@ -214,6 +217,39 @@ services:
 }
 
 MAIN_OVERRIDE_COMPOSE = "environment/docker-compose.yaml"
+
+COMPOSE_MAIN_BUILD_ARGS = {
+    "task.toml": (
+        """\
+version = "1.3"
+
+[verifier]
+timeout_sec = 600.0
+
+[agent]
+timeout_sec = 3600.0
+network_mode = "no-network"
+
+[environment]
+cpus = 1
+memory_mb = 2048
+storage_mb = 10240
+network_mode = "no-network"
+"""
+    ),
+    "instruction.md": "Write the answer to /app/answer.txt.\n",
+    "environment/Dockerfile": "FROM ubuntu:24.04\nWORKDIR /app\n",
+    "environment/docker-compose.yaml": (
+        """\
+services:
+  main:
+    build:
+      args:
+        REGISTRY: ${REGISTRY:-https://registry.example}
+"""
+    ),
+    "tests/test.sh": "#!/bin/bash\necho 1 > /logs/verifier/reward.txt\n",
+}
 
 COMPOSE_MAIN_OVERRIDE = {
     "task.toml": (
@@ -492,6 +528,42 @@ def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_pat
     assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
 
 
+def test_compose_main_build_mapping_without_a_context_builds_the_environment_directory(tmp_path):
+    lowered = lower(write_package(tmp_path, "compose-build-args", COMPOSE_MAIN_BUILD_ARGS))
+
+    agent = lowered.task.environment_requirements
+    assert agent.docker_image is None
+    assert build_file(agent, "Dockerfile") == f"FROM {pinned('ubuntu:24.04')}\nWORKDIR /app\n"
+
+
+@pytest.mark.parametrize(
+    "fixture,path,replacement,reason",
+    [
+        (
+            COMPOSE_MAIN_BUILD_ARGS,
+            "environment/docker-compose.yaml",
+            ("${REGISTRY:-https://registry.example}", "https://registry.example"),
+            "Compose build arguments REGISTRY set a literal value",
+        ),
+        (
+            COMPOSE_SIDECAR,
+            "environment/docker-compose.yaml",
+            (
+                "    build:\n      context: tools\n",
+                "    build:\n      context: tools\n      args:\n        MODE: fast\n",
+            ),
+            "Compose build arguments MODE set a literal value",
+        ),
+    ],
+    ids=["main", "sidecar"],
+)
+def test_compose_build_argument_with_a_literal_value_is_rejected(tmp_path, fixture, path, replacement, reason):
+    directory = write_package(tmp_path, "package", replaced(fixture, path, *replacement))
+
+    with pytest.raises(UnsupportedHarborFeature, match=re.escape(reason)):
+        lower(directory)
+
+
 @pytest.mark.parametrize(
     "replacement,reason",
     [
@@ -696,3 +768,40 @@ def test_agent_install_builds_after_the_package_image(tmp_path, files):
     assert agent.working_directory == original.working_directory
     # Harbor installs the agent for the agent alone, so a separate verifier's machine is unchanged.
     assert task.grader == package.grader
+
+
+def test_directory_resources_publishes_a_large_fixture_and_keeps_a_small_file_inline(tmp_path) -> None:
+    directory = tmp_path / "tests"
+    directory.mkdir()
+    (directory / "test.sh").write_bytes(b"#!/bin/sh\n")
+    (directory / "big.bin").write_bytes(b"x" * (INLINE_RESOURCE_LIMIT + 1))
+    published: list[int] = []
+
+    class _Publisher:
+        def publish(self, data: bytes) -> ObjectFile:
+            published.append(len(data))
+            return ObjectFile(uri="s3://bucket/blob", sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+
+    resources = {resource.path: resource for resource in directory_resources(directory, blobs=_Publisher())}
+
+    assert resources["test.sh"].source.kind == "inline_file"
+    assert resources["big.bin"].source.kind == "object_file"
+    assert published == [INLINE_RESOURCE_LIMIT + 1]
+
+
+def test_a_json_form_run_keeps_its_embedded_heredoc_marker_inside_the_argument() -> None:
+    # ProgramGym's packages run a python heredoc through the exec form, where the marker and its
+    # terminator both live inside one JSON string with escaped newlines, so there is no body to scan.
+    text = (
+        "FROM ubuntu:22.04\n"
+        'RUN ["bash","-lc","python3 - <<\'PY\' > /tmp/env.sh\\\\nprint(1)\\\\nPY\\\\n"]\n'
+        "USER agent\n"
+    )
+
+    assert dockerfile_images(text) == ("ubuntu:22.04",)
+
+
+def test_a_shell_form_heredoc_still_scans_its_body() -> None:
+    text = "FROM ubuntu:22.04\nRUN <<'PY'\nFROM not-an-image\nPY\n"
+
+    assert dockerfile_images(text) == ("ubuntu:22.04",)

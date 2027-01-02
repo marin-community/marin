@@ -950,10 +950,73 @@ async def _staged_reward(machine: Machine, grading: _SandboxGrading, env: Mappin
     return await _script_reward(machine, grading.grader, grading.limit, env)
 
 
+_REPLACE_CONFLICTS_SCRIPT = (
+    'while [ "$#" -gt 0 ]; do '
+    "kind=$1; path=$2; shift 2; "
+    'if [ "$kind" = d ]; then '
+    'if [ -L "$path" ]; then rm -rf -- "$path"; '
+    'elif [ -e "$path" ] && [ ! -d "$path" ]; then rm -rf -- "$path"; fi; '
+    'elif [ "$kind" = f ]; then '
+    'if [ -L "$path" ] || [ -d "$path" ]; then rm -rf -- "$path"; fi; '
+    'elif [ "$kind" = a ]; then '
+    'if [ ! -d "$path" ] && { [ -e "$path" ] || [ -L "$path" ]; }; then rm -rf -- "$path"; fi; '
+    "else "
+    'if [ -L "$path" ] || [ -e "$path" ]; then rm -rf -- "$path"; fi; '
+    "fi; "
+    "done"
+)
+_CONFLICT_RECORD_BATCH = 256
+
+
+def _archive_conflict_records(archive_path: Path) -> list[tuple[str, str]]:
+    """Destination paths whose existing type would block extracting the archive."""
+    kinds: dict[str, str] = {}
+    with tarfile.open(archive_path) as archive:
+        for member in archive:
+            if not member.name:
+                continue
+            path = str(PurePosixPath("/" + member.name.lstrip("/")))
+            kind = "d" if member.isdir() else "f" if member.isfile() else "o"
+            if kinds.get(path) in (None, "a"):
+                kinds[path] = kind
+            parent = PurePosixPath(path).parent
+            while str(parent) not in ("/", "."):
+                kinds.setdefault(str(parent), "a")
+                parent = parent.parent
+    return [(kind, path) for path, kind in kinds.items()]
+
+
+async def _clear_archive_type_conflicts(
+    machine: Machine, archive_path: Path, preparation_timeout: float | None, user: str | None
+) -> None:
+    records = _archive_conflict_records(archive_path)
+    for start in range(0, len(records), _CONFLICT_RECORD_BATCH):
+        batch = records[start : start + _CONFLICT_RECORD_BATCH]
+        await _run_checked(
+            machine,
+            Command(
+                (
+                    "sh",
+                    "-c",
+                    _REPLACE_CONFLICTS_SCRIPT,
+                    "grading-input-conflicts",
+                    *(part for kind, path in batch for part in (kind, path)),
+                ),
+                cwd="/",
+                timeout=preparation_timeout,
+                user=user,
+            ),
+            "Could not replace conflicting grading inputs",
+        )
+
+
 async def _install_grading_archive(
     machine: Machine, archive_path: Path, preparation_timeout: float | None, user: str | None
 ) -> None:
     await machine.upload(archive_path, STAGING_ARCHIVE)
+    # The machine's setup may already hold a path the captured workspace also names (a language cache,
+    # say); the submission is authoritative, so clear paths whose type conflicts instead of failing.
+    await _clear_archive_type_conflicts(machine, archive_path, preparation_timeout, user)
     await _run_checked(
         machine,
         Command(("tar", "-xf", STAGING_ARCHIVE, "-C", "/"), cwd="/", timeout=preparation_timeout, user=user),
