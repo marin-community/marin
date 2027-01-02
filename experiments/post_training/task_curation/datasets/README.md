@@ -36,22 +36,77 @@ for declaration fields and artifact outputs.
 
 See [offline parquet counts](../README.md#declaring-a-dataset) for count regeneration.
 
+## Grader placement and prompt hygiene
+
+Place every task at the lowest-overhead tier that preserves the source's grading
+contract. Do not inherit a container or script grader from an upstream archive
+(for example, a Dockerfile that only writes `/app/answer.txt`) when the task is
+pure text or lightweight Python.
+
+1. **In-process `VerifyitGrader` (`placement=None`, no `grader=` on `CurationRecipe`).**
+   Use for any mode in `verifyit.candidate.IN_PROCESS_MODES` (see
+   [TaskCompendium graders](../../../../lib/taskcompendium/README.md#what-is-a-grader)),
+   including `McqExtraction.FINAL_CHOICE` and `IfevalAggregation.FRACTION`. Do not
+   wrap an in-process mode in a `ScriptGrader` or attach `GraderMachine` /
+   `GRADER_PACKAGES`. If a small, general option on a `verifyit` spec eliminates
+   a custom script cleanly, extend `lib/verifyit` instead.
+2. **Host-side `VerifyitGrader(mode="judge")` (`placement=None`, no `grader=` on `CurationRecipe`).**
+   `JudgeSpec` runs on the host through `JudgeConnection`, including deterministic
+   pre-checks (`exact_gate`, `constraints`). Never attach `GraderMachine` or
+   `GRADER_PACKAGES` to a pure `JudgeSpec` recipe.
+3. **ShellSim `ScriptGrader` (`CommandSemantics.SHELL_SIMULATOR` + `PackageSpec(pypi_packages=(...))`).**
+   Prefer over Docker or `packages_lock` for script graders that need only
+   POSIX shell builtins, Python stdlib, and ShellSim WASI catalog wheels (and
+   avoid WASI-unsupported primitives such as `fork`, `signal.alarm`,
+   `resource.setrlimit`, native compilers, and raw sockets). Pass
+   `PackageSpec(pypi_packages=())` for CPython alone or list named WASI wheels;
+   bare `PackageSpec()` creates a shell-only machine without `python3` (see
+   [Shellbox](../../../../lib/shellbox/README.md)). Non-in-process
+   `VerifyitGrader` modes (such as `stdio` or `pytest`) still use Tier 4 until
+   runtime staging ships `verifyit` onto ShellSim machines.
+4. **Dedicated `GraderMachine` (`packages_lock` or built `Environment`).**
+   Use only when grading needs native Linux processes, compiled toolchains, or
+   packages outside ShellSim (see [task-curation environments](../images/README.md)).
+   Never attach `GRADER_PACKAGES` to a conversation task's agent environment.
+5. **`AgentMachine`.**
+   Reserve for stateful workspace or repository tasks whose verifier must run
+   inside the agent's mutated filesystem.
+
+When lowering tasks to direct replies:
+
+- Strip sandbox delivery artifacts (`/app/answer.txt`, `/app/response.txt`,
+  heredocs, terminal-agent footers) and record every rewrite with
+  `rewritten_task` / `NormalizationChange`.
+- Match `answer_format` to the prompt and grader (see
+  [Answer formats](../../../../lib/taskcompendium/README.md#answer-formats));
+  use `StatedFormat` when the prompt already dictates the output format so no
+  conflicting instruction is appended.
+- Fail closed with typed `source_defect(...)` / `unsupported(...)` rejections
+  instead of silent fallbacks, keep private answers and scripts in verifier or
+  oracle resources rather than `context.events`, and use static `Reply` controls
+  (`reference_reply`, `answer_reply`) for in-process graders instead of
+  `OracleCommand` scripts.
+
 ## Script graders
 
 If the grader needs a script, put it next to the module as `<name>_grade.py`;
 vendor an upstream scorer under `<family>/scorers/`. Build the grader with `grade_script`,
 `shipped_files` and `script_package` from
 `taskcompendium.convert.script_grader`, which ship the script, the scorer
-files and the row's `config.json` in the task's verifier resources. Set
-`grader=GRADER_PACKAGES` from [environments.py](environments.py), the
-packages every grade script in the catalog imports, and use
-`required_grader_environment(context)` as its environment. A script that
-needs more declares its own `Environment` (see
-[environment.py](../environment.py)), such as `COMPILER_GRADER_PACKAGES`,
-which adds a C++ toolchain. The pinned requirements live in
-[environments.py](environments.py), grouped by the scorers that need them; the
-build compiles them to a hash lock. For a new buildable environment, follow the
-[registration instruction](../images/README.md#building).
+files and the row's `config.json` in the task's verifier resources.
+
+- **Tier 3 (ShellSim):** leave `CurationRecipe(grader=None)` (`CurationRecipe.grader`
+  accepts only `Environment`, not `PackageSpec`) and pass
+  `EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR, package_spec=PackageSpec(pypi_packages=(...)))`
+  as `environment` to `script_package` (or directly in `GraderMachine(environment=...)`).
+- **Tier 4 (native Linux):** set `grader=GRADER_PACKAGES` from
+  [environments.py](environments.py) and pass `required_grader_environment(context)`
+  as `environment`. A script that needs more declares its own `Environment` (see
+  [environment.py](../environment.py)), such as `COMPILER_GRADER_PACKAGES`,
+  which adds a C++ toolchain. The pinned requirements live in
+  [environments.py](environments.py), grouped by the scorers that need them; the
+  build compiles them to a hash lock. For a new buildable environment, follow the
+  [registration instruction](../images/README.md#building).
 
 A rubric and controls can come later: without a rubric rows are kept
 unreviewed, and without controls sandbox-graded rows other than judge-graded
