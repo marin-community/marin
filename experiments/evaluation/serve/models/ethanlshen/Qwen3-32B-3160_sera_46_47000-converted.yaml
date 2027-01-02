@@ -1,5 +1,6 @@
 name: qwen3-32b-3160_sera_46_47000-converted
 location: ethanlshen/Qwen3-32B-3160_sera_46_47000-converted
+revision: 74d25435fc3a3bd12479ab03e44e7d4f68b50531
 apply_chat_template: true
 resource_hint:
   gpu:

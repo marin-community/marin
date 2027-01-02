@@ -181,6 +181,9 @@ class SourceOrigin(StrEnum):
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
+    CAMEL_AI = "camel-ai"
+    OBIWAN96 = "obiwan96"
+    SNOWFLAKE = "Snowflake"
     LITE_CODER = "Lite-Coder"
     LLM4BINARY = "LLM4Binary"
     LOWRISC = "lowRISC"
@@ -287,6 +290,10 @@ class SourceOrigin(StrEnum):
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
     DEEPAUTONOMY = "DeepAutonomy"
+    LM_PROVERS = "lm-provers"
+    IUT_VANGUARD = "IUTVanguard"
+    REASONING_CORE = "reasoning-core"
+    TRL_LAB = "trl-lab"
 
 
 class DatasetRelease(CatalogRecord):

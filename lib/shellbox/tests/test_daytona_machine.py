@@ -105,7 +105,7 @@ def offline_probe_on_loopback(monkeypatch):
 
     Nothing listens on the discard port, so the real probe script runs and reports CLOSED without the network.
     """
-    monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", 9),))
+    monkeypatch.setattr(daytona_machine, "CUTOFF_EGRESS_TARGETS", (("127.0.0.1", 9),))
     monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 0.0)
 
 
@@ -1119,7 +1119,7 @@ def test_daytona_offline_probe_detects_a_reachable_address(monkeypatch) -> None:
     async def scenario():
         server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
         monkeypatch.setattr(
-            daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", server.sockets[0].getsockname()[1]),)
+            daytona_machine, "CUTOFF_EGRESS_TARGETS", (("127.0.0.1", server.sockets[0].getsockname()[1]),)
         )
         offline, client = LocalDaytona(), LocalDaytona()
         try:
@@ -3237,7 +3237,7 @@ def test_daytona_cut_that_leaves_egress_open_fails_the_machine(tmp_path, monkeyp
     async def scenario():
         server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
-        monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", port),))
+        monkeypatch.setattr(daytona_machine, "CUTOFF_EGRESS_TARGETS", (("127.0.0.1", port),))
         monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
         client = _cutoff_client()
         machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))

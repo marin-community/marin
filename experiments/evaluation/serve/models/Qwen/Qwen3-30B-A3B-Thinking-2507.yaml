@@ -1,5 +1,6 @@
 name: qwen3-30b-a3b-thinking-2507
 location: Qwen/Qwen3-30B-A3B-Thinking-2507
+revision: 144afc2f379b542fdd4e85a1fcd5e1f79112d95d
 apply_chat_template: true
 resource_hint:
   gpu:

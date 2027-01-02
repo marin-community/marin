@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -218,7 +219,8 @@ class ModelConfig:
     is an HF repo id or an object-store (``gs://``/``s3://``) HF-format export directory, while
     ``identity`` pins the producer of a resolved artifact. An object-store location requires
     ``tokenizer`` because the eval client loads its tokenizer through HF. ``revision`` pins an
-    immutable checkpoint for a base HF model. ``tokenizer_revision`` pins the tokenizer repository.
+    immutable checkpoint; a catalog YAML requires it for a Hub repo and requires ``identity`` for an
+    object-store export. ``tokenizer_revision`` pins the tokenizer repository.
     When ``tokenizer`` is omitted, it defaults to ``location`` and its revision defaults to
     ``revision``. ``apply_chat_template`` selects curated chat or completion protocols.
     ``resource_hint`` states where the model is compatible; ``serve``
@@ -296,10 +298,35 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
     return (*derived, *explicit)
 
 
+FULL_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def artifact_pin(config: ModelConfig) -> str:
+    """Return the immutable artifact pin of a model config.
+
+    A Hub location pins a full commit SHA in ``revision``. An object-store location pins the
+    producing export in ``identity``; the versioned export path already names its run and step.
+    """
+    if "://" in config.location:
+        if not config.identity:
+            raise ValueError("an object-store model requires identity: <export identity>")
+        return config.identity
+    if not config.revision:
+        raise ValueError("a Hub model requires revision: <40-character commit sha>")
+    if not FULL_COMMIT_SHA.fullmatch(config.revision):
+        raise ValueError(f"revision must be a 40-character commit sha, got {config.revision!r}")
+    return config.revision
+
+
 def load_model_config(path: Path) -> ModelConfig:
     """Load one model catalog file, rejecting fields outside the configuration schema."""
     with StoragePath(str(path)).open("r") as handle:
-        return draccus.load(ModelConfig, handle)
+        config = draccus.load(ModelConfig, handle)
+    try:
+        artifact_pin(config)
+    except ValueError as error:
+        raise ValueError(f"model config {path}: {error}") from error
+    return config
 
 
 def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:

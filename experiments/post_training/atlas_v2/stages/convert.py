@@ -3,14 +3,17 @@
 
 """Stage 3: convert (raw archive -> schema-validated TaskSpecs parquet)."""
 
+import fnmatch
 import io
 import json
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from uuid import UUID
 
+import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 from finestore.rl.status_taxonomy import ExclusionReason
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -35,6 +38,8 @@ from experiments.post_training.atlas_v2.stages.env_profiling import (
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 CONVERT_LEASE_TTL = 600
+CSV_BLOCK_BYTES = 1 << 25
+"""Releases quote whole patches in one CSV field, past pyarrow's 1 MiB default block boundary."""
 
 
 @dataclass(frozen=True)
@@ -60,12 +65,14 @@ class RowConverter(Protocol):
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
+        raw_dir: Path | None = None,
     ) -> ConversionResult | None: ...
 
 
 def _discover_matching_files(
     manifest: dict[str, Any],
     source_format: SourceFormat,
+    declared_files: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     files = list(manifest.get("files") or ())
     if source_format == SourceFormat.JSONL:
@@ -74,6 +81,19 @@ def _discover_matching_files(
         return [f for f in files if str(f["relpath"]).endswith(".parquet")]
     if source_format == SourceFormat.HARBOR:
         return [f for f in files if str(f["relpath"]).endswith("task.json")]
+    if source_format in (SourceFormat.CSV, SourceFormat.XML, SourceFormat.GENERATED):
+        # These releases archive whatever the declaration's own reader consumes: a CSV export, an
+        # XML dump, a distribution wheel or a set of package archives. The declaration states the
+        # patterns; match them against the archived relpaths instead of guessing an extension.
+        patterns = [pattern for pattern in declared_files if pattern]
+        if not patterns:
+            return files
+        matched: list[dict[str, Any]] = []
+        for entry in files:
+            relpath = str(entry["relpath"])
+            if any(fnmatch.fnmatchcase(relpath, pattern) or fnmatch.fnmatchcase(PurePosixPath(relpath).name, pattern) for pattern in patterns):
+                matched.append(entry)
+        return matched
     raise ValueError(f"Unsupported SourceFormat: {source_format}")
 
 
@@ -98,6 +118,19 @@ def _parse_raw_records(
     if source_format == SourceFormat.PARQUET:
         table = pq.read_table(io.BytesIO(data))
         return table.to_pylist()
+
+    if source_format == SourceFormat.CSV:
+        table = pacsv.read_csv(
+            io.BytesIO(data),
+            read_options=pacsv.ReadOptions(block_size=CSV_BLOCK_BYTES),
+            parse_options=pacsv.ParseOptions(newlines_in_values=True),
+        )
+        return table.to_pylist()
+
+    if source_format == SourceFormat.GENERATED:
+        # The declaration's own ``read`` produces these rows from the archived file, so the stage
+        # keeps no per-file record list for them.
+        return []
 
     if source_format == SourceFormat.HARBOR:
         parsed = json.loads(data.decode("utf-8"))
@@ -185,7 +218,11 @@ def run_convert(
             arch.output_ref["manifest_uri"],
             expected_sha256=arch.output_ref["manifest_sha256"],
         )
-        discovered = _discover_matching_files(manifest, source.converter.source_format)
+        discovered = _discover_matching_files(
+            manifest,
+            source.converter.source_format,
+            [str(f) for f in source.converter.config.get("files") or [] if str(f).strip()],
+        )
         if not discovered:
             archived_paths = sorted(str(f["relpath"]) for f in manifest.get("files") or () if isinstance(f, dict))
             archived_exts = sorted({Path(p).suffix.lower() or "<none>" for p in archived_paths})
@@ -209,6 +246,8 @@ def run_convert(
             )
 
         all_raw_records: list[dict[str, Any]] = []
+        raw_files = tempfile.TemporaryDirectory(prefix="atlas-raw-files-")
+        raw_dir = Path(raw_files.name)
         for entry in discovered:
             raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
             relpath = str(entry["relpath"])
@@ -225,6 +264,23 @@ def run_convert(
                     output_ref={"error": str(exc)},
                     exclusion_reason=ExclusionReason.CONVERSION_FAILED,
                 )
+            # A recipe whose source declares a ``read`` joins its row file with sibling input files
+            # by path, so the archived files are also materialized with their archived relpaths.
+            materialized = raw_dir / relpath
+            materialized.parent.mkdir(parents=True, exist_ok=True)
+            materialized.write_bytes(raw_bytes)
+
+        discovered_relpaths = {str(entry["relpath"]) for entry in discovered}
+        for entry in manifest.get("files") or ():
+            if not isinstance(entry, dict):
+                continue
+            relpath = str(entry["relpath"])
+            if relpath in discovered_relpaths:
+                continue
+            raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
+            materialized = raw_dir / relpath
+            materialized.parent.mkdir(parents=True, exist_ok=True)
+            materialized.write_bytes(raw_bytes)
 
         raw_rows = len(all_raw_records)
         resolved_revision = str(arch.output_ref["resolved_revision"])
@@ -235,6 +291,7 @@ def run_convert(
                     raw_rows=all_raw_records,
                     revision=resolved_revision,
                     stage_commit_sha=stage_commit_sha,
+                    raw_dir=raw_dir,
                 )
                 if row_converter is not None
                 else None
@@ -259,6 +316,8 @@ def run_convert(
                 output_ref={"error": str(exc)},
                 exclusion_reason=ExclusionReason.CONVERSION_FAILED,
             )
+        finally:
+            raw_files.cleanup()
         tasks = result.tasks
         counts = {
             "raw_rows": result.raw_rows,
@@ -299,6 +358,7 @@ def run_convert(
             source_id=source.source_id,
             tasks=tasks,
             probe=sandbox_probe,
+            positive_controls=any(task.has_golden_control or task.reference_solution for task in tasks),
             sample_size=profile_sample_size,
         )
         tasks = profile.tasks

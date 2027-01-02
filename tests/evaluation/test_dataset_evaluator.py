@@ -153,7 +153,10 @@ def test_runs_take_terminus_reasoning_replay_from_the_models_catalog_entry(
     created, tmp_path, agent_arguments, interleaved
 ):
     entry = tmp_path / "model.yaml"
-    entry.write_text(f"name: solver\nlocation: example/solver\nagent:\n  agent_kwargs: {agent_arguments}\n")
+    entry.write_text(
+        f"name: solver\nlocation: example/solver\nrevision: 0123456789abcdef0123456789abcdef01234567\n"
+        f"agent:\n  agent_kwargs: {agent_arguments}\n"
+    )
     model = replace(load_model_config(entry), revision="pinned", tokenizer_revision="tokenizer-pin")
 
     config = runtime_config(model, CuratedSettings(), SESSION)

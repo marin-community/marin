@@ -128,7 +128,13 @@ def _curation_context(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 def assessment_request(
-    packet: dict[str, Any], *, curation: dict[str, Any], rubric: str, model: str, max_tokens: int
+    packet: dict[str, Any],
+    *,
+    curation: dict[str, Any],
+    rubric: str,
+    model: str,
+    max_tokens: int,
+    reasoning_effort: str = "low",
 ) -> dict[str, Any]:
     """Build a chat completion request for a single assessment packet."""
     evidence = json.loads(packet["packet_json"])
@@ -172,7 +178,7 @@ def assessment_request(
             ],
             "tool_choice": {"type": "function", "function": {"name": TOOL_NAME}},
             "parallel_tool_calls": False,
-            "chat_template_kwargs": {"reasoning_effort": "low"},
+            "chat_template_kwargs": {"reasoning_effort": reasoning_effort},
             "max_tokens": max_tokens,
         },
     }

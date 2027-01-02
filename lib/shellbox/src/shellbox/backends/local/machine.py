@@ -23,7 +23,7 @@ import signal
 import sys
 import tarfile
 import tempfile
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from enum import StrEnum
 from functools import cached_property
@@ -42,6 +42,7 @@ from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, r
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
 from shellbox.machine import (
+    CUTOFF_EGRESS_TARGETS,
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -49,6 +50,7 @@ from shellbox.machine import (
     ExitReason,
     HostImage,
     MachineCapability,
+    MachineOperationFailed,
     MachineSpec,
     MachineStartupRefused,
     MachineTerminated,
@@ -70,6 +72,8 @@ DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # or working directory becomes a failed command (127 or 126 for the program) rather than an exception.
 RUN_SCRIPT = 'cd "$1" || exit; shift; exec "$@"'
 LAUNCH_SOURCE = Path(launch.__file__).read_text()
+STARTUP_POLL_SECONDS = 0.01
+"""How often startup polls bwrap's status document."""
 KEEPER_PAYLOAD = """\
 read -r ready && [ "$ready" = shellbox-ready ] || exit 1
 command -v sleep >/dev/null || { echo "The machine's keeper needs sleep" >&2; exit 1; }
@@ -164,6 +168,79 @@ ROOT_MODE = 0o755
 STICKY_WORLD_WRITABLE = 0o1777
 KEEPER_STARTUP_TIMEOUT = 30
 NS_GET_USERNS = 0xB701
+STATUS_CHILD_PID = "child-pid"
+"""The key of bwrap's startup status document that names the sandboxed child."""
+PROBE_OPEN = "OPEN"
+PROBE_UNREACHABLE = "UNREACHABLE"
+PROBE_CLOSED = "CLOSED"
+PROBE_LOOPBACK_BROKEN = "LOOPBACK_BROKEN"
+PROBE_CONNECT_TIMEOUT = 3
+"""Seconds a probe allows one connection attempt before counting the target unreachable."""
+UNREACHABLE_ERRNOS = frozenset(
+    {
+        "EACCES",
+        "EADDRNOTAVAIL",
+        "EAFNOSUPPORT",
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "EHOSTDOWN",
+        "EHOSTUNREACH",
+        "ENETDOWN",
+        "ENETUNREACH",
+        "EPERM",
+        "EPROTONOSUPPORT",
+        "ETIMEDOUT",
+    }
+)
+"""Failures that mean the target is unreachable; any other socket error fails the probe instead of passing it."""
+NETWORK_PROBE_TIMEOUT = 30
+
+
+def network_probe(targets: tuple[tuple[str, int], ...]) -> str:
+    """A program that prints CLOSED when loopback answers inside a network namespace and no target does.
+
+    It proves the probe itself works first: a connection to its own loopback listener must succeed, so a
+    broken loopback prints LOOPBACK_BROKEN instead of a false CLOSED. Each target must then fail with an
+    unreachable errno; a reachable target prints OPEN, and any other socket error fails the probe.
+    """
+    probe_targets = ", ".join(f"({address!r}, {port})" for address, port in targets)
+    return f"""\
+import errno
+import socket
+import sys
+
+UNREACHABLE = {sorted(UNREACHABLE_ERRNOS)}
+
+def attempt(address, port):
+    try:
+        socket.create_connection((address, port), timeout={PROBE_CONNECT_TIMEOUT}).close()
+    except OSError as error:
+        name = errno.errorcode.get(error.errno)
+        if name is None and isinstance(error, TimeoutError):
+            name = "ETIMEDOUT"
+        return {PROBE_UNREACHABLE!r} if name in UNREACHABLE else "ERROR " + (name or type(error).__name__)
+    return {PROBE_OPEN!r}
+
+listener = socket.socket()
+try:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    socket.create_connection(listener.getsockname(), timeout={PROBE_CONNECT_TIMEOUT}).close()
+except OSError as error:
+    print("{PROBE_LOOPBACK_BROKEN}", errno.errorcode.get(error.errno, type(error).__name__))
+    sys.exit(2)
+finally:
+    listener.close()
+for address, port in ({probe_targets},):
+    answer = attempt(address, port)
+    if answer == {PROBE_OPEN!r}:
+        print("{PROBE_OPEN}", address, port)
+        sys.exit(1)
+    if answer != {PROBE_UNREACHABLE!r}:
+        print(answer, address, port)
+        sys.exit(3)
+print("{PROBE_CLOSED}")
+"""
 
 
 class SandboxUnavailable(MachineStartupRefused):
@@ -511,6 +588,50 @@ def _pin_init(pid: int, namespace: int) -> int:
         os.close(directory)
 
 
+async def _run_launcher(
+    config: Mapping[str, object],
+    *,
+    extra_pass_fds: Iterable[int] = (),
+    stdin: int | io.IOBase | None,
+    stdout: int | io.IOBase | None,
+    stderr: int | io.IOBase | None,
+) -> asyncio.subprocess.Process:
+    """Start the trusted launcher over a private configuration descriptor.
+
+    ``config`` is the launcher's document: ``namespaces`` lists the descriptors to enter and ``program``
+    optionally replaces the sandboxed command. Those descriptors and ``extra_pass_fds`` stay open until
+    the kernel returns the child handle.
+    """
+    with tempfile.TemporaryFile() as configuration:
+        configuration.write(json.dumps(dict(config)).encode())
+        configuration.seek(0)
+        return await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            LAUNCH_SOURCE,
+            str(configuration.fileno()),
+            pass_fds=(configuration.fileno(), *dict.fromkeys((*config["namespaces"], *extra_pass_fds))),
+            env=CONTROL_ENVIRONMENT,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+        )
+
+
+def _bwrap_status(information: io.BufferedIOBase) -> dict | None:
+    """bwrap's startup status document, or None while it is still being written."""
+    payload = os.pread(information.fileno(), os.fstat(information.fileno()).st_size, 0)
+    if not payload:
+        return None
+    try:
+        return json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+
+
 class LocalProcessScope:
     """Agent command scope contained by a worker-owned cgroup."""
 
@@ -593,6 +714,8 @@ class LocalMachine(ProcessMachine):
         self._namespaces: tuple[int, ...] = ()
         self._owned_namespaces: tuple[int, ...] = ()
         self._network_namespaces: tuple[int, ...] = ()
+        self._blocked_network: int | None = None
+        self._network_blocked = False
         self._root_fd: int | None = None
         self._commands: set[asyncio.subprocess.Process] = set()
         self._sessions: set[SubprocessSession] = set()
@@ -616,28 +739,8 @@ class LocalMachine(ProcessMachine):
                 self.spec.memory_mb,
             )
 
-        if self.image is None:
-            arguments = _sandbox_argv(
-                self._bwrap,
-                root=self.root,
-                layers=self.layers,
-                mounts=self.mounts,
-                network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
-            )
-            # A new user namespace is needed for each independent mount namespace,
-            # including members that inherit a peer's network namespace.
-            if os.geteuid() != 0:
-                arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid()), "--unshare-user"]
-        else:
-            arguments = _image_sandbox_argv(
-                self._bwrap,
-                root=self.root,
-                network=self.spec.network if peer is None else NetworkPolicy.ALLOW,
-                uid=os.getuid(),
-                euid=os.geteuid(),
-                gid=os.getgid(),
-                egid=os.getegid(),
-            )
+        network = self.spec.network if peer is None else NetworkPolicy.ALLOW
+        arguments = self._keeper_arguments(network, layers=self.layers, mounts=self.mounts)
         block_read, block_write = os.pipe()
         allocation = asyncio.create_task(self._allocate_keeper(arguments, peer, block_read, block_write))
         try:
@@ -668,87 +771,102 @@ class LocalMachine(ProcessMachine):
         self._watcher = asyncio.create_task(self._watch_keeper(os.dup(self._keeper_pidfd)))
         self._watcher.add_done_callback(_log_task_failure)
 
+    def _keeper_arguments(self, network: NetworkPolicy, *, layers: Path | None, mounts: Iterable[Mount]) -> list[str]:
+        """The bwrap invocation for a sandbox over this machine's root."""
+        if self.image is None:
+            arguments = _sandbox_argv(self._bwrap, root=self.root, layers=layers, mounts=mounts, network=network)
+            # A new user namespace is needed for each independent mount namespace,
+            # including members that inherit a peer's network namespace.
+            if os.geteuid() != 0:
+                arguments[1:1] = ["--uid", str(os.geteuid()), "--gid", str(os.getegid()), "--unshare-user"]
+            return arguments
+        return _image_sandbox_argv(
+            self._bwrap,
+            root=self.root,
+            network=network,
+            uid=os.getuid(),
+            euid=os.geteuid(),
+            gid=os.getgid(),
+            egid=os.getegid(),
+        )
+
+    async def _launch_keeper(
+        self,
+        arguments: list[str],
+        information: io.BufferedIOBase,
+        config: dict[str, object],
+        *,
+        extra_pass_fds: Iterable[int] = (),
+    ) -> asyncio.subprocess.Process:
+        """Start bwrap's keeper payload, whose startup status arrives in ``information``."""
+        arguments += [
+            "--info-fd",
+            str(information.fileno()),
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            self._environment["PATH"],
+            "/bin/sh",
+            "-c",
+            KEEPER_PAYLOAD,
+        ]
+        config["program"] = arguments
+        return await _run_launcher(
+            config,
+            extra_pass_fds=(information.fileno(), *extra_pass_fds),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
     async def _allocate_keeper(
         self, arguments: list[str], peer: "LocalMachine | None", block_read: int, block_write: int
     ) -> None:
         with tempfile.TemporaryFile() as information:
-            arguments += [
-                "--block-fd",
-                str(block_read),
-                "--info-fd",
-                str(information.fileno()),
-                "--clearenv",
-                "--setenv",
-                "PATH",
-                self._environment["PATH"],
-                "/bin/sh",
-                "-c",
-                KEEPER_PAYLOAD,
-            ]
+            arguments += ["--block-fd", str(block_read)]
             prefix = () if peer is None else peer._network_namespaces
             config = {
                 "namespaces": prefix,
-                "program": arguments,
                 "cgroup": None if self._keeper_cgroup is None else str(self._keeper_cgroup.path / "cgroup.procs"),
             }
-            with tempfile.TemporaryFile() as configuration:
-                configuration.write(json.dumps(config).encode())
-                configuration.seek(0)
-                self._keeper = await asyncio.create_subprocess_exec(
-                    sys.executable,
-                    "-I",
-                    "-S",
-                    "-c",
-                    LAUNCH_SOURCE,
-                    str(configuration.fileno()),
-                    pass_fds=(configuration.fileno(), information.fileno(), block_read, *prefix),
-                    env=CONTROL_ENVIRONMENT,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
-                    start_new_session=True,
-                )
-                self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
+            self._keeper = await self._launch_keeper(arguments, information, config, extra_pass_fds=(block_read,))
+            self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
             expected = self.root.stat()
             expected_uid = 0 if self.image is not None else os.geteuid()
+            status: dict | None = None
+            pid: int | None = None
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
-                    # The inherited file description shares bwrap's write
-                    # offset; seeking here can corrupt its multi-write JSON.
-                    payload = os.pread(information.fileno(), os.fstat(information.fileno()).st_size, 0)
-                    if payload:
+                    status = _bwrap_status(information)
+                    if status is not None:
+                        pid = status[STATUS_CHILD_PID]
                         try:
-                            status = json.loads(payload)
-                        except json.JSONDecodeError:
-                            pass  # bwrap may still be writing its single status document.
+                            if self._init_pidfd is None:
+                                self._init_pidfd = _pin_init(pid, status["pid-namespace"])
+                            # info-fd is written before bwrap finishes mounting
+                            # and pivoting. Pinning root earlier would capture
+                            # the host root rather than the guest root.
+                            actual = os.stat(f"/proc/{pid}/root")
+                            mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
+                        except (FileNotFoundError, ProcessLookupError):
+                            pass  # The child already exited; the keeper's exit below reports why.
                         else:
-                            pid = status["child-pid"]
-                            try:
-                                if self._init_pidfd is None:
-                                    self._init_pidfd = _pin_init(pid, status["pid-namespace"])
-                                # info-fd is written before bwrap finishes mounting
-                                # and pivoting. Pinning root earlier would capture
-                                # the host root rather than the guest root.
-                                actual = os.stat(f"/proc/{pid}/root")
-                                mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
-                            except (FileNotFoundError, ProcessLookupError):
-                                pass  # The child already exited; the keeper's exit below reports why.
-                            else:
-                                final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                                if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
-                                    break
+                            final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
+                            if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                                break
                     if self._keeper.returncode is not None:
                         assert self._keeper.stderr is not None
                         error = (await self._keeper.stderr.read()).decode(errors="replace")
                         raise SandboxUnavailable(f"Persistent bubblewrap keeper failed: {error.strip()}")
-                    await asyncio.sleep(0.01)
+                    await asyncio.sleep(STARTUP_POLL_SECONDS)
+            assert status is not None and pid is not None
             # The keeper cannot be reused after exit: the opened descriptors pin
             # this namespace and root even if the kernel later reuses its PID.
             descriptors = []
             try:
                 for namespace in ("user", "net", "ipc", "uts", "mnt", "pid", "cgroup"):
                     descriptors.append(os.open(f"/proc/{pid}/ns/{namespace}", os.O_RDONLY | os.O_CLOEXEC))
-                    expected_inode = json.loads(payload).get(f"{namespace}-namespace")
+                    expected_inode = status.get(f"{namespace}-namespace")
                     if expected_inode is not None and os.fstat(descriptors[-1]).st_ino != expected_inode:
                         raise SandboxUnavailable("Bubblewrap startup namespace identity changed")
                 self._root_fd = os.open(f"/proc/{pid}/root", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -782,6 +900,128 @@ class LocalMachine(ProcessMachine):
     async def run(self, command: Command) -> Result:
         return await self._execute(command, {**self._environment, **self.spec.env, **command.env})
 
+    async def block_network(self) -> None:
+        """Cut every later command's external network, keeping loopback only.
+
+        Idempotent. Files, loopback and local transfers keep working, and a machine already created
+        without external network has nothing to cut. Raises rather than report success while egress is
+        still reachable. Processes that a setup command left running keep the network they started with.
+        """
+        self._check_open()
+        if self._network_blocked:
+            return
+        if self.spec.network is NetworkPolicy.DENY:
+            self._network_blocked = True
+            return
+        if self._blocked_network is None:
+            self._blocked_network = await self._hold_offline_network()
+            self._enter_network(self._blocked_network)
+        assert self._blocked_network is not None
+        await self._require_offline()
+        self._network_blocked = True
+
+    def _enter_network(self, namespace: int) -> None:
+        """Make later commands enter ``namespace`` in place of the network namespace the machine started with."""
+        previous = self._network_namespaces[-1]
+        self._namespaces = tuple(namespace if descriptor == previous else descriptor for descriptor in self._namespaces)
+        self._network_namespaces = (*self._network_namespaces[:-1], namespace)
+
+    async def _hold_offline_network(self) -> int:
+        """Start a sandbox in a new loopback-only network namespace and return its pinned namespace descriptor."""
+        arguments = self._keeper_arguments(NetworkPolicy.DENY, layers=None, mounts=())
+        # The holder first joins the user namespace that owns the machine's mount namespace. Later
+        # launches enter that owner before the network, so they can enter the namespace it creates.
+        config: dict[str, object] = {"namespaces": self._network_namespaces}
+        descriptor: int | None = None
+        with tempfile.TemporaryFile() as information:
+            holder = await self._launch_keeper(arguments, information, config)
+            try:
+                descriptor = await self._pin_offline_network(holder, information)
+                # Closing stdin ends the holder payload. The pinned descriptor keeps the offline
+                # namespace alive, so the machine needs no holder process to manage.
+                assert holder.stdin is not None
+                holder.stdin.close()
+                async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
+                    await holder.wait()
+            except BaseException as failure:
+                await self._stop_holder(holder)
+                if descriptor is not None:
+                    os.close(descriptor)
+                if isinstance(failure, TimeoutError):
+                    raise MachineOperationFailed("The local sandbox's offline network holder did not exit") from None
+                raise
+        assert descriptor is not None
+        return descriptor
+
+    async def _stop_holder(self, holder: asyncio.subprocess.Process) -> None:
+        """Stop a holder that this machine never adopted."""
+        if holder.returncode is None:
+            try:
+                holder.kill()
+            except ProcessLookupError:
+                pass  # It exited between the check and the signal; the wait below reaps it.
+        await holder.wait()
+
+    async def _pin_offline_network(self, holder: asyncio.subprocess.Process, information: io.BufferedIOBase) -> int:
+        """Pin the holder's new network namespace, refusing one that is missing, unchanged, or dead."""
+        current = os.fstat(self._network_namespaces[-1]).st_ino
+        try:
+            async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
+                while True:
+                    status = _bwrap_status(information)
+                    if status is not None:
+                        pid = status[STATUS_CHILD_PID]
+                        try:
+                            descriptor = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+                        except (FileNotFoundError, ProcessLookupError):
+                            pass  # The holder already exited; its death below reports why.
+                        else:
+                            inode = os.fstat(descriptor).st_ino
+                            advertised = status.get("net-namespace")
+                            if (
+                                inode != current
+                                and (advertised is None or inode == advertised)
+                                and holder.returncode is None
+                            ):
+                                return descriptor
+                            os.close(descriptor)
+                    if holder.returncode is not None:
+                        assert holder.stderr is not None
+                        error = (await holder.stderr.read()).decode(errors="replace")
+                        raise MachineOperationFailed(
+                            f"Cannot start the local sandbox's offline network holder: {error.strip()}"
+                        )
+                    await asyncio.sleep(STARTUP_POLL_SECONDS)
+        except TimeoutError:
+            raise MachineOperationFailed("Timed out waiting for the local sandbox's offline network holder") from None
+
+    async def _require_offline(self) -> None:
+        """Prove from the worker that the machine's network namespace answers loopback and reaches no cutoff endpoint."""
+        config = {
+            "namespaces": self._network_namespaces,
+            "program": [sys.executable, "-I", "-S", "-c", network_probe(CUTOFF_EGRESS_TARGETS)],
+        }
+        probe = await _run_launcher(
+            config,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(NETWORK_PROBE_TIMEOUT):
+                stdout, stderr = await probe.communicate()
+        except TimeoutError:
+            raise MachineOperationFailed("The local sandbox's egress probe did not answer") from None
+        finally:
+            if probe.returncode is None:
+                probe.kill()
+                await probe.wait()
+        answer = stdout.decode(errors="replace").strip()
+        if probe.returncode == 0 and answer.splitlines()[-1:] == [PROBE_CLOSED]:
+            return
+        detail = answer or stderr.decode(errors="replace").strip() or f"probe exited {probe.returncode}"
+        raise MachineOperationFailed(f"The local sandbox's network cutoff did not take effect: {detail}")
+
     async def open_process_scope(self) -> LocalProcessScope:
         """Contain scoped commands and detached descendants outside the guest."""
         self._check_open()
@@ -803,27 +1043,16 @@ class LocalMachine(ProcessMachine):
         async def acquire() -> SubprocessSession:
             group = self._new_command_cgroup()
             config["cgroup"] = None if group is None else str(group.path / "cgroup.procs")
-            # Keep all private descriptors alive until asyncio returns the child
-            # handle. The launcher closes them before executing guest code.
+            # Keep the root descriptor alive until asyncio returns the child handle.
             try:
-                with tempfile.TemporaryFile() as configuration:
-                    configuration.write(json.dumps(config).encode())
-                    configuration.seek(0)
-                    assert self._root_fd is not None
-                    process = await asyncio.create_subprocess_exec(
-                        sys.executable,
-                        "-I",
-                        "-S",
-                        "-c",
-                        LAUNCH_SOURCE,
-                        str(configuration.fileno()),
-                        pass_fds=(configuration.fileno(), self._root_fd, *dict.fromkeys(self._namespaces)),
-                        env=CONTROL_ENVIRONMENT,
-                        stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        start_new_session=True,
-                    )
+                assert self._root_fd is not None
+                process = await _run_launcher(
+                    config,
+                    extra_pass_fds=(self._root_fd,),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
             except BaseException:
                 if group is not None:
                     await finish_owned(own_cleanup(group.close()))
@@ -889,8 +1118,8 @@ class LocalMachine(ProcessMachine):
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, *ROOT_IMAGE_USERS):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
+            # Local prepared images run every command as the namespace's root user; a package's
+            # non-root USER name has no uid mapping in the single-id user namespace.
             account = None
         else:
             selected = _command_account(command.user)
@@ -905,6 +1134,7 @@ class LocalMachine(ProcessMachine):
             "argv": command.argv,
             "environment": environment,
             "cgroup": None,
+            "keep_capabilities": self.image is not None and account is None,
         }
         if any("\0" in argument for argument in (*command.argv, *environment, *environment.values())):
             raise ValueError("Sandbox arguments cannot contain NUL bytes")
@@ -970,7 +1200,6 @@ class LocalMachine(ProcessMachine):
         with (
             os.fdopen(status_read, "rb", buffering=0) as status,
             os.fdopen(status_write, "wb", buffering=0) as status_writer,
-            tempfile.TemporaryFile() as configuration,
             tempfile.TemporaryFile() as stdout_file,
             tempfile.TemporaryFile() as stderr_file,
             tempfile.TemporaryFile() as stdin_file,
@@ -984,22 +1213,13 @@ class LocalMachine(ProcessMachine):
             assert self._root_fd is not None
             group = scope.group.create_child() if scope is not None else self._new_command_cgroup()
             config["cgroup"] = None if group is None else str(group.path / "cgroup.procs")
-            configuration.write(json.dumps(config).encode())
-            configuration.seek(0)
             acquisition = asyncio.create_task(
-                asyncio.create_subprocess_exec(
-                    sys.executable,
-                    "-I",
-                    "-S",
-                    "-c",
-                    LAUNCH_SOURCE,
-                    str(configuration.fileno()),
-                    pass_fds=(configuration.fileno(), status_write, self._root_fd, *dict.fromkeys(self._namespaces)),
-                    env=CONTROL_ENVIRONMENT,
+                _run_launcher(
+                    config,
+                    extra_pass_fds=(status_write, self._root_fd),
                     stdin=stdin_file,
                     stdout=stdout_file,
                     stderr=stderr_file,
-                    start_new_session=True,
                 )
             )
             if group is not None:
@@ -1168,6 +1388,8 @@ class LocalMachine(ProcessMachine):
         # Prefix descriptors belong to the first member and are closed by it.
         for descriptor in self._owned_namespaces:
             os.close(descriptor)
+        if self._blocked_network is not None:
+            os.close(self._blocked_network)
         if self._root_fd is not None:
             os.close(self._root_fd)
         await asyncio.to_thread(_remove, self._bundle or self.root)
@@ -1198,8 +1420,9 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
             "The local backend requires HostImage, PackageSpec, or a prepared/pinned OCI image, "
             f"not {type(spec.source).__name__}"
         )
-    if spec.storage_mb is not None or spec.gpus:
-        raise UnsupportedMachineSpec("The local backend does not provide disk quotas or GPU allocations")
+    if spec.gpus:
+        raise UnsupportedMachineSpec("The local backend does not provide GPU allocations")
+    # The local backend leaves declared storage_mb unenforced; the pod's ephemeral disk is the limit.
     if spec.memory_mb is not None and spec.memory_mb <= 0:
         raise ValueError("Local memory_mb must be positive")
     if isinstance(spec.source, PreparedImage | RegistryImage) and platform.machine().lower() not in {"amd64", "x86_64"}:
@@ -1219,6 +1442,8 @@ def matches_local_environment(spec: MachineSpec) -> bool:
         origin = source.source if isinstance(source, PreparedImage) else source
         reference = origin.reference if isinstance(origin, RegistryImage) else None
         capabilities = LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION
+        # Later commands can move into a fresh loopback-only network namespace after setup.
+        capabilities |= MachineCapability.NETWORK_CUTOFF
         if spec.network is NetworkPolicy.DENY:
             capabilities |= MachineCapability.ISOLATED_LOOPBACK
         user = spec.required_command_user
@@ -1226,7 +1451,8 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             if isinstance(source, HostImage | PackageSpec):
                 _command_account(user)
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
-            elif user in ROOT_IMAGE_USERS:
+            else:
+                # Prepared images ignore a non-root USER and run as the namespace root.
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec,

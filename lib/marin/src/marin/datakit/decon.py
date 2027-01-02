@@ -89,7 +89,7 @@ KEYS_FILENAME = "keys.parquet"
 LOCATORS_FILENAME = "locators.parquet"
 _WINDOWS_FILENAME = "windows.npz"
 # Pair files that one score task reads and scores together.
-SCORE_GROUP_FILES = 16
+SCORE_GROUP_FILES = 1
 
 # The item table: one row per eval record, read by the keys and the scorer.
 ITEM_SCHEMA = pa.schema(

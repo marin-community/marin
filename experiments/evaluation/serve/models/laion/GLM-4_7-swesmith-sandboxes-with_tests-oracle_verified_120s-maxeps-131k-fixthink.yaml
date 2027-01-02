@@ -1,5 +1,6 @@
 name: glm-4_7-swesmith-sandboxes-with_tests-oracle_verified_120s-maxeps-131k-fixthink
 location: laion/GLM-4_7-swesmith-sandboxes-with_tests-oracle_verified_120s-maxeps-131k-fixthink
+revision: 0e3bff0c4e51f6b9ec0713b98b9eec36efb91cc6
 apply_chat_template: true
 resource_hint:
   gpu:

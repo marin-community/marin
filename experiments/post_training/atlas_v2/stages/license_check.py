@@ -132,11 +132,14 @@ def _evaluate_source_license(source: RLSource, evidence: LicenseEvidence) -> Lic
         return LicensePolicyResult(LicenseDisposition.UNRESOLVED, [], "Pinned license evidence is missing")
     check = check_license(receipt)
     try:
+        # The fetcher already bound this receipt to the source and its pin. An archive
+        # declaration names its tarball as the upstream repo, so the receipt's own identity is
+        # what the policy evaluates rather than that archive name.
         require_license(
             receipt,
             source.source_id,
-            source.upstream.repo,
-            source.upstream.revision,
+            receipt.dataset_id,
+            receipt.revision,
             source.intended_use,
             ban=None,
         )

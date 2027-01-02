@@ -40,7 +40,7 @@ GPU_SCORE_WORKERS = ScoreWorkers(
 # The GCP cluster that runs the ferries has no GPUs; there the workers score on CPU in the driver's environment.
 # CPU throughput is not measured.
 CPU_SCORE_WORKERS = ScoreWorkers(
-    resources=ResourceConfig(cpu=8, ram="16g", disk="20g"), max_workers=16, pairs_per_worker=10_000, extras=()
+    resources=ResourceConfig(cpu=8, ram="16g", disk="20g"), max_workers=16, pairs_per_worker=500, extras=()
 )
 
 DEFAULT_SCORE_DEVICE = "gpu"

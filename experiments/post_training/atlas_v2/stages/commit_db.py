@@ -60,6 +60,11 @@ def run_commit_db(
                 f"is not an ancestor of origin/main ({main_commit_sha[:10]})"
             )
 
+        try:
+            source_type = source.resolve_source_type()
+        except ValueError as exc:
+            raise PromotionBlockedError(str(exc)) from exc
+
         with db.transaction() as tx:
             receipts = tx.get_valid_receipts(source.source_id, stages=REQUIRED_COMMIT_STAGES)
             missing = [s.value for s in REQUIRED_COMMIT_STAGES if s not in receipts]
@@ -83,6 +88,7 @@ def run_commit_db(
                 input_pin={s.value: str(receipts[s].receipt_id) for s in REQUIRED_COMMIT_STAGES},
                 output_ref={
                     "disposition": "pass",
+                    "source_type": source_type.value,
                     "final_tasks_uri": final_tasks_uri,
                     "final_tasks_sha256": final_tasks_sha256,
                     "final_task_count": final_task_count,

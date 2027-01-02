@@ -195,6 +195,7 @@ def _write_model_config(path: Path) -> Path:
         """\
 name: fresh-rl-checkpoint
 location: s3://marin-us-east-02a/marin/exports/rl/fresh-checkpoint/
+identity: s3://marin-us-east-02a/marin/exports/rl/fresh-checkpoint/
 tokenizer: Qwen/Qwen3-8B
 resource_hint:
   gpu:
