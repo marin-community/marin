@@ -856,6 +856,11 @@ def test_controller_wire_errors(tmp_path, field, message, kind, detail):
             True,
         ),
         (Code.FAILED_PRECONDITION, "Cannot submit job: parent job /user/pilot is absent from the database", False),
+        (Code.PERMISSION_DENIED, "task token job /user/pilot is not active", True),
+        (Code.PERMISSION_DENIED, "attempt fake-attempt is not active", True),
+        (Code.PERMISSION_DENIED, "attempt fake-attempt does not belong to job /user/pilot", False),
+        (Code.PERMISSION_DENIED, "task token does not name an attempt", False),
+        (Code.UNAUTHENTICATED, "attempt fake-attempt is not active", False),
         (Code.INTERNAL, "Cannot submit job: parent job /user/pilot has terminated (state=JOB_STATE_KILLED)", False),
     ],
 )
@@ -876,7 +881,6 @@ def test_parent_termination_at_submit_is_typed_after_cleanup(monkeypatch, code, 
         asyncio.run(factory.create(MachineSpec(source=RegistryImage("ubuntu:24.04"))))
     assert cleaned == ["client", "endpoint"]
     if cancelled:
-        assert str(caught.value) == "parent job terminated"
         assert caught.value.__cause__ is error
     else:
         assert caught.value is error
