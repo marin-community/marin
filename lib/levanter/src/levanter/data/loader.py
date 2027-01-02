@@ -24,10 +24,10 @@ from haliax.partitioning import ResourceMapping
 from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
 from levanter.grug.attention import AttentionMask
-from levanter.data.text.examples import LabeledLmExample, LmExample
-from levanter.data.text.named_examples import lm_batch_pspecs
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import is_lm_example, lm_batch_pspecs
 from levanter.schedule import IntSchedule
-from levanter.utils.mesh import local_cpu_mesh
+from levanter.utils.mesh import BATCH_MAPPING_KEY, local_cpu_mesh
 
 Ex = TypeVar("Ex")
 
@@ -45,44 +45,33 @@ class DataLoader(ArrayDataLoader[Ex]):
     def __init__(
         self,
         data: AsyncDataset[Ex],
-        batch_size: int | IntSchedule | hax.Axis,
+        batch_size: int | IntSchedule,
         *,
-        batch_axis_name: str | None = None,
         mesh: Mesh | None = None,
         axis_resources: ResourceMapping | None = None,
         **options: Unpack[_LoaderOptions],
     ):
         if mesh is None:
             mesh = get_concrete_mesh()
-        if isinstance(batch_size, hax.Axis):
-            assert batch_axis_name is None
-            batch_axis_name = batch_size.name
-            batch_size = batch_size.size
-
-        self.batch_axis_name = batch_axis_name or "batch"
         self.axis_resources = (
             hax.partitioning.current_thread_local_mapping() if axis_resources is None else axis_resources
         )
         super().__init__(
             data,
             batch_size,
-            batch_sharding=hax.partitioning.sharding_for_axis(self.batch_axis_name, self.axis_resources, mesh),
+            batch_sharding=hax.partitioning.sharding_for_axis(BATCH_MAPPING_KEY, self.axis_resources, mesh),
             **options,
         )
 
-    def batch_axis_at_step(self, step: int):
-        return hax.Axis(self.batch_axis_name, self.rounded_batch_size_at_step(step))
-
     def _batch_template(self, example: Ex, size: int):
-        batch = hax.Axis(self.batch_axis_name, size)
+        batch = hax.Axis(BATCH_MAPPING_KEY, size)
 
         def array_template(array, spec):
             return jax.ShapeDtypeStruct((size, *array.shape), array.dtype, sharding=NamedSharding(self.mesh, spec))
 
         def template(leaf):
-            if isinstance(leaf, (LmExample, LabeledLmExample)):
-                pos = hax.Axis("position", leaf.tokens.shape[-1])
-                specs = lm_batch_pspecs(leaf, batch, pos, self.axis_resources)
+            if is_lm_example(leaf):
+                specs = lm_batch_pspecs(leaf, batch, self.axis_resources)
                 return jax.tree.map(array_template, leaf, specs)
             if not is_named_array(leaf):
                 return self._raw_leaf_template(leaf, size)
@@ -91,9 +80,7 @@ class DataLoader(ArrayDataLoader[Ex]):
             shape = jax.ShapeDtypeStruct((size, *leaf.array.shape), leaf.dtype, sharding=sharding)
             return hax.NamedArray(shape, axes)
 
-        return jax.tree.map(
-            template, example, is_leaf=lambda x: is_named_array(x) or isinstance(x, (LmExample, LabeledLmExample))
-        )
+        return jax.tree.map(template, example, is_leaf=lambda x: is_named_array(x) or is_lm_example(x))
 
 
 def _make_dummy_instance(batch, Pos):

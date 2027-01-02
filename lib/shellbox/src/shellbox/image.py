@@ -149,16 +149,23 @@ def validate_image_platform(config: dict[str, Any]) -> None:
         raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
 
 
-def _skopeo_reference(reference: str) -> str:
-    """Drop the tag from a digest-pinned reference: Skopeo rejects a tag and a digest together.
-
-    The digest alone selects the same image, so ``python:3.10-slim@sha256:...`` becomes ``python@sha256:...``.
-    """
+def strip_redundant_tag(reference: str) -> str:
+    """Drop the tag from a digest-pinned reference; a tag-only reference stays unchanged."""
     name, separator, digest = reference.partition("@")
     if not separator:
         return reference
     repository, slash, last = name.rpartition("/")
     return f"{repository}{slash}{last.partition(':')[0]}@{digest}"
+
+
+def qualify_registry_reference(reference: str) -> str:
+    """Give Docker Hub short references their canonical registry prefix."""
+    first, separator, _ = reference.partition("/")
+    if not separator:
+        return f"docker.io/library/{reference}"
+    if "." in first or ":" in first or first == "localhost":
+        return reference
+    return f"docker.io/{reference}"
 
 
 def _oci_blob(layout: Path, digest: str) -> Path:
@@ -205,7 +212,7 @@ def prepared_image_workdir(image: PreparedImage) -> str:
 def image_source_key(source: RegistryImage | DockerfileSource) -> str:
     """Identify a registry reference or the current contents of a build context."""
     if isinstance(source, RegistryImage):
-        return f"registry:{source.reference}"
+        return f"registry:{strip_redundant_tag(source.reference)}"
     context = source.context.resolve()
     dockerfile = source.dockerfile.resolve()
     digest = hashlib.sha256()
@@ -317,7 +324,7 @@ def prepare_image(
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
-            source_ref = f"docker://{_skopeo_reference(source.reference)}"
+            source_ref = f"docker://{strip_redundant_tag(source.reference)}"
         else:
             tag = f"harbor-image-build:{uuid.uuid4().hex}"
             try:

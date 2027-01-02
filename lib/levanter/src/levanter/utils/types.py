@@ -1,12 +1,20 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any, Callable, Generic, Mapping, NamedTuple, TypeVar, Union
+from typing import Any, Callable, Generic, Mapping, NamedTuple, Protocol, TypeVar, Union
 
 from jax import Array
 from jaxtyping import PyTree
 
 from levanter.metrics import Metric
+
+
+class NamedAxis(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def size(self) -> int: ...
 
 
 Scalar = float | int | Array

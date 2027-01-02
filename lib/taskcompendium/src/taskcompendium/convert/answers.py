@@ -222,6 +222,25 @@ def exact_answer_task(
     return answer_task(row, prompt=question, spec=ExactSpec(tuple(answers), ignore_case=ignore_case), evidence=evidence)
 
 
+def instruction_constraints(names: Any, parameters: Any) -> tuple[Constraint, ...]:
+    """Validate aligned IFEval instruction ids and argument objects, dropping null arguments."""
+    if (
+        not isinstance(names, list)
+        or not isinstance(parameters, list)
+        or len(names) != len(parameters)
+        or not names
+        or not all(
+            isinstance(name, str) and (arguments is None or isinstance(arguments, dict))
+            for name, arguments in zip(names, parameters, strict=True)
+        )
+    ):
+        raise ValueError("Instruction names and parameter objects must be nonempty and aligned")
+    return tuple(
+        Constraint(name, {key: value for key, value in (arguments or {}).items() if value is not None})
+        for name, arguments in zip(names, parameters, strict=True)
+    )
+
+
 def ifeval_task(
     row: RawRow,
     *,
