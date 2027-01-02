@@ -33,6 +33,7 @@ import importlib.util
 import json
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -195,11 +196,19 @@ def _quoted(names: tuple[str, ...]) -> str:
 class TelemetrySnapshot:
     """Every vLLM reading the autoscaler needs from one region and one point in time."""
 
-    def __init__(self, client: LogClient, cluster: str, model_names: tuple[str, ...], now_ms: int) -> None:
+    def __init__(
+        self,
+        client: LogClient,
+        cluster: str,
+        model_names: tuple[str, ...],
+        now_ms: int,
+        sequence_limits: Mapping[str, int] | None = None,
+    ) -> None:
         self._client = client
         self._cluster = cluster
         self._model_names = model_names
         self._now_ms = now_ms
+        self._sequence_limits = sequence_limits or {}
 
     def _query(self, sql: str) -> list[dict]:
         return self._client.query(sql).to_pylist()
@@ -326,6 +335,9 @@ class TelemetrySnapshot:
         }
         if not vllm:
             return None
+        sequence_limits = [
+            int(values.get("max_num_seqs", 0)) or self._sequence_limits.get(job, 0) for (job, _), values in vllm.items()
+        ]
         available = [
             values for values in vllm.values() if values[WAITING] == 0.0 and values[KV_USAGE] < RECOVERY_KV_LIMIT
         ]
@@ -358,11 +370,7 @@ class TelemetrySnapshot:
                 if all(KV_USAGE in averages.get(worker, {}) for worker in vllm)
                 else None
             ),
-            sequence_capacity=(
-                sum(int(values["max_num_seqs"]) for values in vllm.values())
-                if all(values.get("max_num_seqs", 0.0) > 0 for values in vllm.values())
-                else None
-            ),
+            sequence_capacity=sum(sequence_limits) if all(limit > 0 for limit in sequence_limits) else None,
         )
 
 

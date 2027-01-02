@@ -1017,6 +1017,27 @@ def test_route_load_adds_each_dp_engines_capacity_and_averages_waiting():
     )
 
 
+def test_sequence_limit_receipt_matches_exact_engine_jobs():
+    root = "/unit/ergo"
+    worker = f"{root}/worker"
+    log = Mock()
+    log.query.return_value = pa.Table.from_pylist(
+        [
+            {"job_id": worker, "engine": engine, "name": name, "value": value}
+            for engine in ("0", "1")
+            for name, value in (("num_requests_running", 5), ("num_requests_waiting", 0), ("kv_cache_usage_perc", 0.04))
+        ]
+    )
+    scoped = TelemetrySnapshot(log, "cw-rno2a", (), 100_000, {worker: 1024})
+    unrelated = TelemetrySnapshot(log, "cw-rno2a", (), 100_000, {f"{worker}-replaced": 1024, root: 64})
+
+    verified_load = scoped.load_for_roots({root}, regional=True, per_engine=True)
+    unknown_load = unrelated.load_for_roots({root}, regional=True, per_engine=True)
+
+    assert verified_load is not None and verified_load.sequence_capacity == 2048
+    assert unknown_load is not None and unknown_load.sequence_capacity is None
+
+
 def test_sustained_waiting_pauses_adaptive_claims_without_a_downward_ratchet():
     route = replace(MISTRAL, concurrency=8, adaptive_admission=True)
     low_kv = replace(WEST_LOAD, workers=4, running=20, kv_cache_usage=0.04, sequence_capacity=64)

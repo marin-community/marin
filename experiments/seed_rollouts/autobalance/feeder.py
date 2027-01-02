@@ -122,6 +122,7 @@ CONTROLLER_OWNER_FILE = "controller-owner.json"
 CONTROLLER_LOCK_FILE = "controller.json"
 ADMISSION_LOCK_FILE = "admission.json"
 TASK_SIZE_ADMISSION_FILE = "task-sized-admission-v1.json"
+ENGINE_SEQUENCE_LIMITS_FILE = "verified-engine-sequence-limits-20270102.json"
 PROFILE = SandboxProfile(SANDBOX_CPUS, SANDBOX_MEMORY_MB // 1024, SANDBOX_DISK_MB // 1024)
 STANDARD_BUDGET = SandboxBudget(PROFILE.cpu, PROFILE.memory_gib, PROFILE.disk_gib)
 REFILL_HOURS = 3
@@ -865,7 +866,11 @@ def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> Dis
 
 
 def read_route_load(
-    log: LogClient, route: Route, now: int, registrations: list[controller_pb2.Controller.Endpoint]
+    log: LogClient,
+    route: Route,
+    now: int,
+    registrations: list[controller_pb2.Controller.Endpoint],
+    sequence_limits: Mapping[str, int] | None = None,
 ) -> AliasLoad | None:
     aliases: dict[JobName, set[str]] = defaultdict(set)
     worker_endpoints: list[tuple[JobName, str]] = []
@@ -886,7 +891,7 @@ def read_route_load(
         service: {address for task, address in worker_endpoints if service.is_ancestor_of(task)} for service in aliases
     }
     roots = {str(service) for service in aliases}
-    telemetry = TelemetrySnapshot(log, route.cluster, (), now * 1000)
+    telemetry = TelemetrySnapshot(log, route.cluster, (), now * 1000, sequence_limits)
     series = (
         telemetry.load_for_roots(roots, regional=True, per_engine=True)
         if route.adaptive_admission
@@ -942,6 +947,12 @@ def read_route_load(
         average_waiting=series.average_waiting if series.workers == preferred.workers else None,
         average_broker_queue=series.average_broker_queue,
         average_kv_cache_usage=series.average_kv_cache_usage if series.workers == preferred.workers else None,
+        sequence_capacity=preferred.sequence_capacity
+        or (
+            series.sequence_capacity
+            if series.observed_roots == preferred.observed_roots == len(roots) and series.workers == preferred.workers
+            else None
+        ),
     )
 
 
@@ -1722,7 +1733,17 @@ def run_pass(
         route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
     registrations = client.list_endpoints("/serve/") if routes else []
-    route_loads = {route: read_route_load(log, route, int(time.time()), registrations) for route in routes}
+    sequence_limits = {}
+    if any(route.adaptive_admission for route in routes):
+        receipt = read_shared_snapshot(shared / ENGINE_SEQUENCE_LIMITS_FILE) or {}
+        for job, evidence in receipt.get(cluster, {}).items():
+            limit = evidence["max_num_seqs"]
+            if type(limit) is not int or limit <= 0:
+                raise ValueError("Verified vLLM sequence limits must be positive integers")
+            sequence_limits[f"/{parent.user}/{job}"] = limit
+    route_loads = {
+        route: read_route_load(log, route, int(time.time()), registrations, sequence_limits) for route in routes
+    }
     capacity = asyncio.run(daytona_capacity(accounts))
     headroom = {account: limits.headroom for account, limits in capacity.items()}
     if rl_closed:
