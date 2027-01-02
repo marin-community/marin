@@ -100,7 +100,12 @@ def check_training(root: Path):
 
     assert pod.output_path is not None
     run(1, pod.output_path, resume=False)
+    eval_log = Path(pod.output_path) / "checkpoints" / "eval_metrics.jsonl"
+    previous = eval_log.read_text().splitlines()
     resumed = run(2, pod.output_path, resume=True)
+    # A deterministic restart would match the final losses but also evaluate step 0 again.
+    appended = eval_log.read_text().splitlines()[len(previous) :]
+    assert {json.loads(line)["step"] for line in appended} == {1}
     continuous = run(2, str(root / "continuous"), resume=False)
     np.testing.assert_allclose(resumed, continuous, rtol=1e-5, atol=1e-5)
 
