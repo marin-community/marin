@@ -742,6 +742,28 @@ def test_ifeval_rejects_unknown_constraints():
     assert rejection_of("tasktrove-ifeval", row).reason == "invalid_constraints"
 
 
+def test_ifeval_rejects_provably_contradictory_constraints():
+    row = ifeval_row(
+        "Write a story about a lighthouse.",
+        ["length_constraints:number_words", "length_constraints:number_words"],
+        [{"relation": "at least", "num_words": 10}, {"relation": "less than", "num_words": 5}],
+    )
+    rejection = rejection_of("tasktrove-ifeval", row)
+    assert (rejection.kind, rejection.reason) == (ImportFailureKind.SOURCE_DEFECT, "contradictory_constraints")
+    assert "conflicting_counts" in rejection.detail
+
+
+def test_ifeval_keeps_the_tightest_satisfiable_word_bounds():
+    row = ifeval_row(
+        "Write a story about a lighthouse.",
+        ["length_constraints:number_words", "length_constraints:number_words"],
+        [{"relation": "at least", "num_words": 10}, {"relation": "less than", "num_words": 11}],
+    )
+    task = task_of("tasktrove-ifeval", row)
+    assert grade_reply(task, Reply(TextMessage(role="assistant", content=" ".join(["word"] * 10)))) == 1.0
+    assert grade_reply(task, Reply(TextMessage(role="assistant", content=" ".join(["word"] * 11)))) == 0.0
+
+
 def test_structured_output_rejects_a_required_property_its_schema_forbids():
     schema = {**STRUCTURED_SCHEMA, "required": ["file", "progress"]}
     rejection = rejection_of("tasktrove-structured", structured_row(schema))
