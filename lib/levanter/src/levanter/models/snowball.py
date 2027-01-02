@@ -227,9 +227,14 @@ class SnowballConfig(HFCompatConfig):
     qk_mult: float = _DEFAULT_QK_MULT
     rope: RotaryConfig = dataclasses.field(default_factory=RotaryConfig)
     attention_implementation: Optional[GrugAttentionImplementation] = None
-    # Runtime knob, not an architectural switch: selects the MoE dispatch backend (None -> "ring").
-    # The June H100 golden was produced with "sonic"; match it for exact-tolerance parity there.
     moe_implementation: Optional[MoeImplementation] = None
+    """Training dispatch backend. The June H100 golden used ``"sonic"``."""
+    decode_moe_implementation: Literal["auto", "ring"] = dataclasses.field(
+        default="auto", metadata={"fingerprint_omit_value": "auto"}
+    )
+    """Dropless expert-parallel dispatch for paged prefill and generation. ``"auto"`` reads selected
+    experts for eligible one-row-per-shard batches and otherwise uses grouped ring. ``"ring"`` always
+    uses grouped ring. Local experts use ``moe_implementation``."""
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
     moe_capacity_factor: Optional[float] = None
@@ -253,6 +258,8 @@ class SnowballConfig(HFCompatConfig):
             raise ValueError("num_heads must be divisible by num_kv_heads for grouped-query attention")
         if self.num_experts_per_token > self.num_experts:
             raise ValueError("num_experts_per_token must be <= num_experts")
+        if self.decode_moe_implementation not in ("auto", "ring"):
+            raise ValueError(f"Unknown decode_moe_implementation={self.decode_moe_implementation!r}")
         if self.moe_capacity_factor is not None and not self.moe_capacity_factor > 0:
             raise ValueError(f"moe_capacity_factor must be positive, got {self.moe_capacity_factor}")
         if self.shared_expert_intermediate_dim <= 0:
@@ -723,6 +730,20 @@ class SnowballMoEMLP(eqx.Module):
         assert result.routes is not None
         return result.output, result.routes
 
+    def decode(
+        self, x: Float[Array, "T 1 D"], token_valid: Bool[Array, "T"], *, return_routes: bool = False
+    ) -> MoeForwardOutput:
+        """Run dropless experts for packed prompt and generation tokens."""
+        mlp = self
+        if _mesh_axis_size(_current_mesh(), "expert") > 1:
+            # The dispatcher reserves dropless capacity even on the grouped ring fallback.
+            implementation: MoeImplementation = (
+                "selected_ep_decode" if self.cfg.decode_moe_implementation == "auto" else "ring"
+            )
+            experts = dataclasses.replace(self.expert_mlp, implementation=implementation, capacity_factor=None)
+            mlp = dataclasses.replace(self, expert_mlp=experts)
+        return mlp._forward(x, return_routes=return_routes, token_valid=token_valid)
+
     def _forward(
         self,
         x: Float[Array, "B S D"],
@@ -844,20 +865,6 @@ class SnowballBlock(eqx.Module):
             lambda _: self.attn(attn_in, short_mask, disable_rope=False),
             operand=None,
         )
-        return self._after_attention(
-            x, attn_out, return_routes, token_valid, collect_counts=collect_counts, replay=replay
-        )
-
-    def _after_attention(
-        self,
-        x: Array,
-        attn_out: Array,
-        return_routes: bool,
-        token_valid: Array | None = None,
-        *,
-        collect_counts: bool = False,
-        replay: tuple[Array, Array] | None = None,
-    ) -> MoeForwardOutput:
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
         routed = self.mlp._forward(mlp_in, return_routes, token_valid, collect_counts=collect_counts, replay=replay)
@@ -893,7 +900,10 @@ class SnowballBlock(eqx.Module):
             attn_out, cache = attend(use_long)
         else:
             attn_out, cache = jax.lax.cond(use_long, lambda: attend(True), lambda: attend(False))
-        return self._after_attention(x, attn_out, return_routes, token_valid), cache
+        x = x + attn_out
+        mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
+        routed = self.mlp.decode(mlp_in, token_valid, return_routes=return_routes)
+        return MoeForwardOutput(x + (routed.output + self.shared(mlp_in)), routed.routes, routed.counts), cache
 
 
 def _is_long_attention_layer(index, num_layers: int):
@@ -1041,6 +1051,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _decode_mode: _DecodeMode = eqx.field(static=True, default=_DecodeMode.SCAN)
     return_routed_experts: bool = eqx.field(static=True, default=False)
     _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
+
+    @property
+    def has_expert_sharded_kv(self) -> bool:
+        return self._kv_axis == "expert"
 
     @property
     def inference_cache_axis_resources(self) -> ResourceMapping:
@@ -1390,7 +1404,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             layer_routes = []
             for layer_index, (block, cache) in enumerate(zip(self.transformer.blocks, kv_cache, strict=True)):
                 use_long = _is_long_attention_layer(layer_index, num_layers)
-                hidden, cache, layer_ids = decode_layer(self._inference_block(block), hidden, cache, use_long)
+                hidden, cache, layer_ids = decode_layer(block, hidden, cache, use_long)
                 layers.append(cache)
                 if layer_ids is not None:
                     layer_routes.append(layer_ids)
@@ -1415,32 +1429,19 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             layer_routes = []
             for layer_index, block in enumerate(self.transformer.blocks):
                 use_long = _is_long_attention_layer(layer_index, num_layers)
-                state, layer_ids = layer_step(state, (layer_index, self._inference_block(block), use_long))
+                state, layer_ids = layer_step(state, (layer_index, block, use_long))
                 if layer_ids is not None:
                     layer_routes.append(layer_ids)
             expert_ids = jnp.stack(layer_routes) if layer_routes else None
             hidden, cache_pages = state
         else:
             stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.transformer.blocks)
-            layer_data = (
-                jnp.arange(num_layers),
-                self._inference_block(stacked),
-                long_attention_layer_mask(num_layers),
-            )
+            layer_data = (jnp.arange(num_layers), stacked, long_attention_layer_mask(num_layers))
             (hidden, cache_pages), expert_ids = jax.lax.scan(layer_step, initial, layer_data)
         updated_cache = StackedKvPageCache(hax.named(cache_pages, stacked_cache.kv_pages.axes))
         routes = DecodeRoutes(expert_ids, token_valid) if expert_ids is not None else None
         cache = _split_layer_cache(updated_cache, self._kv_axis) if isinstance(kv_cache, ListCache) else updated_cache
         return hidden, cache, routes
-
-    def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
-        expert_size = _mesh_axis_size(_current_mesh(), "expert")
-        if expert_size <= 1:
-            return block
-        # A receiver can get every sender's assignments. Reserve that worst-case
-        # capacity so expert dispatch cannot drop tokens at serving time.
-        experts = dataclasses.replace(block.mlp.expert_mlp, implementation="ring", capacity_factor=float(expert_size))
-        return eqx.tree_at(lambda block: block.mlp.expert_mlp, block, experts)
 
     # --- state dict (bidirectional HF serialization) ---
     def to_state_dict(self, prefix: Optional[str] = None) -> StateDict:
