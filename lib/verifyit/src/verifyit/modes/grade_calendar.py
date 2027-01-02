@@ -22,7 +22,8 @@ from verifyit.spec import CalendarSpec
 CLOCK = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$")
 HOUR_MINUTES = 60
 AFTERNOON_START = 12
-CONSTRAINT_PREFIXES = ("before ", "after ", "between ", "at ")
+BETWEEN = "between "
+CONSTRAINT_PREFIXES = ("before ", "after ", BETWEEN, "at ")
 
 
 @dataclass(frozen=True)
@@ -75,9 +76,8 @@ def time_to_minutes(value: str) -> int:
 def first_json_list(text: str) -> list[Any] | None:
     """The first complete JSON list of objects in ``text``, or ``None``.
 
-    A list that does not parse is skipped, and so is a list with no object: the first list of
-    objects that parses wins, even when earlier prose quotes a schedule. A list with nested
-    structures is scanned by bracket depth.
+    The first complete list that parses and holds an object wins, even when earlier prose quotes a
+    schedule.
     """
     start: int | None = None
     stack: list[str] = []
@@ -147,8 +147,8 @@ def parse_constraint(constraint: Any) -> Constraint:
     """Decode a contract constraint into its kind and bounds."""
     if not isinstance(constraint, str) or not constraint.startswith(CONSTRAINT_PREFIXES):
         raise InvalidTask(f"unknown calendar constraint {constraint!r}")
-    if constraint.startswith("between "):
-        low, _, high = constraint.removeprefix("between ").partition(" and ")
+    if constraint.startswith(BETWEEN):
+        low, _, high = constraint.removeprefix(BETWEEN).partition(" and ")
         return Constraint("between", time_to_minutes(low), time_to_minutes(high))
     kind, value = constraint.split(" ", 1)
     return Constraint(kind, time_to_minutes(value))

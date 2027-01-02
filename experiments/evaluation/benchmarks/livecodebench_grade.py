@@ -18,9 +18,7 @@ import sys
 import zlib
 from pathlib import Path
 
-sys.path.insert(0, "/tests")
-
-import livecodebench
+from verifyit.modes import livecodebench
 
 ANSWER_PATH = Path("/app/answer.txt")
 CONFIG_PATH = Path("/tests/config.json")
