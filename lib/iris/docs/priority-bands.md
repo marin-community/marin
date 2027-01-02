@@ -76,7 +76,64 @@ The band a job runs at maps to a Kubernetes PriorityClass
   Once Kueue admits an Iris workload, kube-scheduler can preempt those Pods because
   every Iris PriorityClass, including `iris-scavenger`, uses `PreemptLowerPriority`.
 - **VM/TPU clusters.** There is no Kueue; the Iris controller's own scheduler ranks
-  pending tasks by band and reclaims slices directly.
+  pending tasks by band and reclaims slices directly. A preemptor only replaces one
+  running slice of its own variant and at least its size, so on its own it cannot
+  free a reservation held by smaller slices. See
+  [Reservation reclaim](#reservation-reclaim-vmtpu).
+
+## Reservation reclaim (VM/TPU)
+
+A reserved pool is the set of scale groups with `capacity_type: reserved` that
+share one `quota_pool` (every size of a `tpu_pools` entry, for example
+`v4-reserved/us-central2-b`). When smaller, lower-band slices hold the whole
+reservation, a larger slice for a higher-band job waits on the cloud and
+preemption cannot help it. Reservation reclaim deletes lower-band slices so the
+waiting slice can be fulfilled. It is **off** until a pool is listed:
+
+```yaml
+defaults:
+  autoscaler:
+    reservation_reclaim:
+      quota_pools: [v4-reserved/us-central2-b]
+      min_wait: { seconds: 600 }     # waiting slice's minimum time on the cloud before reclaim
+      cooldown: { seconds: 1800 }    # minimum time between reclaims in one pool
+      highest_victim_band: interactive   # or batch, to spare interactive slices
+```
+
+Each autoscaler pass, per listed pool:
+
+- **Trigger:** a slice of the pool is still waiting on the cloud (BOOTING) after
+  `min_wait`, and coscheduled demand is routed to its group. The highest-band,
+  then oldest, waiting slice is served.
+- **Victims:** READY slices of other groups in the pool whose running tasks are
+  all strictly below the waiting demand's band and no higher than
+  `highest_victim_band`. Reclaim skips a slice if any task falls outside that
+  range or its worker membership is unresolved.
+- **Order:** idle slices first, then the lowest band, then the fewest chips, then
+  the youngest. Reclaim stops once the freed chips reach the waiting slice's chips.
+- **All or nothing:** if the candidates cannot free enough chips, nothing is
+  deleted and the autoscaler logs `reclaim_blocked` with reason `too_few_chips`.
+- **Effect:** the controller fails the victims' workers (their tasks become
+  `WORKER_FAILED` and retry on `max_retries_preemption`) and deletes the slices.
+  Other groups in the pool may not scale up until the waiting slice stops waiting
+  (READY, failed, or gone), for at most `cooldown`, so the freed chips go to it.
+- **One retry per waiting slice:** after the cooldown, Iris can reclaim again
+  for the same slice if it can recover the chips held by newly READY slices
+  from other groups, up to the original slice size. This covers other queued
+  requests taking some or all of the freed capacity. If the retry cannot run
+  or has already run, Iris logs `reclaim_blocked` with reason
+  `awaiting_capacity`. A different waiting slice can be considered once this
+  one leaves BOOTING and the cooldown has passed.
+- **Same-tick scheduling:** newly placed tasks count as running at their assigned
+  bands when Iris ranks slices and checks their eligibility.
+- **Record:** a `reservation_reclaim` autoscaler action names the waiting slice,
+  the band, the chips needed and freed, and every victim slice. Each victim worker's
+  failure reason names the pool and the waiting slice.
+
+Iris cannot see how many chips are free in the cloud reservation. The first
+reclaim targets the waiting slice's full chip count, so it may release more
+capacity than the cloud needs. The cooldown and outstanding reclaim are held in memory.
+A controller restart can trigger another drain for a slice that is still BOOTING.
 
 A preempted job surfaces as described in [`task-states.md`](task-states.md) and is
 requeued for retry.
