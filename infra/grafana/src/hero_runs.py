@@ -18,6 +18,7 @@ heartbeat is already stale. See docs/ops/hero-run-health-alerts.md.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import Protocol
 
 import pyarrow as pa
@@ -33,7 +34,8 @@ PHASE_ENROLLMENT_LOOKBACK = timedelta(minutes=60)
 # phase-only run for `PHASE_ENROLLMENT_LOOKBACK`.
 PHASE_EXECUTION_LOOKBACK = timedelta(hours=24)
 # Silence this long is the telemetry path or the process. `TrainingTelemetryGone`
-# owns that case; the other projections defer rather than page for it again.
+# owns that case once a run is training; the other projections defer rather than
+# page for it again.
 TELEMETRY_GONE_AGE = timedelta(minutes=10)
 LEVANTER_METRICS_TABLE = '"levanter.metrics"'
 
@@ -88,6 +90,15 @@ def as_utc(value: object) -> datetime:
 def as_number(value: object) -> float | None:
     """Return a numeric cell as a float, or None when the reduction came back NULL."""
     return float(value) if isinstance(value, int | float) else None
+
+
+def training_went_silent(phase: float, newest_sample_at: datetime, now: datetime) -> bool:
+    """True when a run last reported training and its newest sample is older than `TELEMETRY_GONE_AGE`.
+
+    `TrainingTelemetryGone` pages this silence and `TrainingProgressStalled` defers it,
+    so both rules read the condition here.
+    """
+    return isfinite(phase) and int(phase) == TRAINING_PHASE and now - newest_sample_at > TELEMETRY_GONE_AGE
 
 
 def task_state_query(now: datetime) -> str:

@@ -155,9 +155,9 @@ LIMIT 50;
 ## Tuning
 
 Thresholds and windows are constants at the top of `infra/grafana/src/hero_health.py`;
-`TELEMETRY_GONE_AGE` is in `hero_runs.py` because the stall rule defers on the same number. Changing
-one takes a redeploy. `training.json` draws the drop and router limits as bands, and a test asserts
-the two agree.
+`TELEMETRY_GONE_AGE` and `training_went_silent` are in `hero_runs.py` because the stall rule defers
+on the same condition. Changing one takes a redeploy. `training.json` draws the drop and router
+limits as bands, and a test asserts the two agree.
 
 A benign firing that repeats across runs is the case for changing a constant. One run's stage
 boundary is the case for silencing that run.

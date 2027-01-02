@@ -33,6 +33,7 @@ from hero_runs import (
     run_id_predicate,
     sql_epoch_ms,
     sql_timestamp,
+    training_went_silent,
 )
 from loss_spikes import LossWindows, loss_spike_reason, windows_by_run
 from vllm_observability import sql_string
@@ -333,9 +334,7 @@ def telemetry_alert_rows(runs: tuple[WatchedRun, ...], signals: Signals, now: da
 
     def reasons_for(run: WatchedRun) -> list[str]:
         phase = _metrics(signals, run).get(PHASE_METRIC)
-        if phase is None or not isfinite(phase.latest) or int(phase.latest) != TRAINING_PHASE:
-            return []
-        if now - phase.observed_at <= TELEMETRY_GONE_AGE:
+        if phase is None or not training_went_silent(phase.latest, phase.observed_at, now):
             return []
         return ["telemetry_gone" if run.iris_running else "run_down"]
 

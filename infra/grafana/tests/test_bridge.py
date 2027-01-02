@@ -22,6 +22,7 @@ from conftest import (
     bridge_config,
     deployment,
     healthy_k8s_routes,
+    install_finelog_dialect_macros,
     k8s_api,
     make_k8s_source,
     queried_namespace,
@@ -1013,6 +1014,65 @@ def test_training_stall_alert_defers_a_silent_run_to_the_telemetry_rule():
 
     (row,) = training_stall_alert_rows(active_hero_runs(task_states, now), telemetry_metrics, now)
     assert (row["reason"], row["value"]) == ("telemetry_gone", 0)
+
+
+class DatabaseSource(FakeSource):
+    """A finelog that answers every query from one DuckDB database."""
+
+    def __init__(self, database: duckdb.DuckDBPyConnection) -> None:
+        super().__init__()
+        self._database = database
+
+    def query(self, sql: str, *, max_rows: int) -> pa.Table:
+        return self._database.execute(sql).fetch_arrow_table()
+
+
+@pytest.mark.parametrize("silence", [timedelta(minutes=50), timedelta(hours=23)], ids=["recent", "day-old"])
+def test_hero_alerts_page_a_root_silent_after_initializing_or_training_exactly_once(silence):
+    # Each root has one running task and a 55-minute running interval. The
+    # telemetry rule pages silence after training, so the stall rule keeps
+    # silence after initialization under its 45-minute startup budget.
+    now = datetime.now(UTC)
+    database = duckdb.connect()
+    install_finelog_dialect_macros(database)
+    database.execute(
+        'CREATE TABLE "iris.task_state"(cluster VARCHAR, root_job_id VARCHAR, ts TIMESTAMP, running BIGINT)'
+    )
+    database.execute(
+        'CREATE TABLE "levanter.metrics"(cluster VARCHAR, run_id VARCHAR, job_id VARCHAR, execution_uid VARCHAR, '
+        "process_index BIGINT, name VARCHAR, value DOUBLE, step BIGINT, timestamp_ms BIGINT, seq BIGINT)"
+    )
+    last_phases = {"hero-initializing": 0.0, "hero-training": 1.0, "hero-finished": 2.0}
+    database.executemany(
+        'INSERT INTO "iris.task_state" VALUES (?, ?, ?, ?)',
+        [
+            ("cw-a", f"/marin/{run_id}-coord", state_at, 1)
+            for run_id in last_phases
+            for state_at in (now - timedelta(minutes=55), now - timedelta(seconds=30))
+        ],
+    )
+    database.executemany(
+        "INSERT INTO \"levanter.metrics\" VALUES ('cw-a', ?, ?, 'attempt-1', 0, 'phase', ?, NULL, ?, 1)",
+        [
+            (run_id, f"/marin/{run_id}-coord/train", phase, int((now - silence).timestamp() * 1000))
+            for run_id, phase in last_phases.items()
+        ],
+    )
+    client = _client(DatabaseSource(database))
+
+    pages = sorted(
+        (alert, row["run"], row["reason"])
+        for alert, route in (
+            ("TrainingProgressStalled", "training_stalls"),
+            ("TrainingTelemetryGone", "training_telemetry"),
+        )
+        for row in client.get(f"/finelog/marin/alerts/{route}").json()
+        if row["value"] == 1
+    )
+    assert pages == [
+        ("TrainingProgressStalled", "hero-initializing", "initializing_stale"),
+        ("TrainingTelemetryGone", "hero-training", "telemetry_gone"),
+    ]
 
 
 def _loss_window_row(*, stddev: float) -> pa.Table:
