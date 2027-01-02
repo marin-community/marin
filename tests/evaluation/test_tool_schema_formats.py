@@ -22,16 +22,18 @@ def test_nested_format_values_are_dropped_and_the_rest_survives():
         "properties": {
             "when": {"type": "string", "format": "date-time", "description": "start"},
             "blob": {"type": "string", "format": "base64"},
+            "format": {"type": "string", "format": "uuid"},
             "labels": {"type": "array", "items": {"type": "string", "format": "uuid"}},
         },
-        "required": ["when"],
+        "required": ["when", "format"],
     }
     cleaned = sanitize_json_schema(schema)
     assert "format" not in cleaned["properties"]["when"]
     assert cleaned["properties"]["when"] == {"type": "string", "description": "start"}
     assert "format" not in cleaned["properties"]["blob"]
+    assert cleaned["properties"]["format"] == {"type": "string"}
     assert "format" not in cleaned["properties"]["labels"]["items"]
-    assert cleaned["required"] == ["when"]
+    assert cleaned["required"] == ["when", "format"]
     assert schema["properties"]["when"]["format"] == "date-time", "the caller's schema is left alone"
 
 

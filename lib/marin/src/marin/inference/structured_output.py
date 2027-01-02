@@ -26,7 +26,7 @@ def sanitize_json_schema(schema: Any) -> Any:
         return {
             key: sanitize_json_schema(value)
             for key, value in schema.items()
-            if not (key in _UNSUPPORTED_KEYS and value not in GRAMMAR_SAFE_FORMATS)
+            if not (key in _UNSUPPORTED_KEYS and isinstance(value, str) and value not in GRAMMAR_SAFE_FORMATS)
         }
     if isinstance(schema, list):
         return [sanitize_json_schema(item) for item in schema]
