@@ -49,6 +49,8 @@ from levanter.inference.jit_scheduler import FinishReason, SeqDecodingParams, fo
 from levanter.inference.openai_protocol import (
     ChatCompletionRequest,
     ChatMessage,
+    ChatTokenizeRequest,
+    ChatTokenizeResponse,
     CompletionRequest,
     MAX_POLICY_ID_LENGTH,
     TokenList,
@@ -68,7 +70,9 @@ POLICY_MISMATCH = "The requested policy is no longer active"
 
 DEFAULT_MODEL_NAME = "levanter"
 VLLM_DEFAULT_MAX_NEW_TOKENS = 20
-RESERVED_CHAT_TEMPLATE_KWARGS = frozenset({"add_generation_prompt", "chat_template", "return_dict", "tokenize"})
+RESERVED_CHAT_TEMPLATE_KWARGS = frozenset(
+    {"add_generation_prompt", "chat_template", "continue_final_message", "return_dict", "tokenize"}
+)
 
 
 @dataclass
@@ -117,6 +121,7 @@ class InferenceRequest:
     n_generations: int = 1
     echo_logprobs_top_k: int | None = None
     expected_policy_id: str | None = None
+    ignore_eos: bool = False
 
 
 @dataclass
@@ -314,6 +319,7 @@ class InferenceContext:
         *,
         abort_event: threading.Event | None = None,
         expected_policy_id: str | None = None,
+        ignore_eos: bool = False,
         request_id: str = "",
     ) -> str:
         """Submit a request to the inference queue."""
@@ -337,6 +343,7 @@ class InferenceContext:
                 n_generations=n_generations,
                 echo_logprobs_top_k=echo_logprobs_top_k,
                 expected_policy_id=expected_policy_id,
+                ignore_eos=ignore_eos,
             )
             if self._paused.is_set() or request.abort_event.is_set():
                 self._abort_queued_request(request)
@@ -521,6 +528,7 @@ class InferenceContext:
             temperature=jnp.asarray(request.temperature, dtype=jnp.float32),
             top_p=jnp.asarray(1.0 if request.top_p is None else request.top_p, dtype=jnp.float32),
             key=jrandom.PRNGKey(seed),
+            ignore_eos=request.ignore_eos,
         )
         return Request(request.prompt_tokens, request_id, params, request.n_generations)
 
@@ -732,6 +740,7 @@ def _format_completion_choice(
     prefix: str,
     generation: InferenceResponse,
     index: int,
+    score_mode: LogprobMode,
 ) -> CompletionChoice:
     choice_text = prefix + generation.text
 
@@ -770,6 +779,8 @@ def _format_completion_choice(
             "model_version": generation.model_version,
             "policy_id": generation.policy_id,
         }
+        if not request.echo and request.logprobs is not None:
+            metadata["logprob_mode"] = score_mode
         choice = choice.model_copy(update=metadata)
     return choice
 
@@ -794,8 +805,14 @@ async def _create_completion(
         prompts = _completion_prompts(request.prompt)
 
         stop_tokens = _encode_stop_tokens(request.stop, ctx.tokenizer)
+        if request.stop_token_ids:
+            stop_tokens = (stop_tokens or []) + [[token] for token in request.stop_token_ids]
         config = ctx.config.service
         n = request.n or 1
+        if request.echo and request.expected_logprob_mode is not None:
+            raise HTTPException(status_code=400, detail="expected_logprob_mode applies to sampled scores without echo")
+        if request.expected_logprob_mode is not None and request.expected_logprob_mode != config.logprob_mode:
+            raise HTTPException(status_code=400, detail="The server is configured for a different logprob mode")
         if error := _generation_options_error(config, n, stop_tokens, ctx.model.Vocab.size):
             raise HTTPException(status_code=400, detail=error)
 
@@ -854,6 +871,7 @@ async def _create_completion(
                 echo_logprobs_top_k=echo_logprobs_top_k,
                 abort_event=abort_event,
                 expected_policy_id=request.expected_policy_id,
+                ignore_eos=request.ignore_eos,
             )
 
         # Wait for all results
@@ -863,7 +881,9 @@ async def _create_completion(
         choice_idx = 0
         for prefix, result in zip(prefixes, results, strict=True):
             for generation in result:
-                choice = _format_completion_choice(ctx.tokenizer, request, prefix, generation, choice_idx)
+                choice = _format_completion_choice(
+                    ctx.tokenizer, request, prefix, generation, choice_idx, config.logprob_mode
+                )
                 choices.append(choice)
                 total_completion_tokens += generation.completion_tokens
                 choice_idx += 1
@@ -895,6 +915,9 @@ def _compute_tokens(
     tokenizer: MarinTokenizer,
     tools: list[dict[str, object]] | None = None,
     chat_template_kwargs: dict[str, object] | None = None,
+    *,
+    add_generation_prompt: bool = True,
+    continue_final_message: bool = False,
 ) -> List[int]:
     """Encode a conversation with the tokenizer's chat template.
 
@@ -920,7 +943,8 @@ def _compute_tokens(
     result = tokenizer.apply_chat_template(
         dict_messages,
         tokenize=True,
-        add_generation_prompt=True,
+        add_generation_prompt=add_generation_prompt,
+        continue_final_message=continue_final_message,
         return_dict=False,
         **template_kwargs,
     )
@@ -1284,6 +1308,23 @@ class InferenceServer:
         @app.post("/v1/tokens", response_model=TokensResponse)
         async def fetch_tokens(request: TokensRequest) -> TokensResponse:
             return await _fetch_tokens(inference_context, request)
+
+        @app.post("/tokenize", response_model=ChatTokenizeResponse)
+        async def tokenize_chat(request: ChatTokenizeRequest) -> ChatTokenizeResponse:
+            try:
+                tokens = _compute_tokens(
+                    request.messages,
+                    inference_context.tokenizer,
+                    request.tools,
+                    request.chat_template_kwargs,
+                    add_generation_prompt=request.add_generation_prompt,
+                    continue_final_message=request.continue_final_message,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return ChatTokenizeResponse(
+                tokens=tokens, count=len(tokens), max_model_len=inference_context.config.service.max_seq_len
+            )
 
         return app
 
