@@ -25,6 +25,7 @@ pins nor sidecars, so the guard's host pins become an environment setup step wri
 
 import re
 import shlex
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -243,13 +244,32 @@ def cli_gym_license_receipt() -> LicenseReceipt:
     )
 
 
-def convert_mimo(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+MUSIC_ABCMIDI_SETUP = (
+    "command -v abc2midi >/dev/null 2>&1 || "
+    "(apt-get update -qq && apt-get install -y -qq --no-install-recommends abcmidi=20230208+ds1-1)"
+)
+"""Install the music scorer's abc2midi binary during setup, before grading runs offline."""
+
+
+def convert_mimo(
+    row: RawRow, _context: ConversionContext, *, extra_setup: str | None = None
+) -> TaskSpec | ImportRejection:
     """Lower one MiMo package with its one-time setup healthcheck replayed as the sandbox setup."""
     with TemporaryDirectory(prefix="mimo-package-") as root:
         directory = Path(root) / str(row.data["name"])
         extract_package(row.data["archive"], directory)
         setup_timeout = migrate_healthcheck_setup(directory)
-        return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
+        task = lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
+    if extra_setup is None or isinstance(task, ImportRejection):
+        return task
+    environment = task.environment_requirements
+    return task.model_copy(
+        update={
+            "environment_requirements": environment.model_copy(
+                update={"setup_commands": (*environment.setup_commands, extra_setup)}
+            )
+        }
+    )
 
 
 def convert_fineproof(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -436,7 +456,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             recipe_name="fineenvs-mimo-music",
             version=VERSION,
-            convert=convert_mimo,
+            convert=partial(convert_mimo, extra_setup=MUSIC_ABCMIDI_SETUP),
             license_receipt=mimo_license_receipt(MIMO_MUSIC_DATASET, MIMO_MUSIC_REVISION, MIMO_MUSIC_README_SHA256),
         ),
         _source(
