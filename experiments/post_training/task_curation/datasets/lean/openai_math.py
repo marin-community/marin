@@ -26,6 +26,7 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_IMAGE
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_PROOF_CONTROLS,
+    LEAN_PROOF_TASK_TAGS,
     proof_task,
 )
 from experiments.post_training.task_curation.datasets.lean.statement_source import freeze_statement
@@ -145,7 +146,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     task = proof_task(row, context, contract, informal, evidence)
     return task.model_copy(
         update={
-            "tags": ("train", "lean", "theorem-proving", "kernel-replay"),
+            "tags": LEAN_PROOF_TASK_TAGS,
             "labels": {"source_id": SOURCE_ID, "task": task_name, "target": target},
         }
     )

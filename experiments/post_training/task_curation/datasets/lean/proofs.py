@@ -75,6 +75,12 @@ SORRY_PROOF = re.compile(r"(?s)^(?P<statement>.*:=)\s*(?:by\s+)?sorry\s*$")
 """A statement whose proof is a single trailing ``sorry``; ``statement`` runs through its final ``:=``."""
 LEADING = re.compile(rf"^\s*{LEADING_OPTIONS}")
 """``set_option ... in`` and ``open ... in`` before the theorem, and its attributes."""
+LEADING_OPTION_LINE = re.compile(rf"^\s*{LEADING_OPTIONS}\s*$")
+"""A whole line before a declaration that sets an option, opens namespaces or attaches attributes."""
+SORRY_END = re.compile(r":=\s*(?:by\s+)?sorry\b")
+"""The end of a statement whose proof is a single ``sorry`` placeholder."""
+LEAN_PROOF_TASK_TAGS = ("train", "lean", "theorem-proving", "kernel-replay")
+"""Common task tags for the Lean kernel-replay sources."""
 DECLARATION = re.compile(
     r"(?<![\w.'])(?:theorem|lemma|def|abbrev|instance|axiom|example|structure|inductive|class|opaque|"
     r"namespace|notation|macro|syntax|elab|attribute|run_cmd)(?![\w'])"

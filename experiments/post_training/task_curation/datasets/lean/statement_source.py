@@ -22,7 +22,11 @@ from experiments.post_training.task_curation.datasets.lean.lean_grade import (
     Contract,
     lean_tokens,
 )
-from experiments.post_training.task_curation.datasets.lean.proofs import statement_contract
+from experiments.post_training.task_curation.datasets.lean.proofs import (
+    LEADING_OPTION_LINE,
+    SORRY_END,
+    statement_contract,
+)
 
 
 def code_mask(source: str) -> str:
@@ -40,12 +44,10 @@ def code_mask(source: str) -> str:
     return "".join(pieces)
 
 
-DECLARATION = re.compile(
+THEOREM_DECLARATION = re.compile(
     r"(?<![\w'.!?])(?:protected\s+|private\s+)?(?P<keyword>theorem|lemma)\s+"
     r"(?P<name>(?:_root_\.)?[A-Za-z_\u00a1-\uffff][\w'.!?\u00a1-\uffff]*)"
 )
-LEADING_OPTION_LINE = re.compile(r"^\s*(?:set_option\b.*\bin|open\b.*\bin|@\[[^\]]*\])\s*$")
-SORRY_STATEMENT = re.compile(r":=\s*(?:by\s+)?sorry\b")
 
 
 def declaration_start(source: str, keyword_start: int) -> int:
@@ -85,7 +87,7 @@ def top_level_separator(masked: str, start: int) -> int | None:
 
 def _declarations(source: str) -> list[tuple[int, str]]:
     masked = code_mask(source)
-    return [(match.start(), match.group("name")) for match in DECLARATION.finditer(masked)]
+    return [(match.start(), match.group("name")) for match in THEOREM_DECLARATION.finditer(masked)]
 
 
 def _matches_target(declared: str, target: str) -> bool:
@@ -93,18 +95,7 @@ def _matches_target(declared: str, target: str) -> bool:
     return target == name or target.endswith(f".{name}") or name.endswith(f".{target}")
 
 
-def freeze_statement(
-    source: str,
-    *,
-    target: str | None = None,
-    proof: bool = False,
-) -> Contract | ImportRejection:
-    """The kernel-replay contract of the theorem declared in a complete Lean file.
-
-    ``target`` names the theorem, as its declaration name or a dotted suffix of it; when omitted the
-    file must declare exactly one theorem. With ``proof=True`` the declaration's proof is replaced by
-    ``sorry``; otherwise the file must already carry a single ``sorry`` statement.
-    """
+def _resolve_declaration(source: str, target: str | None) -> tuple[int, str] | ImportRejection:
     declarations = _declarations(source)
     if not declarations:
         return source_defect("no_theorem", "No theorem or lemma declaration found in the Lean file")
@@ -114,51 +105,64 @@ def freeze_statement(
                 "multiple_theorems",
                 f"Expected one theorem declaration, found {[name for _, name in declarations]}",
             )
-        keyword_start, declared = declarations[0]
-    else:
-        matches = [(start, name) for start, name in declarations if _matches_target(name, target)]
-        if not matches:
-            return source_defect("missing_target", f"The Lean file declares no theorem matching {target!r}")
-        if len(matches) > 1:
-            return source_defect(
-                "ambiguous_target",
-                f"The Lean file declares several theorems matching {target!r}: {[name for _, name in matches]}",
-            )
-        keyword_start, declared = matches[0]
-    masked = code_mask(source)
+        return declarations[0]
+    matches = [(start, name) for start, name in declarations if _matches_target(name, target)]
+    if not matches:
+        return source_defect("missing_target", f"The Lean file declares no theorem matching {target!r}")
+    if len(matches) > 1:
+        return source_defect(
+            "ambiguous_target",
+            f"The Lean file declares several theorems matching {target!r}: {[name for _, name in matches]}",
+        )
+    return matches[0]
+
+
+def freeze_statement(source: str, *, target: str | None = None) -> Contract | ImportRejection:
+    """The kernel-replay contract of the theorem declared with a ``sorry`` in a complete Lean file.
+
+    ``target`` names the theorem, as its declaration name or a dotted suffix of it; when omitted the
+    file must declare exactly one theorem.
+    """
+    resolved = _resolve_declaration(source, target)
+    if isinstance(resolved, ImportRejection):
+        return resolved
+    keyword_start, declared = resolved
     start = declaration_start(source, keyword_start)
-    if proof:
-        separator = top_level_separator(masked, keyword_start)
-        if separator is None:
-            return source_defect("no_statement_separator", "The theorem declaration has no top-level `:=`")
-        formal_statement = f"{source[start:separator].rstrip()} := sorry"
-    else:
-        match = SORRY_STATEMENT.search(masked, keyword_start)
-        if match is None:
-            return source_defect("no_sorry_proof", "The statement must end in a single sorry proof to replace")
-        statement_end = match.end()
-        formal_statement = source[start:statement_end].strip()
-        if not formal_statement.endswith("sorry"):
-            formal_statement = formal_statement.rstrip() + " sorry"
+    masked = code_mask(source)
+    match = SORRY_END.search(masked, keyword_start)
+    if match is None:
+        return source_defect("no_sorry_proof", "The statement must end in a single sorry proof to replace")
+    statement_end = match.end()
+    formal_statement = source[start:statement_end].strip()
+    if not formal_statement.endswith("sorry"):
+        formal_statement = formal_statement.rstrip() + " sorry"
     prefix = source[:start].strip()
     contract_target = target if target is not None else declared
     return statement_contract(prefix, formal_statement, contract_target)
 
 
-def theorem_name(source: str) -> str | None:
-    """The declared theorem's name when the file declares exactly one theorem."""
-    declarations = _declarations(source)
-    if len(declarations) != 1:
-        return None
-    return declarations[0][1]
+def freeze_proved_statement(source: str, *, target: str | None = None) -> Contract | ImportRejection:
+    """The kernel-replay contract of a proved theorem in a complete Lean file, replacing its proof with ``sorry``."""
+    resolved = _resolve_declaration(source, target)
+    if isinstance(resolved, ImportRejection):
+        return resolved
+    keyword_start, declared = resolved
+    start = declaration_start(source, keyword_start)
+    separator = top_level_separator(code_mask(source), keyword_start)
+    if separator is None:
+        return source_defect("no_statement_separator", "The theorem declaration has no top-level `:=`")
+    formal_statement = f"{source[start:separator].rstrip()} := sorry"
+    prefix = source[:start].strip()
+    contract_target = target if target is not None else declared
+    return statement_contract(prefix, formal_statement, contract_target)
 
 
 def split_theorems(source: str) -> tuple[str, list[tuple[str, str]]]:
     """The prefix before the first theorem and each theorem declaration block as ``(name, text)``.
 
     Only the declaration lines are split: everything before the first theorem (imports, helpers and
-    definitions) is the shared prefix. The trailing namespace closers after the last theorem stay
-    outside the blocks; :func:`freeze_statement` does not need them.
+    definitions) is the shared prefix. The last block runs to the end of the file, so it may include
+    trailing namespace closers; :func:`freeze_statement` reads only the theorem declaration.
     """
     declarations = _declarations(source)
     if not declarations:

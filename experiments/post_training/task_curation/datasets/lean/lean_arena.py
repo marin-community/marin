@@ -30,6 +30,7 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_IMAGE
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_PROOF_CONTROLS,
+    LEAN_PROOF_TASK_TAGS,
     proof_task,
 )
 from experiments.post_training.task_curation.datasets.lean.statement_source import (
@@ -139,7 +140,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     labels = {"source_id": SOURCE_ID}
     if isinstance(target, str) and target:
         labels["target"] = target
-    return task.model_copy(update={"tags": ("train", "lean", "theorem-proving", "kernel-replay"), "labels": labels})
+    return task.model_copy(update={"tags": LEAN_PROOF_TASK_TAGS, "labels": labels})
 
 
 def source() -> RlDataSource[CurationRecipe]:

@@ -18,6 +18,7 @@ from __future__ import annotations
 import gzip
 import json
 from collections.abc import Iterator
+from enum import StrEnum
 from pathlib import Path
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
@@ -36,10 +37,14 @@ from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEAN_GRADER_MEMORY_MB,
     LEAN_GRADER_STORAGE_MB,
     LEAN_PROOF_CONTROLS,
+    LEAN_PROOF_TASK_TAGS,
     proof_task,
     sorry_proof,
 )
-from experiments.post_training.task_curation.datasets.lean.statement_source import freeze_statement
+from experiments.post_training.task_curation.datasets.lean.statement_source import (
+    freeze_proved_statement,
+    freeze_statement,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
@@ -54,11 +59,19 @@ STATEMENTS_FILE = "statements.jsonl.gz"
 PROOFS_FILE = "proofs.jsonl.gz"
 
 
-def license_receipt(subset: str) -> LicenseReceipt:
+class NemotronSubset(StrEnum):
+    STATEMENTS = "statements"
+    PROOFS = "proofs"
+
+
+def source_id(subset: NemotronSubset) -> str:
+    return source_identifier(SourceOrigin.ROBERTBOY18, DATASET, subset.value, None)
+
+
+def license_receipt(subset: NemotronSubset) -> LicenseReceipt:
     """CC-BY-SA-4.0 from the pinned card, for the statements or proofs subset."""
-    source_id = source_identifier(SourceOrigin.ROBERTBOY18, DATASET, subset, None)
     return LicenseReceipt(
-        source_id=source_id,
+        source_id=source_id(subset),
         dataset_id=REPO,
         revision=REVISION,
         resolved_at=RESOLVED_AT,
@@ -121,8 +134,8 @@ def convert_statement(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
     task = proof_task(row, context, contract, f"Prove the Lean 4 theorem `{name}`.", evidence)
     return task.model_copy(
         update={
-            "tags": ("train", "lean", "theorem-proving", "kernel-replay", "statement"),
-            "labels": {"source_id": source_id("statements")},
+            "tags": (*LEAN_PROOF_TASK_TAGS, "statement"),
+            "labels": {"source_id": source_id(NemotronSubset.STATEMENTS)},
         }
     )
 
@@ -150,7 +163,7 @@ def convert_proof(row: RawRow, context: ConversionContext) -> TaskSpec | ImportR
     name = data.get("name")
     if not isinstance(lean, str) or not lean.strip() or not isinstance(name, str) or not name:
         return source_defect("missing_proof", "A proof row needs name and lean text")
-    contract = freeze_statement(lean, target=name, proof=True)
+    contract = freeze_proved_statement(lean, target=name)
     if isinstance(contract, ImportRejection):
         return contract
     evidence = {
@@ -166,58 +179,19 @@ def convert_proof(row: RawRow, context: ConversionContext) -> TaskSpec | ImportR
     return task.model_copy(
         update={
             "resources": resources,
-            "tags": ("train", "lean", "theorem-proving", "kernel-replay", "proof"),
-            "labels": {"source_id": source_id("proofs"), "verified_by": str(data.get("verified_by") or "")},
+            "tags": (*LEAN_PROOF_TASK_TAGS, "proof"),
+            "labels": {"source_id": source_id(NemotronSubset.PROOFS), "verified_by": str(data.get("verified_by") or "")},
         }
     )
 
 
-def source_id(subset: str) -> str:
-    return source_identifier(SourceOrigin.ROBERTBOY18, DATASET, subset, None)
-
-
-def _source(subset: str) -> RlDataSource[CurationRecipe]:
-    if subset == "statements":
-        recipe = CurationRecipe(
-            name="lean-nemotron-math-proofs-v4-statements",
-            version=VERSION,
-            source=HfSource(REPO, REVISION, (STATEMENTS_FILE,), SourceFormat.GENERATED, read=read_statement_rows),
-            convert=convert_statement,
-            intended_use=IntendedUse.TRAIN,
-            controls=LEAN_PROOF_CONTROLS,
-            grader=LEAN_KERNEL_GRADER_IMAGE,
-        )
-        notes = (
-            "The statements subset of robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1: 368,218 "
-            "statements that compile on Lean 4.34.1, authored by gpt-oss-120b from AoPS and Math "
-            "StackExchange problems and upgraded by the author. Each row's Lean statement is frozen "
-            "for the kernel-replay grader with the negative sorry control; no golden proof belongs to "
-            "the statements subset. The original reasoning traces are not in this repository; the "
-            "proofs subset carries verified proofs."
-        )
-        tags = ("rlvr", "single-turn", "lean", "theorem-proving", "license:cc-by-sa-4.0")
-    elif subset == "proofs":
-        recipe = CurationRecipe(
-            name="lean-nemotron-math-proofs-v4-proofs",
-            version=VERSION,
-            source=HfSource(REPO, REVISION, (PROOFS_FILE,), SourceFormat.GENERATED, read=read_proof_rows),
-            convert=convert_proof,
-            intended_use=IntendedUse.TRAIN,
-            controls=PROOF_CONTROLS,
-            grader=LEAN_KERNEL_GRADER_IMAGE,
-        )
-        notes = (
-            "The proofs subset of robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1: 421,675 verified "
-            "Lean v4.34.1 proofs over 121,586 statements, each checked by compilation, type check "
-            "against its statement and standard axioms. One verified proof is retained per theorem "
-            "name (the pinned rows are ordered and the first proof of a repeated statement is kept) "
-            "so the RL task population is one task per theorem statement; the proof file is the "
-            "golden control. Model-repaired rows are marked in verified_by and the original "
-            "reasoning traces are not present in this dataset."
-        )
-        tags = ("rlvr", "sft", "single-turn", "lean", "theorem-proving", "license:cc-by-sa-4.0")
-    else:
-        raise ValueError(f"Unknown Nemotron Lean subset: {subset}")
+def _build_source(
+    subset: NemotronSubset,
+    *,
+    recipe: CurationRecipe,
+    tags: tuple[str, ...],
+    notes: str,
+) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
         info=SourceInfo(
@@ -225,7 +199,7 @@ def _source(subset: str) -> RlDataSource[CurationRecipe]:
             origin=SourceOrigin.ROBERTBOY18,
             upstream_dataset=DATASET,
             upstream_name=REPO,
-            subset=subset,
+            subset=subset.value,
             upstream_url=huggingface_dataset_url(REPO, REVISION),
             family="math-proof",
             build_path="Lean kernel replay",
@@ -237,5 +211,50 @@ def _source(subset: str) -> RlDataSource[CurationRecipe]:
     )
 
 
+def _statements_source() -> RlDataSource[CurationRecipe]:
+    recipe = CurationRecipe(
+        name="lean-nemotron-math-proofs-v4-statements",
+        version=VERSION,
+        source=HfSource(REPO, REVISION, (STATEMENTS_FILE,), SourceFormat.GENERATED, read=read_statement_rows),
+        convert=convert_statement,
+        intended_use=IntendedUse.TRAIN,
+        controls=LEAN_PROOF_CONTROLS,
+        grader=LEAN_KERNEL_GRADER_IMAGE,
+    )
+    notes = (
+        "The statements subset of robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1: 368,218 "
+        "statements that compile on Lean 4.34.1, authored by gpt-oss-120b from AoPS and Math "
+        "StackExchange problems and upgraded by the author. Each row's Lean statement is frozen "
+        "for the kernel-replay grader with the negative sorry control; no golden proof belongs to "
+        "the statements subset. The original reasoning traces are not in this repository; the "
+        "proofs subset carries verified proofs."
+    )
+    tags = ("rlvr", "single-turn", "lean", "theorem-proving", "license:cc-by-sa-4.0")
+    return _build_source(NemotronSubset.STATEMENTS, recipe=recipe, tags=tags, notes=notes)
+
+
+def _proofs_source() -> RlDataSource[CurationRecipe]:
+    recipe = CurationRecipe(
+        name="lean-nemotron-math-proofs-v4-proofs",
+        version=VERSION,
+        source=HfSource(REPO, REVISION, (PROOFS_FILE,), SourceFormat.GENERATED, read=read_proof_rows),
+        convert=convert_proof,
+        intended_use=IntendedUse.TRAIN,
+        controls=PROOF_CONTROLS,
+        grader=LEAN_KERNEL_GRADER_IMAGE,
+    )
+    notes = (
+        "The proofs subset of robertboy18/Nemotron-Math-Proofs-Lean-v4.34.1: 421,675 verified "
+        "Lean v4.34.1 proofs over 121,586 statements, each checked by compilation, type check "
+        "against its statement and standard axioms. One verified proof is retained per theorem "
+        "name (the pinned rows are ordered and the first proof of a repeated statement is kept) "
+        "so the RL task population is one task per theorem statement; the proof file is the "
+        "golden control. Model-repaired rows are marked in verified_by and the original "
+        "reasoning traces are not present in this dataset."
+    )
+    tags = ("rlvr", "sft", "single-turn", "lean", "theorem-proving", "license:cc-by-sa-4.0")
+    return _build_source(NemotronSubset.PROOFS, recipe=recipe, tags=tags, notes=notes)
+
+
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    return [_source("statements"), _source("proofs")]
+    return [_statements_source(), _proofs_source()]

@@ -39,6 +39,7 @@ from experiments.post_training.task_curation.datasets.environments import LEAN_K
 from experiments.post_training.task_curation.datasets.lean.proofs import (
     LEADING_OPTIONS,
     LEAN_PROOF_CONTROLS,
+    SORRY_END,
     current_namespace,
     proof_task,
     statement_contract,
@@ -94,7 +95,6 @@ LS_SIZE = re.compile(
 )
 """``Main.lean``'s byte size in an ``ls -l`` listing."""
 TRUNCATED = re.compile(r"\[output truncated at \d+ bytes\]")
-SORRY_END = re.compile(r":=\s*(?:by\s+)?sorry\b")
 ROOT_PREFIX = "_root_."
 """How a declaration names itself outside the namespace it sits in."""
 

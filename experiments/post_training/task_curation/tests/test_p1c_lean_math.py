@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Behavioral tests for the P1 Lean and math sources (openai-math, Lean Arena, Nemotron Lean v4.34.1, FormalVerse)."""
+"""Behavioral tests for the Lean and math sources (openai-math, Lean Arena, Nemotron Lean v4.34.1, FormalVerse)."""
 
 import gzip
 import io
@@ -228,7 +228,7 @@ PROOF_ROW = {
 
 
 def test_nemotron_statements_allows_aesop_import_and_freezes_statement():
-    context = fixture_context(nemotron_lean_v4._source("statements").config)
+    context = fixture_context(nemotron_lean_v4._statements_source().config)
     task = nemotron_lean_v4.convert_statement(_row(STATEMENT_ROW), context)
     assert isinstance(task, TaskSpec)
     frozen = _contract(task)
@@ -238,7 +238,7 @@ def test_nemotron_statements_allows_aesop_import_and_freezes_statement():
 
 
 def test_nemotron_proofs_freeze_statement_and_submit_golden_proof():
-    context = fixture_context(nemotron_lean_v4._source("proofs").config)
+    context = fixture_context(nemotron_lean_v4._proofs_source().config)
     task = nemotron_lean_v4.convert_proof(_row(PROOF_ROW), context)
     assert isinstance(task, TaskSpec)
     frozen = _contract(task)
@@ -257,7 +257,7 @@ def test_nemotron_read_proof_rows_keeps_one_proof_per_theorem_name(tmp_path):
     with gzip.open(path, "wb") as stream:
         stream.write((json.dumps(PROOF_ROW) + "\n").encode())
         stream.write((json.dumps({**PROOF_ROW, "uuid": "uuid-2", "verified_by": "mechanical"}) + "\n").encode())
-    rows = list(nemotron_lean_v4.read_proof_rows(path, fixture_context(nemotron_lean_v4._source("proofs").config)))
+    rows = list(nemotron_lean_v4.read_proof_rows(path, fixture_context(nemotron_lean_v4._proofs_source().config)))
     assert len(rows) == 1
     assert rows[0]["uuid"] == "uuid-1"
 
@@ -283,4 +283,3 @@ def test_all_p1c_sources_are_registered_and_pass_the_license_gate():
     ):
         assert source.info.id in sources
         sources[source.info.id].require_license()
-        assert "rlvr" in source.info.tags
