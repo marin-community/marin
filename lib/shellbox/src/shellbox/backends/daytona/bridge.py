@@ -30,6 +30,13 @@ from shellbox.process_framing import (
 # output arrives. Every frame goes to stdout followed by padding, so the stream
 # never interleaves and only padding can be withheld.
 TRAILER = encode_frame(PAD, b"")
+# While the child runs, the bridge writes an empty frame at this interval. It is
+# the one signal that crosses the whole log path (bridge, log file, Daytona's
+# tail, websocket), so the host can tell a quiet child from a stream that
+# stopped carrying data without closing. With its trailer it is four bytes, so
+# the SDK cannot withhold all of it, and it adds about 1.4 KB an hour to the
+# log that each reconnect replays.
+HEARTBEAT_INTERVAL = 10
 
 
 def main() -> None:
@@ -73,9 +80,17 @@ def main() -> None:
         while data := os.read(source.fileno(), CHUNK_BYTES):
             write_frame(kind, data)
 
+    heartbeat_stopped = threading.Event()
+
+    def heartbeat() -> None:
+        while not heartbeat_stopped.wait(HEARTBEAT_INTERVAL):
+            write_frame(PAD, b"")
+
     threading.Thread(target=input_stream, daemon=True).start()
+    heartbeats = threading.Thread(target=heartbeat, daemon=True)
     stdout = threading.Thread(target=output_stream, args=(child.stdout, STDOUT))
     stderr = threading.Thread(target=output_stream, args=(child.stderr, STDERR))
+    heartbeats.start()
     stdout.start()
     stderr.start()
     # Keep the leader unreaped until its descendants are stopped, preventing
@@ -85,6 +100,8 @@ def main() -> None:
     code = child.wait()
     stdout.join()
     stderr.join()
+    heartbeat_stopped.set()
+    heartbeats.join()
     write_frame(EXIT, str(code).encode())
 
 
