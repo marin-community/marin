@@ -15,6 +15,8 @@ from collections.abc import Callable
 from fractions import Fraction
 
 import sympy
+from reasoning_gym.games.rush_hour import BOARD_SIZE, Board
+from reasoning_gym.logic.knights_knaves import KnightsKnavesDataset
 
 from verifyit.grade import InvalidTask
 
@@ -42,6 +44,8 @@ EXPRESSION_TOKEN = re.compile(
 )
 # A Python comment ends at the first carriage return or line feed.
 PYTHON_COMMENT = re.compile(r"#[^\r\n]*")
+# The move syntax of the pinned ``Board.perform_moves``.
+RUSH_HOUR_MOVE = re.compile(r"([A-Z])([+-])(\d+)")
 
 
 def _is_sympy_math(value: object) -> bool:
@@ -182,12 +186,35 @@ def _score_game_of_life(answer: str, entry: dict) -> float:
     return matches / cells
 
 
+def _score_rush_hour(answer: str, entry: dict) -> float:
+    if not answer:
+        return 0.0
+    board = Board(entry["metadata"]["board_config"])
+    # From open-thought/reasoning-gym#579: ``Board.move`` moves a blocked car as far as it can, or ignores the move,
+    # so a sequence with illegal moves can still end solved. Every move must go its full distance.
+    for target, sign, number in RUSH_HOUR_MOVE.findall(answer):
+        steps = int(number) if sign == "+" else -int(number)
+        index = ord(target) - ord("A")
+        if index >= len(board._pieces) or steps == 0:
+            return 0.01
+        piece = board._pieces[index]
+        # A longer move cannot go its full distance, and ``Board.move`` would try every one of its steps.
+        if piece.fixed or abs(steps) > BOARD_SIZE - piece.size:
+            return 0.01
+        before = piece.position
+        board.move(target, steps)
+        if piece.position - before != steps * piece.stride:
+            return 0.01
+    return 1.0 if board.solved else 0.01
+
+
 REPAIRED_SCORERS = types.MappingProxyType(
     {
         "caesar_cipher": _score_caesar_cipher,
         "coin_flip": _score_coin_flip,
         GAME_OF_LIFE: _score_game_of_life,
         "puzzle24": _score_puzzle24,
+        "rush_hour": _score_rush_hour,
         "word_sorting": _score_word_sorting,
     }
 )
@@ -264,6 +291,14 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         expected = reference.strip().casefold()
         candidate = answer.strip().casefold()
         return float(candidate in {"true", "false"} and candidate == expected)
+    if dataset == "knights_knaves":
+        # From open-thought/reasoning-gym#574: a reply that gives one person both roles always matches one of them,
+        # so it is scored only when it gives each expected person exactly one role.
+        assignments = KnightsKnavesDataset._normalize_answer(answer)
+        names = {name for name, _ in assignments}
+        expected = {name for name, _ in KnightsKnavesDataset._normalize_answer(entry["answer"])}
+        if names != expected or len(assignments) != len(names):
+            return 0.0
     if dataset == "propositional_logic":
         expected = entry["metadata"].get("example_answer")
         if not isinstance(expected, str) or not expected.strip():
