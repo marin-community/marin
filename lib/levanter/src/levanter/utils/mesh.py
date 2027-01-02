@@ -36,7 +36,6 @@ class MeshConfig:
     dcn_axes: Mapping[str, int] | None = None
 
     # Typically you should only set these fields in config, and only read the resolved_* properties.
-    batch_axis_name: str | None = "batch"
     shared_mapping: Mapping[str, list[str] | str] = field(default_factory=lambda: {})
     compute_mapping: Mapping[str, list[str] | str] = field(default_factory=lambda: {})
     param_mapping: Mapping[str, list[str] | str] = field(default_factory=lambda: {"embed": "data"})
@@ -57,8 +56,7 @@ class MeshConfig:
         """
         mapping = self._resolved_shared_axis_mapping()
 
-        if self.batch_axis_name is not None and self.batch_axis_name not in mapping:
-            mapping[self.batch_axis_name] = _norm(self.compute_mapping.get("batch", DEFAULT_DP_AXES))
+        mapping.setdefault("batch", DEFAULT_DP_AXES)
 
         for logical, physical in self.compute_mapping.items():
             mapping[logical] = _norm(physical)

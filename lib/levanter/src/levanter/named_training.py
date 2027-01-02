@@ -7,14 +7,14 @@ from dataclasses import dataclass
 
 import equinox as eqx
 import haliax as hax
-import jax
 import jax.numpy as jnp
 from haliax import Axis
 from haliax.partitioning import ResourceMapping, named_jit
-from jax.sharding import Mesh
+from jax.sharding import Mesh, NamedSharding, PartitionSpec
 
 from levanter.data.loader import DataLoader
 from levanter.named_grad_accum import microbatched
+from levanter.trainer import TrainerConfig
 
 
 @dataclass(frozen=True)
@@ -24,9 +24,20 @@ class NamedTrainingLayout:
     mesh: Mesh
     parameter_mapping: ResourceMapping
     compute_mapping: ResourceMapping
+    data_axis_size: int
 
-    def mesh_context(self):
-        return jax.set_mesh(self.mesh)
+    @classmethod
+    def from_config(cls, config: TrainerConfig) -> "NamedTrainingLayout":
+        return cls(
+            config.device_mesh, config.parameter_axis_mapping, config.compute_axis_mapping, config.data_axis_size
+        )
+
+    @property
+    def batch_sharding(self) -> NamedSharding:
+        return NamedSharding(self.mesh, PartitionSpec(self.compute_mapping["batch"]))
+
+    def reduce_loss(self, loss):
+        return loss.mean().scalar() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
 
     def parameter_context(self):
         return hax.axis_mapping(self.parameter_mapping)
@@ -48,30 +59,21 @@ class NamedTrainingLayout:
     def place_state(self, state):
         return hax.shard(state, self.parameter_mapping)
 
-    def data_loader(self, dataset, batch_size, batch_name, allow_nondivisible, *, max_buffered_batches):
+    def data_loader(self, dataset, batch_size, allow_nondivisible, *, max_buffered_batches):
         return DataLoader(
             dataset,
             batch_size,
-            batch_axis_name=batch_name,
             mesh=self.mesh,
             axis_resources=self.compute_mapping,
             max_buffered_batches=max_buffered_batches,
             allow_nondivisible_batch_size=allow_nondivisible,
         )
 
-    def microbatch_size(self, config) -> int | None:
-        return config.microbatch_size
-
-    def accumulate(self, grad_fn, size, batch_name, batch, batch_kwargs):
+    def accumulate(self, grad_fn, size, batch, batch_kwargs):
         if size is None:
             return grad_fn
-        axis = _resolve_batch_axis(batch, batch_kwargs, batch_name)
+        axis = _resolve_batch_axis(batch, batch_kwargs, "batch")
         return microbatched(grad_fn, axis, size, self.parameter_mapping, self.compute_mapping)
-
-
-def named_loss_mean(loss):
-    """Reduce a named model's loss to a scalar JAX array."""
-    return loss.mean().scalar() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
 
 
 def _resolve_batch_axis(batch, batch_kwargs, axis):
