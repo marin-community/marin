@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 import reasoning_gym
+from verifyit.candidate import candidate_spec, grade_candidate
 from verifyit.grade import InvalidTask, Status, main, run, write_reward
 from verifyit.modes import grade_reasoning_gym
 from verifyit.modes.extract import strip_math_delimiters
@@ -575,3 +576,69 @@ def test_code_on_the_line_after_a_comment_never_runs(dataset, unparsable_reward,
     reward = grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reply)
     assert os.environ["REASONING_GYM_REPLY_RAN"] == "no"
     assert reward == unparsable_reward
+
+
+def test_in_process_entrypoint_scores_the_staged_entry():
+    entry = json.dumps(NEEDLE_ENTRY).encode()
+    spec = ReasoningGymSpec(dataset=NEEDLE_ENTRY["metadata"]["source_dataset"])
+
+    for reply, reward in (("Richard\n", 1.0), ("richard", 1.0), ("Oluwadamiloju", 0.0)):
+        verdict = grade_candidate(spec, reply, {spec.entry: entry})
+        assert (verdict.status, verdict.reward) == (Status.SCORED, reward)
+
+
+def test_in_process_entrypoint_reports_a_missing_entry_as_a_task_defect():
+    spec = ReasoningGymSpec(dataset=NEEDLE_ENTRY["metadata"]["source_dataset"])
+
+    reward = grade_candidate(spec, "Richard", {})
+
+    assert reward.status is Status.INVALID_TASK
+
+
+def test_in_process_entrypoint_rejects_a_params_file_with_a_matching_entry():
+    params = ReasoningGymSpec(dataset=NEEDLE_ENTRY["metadata"]["source_dataset"], params="params.json")
+
+    verdict = grade_candidate(params, "Richard", {params.entry: json.dumps(NEEDLE_ENTRY).encode()})
+
+    assert verdict.status is Status.INVALID_TASK
+
+
+def test_in_process_entrypoint_rejects_a_dataset_without_a_scorer():
+    dataset = "no_such_dataset"
+    entry = {**NEEDLE_ENTRY, "metadata": {**NEEDLE_ENTRY["metadata"], "source_dataset": dataset}}
+
+    spec = ReasoningGymSpec(dataset=dataset)
+    verdict = grade_candidate(spec, "x", {spec.entry: json.dumps(entry).encode()})
+
+    assert verdict.status is Status.INVALID_TASK
+
+
+def test_in_process_entrypoint_reports_a_deeply_nested_entry_as_a_task_defect():
+    spec = ReasoningGymSpec(dataset=NEEDLE_ENTRY["metadata"]["source_dataset"])
+    nested = ('{"metadata": ' + "[" * 100_000 + "]" * 100_000 + "}").encode()
+
+    verdict = grade_candidate(spec, "Richard", {spec.entry: nested})
+
+    assert verdict.status is Status.INVALID_TASK
+
+
+def test_in_process_grading_bounds_a_reply_the_scorer_cannot_finish(monkeypatch):
+    monkeypatch.setattr(grade_reasoning_gym, "SCORE_PROCESS_TIMEOUT", 1)
+    entry = reasoning_gym.create_dataset("polynomial_multiplication", size=1, seed=7)[0]
+    spec = ReasoningGymSpec(dataset="polynomial_multiplication")
+
+    verdict = grade_candidate(spec, "9**9**9", {spec.entry: json.dumps(entry).encode()})
+
+    assert verdict.status is Status.INFRA_ERROR
+
+
+@pytest.mark.parametrize("entry", ["", "/tests/entry.json", "../entry.json"])
+def test_candidate_spec_rejects_an_entry_outside_the_tests_directory(entry):
+    with pytest.raises(InvalidTask):
+        candidate_spec("reasoning-gym", {"dataset": "needle_haystack", "entry": entry})
+
+
+def test_candidate_spec_accepts_a_params_file_for_the_file_grader():
+    spec = candidate_spec("reasoning-gym", {"dataset": "needle_haystack", "params": "params.json"})
+
+    assert spec.params == "params.json"

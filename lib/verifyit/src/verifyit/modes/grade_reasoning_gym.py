@@ -8,20 +8,26 @@ names the dataset it came from. ``score_answer`` returns a float in [0, 1], whic
 reward directly -- several reasoning-gym datasets award partial credit. A reply the scorer raises on
 while parsing it scores 0.0, provided the scorer accepts the entry's own answer. A dataset name the
 library does not know, or an entry file that is missing or not an entry, is a task defect.
+
+Upstream scorers parse reply text with SymPy, so the in-process entrypoint runs one score in a child
+process under ``SCORE_PROCESS_TIMEOUT``: a reply such as ``9**9**9`` cannot stall the caller's
+worker, and a kill at that deadline is an infrastructure error. The file grader remains the
+sandboxed path, and a direct caller of ``grade_reasoning_gym_candidate`` owns its own isolation.
 """
 
 import json
 import re
 import string
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 import reasoning_gym
 from reasoning_gym.factory import DATASETS
 
+from verifyit.execution.fork_server import DeadlineExceeded, ForkFailure, call_forked
 from verifyit.file_ops.read import read_text
-from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
+from verifyit.grade import GradingInfraError, InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.json_objects import unique_object
 from verifyit.modes.extract import (
     ANSWER_HEADING,
@@ -38,6 +44,12 @@ from verifyit.modes.reasoning_gym_scorers import GAME_OF_LIFE, score_reasoning_g
 from verifyit.spec import EmptyOutputPolicy, ReasoningGymSpec
 
 CANDIDATE_DETAIL_CHARS = 200
+SCORE_PROCESS_TIMEOUT = 30.0
+"""Wall time for one in-process reasoning-gym score. The score runs in a child process: upstream
+scorers evaluate reply-controlled expressions with SymPy, and one huge integer power outlives any
+parse limit. A kill at this deadline does not say which step ran long, so it is an infrastructure
+error."""
+REASONING_GYM_VERIFIER_DEADLINE = "reasoning_gym_verifier_deadline"
 PRIME_FACTORIZATION = "prime_factorization"
 # What the pinned scorers raise while parsing a reply: TypeError and AttributeError (boxnet, JSON that is
 # not a list of plans), OverflowError (coin_flip, calendar_arithmetic and time_intervals,
@@ -58,18 +70,76 @@ AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
 GRID_START = re.compile(r"\[\s*(?:\[|-?\d)")
 
 
+def _decode_entry(text: str, name: str) -> dict:
+    try:
+        entry = json.loads(text, object_pairs_hook=unique_object)
+        json.dumps(entry, allow_nan=False)
+    except (ValueError, RecursionError) as error:
+        # A document nested past the interpreter's limit cannot be decoded at all; it is malformed
+        # task data, not a failure of the grader.
+        raise InvalidTask(f"reasoning-gym entry {name} is not JSON: {error}") from error
+    if not isinstance(entry, dict) or "metadata" not in entry:
+        raise InvalidTask(f"reasoning-gym entry {name} must be an object with a metadata field")
+    return entry
+
+
 def load_entry(path: Path) -> dict:
     """The reasoning-gym entry at ``path``. Raises ``InvalidTask`` when it is absent or malformed."""
     if not path.is_file():
         raise InvalidTask(f"reasoning-gym entry not found: {path}")
     try:
-        entry = json.loads(read_text(path), object_pairs_hook=unique_object)
-        json.dumps(entry, allow_nan=False)
-    except ValueError as error:
-        raise InvalidTask(f"reasoning-gym entry {path} is not JSON: {error}") from error
-    if not isinstance(entry, dict) or "metadata" not in entry:
-        raise InvalidTask(f"reasoning-gym entry {path} must be an object with a metadata field")
-    return entry
+        text = read_text(path)
+    except UnicodeDecodeError as error:
+        raise InvalidTask(f"reasoning-gym entry {path} is not UTF-8") from error
+    return _decode_entry(text, str(path))
+
+
+def validate_reasoning_gym(spec: ReasoningGymSpec) -> None:
+    """Check the dataset and the staged entry path; a params file stays with the file grader.
+
+    Terminal ejection validation also runs this for placed tasks, so it must not reject a spec the
+    file grader can score.
+    """
+    empty_output_policy(spec)
+    entry = PurePosixPath(spec.entry)
+    if not spec.entry or entry.is_absolute() or ".." in entry.parts:
+        raise InvalidTask("reasoning-gym entry must be a path under the tests directory")
+    _score_answer(spec.dataset, None)
+
+
+def _score_staged_entry(spec: ReasoningGymSpec, entry: dict, candidate: str | None) -> Reward:
+    return grade_reasoning_gym_candidate(spec, entry, candidate)
+
+
+def grade_reasoning_gym_resource_candidate(spec: ReasoningGymSpec, candidate: str | None, entry_data: bytes) -> Reward:
+    """Score a candidate with the entry a caller staged, supplied as UTF-8 resource bytes.
+
+    In-process grading uses the dataset's own defaults, so a spec that names a params file is a task
+    defect here; the file grader decodes params. The score runs in a child process under
+    ``SCORE_PROCESS_TIMEOUT`` because the scorer evaluates reply text.
+    """
+    if spec.params is not None:
+        raise InvalidTask("in-process reasoning-gym grading cannot decode a params file")
+    try:
+        text = entry_data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise InvalidTask(f"reasoning-gym entry {spec.entry} is not UTF-8") from error
+    entry = _decode_entry(text, spec.entry)
+    try:
+        return call_forked(
+            _score_staged_entry,
+            spec,
+            entry,
+            candidate,
+            timeout=SCORE_PROCESS_TIMEOUT,
+            preload=(__name__, "reasoning_gym"),
+        )
+    except DeadlineExceeded as error:
+        raise GradingInfraError(
+            "reasoning-gym scoring process missed its deadline", code=REASONING_GYM_VERIFIER_DEADLINE
+        ) from error
+    except ForkFailure as error:
+        raise GradingInfraError("reasoning-gym scoring process ended without a result") from error
 
 
 def _load_params(spec: ReasoningGymSpec, tests_dir: Path) -> dict | None:
@@ -116,8 +186,9 @@ def grade_reasoning_gym_candidate(
 ) -> Reward:
     """Score extracted text with the dataset's configured scorer, retaining partial credit.
 
-    Supply decoded params for a spec that names a params file. The caller owns isolation:
-    upstream scorers can parse or execute candidate expressions.
+    Supply decoded params for a spec that names a params file. A direct caller owns isolation:
+    upstream scorers can parse or execute candidate expressions, which the in-process entrypoint
+    bounds with a child-process deadline.
     """
     if spec.params is not None and params is None:
         raise InvalidTask("reasoning-gym candidate grading requires decoded params")
