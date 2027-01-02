@@ -270,6 +270,18 @@ def run_convert(
             materialized.parent.mkdir(parents=True, exist_ok=True)
             materialized.write_bytes(raw_bytes)
 
+        discovered_relpaths = {str(entry["relpath"]) for entry in discovered}
+        for entry in manifest.get("files") or ():
+            if not isinstance(entry, dict):
+                continue
+            relpath = str(entry["relpath"])
+            if relpath in discovered_relpaths:
+                continue
+            raw_bytes = store.read_bytes_verified(str(entry["s3_uri"]), expected_sha256=str(entry["sha256"]))
+            materialized = raw_dir / relpath
+            materialized.parent.mkdir(parents=True, exist_ok=True)
+            materialized.write_bytes(raw_bytes)
+
         raw_rows = len(all_raw_records)
         resolved_revision = str(arch.output_ref["resolved_revision"])
         try:
