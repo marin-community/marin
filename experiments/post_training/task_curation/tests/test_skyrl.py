@@ -26,6 +26,8 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
     grader_environment,
+    verifyit_answer_file,
+    verifyit_spec,
 )
 from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME, answer_contract_check
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection
@@ -34,6 +36,7 @@ from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
 from taskcompendium.submission import submission_instruction
+from verifyit.spec import DEFAULT_OUTPUT, ProgramRunner, StdioSpec
 
 from experiments.post_training.task_curation.datasets.skyrl import code, hardmath, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -331,7 +334,10 @@ def test_gpqa_shuffles_choices_and_keys_the_correct_option():
 def test_code_task_golden_control_replays_the_known_solution(name):
     task = converted_task(RECIPES[name], ROWS[name])
     grader = task.grader
-    assert isinstance(grader, ScriptGrader)
+    if name in ("eurus2_code", "verifiable_code"):
+        assert isinstance(grader, VerifyitGrader) and grader.mode == "stdio"
+    else:
+        assert isinstance(grader, ScriptGrader)
     assert grader_environment(grader) == fixture_context(RECIPES[name]).grader_environment
     final_prompt = task.context.events[-1]
     assert isinstance(final_prompt, TextMessage) and final_prompt.role == "user"
@@ -364,6 +370,9 @@ def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
     task = converted_task(pipeline, ROWS["eurus2_code"])
     assert [event.role for event in task.context.events] == ["system", "user"]
     assert grader_config(task)["test_cases"] == [{"input": "1 2\n", "output": "3\n", "testtype": "stdin"}]
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, StdioSpec) and spec.runner is ProgramRunner.PYTHON_CASES
+    assert verifyit_answer_file(spec) == DEFAULT_OUTPUT
 
 
 def test_rlvr_ifeval_task_gives_verifyit_normalized_constraints():

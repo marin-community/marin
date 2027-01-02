@@ -17,7 +17,7 @@ from typing import Any
 
 from shellbox.image import TaskResource
 
-from taskcompendium.grader import GraderPackage
+from taskcompendium.grader import CONFIG_RESOURCE_PATH, GraderPackage
 from taskcompendium.models import EnvironmentRequirements, GraderMachine, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
 
@@ -35,6 +35,11 @@ def shipped_files(root: Path, *paths: str) -> tuple[TaskResource, ...]:
 def grade_script(script: Path, *imports: TaskResource) -> tuple[TaskResource, ...]:
     """``script`` installed as ``/tests/grade.py``, with the files it imports."""
     return (inline_resource("grade.py", script.read_bytes()), *imports)
+
+
+def config_resource(config: Mapping[str, Any]) -> TaskResource:
+    """``config`` as the finite-JSON verifier resource ``/tests/config.json``."""
+    return inline_resource(CONFIG_RESOURCE_PATH, json.dumps(dict(config), allow_nan=False, sort_keys=True).encode())
 
 
 def script_package(
@@ -59,5 +64,4 @@ def script_package(
         reward=StdoutReward(),
         timeout=timeout,
     )
-    config_file = inline_resource("config.json", json.dumps(dict(config), allow_nan=False, sort_keys=True).encode())
-    return GraderPackage(grader, (*files, config_file))
+    return GraderPackage(grader, (*files, config_resource(config)))

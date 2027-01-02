@@ -4,12 +4,13 @@
 """Score a LiveCodeBench reply as the official harness does: 1 when the extracted program passes every test.
 
 ``extract_code`` is LiveCodeBench's chat-model extraction (``lcb_runner/utils/extraction_utils.py``):
-the program between the last two lines that contain a code fence. The vendored scorer runs it against
-``/tests/tests.json.zlib`` with the official per-test alarm and the process deadline from
-``/tests/config.json``: the official ``(per_test_timeout + 1) * tests + 5`` seconds, capped below the run's
-grading timeout, instead of the scorer's 300-second training cap.
-The scorer's child shares this script's stdout, so stdout points at stderr while it runs and carries
-only the reward.
+the program between the last two lines that contain a code fence. The evaluator imported from
+``verifyit.modes.livecodebench`` runs it against ``/tests/tests.json.zlib`` with the official per-test
+alarm and the process deadline from ``/tests/config.json``: the official
+``(per_test_timeout + 1) * tests + 5`` seconds, capped below the run's grading timeout, instead of the
+evaluator's 300-second training cap.
+The evaluator's child shares this script's stdout, so stdout points at stderr while it runs and
+carries only the reward.
 """
 
 import json
@@ -18,11 +19,10 @@ import sys
 import zlib
 from pathlib import Path
 
-sys.path.insert(0, "/tests")
+from verifyit.modes import livecodebench
+from verifyit.spec import DEFAULT_OUTPUT
 
-import livecodebench
-
-ANSWER_PATH = Path("/app/answer.txt")
+ANSWER_PATH = Path(DEFAULT_OUTPUT)
 CONFIG_PATH = Path("/tests/config.json")
 TESTS_PATH = Path("/tests/tests.json.zlib")
 

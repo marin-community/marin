@@ -62,7 +62,7 @@ ones stay out of `final/`.
 | Module | Sources |
 | --- | --- |
 | [skyrl/math.py](skyrl/math.py) | MarinSkyRL math and numeric-answer sets, graded in process. |
-| [skyrl/code.py](skyrl/code.py) | APPS, Eurus-2 code, verifiable coding problems and Gretel text-to-SQL, graded by `apps_grade.py`, `lcb_grade.py` and `sql_grade.py`. |
+| [skyrl/code.py](skyrl/code.py) | APPS and Gretel text-to-SQL, graded by `apps_grade.py` and `sql_grade.py`; Eurus-2 code and verifiable coding problems, graded by verifyit's LiveCodeBench stdio mode. |
 | [skyrl/ifeval.py](skyrl/ifeval.py) | Nemotron IF and RLVR IFEval, graded by `nemotron_if_grade.py` with verifyit; the only control is an empty reply, since the sources publish no passing replies. RLVR IFEval source version 6 declares `StatedFormat`, since each prompt states the constraint its grader checks; it counts the asked letter in either case, since its prompts name a letter, counts paragraphs between `* * *` or `***` dividers, since its prompts write `* * *`, expects a repeat-prompt reply to begin with the request alone, as the prompt's instruction sentence asks, rejects response-language rows because its grader has no reliable language detector, and rejects keyword-frequency and placeholder rows whose count is above the largest the IFBench training split ([ifbench.py](ifbench.py)) draws for the same instruction, since the easiest reply that passes a large count repeats the keyword or the placeholder. |
 | [skyrl/mcq.py](skyrl/mcq.py) | GPQA and OpenScience multiple choice. |
 | [skyrl/preference.py](skyrl/preference.py) | HH-RLHF and KTO preference components; no runnable grader. |

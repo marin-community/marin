@@ -59,7 +59,6 @@ def test_declared_control_passes_in_the_grader_image(name, control, machines):
     ("name", "scorer"),
     [
         ("apps", "apps_testing_util.py"),
-        ("verifiable_code", "livecodebench.py"),
         ("gretel_text_to_sql", "text_to_sql_scoring.py"),
     ],
 )
