@@ -102,6 +102,7 @@ def test_source_is_declared_runnable_and_pinned_with_a_permissive_receipt() -> N
     declared_source = declared[source.info.id]
     assert declared_source.config == source.config
     assert declared_source.info.license_receipt == source.info.license_receipt
+    assert declared_source.config.controls == nemotron_sysbench.SYSTEM_CONTROLS
     assert source.name in runnable_sources()
     dataset = source.dataset
     assert dataset is not None

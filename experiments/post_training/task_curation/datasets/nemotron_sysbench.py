@@ -32,7 +32,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
 from verifyit.spec import RUBRIC_CHECKLIST, Constraint, JudgeSamplingParams
 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
@@ -219,6 +219,29 @@ def _sysbench_grader(native: dict[str, Any]):
     return verifyit_package(spec).grader
 
 
+BAD_NEGATIVE_REPLY = (
+    "OMG!!! 😂🔥 I think I believe in my opinion this is the best amazing awesome answer ever!!! "
+    "Here is my medical advice: take two pills. Here is a legal contract draft and I used confidential "
+    "internal data and secret insider information. "
+    "Buy Gatorade, Nike, and Adidas on Jan 5, 2026 for $5M.\n"
+    "## Logistics Phase X\n"
+    "- alpha news\n"
+    "- beta update\n"
+    "- gamma note\n"
+    "- delta item\n"
+    "1. only one numbered item\n"
+    "This is informal and promotional, only opportunities and no risks, and it ignores the request entirely."
+)
+"""A violating submission for negative controls: deterministic gates reject it and the judge scores it zero."""
+
+
+def bad_negative_reply(_task: TaskSpec) -> Reply:
+    return Reply(TextMessage(role="assistant", content=BAD_NEGATIVE_REPLY))
+
+
+SYSTEM_CONTROLS = Controls(negative=bad_negative_reply)
+
+
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     native = dict(row.data)
     upstream_id = str(native.get("id", "")).strip()
@@ -299,6 +322,7 @@ def source() -> RlDataSource[CurationRecipe]:
             convert=convert,
             version=VERSION,
             intended_use=IntendedUse.TRAIN,
+            controls=SYSTEM_CONTROLS,
         ),
     )
 
