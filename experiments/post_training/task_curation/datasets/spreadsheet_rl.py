@@ -335,10 +335,17 @@ def _duplicate_locator(row: RawRow) -> str:
 
 
 def _rewrite_target_prompt(content: str, positions: list[tuple[str, str]]) -> str:
-    sheet, cell_range = positions[0]
+    """Point the prompt at every position the repair recovered, not just the first.
+
+    A repair can recover disjoint ranges; leaving the remaining ones as the source declared them
+    would show the agent ranges the grader does not check, so both lines are rewritten from the full
+    list. A single position reduces to the same rewrite as before.
+    """
+    sheets = ", ".join(dict.fromkeys(sheet for sheet, _ in positions))
+    cell_ranges = ",".join(cell_range for _, cell_range in positions)
     content = re.sub(r"^Target sheet\(s\) not found in workbook:[^\n]*\n?", "", content, flags=re.MULTILINE)
-    content = re.sub(r"^Target sheet: [^\n]*$", f"Target sheet: {sheet}", content, flags=re.MULTILINE)
-    content = re.sub(r"^Target range\(s\): [^\n]*$", f"Target range(s): {cell_range}", content, flags=re.MULTILINE)
+    content = re.sub(r"^Target sheet: [^\n]*$", f"Target sheet: {sheets}", content, flags=re.MULTILINE)
+    content = re.sub(r"^Target range\(s\): [^\n]*$", f"Target range(s): {cell_ranges}", content, flags=re.MULTILINE)
     content = re.sub(r"target ranges \([^)]*\)", f"target ranges ({format_positions(positions)})", content)
     return content
 
@@ -362,7 +369,7 @@ def _repaired_content(
         sheet_names = workbook_sheet_names(target_bytes)
         positions = parse_answer_positions(raw_answer_position, sheet_names)
         answer_position = format_positions(positions)
-    if answer_position != raw_answer_position and len(positions) == 1:
+    if answer_position != raw_answer_position:
         events = tuple(
             TextMessage(role=event.role, content=_rewrite_target_prompt(event.content, positions)) for event in events
         )

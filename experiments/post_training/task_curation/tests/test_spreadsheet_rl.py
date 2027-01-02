@@ -226,6 +226,47 @@ def test_repair_row_rewrites_answer_position_and_public_prompt(tmp_path):
     assert "target ranges ('Sheet1'!I3:I4)" in content
 
 
+def test_a_multi_range_repair_rewrites_every_recovered_range_in_the_prompt(tmp_path):
+    """A repair that recovers disjoint ranges must not leave part of the prompt on the source ranges."""
+    task_id = "spreadsheetbench/spreadsheet/2_45181"
+    target_book = _xlsx(
+        {
+            "Sheet1": {
+                "A1": (None, "student id"),
+                "I3": (None, 1),
+                "I4": (None, 2),
+                "K7": (None, 3),
+                "K8": (None, 4),
+            }
+        }
+    )
+    input_book = _xlsx({"Sheet1": {"A1": (None, "student id")}})
+    prompt = [
+        {
+            "role": "user",
+            "content": (
+                "Task:\nFill the days remaining.\n\n"
+                "Target sheet and cell range(s) that you need to fill or update to complete the task:\n"
+                "Target sheet: Sheet2\nTarget range(s): J3:J8\n\n"
+                "Edit `/workspace/data.xlsx` so the target ranges (J3:J8) satisfy the request."
+            ),
+        }
+    ]
+    context = _archive(tmp_path, task_id, input_bytes=input_book, target_bytes=target_book)
+    task = convert(_row(task_id, answer_position="J3:J8", prompt=prompt), context)
+    assert isinstance(task, TaskSpec)
+    verifier = {item.path: resource_bytes(item) for item in task.resources.verifier}
+    meta = json.loads(verifier["meta.json"])
+    assert meta["positions"] == [
+        {"sheet": "Sheet1", "range": "I3:I4"},
+        {"sheet": "Sheet1", "range": "K7:K8"},
+    ]
+    content = task.context.events[0].content
+    assert "Target sheet: Sheet1" in content
+    assert "Target range(s): I3:I4,K7:K8" in content
+    assert "target ranges ('Sheet1'!I3:I4,'Sheet1'!K7:K8)" in content
+
+
 def test_error_target_cells_are_a_typed_source_defect(tmp_path):
     task_id = "spreadsheetbench/spreadsheet/1_33094"
     target_book = _xlsx({"Sheet2": {"D1": ("SUM(1,2)", "#REF!")}})
