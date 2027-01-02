@@ -360,7 +360,8 @@ def test_checklist_format_retry_keeps_the_criterion_and_offers_only_binary_score
     assert (verdict.status, verdict.reward) == (Status.SCORED, 0.5)
     initial, correction, next_criterion = fake_judge.prompts
     assert correction.startswith(initial)
-    assert correction.splitlines()[-2:] == ["SCORE: 0", "SCORE: 1"]
+    score_options = {line for line in correction.removeprefix(initial).splitlines() if line.startswith("SCORE:")}
+    assert score_options == {"SCORE: 0", "SCORE: 1"}
     assert CRITERIA[1] in next_criterion and CRITERIA[0] not in next_criterion
     assert [row["attempt_count"] for row in verdict.detail["criteria"]] == [2, 1]
 
