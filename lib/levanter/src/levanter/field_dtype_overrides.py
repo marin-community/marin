@@ -13,11 +13,11 @@ import dataclasses
 from collections.abc import Mapping
 from typing import TypeVar
 
-import haliax as hax
 import jax
 import jax.numpy as jnp
 import jmp
-import numpy as np
+
+from levanter.gradients import is_arrayish
 
 T = TypeVar("T")
 
@@ -31,7 +31,9 @@ def sorted_field_dtypes(overrides: Mapping[str, jnp.dtype] | None) -> FieldDtype
 
 
 def _is_floating_array(leaf) -> bool:
-    return isinstance(leaf, (np.ndarray, jax.Array, hax.NamedArray)) and jnp.issubdtype(leaf.dtype, jnp.floating)
+    return (
+        is_arrayish(leaf) and not isinstance(leaf, jax.ShapeDtypeStruct) and jnp.issubdtype(leaf.dtype, jnp.floating)
+    )
 
 
 def _field_name(path) -> str | None:
@@ -52,7 +54,7 @@ def cast_with_field_dtypes(tree: T, dtype: jnp.dtype | None, field_dtypes: Field
         target = targets.get(_field_name(path), dtype)
         return leaf if target is None else leaf.astype(target)
 
-    return jax.tree_util.tree_map_with_path(cast_leaf, tree, is_leaf=lambda leaf: isinstance(leaf, hax.NamedArray))
+    return jax.tree_util.tree_map_with_path(cast_leaf, tree, is_leaf=is_arrayish)
 
 
 def check_field_dtype_overrides(model, overrides: Mapping[str, jnp.dtype]) -> None:
@@ -76,7 +78,7 @@ def check_field_dtype_overrides(model, overrides: Mapping[str, jnp.dtype]) -> No
             matched.add(name)
         return leaf
 
-    jax.tree_util.tree_map_with_path(visit, model, is_leaf=lambda leaf: isinstance(leaf, hax.NamedArray))
+    jax.tree_util.tree_map_with_path(visit, model, is_leaf=is_arrayish)
     if missing := fields - matched:
         raise ValueError(f"field dtype overrides not found in model: {sorted(missing)}")
 

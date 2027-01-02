@@ -223,6 +223,8 @@ class DaytonaStartProber:
             async with asyncio.timeout(target.declared_startup_timeout):
                 spec = await asyncio.to_thread(resolve_host_environment, target.requirements, spec, {})
                 machine = await self._factory.create(spec)
+                for resource in target.resources:
+                    await machine.upload_resource(resource)
                 for index, command in enumerate(
                     setup_commands(target.requirements, spec, timeout=spec.startup_timeout, env=spec.env)
                 ):
@@ -263,6 +265,14 @@ class DaytonaStartProber:
                 startup_seconds=self._clock() - started,
                 failure_class=_classify_start_probe_failure(error),
                 error=str(error),
+            )
+        except OSError as error:
+            return replace(
+                result,
+                status="setup_failed",
+                startup_seconds=self._clock() - started,
+                failure_class="resource_upload_failed",
+                error=str(error)[:500],
             )
         finally:
             if machine is not None:

@@ -17,6 +17,7 @@ from typing import Any
 
 from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
 from iris.cluster.types import JobCategory
+from levanter.compat.hf_config import RepoRef
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
 
@@ -339,10 +340,6 @@ def parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
     """
     if spec is None:
         return None, None
-    # Keep Levanter's JAX and Transformers imports out of this config module, which CPU
-    # coordinators and CLI processes import directly.
-    from levanter.compat.hf_checkpoints import RepoRef  # noqa: PLC0415
-
     try:
         reference = RepoRef.from_string(spec)
     except ValueError as error:

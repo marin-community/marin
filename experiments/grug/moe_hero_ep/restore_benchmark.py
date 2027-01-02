@@ -30,10 +30,9 @@ import jax
 import jax.experimental.array_serialization.serialization as array_ser
 import jmp
 from fray.cluster import ResourceConfig
-from haliax.jax_utils import is_jax_array_like
-from haliax.partitioning import set_mesh
 from jax.experimental import multihost_utils
 from levanter.checkpoint import save_checkpoint
+from levanter.gradients import is_arrayish
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.optim.config import OptimizerConfig
 from levanter.tensorstore_serialization import (
@@ -113,13 +112,13 @@ def _benchmark_state(config: RestoreBenchmarkConfig, mesh):
             master_param_mode=HERO_MASTER_PARAM_MODE,
         )
 
-    with set_mesh(mesh):
+    with jax.set_mesh(mesh):
         return build(jax.random.PRNGKey(config.trainer.seed))
 
 
 def _time_one_restore(config: RestoreBenchmarkConfig, template, mesh, attempt: int) -> None:
     """Restore the checkpoint once and log the fleet-wide elapsed seconds."""
-    serializable, _ = equinox.partition(template, is_jax_array_like)
+    serializable, _ = equinox.partition(template, is_arrayish)
     multihost_utils.sync_global_devices(f"restore-start-{attempt}")
     started = time.time()
     restored = tree_deserialize_leaves_tensorstore(
@@ -151,7 +150,7 @@ def _run_restore_benchmark_local(config: RestoreBenchmarkConfig) -> None:
         context_axis_size=config.context_axis_size,
     )
     state = _benchmark_state(config, mesh)
-    with set_mesh(mesh):
+    with jax.set_mesh(mesh):
         # A hero's rolling temporary checkpoint is pruned as soon as the next one commits, and
         # a read racing that deletion fails on a zero-length OCDBT shard, so own the write.
         # Handed no manager, `save_checkpoint` joins the commits itself; a training loop

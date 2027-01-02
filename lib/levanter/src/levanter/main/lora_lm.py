@@ -93,7 +93,7 @@ def main(config: LoraLmConfig):
         parameter_axis_mapping = config.trainer.parameter_axis_mapping
 
         train_dataset = config.data.train_mixture(
-            Pos,
+            Pos.size,
             batch_schedule=config.trainer.batch_schedule,
             key=data_key,
         )
@@ -101,7 +101,7 @@ def main(config: LoraLmConfig):
         if train_dataset is None:
             raise ValueError("No training set!")
 
-        eval_datasets = config.data.validation_sets(Pos)
+        eval_datasets = config.data.validation_sets(Pos.size)
 
         if len(eval_datasets) == 0:
             logger.warning("No evaluation datasets provided.")
@@ -142,7 +142,7 @@ def main(config: LoraLmConfig):
         if max_eval_examples_per_ds is not None:
             max_eval_examples_per_ds *= config.trainer.eval_batch_size
 
-        tagged_eval_datasets = config.data.tagged_eval_sets(Pos)
+        tagged_eval_datasets = config.data.tagged_eval_sets(Pos.size)
 
         if len(tagged_eval_datasets) == 0:
             logger.warning("No evaluation datasets provided.")
