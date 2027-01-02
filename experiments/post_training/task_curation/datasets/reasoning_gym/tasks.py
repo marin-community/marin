@@ -12,7 +12,11 @@ wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to pinned scorers.
 Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
-``Integral`` the generator left unevaluated.
+``Integral`` the generator left unevaluated, the ``family_relationships`` in-law and ``aiw``
+colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25, a ``knight_swap``
+row whose reference is "No" although the board the question shows has a swap, and the
+``sentence_reordering``, ``power_function``, ``string_insertion``, ``string_manipulation`` and
+``pool_matrix`` rows that ``entry_reference_defect`` describes.
 """
 
 import json
@@ -21,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +34,7 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import BaseModel, ValidationError
+from reasoning_gym.games.knight_swap import KnightSwapLogic
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
@@ -99,6 +104,8 @@ TASKTROVE_CONFIG = "laion__nemotron-gym-reasoning-gym-v2"
 SCORER_TIMEOUT = 60.0
 ANSWER_FILE_NOTE = f"\nThe runtime writes your final assistant response to {DEFAULT_OUTPUT}."
 REWRITE_REASON = f"The grader reads the reply, which the runtime writes to {DEFAULT_OUTPUT}"
+INVERTED_IN_LAW_RELATIONSHIPS = frozenset({"mother-in-law", "father-in-law"})
+"""The only in-law relationships ``family_relationships`` generates up to 0.1.25."""
 
 GENERATED_RUBRIC = """
 Read the complete generated question and verify that every grid, rule, sequence, or example required to solve it is
@@ -266,6 +273,77 @@ def _task_solving_reference_defect(task_name: str, reference: str | None) -> Imp
     )
 
 
+def _wrong_reference_defect(task_name: str, metadata: Mapping[str, Any]) -> ImportRejection | None:
+    """Reject an entry whose reference reasoning-gym computes wrongly in every release up to 0.1.25.
+
+    ``family_relationships`` asks what person1 is to person2, but its in-law branch records person2's
+    relation to person1 (fixed by https://github.com/open-thought/reasoning-gym/pull/542). An ``aiw``
+    colleagues answer counts the female colleagues of only the first circle (fixed by
+    https://github.com/open-thought/reasoning-gym/pull/576); the metadata does not record the counts, so
+    every colleagues entry is rejected. To make a ``knight_swap`` puzzle impossible, the generator removes a
+    knight move between a white and a black knight from the board it solves and scores on, but the question
+    shows only the squares, so a "No" entry is rejected when the knights can swap on those squares.
+    """
+    relationship = metadata.get("relationship")
+    if task_name == "family_relationships" and relationship in INVERTED_IN_LAW_RELATIONSHIPS:
+        return source_defect(
+            "wrong_reference",
+            f"The family_relationships reference {relationship!r} is person2's relation to person1, "
+            "but the question asks person1's relation to person2",
+        )
+    if task_name == "aiw" and metadata.get("task_type") == "colleagues":
+        return source_defect(
+            "wrong_reference", "The aiw colleagues reference counts the female colleagues of only the first circle"
+        )
+    if task_name == "knight_swap" and not metadata["is_possible"]:
+        pieces = metadata["pieces"]
+        shown_board = {
+            square: [other for other in pieces if KnightSwapLogic.is_knight_move(square, other)] for square in pieces
+        }
+        swap = KnightSwapLogic.solve_swap(shown_board, pieces, metadata["start_turn"])
+        if swap is not None:
+            return source_defect(
+                "wrong_reference",
+                f"The knight_swap reference is No, but on the squares the question shows the knights swap in "
+                f"{len(swap)} moves",
+            )
+    return None
+
+
+def entry_reference_defect(task_name: str, reference: str | None, metadata: Mapping[str, Any]) -> ImportRejection | None:
+    """Reject an entry whose reference, by its own fields, is wrong or is the input the question shows.
+
+    ``sentence_reordering`` orders the shuffled words by each word's first position in the sentence, so a repeated
+    word ends up next to its first occurrence. ``power_function`` prints a negative base without parentheses, so for
+    an even exponent the expression in the question, ``-(b^e)`` by standard precedence, has the opposite sign of the
+    reference ``(-b)^e``. A ``string_insertion`` input that contains none of the five patterns, and a
+    ``string_manipulation`` input to which none of the selected rules applies, is its own reference, so copying the
+    input earns full reward. ``pool_matrix`` pools with a stride equal to the kernel, so a kernel of size 1 returns
+    the matrix the question shows. Nemotron Ultra rows carry the same fields, and its converter applies these checks
+    too.
+    """
+    if reference is None:
+        return None
+    if task_name == "sentence_reordering":
+        words = reference.split()
+        if len(set(words)) < len(words):
+            return source_defect(
+                "wrong_reference",
+                "The sentence_reordering reference moves each repeated word next to its first occurrence",
+            )
+    if task_name == "power_function" and metadata["base"] < 0 and metadata["exponent"] % 2 == 0:
+        return source_defect(
+            "wrong_reference",
+            f"The question shows {metadata['base']}^{metadata['exponent']} without parentheses, which by standard "
+            "precedence has the opposite sign of the reference",
+        )
+    if task_name in ("string_insertion", "string_manipulation") and reference == metadata["string"]:
+        return source_defect("gold_leak", f"The {task_name} reference is the input the question shows")
+    if task_name == "pool_matrix" and metadata["pool_size"] == 1:
+        return source_defect("gold_leak", "A pool_matrix kernel of size 1 returns the input the question shows")
+    return None
+
+
 def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         entry = row.data["entry"]
@@ -290,6 +368,10 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         # The grader scores a blank reply 0, so a blank reference has no reply that earns full reward.
         return source_defect("invalid_entry", f"The {task_name} reference is blank")
     if rejection := _task_solving_reference_defect(task_name, entry["answer"]):
+        return rejection
+    if rejection := _wrong_reference_defect(task_name, entry["metadata"]):
+        return rejection
+    if rejection := entry_reference_defect(task_name, entry["answer"], entry["metadata"]):
         return rejection
     contract = {
         "task": task_name,
@@ -354,6 +436,10 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         reference = extract_markdown_answer(reference) or reference
     if rejection := _task_solving_reference_defect(dataset, reference):
         return rejection
+    if rejection := _wrong_reference_defect(dataset, metadata):
+        return rejection
+    if rejection := entry_reference_defect(dataset, reference, metadata):
+        return rejection
     package = verifyit_package(
         ReasoningGymSpec(dataset=dataset),
         (inline_resource("entry.json", json.dumps(data).encode()),),
@@ -409,7 +495,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     parts=GeneratedRows(GENERATOR_VERSION, EXCLUDED_GENERATORS, PYTHON_HASH_SEED, GENERATOR_PARTS),
                 ),
                 convert=convert_generated,
-                version="6",
+                version="7",
                 intended_use=IntendedUse.TRAIN,
                 rubric=GENERATED_RUBRIC,
                 controls=GENERATED_CONTROLS,
@@ -434,7 +520,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-reasoning-gym",
                 source=tasktrove_source(TASKTROVE_CONFIG),
                 convert=TaskTroveConverter(TASKTROVE_CONFIG, convert_tasktrove),
-                version="7",
+                version="8",
                 intended_use=IntendedUse.TRAIN,
                 rubric=TASKTROVE_RUBRIC,
                 controls=TASKTROVE_CONTROLS,
