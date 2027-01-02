@@ -19,7 +19,7 @@ from functools import partial
 
 from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
-from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.compat.hf_hub import load_tokenizer
 from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execution_config
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, run_evaluation
 from rigging.filesystem.s3_compat import configure_coreweave_s3

@@ -40,7 +40,7 @@ from levanter.callbacks.profiler import (
     xprof_viewer_url as xprof_viewer_url,
 )
 from levanter.callbacks.progress_watchdog import ProgressWatchdog, ProgressWatchdogConfig
-from levanter.data.loader import DataLoader
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.schedule import BatchSchedule
 from levanter.metrics import LossFunctionWithMetrics, unwrap_metrics
@@ -105,7 +105,7 @@ def eval_loss_loop(
 
 def compute_validation_loss(
     loss_fn: LossFunctionWithMetrics,
-    dataset: DataLoader,
+    dataset: ArrayDataLoader,
     max_batches: Optional[int] = None,
     name: Optional[str] = None,
 ):

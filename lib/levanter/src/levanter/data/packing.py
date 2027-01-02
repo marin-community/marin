@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import Iterable, Literal, Sequence, TypeVar
 
-import haliax as hax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -81,7 +80,7 @@ def per_segment_correct(
 
 
 def greedy_pack_prompt_completions(
-    Pos: hax.Axis,
+    seq_len: int,
     sequences: Iterable[PromptCompletion],
     pad_token: int,
     max_segments_per_example: int = 64,
@@ -102,7 +101,7 @@ def greedy_pack_prompt_completions(
     # Pack documents based on their lengths
     packs = pack_documents(
         lengths=np.array([len(token_ids) for token_ids in ids]),
-        max_length=Pos.size,
+        max_length=seq_len,
         max_segments_per_example=max_segments_per_example,
         slice_strategy="right",
     )
@@ -126,7 +125,7 @@ def greedy_pack_prompt_completions(
             segment_ids.extend([doc_id] * len(seq.ids))
 
         # Pad to max length
-        pad_length = Pos.size - len(concat_ids)
+        pad_length = seq_len - len(concat_ids)
 
         if pad_length > 0:
             concat_ids.extend([pad_token] * pad_length)
@@ -136,9 +135,9 @@ def greedy_pack_prompt_completions(
             # too long, this should only happen if there's 1 document in the pack
             if len(pack_sequences) != 1:
                 raise ValueError("Too many tokens in a pack with more than one document")
-            concat_ids = concat_ids[-Pos.size :]
-            concat_loss_weight = concat_loss_weight[-Pos.size :]
-            segment_ids = segment_ids[-Pos.size :]
+            concat_ids = concat_ids[-seq_len:]
+            concat_loss_weight = concat_loss_weight[-seq_len:]
+            segment_ids = segment_ids[-seq_len:]
 
         out.append(
             LmExample(

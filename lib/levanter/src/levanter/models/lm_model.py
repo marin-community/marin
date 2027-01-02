@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast
 
 import draccus
+from draccus.parsers.decoding import decode_dataclass
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -28,6 +29,16 @@ from levanter.models.loss import maybe_fused_next_token_loss
 
 LmConfigT = TypeVar("LmConfigT", bound="LmConfig")
 LmT = TypeVar("LmT", bound="LmHeadModel")
+
+
+def _decode_scan_policy(policy: str | dict | bool):
+    if isinstance(policy, dict):
+        return decode_dataclass(hax.ScanCheckpointPolicy, policy)
+    return hax.ScanCheckpointPolicy.from_bool_or_str(policy)
+
+
+draccus.decode.register(hax.ScanCheckpointPolicy, _decode_scan_policy)
+draccus.encode.register(hax.ScanCheckpointPolicy, lambda policy: policy)
 
 
 class SupportsResizeEmbeddings(Protocol):
@@ -67,17 +78,16 @@ class ModelPlacement:
 
     parameter_mapping: ResourceMapping
     compute_mapping: ResourceMapping
-    batch_axis_name: str = "batch"
 
     @property
     def batch_axes(self):
-        return self.compute_mapping.get(self.batch_axis_name, self.compute_mapping.get("batch"))
+        return self.compute_mapping.get("batch")
 
     def evaluation_mapping(self, mesh) -> ResourceMapping:
         """Remove unit mesh axes from the batch placement used by named evaluation."""
         batch = self.batch_axes
         axes = (batch,) if isinstance(batch, str) else batch or ()
-        return {**self.compute_mapping, self.batch_axis_name: tuple(axis for axis in axes if mesh.shape[axis] > 1)}
+        return {**self.compute_mapping, "batch": tuple(axis for axis in axes if mesh.shape[axis] > 1)}
 
 
 # TODO: for some reason, pyrefly doesn't like the discover_packages_path argument?
@@ -273,9 +283,9 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     def vocab_size(self) -> int:
         return self.Vocab.size
 
-    def evaluation_logits(self, example: LmExample, batch_axis: Axis) -> NamedArray:
+    def evaluation_logits(self, example: LmExample) -> NamedArray:
         """Project the hidden states for evaluation, discarding auxiliary MoE losses."""
-        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        tokens, mask = named_lm_inputs(example, self.Pos)
         hidden, _ = split_activations(self.activations(tokens, key=None, attn_mask=mask))
         return hax.dot(hidden, self.get_lm_head(), axis=self.Embed)
 

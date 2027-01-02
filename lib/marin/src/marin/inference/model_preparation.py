@@ -6,7 +6,7 @@
 import json
 from urllib.parse import unquote, urlsplit
 
-from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.model_cache import CacheMode, resolve_cached_model_path
 from rigging.filesystem.storage_path import StoragePath
 from transformers import AutoConfig, PreTrainedTokenizerBase
