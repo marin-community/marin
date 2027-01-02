@@ -223,16 +223,24 @@ def test_infra_outcome_with_a_numeric_grade_is_materialized_absent(tmp_path: Pat
     assert (cell["graded_tasks"], cell["mean_reward"]) == (0, None)
 
 
-def test_math_proofs_repair_excludes_legacy_judge_from_canonical_scoring(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("source", "repaired_shard"),
+    [
+        ("nvidia/Nemotron-Math-Proofs-v3-RL", "math-proofs-atlas103-inkling-001"),
+        ("nvidia/Nemotron-RL-SysBench-v1", "sysbench-atlas105-inkling-001"),
+    ],
+)
+def test_repaired_judge_excludes_legacy_grades_from_canonical_scoring(
+    tmp_path: Path, source: str, repaired_shard: str
+) -> None:
     chat = tmp_path / "chat"
     path = chat / "rollouts"
     path.mkdir(parents=True)
-    source = "nvidia/Nemotron-Math-Proofs-v3-RL"
     teacher = "inkling-2-small-h100"
     for shard_id, task, grade in (
         ("legacy-proof", "one", 1.0),
         ("legacy-only", "two", 1.0),
-        ("math-proofs-atlas103-inkling-001", "one", 0.0),
+        (repaired_shard, "one", 0.0),
     ):
         pq.write_table(
             pa.table(

@@ -287,8 +287,10 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
 CANONICAL_ROLLOUT_SCHEMA_VERSION = 6
-MATH_PROOFS_SOURCE = "nvidia/Nemotron-Math-Proofs-v3-RL"
-MATH_PROOFS_REPAIRED_SHARDS = "math-proofs-atlas103-*"
+REPAIRED_GRADE_SHARDS = (
+    ("nvidia/Nemotron-Math-Proofs-v3-RL", "math-proofs-atlas103-*"),
+    ("nvidia/Nemotron-RL-SysBench-v1", "sysbench-atlas105-*"),
+)
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -2096,6 +2098,10 @@ class SeedRolloutStore:
         length_stop_parameters = ", ".join("?" for _ in LENGTH_STOP_REASONS)
         excluded_source_parameters = ", ".join("?" for _ in EXCLUDED_TRAINING_SOURCES)
         atlas_evaluation_only = ATLAS_EVALUATION_ONLY_PREFIX + "?*"
+        current_grade_generation = " AND ".join(
+            "({table}.source != ? OR {table}.shard_id GLOB ?)" for _ in REPAIRED_GRADE_SHARDS
+        )
+        generation_params = tuple(value for repair in REPAIRED_GRADE_SHARDS for value in repair)
         conn.execute(
             f"""
             WITH infra_only_packs AS (
@@ -2152,7 +2158,7 @@ class SeedRolloutStore:
                 LEFT JOIN indexed_files f ON f.path = r.parquet_path
                 LEFT JOIN shards s ON s.shard_id = r.shard_id
                 LEFT JOIN shards sf ON sf.shard_id = f.shard_id
-                WHERE r.source != ? OR r.shard_id GLOB ?
+                WHERE {current_grade_generation.format(table="r")}
             ),
             -- Evaluate the canonical choice once per ranked row before joining its payload.
             selected AS MATERIALIZED (
@@ -2171,7 +2177,7 @@ class SeedRolloutStore:
                         WHERE child.pool_task_key = p.pool_task_key AND child.teacher = p.teacher
                           AND child.mode = p.mode AND child.source = p.source AND child.task_id = p.task_id
                           AND child.teacher_revision IS p.teacher_revision
-                          AND (child.source != ? OR child.shard_id GLOB ?)
+                          AND {current_grade_generation.format(table="child")}
                           AND (
                               EXISTS (SELECT 1 FROM json_each(lineage.task_keys) WHERE value = p.pool_task_key)
                               OR (original.release IS NULL AND (
@@ -2213,7 +2219,7 @@ class SeedRolloutStore:
                       AND prior_file.mtime < protection.cutoff
                       AND (prior.training_exclusion_reason IS NULL OR prior.training_exclusion_reason GLOB ?)
                       AND quarantine.shard_id IS NULL
-                      AND (prior.source != ? OR prior.shard_id GLOB ?)
+                      AND {current_grade_generation.format(table="prior")}
                       AND COALESCE(CASE WHEN correction.release IS NULL THEN prior.outcome
                                         ELSE correction.canonical_outcome END, '')
                               NOT IN ('infra_error', 'unavailable')
@@ -2279,10 +2285,9 @@ class SeedRolloutStore:
               AND r.source NOT IN ({excluded_source_parameters})
             """,
             (
-                *(MATH_PROOFS_SOURCE, MATH_PROOFS_REPAIRED_SHARDS) * 2,
+                *generation_params * 2,
                 atlas_evaluation_only,
-                MATH_PROOFS_SOURCE,
-                MATH_PROOFS_REPAIRED_SHARDS,
+                *generation_params,
                 *sorted(LENGTH_STOP_REASONS),
                 atlas_evaluation_only,
                 *EXCLUDED_TRAINING_SOURCES,
