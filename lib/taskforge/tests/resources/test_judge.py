@@ -43,7 +43,7 @@ async def test_binary_schema_is_forwarded_through_the_host_judge() -> None:
         ).grader
     )
     machines = ShellboxContext()
-    policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "zai-org/GLM-5.3-Flash"})
+    policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "fixture-model"})
     spec = lower(task, lowering_settings(policy), machines)
     engine = JudgeEngine(
         rollout_engine(machines, command_timeout=None),

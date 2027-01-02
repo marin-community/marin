@@ -197,6 +197,13 @@ class _ScoreResult:
 
 
 @dataclass(frozen=True)
+class _ScoreRequest:
+    spec: JudgeSpec
+    prompt: str
+    format: ScoreRetryFormat = ScoreRetryFormat.TEXT
+
+
+@dataclass(frozen=True)
 class _ChatResult:
     response: ChatCompletion
     transport_attempts: tuple[_TransportAttempt, ...]
@@ -942,12 +949,10 @@ def _ask(
     """Parse a final SCORE, retrying truncation and correcting malformed replies."""
     attempts: list[_CompletionAttempt] = []
     budgets = _completion_budgets(spec)
-    retry_prompt = prompt
-    request_spec = spec
-    structured = False
+    request = _ScoreRequest(spec, prompt)
     for attempt in range(1, spec.parse_attempts + 1):
         for index, budget in enumerate(budgets):
-            response = _complete(request_spec, client, model, retry_prompt, budget)
+            response = _complete(request.spec, client, model, request.prompt, budget)
             choice = _completion_choice(response)
             attempts.append(
                 _CompletionAttempt(
@@ -964,16 +969,12 @@ def _ask(
                 reply = _completed_text(choice)
             except RuntimeError as error:
                 raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
+            structured = request.format is ScoreRetryFormat.BINARY_JSON
             score = _binary_json_score(reply) if structured else _score(reply, allowed_scores)
             if score is not None:
                 return _ScoreResult(score, f"SCORE: {score:g}" if structured else reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
-            request_spec, retry_prompt, structured = _score_correction(
-                spec,
-                prompt,
-                allowed_scores,
-                client.score_retry_format,
-            )
+            request = _score_correction(spec, prompt, allowed_scores, client.score_retry_format)
             break
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
@@ -985,8 +986,8 @@ def _score_correction(
     prompt: str,
     scores: tuple[float, ...],
     retry_format: ScoreRetryFormat,
-) -> tuple[JudgeSpec, str, bool]:
-    """Return the retry specification, prompt and whether to parse binary JSON."""
+) -> _ScoreRequest:
+    """Choose the request and parser for a malformed score retry."""
     if scores == BINARY_SCORES and retry_format is ScoreRetryFormat.BINARY_JSON and not spec.response_format:
         response_format = {
             "type": "json_schema",
@@ -1000,17 +1001,16 @@ def _score_correction(
                 },
             },
         }
-        return (
+        return _ScoreRequest(
             replace(spec, response_format=response_format),
             f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field.",
-            True,
+            ScoreRetryFormat.BINARY_JSON,
         )
     lines = "\n".join(f"SCORE: {value:g}" for value in scores)
-    return (
+    return _ScoreRequest(
         spec,
         f"{prompt}\n\nThe previous response did not contain a valid score. "
         f"Apply the same rubric and return only one of these lines:\n{lines}",
-        False,
     )
 
 
