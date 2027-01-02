@@ -56,7 +56,7 @@ from marin.rollouts.evaluation import (
 )
 from rolloutengine.agents.environment import ExecResult
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError
-from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
+from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import UnsupportedTask
@@ -75,6 +75,7 @@ from shellbox.machine import (
     CommandSemantics,
     ExitReason,
     MachineDiskFull,
+    MachinePreempted,
     MachineSpec,
     MachineTerminated,
     NetworkPolicy,
@@ -1919,13 +1920,19 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 
 
 @pytest.mark.asyncio
-async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tail_does_not_abort(tmp_path, run_config):
+async def test_final_pass_seals_recognized_agent_failures_only_within_infra_limit(tmp_path, run_config):
     corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(8)), PiAgent())
-    failing = {"episode/6", "episode/7"}
 
     async def run_pi(context, complete):
-        if context.task.context.events[0].content in failing:
-            raise TypeError("persistent task-specific bug")
+        match context.task.context.events[0].content:
+            case "episode/6":
+                raise MachinePreempted("Iris sandbox task is preempted: WorkloadEvictedDueToPreempted")
+            case "episode/7":
+                # Archived GLM-4.7-Flash ot-tblite attempt e9110cb8: a SIGTERM with no sender recorded.
+                raise TmuxBatchProtocolError(
+                    "batched tmux call returned no recognized status marker: "
+                    "return_code=143, stderr='Terminated\\n', stdout=''"
+                )
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
     model, arguments = pi_run(run_pi)
@@ -1937,18 +1944,13 @@ async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tai
         await run_evaluation(
             (corpus,), output, config, model, **arguments, final_pass=False, max_infra_failure_fraction=0.25
         )
-    assert (pass1.value.attempts, pass1.value.failures) == (8, 2)
+    assert (pass1.value.attempts, pass1.value.failures, pass1.value.transient_failures) == (8, 2, 1)
     assert not ReadView(output).is_sealed()
 
-    # Under strict 0.0 tolerance, a retry pass whose attempts all fail with one unexpected error still stops early.
-    with pytest.raises(RepeatedAttemptError):
-        await run_evaluation(
-            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.0
-        )
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments, final_pass=True)
     assert not ReadView(output).is_sealed()
 
-    # With a positive tolerance, the 2-item retry tail does not abort on RepeatedAttemptError,
-    # still rejects when 2/8 (25%) exceeds a 10% cap, and seals once within a 25% cap.
     with pytest.raises(EvaluationInfrastructureError) as too_tight:
         await run_evaluation(
             (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.10
@@ -1961,6 +1963,33 @@ async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tai
     assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == (
         ["graded"] * 6 + ["infra_error"] * 2
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport_cause", [None, ConnectionError("transport interrupted")])
+async def test_final_pass_keeps_unexpected_agent_failure_unsealed_within_limit(tmp_path, run_config, transport_cause):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
+
+    async def run_pi(context, complete):
+        instruction = context.task.context.events[0].content
+        if instruction == "episode/b":
+            raise TypeError("unexpected task failure") from transport_cause
+        if instruction == "episode/c":
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    with pytest.raises(EvaluationInfrastructureError) as stopped:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.75
+        )
+    assert (stopped.value.failures, stopped.value.transient_failures) == (2, 1 + (transport_cause is not None))
+    assert not ReadView(output).is_sealed()
+    assert finished_outcomes(output) == ["graded", "infra_error", "infra_error", "infra_error", "infra_error"]
 
 
 @pytest.mark.asyncio
@@ -2000,6 +2029,7 @@ async def test_final_pass_rejects_chat_archive_exceeding_infra_limit_and_seals_w
 
 def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(tmp_path, run_config, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(task_worker, "MODEL_REQUEST_RETRIES", 0)
     tokenizer_dir = tmp_path / "tokenizer"
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({"<bos>": 0, "<eos>": 1, "a": 2}, unk_token="<eos>")),
@@ -2021,18 +2051,19 @@ def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             prompt = body["messages"][-1]["content"]
             requests.append(prompt)
-            choices = (
-                []
-                if prompt == "p3"
-                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
-            )
+            if prompt == "p3":
+                self.send_response(503)
+                self.end_headers()
+                return
             payload = json.dumps(
                 {
                     "id": f"resp-{len(requests)}",
                     "object": "chat.completion",
                     "created": 0,
                     "model": "fixture",
-                    "choices": choices,
+                    "choices": [
+                        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}
+                    ],
                     "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
                 }
             ).encode()
@@ -2074,7 +2105,7 @@ def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(
             max_infra_failure_fraction=0.25,
         )
         assert ReadView(sealed_output).is_sealed()
-        assert sleeps == [task_worker.RETRY_WAIT, task_worker.RETRY_WAIT]
+        assert sleeps == [task_worker.RETRY_WAIT, task_worker.OUTAGE_WAIT]
         assert Counter(requests) == {"p0": 1, "p1": 1, "p2": 1, "p3": 3}
         assert sorted(row["outcome"] for row in terminal_attempts(ReadView(sealed_output)).values()) == [
             "graded",
@@ -2574,6 +2605,75 @@ def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
     task = convert_episode_row(row, context)
     grader = ScriptGrader(argv=GRADER_ARGV, cwd=None, placement=AgentMachine(), answer_path=None)
     return task.model_copy(update={"grader": grader, "answer_type": AnswerType.WORKSPACE_STATE})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [None, 503], ids=["archived-unknown", "provider-unavailable"])
+@pytest.mark.parametrize("provider_operation", ["create", "run"])
+async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(
+    tmp_path, run_config, status_code, provider_operation
+):
+    daytona = pytest.importorskip("daytona")
+    daytona_errors = pytest.importorskip("shellbox.backends.daytona.errors")
+
+    class ProviderFailingGraderFactory(ShellSimMachineFactory):
+        created = 0
+
+        async def create(self, spec):
+            self.created += 1
+            # The archives use a separate verifier and do not show which Daytona request failed.
+            failing_verifier = self.created == 2
+            if failing_verifier and provider_operation == "create":
+                await fail()
+            machine = await super().create(spec)
+            if failing_verifier:
+                machine.run = fail
+            return machine
+
+    async def fail(_command=None):
+        # Snowball Science r2, task_017, final attempt cd0dc45d. No provider status was saved.
+        async with daytona_errors.machine_errors(provider_operation):
+            raise daytona.DaytonaError("", status_code=status_code)
+
+    corpus = publish_episodes(
+        tmp_path, ("episode/a", "episode/b"), PiAgent(), convert=convert_separately_graded_episode_row
+    )
+
+    async def run_pi(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    arguments["factory"] = ProviderFailingGraderFactory()
+    config = run_config.model_copy(
+        update={
+            "concurrency": 1,
+            "source_limit": None,
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
+        }
+    )
+    output = str(tmp_path / "results")
+    if status_code is None:
+        with pytest.raises(EvaluationInfrastructureError) as stopped:
+            await run_evaluation(
+                (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.5
+            )
+        assert (stopped.value.failures, stopped.value.transient_failures) == (1, 0)
+    else:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.5
+        )
+    reader = ReadView(output)
+    assert reader.is_sealed() == (status_code == 503)
+    assert finished_outcomes(output) == ["graded", "infra_error"]
+    [failed] = [row for row in terminal_attempts(reader).values() if row["outcome"] == "infra_error"]
+    failure = json.loads(reader.read_blob(failed["result_blob"]))["failure"]
+    assert failure["exception_type"] == "MachineOperationFailed"
+    assert failure["diagnostics"]["error"] == "Machine provider operation failed"
+    assert failure["cause_type"] == "DaytonaError"
+    assert failure["operation"] == "grade"
+    assert failure["provider_status_code"] == status_code
+    assert failure["retry_disposition"] == ("unknown" if status_code is None else "transient")
 
 
 class StuckGraderFactory(ShellSimMachineFactory):
