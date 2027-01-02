@@ -179,3 +179,45 @@ def test_length_stop_keeps_raw_grade_without_reward_for_all_teachers_and_modes(t
     with store._connect() as conn:
         rewards = list(conn.execute("SELECT grade, length_stop_original_reward FROM rollouts WHERE task_id='length'"))
     assert [tuple(row) for row in rewards] == [(0.0, 1.0), (0.0, 1.0)]
+
+
+def test_infra_outcome_with_a_numeric_grade_is_materialized_absent(tmp_path: Path) -> None:
+    chat = tmp_path / "chat"
+    agentic = tmp_path / "agentic"
+    path = agentic / "rollouts" / "shard.parquet"
+    path.parent.mkdir(parents=True)
+    source = "Zhanli-Li/DataWorld-Train-2k-part1"
+    teacher = "inkling-2-small-h100"
+    pq.write_table(
+        pa.table(
+            {
+                "task_id": ["a"],
+                "pool_task_key": ["a"],
+                "source": [source],
+                "teacher_repo": [teacher],
+                "shard_id": ["shard"],
+                "harness": ["pi"],
+                "outcome": ["infra_error"],
+                "grade": [0.0],
+                "error_class": ["TimeoutError"],
+                "stop_reason": ["tool_calls"],
+                "completion_tokens": [10],
+            }
+        ),
+        path,
+    )
+    store = SeedRolloutStore(
+        db_path=tmp_path / "index.sqlite3",
+        nonagentic_root=str(chat),
+        agentic_root=str(agentic),
+        configure_s3=False,
+    )
+    store.refresh()
+    with store._connect() as conn:
+        (row,) = [dict(row) for row in conn.execute("SELECT * FROM rollouts")]
+    assert (row["grade"], row["outcome"]) == (None, "infra_error")
+    assert parse_grader_evidence(None, row)["reward"] is None
+    assert parse_grader_evidence(None, {**row, "grade": 0.0})["reward"] is None
+    matrix = store.get_teacher_matrix(min_tasks=1)
+    cell = matrix["sources"][0]["cells"][teacher]
+    assert (cell["graded_tasks"], cell["mean_reward"]) == (0, None)

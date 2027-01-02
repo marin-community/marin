@@ -282,7 +282,7 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 )
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
-CANONICAL_ROLLOUT_SCHEMA_VERSION = 4
+CANONICAL_ROLLOUT_SCHEMA_VERSION = 5
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -796,6 +796,8 @@ def parse_grader_evidence(
     header grade, surfacing regrade metadata and superseded original verdicts explicitly.
     """
     rollout_grade = meta.get("grade")
+    if meta.get("outcome") in ("infra_error", "unavailable"):
+        rollout_grade = None
     rollout_pass = _grade_pass_status(rollout_grade, meta.get("outcome"), meta.get("error_class"))
 
     if (original_reward := meta.get("length_stop_original_reward")) is not None:
@@ -2125,6 +2127,7 @@ class SeedRolloutStore:
                     r.shard_revision,
                     r.teacher_revision,
                     r.grade,
+                    r.outcome,
                     COALESCE(s.in_manifest, sf.in_manifest, 0) AS in_manifest,
                     COALESCE(s.manifest_version, sf.manifest_version, 0) AS manifest_version,
                     ROW_NUMBER() OVER (
@@ -2146,7 +2149,7 @@ class SeedRolloutStore:
             selected AS MATERIALIZED (
                 SELECT COALESCE(
                     CASE WHEN p.in_manifest = 1 AND (
-                        (original.release IS NULL AND p.grade IS NULL)
+                        (original.release IS NULL AND (p.grade IS NULL OR p.outcome IN ('infra_error', 'unavailable')))
                         OR (p.mode = 'chat' AND original.canonical_grade IS NULL
                             AND original.canonical_outcome IN ('infra_error', 'unavailable'))
                     ) THEN (
@@ -2168,6 +2171,9 @@ class SeedRolloutStore:
                                       AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
                               ))
                           )
+                          AND COALESCE(CASE WHEN correction.release IS NULL THEN child.outcome
+                                            ELSE correction.canonical_outcome END, '')
+                              NOT IN ('infra_error', 'unavailable')
                           AND typeof(CASE WHEN correction.release IS NULL THEN child.grade
                                           ELSE correction.canonical_grade END) IN ('integer', 'real')
                         ORDER BY child.shard_revision DESC, COALESCE(cf.mtime, 0.0) DESC,
@@ -2196,6 +2202,9 @@ class SeedRolloutStore:
                       AND prior.parquet_path != chosen.parquet_path
                       AND prior_file.mtime < protection.cutoff
                       AND prior.training_exclusion_reason IS NULL AND quarantine.shard_id IS NULL
+                      AND COALESCE(CASE WHEN correction.release IS NULL THEN prior.outcome
+                                        ELSE correction.canonical_outcome END, '')
+                              NOT IN ('infra_error', 'unavailable')
                       AND typeof(CASE WHEN correction.release IS NULL THEN prior.grade
                                       ELSE correction.canonical_grade END) IN ('integer', 'real')
                     ORDER BY COALESCE(prior_shard.in_manifest, prior_file_shard.in_manifest, 0) DESC,
@@ -2211,7 +2220,12 @@ class SeedRolloutStore:
                 WHERE chosen.mode = 'agentic' AND written.mtime >= protection.cutoff
             ), canonical_rows AS (
                 SELECT r.*,
-                       CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END AS reward,
+                       CASE
+                           WHEN (CASE WHEN o.release IS NULL THEN r.outcome ELSE o.canonical_outcome END)
+                                IN ('infra_error', 'unavailable') THEN NULL
+                           WHEN o.release IS NULL THEN r.grade
+                           ELSE o.canonical_grade
+                       END AS reward,
                        CASE WHEN o.release IS NULL THEN r.outcome ELSE o.canonical_outcome END AS resolved_outcome,
                        CASE WHEN o.release IS NULL THEN r.error_class ELSE o.canonical_error_class END
                            AS resolved_error_class,
@@ -3385,6 +3399,7 @@ class SeedRolloutStore:
                     SELECT source, teacher, pool_task_key, AVG(grade) AS task_grade
                     FROM rollouts
                     WHERE grade IS NOT NULL
+                      AND COALESCE(outcome, '') NOT IN ('infra_error', 'unavailable')
                     GROUP BY source, teacher, pool_task_key
                 )
                 SELECT source,
