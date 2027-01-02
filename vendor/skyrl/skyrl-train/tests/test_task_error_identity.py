@@ -4,6 +4,7 @@
 """Engine timeout producers and training exports persist task retry identity."""
 
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
@@ -12,11 +13,14 @@ from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from skyrl_gym.verification import VerificationStatus
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
+from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
+    verification_result,
     with_timeout_failure,
 )
 from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
@@ -33,6 +37,7 @@ from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
     BatchFields,
+    BatchMetadata,
     TaskRequestBatch,
     TrajectoryBatch,
     TrajectoryID,
@@ -155,6 +160,68 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     assert succeeded_row.failure is None
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
+
+
+@pytest.mark.parametrize(
+    ("error", "extra_diagnostics", "expected_diagnostics"),
+    [
+        ("Empty text submission", {}, {"grade_status": "submission_failure", "grade_error": "Empty text submission"}),
+        (None, {}, {"grade_status": "submission_failure"}),
+        (
+            "Duplicate finish call",
+            {"exit_code": 1},
+            {"exit_code": 1, "grade_status": "submission_failure", "grade_error": "Duplicate finish call"},
+        ),
+        (
+            "ignored when preset",
+            {"grade_error": "caller explanation", "grade_status": "graded"},
+            {"grade_error": "caller explanation", "grade_status": "graded"},
+        ),
+    ],
+)
+def test_verification_result_preserves_submission_failure_explanation(error, extra_diagnostics, expected_diagnostics):
+    diagnostics = deepcopy(extra_diagnostics)
+    grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, error, diagnostics=diagnostics)
+    original = deepcopy(diagnostics)
+    result = verification_result(grade)
+
+    assert result.status is VerificationStatus.VERIFIED
+    assert result.score == 0.0
+    assert result.reason is None
+    assert dict(result.diagnostics) == expected_diagnostics
+    assert grade.diagnostics == original
+
+
+def test_submission_failure_explanation_survives_projection_and_serialization():
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(text_task())),),
+        trajectory_ids=(TrajectoryID("task", 0),),
+        batch_metadata=BatchMetadata(global_step=5, training_phase="train"),
+    )
+    rollout = TrainingRollout(
+        task_id="task",
+        messages=(),
+        prompt_token_ids=(3,),
+        response_token_ids=(4,),
+        loss_mask=(1,),
+        logprobs=None,
+        grade=GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "Empty text submission"),
+        stop_reason="length",
+    )
+    projection = WholeTaskProjection(_projection_config(), EvidenceTokenizer())
+    batch = projection.project((rollout,), request)
+    verification = to_jsonable(batch["verification_results"][0])
+
+    assert verification["status"] == "verified"
+    assert verification["score"] == 0.0
+    assert verification["reason"] is None
+    assert verification["diagnostics"] == {
+        "grade_status": "submission_failure",
+        "grade_error": "Empty text submission",
+    }
+    assert batch["rewards"] == [0.0]
+    assert batch["exclude_from_baseline"] == [False]
+    assert batch["loss_masks"] == [[1]]
 
 
 def test_failed_rollout_truncates_incomplete_advance_turn():
