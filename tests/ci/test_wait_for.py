@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import random
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -279,3 +281,215 @@ def test_authenticated_author_uses_loom_bot_for_installation_token(monkeypatch: 
     )
 
     assert wait_for.authenticated_author(in_loom_session=True) == wait_for.LOOM_BOT
+
+
+class _FakeClock:
+    """A monotonic clock that only advances when a wait blocks."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class _AdvancingEvent:
+    """Stands in for ``threading.Event``: blocking moves the fake clock instead of sleeping."""
+
+    def __init__(self, clock: _FakeClock) -> None:
+        self._clock = clock
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self._clock.now += timeout or 0.0
+        return False
+
+    def clear(self) -> None:
+        pass
+
+    def set(self) -> None:
+        pass
+
+
+def _install_fake_clock(monkeypatch: pytest.MonkeyPatch, clock: _FakeClock) -> None:
+    monkeypatch.setattr(wait_for, "Event", lambda: _AdvancingEvent(clock))
+    monkeypatch.setattr(wait_for.time, "monotonic", clock.monotonic)
+
+
+class _RecordingSource(wait_for.Source):
+    """Records when the selector polls it; fires on the given check."""
+
+    def __init__(self, clock: _FakeClock, *, fire_on: int) -> None:
+        super().__init__(wait_for.parse_spec("poll true"))
+        self._clock = clock
+        self._fire_on = fire_on
+        self.checks: list[float] = []
+
+    def check(self) -> dict | None:
+        self.checks.append(self._clock.now)
+        if len(self.checks) >= self._fire_on:
+            return {"polled_at": self.checks[-1]}
+        return None
+
+
+class _RateLimitedSource(wait_for.Source):
+    """Rejected under a rate limit for a while, then reports a result."""
+
+    def __init__(self, *, rejections: int) -> None:
+        super().__init__(wait_for.parse_spec("poll true"))
+        self._rejections = rejections
+        self.calls = 0
+
+    def check(self) -> dict | None:
+        self.calls += 1
+        if self.calls <= self._rejections:
+            raise wait_for.GhRateLimited("secondary rate limit", retry_after=0.05)
+        return {"calls": self.calls}
+
+
+def test_identity_probe_survives_an_exhausted_rest_identity_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_gh(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+        if "graphql" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="benfeuer\n", stderr="")
+        rejected = "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n"
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr=rejected)
+
+    monkeypatch.setattr(wait_for.subprocess, "run", fake_gh)
+
+    assert wait_for.authenticated_user() == "benfeuer"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("gh: You have exceeded a secondary rate limit. (HTTP 403)\nretry-after: 42", 42.0),
+        ("gh: API rate limit exceeded for user ID 1. (HTTP 403)\nx-ratelimit-reset: 1700000030", 30.0),
+        ("gh: You have exceeded a secondary rate limit. Please try again in 25 seconds. (HTTP 403)", 25.0),
+        (
+            "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+            60.0,
+        ),
+    ],
+    ids=["retry-after", "quota-reset", "message-hint", "default"],
+)
+def test_rate_limit_delay_follows_the_advertised_delay(message: str, expected: float) -> None:
+    assert wait_for.rate_limit_delay(message, now=1_700_000_000.0) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("gh: You have exceeded a secondary rate limit. (HTTP 403)", True),
+        ("gh: API rate limit exceeded for user ID 1. (HTTP 403)", True),
+        ("gh: HTTP 429: Too Many Requests (https://api.github.com/user)", True),
+        ("gh: Resource not accessible by integration (HTTP 403)", False),
+        ("gh: Not Found (HTTP 404)", False),
+    ],
+    ids=["secondary", "primary", "throttled", "installation", "not-found"],
+)
+def test_rate_limit_rejection_detection(message: str, expected: bool) -> None:
+    assert wait_for.is_rate_limit_rejection(message) is expected
+
+
+def test_rate_limited_arm_outlives_the_source_error_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _FakeClock()
+    _install_fake_clock(monkeypatch, clock)
+    rejections = wait_for.MAX_SOURCE_ERRORS + 1
+    source = _RateLimitedSource(rejections=rejections)
+
+    result = wait_for.select_loop(
+        [source],
+        deadline=None,
+        backoff=wait_for.BackoffConfig(initial=1.0, maximum=1.0, factor=2.0, jitter=0.0),
+    )
+
+    assert result["event"] == "poll"
+    assert result["result"] == {"calls": rejections + 1}
+    # Each rejection waits the advertised delay (clamped to at least a second)
+    # rather than counting against the source-error budget.
+    assert clock.now >= rejections
+
+
+def test_arms_first_poll_at_spread_offsets(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _FakeClock()
+    _install_fake_clock(monkeypatch, clock)
+    monkeypatch.setattr(wait_for, "random", random.Random(0))
+    interval = 10.0
+    sources = [_RecordingSource(clock, fire_on=2) for _ in range(3)]
+
+    wait_for.select_loop(
+        sources,
+        deadline=None,
+        backoff=wait_for.BackoffConfig(initial=interval, maximum=interval, factor=1.0, jitter=0.0),
+    )
+
+    first_polls = [source.checks[0] for source in sources]
+    assert all(0.0 <= poll < interval for poll in first_polls)
+    assert len(set(first_polls)) == len(sources)
+
+
+def test_startup_probe_waits_out_a_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = 0
+
+    def probe() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise wait_for.GhRateLimited("secondary rate limit", retry_after=30.0)
+        return "benfeuer"
+
+    slept: list[float] = []
+    monkeypatch.setattr(wait_for.time, "sleep", slept.append)
+
+    login = wait_for.retry_rate_limited(
+        probe,
+        backoff=wait_for.BackoffConfig(initial=1.0, maximum=300.0, factor=2.0, jitter=0.0),
+        deadline=None,
+    )
+
+    assert login == "benfeuer"
+    assert len(slept) == 1
+    assert 30.0 <= slept[0] <= 36.0
+
+
+def test_pr_view_rate_limit_does_not_end_the_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A proxy in front of `gh` reports the rejected read with its Retry-After header.
+    gh = tmp_path / "gh"
+    gh.write_text(
+        r"""#!/bin/sh
+counter="$(dirname "$0")/counter"
+count=0
+if [ -e "$counter" ]; then
+  count=$(cat "$counter")
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > "$counter"
+if [ "$count" -le 1 ]; then
+  printf '%s\n' 'gh: You have exceeded a secondary rate limit. (HTTP 403)' >&2
+  printf '%s\n' 'retry-after: 1' >&2
+  exit 1
+fi
+printf '%s\n' '{"state":"MERGED","mergeable":"MERGEABLE","reviewDecision":null,"isDraft":false,"url":"https://github.com/marin-community/marin/pull/123"}'
+"""
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+
+    result = CliRunner().invoke(
+        wait_for.main,
+        [
+            "--repo",
+            "marin-community/marin",
+            "--timeout",
+            "10s",
+            "--initial-interval",
+            "0.001s",
+            "--max-interval",
+            "0.001s",
+            "--jitter",
+            "0",
+            "github.pr 123",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output.strip().splitlines()[-1])["result"]["reasons"] == ["merged"]
