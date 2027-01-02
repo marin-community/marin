@@ -11,7 +11,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from shellbox.machine import CommandSemantics
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -42,7 +42,7 @@ IMAGE = "ubuntu:24.04@sha256:" + "a" * 64
 CASE = b"a reference design and its mutants"
 DEFECT_COUNTS = Counter(
     {
-        "golden_spec_or_reference_contradiction": 566,
+        "golden_spec_or_reference_contradiction": 565,
         "equivalent_mutant_impossible_to_reject": 394,
         "mixed_golden_verdict": 367,
         "golden_dut_uncompilable": 75,
@@ -98,6 +98,35 @@ def test_repair_task_installs_the_maintained_script_and_keeps_the_case():
     assert repaired.changes[0].original == systemverilog_rl_12k.PUBLISHED_GRADER_SHA256
 
 
+def test_repair_task_makes_declared_network_setup_only():
+    published = _published_task(grader=PUBLISHED_GRADER.read_bytes())
+    environment = published.environment_requirements.model_copy(
+        update={"network": NetworkPolicy.ALLOW, "offline_after_setup": False}
+    )
+    placement = published.grader.placement
+    grader_environment = placement.environment.model_copy(
+        update={"network": NetworkPolicy.ALLOW, "offline_after_setup": False}
+    )
+    published = published.model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": published.grader.model_copy(
+                update={"placement": placement.model_copy(update={"environment": grader_environment})}
+            ),
+        }
+    )
+
+    repaired = systemverilog_rl_12k.repair_task(published.model_dump_json())
+
+    assert repaired.task.environment_requirements.offline_after_setup is True
+    assert repaired.task.grader.placement.environment.offline_after_setup is True
+    assert [change.field for change in repaired.changes] == [
+        "resources.verifier.grade.py",
+        "environment_requirements.offline_after_setup",
+        "grader.placement.environment.offline_after_setup",
+    ]
+
+
 def test_repair_task_refuses_a_task_whose_grade_script_moved():
     task = _published_task(grader=b"print(1.0)\n")
 
@@ -140,11 +169,12 @@ def test_the_declaration_admits_the_repaired_population_and_drops_the_content_de
     cohort = source.config
     defects = systemverilog_rl_12k.content_defects()
 
-    assert cohort.expected_rows == 10563 - 1402
+    assert cohort.expected_rows == 10563 - 1401
+    assert cohort.require_task_sha256 is False
     assert cohort.defect_keys == frozenset(defects)
     assert Counter(defects.values()) == DEFECT_COUNTS
-    assert "9,161 admitted tasks" in source.info.notes
-    assert "1,402 audited source defects dropped (394 equivalent_mutant_impossible_to_reject" in source.info.notes
+    assert "9,162 admitted tasks" in source.info.notes
+    assert "1,401 audited source defects dropped (394 equivalent_mutant_impossible_to_reject" in source.info.notes
     assert source.pipeline.func is import_canonical_prebuilt
     assert source.pipeline.keywords["read_task"] is systemverilog_rl_12k.repair_task
 

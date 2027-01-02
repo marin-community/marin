@@ -48,6 +48,12 @@ class PrebuiltCohort:
     ``expected_rows`` counts the gradeable rows. Every pinned key must still be in the published
     cohort, so a moved pin fails here instead of silently admitting a defective task.
     """
+    require_task_sha256: bool = True
+    """Whether each row must carry a recorded ``task_sha256`` matching its document.
+
+    Legacy releases published before the hash column existed declare this false. Rows that do
+    carry a recorded hash are always validated.
+    """
 
     @property
     def intended_use(self) -> IntendedUse:
@@ -149,7 +155,7 @@ def _lowered_rows(local: Path, config: PrebuiltCohort) -> Iterator[dict]:
 def _canonical_rows(
     local: Path, config: PrebuiltCohort, read_task: ReadTask
 ) -> Iterator[tuple[NormalizedTask, str | None]]:
-    """Each admitted canonical task, validated against its recorded hash, without the pinned defects."""
+    """Each admitted canonical task, validated against its recorded hash, without pinned defects."""
     seen = set()
     absent = set(config.defect_keys)
     for row in _table_rows(local):
@@ -158,7 +164,12 @@ def _canonical_rows(
         task = item.task
         if pinned_defect(task.id, config, absent):
             continue
-        require_recorded_hash(document, row[TASK_SPEC_SHA256_COLUMN], task.id)
+        recorded_sha256 = row.get(TASK_SPEC_SHA256_COLUMN)
+        if recorded_sha256 is None:
+            if config.require_task_sha256:
+                raise ValueError(f"Published task has no recorded hash: {task.id}")
+        else:
+            require_recorded_hash(document, recorded_sha256, task.id)
         if task.id in seen:
             raise ValueError(f"Duplicate published task: {task.id}")
         seen.add(task.id)
