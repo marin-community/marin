@@ -78,10 +78,9 @@ on the machine that submits the run.
 ### Task selection and native resume
 
 Pass `--tasks NAME` to select a locked task set. Every family in the preset’s batch mix must be present.
-Training rows must be disjoint from the held-out evaluation. The
-[selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
-links to the mixed selection recipe and release record; the published manifest
-records its exact composition.
+Build and lock the selection with `--for-preset MODEL/PRESET` to inherit the development
+holdout and match the preset's EvalLite exclusion. The curriculum preset derives an
+evaluation holdout from its training selection. See [how to build for an RL preset](../references/task-curation.md#build-for-an-rl-preset).
 
 Use `--resume NAME@VERSION` with checkpointing enabled to restore the newest retained recovery
 checkpoint and its original model identity from a run that has stopped. Use
@@ -382,12 +381,12 @@ to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
 reproduce the previous one-rack serving budget. The `train-long-3rack` presets decode plain unless
 run with `--draft dspark-two-layer`. Big Mochi decodes plain.
 
-Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
-Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
-`full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
-Use a key-based format such as `task_spec` for both exclusions. The builder checks those recorded inputs.
-Create an immutable candidate through
-[task curation](../references/task-curation.md#define-and-lock-a-task-set).
+Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published
+version of that locked set. Custom selections must use the default development panel
+(`recipe.heldout`) or record the default selection's `full_validation.parquet` in
+`exclusions`. EvalLite-backed presets require the full EvalLite exclusion or an explicit
+overlap opt-out. Use a key-based format such as `task_spec` for exclusions.
+[Build and lock a candidate for the preset](../references/task-curation.md#build-for-an-rl-preset).
 Selections with AI-judged tasks are refused before submission.
 
 `--init NAME@VERSION` on `learning-medium` or either train-long preset starts from a published initializer

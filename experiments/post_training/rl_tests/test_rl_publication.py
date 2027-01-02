@@ -283,6 +283,22 @@ def test_stored_evaluation_keeps_its_original_selection_and_comparability(preset
 
     identity = family_identity(baseline)
     assert identity is not None and family_identity(row) == identity
+
+    release = preset.held_out_tasks
+    assert release is not None
+    overlap = recorded_runs(
+        preset.name,
+        "tests/eval-overlap",
+        attempt_id="overlap",
+        inputs=built.inputs.model_copy(update={"allowed_eval_overlap": release}),
+    )
+    overlap_attempt = read_stored_skyrl_attempts(str(overlap))[1]["overlap"]
+    overlap_row = publication.build_record(str(overlap), preset, table=table, attempt=overlap_attempt)
+    assert overlap_row.status == "succeeded", overlap_row.evidence
+    assert any(point.step == overlap_row.result_step for point in overlap_row.evals)
+    assert all(point.comparability is None for point in overlap_row.evals)
+    assert any(release in evidence for evidence in overlap_row.evidence)
+
     outputs = read_evaluations(native.export_root, attempt_id=attempt.attempt_id, evaluation="eval/")
     item = next(item for item in outputs if item.step == preset.updates)
     unanswered = item.answers[0].model_copy(update={"verification_status": "unavailable", "verifier_score": None})

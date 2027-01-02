@@ -34,7 +34,7 @@ def answer_points(
     *,
     protocol: object,
     expected_tasks: str,
-    tasks_match: bool,
+    comparable: bool,
     truncated: float | None,
     expected: int,
     status_rows: list[Comparison] | None = None,
@@ -71,7 +71,7 @@ def answer_points(
                 n_scored=len(rows) if benchmark else n_scored,
                 n_expected=None if benchmark else expected,
                 comparability=(
-                    _digest((expected_tasks, protocol, score_membership(session, statistic))) if tasks_match else None
+                    _digest((expected_tasks, protocol, score_membership(session, statistic))) if comparable else None
                 ),
                 truncated=None if benchmark else truncated,
             )

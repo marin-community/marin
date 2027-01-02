@@ -319,8 +319,15 @@ def build_experiment(
             "Curate against the default task selection or record its full validation file in recipe.exclusions "
             "with a key-based format such as task_spec."
         )
-    if tasks is not None and preset.held_out_tasks is not None:
-        if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
+    allowed_eval_overlap = None
+    if preset.held_out_tasks is not None:
+        if summary.get("recipe", {}).get("allowed_eval_overlap") == preset.held_out_tasks:
+            if preset.gated:
+                raise click.BadParameter("a gated preset requires an evaluation selection held out from training")
+            allowed_eval_overlap = preset.held_out_tasks
+        elif tasks is not None and not _full_validation_exclusions(
+            summary, recipe.selection_artifact(preset.held_out_tasks)
+        ):
             raise click.BadParameter(
                 "candidate tasks must record the full held-out selection in recipe.exclusions "
                 "with a key-based format such as task_spec"
@@ -354,6 +361,8 @@ def build_experiment(
         changes["resume"] = resume.model_dump(mode="json", exclude_none=True)
     if sft_preset is not None:
         changes["sft_preset"] = sft_preset
+    if allowed_eval_overlap is not None:
+        changes["allowed_eval_overlap"] = allowed_eval_overlap
     if (recorded := recipe.recorded_draft(preset, spec.model, draft)) is not None:
         if not preset.accepts_settings:
             raise click.BadParameter("this preset accepts no --draft")
@@ -373,6 +382,7 @@ def build_experiment(
         options=options,
         sft_preset=sft_preset,
         preset=preset,
+        allowed_eval_overlap=allowed_eval_overlap,
         draft=recorded,
     )
     runs = []

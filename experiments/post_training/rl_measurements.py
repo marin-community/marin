@@ -28,7 +28,7 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempt,
     recorded_launch,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.grading_result import Outcome
@@ -246,6 +246,7 @@ class RunInputs(BaseModel, frozen=True):
     options: RunOptions | None = None
     sft_preset: str | None = None
     evaluation_profiles: tuple[StoredEvaluation, ...] | None = None
+    allowed_eval_overlap: str | None = Field(default=None, exclude_if=lambda release: release is None)
     draft: str | None = None
 
 
@@ -260,6 +261,7 @@ def run_inputs(
     options: RunOptions | None = None,
     sft_preset: str | None = None,
     preset: presets.Preset | None = None,
+    allowed_eval_overlap: str | None = None,
     draft: str | None = None,
 ) -> RunInputs:
     values = recipe.override_document(tuple(settings))
@@ -273,6 +275,7 @@ def run_inputs(
         options=options,
         sft_preset=sft_preset,
         evaluation_profiles=_declared_evaluations(preset) if preset is not None else None,
+        allowed_eval_overlap=allowed_eval_overlap,
         draft=draft,
     )
 
@@ -553,6 +556,7 @@ def read_measurements(
     response_token_counts: set[int | None] = set()
     primary_answers = 0
     for index, evaluation in enumerate(profiles):
+        overlap_allowed = evaluation.held_out and inputs.allowed_eval_overlap is not None
         required_coverage = evaluation.requires_coverage
         recorded_tasks = recorded_task_sets[evaluation.name].task_ids
         recorded_answers = identities[evaluation.name][1]["n_samples_per_prompt"]
@@ -598,7 +602,8 @@ def read_measurements(
                     session,
                     protocol=identities[evaluation.name][1],
                     expected_tasks=recorded_task_sets[evaluation.name].task_set_sha256,
-                    tasks_match=frozenset(session["task_id"].to_pylist()) == frozenset(recorded_tasks),
+                    comparable=not overlap_allowed
+                    and frozenset(session["task_id"].to_pylist()) == frozenset(recorded_tasks),
                     truncated=truncated,
                     expected=len(recorded_tasks) * recorded_answers,
                     status_rows=status_rows,
