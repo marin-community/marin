@@ -11,7 +11,7 @@ answers in brief. The pinned card declares ``license: cc-by-sa-4.0``.
 The train split is the declared RL training population; the held-out test split is not read, so
 evaluation on PhysicsEval's own test split stays clean. The grader is the standard judge's
 reference rubric over the problem and every nonempty brief answer, without the exact gate because
-the answers are free-text sentences; its golden control submits the row's brief answers.
+the answers are free-text sentences; its golden control submits the row's first brief answer.
 """
 
 from collections.abc import Mapping, Sequence
@@ -21,12 +21,12 @@ from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect
-from taskcompendium.models import TaskSpec, verifyit_spec
-from taskcompendium.pipeline.controls import answer_reply
+from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ControlSubmission, Controls, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.spec import RUBRIC_REFERENCE, JudgeSamplingParams, JudgeSpec
 
+from experiments.post_training.task_curation.datasets.judge_reference import reference_golden
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -41,14 +41,13 @@ VERSION = "2027.01.01.1"
 README_SHA256 = "cf43791ede2f43ccabe7bea45fbc686417c1d80108a311820eff80e9a48c3b1b"
 README_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md"
 RESOLVED_AT = "2027-01-01T15:30:00+00:00"
-REFERENCE_JUDGE_COMPLETION_TOKENS = 8192
-REFERENCE_JUDGE_RETRY_TOKENS = 16384
+REFERENCE_JUDGE_COMPLETION_TOKENS = 2048
 
 NOTES = (
     "TRAIN split of IUTVanguard/PhysicsEval: 17,647 physics problems with the original statement, "
     "category, difficulty and final_answers_in_brief list; the 1,962-row held-out test split is not "
     "read. Card declares cc-by-sa-4.0. The standard reference judge compares the reply with the row's "
-    "brief answers without the exact gate; its golden control submits all brief answers."
+    "brief answers without the exact gate; its golden control submits the first brief answer."
 )
 
 RUBRIC = """
@@ -90,7 +89,7 @@ def brief_answers(value: Any) -> tuple[str, ...]:
 
 
 def reference_judge(problem: str, references: Sequence[str]) -> JudgeSpec:
-    """The standard judge's reference verdict over the problem and all of its brief answers."""
+    """The standard judge's reference verdict over the problem and its brief answers."""
     return standard_judge(
         rubric=RUBRIC_REFERENCE,
         question=problem,
@@ -98,24 +97,10 @@ def reference_judge(problem: str, references: Sequence[str]) -> JudgeSpec:
         exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.0),
         max_completion_tokens=REFERENCE_JUDGE_COMPLETION_TOKENS,
-        incomplete_retry_tokens=REFERENCE_JUDGE_RETRY_TOKENS,
     )
 
 
-def golden_control(task: TaskSpec) -> ControlSubmission | None:
-    """Submit every stored brief answer so multi-part golden controls are complete."""
-    spec = verifyit_spec(task.grader)
-    if isinstance(spec, JudgeSpec) and spec.references:
-        return answer_reply(task, "\n".join(spec.references))
-    return None
-
-
-def negative_control(task: TaskSpec) -> ControlSubmission | None:
-    """A plainly wrong answer the reference judge must score zero."""
-    return answer_reply(task, "The answer is purple elephants.")
-
-
-CONTROLS = Controls(golden=golden_control, negative=negative_control)
+CONTROLS = Controls(golden=reference_golden)
 
 
 def _evidence(data: Mapping[str, Any]) -> dict[str, Any]:

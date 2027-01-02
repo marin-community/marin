@@ -21,7 +21,6 @@ when the gold query has a top-level ORDER BY). The golden control submits the ro
 import json
 import re
 import zlib
-from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -147,7 +146,7 @@ def prepare_schemas(path: str, _context: ZephyrContext) -> dict[str, int]:
                     separators=(",", ":"),
                     ensure_ascii=False,
                 ).encode()
-                (directory / f"{schema_id}.json.zlib").write_bytes(zlib.compress(payload, 1))
+                (directory / f"{schema_id}.json.zlib").write_bytes(zlib.compress(payload, 6))
                 count += 1
     return {"schemas": count}
 
@@ -221,36 +220,6 @@ def golden_source(task: TaskSpec) -> ControlSubmission | None:
 CONTROLS = Controls(golden=golden_source)
 
 
-_PREPARED_ROOTS: set[str] = set()
-
-
-def _ensure_prepared(context: ConversionContext) -> None:
-    """Build per-schema payloads from the archived schema shards when the v2 raw dir has none."""
-    root = context.inputs.get(SCHEMAS_INPUT)
-    if not isinstance(root, Path):
-        return
-    key = str(root)
-    if key in _PREPARED_ROOTS:
-        return
-    prepared = root / SCHEMA_PREPARED_SUBDIR
-    if not (prepared.is_dir() and any(prepared.iterdir())):
-        for shard in sorted((root / "data").glob("train-*-of-00016.parquet")):
-            prepare_schemas(str(shard), None)
-    _PREPARED_ROOTS.add(key)
-
-
-def read_queries(path: Any, context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Prepare schemas beside the archived inputs and yield queries grouped by schema_id."""
-    _ensure_prepared(context)
-    rows: list[dict[str, Any]] = []
-    with path.open("rb") as stream:
-        parquet = pq.ParquetFile(stream)
-        for batch in parquet.iter_batches(batch_size=256):
-            rows.extend(batch.to_pylist())
-    rows.sort(key=lambda row: (str(row.get("schema_id") or ""), str(row.get("question_id") or "")))
-    yield from rows
-
-
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Create one text-to-SQL task over its relevant tables and gold execution contract."""
     data = dict(row.data)
@@ -284,7 +253,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     rows = {table: content.get(table, []) for table in tables}
     schema_payload = zlib.compress(
         json.dumps({"full_schema": full_schema, "rows": rows}, separators=(",", ":"), ensure_ascii=False).encode(),
-        1,
+        6,
     )
     ddl = _ddl_for_tables(full_schema, set(tables))
     prompt = f"{question.strip()}\n\nDatabase schema (SQLite):\n```sql\n{ddl}\n```\n{SQL_INSTRUCTION}"
@@ -340,7 +309,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             config=CurationRecipe(
                 name="sqale2-text-to-sql",
-                source=HfSource(REPO, REVISION, (TRAIN_FILE,), SourceFormat.GENERATED, read=read_queries),
+                source=HfSource(REPO, REVISION, (TRAIN_FILE,), SourceFormat.PARQUET),
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,

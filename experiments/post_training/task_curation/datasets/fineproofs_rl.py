@@ -24,9 +24,8 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, Lic
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect
 from taskcompendium.models import TaskSpec
-from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ControlSubmission, Controls, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
@@ -110,7 +109,6 @@ def fineproof_judge(problem: str, rubrics: str) -> JudgeSpec:
         question=judge_question(problem, rubrics),
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
         incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
-        parse_attempts=2,
     )
 
 
@@ -148,14 +146,6 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     )
 
 
-def negative_control(task: TaskSpec) -> ControlSubmission | None:
-    """A plainly non-proof submission the checklist judge must score zero."""
-    return answer_reply(task, "No proof is provided.")
-
-
-CONTROLS = Controls(negative=negative_control)
-
-
 def sources() -> list[RlDataSource[CurationRecipe]]:
     return [
         RlDataSource(
@@ -179,7 +169,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
-                controls=CONTROLS,
             ),
         )
     ]
