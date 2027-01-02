@@ -66,12 +66,44 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 DATASET = "OpenMOSS-Team/SWE-bench-Science"
 REVISION = "997408298e8e4d09978b1120b95c4540d1a71bcb"
-VERSION = "2026.11.25.1"
+VERSION = "2026.12.13"
 BENCHMARK = "swebench-science"
 # The validation workspace accepts 10 GiB per solver. https://github.com/marin-community/marin/issues/12108
 SOLVER_DISK_MB = 10 * 1024
 PI = PiAgent(version="0.87.0", thinking="xhigh", setup_timeout=360)
 PATCH = "/logs/artifacts/model.patch"
+REWARD = "/logs/verifier/reward.json"
+
+# The pinned task 057 image builds the clean Cython extensions when the image is
+# created. Its verifier rebuilds after applying the submission, before the test
+# grader can write a reward. Preserve that order and score an ordinary Cython
+# compile failure from the patched tree. Other build failures retain their exit.
+_CYTHON_VERIFIER = """set -eu
+patch=$1
+reward=$2
+mkdir -p "${reward%/*}"
+git config --global --add safe.directory "$PWD"
+git reset --hard HEAD
+git clean -ffd
+if [ -s "$patch" ]; then
+    git apply --binary "$patch"
+fi
+build_log=$(mktemp)
+trap 'rm -f "$build_log"' EXIT
+if (cd source && python setup.py build_ext --inplace) >"$build_log" 2>&1; then
+    cat "$build_log"
+    python /tests/grader.py
+else
+    status=$?
+    cat "$build_log"
+    if [ "$status" -eq 1 ] && [ -s "$patch" ] &&
+        grep -q '^Cython[.]Compiler[.]Errors[.]CompileError:' "$build_log"; then
+        printf '%s\\n' '{"reward":0,"detail":{"failure":"cython_compile"}}' >"$reward"
+        exit 0
+    fi
+    exit "$status"
+fi
+"""
 
 
 def benchmark_rows(path: StoragePath, context: ConversionContext) -> Iterator[dict]:
@@ -132,11 +164,15 @@ def lower_package(directory: Path, row: RawRow) -> TaskSpec:
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=ScriptGrader(
-            argv=("bash", TEST_SCRIPT),
+            argv=(
+                ("bash", "-c", _CYTHON_VERIFIER, "cython-verifier", PATCH, REWARD)
+                if directory.name == "task_057"
+                else ("bash", TEST_SCRIPT)
+            ),
             cwd=verifier_env["workdir"],
             answer_path=None,
             timeout=verifier["timeout_sec"],
-            reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON),)),
+            reward=FileReward(files=(RewardFile(path=REWARD, format=RewardFileFormat.JSON),)),
             placement=GraderMachine(
                 environment=EnvironmentRequirements(
                     command_semantics=CommandSemantics.LINUX_PROCESS,

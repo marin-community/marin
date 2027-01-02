@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -108,6 +109,72 @@ def test_unexpected_patch_artifact_is_rejected(swebench_science_package):
     config.write_text(config.read_text().replace("/logs/artifacts/model.patch", "/logs/artifacts/other.patch"))
     with pytest.raises(ValueError, match=r"/logs/artifacts/model\.patch"):
         swebench_science.lower_package(package, ROW)
+
+
+@pytest.mark.parametrize(
+    ("baseline", "candidate", "expected_exit", "expected_reward"),
+    [
+        ("builds", "compile-error", 0, 0),
+        ("builds", "unavailable", 127, None),
+        ("compile-error", None, 1, None),
+        ("builds", "still-builds", 0, 1),
+    ],
+)
+def test_task_057_scores_only_cython_compile_failures_from_patched_source(
+    tmp_path, swebench_science_package, baseline, candidate, expected_exit, expected_reward
+):
+    package = swebench_science_package.rename(tmp_path / "task_057")
+    task = swebench_science.lower_package(package, ROW)
+    repo = tmp_path / "verifier"
+    source = repo / "source"
+    source.mkdir(parents=True)
+    program = source / "program.pyx"
+    program.write_text(baseline + "\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    reward = tmp_path / "logs" / "reward.json"
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "FIXTURE_REWARD": str(reward),
+    }
+    python = bin_dir / "python"
+    python.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  setup.py)\n"
+        '    case "$(cat program.pyx)" in\n'
+        "      compile-error) echo 'Cython.Compiler.Errors.CompileError: program.pyx' >&2; exit 1 ;;\n"
+        "      unavailable) echo 'Build interpreter is unavailable' >&2; exit 127 ;;\n"
+        "    esac ;;\n"
+        '  /tests/grader.py) printf \'{"reward":1}\\n\' >"$FIXTURE_REWARD" ;;\n'
+        "  *) exit 99 ;;\n"
+        "esac\n"
+    )
+    python.chmod(0o755)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+
+    git("init")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "baseline")
+    patch = tmp_path / "model.patch"
+    if candidate is not None:
+        program.write_text(candidate + "\n")
+        patch.write_bytes(git("diff").stdout)
+    assert isinstance(task.grader, ScriptGrader)
+
+    result = subprocess.run([*task.grader.argv[:-2], str(patch), str(reward)], cwd=repo, env=env, capture_output=True)
+
+    assert result.returncode == expected_exit, result.stderr
+    if expected_reward is None:
+        assert not reward.exists()
+    else:
+        assert json.loads(reward.read_text())["reward"] == expected_reward
+    if expected_reward == 0:
+        assert b"Cython.Compiler.Errors.CompileError" in result.stdout
 
 
 def test_native_collect_includes_committed_and_untracked_candidate_changes(tmp_path, swebench_science_package):
