@@ -131,6 +131,10 @@ HUBLOT_RELEASE_PREFIX = "hublot-v"
 POSTGRES_HOLD_SOURCE = "birdsql/six-gym-pg-1.5"
 HUBLOT_STOCK_DIR = "canonical-shards"
 HIGH_KV = 0.90
+ADMISSION_TARGET_KV = 0.70
+ADMISSION_WAITING_PER_ENGINE = 1.0
+ADMISSION_GROWTH = 1.5
+CONTROLLER_INTERVAL_SECONDS = 60
 SATURATION_RECOVERY_PASSES = 3
 DISCARD_WINDOW = 30 * 60
 CLAIMANT_WARMUP = 5 * 60
@@ -172,6 +176,7 @@ class Route:
     max_starts_per_pass: int = 1
     priced_window_keys: int | None = None
     admission_kv_limit: float | None = None
+    adaptive_admission: bool = False
     shards_per_claimant: int = 1
     trial_scheduling: TrialScheduling = TrialScheduling.BATCHED
 
@@ -316,10 +321,33 @@ def measured_saturation(route: Route, load: AliasLoad | None) -> float | None:
 class SaturationEstimate:
     running_per_worker: float
     recovery_passes: int = 0
+    average_waiting: float = 0.0
+    average_broker_queue: float = 0.0
+    average_kv_cache_usage: float | None = None
 
 
 def update_saturation(route: Route, load: AliasLoad | None, previous: SaturationEstimate | None) -> SaturationEstimate:
-    """Recover a depressed running target after consecutive observations with serving headroom."""
+    """Estimate a safe serving target from the most recent load."""
+    if route.adaptive_admission and load is not None and load.workers:
+        observed = load.running / load.workers
+        baseline = max(observed, route.concurrency / load.workers)
+        growth_limit = math.ceil(baseline * ADMISSION_GROWTH)
+        kv = load.average_kv_cache_usage
+        if kv is None:
+            previous_kv = previous.average_kv_cache_usage if previous else None
+            kv = (load.kv_cache_usage + previous_kv) / 2 if previous_kv is not None else load.kv_cache_usage
+        kv_target = baseline * ADMISSION_TARGET_KV / kv if kv else growth_limit
+        sequence_limit = load.sequence_capacity / load.workers if load.sequence_capacity is not None else growth_limit
+        target = min(sequence_limit, growth_limit, max(route.concurrency / load.workers, kv_target))
+        waiting = load.average_waiting
+        if waiting is None:
+            waiting = (load.waiting + (previous.average_waiting if previous else 0.0)) / 2
+        broker_queue = load.average_broker_queue
+        if broker_queue is None:
+            broker_queue = (load.broker_queue + (previous.average_broker_queue if previous else 0.0)) / 2
+        return SaturationEstimate(
+            target, average_waiting=waiting, average_broker_queue=broker_queue, average_kv_cache_usage=kv
+        )
     measured = measured_saturation(route, load)
     if measured is not None:
         return SaturationEstimate(measured)
@@ -350,6 +378,31 @@ def has_serving_pressure(load: AliasLoad) -> bool:
     return load.kv_cache_usage >= HIGH_KV or load.waiting > 0 or load.broker_queue > 0
 
 
+def adaptive_start_gap(load: AliasLoad, target: float) -> int:
+    """Count the request slots that can be refilled without sustained serving pressure."""
+    waiting = load.average_waiting if load.average_waiting is not None else load.waiting
+    broker_queue = load.average_broker_queue if load.average_broker_queue is not None else load.broker_queue
+    kv = load.average_kv_cache_usage if load.average_kv_cache_usage is not None else load.kv_cache_usage
+    if kv >= ADMISSION_TARGET_KV or waiting + broker_queue >= ADMISSION_WAITING_PER_ENGINE * load.workers:
+        return 0
+    return max(0, int(load.workers * target - load.running))
+
+
+def adaptive_stream(
+    width: int,
+    headroom: Mapping[Account, int],
+    account_priority: tuple[Account, ...],
+    *,
+    reason: str,
+) -> StreamDecision:
+    """Fill the requested capacity from one account without borrowing from another."""
+    accounts = tuple((account, min(width, headroom.get(account, 0))) for account in account_priority)
+    account, actual = max(accounts, key=lambda item: item[1], default=(None, 0))
+    if not actual or account is None:
+        return StreamDecision("daytona_reserve")
+    return StreamDecision(reason, start=account, concurrency=actual)
+
+
 def decide_streams(
     route: Route,
     load: AliasLoad | None,
@@ -373,6 +426,16 @@ def decide_streams(
         return StreamDecision("metrics_unavailable")
     if route.admission_kv_limit is not None and load.kv_cache_usage >= route.admission_kv_limit:
         return StreamDecision("kv_admission_limit")
+    if route.adaptive_admission:
+        if starting:
+            return StreamDecision("claimant_starting")
+        if unclaimed_tasks <= 0:
+            return StreamDecision("queue_drained")
+        target = measured_running_per_worker or route.running_per_worker
+        width = min(route.concurrency, adaptive_start_gap(load, target), unclaimed_tasks)
+        if width < 1:
+            return StreamDecision("serving_pressure")
+        return adaptive_stream(width, headroom, account_priority, reason="spare_serving_capacity")
     unqueued_spare = spare_on_unqueued_workers(route, load)
     has_pressure = has_serving_pressure(load)
     if has_pressure and unqueued_spare < route.concurrency:
@@ -823,7 +886,12 @@ def read_route_load(
         service: {address for task, address in worker_endpoints if service.is_ancestor_of(task)} for service in aliases
     }
     roots = {str(service) for service in aliases}
-    series = TelemetrySnapshot(log, route.cluster, (), now * 1000).load_for_roots(roots, regional=True)
+    telemetry = TelemetrySnapshot(log, route.cluster, (), now * 1000)
+    series = (
+        telemetry.load_for_roots(roots, regional=True, per_engine=True)
+        if route.adaptive_admission
+        else telemetry.load_for_roots(roots, regional=True)
+    )
     # A complete set of broker roots can still omit workers behind those brokers.
     registered_workers = sum(len(auxiliaries[root] or addresses) for root, addresses in aliases.items())
     if series is not None and series.observed_roots == len(roots) and series.workers >= registered_workers:
@@ -831,8 +899,9 @@ def read_route_load(
 
     loads = []
     for root, addresses in aliases.items():
-        load = probe_vllm(sorted(auxiliaries[root])) if auxiliaries[root] else None
-        load = load or probe_vllm(sorted(addresses))
+        options = {"per_engine": True} if route.adaptive_admission else {}
+        load = probe_vllm(sorted(auxiliaries[root]), **options) if auxiliaries[root] else None
+        load = load or probe_vllm(sorted(addresses), **options)
         if load is not None:
             loads.append(load)
     if not loads:
@@ -848,6 +917,11 @@ def read_route_load(
         queue_time_share=0.0,
         generated_tokens=0.0,
         observed_roots=len(loads),
+        sequence_capacity=(
+            sum(load.sequence_capacity or 0 for load in loads)
+            if all(load.sequence_capacity is not None for load in loads)
+            else None
+        ),
         unqueued=(
             UnqueuedLoad(sum(group.workers for group in unqueued), sum(group.running for group in unqueued))
             if len(unqueued) == len(loads)
@@ -865,6 +939,9 @@ def read_route_load(
         unqueued=preferred.unqueued if preferred.waiting == waiting else None,
         kv_cache_usage=max(direct.kv_cache_usage, series.kv_cache_usage),
         broker_queue=series.broker_queue,
+        average_waiting=series.average_waiting if series.workers == preferred.workers else None,
+        average_broker_queue=series.average_broker_queue,
+        average_kv_cache_usage=series.average_kv_cache_usage if series.workers == preferred.workers else None,
     )
 
 
@@ -1795,7 +1872,10 @@ def run_pass(
         if not size_starts:
             return available
         return {
-            account: plan.slots(resource_budget[account], route.concurrency)
+            account: plan.slots(
+                resource_budget[account],
+                min(route.concurrency, len(plan.by_concurrency) - 1) if route.adaptive_admission else route.concurrency,
+            )
             for account, plan in windows.get(route, {}).items()
         }
 
@@ -1902,6 +1982,13 @@ def run_pass(
         load = route_loads[route]
         target = update_saturation(route, load, saturation.get(route.name))
         saturation[route.name] = target
+        if route.adaptive_admission and load is not None:
+            load = replace(
+                load,
+                average_waiting=target.average_waiting,
+                average_broker_queue=target.average_broker_queue,
+                average_kv_cache_usage=target.average_kv_cache_usage,
+            )
         active = jobs[route]
         unfenced = unfenced_by_route[route]
         spiking = discards.backoff(route)
@@ -1983,6 +2070,10 @@ def run_pass(
             "daytona_discard_backoff": sorted(spiking),
             "load": asdict(load) if load else None,
             "target_running_per_worker": target.running_per_worker,
+            "admission_gap": (
+                adaptive_start_gap(load, target.running_per_worker) if route.adaptive_admission and load else None
+            ),
+            "admitted_slots": (decision.concurrency or route.concurrency) if decision.start is not None else 0,
             "open_serving_slots": (
                 max(
                     0,
@@ -1996,7 +2087,7 @@ def run_pass(
         route_reports.append(report)
         if (
             shard_limit is None
-            and route.max_starts_per_pass > 1
+            and (route.max_starts_per_pass > 1 or route.adaptive_admission)
             and decision.start is not None
             and not decision.fence
             and queue_state is not None
@@ -2045,8 +2136,27 @@ def run_pass(
             launch(route, runway, decision)
             fallback_starts.add(decision.start)
             report["streams"] += 1
+            report["admitted_slots"] += decision.concurrency or route.concurrency
             report["decision"] = asdict(decision)
     for route, runway, load, target, account_priority, report in extra_candidates:
+        if route.adaptive_admission:
+            gap = adaptive_start_gap(load, target.running_per_worker)
+            first_width = report["decision"]["concurrency"] or route.concurrency
+            remaining = min(gap, runway.unclaimed_tasks) - first_width
+            while remaining > 0 and queue_starts[runway.root, runway.queue] < runway.unclaimed:
+                if size_starts:
+                    windows[route] = fit_windows(route, route_queues[route], account_priority)
+                budget = route_budget(route)
+                decision = adaptive_stream(
+                    min(route.concurrency, remaining), budget, account_priority, reason="remaining_serving_capacity"
+                )
+                if decision.start is None or decision.concurrency is None:
+                    break
+                launch(route, runway, decision)
+                report["streams"] += 1
+                report["admitted_slots"] += decision.concurrency
+                remaining -= decision.concurrency
+            continue
         if size_starts:
             spare = (
                 spare_on_unqueued_workers(route, load)
@@ -2063,6 +2173,7 @@ def run_pass(
                     break
                 launch(route, runway, StreamDecision("remaining_serving_capacity", start=account))
                 report["streams"] += 1
+                report["admitted_slots"] += route.concurrency
             continue
         accounts = extra_stream_accounts(
             route,
@@ -2077,6 +2188,7 @@ def run_pass(
                 break
             launch(route, runway, StreamDecision("remaining_serving_capacity", start=account))
             report["streams"] += 1
+            report["admitted_slots"] += route.concurrency
     if launched:
         save_reservation()
     record(
@@ -2319,7 +2431,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--teacher", action="append", help="Limit ownership to agreed teacher nicknames.")
-    parser.add_argument("--interval", type=float, default=180)
+    parser.add_argument("--interval", type=float, default=CONTROLLER_INTERVAL_SECONDS)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--canary", action="store_true", help="Run one claimant on one shard and exit.")

@@ -913,6 +913,132 @@ def test_pass_uses_residual_capacity_in_two_accounts(tmp_path, monkeypatch, caps
     assert report["daytona_remaining_budget"] == {Account.DATA: 0, Account.EVAL: 0, Account.RL: 0}
 
 
+def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch, capsys):
+    route = replace(MISTRAL, name="deepseek-west", teacher="deepseek", concurrency=8, adaptive_admission=True)
+    load = replace(
+        WEST_LOAD, workers=10, running=50, waiting=10, average_waiting=4.0, kv_cache_usage=0.04, sequence_capacity=160
+    )
+    counts = {"total": 0, "compute_charged": 0, "disk_charged": 0}
+    monkeypatch.setattr(
+        feeder, "daytona_capacity", AsyncMock(return_value={Account.EVAL: feeder.DaytonaCapacity(24, counts, {})})
+    )
+    monkeypatch.setattr(feeder, "read_route_load", lambda *_args: load)
+    directory = StoragePath(str(tmp_path))
+    queue = TeacherQueue(str(directory / "queue"), route.teacher)
+    queue.publish(
+        [
+            {
+                "shard_id": f"shard-{index}",
+                "source": "approved",
+                "task_keys": [f"key-{index}-{task}" for task in range(8)],
+            }
+            for index in range(8)
+        ],
+        release="base",
+        source="approved.parquet",
+    )
+    coverage = directory / "coverage.json"
+    coverage.write_text(json.dumps({route.teacher: {"digest": queue.plan.digest, "covered_shards": []}}))
+    config = {
+        "queue_root": queue.root,
+        "feeder": {
+            "coverage_receipt": str(coverage),
+            "out_root": str(directory / "rollouts"),
+            "queues": {route.teacher: {"queue": route.teacher, "backlog": [{"source": "approved"}]}},
+            "routes": [asdict(route)],
+            "sandbox_accounts": [Account.EVAL],
+        },
+    }
+    client = Mock()
+    client.list_jobs.return_value = []
+    client.list_endpoints.return_value = []
+    log = Mock()
+    log.list_namespaces.return_value = []
+    log.query.return_value = pa.Table.from_pylist([])
+    saturation = {route.name: feeder.SaturationEstimate(5.0)}
+
+    feeder.run_pass(
+        client,
+        log,
+        config,
+        (route,),
+        directory,
+        [],
+        saturation,
+        dry_run=True,
+        cluster=route.cluster,
+        parent=JobName.from_string("/benfeuer/feeder-west-test"),
+        retiring=(),
+        shared=directory,
+        source_selection={route.teacher: frozenset()},
+        legacy_reserved=Counter(),
+        lease=None,
+    )
+
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    starts = [row for row in records if row.get("kind") == "launch-plans"]
+    assert [row["concurrency"] for row in starts] == [8, 8, 8]
+    report = records[-1]
+    assert report["routes"][0]["target_running_per_worker"] == 8
+    assert report["daytona_remaining_budget"][Account.EVAL] == 0
+
+
+def test_route_load_adds_each_dp_engines_capacity_and_averages_waiting():
+    root = "/unit/deepseek"
+    log = Mock()
+    log.query.return_value = pa.Table.from_pylist(
+        [
+            {
+                "job_id": root,
+                "engine": engine,
+                "name": name,
+                "value": value,
+                "recent_average": average,
+                "recent_samples": 3,
+            }
+            for engine, cap in (("0", 24.0), ("1", 32.0))
+            for name, value, average in (
+                ("num_requests_running", 5.0, 5.0),
+                ("num_requests_waiting", 2.0, 0.4),
+                ("kv_cache_usage_perc", 0.04, 0.04),
+                ("max_num_seqs", cap, cap),
+            )
+        ]
+    )
+
+    load = TelemetrySnapshot(log, "cw-rno2a", (), 100_000).load_for_roots({root}, regional=True, per_engine=True)
+    assert load is not None
+    assert (load.workers, load.running, load.waiting, load.average_waiting, load.sequence_capacity) == (
+        2,
+        10,
+        4,
+        0.8,
+        56,
+    )
+
+
+def test_sustained_waiting_pauses_adaptive_claims_without_a_downward_ratchet():
+    route = replace(MISTRAL, concurrency=8, adaptive_admission=True)
+    low_kv = replace(WEST_LOAD, workers=4, running=20, kv_cache_usage=0.04, sequence_capacity=64)
+    queueing = replace(low_kv, waiting=8, average_waiting=6)
+    target = update_saturation(route, queueing, feeder.SaturationEstimate(5.0))
+    stopped = decide_streams(
+        route,
+        queueing,
+        ("live-claimant",),
+        starting=False,
+        unclaimed_tasks=64,
+        headroom={Account.EVAL: 24},
+        handed_off=False,
+        measured_running_per_worker=target.running_per_worker,
+    )
+
+    assert stopped.start is None and stopped.fence == ()
+    assert update_saturation(route, low_kv, target).running_per_worker == 8
+    capped = replace(low_kv, sequence_capacity=24)
+    assert update_saturation(route, capped, target).running_per_worker == 6
+
+
 def test_idle_route_gets_normal_width_before_active_load_uses_the_budget():
     empty_muse = replace(MISTRAL, name="muse-w2", teacher="muse", concurrency=8)
     serving_deepseek = replace(MISTRAL, name="deepseek-west", teacher="deepseek", concurrency=2)

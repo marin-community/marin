@@ -429,7 +429,8 @@
         "concurrency": 12,
         "fallback_min_concurrency": 2,
         "max_starts_per_pass": 6,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "deepseek-west",
@@ -478,7 +479,8 @@
         "concurrency": 12,
         "fallback_min_concurrency": 2,
         "max_starts_per_pass": 5,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "ergo-west-glmret-1045",
@@ -497,7 +499,8 @@
         "concurrency": 16,
         "fallback_min_concurrency": 2,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "inkling-east",
@@ -508,7 +511,8 @@
         "concurrency": 16,
         "fallback_min_concurrency": 3,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "inkling-west",
@@ -526,7 +530,8 @@
         "running_per_worker": 24,
         "concurrency": 12,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "muse-east-1",
@@ -536,7 +541,8 @@
         "running_per_worker": 24,
         "concurrency": 12,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "muse-east-2",
@@ -546,7 +552,8 @@
         "running_per_worker": 24,
         "concurrency": 12,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "muse-east-3",
@@ -556,7 +563,8 @@
         "running_per_worker": 24,
         "concurrency": 12,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "muse-west-0830",

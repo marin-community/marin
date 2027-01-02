@@ -45,7 +45,7 @@ from iris.client.client import IrisClient, iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
-from marin.inference.metrics import gauge_max, gauge_sum
+from marin.inference.metrics import gauge_max, gauge_sum, gauge_values
 from marin.rollouts.replica_scaling import (
     ReplicaSignal,
     ScaleDecision,
@@ -148,6 +148,10 @@ class AliasLoad:
     generated_tokens: float
     observed_roots: int = 0
     unqueued: UnqueuedLoad | None = None
+    average_waiting: float | None = None
+    average_broker_queue: float | None = None
+    average_kv_cache_usage: float | None = None
+    sequence_capacity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -269,7 +273,7 @@ class TelemetrySnapshot:
             )
         return loads
 
-    def load_for_roots(self, roots: set[str], *, regional: bool) -> AliasLoad | None:
+    def load_for_roots(self, roots: set[str], *, regional: bool, per_engine: bool = False) -> AliasLoad | None:
         """Read fresh vLLM gauges for the workers of the route's live registrations."""
         if not roots:
             return None
@@ -280,12 +284,17 @@ class TelemetrySnapshot:
         cluster = f"cluster = '{self._cluster}'"
         if regional:
             cluster += " OR coalesce(cluster, '') = ''"
-        gauges = (RUNNING, WAITING, KV_USAGE, BROKER_QUEUE)
+        gauges = (RUNNING, WAITING, KV_USAGE, BROKER_QUEUE, "max_num_seqs")
+        engine = "coalesce(json_get(attributes_json, 'engine'), '')" if per_engine else "''"
         rows = self._query(
             f"""
             WITH latest AS (
-              SELECT job_id, name, value,
-                     row_number() OVER (PARTITION BY job_id, name ORDER BY timestamp_ms DESC, seq DESC) AS rn
+              SELECT job_id, {engine} AS engine, name, value,
+                     avg(CASE WHEN timestamp_ms >= {self._now_ms - 60_000} THEN value END)
+                       OVER (PARTITION BY job_id, {engine}, name) AS recent_average,
+                     count(CASE WHEN timestamp_ms >= {self._now_ms - 60_000} THEN 1 END)
+                       OVER (PARTITION BY job_id, {engine}, name) AS recent_samples,
+                     row_number() OVER (PARTITION BY job_id, {engine}, name ORDER BY timestamp_ms DESC, seq DESC) AS rn
               FROM "{VLLM_TABLE}"
               WHERE timestamp_ms >= {self._now_ms - 3 * 60 * 1000}
                 AND timestamp_ms <= {self._now_ms}
@@ -293,23 +302,27 @@ class TelemetrySnapshot:
                 AND name IN ({_quoted(gauges)})
                 AND {SERVING_GAUGE_FILTER}
             )
-            SELECT job_id, name, value FROM latest WHERE rn = 1
+            SELECT job_id, engine, name, value, recent_average, recent_samples FROM latest WHERE rn = 1
             """
         )
-        workers: dict[str, dict[str, float]] = {}
+        workers: dict[tuple[str, str], dict[str, float]] = {}
+        averages: dict[tuple[str, str], dict[str, float]] = {}
         for row in rows:
             if row["value"] is not None:
-                workers.setdefault(row["job_id"], {})[row["name"]] = float(row["value"])
+                worker = row["job_id"], row.get("engine", "")
+                workers.setdefault(worker, {})[row["name"]] = float(row["value"])
+                if row.get("recent_samples", 0) >= 2 and row.get("recent_average") is not None:
+                    averages.setdefault(worker, {})[row["name"]] = float(row["recent_average"])
         vllm_by_job = {
-            job: values
-            for job, values in workers.items()
+            worker: values
+            for worker, values in workers.items()
             if all(name in values for name in (RUNNING, WAITING, KV_USAGE))
         }
-        # A broker can export a worker's gauges from its proxy as well as from the worker.
+        # A broker may publish gauges for the same workers that export their own series.
         vllm = {
-            job: values
-            for job, values in vllm_by_job.items()
-            if not any(worker.startswith(f"{job}/") for worker in vllm_by_job)
+            worker: values
+            for worker, values in vllm_by_job.items()
+            if not any(other.startswith(f"{worker[0]}/") for other, _ in vllm_by_job)
         }
         if not vllm:
             return None
@@ -324,8 +337,32 @@ class TelemetrySnapshot:
             broker_queue=sum(values.get(BROKER_QUEUE, 0.0) for values in workers.values()),
             queue_time_share=0.0,
             generated_tokens=0.0,
-            observed_roots=sum(any(job == root or job.startswith(f"{root}/") for job in vllm) for root in roots),
+            observed_roots=sum(any(job == root or job.startswith(f"{root}/") for job, _ in vllm) for root in roots),
             unqueued=UnqueuedLoad(len(available), sum(values[RUNNING] for values in available)),
+            average_waiting=(
+                sum(averages[worker][WAITING] for worker in vllm)
+                if all(WAITING in averages.get(worker, {}) for worker in vllm)
+                else None
+            ),
+            average_broker_queue=(
+                sum(averages[worker][BROKER_QUEUE] for worker, values in workers.items() if BROKER_QUEUE in values)
+                if all(
+                    BROKER_QUEUE in averages.get(worker, {})
+                    for worker, values in workers.items()
+                    if BROKER_QUEUE in values
+                )
+                else None
+            ),
+            average_kv_cache_usage=(
+                max(averages[worker][KV_USAGE] for worker in vllm)
+                if all(KV_USAGE in averages.get(worker, {}) for worker in vllm)
+                else None
+            ),
+            sequence_capacity=(
+                sum(int(values["max_num_seqs"]) for values in vllm.values())
+                if all(values.get("max_num_seqs", 0.0) > 0 for values in vllm.values())
+                else None
+            ),
         )
 
 
@@ -338,7 +375,7 @@ def probe_alias(client: IrisClient, endpoint: str) -> AliasLoad | None:
     return probe_vllm([instance.address for instance in client.list_endpoint_instances(endpoint)])
 
 
-def probe_vllm(addresses: list[str]) -> AliasLoad | None:
+def probe_vllm(addresses: list[str], *, per_engine: bool = False) -> AliasLoad | None:
     """Read complete vLLM gauge sets from addressable registrations."""
     loads = []
     for address in dict.fromkeys(addresses):
@@ -354,19 +391,24 @@ def probe_vllm(addresses: list[str]) -> AliasLoad | None:
         waiting = gauge_sum(response.text, "vllm:num_requests_waiting")
         kv = gauge_max(response.text, "vllm:kv_cache_usage_perc")
         if running is not None and waiting is not None and kv is not None:
-            loads.append((running, waiting, kv))
+            engines = len(gauge_values(response.text, "vllm:num_requests_running")) if per_engine else 1
+            cap = gauge_values(response.text, "vllm:max_num_seqs")
+            loads.append((running, waiting, kv, engines, int(sum(cap)) if len(cap) == engines else None))
     if not loads:
         return None
-    available = [running for running, waiting, kv in loads if waiting == 0.0 and kv < RECOVERY_KV_LIMIT]
+    available = [
+        (running, engines) for running, waiting, kv, engines, _ in loads if waiting == 0 and kv < RECOVERY_KV_LIMIT
+    ]
     return AliasLoad(
-        workers=len(loads),
+        workers=sum(item[3] for item in loads),
         running=sum(item[0] for item in loads),
         waiting=sum(item[1] for item in loads),
         kv_cache_usage=max(item[2] for item in loads),
         broker_queue=0.0,
         queue_time_share=0.0,
         generated_tokens=0.0,
-        unqueued=UnqueuedLoad(len(available), sum(available)),
+        unqueued=UnqueuedLoad(sum(engines for _, engines in available), sum(running for running, _ in available)),
+        sequence_capacity=sum(item[4] or 0 for item in loads) if all(item[4] is not None for item in loads) else None,
     )
 
 
