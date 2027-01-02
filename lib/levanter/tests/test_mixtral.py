@@ -160,7 +160,7 @@ def test_mixtral_dense_router_gradient_disabled_in_inference():
 
 
 def test_mixtral_eval_loss_excludes_router_aux_loss():
-    Batch = hax.Axis("batch", 2)
+    Batch = hax.Axis("batch", max(2, len(jax.devices())))
     Vocab = hax.Axis("vocab", 64)
     base = dataclasses.replace(_tiny_moe_config(dense_router_gradient=False), num_layers=2)
     Pos = base.max_Pos

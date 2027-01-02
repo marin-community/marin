@@ -300,7 +300,7 @@ def test_qwen3_moe_router_aux_loss_added_to_next_token_loss():
 
 
 def test_qwen3_moe_eval_loss_excludes_router_aux_loss():
-    Batch = hax.Axis("batch", 2)
+    Batch = hax.Axis("batch", max(2, len(jax.devices())))
     Vocab = hax.Axis("vocab", 64)
     base = _tiny_moe_config(dense_router_gradient=False)
     Pos = base.max_Pos

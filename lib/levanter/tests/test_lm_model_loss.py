@@ -52,7 +52,7 @@ def test_compute_next_token_loss_includes_aux_loss():
     cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
     model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
 
-    Batch = Axis("batch", 4)
+    Batch = Axis("batch", max(2, len(jax.devices())))
     Pos = cfg.max_Pos.resize(8)
     example = _toy_example(Batch, Pos, Vocab, key=jax.random.PRNGKey(1))
 
@@ -71,7 +71,7 @@ def test_compute_next_token_loss_unreduced_excludes_aux_loss():
     model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
     model_with_aux = eqx.tree_at(lambda m: m.aux_loss, model, jnp.array(0.25, dtype=jnp.float32))
 
-    Batch = Axis("batch", 4)
+    Batch = Axis("batch", max(2, len(jax.devices())))
     Pos = cfg.max_Pos.resize(8)
     example = _toy_example(Batch, Pos, Vocab, key=jax.random.PRNGKey(1))
 
