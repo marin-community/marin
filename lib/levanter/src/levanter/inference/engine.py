@@ -28,9 +28,11 @@ from levanter.inference.jit_scheduler import (
     DecodeState,
     SeqDecodingParams,
     TokenQueue,
+    _CapturedRoutes,
     _DecodeOutputs,
 )
 from levanter.inference.page_table import PageBatchInfo, PageTable
+from levanter.inference.paged_decode import DecodeRoutes
 from levanter.inference.utils import INVALID, is_valid
 from levanter.inference.window_page_map import WindowPageMap
 from levanter.kernels.pallas.autotune_utils import named_sharding_of
@@ -107,6 +109,9 @@ class InferenceEngineConfig:
     If None, inferred at construction time from `tokenizer.model_max_length` when available; otherwise
     falls back to the page table's `max_len_per_seq` or 4096 as a final default.
     """
+
+    enable_return_routed_experts: bool = False
+    """Return Snowball expert IDs and a validity mask for each generated choice."""
 
     # Decode loop knobs
     max_tokens_per_round: int | None = None
@@ -323,8 +328,8 @@ class GenState(eqx.Module):
         tokens: NamedArray,
         pos_ids: NamedArray,
         sample_indices: NamedArray | None,
-    ) -> tuple["GenState", NamedArray]:
-        """Return the updated KV cache and window mapping in the generation state, plus logits for sampled rows.
+    ) -> tuple["GenState", NamedArray, DecodeRoutes | None]:
+        """Update the KV cache and window mapping, returning sampled logits and optional routes for all input rows.
 
         With no indices, keep all decode rows sharded for local sampling.
         """
@@ -339,7 +344,7 @@ class GenState(eqx.Module):
             )
         state = dataclasses.replace(self, cache=decoded.cache, window_pages=window_pages)
         logits = decoded.logits if sample_indices is None else hax.shard(decoded.logits, {})
-        return state, logits
+        return state, logits, decoded.routed_experts
 
     def clone_sequence(
         self,
@@ -461,6 +466,17 @@ def _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices):
     return sample_indices
 
 
+def _route_dtype(model: SnowballLMHeadModel) -> jnp.dtype:
+    return jnp.dtype(jnp.uint8 if model.config.num_experts <= 256 else jnp.int32)
+
+
+def _capture_buffer(model: LmHeadModel, capacity: int) -> _CapturedRoutes | None:
+    if not isinstance(model, SnowballLMHeadModel) or not model.return_routed_experts:
+        return None
+    config = model.config
+    return _CapturedRoutes.init(capacity, config.num_layers, config.num_experts_per_token, _route_dtype(model))
+
+
 def _sample_sharded_positions(
     sampler: Sampler, logits: NamedArray, temperatures: NamedArray, top_ps: NamedArray, keys: jax.Array
 ) -> tuple[NamedArray, NamedArray]:
@@ -528,7 +544,7 @@ def _prefill_kernel(
     #     pos=pos_ids.array,
     #     lens=decode_state.seq_lens.array,
     # )
-    gen_state, logits_at_samples = gen_state.decode_batch(
+    gen_state, logits_at_samples, routed_experts = gen_state.decode_batch(
         model, decode_state, batch_info, tokens, pos_ids, sample_indices
     )
 
@@ -589,7 +605,11 @@ def _prefill_kernel(
     #     size=outputs.num_tokens,
     #     queued=gen_state.decode_state.num_queued_tokens,
     # )
-    return gen_state, outputs
+    routes = _capture_buffer(model, tokens.size)
+    if routes is not None:
+        assert routed_experts is not None
+        routes = routes.append(routed_experts.expert_ids, slot_ids, pos_ids, batch_info.num_new_tokens)
+    return gen_state, dataclasses.replace(outputs, routes=routes)
 
 
 def _seq_params_from_work(work: PrefillWork, idx: int) -> SeqDecodingParams:
@@ -809,9 +829,13 @@ def _run_generation_loop(
 
         # Decode logits and sample new tokens
         binfo = dataclasses.replace(binfo, is_decode=True)
-        gen_state, logits_at_samples = gen_state.decode_batch(
+        gen_state, logits_at_samples, routed_experts = gen_state.decode_batch(
             model, decode_state, binfo, tokens, pos_ids, sample_indices
         )
+        if outputs.routes is not None:
+            assert routed_experts is not None
+            routes = outputs.routes.append(routed_experts.expert_ids, slot_ids, pos_ids, binfo.num_new_tokens)
+            outputs = dataclasses.replace(outputs, routes=routes)
 
         if sample_indices is None:
             num_new_tokens = binfo.num_new_tokens
@@ -854,10 +878,17 @@ def _run_generation_loop(
         max_seqs=gen_state.decode_state.max_seqs,
         with_logprobs=True,
     )
+    outputs_buf = dataclasses.replace(outputs_buf, routes=_capture_buffer(model, outputs_buf.max_queued_tokens))
     init_state = (gen_state, outputs_buf, jnp.array(0, dtype=jnp.int32))
     final_gen_state, final_outputs, _ = jax.lax.while_loop(cond, body, init_state)
     # jax.debug.print("[gen] final outputs_size={size}", size=final_outputs.num_tokens)
     return final_gen_state, final_outputs
+
+
+@dataclass(frozen=True)
+class GeneratedExpertRoutes:
+    expert_ids: np.ndarray  # [layer, position, expert_slot]
+    valid: np.ndarray  # [position], terminal token may have no route yet
 
 
 @dataclass
@@ -865,6 +896,8 @@ class GenerationResult:
     tokens: list[list[int]]
     logprobs: list[list[float]] | None
     total_generated: int
+    routed_experts: list[GeneratedExpertRoutes] | None = None
+    """Per-choice prompt and generated token routes. The final token has no predictor row."""
 
 
 FIRST_TOKEN_LOGPROB = 0.0
@@ -952,6 +985,10 @@ class InferenceEngine:
             sampler: Sampler instance for decoding.
             config: Engine configuration with sizing and decode parameters.
         """
+        if isinstance(model, SnowballLMHeadModel):
+            model = dataclasses.replace(model, return_routed_experts=config.enable_return_routed_experts)
+        elif config.enable_return_routed_experts:
+            raise ValueError("Expert route capture requires a Snowball model")
         self.model = model
         self.tokenizer = tokenizer
         self.sampler = sampler
@@ -1271,8 +1308,11 @@ class InferenceEngine:
             requests: Sequence of generation requests
             step_callback: Optional callback function called at each decode iteration with iteration number
         """
+        capture_routes = self.config.enable_return_routed_experts
         if not requests:
-            return GenerationResult(tokens=[], logprobs=[], total_generated=0)
+            return GenerationResult(
+                tokens=[], logprobs=[], total_generated=0, routed_experts=[] if capture_routes else None
+            )
         self._validate_generation_requests(requests)
         page_requirements = {request.request_id: self._kv_page_reservation(request) for request in requests}
         num_pages = self.gen_state.decode_state.page_table.num_pages
@@ -1282,6 +1322,9 @@ class InferenceEngine:
         # for now, reset the engine state between each batch - the engine cannot be called with
         # parallel batches.
         self.reset()
+        route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None = (
+            {} if capture_routes else None
+        )
 
         # Track outputs and finished flags using self.results for only this call's requests
         call_rids = [int(r.request_id) for r in requests]
@@ -1335,7 +1378,7 @@ class InferenceEngine:
             if pending and self.free_slots:
                 prefill_outputs = self._prefill_batch(pending, page_requirements)
                 if prefill_outputs is not None:
-                    self._extract_outputs(prefill_outputs)
+                    self._extract_outputs(prefill_outputs, route_chunks)
                     pending = [request for request in pending if request.request_id not in self.sequences]
                     continue
 
@@ -1359,7 +1402,7 @@ class InferenceEngine:
             device_time = time.time() - submit_done
 
             extract_start = time.time()
-            new_tokens = self._extract_outputs(decode_outputs)
+            new_tokens = self._extract_outputs(decode_outputs, route_chunks)
             extract_time = time.time() - extract_start
 
             iter_end = time.time()
@@ -1384,6 +1427,7 @@ class InferenceEngine:
         # Assemble outputs in the order of the requests for this call
         outputs_list: list[list[int]] = []
         logprobs_list: list[list[float]] = []
+        routed_experts = [] if capture_routes else None
         total_prompt_tokens = 0
         for r in requests:
             rid = int(r.request_id)
@@ -1396,6 +1440,8 @@ class InferenceEngine:
                     # Ensure a placeholder exists to avoid KeyErrors
                     kid_map[k] = DecodeResult(id=rid, choice=k, token_list=[])
                     dr = kid_map[k]
+                if routed_experts is not None and route_chunks is not None:
+                    routed_experts.append(self._assemble_routes(route_chunks, r, k, len(dr.token_list)))
                 outputs_list.append(dr.token_list)
                 logprobs_list.append(dr.logprobs if dr.logprobs is not None else [])
             self.results[rid] = kid_map
@@ -1407,7 +1453,7 @@ class InferenceEngine:
         for rid in call_rids:
             if rid in self.results:
                 self.results.pop(rid, None)
-        return GenerationResult(tokens=outputs_list, logprobs=logprobs_list, total_generated=total_generated)
+        return GenerationResult(outputs_list, logprobs_list, total_generated, routed_experts)
 
     def write_kernel_jaxprs(self, path, log_artifacts: bool = True):
         """
@@ -1471,7 +1517,35 @@ class InferenceEngine:
         else:
             logger.info(f"Written trace info to {path}")
 
-    def _extract_outputs(self, pending_outputs: _DecodeOutputs | None) -> int:
+    def _assemble_routes(
+        self,
+        chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]],
+        request: Request,
+        choice: int,
+        generated: int,
+    ) -> GeneratedExpertRoutes:
+        model = self.model
+        assert isinstance(model, SnowballLMHeadModel)
+        config = model.config
+        prompt_length = len(request.prompt_tokens)
+        length = prompt_length + generated
+        dtype = _route_dtype(model)
+        experts = np.zeros((length, config.num_layers, config.num_experts_per_token), dtype=dtype)
+        valid = np.zeros(length, dtype=bool)
+        for positions, ids in chunks.get((request.request_id, 0), ()):
+            prompt = positions < prompt_length
+            experts[positions[prompt]] = ids[prompt]
+            valid[positions[prompt]] = True
+        for positions, ids in chunks.get((request.request_id, choice), ()):
+            experts[positions] = ids
+            valid[positions] = True
+        return GeneratedExpertRoutes(experts.transpose(1, 0, 2), valid)
+
+    def _extract_outputs(
+        self,
+        pending_outputs: _DecodeOutputs | None,
+        route_chunks: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray]]] | None = None,
+    ) -> int:
         """Append newly available tokens into outputs per (request_id, child_id).
 
         Returns number of new tokens appended.
@@ -1481,6 +1555,15 @@ class InferenceEngine:
 
         # Pull the entire buffer in one host op
         pending_outputs = jax.device_get(pending_outputs)
+        if pending_outputs.routes is not None and route_chunks is not None:
+            routes = pending_outputs.routes
+            count = int(routes.count)
+            slots = routes.slots.array[:count]
+            for slot in np.unique(slots):
+                request_choice = self.local_map[int(slot)]
+                take = slots == slot
+                chunk = (routes.positions.array[:count][take], routes.experts.array[:count][take])
+                route_chunks.setdefault(request_choice, []).append(chunk)
         n = int(pending_outputs.num_tokens)
         fins = pending_outputs.finished.array
         toks_arr = pending_outputs.tokens.array

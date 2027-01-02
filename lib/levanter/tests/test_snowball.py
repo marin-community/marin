@@ -1691,6 +1691,54 @@ def test_snowball_paged_routes_match_full_forward(split_cache):
     )
 
 
+@pytest.mark.parametrize("expert_axis_size", [1, pytest.param(2, marks=pytest.mark.multidevice)])
+def test_snowball_engine_capture_preserves_samples_and_predictor_routes(expert_axis_size):
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(expert_axis_size), jax.set_mesh(compact_grug_mesh(expert_axis_size=expert_axis_size)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(21))
+        if expert_axis_size > 1:
+            model = model.with_expert_sharded_kv()
+        config = InferenceEngineConfig(
+            max_seq_len=16,
+            max_pages=6,
+            max_rounds=2,
+            page_size=2,
+            compute_dtype=jnp.float32,
+            max_seqs=4,
+            max_queued_tokens=8,
+            max_seqs_in_prefill=4,
+            max_prefill_size=12,
+        )
+        prompt = [2, 7, 4, 9, 6]
+        pending_prompt = [18, 7, 3, 5, 12]
+        params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4))
+        # The first request reserves all six KV pages while leaving two slots free.
+        requests = [
+            Request(prompt, request_id=10, decode_params=params, n_generations=2),
+            Request(pending_prompt, request_id=11, decode_params=params, n_generations=1),
+        ]
+        capture_engine = InferenceEngine.from_model_with_config(
+            model, tokenizer=None, config=replace(config, enable_return_routed_experts=True)
+        )
+        plain_engine = InferenceEngine.from_model_with_config(model, tokenizer=None, config=config)
+        captured = capture_engine.generate(requests)
+        plain = plain_engine.generate(requests)
+        assert plain.routed_experts is None
+        assert captured.routed_experts is not None
+        assert captured.tokens == plain.tokens
+        np.testing.assert_allclose(captured.logprobs, plain.logprobs, atol=1e-5, rtol=0)
+        choice_prompts = [prompt, prompt, pending_prompt]
+        for prefix, generated, routes in zip(choice_prompts, captured.tokens, captured.routed_experts, strict=True):
+            # Give the full forward one sequence per expert shard.
+            tokens = hax.named(jnp.asarray([prefix + generated] * expert_axis_size), ("batch", "position"))
+            num_predictors = tokens.axis_size("position") - 1
+            _, expected_routes = model.activations_with_routes(tokens)
+            np.testing.assert_array_equal(routes.valid, [True] * num_predictors + [False])
+            np.testing.assert_array_equal(
+                routes.expert_ids[:, :num_predictors], np.asarray(expected_routes)[:, 0, :num_predictors]
+            )
+
+
 @pytest.mark.tpu
 @pytest.mark.timeout(240)
 def test_snowball_64k_compact_kv_allocates_expert_sharded_layers_on_v5p():
