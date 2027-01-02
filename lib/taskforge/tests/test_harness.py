@@ -790,6 +790,43 @@ async def test_judge_draft_feedback_explains_missing_fields_without_revealing_an
     assert feedback["reward"] == 0
 
 
+async def test_judge_draft_feedback_identifies_missed_checklist_criteria() -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    path = PurePosixPath("/workspace/task.json")
+    spec = JudgeSpec(rubric="checklist", criteria=("States the total.", "Explains the addition."))
+    task = arithmetic_task(grader=verifyit_package(spec).grader)
+    await ctx.emit(WriteFile(path, task.model_dump_json().encode()))
+
+    async def grade_reply(event: GradeCandidate) -> GradeResult:
+        assert event.candidate.reply == "12"
+        return GradeResult(
+            Outcome.GRADED,
+            0.5,
+            detail={
+                "criteria": [
+                    {"criterion": spec.criteria[0], "passed": True},
+                    {"criterion": spec.criteria[1], "passed": False, "reasoning": "Private judge rationale."},
+                ],
+            },
+        )
+
+    ctx.handle(GradeCandidate, grade_reply)
+    settings = LoweringSettings(machine_runtime(), rollout_limits(), judge_model="grade-test")
+    author = GradeTool(str(path), ShellboxContext(), settings, feedback=GradeFeedback.DRAFT)
+    adversary = GradeTool(str(path), ShellboxContext(), settings)
+    draft_grade = await author(ctx, {"reply": "12"})
+    blind_grade = await adversary(ctx, {"reply": "12"})
+    await ctx.drain()
+
+    assert isinstance(draft_grade, ToolResult) and isinstance(blind_grade, ToolResult)
+    draft_feedback = json.loads(draft_grade.content)
+    assert draft_feedback.pop("judge") == {"failed_criteria": [2]}
+    assert draft_feedback == json.loads(blind_grade.content)
+    assert draft_feedback["reward"] == 0.5
+    assert "Private judge rationale" not in draft_grade.content
+
+
 def iris_env(ctx: Context, workdir: Path, controller: LocalController) -> ShellboxEnv:
     env = ShellboxEnv(local_iris_machine(workdir, controller), "image", ctx.emit, AsyncExitStack(), str(workdir))
     install_env(ctx, env)

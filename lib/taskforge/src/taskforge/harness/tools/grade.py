@@ -167,18 +167,24 @@ class GradeTool(ValidatedTool[CandidateArgs]):
             and task.grader.mode == Mode.JUDGE
             and result.status is Outcome.GRADED
             and result.detail
-            and result.detail.get("gate") == "answer_fields"
-            and (judge := judge_spec(task.grader)) is not None
         ):
-            feedback["judge"] = {
-                "gate": "answer_fields",
-                "submission_format": (
-                    "Use one JSON object with exactly the listed keys. Supply numbers for numeric fields "
-                    "and nonempty strings for qualitative fields."
-                ),
-                "numeric_fields": [field.name for field in judge.answer_fields if field.expected],
-                "qualitative_fields": [field.name for field in judge.answer_fields if field.criterion],
-            }
+            criteria = result.detail.get("criteria")
+            if result.detail.get("gate") == "answer_fields" and (judge := judge_spec(task.grader)) is not None:
+                feedback["judge"] = {
+                    "gate": "answer_fields",
+                    "submission_format": (
+                        "Use one JSON object with exactly the listed keys. Supply numbers for numeric fields "
+                        "and nonempty strings for qualitative fields."
+                    ),
+                    "numeric_fields": [field.name for field in judge.answer_fields if field.expected],
+                    "qualitative_fields": [field.name for field in judge.answer_fields if field.criterion],
+                }
+            elif isinstance(criteria, list) and all(
+                isinstance(entry, dict) and isinstance(entry.get("passed"), bool) for entry in criteria
+            ):
+                feedback["judge"] = {
+                    "failed_criteria": [index for index, entry in enumerate(criteria, start=1) if not entry["passed"]],
+                }
         if (
             isinstance(task.grader, VerifyitGrader)
             and task.grader.mode == "ifeval"
