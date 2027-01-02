@@ -210,6 +210,27 @@ def test_a_tikz_row_is_skipped_until_its_pool_revision_is_accepted(monkeypatch):
     assert not should_skip({"source": "Goedel v3", "pool_revision": "old-base-digest"})
 
 
+@pytest.mark.parametrize("region", ["cw-us-west-01a", "cw-us-east-02a"])
+def test_conversational_canary_requires_the_matched_regional_pool(region):
+    regional_pool = queue_runner.CONVERSATIONAL_TOOL_USE_REGIONAL_POOLS[region]
+    row = {
+        "source": queue_runner.CONVERSATIONAL_TOOL_USE_SOURCE,
+        "pool_revision": queue_runner.CONVERSATIONAL_TOOL_USE_CANARY_REVISION,
+        "shard_id": queue_runner.CONVERSATIONAL_TOOL_USE_CANARY_PREFIX + "regional-probe",
+        "teacher": "mistral-5-flash-preview",
+        "region": region,
+        "pool": regional_pool,
+        "task_keys": ["sample"],
+    }
+
+    assert not should_skip(row, region=region)
+    assert should_skip(row, region="cw-rno2a")
+    assert should_skip({**row, "pool": "s3://marin-rno2a/other/parquet"}, region=region)
+    assert should_skip({**row, "pool_revision": "broken-revision"}, region=region)
+    assert should_skip({**row, "teacher": "different-teacher"}, region=region)
+    assert should_skip({**row, "task_keys": list("abcde")}, region=region)
+
+
 def test_unfiltered_claim_never_acquires_a_source_excluded_lease(tmp_path, monkeypatch):
     queue = TeacherQueue(str(tmp_path), "fixture-teacher", worker_id="claim-exclusion-test")
     queue.publish(

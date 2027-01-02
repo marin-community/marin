@@ -97,6 +97,15 @@ CONVERSATIONAL_TOOL_USE_SOURCE = "nvidia/Nemotron-RL-Agentic-Conversational-Tool
 CONVERSATIONAL_TOOL_USE_CANARY_REVISION = "1295ca85efd33b80d62a5d37a29afeb3ceb3feacb5dd0fda7050445d6843de59"
 CONVERSATIONAL_TOOL_USE_CANARY_PREFIX = "hublot-v97-mistral-conversational-tool-use-canary-"
 CONVERSATIONAL_TOOL_USE_CANARY_REGION = "cw-rno2a"
+CONVERSATIONAL_TOOL_USE_REGIONAL_POOLS = {
+    region: (
+        f"s3://{bucket}/marin/scratch/seed155/conversational-tool-use/{CONVERSATIONAL_TOOL_USE_CANARY_REVISION}/pool.parquet"
+    )
+    for region, bucket in (
+        ("cw-us-east-02a", "marin-us-east-02a"),
+        ("cw-us-west-01a", "marin-us-west-01a"),
+    )
+}
 # The TikZ repair changes only the grader, so a repaired row and a broken row differ only in the pool they
 # were built from. Rows from that source are skipped until they carry an accepted pool revision.
 TIKZ_SOURCE = "Praha-Labs/tikz-qwen4-datikz-422k"
@@ -178,12 +187,17 @@ def should_skip(
     if source == TIKZ_SOURCE:
         return str(revision or "") not in TIKZ_REPAIRED_POOL_REVISIONS
     if source == CONVERSATIONAL_TOOL_USE_SOURCE:
+        shard_region = row.get("region")
+        regional_pool = CONVERSATIONAL_TOOL_USE_REGIONAL_POOLS.get(shard_region)
         return not (
             revision == CONVERSATIONAL_TOOL_USE_CANARY_REVISION
             and str(row.get("shard_id") or "").startswith(CONVERSATIONAL_TOOL_USE_CANARY_PREFIX)
             and row.get("teacher") == "mistral-5-flash-preview"
-            and row.get("region") == CONVERSATIONAL_TOOL_USE_CANARY_REGION
-            and region in (None, CONVERSATIONAL_TOOL_USE_CANARY_REGION)
+            and (
+                shard_region == CONVERSATIONAL_TOOL_USE_CANARY_REGION
+                or (regional_pool is not None and row.get("pool") == regional_pool)
+            )
+            and region in (None, shard_region)
             and 0 < len(row.get("task_keys") or ()) <= 4
         )
     return False
