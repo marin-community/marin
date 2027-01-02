@@ -376,7 +376,6 @@ def _load_model_runner(
     key = jax.random.PRNGKey(0)
     vocab_size = len(tokenizer)
     eval_length = min(max_eval_length, spec.model.max_Pos.size)
-    EvalBatch = trainer.EvalBatch
     Vocab = round_axis_for_partitioning(Axis("vocab", vocab_size), compute_axis_mapping)
     if vocab_size != Vocab.size:
         logger.info("Rounding vocab size from %s to %s for partitioning", vocab_size, Vocab.size)
@@ -387,7 +386,7 @@ def _load_model_runner(
     def compute_losses(model: LmHeadModel, batch: LmExample):
         model = inference_mode(model, True)
         model = mp.cast_to_compute(model)
-        return model.compute_next_token_loss(batch, reduction=None, batch_axis=EvalBatch.name)
+        return model.compute_next_token_loss(batch, reduction=None)
 
     if spec.checkpoint_is_hf:
         if not isinstance(spec.model, HFCompatConfig):

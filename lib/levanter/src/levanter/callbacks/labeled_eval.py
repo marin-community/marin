@@ -8,10 +8,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import jmp
-from jax.sharding import Mesh
-
-import haliax as hax
-from haliax.partitioning import ResourceMapping
+from jax.sharding import NamedSharding
 
 from rigging.filesystem.storage_path import prefix_join
 
@@ -28,7 +25,7 @@ from levanter.data.text.trace_chat import (
 from levanter.data.text.examples import LabeledLmExample, LossLabelSpec
 from levanter.eval import LabeledEvaluator, eval_labeled_model
 from levanter.tokenizers import MarinTokenizer
-from levanter.trainer import Trainer, TrainerConfig
+from levanter.trainer import Trainer
 
 
 logger = logging.getLogger(__name__)
@@ -124,12 +121,11 @@ def cb_labeled_evaluate(
 
 
 def cb_labeled_lm_evaluate(
-    EvalBatch: hax.Axis,
+    batch_size: int,
     eval_set: AsyncDataset[LabeledLmExample],
     label_spec: LossLabelSpec,
+    batch_sharding: NamedSharding,
     tokenizer: Optional[MarinTokenizer] = None,
-    device_mesh: Optional[Mesh] = None,
-    axis_mapping: ResourceMapping | None = None,
     *,
     prefix: str = "labeled_eval",
     eval_current: bool = True,
@@ -138,12 +134,11 @@ def cb_labeled_lm_evaluate(
 ) -> Callable[[StepInfo], None]:
     """Build a training callback for periodic labeled LM loss evaluation."""
     evaluator = LabeledEvaluator.for_labeled_examples(
-        EvalBatch=EvalBatch,
+        batch_size=batch_size,
         eval_set=eval_set,
         label_spec=label_spec,
         tokenizer=tokenizer,
-        device_mesh=device_mesh,
-        axis_mapping=axis_mapping,
+        batch_sharding=batch_sharding,
         mp=mp,
     )
     return cb_labeled_evaluate(
@@ -159,12 +154,8 @@ def add_labeled_lm_eval_callbacks(
     *,
     labeled_eval_config: LabeledLmEvalConfig,
     data_config: LmDataConfig,
-    trainer_config: TrainerConfig,
-    EvalBatch: hax.Axis,
-    Pos: hax.Axis,
+    seq_len: int,
     tokenizer: MarinTokenizer,
-    device_mesh: Mesh,
-    axis_mapping: ResourceMapping,
     max_eval_examples_per_dataset: int | None,
 ) -> None:
     """Build trace-chat labeled eval caches and register periodic training hooks."""
@@ -183,25 +174,24 @@ def add_labeled_lm_eval_callbacks(
         )
         dataset = dataset_for_trace_chat_format(
             dataset_config.trace_format,
-            Pos,
+            seq_len,
             cache,
             block_cross_document_attention=data_config.block_cross_document_attention,
         )
         if max_eval_examples_per_dataset is not None:
             dataset = dataset.take(max_eval_examples_per_dataset)
 
-        trainer.add_hook(
+        trainer.add_eval_callback(
             cb_labeled_lm_evaluate(
-                EvalBatch,
+                trainer.eval_batch_size,
                 dataset,
                 dataset_config.trace_format.loss_label_spec(),
-                tokenizer,
-                device_mesh,
-                axis_mapping,
+                batch_sharding=trainer.layout.batch_sharding,
+                tokenizer=tokenizer,
                 prefix=os.path.join(labeled_eval_config.prefix, dataset_name),
                 eval_current=labeled_eval_config.eval_current,
                 eval_model=labeled_eval_config.eval_model,
-                mp=trainer_config.precision_policy,
+                mp=trainer.mp,
             ),
-            every=labeled_eval_config.steps or trainer_config.steps_per_eval,
+            every=labeled_eval_config.steps or trainer.config.steps_per_eval,
         )

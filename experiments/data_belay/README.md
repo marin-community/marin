@@ -166,8 +166,11 @@ By default, H100 workers on Iris score candidate pairs. For a local run without 
 Both commands mark the train cache's documents with the Datakit catalog's decontamination steps
 ([`experiments/datakit/decontam/`](../datakit/decontam/)) at its cutoff (0.6). The steps write under `decon/` in the
 cache directory and resume from it. The command prints, and the cache manifest records, the fraction of documents that
-match a scored item of each verdict group. The item table does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
-CRUXEval, so a gain on those is not checked, and the output names them. The scan can miss edited or reformatted copies
+match a scored item of each verdict group. Knowledge includes the sampled TriviaQA rows and TruthfulQA MC1.
+TriviaQA can repeat a question, so the scan checks the original validation row index and the prompt.
+Commonsense includes WinoGrande. A document counts once per group, even if it matches several items in that group.
+
+The output lists Paloma, MBPP+ and CRUXEval as uncovered. The scan can miss edited or reformatted copies
 ([measured here](../datakit/decontam/encoder/README.md)).
 
 ## Model and validation

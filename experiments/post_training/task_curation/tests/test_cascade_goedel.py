@@ -20,7 +20,6 @@ def _context() -> ConversionContext:
 @pytest.mark.parametrize(
     ("agent_name", "expected_reason"),
     [
-        ("instruction_following_simple_agent", "grader_package_license_f2"),
         ("swe_agents_train", "swe_workspace_reconstruction_required"),
         ("workplace_assistant_simple_agent", "workplace_live_provider_required"),
     ],
