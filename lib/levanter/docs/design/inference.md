@@ -69,10 +69,30 @@ Set a maximum fused query width to enable fused writes. The new positions
 must form a contiguous suffix in private writable pages for each sequence.
 The separate write path uses the scheduler's explicit destinations.
 
+### Snowball expert replay
+
+Set `capture_routes=True` on a call to `InferenceEngine.generate` or
+`generate_continuously` to record expert IDs for learner replay. Each choice
+has one entry in `GenerationResult.expert_routes` covering the prompt and
+generated tokens. The validity mask marks positions that ran through the
+model. The last sampled token has no forward pass yet.
+
+Capture defaults to off on each call. With capture off, `expert_routes` is
+`None`.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
-- **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
+- **Response Schema**: Each OpenAI choice reports `finish_reason`. A sampled EOS, a chat
+  turn-boundary token, or a matched stop sequence reports `stop`, including on
+  the final allowed token. Budget exhaustion reports `length`.
+- **Exact token IDs**: Send token IDs in `prompt` to `/v1/completions`. Set `return_token_ids: true`
+  for sampled IDs, model version and policy identity. With echo disabled, `logprobs: 0` returns
+  one sampled score per token. A stale `expected_policy_id` returns HTTP 409.
+- **Cancellation**: Send an `X-Request-ID` header on generation, then post
+  `{"request_ids": ["<id>"]}` to `/abort`. Unfinished choices return `abort` with their
+  sampled tokens and scores so far. Queued choices return zero completion tokens.
+  Disconnecting cancels the same request.
 - **Error Handling**: Proper HTTP status codes and error messages
 
 ### vLLM gRPC generation

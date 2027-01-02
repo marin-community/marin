@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+from enum import IntEnum, auto
+from typing import Literal
 
 import equinox as eqx
 import haliax as hax
@@ -22,6 +24,26 @@ from levanter.inference.utils import (
     masked_set,
     purge,
 )
+
+
+class FinishReason(IntEnum):
+    """Per-choice termination state shared by device and host."""
+
+    RUNNING = 0
+    STOP = auto()
+    LENGTH = auto()
+    ABORT = auto()
+
+
+def format_finish_reason(reason: FinishReason) -> Literal["stop", "length", "abort"]:
+    """Format a terminal reason for generation responses."""
+    if reason == FinishReason.STOP:
+        return "stop"
+    if reason == FinishReason.LENGTH:
+        return "length"
+    if reason == FinishReason.ABORT:
+        return "abort"
+    raise ValueError(f"Expected a terminal finish reason, got {reason.name}")
 
 
 class PackedSequence(eqx.Module):
@@ -556,6 +578,7 @@ class DecodeState(eqx.Module):
     page_table: PageTable
 
     pad_token_id: int = eqx.field(static=True)
+    generation_stop_ids: tuple[int, ...] = eqx.field(static=True)
 
     # Per sequence sampling parameters
     max_num_tokens: ht.i32[NamedArray, "seq"]
@@ -575,13 +598,17 @@ class DecodeState(eqx.Module):
     tqueue: "TokenQueue"
     """token queue for pending decode work"""
 
-    # Cached finished flags per sequence (updated when tokens are enqueued)
-    finished: ht.bool_[NamedArray, "seq"]
+    finish_reasons: ht.i32[NamedArray, "seq"]
+
+    @property
+    def finished(self) -> ht.bool_[NamedArray, "seq"]:
+        return self.finish_reasons != FinishReason.RUNNING
 
     def reset(self):
         return DecodeState.init(
             page_table=self.page_table.reset(),
             pad_token_id=self.pad_token_id,
+            generation_stop_ids=self.generation_stop_ids,
             max_stop_seqs=self.stop_tokens.shape["stop_seq"] if self.stop_tokens is not None else 0,
             max_stop_tokens=self.stop_tokens.shape["position"] if self.stop_tokens is not None else 0,
             max_queued_tokens=self.tqueue.max_queued_tokens,
@@ -594,6 +621,8 @@ class DecodeState(eqx.Module):
         max_stop_seqs: int = 0,
         max_stop_tokens: int = 16,
         max_queued_tokens: int = 0,
+        *,
+        generation_stop_ids: tuple[int, ...] = (),
     ) -> "DecodeState":
         """
         Initialize a DecodeState with empty buffers.
@@ -614,6 +643,7 @@ class DecodeState(eqx.Module):
             page_size=page_size,
             page_table=page_table,
             pad_token_id=pad_token_id,
+            generation_stop_ids=generation_stop_ids,
             tokens=hax.full({"seq": max_seqs, "position": max_seq_len}, pad_token_id, dtype=jnp.int32),
             logprobs=hax.full({"seq": max_seqs, "position": max_seq_len}, jnp.nan, dtype=jnp.float32),
             max_num_tokens=hax.full({"seq": max_seqs}, 0, dtype=jnp.int32),
@@ -630,7 +660,7 @@ class DecodeState(eqx.Module):
             top_p=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
             prng_keys=jnp.broadcast_to(key, (max_seqs, *key.shape), out_sharding=key_sharding),
             tqueue=TokenQueue.init(max_queued_tokens),
-            finished=hax.zeros({"seq": max_seqs}, dtype=bool),
+            finish_reasons=hax.zeros({"seq": max_seqs}, dtype=jnp.int32),
         )
 
     @property
@@ -673,6 +703,13 @@ class DecodeState(eqx.Module):
     def free_pages_for_finished(self, finished_mask: jnp.ndarray) -> "DecodeState":
         sequences, page_table = self.sequences.free_pages_for_finished(self.page_table, finished_mask)
         return dataclasses.replace(self, sequences=sequences, page_table=page_table)
+
+    def abort_slots(self, slot_mask: jax.Array) -> "DecodeState":
+        """Drop queued tokens and release page references for the selected slots."""
+        slots = self.tqueue.queued_slot_ids
+        cancelled = is_valid(slots) & hax.named(slot_mask[jnp.maximum(slots.array, 0)], slots.axes)
+        state = dataclasses.replace(self, tqueue=self.tqueue.purge_tokens(cancelled))
+        return state.free_pages_for_finished(slot_mask)
 
     def bump_seq_len_to_next_page(self, seq_id: int) -> "DecodeState":
         sequences = self.sequences.bump_seq_len_to_next_page(seq_id)
@@ -802,7 +839,7 @@ class DecodeState(eqx.Module):
                 if self.logprobs is not None
                 else None
             ),
-            finished=self.finished.at["seq", local_slot_id].set(False),
+            finish_reasons=self.finish_reasons.at["seq", local_slot_id].set(FinishReason.RUNNING),
         )
 
         if seq_params is not None:
@@ -853,7 +890,10 @@ class DecodeState(eqx.Module):
         write_slots = jnp.where(valid, slots, self.max_seqs)
         positions = self.seq_lens.array[safe_slots]
         values = new_tokens.array
-        finished = positions + 1 >= self.max_num_tokens.array[safe_slots]
+        at_limit = positions + 1 >= self.max_num_tokens.array[safe_slots]
+        stopped = jnp.zeros_like(valid)
+        if self.generation_stop_ids:
+            stopped = jnp.any(values[:, None] == jnp.asarray(self.generation_stop_ids, dtype=jnp.int32), axis=1)
         if self.stop_tokens is not None:
             width = self.stop_tokens.axis_size("position")
             offsets = positions[:, None] + 1 - width + jnp.arange(width)
@@ -867,7 +907,8 @@ class DecodeState(eqx.Module):
                     hax.named(tail_row, "position"), hax.named(stop_rows, ("stop_seq", "position"))
                 ).array
 
-            finished |= jax.vmap(matches_stop)(tail, self.stop_tokens.array[safe_slots])
+            stopped |= jax.vmap(matches_stop)(tail, self.stop_tokens.array[safe_slots])
+        reasons = jnp.where(stopped, FinishReason.STOP, jnp.where(at_limit, FinishReason.LENGTH, FinishReason.RUNNING))
 
         tokens = self.tokens.array.at[write_slots, positions].set(values, mode="drop")
         logprobs = self.logprobs
@@ -875,8 +916,8 @@ class DecodeState(eqx.Module):
             scores = logprobs.array.at[write_slots, positions].set(new_log_probs.array, mode="drop")
             logprobs = hax.named(scores, logprobs.axes)
         lengths = self.seq_lens.array.at[write_slots].set(positions + 1, mode="drop")
-        flags = self.finished.array.at[write_slots].set(finished, mode="drop")
-        should_purge = hax.named(~valid | finished, "position")
+        flags = self.finish_reasons.array.at[write_slots].set(reasons, mode="drop")
+        should_purge = hax.named(~valid | (reasons != FinishReason.RUNNING), "position")
         queue = self.tqueue.enqueue_tokens(
             purge(new_tokens, should_purge),
             purge(local_slot_ids, should_purge),
@@ -889,7 +930,7 @@ class DecodeState(eqx.Module):
             logprobs=logprobs,
             sequences=dataclasses.replace(self.sequences, seq_lens=hax.named(lengths, self.seq_lens.axes)),
             tqueue=queue,
-            finished=hax.named(flags, self.finished.axes),
+            finish_reasons=hax.named(flags, self.finish_reasons.axes),
         )
 
     def is_finished(self, slot_id: jnp.ndarray) -> jnp.ndarray:
@@ -1069,9 +1110,12 @@ class TokenQueue(eqx.Module):
             is_slot_id = hax.einsum(" -> position", self.queued_slot_ids.broadcast_axis(slot_id.axes) == slot_id)
         else:
             is_slot_id = self.queued_slot_ids == slot_id
-        new_slot_ids = purge(self.queued_slot_ids, is_slot_id)
-        new_tokens = purge(self.queued_tokens, is_slot_id)
-        new_pos_ids = purge(self.queued_pos_ids, is_slot_id)
+        return self.purge_tokens(is_slot_id)
+
+    def purge_tokens(self, mask: hax.NamedArray) -> "TokenQueue":
+        new_slot_ids = purge(self.queued_slot_ids, mask)
+        new_tokens = purge(self.queued_tokens, mask)
+        new_pos_ids = purge(self.queued_pos_ids, mask)
         new_queued = hax.sum(new_slot_ids != INVALID).scalar()
 
         return dataclasses.replace(
@@ -1102,12 +1146,41 @@ class TokenQueue(eqx.Module):
         jax.experimental.io_callback(callback, None, ordered=True, self=self)
 
 
+class _CapturedRoutes(eqx.Module):
+    """Device buffer of expert IDs and the corresponding request slots and positions."""
+
+    experts: NamedArray
+    slots: NamedArray
+    positions: NamedArray
+    count: jax.Array
+
+    @classmethod
+    def init(cls, capacity: int, layers: int, top_k: int, dtype: jnp.dtype) -> "_CapturedRoutes":
+        return cls(
+            hax.zeros({"position": capacity, "layer": layers, "expert_slot": top_k}, dtype=dtype),
+            hax.full({"position": capacity}, INVALID, dtype=jnp.int32),
+            hax.full({"position": capacity}, INVALID, dtype=jnp.int32),
+            jnp.asarray(0, dtype=jnp.int32),
+        )
+
+    def append(self, experts: jax.Array, slots: NamedArray, positions: NamedArray, count: jax.Array):
+        expert_rows = hax.named(
+            experts.transpose(1, 0, 2).astype(self.experts.dtype), ("position", "layer", "expert_slot")
+        )
+        return _CapturedRoutes(
+            masked_set(self.experts, "position", self.count, expert_rows, count),
+            masked_set(self.slots, "position", self.count, slots, count),
+            masked_set(self.positions, "position", self.count, positions, count),
+            self.count + count,
+        )
+
+
 class _DecodeOutputs(eqx.Module):
     """
     A simple queue-like buffer for outputs emitted by the decode generation loop.
 
     Stores the flat stream of sampled token IDs and their corresponding local slot IDs, with an
-    optional logprob stream. Also carries a copy of the latest `finished` flags from `DecodeState`.
+    optional logprob stream. Also carries terminal reasons from `DecodeState`.
 
     This mirrors the behavior of `TokenQueue` but is for host-side consumption of outputs rather than
     feeding work to the device.
@@ -1117,7 +1190,8 @@ class _DecodeOutputs(eqx.Module):
     slot_ids: ht.i32[NamedArray, "position"]
     logprobs: ht.Float[NamedArray, "position"] | None
     num_tokens: jax.Array
-    finished: ht.bool_[NamedArray, "seq"]
+    finish_reasons: ht.i32[NamedArray, "seq"]
+    routes: _CapturedRoutes | None = None
 
     @property
     def max_queued_tokens(self) -> int:
@@ -1134,7 +1208,7 @@ class _DecodeOutputs(eqx.Module):
             slot_ids=hax.full({"position": max_tokens}, INVALID, dtype=jnp.int32),
             logprobs=(hax.full({"position": max_tokens}, jnp.nan, dtype=jnp.float32) if with_logprobs else None),
             num_tokens=jnp.array(0, dtype=jnp.int32),
-            finished=hax.zeros({"seq": max_seqs}, dtype=bool),
+            finish_reasons=hax.zeros({"seq": max_seqs}, dtype=jnp.int32),
         )
 
     def append(
@@ -1143,9 +1217,9 @@ class _DecodeOutputs(eqx.Module):
         new_slot_ids: ht.i32[NamedArray, " position"],  # type: ignore[name-defined]
         new_logprobs: ht.Float[NamedArray, " position"],  # type: ignore[name-defined]
         num_new_tokens: int,
-        finished_snapshot: ht.bool_[NamedArray, "seq"],  # type: ignore[name-defined]
+        finish_reasons: ht.i32[NamedArray, "seq"],  # type: ignore[name-defined]
     ) -> "_DecodeOutputs":
-        """Append a batch of outputs and update the finished flags snapshot."""
+        """Append outputs and retain each sequence's first terminal reason."""
 
         new_tok_buf = masked_set(self.tokens, "position", self.num_tokens, new_tokens, num_new_tokens)
         new_sid_buf = masked_set(self.slot_ids, "position", self.num_tokens, new_slot_ids, num_new_tokens)
@@ -1153,13 +1227,12 @@ class _DecodeOutputs(eqx.Module):
             new_lp_buf = masked_set(self.logprobs, "position", self.num_tokens, new_logprobs, num_new_tokens)
         else:
             new_lp_buf = None
-        # Keep finished flags monotonic (once finished, always finished)
-        new_finished = self.finished | finished_snapshot
+        reasons = hax.where(self.finish_reasons == FinishReason.RUNNING, finish_reasons, self.finish_reasons)
         return dataclasses.replace(
             self,
             tokens=new_tok_buf,
             slot_ids=new_sid_buf,
             logprobs=new_lp_buf,
             num_tokens=self.num_tokens + num_new_tokens,
-            finished=new_finished,
+            finish_reasons=reasons,
         )

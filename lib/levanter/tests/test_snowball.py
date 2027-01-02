@@ -603,10 +603,16 @@ def test_snowball_padded_expert_kv_matches_replicated_heads(unroll):
         for pages in jax.tree.leaves(sharded.gen_state.cache):
             assert pages.sharding.spec[3] == "expert"
             assert pages.shape[3] == 8  # Four padded heads, each containing K and V.
-        expected = replicated.generate(requests)
-        actual = sharded.generate(requests)
+        expected = replicated.generate(requests, capture_routes=True)
+        actual = sharded.generate(requests, capture_routes=True)
         assert actual.tokens == expected.tokens
         np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=1e-6, rtol=0)
+        assert actual.expert_routes is not None and expected.expert_routes is not None
+        for observed, reference in zip(actual.expert_routes, expected.expert_routes, strict=True):
+            np.testing.assert_array_equal(observed.valid, reference.valid)
+            np.testing.assert_array_equal(
+                observed.expert_ids[:, observed.valid], reference.expert_ids[:, reference.valid]
+            )
 
 
 @pytest.mark.multidevice
@@ -680,8 +686,13 @@ def test_snowball_paged_generation_matches_full_forward(
                 assert layers[1].kv_pages.array.shape[0] == 32
                 if expert_axis_size > 1:
                     assert all(layer.kv_pages.array.sharding.spec[2] == "expert" for layer in layers)
-            result = engine.generate(requests)
+            result = engine.generate(requests, capture_routes=window_pages is not None)
             assert result.logprobs is not None
+            if window_pages is not None:
+                assert result.expert_routes is not None
+                for routes in result.expert_routes:
+                    assert routes.valid[:-1].all()
+                    assert not routes.valid[-1]
             for prompt, generated, scores in zip(
                 [prompt for prompt in _PAGED_GENERATION_PROMPTS for _ in range(n_generations)],
                 result.tokens,
@@ -1594,6 +1605,71 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8 * n_generations
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("split_cache", [False, True])
+def test_snowball_rollout_replays_exact_expert_routes(split_cache):
+    cfg = _tiny_config(num_layers=2, sliding_window=4)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        if split_cache:
+            model = model.with_split_decode_cache()
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=16,
+                max_pages=16,
+                max_seqs=4,
+                max_seqs_in_prefill=4,
+                max_prefill_size=12,
+                max_queued_tokens=8,
+                max_rounds=2,
+                page_size=2,
+                compute_dtype=jnp.float32,
+            ),
+        )
+        request = _paged_generation_requests(n_generations=1)[0]
+        result = engine.generate([request], capture_routes=True)
+        plain = engine.generate([request])
+        assert plain.expert_routes is None
+        assert plain.tokens == result.tokens
+        np.testing.assert_allclose(plain.logprobs, result.logprobs, atol=1e-5, rtol=0)
+        assert result.expert_routes is not None and result.logprobs is not None
+        routes = result.expert_routes[0]
+        prompt = request.prompt_tokens
+        inputs = jnp.asarray([prompt + result.tokens[0]], dtype=jnp.int32)
+        valid = hax.named(routes.valid[None], ("batch", "position"))
+        replay = model.prepare_route_replay(jnp.asarray(routes.expert_ids[:, None]), valid)
+        loss, _ = model.next_token_loss_and_metrics(
+            LmExample(inputs, jnp.ones(inputs.shape)), route_replay=replay, reduction=None
+        )
+    np.testing.assert_allclose(result.logprobs[0], -loss[0, len(prompt) - 1 : -1], atol=1e-5, rtol=0)
+
+
+def test_snowball_learner_loss_replays_expert_routes():
+    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6]], dtype=jnp.int32), ("batch", "position"))
+        example = LmExample(tokens.array, jnp.ones(tokens.array.shape))
+        token_valid = hax.ones(tokens.axes, dtype=jnp.bool_)
+        _, stats = model.activations_with_stats(tokens, token_valid)
+        capture = model.prepare_route_replay(stats.routes, token_valid)
+        switched = model.prepare_route_replay((stats.routes + 1) % cfg.num_experts, token_valid)
+
+        def score(replay):
+            loss, _ = model.next_token_loss_and_metrics(example, route_replay=replay, reduction=None)
+            return loss
+
+        compiled = jax.jit(score)
+        expected = compiled(None)
+        replayed = compiled(capture)
+        other = compiled(switched)
+
+    np.testing.assert_allclose(replayed, expected, atol=1e-6, rtol=0)
+    assert np.max(np.abs(np.asarray(other - replayed))) > 1e-3
 
 
 @pytest.mark.parametrize("split_cache", [False, True], ids=["stacked", "split"])

@@ -1,11 +1,14 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import dataclasses
 import json
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from threading import Event
 
 import equinox as eqx
 import haliax as hax
@@ -18,6 +21,8 @@ from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
 from levanter.testing.helpers import skip_if_no_torch
 from levanter.testing.model_configs import llama_test_config
+from levanter.testing.tokenizer import llama3_style_chat_tokenizer
+from levanter.tokenizers import load_tokenizer
 from levanter.trainer import TrainerConfig
 
 try:
@@ -32,6 +37,7 @@ try:
         InferenceEngineConfig,
         score_token_sequence_logprobs,
     )
+    from levanter.inference.jit_scheduler import FinishReason
     from levanter.inference.server import (
         InferenceResponse,
         InferenceServer,
@@ -241,10 +247,10 @@ def test_shutdown_during_generation(
         if interrupts:
             raise interruption
 
-    def blocked_execute(requests):
+    def blocked_execute(requests, poll):
         generation_started.set()
         assert allow_generation.wait(timeout=20)
-        original_execute(requests)
+        original_execute(requests, poll)
 
     payload = {
         "model": TEST_MODEL_NAME,
@@ -441,6 +447,10 @@ class _FakeCompletionContext:
         self.tokenizer = _OpenAITestTokenizer()
         self.submitted_requests = 0
 
+    @asynccontextmanager
+    async def http_generation(self, _request):
+        yield Event()
+
     def submit_request(
         self,
         prompt_tokens: list[int],
@@ -452,7 +462,11 @@ class _FakeCompletionContext:
         future,
         n_generations: int = 1,
         echo_logprobs_top_k: int | None = None,
+        *,
+        abort_event: Event | None = None,
+        expected_policy_id: str | None = None,
     ) -> str:
+        del abort_event, expected_policy_id
         if (
             prompt_tokens != [0, 1]
             or max_tokens != 1
@@ -473,6 +487,7 @@ class _FakeCompletionContext:
                     tokens=[3],
                     prompt_tokens=len(prompt_tokens),
                     completion_tokens=1,
+                    finish_reason=FinishReason.LENGTH,
                     logprobs=[-123.0],
                     echo_token_ids=echo_token_ids,
                     echo_logprobs=score_token_sequence_logprobs(self.model, echo_token_ids, echo_logprobs_top_k),
@@ -723,6 +738,283 @@ def test_tokens_endpoint(test_client):
         assert all(isinstance(t, int) for t in token_list["tokens"])
 
     print(f"Tokenization results: {result['results']}")
+
+
+def test_openai_generation_fences_rollouts_by_installed_policy(inference_server_config, generated_model_and_tokenizer):
+    model, tokenizer = generated_model_and_tokenizer
+    server = InferenceServer.create(inference_server_config, model, tokenizer)
+    try:
+        with TestClient(server.app) as client:
+            _assert_openai_policy_fence(client, server)
+    finally:
+        server.shutdown()
+
+
+def _assert_openai_policy_fence(client, server):
+    def generate(policy):
+        return client.post(
+            "/v1/completions",
+            json={
+                "model": TEST_MODEL_NAME,
+                "prompt": [18, 7, 3],
+                "max_tokens": 2,
+                "temperature": 0,
+                "return_token_ids": True,
+                "expected_policy_id": policy,
+            },
+        )
+
+    assert server.reload(lambda model: model, expected_version=0, policy_id="policy-a") == 1
+    first = generate("policy-a").json()["choices"][0]
+    assert first["model_version"] == 1
+    assert first["policy_id"] == "policy-a"
+    assert len(first["token_ids"]) == 2
+
+    def fail_load(model):
+        raise RuntimeError("invalid replacement")
+
+    with pytest.raises(RuntimeError, match="invalid replacement"):
+        server.reload(fail_load, expected_version=1, policy_id="policy-b")
+    assert generate("policy-a").json()["choices"][0] == first
+
+    assert server.reload(lambda model: model, expected_version=1, policy_id="policy-b") == 2
+    with pytest.raises(ValueError):
+        server.reload(lambda model: model, expected_version=1, policy_id="policy-c")
+    assert generate("policy-a").status_code == 409
+    second = generate("policy-b").json()["choices"][0]
+    assert second["model_version"] == 2
+    assert second["policy_id"] == "policy-b"
+
+
+@pytest.fixture
+def greedy_client(inference_server_config, local_gpt2_tokenizer, fixed_token_model):
+    tokenizer = local_gpt2_tokenizer.with_chat_template(TEST_CHAT_TEMPLATE)
+    token_ids = tokenizer.encode("a", add_special_tokens=False)
+    assert len(token_ids) == 1
+    model = fixed_token_model(len(tokenizer), token_ids[0])
+    service = dataclasses.replace(inference_server_config.service, max_pages=32)
+    config = dataclasses.replace(inference_server_config, service=service)
+    with config.trainer.use_device_mesh(), hax.axis_mapping(config.trainer.compute_axis_mapping):
+        server = InferenceServer.create(config, model, tokenizer)  # type: ignore[arg-type]
+    try:
+        with TestClient(server.app) as client:
+            yield client
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("chat", [False, True])
+def test_openai_generation_reports_stop_at_the_token_limit(greedy_client, chat):
+    client = greedy_client
+    path = "/v1/chat/completions" if chat else "/v1/completions"
+    payload = {
+        "model": TEST_MODEL_NAME,
+        "max_tokens": 1,
+        "temperature": 0,
+        "seed": 17,
+        "n": 2,
+    }
+    if chat:
+        payload["messages"] = [{"role": "user", "content": "Hello, my name is"}]
+    else:
+        payload["prompt"] = "Hello, my name is"
+
+    response = client.post(path, json=payload)
+    assert response.status_code == 200, response.text
+    assert [choice["finish_reason"] for choice in response.json()["choices"]] == ["length", "length"]
+
+    stopped = client.post(path, json={**payload, "stop": ["A B", "a"]})
+    assert stopped.status_code == 200, stopped.text
+    assert [choice["finish_reason"] for choice in stopped.json()["choices"]] == ["stop", "stop"]
+
+
+PREFILL_GATE_TIMEOUT = 30
+ADMISSION_TIMEOUT = 5
+
+
+@pytest.fixture
+def gated_server(inference_server_config, local_gpt2_tokenizer, fixed_token_model):
+    started = Event()
+    release = Event()
+    registered = {request_id: Event() for request_id in ("running", "queued", "disconnecting")}
+    disconnect = Event()
+    disconnect_observed = Event()
+
+    def gate(_positions):
+        if not started.is_set():
+            started.set()
+            if not release.wait(PREFILL_GATE_TIMEOUT):
+                raise TimeoutError("Test did not release the blocked prefill")
+
+    class GatedModel(fixed_token_model):
+        def decode(self, input_ids, kv_cache, batch_info, pos_ids, *, logit_positions=None):
+            jax.debug.callback(gate, pos_ids.array)
+            return super().decode(input_ids, kv_cache, batch_info, pos_ids, logit_positions=logit_positions)
+
+    tokenizer = local_gpt2_tokenizer
+    model = GatedModel(vocab_size=len(tokenizer), token_id=3)
+    config = dataclasses.replace(
+        inference_server_config,
+        service=dataclasses.replace(inference_server_config.service, max_seqs=1, max_rounds=1, max_pages=16),
+        initial_policy_id="policy-0",
+    )
+    server = InferenceServer.create(config, model, tokenizer)  # type: ignore[arg-type]
+
+    async def observe_registration(scope, receive, send):
+        headers = dict(scope.get("headers", []))
+        request_id = headers.get(b"x-request-id", b"").decode()
+        read_body = False
+
+        async def receive_request():
+            nonlocal read_body
+            if read_body and request_id in registered:
+                registered[request_id].set()
+            if read_body and request_id == "disconnecting" and await asyncio.to_thread(disconnect.wait, 30):
+                asyncio.get_running_loop().call_soon(disconnect_observed.set)
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request" and not message.get("more_body", False):
+                read_body = True
+            return message
+
+        await server.app(scope, receive_request, send)
+
+    try:
+        with TestClient(observe_registration) as client:
+            yield client, started, release, registered, disconnect, disconnect_observed
+    finally:
+        release.set()
+        disconnect.set()
+        server.shutdown()
+
+
+def _generate_policy_zero(client, ids, request_id, max_tokens=4):
+    response = client.post(
+        "/v1/completions",
+        json={
+            "model": TEST_MODEL_NAME,
+            "prompt": ids,
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "expected_policy_id": "policy-0",
+            "return_token_ids": True,
+            "logprobs": 0,
+        },
+        headers={"x-request-id": request_id},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["choices"][0]
+
+
+def test_openai_abort_preserves_exact_running_output_and_cancels_queued_work(gated_server):
+    client, started, release, registered, _, _ = gated_server
+    prompt = [18, 7, 3, 18]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            running = pool.submit(_generate_policy_zero, client, prompt, "running")
+            assert started.wait(PREFILL_GATE_TIMEOUT)
+            queued = pool.submit(_generate_policy_zero, client, prompt, "queued")
+            assert registered["queued"].wait(ADMISSION_TIMEOUT)
+            abort = client.post("/abort", json={"request_ids": ["running", "queued"]})
+            assert abort.status_code == 200
+            empty = queued.result(timeout=ADMISSION_TIMEOUT)
+            assert empty["finish_reason"] == "abort"
+            assert empty["policy_id"] == "policy-0"
+            assert empty["model_version"] == 0
+            assert empty["token_ids"] == []
+            assert empty["logprobs"]["token_logprobs"] == []
+        finally:
+            release.set()
+        partial = running.result(timeout=PREFILL_GATE_TIMEOUT)
+
+    assert partial["finish_reason"] == "abort"
+    assert partial["policy_id"] == "policy-0"
+    assert partial["model_version"] == 0
+    assert partial["token_ids"] == [3]
+    resumed = _generate_policy_zero(client, prompt + partial["token_ids"], "resumed", max_tokens=3)
+    uninterrupted = _generate_policy_zero(client, prompt, "uninterrupted")
+    assert partial["token_ids"] + resumed["token_ids"] == uninterrupted["token_ids"]
+    scores = partial["logprobs"]["token_logprobs"] + resumed["logprobs"]["token_logprobs"]
+    assert scores == uninterrupted["logprobs"]["token_logprobs"]
+
+
+def test_openai_disconnect_releases_running_generation(gated_server):
+    client, started, release, registered, disconnect, disconnect_observed = gated_server
+    prompt = [18, 7, 3, 18]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            running = pool.submit(_generate_policy_zero, client, prompt, "disconnecting")
+            assert started.wait(PREFILL_GATE_TIMEOUT)
+            assert registered["disconnecting"].wait(ADMISSION_TIMEOUT)
+            disconnect.set()
+            assert disconnect_observed.wait(ADMISSION_TIMEOUT)
+        finally:
+            disconnect.set()
+            release.set()
+        choice = running.result(timeout=PREFILL_GATE_TIMEOUT)
+
+    assert choice["finish_reason"] == "abort"
+    assert choice["token_ids"] == [3]
+    next_choice = _generate_policy_zero(client, prompt, "next")
+    assert next_choice["finish_reason"] == "length"
+    assert next_choice["token_ids"] == [3] * 4
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_http_abort_reason_is_serialized_for_queued_completions(gated_server, stream):
+    client, started, release, registered, _, _ = gated_server
+    completion = {"model": TEST_MODEL_NAME, "prompt": "A B", "temperature": 0, "max_tokens": 2, "stream": stream}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            running = pool.submit(_generate_policy_zero, client, [18, 7, 3, 18], "running")
+            assert started.wait(PREFILL_GATE_TIMEOUT)
+            queued = pool.submit(client.post, "/v1/completions", json=completion, headers={"x-request-id": "queued"})
+            assert registered["queued"].wait(ADMISSION_TIMEOUT)
+            assert client.post("/abort", json={"request_ids": ["queued"]}).status_code == 200
+            response = queued.result(timeout=ADMISSION_TIMEOUT)
+            assert response.status_code == 200, response.text
+            if stream:
+                data = next(
+                    line.removeprefix("data: ") for line in response.text.splitlines() if line.startswith("data: ")
+                )
+                payload = json.loads(data)
+            else:
+                payload = response.json()
+            assert payload["choices"][0]["finish_reason"] == "abort"
+            assert payload["choices"][0]["text"] == ""
+        finally:
+            release.set()
+        assert running.result(timeout=PREFILL_GATE_TIMEOUT)["finish_reason"] == "length"
+
+
+def test_chat_generation_reports_stop_on_an_end_of_turn_token(tmp_path, inference_server_config, fixed_token_model):
+    llama3_style_chat_tokenizer().save_pretrained(tmp_path)
+    tokenizer = load_tokenizer(str(tmp_path))
+    model = fixed_token_model(len(tokenizer), tokenizer.get_vocab()["<|eot_id|>"])
+    options = dataclasses.replace(
+        inference_server_config,
+        service=dataclasses.replace(inference_server_config.service, max_pages=32),
+    )
+    with options.trainer.use_device_mesh(), hax.axis_mapping(options.trainer.compute_axis_mapping):
+        server = InferenceServer.create(options, model, tokenizer)  # type: ignore[arg-type]
+    try:
+        with TestClient(server.app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": TEST_MODEL_NAME,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "temperature": 0,
+                    "max_tokens": 1,
+                },
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["choices"][0]["finish_reason"] == "stop"
+        assert response.json()["usage"]["completion_tokens"] == 1
+    finally:
+        server.shutdown()
 
 
 @pytest.fixture
