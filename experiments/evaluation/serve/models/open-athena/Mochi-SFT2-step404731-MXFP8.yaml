@@ -1,0 +1,44 @@
+# Mochi SFT2 step 404731 (experts-only MXFP8 export, ~565 GB): quantized offline with marin.export.mxfp8
+# (routed MoE experts in OCP MXFP8 compressed-tensors; embeddings, lm_head, router, attention, latent
+# projections, shared experts, and norms kept in BF16/FP32).
+#
+# One server spans two 4x GB200 tasks in one NVLink domain: TP1, DP8, EP8. Requires --moe-backend=deep_gemm
+# on GB200 because the default FLASHINFER_TRTLLM MXFP8 MoE backend stalls after torch.compile on GrugMoE EP8,
+# and disables NCCL symmetric memory to avoid an NVLink peer memory fault observed on MXFP8 Mochi. Full
+# decode CUDA graphs (FULL_AND_PIECEWISE) stay on with vllm::grug_moe_short_conv in splitting_ops.
+name: mochi-sft2-step404731-mxfp8
+location: s3://marin-us-east-08a/marin/models/mochi-sft2/ricardo-lean-repair-books/step-404731/hf-mxfp8
+tokenizer: marin-community/marin-tokenizer-tools
+tokenizer_revision: 3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09  # gitleaks:allow (public Hugging Face commit SHA)
+apply_chat_template: true
+resource_hint:
+  gpu:
+    GB200: 4
+  cpu: 100
+  memory: 880g
+  disk: 1t
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 8
+  gpu_memory_utilization: 0.9
+  max_model_len: 131072
+  max_num_batched_tokens: 2048
+  max_num_seqs: 64
+  tool_call_parser: hermes
+  reasoning_parser: grug
+  vllm_use_nccl_symm_mem: false
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  - --moe-backend=deep_gemm
+  - --model-loader-extra-config
+  - '{"distributed": true, "concurrency": 4, "memory_limit": 17179869184}'
+  - --compilation-config
+  - '{"cudagraph_mode": "FULL_AND_PIECEWISE", "splitting_ops": ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv"], "inductor_compile_config": {"enable_auto_functionalized_v2": false, "combo_kernels": true, "benchmark_combo_kernel": true}}'
+  - --default-chat-template-kwargs
+  - '{"enable_thinking": true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    interleaved_thinking: true
