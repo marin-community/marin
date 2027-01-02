@@ -6,8 +6,8 @@
 Each eval question and each training text is reduced to the shingles of its tokens after NFKC normalization,
 casefolding, dropping LaTeX layout commands and delimiters, and folding LaTeX synonyms, so a restatement with other
 LaTeX or spacing keeps its shingles. Names are numbered inside each shingle, so a restatement with renamed points or
-variables keeps its shingles too: a name is a run of letters inside math (``$...$``, ``$$...$$``, ``\\(...\\)``,
-``\\[...\\]``) other than a LaTeX command, or a single letter outside math, and in each shingle the names become
+variables keeps its shingles too. Each bare ASCII letter inside math is a separate name, so ``$AB$`` and ``$A B$`` agree.
+Single ASCII letters outside math also count as names unless the whole shingle is a list of letters. The names become
 ``#1``, ``#2``, ... in order of first appearance. ``$x + y = x$`` and ``$p + q = p$`` give the same shingles;
 ``$x + x$`` and ``$x + y$`` do not.
 
@@ -15,8 +15,9 @@ Template text does not count. A shingle that more than ``TEMPLATE_COUNT`` texts,
 the texts, of the source hold (a puzzle generator's instructions, a shared system prompt) is dropped from both sides.
 A shingle that more than ``TEMPLATE_COUNT`` questions of one eval hold (that eval's prompt) is then dropped from that
 eval's questions. A training text poses a question when the two share at least ``MIN_OVERLAP`` of the smaller
-remaining shingle set, and both keep at least ``MIN_SHINGLES``. Dividing by the smaller set keeps the score high when
-either side adds text: answer options on the eval side, an answer-format sentence on the training side.
+remaining shingle set, and both keep at least ``MIN_SHINGLES``. When either side loses an Asymptote diagram, the
+shared text alone must meet that minimum. Dividing by the smaller set keeps the score high when either side adds
+answer options or an answer-format sentence.
 
 Stock phrasing below the template cut ("let x, y and z be positive real numbers", "find the maximum value of") can
 still fill half of a short question, so a pair must also share ``MIN_WEIGHTED_OVERLAP`` of the smaller side's weight
@@ -34,10 +35,11 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyarrow.parquet as pq
+import regex
 from rigging.filesystem.storage_path import StoragePath
 
 # Bump when the shingles, the template rule or the overlap rule change; every decontaminated selection rebuilds.
-SHINGLE_RULE_VERSION = 3
+SHINGLE_RULE_VERSION = 4
 # Five-token shingles with numbered names find 183 of 226 hand-labelled IMO-AnswerBench restatements where eight-token
 # shingles without names find 88, at the same overlap and a similar count of hand-labelled false flags (#13095).
 SHINGLE_TOKENS = 5
@@ -50,8 +52,10 @@ TEMPLATE_COUNT = 5
 TEMPLATE_SHARE = 0.005
 # Item-table questions longer than this (Uncheatable documents, reference files) are read up to it.
 MAX_QUESTION_CHARS = 20_000
-TOKEN = re.compile(r"\\[a-z]+|[^\W_]+|[=+*/<>^-]")
-"""A LaTeX command, a word or number, or an operator; delimiters such as ``$``, braces and ``\\[`` drop out."""
+_CJK = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}"
+TOKEN = regex.compile(rf"\\[a-z]+|[{_CJK}]|[^\W_{_CJK}]+|[=+*/<>^-]")
+"""A LaTeX command, a CJK character, a word or number, or an operator."""
+ASY = re.compile(r"\[asy\].*?\[/asy\]", re.DOTALL | re.IGNORECASE)
 LATEX_LAYOUT = re.compile(
     r"\\(?:left|right|displaystyle|textstyle|quad|qquad|textbf|textit|mathrm|mathbf|textrm|text|operatorname|"
     r"mbox|limits|nolimits|big|bigg)\b"
@@ -73,15 +77,20 @@ _MATH_BODY = r"(?:(?!\n[ \t]*\n).)+?"
 # Single-dollar inline math forbids whitespace adjacent to `$`, unescaped `$` inside, and a trailing digit, so
 # currency amounts such as `$5 and Bob has $10` or `$5 for $x$` do not pair as a math region.
 _INLINE_MATH_BODY = r"(?:(?!\n[ \t]*\n)(?:\\.|[^$\\]))+?"
+_MATH_ENV = (
+    r"(?:align(?:ed|at|edat)?|gather(?:ed)?|equation|multline|split|cases|array|[pbBvV]?matrix|displaymath|math)\*?"
+)
+_ENV_TAG = re.compile(r"\\(?:begin|end)\{[A-Za-z]+\*?\}")
 MATH = re.compile(
     rf"\$\${_MATH_BODY}\$\$|(?<!\\)\$(?![ \t\r\n]){_INLINE_MATH_BODY}(?<![ \t\r\n\\])\$(?!\d)"
-    rf"|\\\({_MATH_BODY}\\\)|\\\[{_MATH_BODY}\\\]",
+    rf"|\\\({_MATH_BODY}\\\)|\\\[{_MATH_BODY}\\\]"
+    rf"|\\begin\{{(?P<env>{_MATH_ENV})\}}{_MATH_BODY}\\end\{{(?P=env)\}}",
     re.DOTALL,
 )
 """A math region; it never spans a blank line, so a lone ``$`` (``Answer: $LETTER``) pairs with nothing."""
 _MATH_TEXT = r"\\(?:text|textrm|textbf|textit|mathrm|mathbf|mbox|operatorname)\s*\{[^{}]*\}"
-MATH_WORD = re.compile(rf"{_MATH_TEXT}|\\(?:[A-Za-z]+|.)|[A-Za-z]+")
-"""Inside math: text/operator commands or other LaTeX commands stay as is; bare letter runs are names."""
+MATH_WORD = re.compile(rf"{_MATH_TEXT}|\\(?:[A-Za-z]+|.)|[A-Za-z]")
+"""Inside math, preserve LaTeX commands and text arguments and mark each bare ASCII letter separately."""
 NAME_MARK = "zqxjname"
 """Prefixes a math name so it stays one token through normalization; no word of English or LaTeX starts with it."""
 
@@ -104,6 +113,8 @@ class QuestionShingles:
     shingles: list[np.ndarray]
     by_eval: dict[str, list[int]]
     """The indices of each eval's questions."""
+    diagrams: set[int]
+    """Indices of questions that lost an Asymptote diagram."""
 
 
 @dataclass(frozen=True)
@@ -121,7 +132,9 @@ def _mark_math_names(text: str) -> str:
     """*text* with every name inside math written as one ``NAME_MARK`` word."""
 
     def region(match: re.Match[str]) -> str:
-        return MATH_WORD.sub(lambda word: word[0] if word[0][0] == "\\" else f" {NAME_MARK}{word[0]} ", match.group(0))
+        # Environments may also be nested inside delimited math, as in $\begin{pmatrix}...\end{pmatrix}$.
+        body = _ENV_TAG.sub(" ", match[0])
+        return MATH_WORD.sub(lambda word: word[0] if word[0][0] == "\\" else f" {NAME_MARK}{word[0]} ", body)
 
     return MATH.sub(region, text)
 
@@ -137,15 +150,21 @@ def _name(token: str) -> str | None:
 
 def shingles(text: str) -> np.ndarray:
     """The sorted, distinct hashes of the normalized token shingles of *text*, with names numbered in each."""
+    text = ASY.sub(" ", text)
     folded = LATEX_LAYOUT.sub(" ", unicodedata.normalize("NFKC", _mark_math_names(text)).casefold())
     tokens = [SYNONYMS.get(token, token) for token in TOKEN.findall(folded)]
     named = [(token, _name(token)) for token in tokens]
     hashes = []
     for start in range(len(named) - SHINGLE_TOKENS + 1):
+        span = named[start : start + SHINGLE_TOKENS]
+        # Numbering a list of bare letters leaves only its repetition pattern, so palindrome puzzles
+        # can match unrelated answer options. Math names carry NAME_MARK and still fold.
+        if all(token == name for token, name in span):
+            hashes.append(hash(tuple(token for token, _ in span)))
+            continue
         numbers: dict[str, str] = {}
         window = tuple(
-            token if name is None else numbers.setdefault(name, f"#{len(numbers) + 1}")
-            for token, name in named[start : start + SHINGLE_TOKENS]
+            token if name is None else numbers.setdefault(name, f"#{len(numbers) + 1}") for token, name in span
         )
         hashes.append(hash(window))
     return np.unique(np.array(hashes, dtype=np.int64))
@@ -169,11 +188,14 @@ def question_shingles(questions: Iterable[Question]) -> QuestionShingles:
     """The shingles of every question in *questions*."""
     keys, values = [], []
     by_eval: dict[str, list[int]] = {}
-    for question in questions:
-        by_eval.setdefault(question.eval, []).append(len(keys))
+    diagrams: set[int] = set()
+    for index, question in enumerate(questions):
+        by_eval.setdefault(question.eval, []).append(index)
         keys.append((question.eval, question.item_id))
         values.append(shingles(question.text))
-    return QuestionShingles(keys, values, by_eval)
+        if ASY.search(question.text):
+            diagrams.add(index)
+    return QuestionShingles(keys, values, by_eval, diagrams)
 
 
 def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]:
@@ -205,7 +227,7 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
     weights = np.repeat(1.0 / holder_counts, holder_counts)
     text_weights = np.bincount(owners, weights=weights, minlength=len(unique_texts))
     pairs = []
-    for (eval_name, item_id), value in zip(questions.keys, question_values, strict=True):
+    for question_index, value in enumerate(question_values):
         if len(value) < MIN_SHINGLES:
             continue
         starts, ends = np.searchsorted(hashes, value, "left"), np.searchsorted(hashes, value, "right")
@@ -221,25 +243,30 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
         question_weight = (len(value) - held.sum()) + (1.0 / (ends[held] - starts[held])).sum()
         weighted = np.bincount(slots, weights=holder_weights) / np.minimum(text_weights[candidates], question_weight)
         posed = (text_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP) & (weighted >= MIN_WEIGHTED_OVERLAP)
-        pairs.extend(
-            Pair(orig_index, eval_name, item_id, float(score))
-            for index, score in zip(candidates[posed], overlap[posed], strict=True)
-            for orig_index in indices_by_text[unique_texts[int(index)]]
-        )
+        eval_name, item_id = questions.keys[question_index]
+        for slot in np.flatnonzero(posed):
+            text = unique_texts[candidates[slot]]
+            # Removing the drawing can leave just a common stem such as "the number of square units in the area".
+            if shared[slot] < MIN_SHINGLES and (question_index in questions.diagrams or ASY.search(text)):
+                continue
+            pairs.extend(Pair(index, eval_name, item_id, float(overlap[slot])) for index in indices_by_text[text])
     return pairs
 
 
 def item_questions(items_dir: str) -> Iterator[Question]:
-    """The question and choices of every item of the eval item table under *items_dir*."""
+    """Each active item's question, choices and passage, clipped together at ``MAX_QUESTION_CHARS``."""
     paths = sorted((StoragePath(items_dir) / "*.parquet").glob(), key=str)
     if not paths:
         raise ValueError(f"Eval item table {items_dir} has no parquet shards")
     for path in paths:
         with path.open("rb") as stream:
-            table = pq.read_table(stream, columns=["id", "eval", "question", "choices", "reason"])
-        for item_id, eval_name, question, choices, reason in zip(
+            table = pq.read_table(stream, columns=["id", "eval", "question", "choices", "passage", "reason"])
+        for item_id, eval_name, question, choices, passage, reason in zip(
             *(table[name].to_pylist() for name in table.column_names), strict=True
         ):
             if reason:
                 continue
-            yield Question(eval_name, item_id, "\n".join([question or "", *(choices or ())])[:MAX_QUESTION_CHARS])
+            parts = [question or "", *(choices or ())]
+            if passage:
+                parts.append(passage)
+            yield Question(eval_name, item_id, "\n".join(parts)[:MAX_QUESTION_CHARS])

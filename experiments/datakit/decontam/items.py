@@ -88,6 +88,7 @@ logger = logging.getLogger(__name__)
 # Bump when the builder changes what it writes; a new corpus or reference version also names a new table.
 ITEM_BUILDER_REVISION = 1
 ITEMS_VERSION = f"{EVAL_CORPUS_VERSION}+{COVERAGE_VERSION}+r{ITEM_BUILDER_REVISION}"
+ITEMS_BUILT = "2026.11.24"
 ITEMS_RELATIVE = f"datakit/decontam/items/{ITEMS_VERSION}"
 ITEMS_STEP_NAME = "datakit/decontam/items"
 # Parts of the build; each loads its share of the lm-eval tasks (about 15 minutes each).

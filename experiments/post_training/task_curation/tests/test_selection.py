@@ -62,9 +62,10 @@ from experiments.post_training.task_curation.datasets.nemo_tool_calls import sou
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.decontamination import (
-    DECONTAMINATION_PREFIX,
     DECONTAMINATION_VERSION,
+    decontamination_step,
     selection_step,
+    task_text,
 )
 from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
@@ -670,8 +671,41 @@ def eval_item_table(root: Path) -> ArtifactStep:
     return ArtifactStep.adopt("fixture/eval-items", "2026.11.24", str(root))
 
 
+def test_task_text_uses_other_roles_only_when_there_is_no_user_message():
+    task = source_task("messages")
+    system = ("system", "Instructions")
+    assert (
+        task_text(task.model_copy(update={"context": chat(system, ("assistant", "Puzzle"))})) == "Instructions\nPuzzle"
+    )
+    assert task_text(task.model_copy(update={"context": chat(system, ("user", "Puzzle"))})) == "Puzzle"
+
+
+def test_decontamination_reuses_the_scan_only_for_the_same_inputs(tmp_path, monkeypatch):
+    settings = recipe(tmp_path).model_copy(update={"decontamination": Decontamination()})
+
+    def scan(selection: SelectionRecipe, root: str = "inputs") -> ArtifactStep:
+        # Lock adopts the same files under each new selection version.
+        curated = {
+            key: ArtifactStep.adopt(f"curated/{key}", selection.version, f"{root}/{key}") for key in selection.sources
+        }
+        return decontamination_step(curated, selection)
+
+    original = scan(settings)
+    sampling = {"version": "2026.10.23.2", "seed": 42, "family_limits": {"calendar": 1}, "exclusions": settings.heldout}
+    resampled = scan(settings.model_copy(update=sampling))
+    assert resampled.version == original.version
+    assert resampled.fingerprint() == original.fingerprint()
+    assert scan(settings, "other").version != original.version
+    targets = Decontamination(targets=settings.heldout)
+    assert scan(settings.model_copy(update={"decontamination": targets})).version != original.version
+    assert scan(settings.model_copy(update={"version": "dev"})).version == "dev"
+    monkeypatch.setattr(decontamination_module, "DECONTAMINATION_VERSION", "new-rule")
+    assert scan(settings).version != original.version
+
+
 def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypatch):
-    monkeypatch.setattr(decontamination_module, "eval_items_step", lambda: eval_item_table(tmp_path / "eval-items"))
+    items = eval_item_table(tmp_path / "eval-items")
+    monkeypatch.setattr(decontamination_module, "eval_items_step", lambda: items)
     generated = [
         worded_task(f"generated-{index}", f"Puzzle {index}: arrange {index + 3} colored tiles.", GENERATOR_INSTRUCTIONS)
         for index in range(8)
@@ -728,7 +762,7 @@ def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypa
         "skipped": 0,
     }
     assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {"clean", *(task.id for task in generated)}
-    decontaminated = tmp_path / "artifacts" / DECONTAMINATION_PREFIX / "decontaminated" / settings.version
+    decontaminated = Path(decontamination_step(curated, settings).path())
     flagged = pq.read_table(decontaminated / "flagged.parquet").to_pylist()
     assert sorted((row["source_id"], tuple(row["matched_evals"]), tuple(row["matched_items"])) for row in flagged) == [
         ("fixture:first", ("bench",), ("bench:1",)),
