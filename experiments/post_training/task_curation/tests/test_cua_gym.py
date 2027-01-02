@@ -104,6 +104,8 @@ def test_calc_task_stages_bundle_and_uses_pinned_desktop_image():
     worker = {resource.path: base64.b64decode(resource.source.content_base64) for resource in task.resources.worker}
     assert f"setup_files/{TASK_ID}/initial_setup.py" in worker
     setup_script = worker[f"setup_files/{TASK_ID}/setup.sh"].decode()
+    assert "SETTINGS = {" in setup_script
+    assert "null" not in setup_script
     assert "cua-desktop-session" not in setup_script
     assert "cp /setup_files/" in setup_script
     assert "python3 - <<'CUA_SETUP_CAPTURE'" in setup_script

@@ -722,7 +722,7 @@ def _setup_script(
     lines.extend(
         [
             "python3 - <<'CUA_SETUP_CAPTURE'",
-            SETUP_CAPTURE_SCRIPT.replace("__SETTINGS__", json.dumps(settings, sort_keys=True)).strip(),
+            SETUP_CAPTURE_SCRIPT.replace("__SETTINGS__", repr(settings)).strip(),
             "CUA_SETUP_CAPTURE",
         ]
     )
