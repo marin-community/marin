@@ -450,10 +450,13 @@ the required named UUIDs are registered. Neither step publishes packages.
 ### Administrator database provisioning (CNPG prerequisite)
 
 CNPG creates the `marina` application role with `createrole: false`, so `marina migrate`
-cannot install `marina.provision_applet` or the Marina-owned NOLOGIN group roles
-(`marina_reader` and `marina_public_reader`). Before running `marina migrate` on a fresh
-CNPG database — or after upgrading a restored database that predates `marina_public_reader`
-— run `applet_provisioning_statements("marina")` once as the `postgres` superuser:
+cannot install `marina.provision_applet` or the Marina-owned `NOLOGIN` group roles
+(`marina_applets`, `marina_reader`, and `marina_public_reader`). Run
+`applet_provisioning_statements("marina")` once as the `postgres` superuser before
+applying `infra/postgres`'s CNPG `inRoles` configuration (so the unmanaged
+`marina_applets` role exists when CNPG reconciles `marina`'s `inRoles`), and before
+running `marina migrate` on a fresh CNPG database or after upgrading a restored database
+that predates `marina_applets` or `marina_public_reader`:
 
 ```bash
 uv run python3 -c \
@@ -461,9 +464,9 @@ uv run python3 -c \
   | kubectl -n postgres exec -i marin-postgres-1 -- psql -v ON_ERROR_STOP=1 -U postgres -d marina
 ```
 
-CNPG adds `marina_public_ro` to `marina_public_reader` (`infra/postgres/cluster.py`);
-`marina migrate` then grants registry and public-applet schema reads to
-`marina_public_reader`.
+CNPG adds `marina` to `marina_applets` and `marina_public_ro` to `marina_public_reader`
+(`infra/postgres/cluster.py`); `marina migrate` then grants registry and public-applet
+schema reads to `marina_public_reader`.
 
 ### Fresh CoreWeave database setup vs. Cloud SQL restore handover
 
