@@ -41,7 +41,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import EnvironmentRequirements, TextMessage
+from taskcompendium.models import EnvironmentRequirements, PlainText, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -277,7 +277,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         answer_path=DEFAULT_OUTPUT,
     )
     events = (TextMessage(role="user", content=instruction(data, api)),)
-    task = conversation_task(row, events=events, package=package).model_copy(
+    task = conversation_task(row, events=events, package=package, answer_format=PlainText()).model_copy(
         update={
             "tags": ("eval", "code", "test-runner", "rust", "rustevo2"),
             "labels": {

@@ -23,7 +23,7 @@ from taskcompendium.convert.answers import (
     source_defect,
     unsupported,
 )
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, NormalAnswerFormat, PlainText, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
@@ -133,11 +133,22 @@ def _fields(row: RawRow, keys: Sequence[str]) -> dict[str, Any]:
 
 
 def _message_math_task(
-    row: RawRow, messages: list[Mapping[str, Any]], answer: str, evidence: Mapping[str, Any]
+    row: RawRow,
+    messages: list[Mapping[str, Any]],
+    answer: str,
+    evidence: Mapping[str, Any],
+    *,
+    answer_format: NormalAnswerFormat,
 ) -> TaskSpec | ImportRejection:
     """Grade a math answer to every source message, not only the final one."""
     events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
-    task = math_answer_task(row, prompt="\n\n".join(event.content for event in events), answer=answer, evidence=evidence)
+    task = math_answer_task(
+        row,
+        prompt="\n\n".join(event.content for event in events),
+        answer=answer,
+        evidence=evidence,
+        answer_format=answer_format,
+    )
     if isinstance(task, ImportRejection):
         return task
     return task.model_copy(update={"context": ConversationInput(events=events)})
@@ -147,7 +158,14 @@ def convert_aime24(row: RawRow, _context: ConversionContext) -> TaskSpec | Impor
     answer = row.data.get("answer")
     if not isinstance(answer, str) or not answer.strip().isdigit() or not 0 <= int(answer) <= 999:
         return source_defect("invalid_reference", "AIME answers must be integers from 0 through 999")
-    return numeric_answer_task(row, prompt=row.data.get("problem"), answer=answer, tolerance_abs=0.0, tolerance_rel=0.0)
+    return numeric_answer_task(
+        row,
+        prompt=row.data.get("problem"),
+        answer=answer,
+        tolerance_abs=0.0,
+        tolerance_rel=0.0,
+        answer_format=PlainText(),
+    )
 
 
 def convert_aime_1983_2024(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -156,6 +174,7 @@ def convert_aime_1983_2024(row: RawRow, _context: ConversionContext) -> TaskSpec
         prompt=row.data.get("Question"),
         answer=row.data.get("Answer"),
         evidence=_fields(row, ("ID", "Year", "Problem Number", "Part")),
+        answer_format=PlainText(),
     )
 
 
@@ -176,6 +195,7 @@ def convert_asdiv(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
         prompt=f"{body}\n\n{question}",
         answer=ASDIV_UNITS.sub("", str(answer)),
         evidence=_fields(row, ("Answer", "Formula", "Solution-Type", "Source", "Grade", "ID")),
+        answer_format=PlainText(),
     )
 
 
@@ -184,7 +204,8 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     if not isinstance(messages, list) or not messages or not isinstance(reward, dict) or "ground_truth" not in reward:
         return source_defect("missing_prompt_or_reference", "prompt messages and reward_model ground_truth are required")
     evidence = _fields(row, ("reward_model", "data_source", "ability", "extra_info"))
-    return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
+    # The prompt asks for a last line of the form "Answer: ...", so no instruction is appended.
+    return _message_math_task(row, messages, str(reward["ground_truth"]), evidence, answer_format=StatedFormat())
 
 
 def _problem_key(problem: str) -> str:
@@ -244,7 +265,9 @@ DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     problem, reference = row.data.get("problem"), row.data.get("answer")
     if not isinstance(problem, str):
-        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+        return math_answer_task(
+            row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS), answer_format=PlainText()
+        )
     key = _problem_key(problem)
     if key in DEEPSCALER_REJECTED_PROBLEMS:
         return source_defect(
@@ -252,13 +275,16 @@ def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | I
         )
     corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
     if corrected is None or corrected == reference:
-        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+        return math_answer_task(
+            row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS), answer_format=PlainText()
+        )
     # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.
     return math_answer_task(
         row,
         prompt=problem,
         answer=corrected,
         evidence={**_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
+        answer_format=PlainText(),
     )
 
 
@@ -266,7 +292,9 @@ def convert_gsm8k(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
     question, answer = row.data.get("question"), row.data.get("answer")
     if not isinstance(question, str) or not isinstance(answer, str) or "####" not in answer:
         return source_defect("missing_prompt_or_reference", "question and answer with #### final separator are required")
-    return math_answer_task(row, prompt=question, answer=answer.rsplit("####", 1)[-1], evidence={"answer": answer})
+    return math_answer_task(
+        row, prompt=question, answer=answer.rsplit("####", 1)[-1], evidence={"answer": answer}, answer_format=PlainText()
+    )
 
 
 def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -288,6 +316,7 @@ def convert_math500(row: RawRow, _context: ConversionContext) -> TaskSpec | Impo
         prompt=row.data.get("problem"),
         answer=row.data.get("answer"),
         evidence={key: row.data.get(key) for key in ("solution", "subject", "level", "unique_id")},
+        answer_format=PlainText(),
     )
 
 
@@ -304,7 +333,11 @@ def convert_numina_math(row: RawRow, _context: ConversionContext) -> TaskSpec | 
             "unsupported_proof_contract", "The requested inequality proof is outside the answer comparator"
         )
     return math_answer_task(
-        row, prompt=problem, answer=expected, evidence={"solution": solution, "source": row.data.get("source")}
+        row,
+        prompt=problem,
+        answer=expected,
+        evidence={"solution": solution, "source": row.data.get("source")},
+        answer_format=PlainText(),
     )
 
 
@@ -312,7 +345,9 @@ def convert_rlvr_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     messages, expected = row.data.get("messages"), row.data.get("ground_truth")
     if not isinstance(messages, list) or not messages or not isinstance(expected, str):
         return source_defect("missing_prompt_or_reference", "messages and ground_truth strings are required")
-    return _message_math_task(row, messages, expected, _fields(row, ("dataset", "constraint_type", "constraint")))
+    return _message_math_task(
+        row, messages, expected, _fields(row, ("dataset", "constraint_type", "constraint")), answer_format=PlainText()
+    )
 
 
 def convert_svamp(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -325,6 +360,7 @@ def convert_svamp(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
         answer=row.data.get("Answer"),
         tolerance_abs=0.0,
         tolerance_rel=0.0,
+        answer_format=PlainText(),
     )
 
 
@@ -423,6 +459,7 @@ SOURCES = (
         convert_dapo_math,
         IntendedUse.TRAIN,
         DAPO_MATH_RUBRIC,
+        version="2",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="dapo_math",

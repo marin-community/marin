@@ -10,7 +10,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import numeric_answer_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import AnswerType, EnvironmentRequirements, ResourceGroups, Source, TaskSpec
+from taskcompendium.models import AnswerType, EnvironmentRequirements, PlainText, ResourceGroups, Source, TaskSpec
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -48,7 +48,12 @@ SHELL_WITHOUT_ENVIRONMENT = EnvironmentRequirements(
 def numeric_task(**solution: bytes) -> TaskSpec:
     """A verifyit-graded reply task whose answer is 7, with ``solution/`` files named by their stem."""
     task = numeric_answer_task(
-        RawRow(TASKFORGE_ID, TASKFORGE_SOURCE, {}), prompt="What is 3 + 4?", answer="7", tolerance_abs=0, tolerance_rel=0
+        RawRow(TASKFORGE_ID, TASKFORGE_SOURCE, {}),
+        prompt="What is 3 + 4?",
+        answer="7",
+        tolerance_abs=0,
+        tolerance_rel=0,
+        answer_format=PlainText(),
     )
     assert isinstance(task, TaskSpec)
     files = {"solve": "solution/solve.sh", "answer": "solution/answer.txt"}

@@ -18,7 +18,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -65,6 +65,7 @@ def convert_physics_verified(row: RawRow, _context: ConversionContext) -> TaskSp
         ),
         package=verifyit_package(physics_verified_judge(row.data)),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:physics-verified", "benchmark:PHYSICS-Verified")})
 

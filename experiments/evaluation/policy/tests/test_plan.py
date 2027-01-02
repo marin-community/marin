@@ -34,6 +34,7 @@ from shellbox.machine import Backend
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
+from taskcompendium.models import PlainText
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
@@ -76,9 +77,9 @@ from experiments.evaluation.policy.versions import MARIN_2027_01_11
 
 
 def _convert_exact_red(row: RawRow, _context: ConversionContext):
-    return exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False).model_copy(
-        update={"tags": ("eval",)}
-    )
+    return exact_answer_task(
+        row, prompt=row.data["question"], answers=("red",), ignore_case=False, answer_format=PlainText()
+    ).model_copy(update={"tags": ("eval",)})
 
 
 def _publish_four_item_corpus(tmp_path) -> str:

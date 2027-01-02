@@ -65,7 +65,7 @@ from rigging.provenance import Provenance
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import Source
+from taskcompendium.models import PlainText, Source
 from taskcompendium.pipeline.models import RawRow
 from verifyit.spec import ExactSpec
 
@@ -578,6 +578,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
         RawRow("fixture", Source(dataset="fixture", revision="1", row="fixture", importer_revision="1"), {}),
         prompt="Return cat.",
         spec=ExactSpec(("cat",)),
+        answer_format=PlainText(),
     )
 
     panel_size = getattr(request, "param", None)

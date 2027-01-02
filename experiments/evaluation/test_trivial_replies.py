@@ -16,7 +16,7 @@ from rolloutengine.models import RolloutLimits
 from taskcompendium.convert.answers import answer_task, exact_answer_task, ifeval_task, numeric_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
-from taskcompendium.models import AnswerType, JsonValueAnswer, TaskSpec
+from taskcompendium.models import AnswerType, JsonValueAnswer, PlainText, TaskSpec
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
@@ -47,13 +47,15 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec:
     if kind == "lowercase":
         task = ifeval_task(row, prompt=prompt, constraints=(Constraint("change_case:english_lowercase", {}),))
     elif kind == "zero":
-        task = numeric_answer_task(row, prompt=prompt, answer="0", tolerance_abs=0, tolerance_rel=0)
+        task = numeric_answer_task(
+            row, prompt=prompt, answer="0", tolerance_abs=0, tolerance_rel=0, answer_format=PlainText()
+        )
     elif kind == "capital":
-        task = exact_answer_task(row, prompt=prompt, answers=("Paris",), ignore_case=True)
+        task = exact_answer_task(row, prompt=prompt, answers=("Paris",), ignore_case=True, answer_format=PlainText())
     elif kind == "repeat":
-        task = exact_answer_task(row, prompt=prompt, answers=(prompt,), ignore_case=False)
+        task = exact_answer_task(row, prompt=prompt, answers=(prompt,), ignore_case=False, answer_format=PlainText())
     else:
-        text_task = answer_task(row, prompt=prompt, spec=ExactSpec(expected=("hello",)))
+        text_task = answer_task(row, prompt=prompt, spec=ExactSpec(expected=("hello",)), answer_format=PlainText())
         task = TaskSpec.model_validate(
             {**dict(text_task), "answer_type": AnswerType.JSON, "answer_format": JsonValueAnswer()}
         )

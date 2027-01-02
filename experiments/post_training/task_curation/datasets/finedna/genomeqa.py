@@ -103,13 +103,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         McqSpec(expected=expected.strip().upper(), options=len(labels)),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    task = conversation_task(row, events=events, package=package)
-    return task.model_copy(
-        update={
-            "labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)},
-            "answer_format": ANSWER_FORMAT,
-        }
-    )
+    task = conversation_task(row, events=events, package=package, answer_format=ANSWER_FORMAT)
+    return task.model_copy(update={"labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)}})
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

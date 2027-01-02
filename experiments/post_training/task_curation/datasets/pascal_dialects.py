@@ -35,7 +35,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import EnvironmentRequirements, TextMessage
+from taskcompendium.models import EnvironmentRequirements, StatedFormat, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -62,7 +62,7 @@ REVISION = "b3628a1a4b9ee630581154002a87e62d6d3f4d11"
 UPSTREAM_DATASET = "pascal-dialects-sft-v1"
 README_SHA256 = "751e3c5dd0e7fb2a6441ffeddb590d860d220db57e7a1985e831145f5fa9f982"
 LICENSE_SHA256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-VERSION = "2026.12.26.1"
+VERSION = "2026.12.29.1"
 DIALECT_MODES = {"objfpc": "objfpc", "fpc-delphi": "delphi"}
 """Rows whose dialect Free Pascal compiles, and the mode its compiler validated them under."""
 UNSUPPORTED_DIALECTS = {
@@ -179,7 +179,7 @@ def _lower(row: RawRow, use: str) -> NormalizedTask | ImportRejection:
         answer_path=DEFAULT_OUTPUT,
     )
     events = (TextMessage(role="user", content=data["prompt"].strip() + FORMAT_INSTRUCTION),)
-    task = conversation_task(row, events=events, package=package).model_copy(
+    task = conversation_task(row, events=events, package=package, answer_format=StatedFormat()).model_copy(
         update={
             "tags": (use, "code", "test-runner", "pascal", "delphi"),
             "labels": {

@@ -19,7 +19,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChoiceLikelihood, LikelihoodRequest
 from taskcompendium.importers.evalchemy.fewshot_grader import source_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -212,4 +212,5 @@ def convert_generation(row: RawRow, context: ConversionContext, *, scorer: str) 
             environment=required_grader_environment(context),
         ),
         evidence=row.data,
+        answer_format=PlainText(),
     ).model_copy(update={"tags": ("eval", "source:lm-eval", "checkpoint")})

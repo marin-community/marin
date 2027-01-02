@@ -504,25 +504,27 @@ COMPONENTS: dict[str, Component] = {
 }
 
 BASE_RECIPE_VERSION = "4"
-REPAIRED_RECIPE_VERSION = "6"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
-EXECUTABLE_GRADER_RECIPE_VERSION = "7"
 REASONING_GYM_RECIPE_VERSION = "11"
-REASONING_MARKUP_RECIPE_VERSION = "8"
-PARENT_COMPARISON_RECIPE_VERSION = "10"
 ANSWER_FORMAT_RECIPE_VERSION = "13"
-"""The recipe variant carried by every source whose converter declares its answer format."""
+"""The recipe variant of the sources whose prompts state, or whose converters add, the answer format."""
 RECIPE_VERSIONS = {
     "ultra_sft_step3200_nvarc_transductive": ANSWER_FORMAT_RECIPE_VERSION,
-    "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
-    "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
-    "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_structured_outputs_v2": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_structured_outputs_v3": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_v3_agentic_rl_step73_structured_outputs_v2": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA_RECIPE_VERSION,
-    "ultra_sft_step3200_calendar_v2": REASONING_MARKUP_RECIPE_VERSION,
-    "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,
-    "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
+    "ultra_sft_step3200_calendar_v2": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_comp_coding": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_lean": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
     "ultra_sft_step3200_abstention": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_ds2_freeform": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_ds3_citation": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_multichallenge_len40k": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_sft_step3200_rdkit": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_v3_agentic_rl_step73_citation_format_v2": ANSWER_FORMAT_RECIPE_VERSION,
+    "ultra_v3_agentic_rl_step73_freeform_text_v2": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_instruction_following": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_math_cot": ANSWER_FORMAT_RECIPE_VERSION,
     "ultra_sft_step3200_math_tir": ANSWER_FORMAT_RECIPE_VERSION,
@@ -1391,9 +1393,9 @@ class Standalone:
     files: tuple[str, ...]
     component_name: str
     family: str
+    version: str
 
 
-STANDALONE_VERSION = "nemotron-standalone-component-v1"
 STANDALONE = (
     Standalone(
         "nemotron-standalone-citation",
@@ -1402,6 +1404,7 @@ STANDALONE = (
         ("ds3_citation_train.jsonl",),
         "ultra_sft_step3200_ds3_citation",
         "instruction-following",
+        "nemotron-standalone-component-v2",
     ),
     Standalone(
         "nemotron-standalone-freeform",
@@ -1410,6 +1413,7 @@ STANDALONE = (
         ("ds2_freeform_train.jsonl",),
         "ultra_sft_step3200_ds2_freeform",
         "instruction-following",
+        "nemotron-standalone-component-v2",
     ),
     Standalone(
         "nemotron-standalone-abstention",
@@ -1418,6 +1422,7 @@ STANDALONE = (
         ("data/train.jsonl",),
         "ultra_sft_step3200_abstention",
         "qa-abstention",
+        "nemotron-standalone-component-v1",
     ),
 )
 """The standalone releases of three blend components, each at its own pinned repository revision."""
@@ -1445,7 +1450,7 @@ def _standalone_source(standalone: Standalone) -> RlDataSource:
             name=standalone.recipe,
             source=HfSource(f"nvidia/{standalone.dataset}", standalone.revision, standalone.files, SourceFormat.JSONL),
             convert=component.convert,
-            version=STANDALONE_VERSION,
+            version=standalone.version,
             intended_use=IntendedUse.TRAIN,
             rubric=component.rubric,
             controls=component.controls,

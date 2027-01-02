@@ -16,7 +16,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import EvaluationCase, chat_item
 from taskcompendium.evaluation.selection import SelectionStatus, _context_decision
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import Source, TextMessage
+from taskcompendium.models import PlainText, Source, TextMessage
 from taskcompendium.pipeline.models import RawRow
 from verifyit.spec import ExactSpec
 
@@ -114,6 +114,7 @@ def test_shrink_output_cap_equal_to_context_window_passes_selection_and_complian
         row,
         events=(TextMessage(role="user", content="1234567890"),),
         package=verifyit_package(ExactSpec(expected=("1",))),
+        answer_format=PlainText(),
     )
     case = EvaluationCase(item=chat_item(task, response_selection="final_only"), task=task)
 

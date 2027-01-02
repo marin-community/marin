@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import unsupported
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import StatedFormat, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -74,7 +74,7 @@ def convert_goedel(row: RawRow, context: ConversionContext) -> TaskSpec | Import
         informal = "Prove the theorem in Lean 4."
 
     evidence = {"subset": subset, "source": "goedel-lean-rl-v2"}
-    return proof_task(row, context, contract, informal, evidence)
+    return proof_task(row, context, contract, informal, evidence, answer_format=StatedFormat())
 
 
 @dataclass(frozen=True)
@@ -122,7 +122,7 @@ def sources() -> list[RlDataSource]:
                     select=subset_selector(subset.subset),
                 ),
                 convert=convert_goedel,
-                version="4",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 grader=LEAN_KERNEL_GRADER_PACKAGES,
             ),

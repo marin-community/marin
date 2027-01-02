@@ -33,7 +33,7 @@ from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
 from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import submission_instruction
+from taskcompendium.submission import conversation_messages, submission_instruction
 
 from experiments.post_training.task_curation.datasets.skyrl import code, hardmath, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -95,7 +95,9 @@ ROWS: dict[str, dict] = {
     },
     "dapo_math": {
         "data_source": "math_dapo",
-        "prompt": [{"role": "user", "content": "What is $3 + 4$? Put the final answer in a box."}],
+        "prompt": [
+            {"role": "user", "content": "What is $3 + 4$? The last line of your response should be Answer: $Answer."}
+        ],
         "ability": "MATH",
         "reward_model": {"ground_truth": "7", "style": "rule-lighteval/MATH_v2"},
         "extra_info": {"index": "a1"},
@@ -226,7 +228,7 @@ ANSWERS = {
     "aime24": ("24", "25"),
     "aime_1983_2024": ("\\boxed{42}", "\\boxed{41}"),
     "asdiv": ("\\boxed{9}", "\\boxed{8}"),
-    "dapo_math": ("\\boxed{7}", "\\boxed{6}"),
+    "dapo_math": ("Add them.\n\nAnswer: 7", "Add them.\n\nAnswer: 6"),
     "deepscaler": ("\\boxed{4}", "\\boxed{5}"),
     "gsm8k": ("\\boxed{72}", "\\boxed{24}"),
     "hardmath": (
@@ -357,6 +359,13 @@ def test_gretel_text_to_sql_declares_the_stated_solution_tag_contract():
     assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.PASS
 
 
+@pytest.mark.parametrize("name", ["apps", "dapo_math", "eurus2_code", "nemotron_if", "verifiable_code"])
+def test_source_with_a_stated_format_gets_no_second_instruction(name):
+    """The prompt already asks for a fenced program, an "Answer:" line or a checked constraint."""
+    task = converted_task(RECIPES[name], ROWS[name])
+    assert list(task_prompt(task, None, ()).messages) == conversation_messages(task.context.events)
+
+
 def test_eurus2_code_selects_code_rows_and_keeps_every_prompt_message():
     pipeline = RECIPES["eurus2_code"]
     assert pipeline.source.select is not None
@@ -439,13 +448,6 @@ def test_nemotron_task_gives_verifyit_the_ifeval_instructions_without_null_argum
         {"name": "length_constraints:number_paragraphs", "params": {"num_paragraphs": 2}},
         {"name": "keywords:letter_frequency", "params": {"letter": "q", "let_frequency": 3, "let_relation": "at least"}},
     ]
-
-
-def test_nemotron_if_sends_its_prompt_without_a_plain_text_instruction():
-    task = converted_task(RECIPES["nemotron_if"], ROWS["nemotron_if"])
-    assert task_prompt(task, None, ()).messages == tuple(
-        {"role": event.role, "content": event.content} for event in task.context.events
-    )
 
 
 @pytest.mark.parametrize("name", sorted(PREFERENCE_SOURCES))

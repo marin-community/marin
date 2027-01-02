@@ -8,7 +8,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import ChatGeneration, EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.scorers.jee import JeeQuestionType
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -47,6 +47,7 @@ def convert_jee(row: RawRow, context: ConversionContext) -> TaskSpec:
             environment=required_grader_environment(context),
         ),
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:JEEBench")})
 

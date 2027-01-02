@@ -31,7 +31,7 @@ from taskcompendium.importers.fewshot import (
     GenerationTemplate,
     pinned_prompts,
 )
-from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.submission import conversation_messages
@@ -174,6 +174,7 @@ def convert_gpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
         events=(TextMessage(role="user", content=GPQA_PROMPT.format(problem=row.data["Question"], options=options)),),
         package=source_package("gpqa", {"expected": expected}, environment=required_grader_environment(context)),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:GPQADiamond")})
 
@@ -220,6 +221,7 @@ def convert_mmlu(row: RawRow, context: ConversionContext) -> TaskSpec:
             "mmlu_pro", {"expected": row.data["answer"]}, environment=required_grader_environment(context)
         ),
         evidence={**row.data, "prompt_variants": [conversation_messages(events) for events in variants]},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:MMLUPro")})
 

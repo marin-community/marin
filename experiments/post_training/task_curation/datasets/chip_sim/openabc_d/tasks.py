@@ -23,7 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -38,7 +38,7 @@ REPO = records.REPO
 REVISION = records.COMMIT
 SUBSET = "initial-netlists"
 SOURCE_ID = source_identifier(SourceOrigin.NYU_MLDA, DATASET, SUBSET, None)
-VERSION = "2026.12.28.1"
+VERSION = "2027.01.01.1"
 ARCHIVE_SHA256 = "b7a8f6ac87088bb44815859651b5c8c8ac4cb17b1f1f919d462a37da6ae8345e"
 LICENSE_SHA256 = "936efebe3964b573ea207f1aec07aeecd3a7720333fd267d5b883b8e12c7b1af"
 ZENODO_SHA256 = "71621d727c8e6a475dea10b18c6146531b166b79c941364f5caaac03f878de15"
@@ -105,6 +105,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         row,
         events=(TextMessage(role="user", content=prompt),),
         package=package,
+        # The prompt asks for one fenced block, so no instruction is appended.
+        answer_format=StatedFormat(),
     )
 
 

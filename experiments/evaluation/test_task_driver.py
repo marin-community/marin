@@ -30,6 +30,7 @@ from shellbox.machine import Backend
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
+from taskcompendium.models import PlainText
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
@@ -70,7 +71,9 @@ def driver_config():
 
 
 def recovery_task(row, _context):
-    task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False)
+    task = exact_answer_task(
+        row, prompt=row.data["question"], answers=("red",), ignore_case=False, answer_format=PlainText()
+    )
     return task.model_copy(update={"tags": ("eval",)})
 
 

@@ -11,7 +11,7 @@ from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.judge_prompts import facts_parametric_spec
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -34,6 +34,7 @@ def convert_facts_parametric(row: RawRow, _context: ConversionContext) -> TaskSp
         prompt=row.data["query"],
         spec=facts_parametric_spec(row.data["query"], row.data["answer"]),
         evidence={key: row.data[key] for key in ("source_index", "url", "topic")},
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:facts-parametric", "benchmark:facts-parametric")})
 

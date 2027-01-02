@@ -35,7 +35,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -253,7 +253,7 @@ def convert_multichallenge(
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
     prompt = TextMessage(role="user", content=response_instruction(material.instruction))
-    task = conversation_task(row, events=(prompt,), package=package)
+    task = conversation_task(row, events=(prompt,), package=package, answer_format=StatedFormat())
     tags = list(VANILLA_TAGS if material.config == VANILLA_CONFIG else BASE_TAGS)
     if repair is not None:
         tags.append(REPAIRED_TAG)
@@ -290,7 +290,7 @@ def sources() -> list[RlDataSource]:
                 name=PIPELINE_NAMES[CONFIG],
                 source=tasktrove_source(CONFIG),
                 convert=converter(CONFIG),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 grader=GRADER_PACKAGES,

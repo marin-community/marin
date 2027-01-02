@@ -40,7 +40,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import BaseAnswerFormat, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -207,7 +207,13 @@ def statement_contract(prefix: str, formal_statement: str, target: str) -> Contr
 
 
 def proof_task(
-    row: RawRow, context: ConversionContext, contract: Contract, informal: str, evidence: dict[str, Any]
+    row: RawRow,
+    context: ConversionContext,
+    contract: Contract,
+    informal: str,
+    evidence: dict[str, Any],
+    *,
+    answer_format: BaseAnswerFormat,
 ) -> TaskSpec:
     """A conversation task asking for a proof of ``contract``, graded by ``lean_grade.py``."""
     prompt = INSTRUCTIONS.format(
@@ -220,7 +226,13 @@ def proof_task(
         timeout=LEAN_SCORER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )
-    task = conversation_task(row, events=(TextMessage(role="user", content=prompt),), package=package, evidence=evidence)
+    task = conversation_task(
+        row,
+        events=(TextMessage(role="user", content=prompt),),
+        package=package,
+        evidence=evidence,
+        answer_format=answer_format,
+    )
     return task.model_copy(update={"tags": ("lean", "proof", "kernel-replay", f"lean-v{LEAN_VERSION}")})
 
 
@@ -246,7 +258,7 @@ def convert_proofnet_verified(row: RawRow, context: ConversionContext) -> TaskSp
     if isinstance(contract, ImportRejection):
         return contract
     evidence = {key: row.data[key] for key in ("index", "name", "textbook", "informal_proof") if key in row.data}
-    return proof_task(row, context, contract, informal, evidence)
+    return proof_task(row, context, contract, informal, evidence, answer_format=PlainText())
 
 
 def sorry_proof(task: TaskSpec) -> Reply:

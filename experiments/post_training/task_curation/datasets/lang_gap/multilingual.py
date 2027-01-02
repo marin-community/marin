@@ -24,7 +24,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import GraderPackage, grader_config
-from taskcompendium.models import GraderMachine, ScriptGrader, StdoutReward, TextMessage
+from taskcompendium.models import GraderMachine, PlainText, ScriptGrader, StdoutReward, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import (
@@ -213,6 +213,7 @@ def convert_multipl_e(
         row,
         events=(TextMessage(role="user", content=prompt + completion_instruction(target)),),
         package=package,
+        answer_format=PlainText(),
         evidence={
             "native_name": name,
             "native_language": language,
@@ -274,6 +275,7 @@ def convert_mceval(
         row,
         events=(TextMessage(role="user", content=f"{shown.rstrip()}{completion_instruction(target)}"),),
         package=package,
+        answer_format=PlainText(),
         evidence={
             "native_task_id": task_id,
             "entry_point": data.get("entry_point"),

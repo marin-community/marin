@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.harness.shell import task_prompt
 from taskcompendium.grader import grader_config
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
@@ -38,7 +39,7 @@ from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, Impor
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import chat_request, submission_instruction
+from taskcompendium.submission import chat_request, conversation_messages, submission_instruction
 from verifyit.judge_contract import validated_judge_spec
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
@@ -689,14 +690,22 @@ def test_math_cot_appends_the_boxed_instruction_the_comparator_grades(staged):
     "component",
     [
         "ultra_sft_step3200_abstention",
+        "ultra_sft_step3200_calendar_v2",
+        "ultra_sft_step3200_comp_coding",
+        "ultra_sft_step3200_ds2_freeform",
         "ultra_sft_step3200_instruction_following",
+        "ultra_sft_step3200_lean",
+        "ultra_sft_step3200_multichallenge_len40k",
+        "ultra_sft_step3200_rdkit",
         "ultra_sft_step3200_stem_mcqa",
+        "ultra_sft_step3200_structured_outputs_v2",
     ],
 )
 def test_the_component_text_owns_the_answer_contract(component, staged):
-    """The abstention prompt states the \boxed{...} contract; MCQA and IF rows name their own format."""
+    """The rows name their own format, such as a JSON list or a fenced program, so no turn is appended."""
     task = task_for(component, staged)
     assert task.answer_format == StatedFormat()
+    assert list(task_prompt(task, None, ()).messages) == conversation_messages(task.context.events)
 
 
 def test_tool_math_rows_keep_the_python_tool_with_its_agent(staged):

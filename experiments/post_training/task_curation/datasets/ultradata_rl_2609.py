@@ -37,7 +37,7 @@ from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, math_answer_task, source_defect
-from taskcompendium.models import TaskSpec, verifyit_spec
+from taskcompendium.models import PlainText, StatedFormat, TaskSpec, verifyit_spec
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -68,6 +68,7 @@ REDISTRIBUTION_TERMS_QUOTE = (
     "any form.",
 )
 VERSION = "2026.12.26.1"
+MATH_VERSION = "2026.12.29.1"
 RESOLVED_AT = "2026-12-26T12:00:00+00:00"
 
 MATH = "Math"
@@ -175,7 +176,7 @@ def convert_math(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
     if isinstance(pair, ImportRejection):
         return pair
     query, reference = pair
-    task = math_answer_task(row, prompt=query, answer=reference, evidence=_evidence(row))
+    task = math_answer_task(row, prompt=query, answer=reference, evidence=_evidence(row), answer_format=StatedFormat())
     if isinstance(task, ImportRejection):
         return task
     return _tagged(task, MATH, ("math", "short-answer"))
@@ -214,7 +215,9 @@ def convert_knowledge(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     if isinstance(pair, ImportRejection):
         return pair
     query, reference = pair
-    task = answer_task(row, prompt=query, spec=reference_judge(query, reference), evidence=_evidence(row))
+    task = answer_task(
+        row, prompt=query, spec=reference_judge(query, reference), evidence=_evidence(row), answer_format=PlainText()
+    )
     return _tagged(task, KNOWLEDGE, ("knowledge", "stem"))
 
 
@@ -227,6 +230,7 @@ def _source(
     tags: tuple[str, ...],
     rubric: str,
     grading: str,
+    version: str = VERSION,
 ) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         pipeline=process_rows,
@@ -247,7 +251,7 @@ def _source(
             name=f"ultradata-rl-2609-{config.lower()}",
             source=HfSource(REPO, REVISION, files, SourceFormat.JSONL),
             convert=convert,
-            version=VERSION,
+            version=version,
             intended_use=IntendedUse.TRAIN,
             rubric=rubric,
             controls=CONTROLS,
@@ -265,6 +269,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             tags=("math",),
             rubric=MATH_RUBRIC,
             grading=MATH_GRADING,
+            version=MATH_VERSION,
         ),
         _source(
             config=KNOWLEDGE,

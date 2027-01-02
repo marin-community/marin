@@ -8,7 +8,7 @@ import re
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import mcq_task, source_defect, unsupported
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from verifyit.modes.extract import extract_boxed
@@ -59,7 +59,7 @@ def convert_gpqa(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
     expected = next(_letter(index) for index, (original, _) in enumerate(ordered) if original == 0)
     options = "\n".join(f"{_letter(index)}. {text}" for index, (_, text) in enumerate(ordered))
     prompt = f"{question.strip()}\n\n{options}\n\nChoose one option letter from A through D."
-    return mcq_task(row, prompt=prompt, answer=expected, options=len(texts))
+    return mcq_task(row, prompt=prompt, answer=expected, options=len(texts), answer_format=PlainText())
 
 
 def convert_openscience(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -78,6 +78,7 @@ def convert_openscience(row: RawRow, _context: ConversionContext) -> TaskSpec | 
         answer=expected,
         options=len(labels),
         evidence={"output": response},
+        answer_format=PlainText(),
     )
 
 

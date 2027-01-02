@@ -13,7 +13,7 @@ from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.judge_prompts import EQUIVALENCE_JUDGE_TEMPLATE
 from taskcompendium.importers.evalchemy.scorers.olympiad import reference_answers
 from taskcompendium.importers.fewshot import Document, FewshotPolicy, FewshotSampling, GenerationTemplate, pinned_prompts
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
@@ -73,6 +73,7 @@ def boxed_math_task(
             "boxed_math", {"expected": str(answer)}, environment=required_grader_environment(context)
         ),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{benchmark}")})
 
@@ -85,6 +86,7 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
             "amc", {"expected": str(row.data["answer"])}, environment=required_grader_environment(context)
         ),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:AMC23")})
 
@@ -137,6 +139,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             timeout=60 + judge.transport_budget if judge is not None else 60,
         ),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     benchmark = "OlympiadBench" if judged else "OlympiadBenchDeterministic"
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{benchmark}")})

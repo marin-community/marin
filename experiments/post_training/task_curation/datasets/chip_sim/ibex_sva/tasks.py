@@ -23,7 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -37,7 +37,7 @@ REPO = records.REPO
 REVISION = records.COMMIT
 SUBSET = "secded-sva"
 SOURCE_ID = source_identifier(SourceOrigin.LOWRISC, DATASET, SUBSET, None)
-VERSION = "2026.12.28.1"
+VERSION = "2027.01.01.1"
 ARCHIVE_SHA256 = "d0ad819af3fb63241f0cfa101eb189edb69caf895c620ca2c0e3ce2851466483"
 LICENSE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 FILENAME = f"ibex-{REVISION}.tar.gz"
@@ -95,6 +95,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         row,
         events=(TextMessage(role="user", content=prompt),),
         package=package,
+        # The prompt asks for one fenced block, so no instruction is appended.
+        answer_format=StatedFormat(),
     )
 
 

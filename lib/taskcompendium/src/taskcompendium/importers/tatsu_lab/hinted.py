@@ -47,6 +47,7 @@ from taskcompendium.importers.fewshot import Document, parquet_documents
 from taskcompendium.models import (
     FileReward,
     GraderMachine,
+    PlainText,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
@@ -221,6 +222,7 @@ def convert_hinted(row: RawRow, *, package: GraderPackage, benchmark: str) -> Ta
         events=(TextMessage(role="user", content=row.data["prompt"]),),
         package=package,
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(
         update={"tags": ("eval", "source:hinted-scaling-laws", f"benchmark:{benchmark}", "checkpoint")}

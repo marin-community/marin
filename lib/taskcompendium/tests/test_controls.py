@@ -40,6 +40,7 @@ from taskcompendium.models import (
     ExitCodeReward,
     GraderMachine,
     NoGrader,
+    PlainText,
     ResourceGroups,
     ScriptGrader,
     Source,
@@ -120,10 +121,16 @@ def checks(task: TaskSpec, controls: Controls, machines: ShellboxContext | None 
 
 def in_process_task(kind: str) -> TaskSpec:
     if kind == "numeric":
-        task = numeric_answer_task(ROW, prompt="What is 3 + 4?", answer="7", tolerance_abs=0, tolerance_rel=0)
+        task = numeric_answer_task(
+            ROW, prompt="What is 3 + 4?", answer="7", tolerance_abs=0, tolerance_rel=0, answer_format=PlainText()
+        )
     else:
         task = json_schema_task(
-            ROW, prompt="Return a JSON object.", schema=json.dumps({"type": "object"}), schema_format=SchemaFormat.JSON
+            ROW,
+            prompt="Return a JSON object.",
+            schema=json.dumps({"type": "object"}),
+            schema_format=SchemaFormat.JSON,
+            answer_format=PlainText(),
         )
     assert isinstance(task, TaskSpec)
     return task

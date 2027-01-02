@@ -45,7 +45,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import EVIDENCE_PATH, source_defect, unsupported
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import StatedFormat, TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
@@ -333,7 +333,14 @@ def convert_numina(row: RawRow, context: ConversionContext) -> TaskSpec | Import
     if flag in REJECTED_FLAGS:
         return source_defect(f"judged_{flag}", REJECTED_FLAGS[flag])
     evidence = {key: data[key] for key in ("uuid", "source", "problem_type", "question_type", "exam") if key in data}
-    task = proof_task(row, context, contract, data["problem"], {**evidence, "proof": data["formal_ground_truth"]})
+    task = proof_task(
+        row,
+        context,
+        contract,
+        data["problem"],
+        {**evidence, "proof": data["formal_ground_truth"]},
+        answer_format=StatedFormat(),
+    )
     if row_key not in checks.fixed_reply:
         raise ValueError(f"numina_replies.json has no outcome for {row_key}; rerun check_statements.py")
     labels = {FIXED_REPLY_LABEL: checks.fixed_reply[row_key].value}
@@ -385,7 +392,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_human_proof_row,
                 ),
                 convert=convert_numina,
-                version="8",
+                version="9",
                 intended_use=IntendedUse.TRAIN,
                 controls=NUMINA_CONTROLS,
                 inputs={**{name: prime_list_source(name) for name in PRIME_LISTS}, "replies": replies_source()},

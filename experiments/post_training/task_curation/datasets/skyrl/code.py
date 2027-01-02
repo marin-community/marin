@@ -108,7 +108,7 @@ def scored_task(
     grade: tuple[TaskResource, ...],
     config: Mapping[str, Any],
     evidence: Mapping[str, Any],
-    answer_format: BaseAnswerFormat | None = None,
+    answer_format: BaseAnswerFormat,
 ) -> TaskSpec:
     """A conversation task whose reply the ``grade`` script scores with its vendored scorer."""
     package = script_package(
@@ -169,6 +169,7 @@ def convert_apps(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRe
         evidence={
             key: row.data[key] for key in ("solutions", "difficulty", "url", "id", "problem_id") if key in row.data
         },
+        answer_format=StatedFormat(),
     )
 
 
@@ -210,6 +211,7 @@ def _lcb_task(
         grade=LCB_GRADE,
         config={"test_cases": cases, "reference_reply": reference},
         evidence=evidence,
+        answer_format=StatedFormat(),
     )
 
 
@@ -340,7 +342,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "codeparrot/apps", "21e74ddf8de1a21436da12e3e653065c5213e9d1", ("train.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert_apps,
-                version="4",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=APPS_RUBRIC,
                 controls=CONTROLS,
@@ -369,7 +371,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_code_row,
                 ),
                 convert=convert_eurus2_code,
-                version="5",
+                version="6",
                 intended_use=IntendedUse.TRAIN,
                 rubric=EURUS2_CODE_RUBRIC,
                 controls=CONTROLS,
@@ -397,7 +399,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_verifiable_code,
-                version="4",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=VERIFIABLE_CODE_RUBRIC,
                 controls=CONTROLS,

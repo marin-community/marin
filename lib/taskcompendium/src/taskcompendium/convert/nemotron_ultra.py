@@ -30,10 +30,8 @@ from taskcompendium.models import (
     ConversationInput,
     ConversationToolCall,
     EnvironmentRequirements,
-    FinalAction,
     FunctionDefinition,
     GraderMachine,
-    PlainText,
     ReasoningMarkupPolicy,
     ResourceGroups,
     TaskSpec,
@@ -218,17 +216,15 @@ def blend_task(
     answer_type: AnswerType = AnswerType.TEXT,
     changes: tuple[NormalizationChange, ...] = (),
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
-    answer_format: AnswerFormat | None = None,
+    *,
+    answer_format: AnswerFormat,
 ) -> NormalizedTask:
     """A conversation task that ``package`` grades in its own machine.
 
     The request's tools stay advertised as final actions; the agent never executes them.
-    ``changes`` are edits made to the row before decoding. ``answer_format`` replaces the
-    default plain-text format for text answers; a native-action task always declares
-    ``FinalAction`` so its reply stays the action itself.
+    ``changes`` are edits made to the row before decoding. Pass ``FinalAction`` as the
+    ``answer_format`` of a native-action task, so its reply stays the action itself.
     """
-    if answer_type == AnswerType.NATIVE_ACTION:
-        answer_format = FinalAction()
     return NormalizedTask(
         TaskSpec(
             id=row.id,
@@ -237,7 +233,7 @@ def blend_task(
             environment_requirements=EnvironmentRequirements(),
             final_tools=request.tools,
             answer_type=answer_type,
-            answer_format=answer_format if answer_format is not None else PlainText(),
+            answer_format=answer_format,
             grader=package.grader,
             reasoning_markup=reasoning_markup,
             resources=ResourceGroups(verifier=package.resources),
@@ -257,14 +253,13 @@ def contract_task(
     spec: Spec,
     environment: EnvironmentRequirements | None,
     *,
-    answer_format: AnswerFormat | None = None,
+    answer_format: AnswerFormat,
 ) -> NormalizedTask | ImportRejection:
     """A blend task whose request's grading contract is staged as its verifyit ``tests/`` input.
 
     The spec's ``contract`` default names :data:`CONTRACT_FILENAME`; converters that stage
     additional files or edit the row before decoding call ``text_request`` and
-    ``blend_task`` themselves. ``answer_format`` replaces the default plain-text format for
-    rows whose own text states their answer contract.
+    ``blend_task`` themselves.
     """
     if isinstance(request, ImportRejection):
         return request

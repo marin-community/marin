@@ -5,7 +5,7 @@
 
 from taskcompendium.convert.answers import answer_task
 from taskcompendium.importers.evalchemy.judge_prompts import financebench_spec
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
@@ -21,5 +21,6 @@ def convert_finance(row: RawRow, _context: ConversionContext) -> TaskSpec:
         prompt=FINANCE_PROMPT.format_map(row.data),
         spec=financebench_spec(row.data["question"], str(row.data["answer"])),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:FinanceBench")})

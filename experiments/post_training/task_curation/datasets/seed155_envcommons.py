@@ -35,6 +35,7 @@ from taskcompendium.models import (
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
+    StatedFormat,
     TaskSpec,
     TextMessage,
 )
@@ -79,6 +80,8 @@ TDC_INPUT = "tdc"
 ADME_TRAIN_SHA256 = "c8cc17f36fe94cc7e2c144c709de8a9732f698b3e3b6a466733114737ea09dce"
 BIO_TRAIN_SHA256 = "6df50c6e8bbb59a5fd5d520536b7563c66ab67ea31ce41609e161372354cf415"
 VERSION = "2026.12.25.1"
+BOXED_VERSION = "2026.12.29.1"
+"""The recipe version of the ADME and bioactivity tasks, whose prompts ask for a boxed answer."""
 RESOLVED_AT = "2026-12-25T12:00:00+00:00"
 ENIGMA_GRADE_SCRIPT = Path(__file__).with_name("enigma_decrypt_grade.py")
 ENIGMA_WORKSPACE = "/workspace"
@@ -179,6 +182,7 @@ def convert_adme(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportR
             "property_units": row.data.get("property_units"),
             "answer": answer,
         },
+        answer_format=StatedFormat(),
     )
     return task.model_copy(update={"tags": ("rlvr", "single-turn", "chemistry", "adme")})
 
@@ -200,6 +204,7 @@ def convert_bioactive(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
         prompt=prompt,
         spec=NumericSpec(str(answer), tolerance_abs=0.0, tolerance_rel=0.0),
         evidence={"task_id": task_id, "smiles": row.data.get("smiles"), "answer": answer},
+        answer_format=StatedFormat(),
     )
     return task.model_copy(update={"tags": ("rlvr", "single-turn", "bioactivity")})
 
@@ -463,7 +468,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     read=_read_tdc_tasks("adme_train.json"),
                 ),
                 convert=convert_adme,
-                version=VERSION,
+                version=BOXED_VERSION,
                 intended_use=IntendedUse.TRAIN,
                 inputs={TDC_INPUT: HfSource(TDC_REPO, TDC_REVISION, ("adme_train.json",), SourceFormat.GENERATED)},
             ),
@@ -506,7 +511,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     read=_read_tdc_tasks("bio_train.json"),
                 ),
                 convert=convert_bioactive,
-                version=VERSION,
+                version=BOXED_VERSION,
                 intended_use=IntendedUse.TRAIN,
                 inputs={TDC_INPUT: HfSource(TDC_REPO, TDC_REVISION, ("bio_train.json",), SourceFormat.GENERATED)},
             ),

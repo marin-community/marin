@@ -17,7 +17,7 @@ from taskcompendium.chat import chat_conversation
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import GraderPackage
-from taskcompendium.models import ConversationEvent, ConversationInput, NoGrader, TaskSpec, TextMessage
+from taskcompendium.models import ConversationEvent, ConversationInput, NoGrader, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 NO_REWARD_MODEL = "Preference labels rank source candidates; scoring a new reply needs a reward model"
@@ -30,7 +30,7 @@ def _preference_task(
     evidence: Mapping[str, Any] | None = None,
 ) -> TaskSpec:
     package = GraderPackage(NoGrader(reason=NO_REWARD_MODEL, contract=contract))
-    return conversation_task(row, events=events, package=package, evidence=evidence)
+    return conversation_task(row, events=events, package=package, evidence=evidence, answer_format=PlainText())
 
 
 def pairwise_preference_task(

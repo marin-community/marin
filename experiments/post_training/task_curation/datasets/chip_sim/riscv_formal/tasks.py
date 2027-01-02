@@ -23,7 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -37,7 +37,7 @@ REPO = records.REPO
 REVISION = records.COMMIT
 SUBSET = "rv32i"
 SOURCE_ID = source_identifier(SourceOrigin.YOSYSHQ, DATASET, SUBSET, None)
-VERSION = "2026.12.28.1"
+VERSION = "2027.01.01.1"
 ARCHIVE_SHA256 = "0e357116da2aaa0b57e6dab6fd9ff7612e04d4fdc37372754f72ec963b01e000"
 LICENSE_SHA256 = "160a23f24db86cdf54ec3792e6efb8db6ea14fed745185f3e753bf62941bb444"
 FILENAME = f"riscv-formal-{REVISION}.tar.gz"
@@ -95,6 +95,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         row,
         events=(TextMessage(role="user", content=prompt),),
         package=package,
+        # The prompt asks for one fenced block, so no instruction is appended.
+        answer_format=StatedFormat(),
     )
 
 

@@ -14,7 +14,7 @@ from taskcompendium.convert.code import CODE_GRADER_MEMORY_MB
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import grader_config
-from taskcompendium.models import TextMessage
+from taskcompendium.models import StatedFormat, TextMessage
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import (
@@ -40,7 +40,7 @@ REVISION = "215604aeed660029df7de2fea5a4d7b6ed476a08"
 TRAIN_FILES = ("LeetCodeDataset-train.jsonl",)
 UPSTREAM_DATASET = "LeetCodeDataset"
 SOURCE_ID = source_identifier(SourceOrigin.NEWFACADE, UPSTREAM_DATASET, None, None)
-VERSION = "leetcode-harness-grader-v6"
+VERSION = "leetcode-harness-grader-v7"
 GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 """The source's own eval environment provides sortedcontainers; the grader pins it hash-locked."""
 GRADER_TIMEOUT = 330.0
@@ -104,7 +104,7 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
         answer_path=DEFAULT_OUTPUT,
     )
     events = (TextMessage(role="user", content=native["query"] + COMPLETION_INSTRUCTION),)
-    task = conversation_task(row, events=events, package=package).model_copy(
+    task = conversation_task(row, events=events, package=package, answer_format=StatedFormat()).model_copy(
         update={
             "tags": ("train", "code", "test-runner", "leetcode"),
             "labels": {"source_id": SOURCE_ID, "native_task_id": native["task_id"], "difficulty": native["difficulty"]},

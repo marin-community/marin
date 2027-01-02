@@ -527,6 +527,7 @@ def _symbolic_nondimensionalization_task(row: RawRow, question: str, shipped: st
         answer=boxed.removeprefix(r"\epsilon="),
         evidence=_evidence_fields(row, ("question", *SOLUTION_FIELDS)),
         positive_symbols=HARDMATH_SYMBOLIC_COEFFICIENTS,
+        answer_format=PlainText(),
     )
 
 

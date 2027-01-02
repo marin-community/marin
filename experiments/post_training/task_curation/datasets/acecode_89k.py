@@ -11,7 +11,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TextMessage
+from taskcompendium.models import StatedFormat, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizationChange, NormalizedTask, RawRow
 from verifyit.spec import DEFAULT_OUTPUT
@@ -27,7 +27,7 @@ SHARD_COUNT = 11
 FILES = tuple(f"data/train-{index:05d}-of-{SHARD_COUNT:05d}.parquet" for index in range(SHARD_COUNT))
 REVISION = "13216309a9f6cb40b60cb1a9750071efeac414ad"
 SOURCE_ID = source_identifier(SourceOrigin.TIGER_LAB, DATASET, None, None)
-VERSION = "acecode-assert-grader-v4"
+VERSION = "acecode-assert-grader-v5"
 GRADER_IMAGE = (
     "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 )
@@ -87,7 +87,7 @@ def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask |
         answer_path=DEFAULT_OUTPUT,
     )
     events = (TextMessage(role="user", content=native["question"] + COMPLETION_INSTRUCTION),)
-    task = conversation_task(row, events=events, package=package).model_copy(
+    task = conversation_task(row, events=events, package=package, answer_format=StatedFormat()).model_copy(
         update={
             "tags": ("train", "code", "test-runner", "acecode"),
             "labels": {"source_id": SOURCE_ID, "native_source": native["source"], "native_id": native["id"]},

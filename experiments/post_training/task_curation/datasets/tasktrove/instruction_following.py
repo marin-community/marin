@@ -18,7 +18,7 @@ from jsonschema.validators import validator_for
 from taskcompendium.convert.answers import answer_task, ifeval_task, json_schema_task, source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.json_schema import required_object_conflicts
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import StatedFormat, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.grade import InvalidTask
@@ -259,6 +259,7 @@ def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | N
         prompt=instruction.replace(*JSON_DELIVERY),
         schema=json.dumps(schema),
         schema_format=SchemaFormat.JSON,
+        answer_format=StatedFormat(),
     )
     if isinstance(task, ImportRejection):
         return task
@@ -295,7 +296,8 @@ def convert_citation(row: RawRow, _context: ConversionContext) -> TaskSpec | Nor
         validate_citation(spec)
     except InvalidTask as error:
         return source_defect(INVALID_VERIFIER_DATA, str(error))
-    task = answer_task(row, prompt=prompt.strip(), spec=spec)
+    # The prompt names the citation markers, so no instruction is appended.
+    task = answer_task(row, prompt=prompt.strip(), spec=spec, answer_format=StatedFormat())
     task = task.model_copy(update={"tags": ("instruction-following", "citation", "nemotron")})
     return rewritten_task(task, original=instruction, reason=CITATION_REWRITE_REASON)
 
@@ -346,7 +348,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-structured",
                 source=tasktrove_source(STRUCTURED_CONFIG),
                 convert=TaskTroveConverter(STRUCTURED_CONFIG, convert_structured),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_RUBRIC,
                 controls=Controls(),
@@ -375,7 +377,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-citation",
                 source=tasktrove_source(CITATION_CONFIG),
                 convert=TaskTroveConverter(CITATION_CONFIG, convert_citation),
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=CITATION_RUBRIC,
                 controls=Controls(),

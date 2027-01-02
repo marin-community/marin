@@ -97,14 +97,14 @@ def conversation_task(
     *,
     events: Sequence[ConversationEvent],
     package: GraderPackage,
+    answer_format: BaseAnswerFormat,
     evidence: Mapping[str, Any] | None = None,
-    answer_format: BaseAnswerFormat | None = None,
 ) -> TaskSpec:
-    """A task whose plain-text reply to ``events`` the packaged grader scores.
+    """A task whose text reply to ``events`` the packaged grader scores.
 
     ``evidence`` is source material kept beside the grader for review, never shown to the solver.
-    ``answer_format`` defaults to ``PlainText``; a source whose own text states the answer contract
-    passes ``StatedFormat`` so the runtime appends no competing instruction.
+    ``PlainText`` appends an instruction to the conversation; a source whose own text states the
+    answer contract passes ``StatedFormat``, which appends none.
     """
     verifier = (*package.resources, *((evidence_resource(evidence),) if evidence else ()))
     return TaskSpec(
@@ -114,6 +114,6 @@ def conversation_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=verifier),
         answer_type=AnswerType.TEXT,
-        answer_format=answer_format or PlainText(),
+        answer_format=answer_format,
         grader=package.grader,
     )

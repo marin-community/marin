@@ -301,11 +301,11 @@ def _scored(
     files: tuple[TaskResource, ...],
     context: ConversionContext,
     *,
+    answer_format: BaseAnswerFormat,
     answer_type: AnswerType = AnswerType.TEXT,
     timeout: float = SCORER_TIMEOUT,
     env: Mapping[str, str] | None = None,
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
-    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     package = script_package(
         files,
@@ -323,8 +323,9 @@ def _text_scored(
     context: ConversionContext,
     agents: tuple[str, ...],
     files: tuple[TaskResource, ...],
+    *,
+    answer_format: BaseAnswerFormat,
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
-    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask | ImportRejection:
     request = text_request(row.data, agents)
     if isinstance(request, ImportRejection):
@@ -333,19 +334,28 @@ def _text_scored(
 
 
 def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """NeMo Gym scores a calendar reply with malformed reasoning markup as 0."""
+    """NeMo Gym scores a calendar reply with malformed reasoning markup as 0.
+
+    The system prompt asks for the calendar as a JSON list, so no instruction is appended.
+    """
     return _text_scored(
-        row, context, ("calendar_simple_agent",), CALENDAR_GRADE, reasoning_markup=ReasoningMarkupPolicy.REJECT
+        row,
+        context,
+        ("calendar_simple_agent",),
+        CALENDAR_GRADE,
+        answer_format=StatedFormat(),
+        reasoning_markup=ReasoningMarkupPolicy.REJECT,
     )
 
 
 def convert_format(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+    """Each prompt states the citation marker or layout its verifier checks, so no instruction is appended."""
     verifier = row.data.get("verifier")
     kind = verifier.get("type") if isinstance(verifier, dict) else None
     if kind not in FORMAT_VERIFIER_TYPES:
         return unsupported("unsupported_format_verifier", str(kind))
     agents = ("citation_format_simple_agent", "freeform_formatting_simple_agent")
-    return _text_scored(row, context, agents, FORMAT_GRADE)
+    return _text_scored(row, context, agents, FORMAT_GRADE, answer_format=StatedFormat())
 
 
 def convert_instruction_following(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -549,9 +559,7 @@ def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> Normalized
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
-    normalized = _scored(row, request, REASONING_GYM_GRADE, context)
-    task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
-    return replace(normalized, task=task)
+    return _scored(row, request, REASONING_GYM_GRADE, context, answer_format=reasoning_gym_answer_format(dataset))
 
 
 ABSENT_CONTEXT_REFERENCE = re.compile(
@@ -655,7 +663,8 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
     )
-    normalized = blend_task(row, request, package)
+    # The criteria check formatting the conversation asks for, so no instruction is appended.
+    normalized = blend_task(row, request, package, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("judge", "multichallenge")})
     return NormalizedTask(task, normalized.changes)
 
@@ -689,7 +698,7 @@ def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask
         empty_output=EmptyOutputPolicy.GRADE,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
-    normalized = blend_task(row, request, package)
+    normalized = blend_task(row, request, package, answer_format=PlainText())
     task = normalized.task.model_copy(update={"tags": ("judge", "jailbreak", str(policy))})
     return NormalizedTask(task, normalized.changes)
 
@@ -748,7 +757,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         request_timeout=JUDGE_REQUEST_TIMEOUT,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
-    normalized = blend_task(row, request, package, changes=tuple(changes))
+    normalized = blend_task(row, request, package, changes=tuple(changes), answer_format=PlainText())
     task = normalized.task.model_copy(update={"tags": ("judge", "preference", "genrm-absolute")})
     return NormalizedTask(task, normalized.changes)
 
@@ -769,7 +778,8 @@ def convert_lean(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
         timeout=LEAN_SCORER_TIMEOUT,
         answer_path=DEFAULT_OUTPUT,
     )
-    normalized = blend_task(row, request, package)
+    # The prompt asks for a single Lean code block, so no instruction is appended.
+    normalized = blend_task(row, request, package, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("lean", "proof", "compiler")})
     return NormalizedTask(task, normalized.changes)
 
@@ -777,7 +787,8 @@ def convert_lean(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
 def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Score the last fenced program against the row's hidden unit tests, one thread per test.
 
-    NeMo Gym scores a reply with malformed reasoning markup as 0.
+    NeMo Gym scores a reply with malformed reasoning markup as 0. The prompt asks for a fenced
+    code block, so no instruction is appended.
     """
     if defect := INVALID_CODE_ROWS.get(str(row.data.get("uuid"))):
         return source_defect("missing_constructive_problem_judge", defect)
@@ -793,6 +804,7 @@ def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
         request,
         CODE_GRADE,
         context,
+        answer_format=StatedFormat(),
         timeout=CODE_SCORER_TIMEOUT,
         env=THREAD_ENVIRONMENT,
         reasoning_markup=ReasoningMarkupPolicy.REJECT,
@@ -847,12 +859,19 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
         )
     if changes:
         request = replace(request, changes=changes + request.changes)
-    answer_type = AnswerType.NATIVE_ACTION if mode == "tool_call" else AnswerType.TEXT
-    return _scored(row, request, STRUCTURED_OUTPUT_GRADE, context, answer_type=answer_type)
+    if mode == "tool_call":
+        answer_type, answer_format = AnswerType.NATIVE_ACTION, FinalAction()
+    else:
+        # The prompt names the document format and its schema, so no instruction is appended.
+        answer_type, answer_format = AnswerType.TEXT, StatedFormat()
+    return _scored(row, request, STRUCTURED_OUTPUT_GRADE, context, answer_type=answer_type, answer_format=answer_format)
 
 
 def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Compare the rounded wrapped answer with the stored molecular property target."""
+    """Compare the rounded wrapped answer with the stored molecular property target.
+
+    The prompt names the wrapper, a box or double parentheses, so no instruction is appended.
+    """
     request = agent_request(row.data, ("rdkit_chemistry_agent",))
     if isinstance(request, ImportRejection):
         return request
@@ -860,7 +879,7 @@ def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         return unsupported("unsupported_chemistry_property", str(row.data["property_type"]))
     if not math.isfinite(float(row.data["expected_answer"])):
         return source_defect("nonfinite_chemistry_target", "The rounded comparator requires a finite target")
-    return _scored(row, request, RDKIT_GRADE, context)
+    return _scored(row, request, RDKIT_GRADE, context, answer_format=StatedFormat())
 
 
 def _semantic_tool_action(
@@ -897,12 +916,11 @@ def _semantic_tool_action(
     # private grader state: semantic grading does not use it, and duplicate public tasks
     # with different legacy targets would otherwise look like conflicting references.
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
-    answer_type = AnswerType.NATIVE_ACTION if request.tools else AnswerType.TEXT
-    normalized = blend_task(row, request, package, answer_type)
-    update: dict[str, Any] = {"tags": ("judge", "tool-use")}
     if request.tools:
-        update["answer_format"] = FinalAction(max_calls=1)
-    task = normalized.task.model_copy(update=update)
+        normalized = blend_task(row, request, package, AnswerType.NATIVE_ACTION, answer_format=FinalAction(max_calls=1))
+    else:
+        normalized = blend_task(row, request, package, answer_format=PlainText())
+    task = normalized.task.model_copy(update={"tags": ("judge", "tool-use")})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -931,9 +949,13 @@ def _agent_task(
     providers: dict[str, ProviderRequirement],
     package: GraderPackage,
     changes: tuple[NormalizationChange, ...] = (),
-    answer_format: BaseAnswerFormat | None = None,
+    *,
+    answer_format: BaseAnswerFormat,
 ) -> NormalizedTask:
-    """Keep the conversation, with the tools and initial state the NeMo Gym agent serves."""
+    """Keep the conversation, with the tools and initial state the NeMo Gym agent serves.
+
+    ``answer_format`` applies to text answers; a recorded function call declares ``FinalAction``.
+    """
     expected_action = request.contract.get("expected_action", {})
     answers_with_call = isinstance(expected_action, dict) and expected_action.get("type") == "function_call"
     action = answers_with_call and bool(request.tools)
@@ -947,7 +969,7 @@ def _agent_task(
         final_tools=request.tools,
         interaction_tools=request.tools,
         answer_type=AnswerType.NATIVE_ACTION if action else AnswerType.TEXT,
-        answer_format=FinalAction() if action else (answer_format if answer_format is not None else PlainText()),
+        answer_format=FinalAction() if action else answer_format,
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
         labels={SUBSET_LABEL: blend_component(request.contract)},
@@ -966,7 +988,7 @@ def _ungraded(
         reason=f"The NeMo Gym agent {request.agent} at revision {VERIFIER_REVISION} has no runnable grader here",
         contract=_source_contract(request),
     )
-    return _agent_task(row, request, providers, GraderPackage(grader), changes)
+    return _agent_task(row, request, providers, GraderPackage(grader), changes, answer_format=PlainText())
 
 
 def convert_ungraded(row: RawRow, _context: ConversionContext) -> NormalizedTask | ImportRejection:

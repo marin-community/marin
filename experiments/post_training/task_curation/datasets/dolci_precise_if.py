@@ -17,7 +17,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET_NAME = "Dolci-Think-SFT-Clean-v2"
 REPO = f"allenai/{DATASET_NAME}"
 REVISION = "b83abf4073b66569ba788ba25f4a092f9ad2a116"
-VERSION = "dolci-precise-if-together-glm-2026.12.12.1"
+VERSION = "dolci-precise-if-together-glm-2026.12.29.1"
 NATIVE_SUBSET = "Dolci Think Precise IF"
 ORIGINAL_JUDGE_MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
@@ -117,6 +117,7 @@ def convert_precise_if(row: RawRow, _context: ConversionContext) -> TaskSpec | I
         events=events,
         package=package,
         evidence={"source_row": native, "judge_substitution": substitution},
+        answer_format=StatedFormat(),
     )
     return task.model_copy(
         update={

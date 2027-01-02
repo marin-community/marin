@@ -65,7 +65,7 @@ from typing import Any
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import GraderPackage
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
@@ -83,7 +83,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET = "pdbthink-rl"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "7724388831f4fdeaa8b1f77a626c2ea6dfc1fd74"
-VERSION = "2026.12.22.1"
+VERSION = "2026.12.29.1"
 FAMILIES = (
     "G01",
     "G02",
@@ -190,6 +190,7 @@ def convert(
             TextMessage(role="user", content=prompt["user_prompt"]),
         ),
         package=GraderPackage(grader, (*resources.verifier, STATUS_ADAPTER, solution)),
+        answer_format=StatedFormat(),
     )
     return task.model_copy(
         update={

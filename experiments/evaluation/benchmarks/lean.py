@@ -59,7 +59,7 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -192,7 +192,7 @@ def convert_minif2f(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
         return contract
     competition = MINIF2F_COMPETITION.match(contract.target)
     evidence = {"name": contract.target, "competition": competition.group(1) if competition else "other"}
-    task = proof_task(row, context, contract, row.data.get("informal") or "", evidence)
+    task = proof_task(row, context, contract, row.data.get("informal") or "", evidence, answer_format=PlainText())
     return task.model_copy(update={"tags": ("eval", "benchmark:miniF2F", *task.tags)})
 
 
@@ -266,7 +266,7 @@ def convert_putnam(row: RawRow, context: ConversionContext) -> TaskSpec | Import
     informal = docstring["informal"].strip() if docstring else ""
     setting = "answer given" if PUTNAMBENCH_ANSWER_SLOT.search(text) else "proof only"
     evidence = {"name": contract.target, "setting": setting}
-    task = proof_task(row, context, contract, informal, evidence)
+    task = proof_task(row, context, contract, informal, evidence, answer_format=PlainText())
     return task.model_copy(update={"tags": ("eval", "benchmark:PutnamBench", *task.tags)})
 
 
@@ -293,7 +293,7 @@ def convert_imo_bench(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
     if isinstance(contract, ImportRejection):
         return contract
     evidence = {"name": contract.target, **{key: row.data.get(column) for key, column in IMO_BENCH_EVIDENCE.items()}}
-    task = proof_task(row, context, contract, row.data.get("Problem") or "", evidence)
+    task = proof_task(row, context, contract, row.data.get("Problem") or "", evidence, answer_format=PlainText())
     return task.model_copy(update={"tags": ("eval", "benchmark:IMO-LeanProofBench", *task.tags)})
 
 

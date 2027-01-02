@@ -9,6 +9,7 @@ import pytest
 from taskcompendium.convert.answers import ImportRejection
 from taskcompendium.models import EnvironmentRequirements, TextMessage, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.models import ImportFailureKind, NormalizedTask
+from taskcompendium.submission import render_instruction
 from verifyit.candidate import grade_candidate
 from verifyit.spec import CitationSpec
 
@@ -67,6 +68,7 @@ def test_the_converted_task_keeps_the_question_and_drops_the_answer_file_wrapper
     assert len(events) == 1
     assert isinstance(events[0], TextMessage)
     assert events[0].content == BODY
+    assert render_instruction(result.task) == f"User:\n{BODY}\n"
     assert "/app/answer.txt" not in events[0].content
     assert result.changes[0].original.startswith(WRAPPER)
 

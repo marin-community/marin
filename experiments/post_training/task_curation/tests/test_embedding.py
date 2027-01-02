@@ -16,7 +16,7 @@ from click.testing import CliRunner
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep, run
 from taskcompendium.convert.answers import numeric_answer_task
-from taskcompendium.models import Source
+from taskcompendium.models import PlainText, Source
 from taskcompendium.pipeline.curriculum import embedding
 from taskcompendium.pipeline.curriculum.embedding import text_record
 from taskcompendium.pipeline.curriculum.models import EmbeddingSpec
@@ -169,6 +169,7 @@ def test_curriculum_edit_reuses_task_artifacts_and_embeds_only_changed_anchor(tm
             answer="5",
             tolerance_abs=0,
             tolerance_rel=0,
+            answer_format=PlainText(),
         )
         tasks.append({"task_id": identifier, "task_json": task.model_dump_json()})
     pq.write_table(pa.Table.from_pylist(tasks), curated / "final/tasks.parquet")
@@ -322,6 +323,7 @@ def test_publication_drops_unmeasured_inventory_sources_without_placement(tmp_pa
         answer="5",
         tolerance_abs=0,
         tolerance_rel=0,
+        answer_format=PlainText(),
     )
     pq.write_table(
         pa.Table.from_pylist([{"task_id": "a", "task_json": task.model_dump_json()}]), curated / "final/tasks.parquet"

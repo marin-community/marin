@@ -41,7 +41,7 @@ from taskcompendium.importers.fewshot import (
     sample_indices,
 )
 from taskcompendium.importers.fewshot import compile_choice_documents as compile_choices
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -205,6 +205,7 @@ def convert_choice_document(row: RawRow, _context: ConversionContext, *, benchma
             ignore_whitespace=False,
         ),
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(
         update={
@@ -253,6 +254,7 @@ def convert_continuation_document(row: RawRow, _context: ConversionContext) -> T
             ignore_whitespace=False,
         ),
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:lambada_openai")})
 
@@ -342,6 +344,7 @@ def convert_generation_document(row: RawRow, context: ConversionContext, *, benc
             environment=required_grader_environment(context),
         ),
         evidence=row.data,
+        answer_format=PlainText(),
     )
     return task.model_copy(
         update={

@@ -23,7 +23,7 @@ from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, Lic
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import TaskSpec, VerifyitGrader
+from taskcompendium.models import PlainText, TaskSpec, VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from verifyit.spec import JudgeSpec
@@ -113,7 +113,9 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
     if not isinstance(problem, str) or not problem.strip():
         return source_defect("missing_problem", "The pinned row has no nonempty problem statement")
     prompt = math_proof_prompt_from_problem(problem.strip())
-    task = answer_task(row, prompt=prompt, spec=math_proof_judge(prompt), evidence={"source_row": native})
+    task = answer_task(
+        row, prompt=prompt, spec=math_proof_judge(prompt), evidence={"source_row": native}, answer_format=PlainText()
+    )
     return task.model_copy(
         update={
             "tags": ("train", "math", "proof", "judge", "checklist"),

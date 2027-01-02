@@ -26,6 +26,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     EnvironmentRequirements,
     GraderMachine,
+    PlainText,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -245,7 +246,9 @@ def test_download_hosts_grant_web_sources_and_declared_hosts_only():
 
 
 def convert_fixture(row, _context):
-    return exact_answer_task(row, prompt=row.data["prompt"], answers=(row.data["answer"],), ignore_case=False)
+    return exact_answer_task(
+        row, prompt=row.data["prompt"], answers=(row.data["answer"],), ignore_case=False, answer_format=PlainText()
+    )
 
 
 @pytest.mark.parametrize("prepared", [False, True])

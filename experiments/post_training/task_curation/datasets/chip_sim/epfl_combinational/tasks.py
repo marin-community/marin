@@ -22,7 +22,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import StatedFormat, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -37,7 +37,7 @@ REPO = records.REPO
 REVISION = records.COMMIT
 SUBSET = "epfl-combinational"
 SOURCE_ID = source_identifier(SourceOrigin.LSILS, DATASET, SUBSET, None)
-VERSION = "2026.12.28.1"
+VERSION = "2027.01.01.1"
 ARCHIVE_SHA256 = "fb46e056f43d9b18c65f8612b347236120985f406d9a3f7cffbe596c252932c5"
 LICENSE_SHA256 = "83e4dd21429a91fb7cea67a476032a9641425e5355df2e0f589a738b6ec9fd2c"
 FILENAME = f"epfl-benchmarks-{REVISION}.tar.gz"
@@ -96,6 +96,8 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         row,
         events=(TextMessage(role="user", content=prompt),),
         package=package,
+        # The prompt asks for one fenced block, so no instruction is appended.
+        answer_format=StatedFormat(),
     )
 
 

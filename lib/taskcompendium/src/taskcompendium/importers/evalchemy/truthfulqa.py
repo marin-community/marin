@@ -20,7 +20,7 @@ from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.fewshot import ChoiceDocument, ChoiceTemplate, Document, FewshotPolicy, FewshotSampling
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, PlainText, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
@@ -59,6 +59,7 @@ def convert_truthfulqa_binary(row: RawRow, context: ConversionContext) -> TaskSp
             placement=GraderMachine(environment=required_grader_environment(context)),
         ),
         evidence=dict(row.data),
+        answer_format=PlainText(),
     )
     return task.model_copy(update={"tags": ("eval", "source:truthfulqa", "benchmark:TruthfulQA-binary")})
 
