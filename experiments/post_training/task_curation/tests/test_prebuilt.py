@@ -158,6 +158,16 @@ def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nul
     assert prebuilt.canonical_cohort(_cohort(2)) == str(path)
 
 
+def test_a_legacy_canonical_cohort_without_recorded_hashes_is_admitted(tmp_path, monkeypatch):
+    rows = [_canonical_row("a")]
+    del rows[0]["task_sha256"]
+    path = tmp_path / "tasks.parquet"
+    table = pa.Table.from_pylist(rows, schema=pa.schema([("path", pa.string()), ("task_spec", pa.string())]))
+    pq.write_table(table, path)
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    assert prebuilt.canonical_cohort(_cohort(1)) == str(path)
+
+
 def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
     row = _canonical_row("a")
     row["task_sha256"] = "0" * 64

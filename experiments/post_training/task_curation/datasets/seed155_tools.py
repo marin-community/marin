@@ -263,7 +263,7 @@ def sources() -> list[RlDataSource]:
             (
                 "Full eligible population of AI-Institute-BSC/SystemVerilog-RL-12k converted to canonical"
                 " TaskSpecs with the #155 repair: 11,902 upstream rows, 1,337 user-excluded rows and 2 Atlas QC BAD"
-                " rows withheld, 10,563 published tasks, 9,161 admitted tasks. Every published task grades with"
+                " rows withheld, 10,563 published tasks, 9,162 admitted tasks. Every published task grades with"
                 " one shared script that counted a mutant which cannot compile against a task-plan testbench as a"
                 " survivor; the declaration grades with the maintained copy"
                 " (datasets/systemverilog_rl_12k_grade.py) and fails closed if the published script moves."
@@ -275,7 +275,7 @@ def sources() -> list[RlDataSource]:
             ),
             "open-athena/seed155-ai-institute-bsc-systemverilog-rl-12k",
             "d20f2987a088fbf83fbc6b36a2a992d790e53903",
-            9161,
+            9162,
             "65958632f416d9e5e02b2c5e53d4785ec58493150afa1ce0ebaf88e3f4d772f5",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",

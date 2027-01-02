@@ -133,7 +133,6 @@
   {"task_id": "ai_institute_bsc_systemverilog_rl_12k:11064", "reason": "golden_spec_or_reference_contradiction"},
   {"task_id": "ai_institute_bsc_systemverilog_rl_12k:11082", "reason": "equivalent_mutant_impossible_to_reject"},
   {"task_id": "ai_institute_bsc_systemverilog_rl_12k:11100", "reason": "golden_spec_or_reference_contradiction"},
-  {"task_id": "ai_institute_bsc_systemverilog_rl_12k:11105", "reason": "golden_spec_or_reference_contradiction"},
   {"task_id": "ai_institute_bsc_systemverilog_rl_12k:11117", "reason": "mixed_golden_verdict"},
   {"task_id": "ai_institute_bsc_systemverilog_rl_12k:1112", "reason": "equivalent_mutant_impossible_to_reject"},
   {"task_id": "ai_institute_bsc_systemverilog_rl_12k:11123", "reason": "equivalent_mutant_impossible_to_reject"},
