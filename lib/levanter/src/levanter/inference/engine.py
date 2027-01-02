@@ -345,9 +345,9 @@ class GenState(eqx.Module):
         With no indices, keep all decode rows sharded for local sampling.
         """
         window_pages = self.window_pages
-        if routes is not None:
-            assert isinstance(model, SnowballLMHeadModel)
-            model = dataclasses.replace(model, return_routed_experts=True)
+        capture_routes = routes is not None
+        if isinstance(model, SnowballLMHeadModel) and model.return_routed_experts != capture_routes:
+            model = dataclasses.replace(model, return_routed_experts=capture_routes)
 
         if window_pages is None:
             decoded = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)

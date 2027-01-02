@@ -38,6 +38,7 @@ try:
         score_token_sequence_logprobs,
     )
     from levanter.inference.jit_scheduler import FinishReason
+    from levanter.inference.paged_decode import PagedDecodeOutput
     from levanter.inference.server import (
         InferenceResponse,
         InferenceServer,
@@ -934,7 +935,9 @@ def gated_server(inference_server_config, local_gpt2_tokenizer, fixed_token_mode
     class GatedModel(fixed_token_model):
         def decode(self, input_ids, kv_cache, batch_info, pos_ids, *, logit_positions=None):
             jax.debug.callback(gate, pos_ids.array)
-            return super().decode(input_ids, kv_cache, batch_info, pos_ids, logit_positions=logit_positions)
+            # Predict the successor of the last token so a stale resume prefix changes the output.
+            rows = input_ids if logit_positions is None else input_ids["position", logit_positions]
+            return PagedDecodeOutput(hax.nn.one_hot(rows + 1, self.Vocab, dtype=jnp.float32), kv_cache)
 
     tokenizer = local_gpt2_tokenizer
     model = GatedModel(vocab_size=len(tokenizer), token_id=3)
@@ -1025,7 +1028,7 @@ def test_openai_abort_preserves_exact_running_output_and_cancels_queued_work(gat
     assert partial["finish_reason"] == "abort"
     assert partial["policy_id"] == "policy-0"
     assert partial["model_version"] == 0
-    assert partial["token_ids"] == [3]
+    assert partial["token_ids"] == [19]
     _assert_exact_continuation(client, prompt, partial)
 
 
@@ -1046,10 +1049,10 @@ def test_openai_disconnect_releases_running_generation(gated_server):
         choice = running.result(timeout=PREFILL_GATE_TIMEOUT)
 
     assert choice["finish_reason"] == "abort"
-    assert choice["token_ids"] == [3]
+    assert choice["token_ids"] == [19]
     next_choice = _generate_policy_zero(client, prompt, "next")
     assert next_choice["finish_reason"] == "length"
-    assert next_choice["token_ids"] == [3] * 4
+    assert next_choice["token_ids"] == [19, 20, 21, 22]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1122,7 +1125,7 @@ def test_pause_discards_queued_work_and_resumes_from_exact_partial_ids(gated_ser
 
     assert partial["finish_reason"] == "abort"
     assert partial["policy_id"] == "policy-0"
-    assert partial["token_ids"] == [3]
+    assert partial["token_ids"] == [19]
     _assert_exact_continuation(client, prompt, partial)
 
 

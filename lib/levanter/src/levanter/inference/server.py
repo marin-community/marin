@@ -66,7 +66,6 @@ from levanter.trainer import TrainerConfig
 logger = logging.getLogger(__name__)
 
 POLICY_MISMATCH = "The requested policy is no longer active"
-CONTROL_SUCCESS = {"status": "ok"}
 
 
 DEFAULT_MODEL_NAME = "levanter"
@@ -1266,17 +1265,17 @@ class InferenceServer:
         @app.post("/pause_generation")
         async def pause_generation(_request: PauseGenerationRequest):
             await asyncio.to_thread(inference_context.pause_generation)
-            return CONTROL_SUCCESS
+            return {"status": "ok"}
 
         @app.post("/resume_generation")
         async def resume_generation():
             await asyncio.to_thread(inference_context.resume_generation)
-            return CONTROL_SUCCESS
+            return {"status": "ok"}
 
         @app.post("/abort")
         async def abort(request: AbortRequest):
             inference_context.abort(request.request_ids)
-            return CONTROL_SUCCESS
+            return {"status": "ok"}
 
         @app.get("/v1/models")
         async def list_models() -> dict:
