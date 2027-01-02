@@ -490,6 +490,33 @@ async def _reap_orphaned_init(pidfd: int) -> None:
         logger.warning("Timed out waiting to reap orphaned guest init")
 
 
+async def _stop_launcher(process: asyncio.subprocess.Process) -> None:
+    """Have a command's launcher kill and reap its guest child, or kill the launcher after ``PROCESS_STOP_TIMEOUT``.
+
+    A launcher that has not forked yet dies from the signal, so it never forks after cleanup.
+    """
+    if process.returncode is not None:
+        return
+    try:
+        pidfd = os.pidfd_open(process.pid)
+    except ProcessLookupError:
+        return
+    try:
+        process.terminate()
+        async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+            await _wait_for_pidfd(pidfd)
+    except ProcessLookupError:
+        pass
+    except TimeoutError:
+        logger.warning("Timed out waiting for a command launcher to stop; killing it")
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    finally:
+        os.close(pidfd)
+
+
 def _pin_init(pid: int, namespace: int) -> int:
     """Pin bwrap's init, verifying its identity through an anchored proc directory."""
     directory = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -840,6 +867,7 @@ class LocalMachine(ProcessMachine):
                         self._commands.discard(process)
                         self._sessions.discard(session)
                     return
+                await _stop_launcher(process)
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
@@ -925,11 +953,7 @@ class LocalMachine(ProcessMachine):
     async def _stop_command(self, process: asyncio.subprocess.Process, group: MachineCgroup) -> None:
         # Stop the trusted launcher first: it may not yet have joined its cgroup
         # when subprocess acquisition returns. It must never fork after cleanup.
-        if process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
+        await _stop_launcher(process)
         await group.close()
         self._command_cgroups.discard(group)
         self._background_cgroups.discard(group)
@@ -1158,11 +1182,17 @@ class LocalMachine(ProcessMachine):
                 await _reap_orphaned_init(self._init_pidfd)
             finally:
                 os.close(self._init_pidfd)
-        if self._cgroup is not None:
-            await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
-            if self._keeper_cgroup is not None:
-                await self._keeper_cgroup.close()
-            await self._cgroup.close()
+        try:
+            if self._cgroup is not None:
+                await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
+                if self._keeper_cgroup is not None:
+                    await self._keeper_cgroup.close()
+                await self._cgroup.close()
+        finally:
+            await self._release_files()
+
+    async def _release_files(self) -> None:
+        """Close the descriptors that pin the guest and delete its files."""
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
         # Prefix descriptors belong to the first member and are closed by it.

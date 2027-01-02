@@ -529,7 +529,7 @@ def test_process_session_close_reclaims_detached_command_and_its_task(undelegate
         try:
             redirect = "2>/dev/null" if retained_stream == "stdout" else ">/dev/null"
             session = await machine.open_process(
-                Command(("setsid", "sh", "-c", f"echo ready; exec sleep 3600 {redirect}"))
+                Command(("sh", "-c", f"setsid sh -c 'echo ready; exec sleep 3600 {redirect}' & wait"))
             )
             assert await asyncio.wait_for(session.read(6), 5) == b"ready\n"
             await asyncio.wait_for(session.close(), 5)
@@ -658,6 +658,42 @@ asyncio.run(main())
 @pytest.mark.requires_linux_process_api
 def test_close_reaps_guest_init_after_forced_launcher_teardown(factory):
     result = subprocess.run([sys.executable, "-c", SUBREAPER_CLOSE_PROGRAM], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+
+
+SESSION_CLOSE_PROGRAM = """
+import asyncio, ctypes, os, sys
+from shellbox.backends.local import machine as local
+from shellbox.machine import Command, HostImage, MachineSpec
+
+# Orphans come to this process, which collects only its own children.
+PR_SET_CHILD_SUBREAPER = 36
+assert ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+if sys.argv[1] == "undelegated":
+    local.delegated_cgroup_parent = lambda: None
+
+async def main():
+    machine = await local.LocalMachineFactory().create(MachineSpec(HostImage(), workdir="/app"))
+    session = await machine.open_process(Command(("sh", "-c", "echo ready; exec cat")))
+    assert await session.read(6) == b"ready\\n"
+    await session.close()
+    await machine.close()
+
+asyncio.run(main())
+try:
+    left = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+except ChildProcessError:
+    sys.exit()
+raise AssertionError(f"Closing the session orphaned a guest process: {left}")
+"""
+
+
+@pytest.mark.requires_linux_process_api
+@pytest.mark.parametrize("cgroups", ["delegated", "undelegated"])
+def test_session_close_leaves_no_orphan_of_its_launcher(factory, cgroups):
+    result = subprocess.run(
+        [sys.executable, "-c", SESSION_CLOSE_PROGRAM, cgroups], capture_output=True, text=True, timeout=120
+    )
     assert result.returncode == 0, result.stderr
 
 

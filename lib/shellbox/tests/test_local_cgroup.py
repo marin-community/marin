@@ -198,6 +198,25 @@ async def test_local_command_interruption_reaps_detached_descendants_and_retains
             await asyncio.gather(pending, return_exceptions=True)
 
 
+async def test_local_close_releases_files_when_a_cgroup_stays_populated(delegated_parent, monkeypatch):
+    machine = cast(LocalMachine, await LocalMachineFactory().create(MachineSpec(HostImage(), workdir="/app")))
+    keeper, close, root = machine._keeper_cgroup, MachineCgroup.close, machine.root
+    descriptors = (machine._keeper_pidfd, machine._root_fd, *machine._owned_namespaces)
+
+    async def stuck(group):
+        await close(group)
+        if group is keeper:
+            raise TimeoutError
+
+    monkeypatch.setattr(MachineCgroup, "close", stuck)
+    with pytest.raises(TimeoutError):
+        await machine.close()
+    assert not root.exists()
+    for descriptor in descriptors:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(descriptor)
+
+
 @pytest.mark.parametrize("retained_stream", ["stdout", "stderr"])
 async def test_local_process_close_reaps_detached_helper_without_deleting_task(create_machine, retained_stream):
     machine = await create_machine(MachineSpec(HostImage(), workdir="/app"))

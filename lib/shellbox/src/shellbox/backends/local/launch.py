@@ -70,8 +70,11 @@ def execute_in_namespaces(configuration_fd: int) -> None:
         os.nice(COMMAND_NICENESS)
         # setns(PID) affects only children. This supervisor stays outside the guest
         # PID namespace, so neither its pre-exec state nor control FDs are visible.
+        # A request to stop waits until the handler below can act on it.
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         child = os.fork()
         if child == 0:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             drop_privileges(config["account"])
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
@@ -86,6 +89,19 @@ def execute_in_namespaces(configuration_fd: int) -> None:
         raise
     if status is not None:
         os.close(status)
+    # Only this supervisor can reap the child. If the supervisor dies first, the
+    # child's zombie moves outside the guest and can keep the guest init from exiting.
+    # The descriptor stays open until exit, so a late signal cannot reach a reused PID.
+    child_pidfd = os.pidfd_open(child)
+
+    def stop_child(*_) -> None:
+        try:
+            signal.pidfd_send_signal(child_pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # The child already exited.
+
+    signal.signal(signal.SIGTERM, stop_child)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
     _, status = os.waitpid(child, 0)
     code = os.waitstatus_to_exitcode(status)
     sys.exit(code if code >= 0 else 128 - code)
