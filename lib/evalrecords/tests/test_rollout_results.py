@@ -175,7 +175,7 @@ def test_stop_reason_summary_reports_timeout_and_length_stops_when_complete(tmp_
         stop_reasons={
             ("a", 0): "total_turn_timeout",
             ("a", 1): "length",
-            ("b", 0): "total_turn_timeout",
+            ("b", 0): "total_tool_time",
             ("b", 1): "stop",
         },
         groups={"a": {"split": "hard"}, "b": {"split": "easy"}},

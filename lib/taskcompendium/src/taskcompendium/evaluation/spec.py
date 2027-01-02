@@ -174,7 +174,7 @@ class EpisodeLimits(EvaluationModel):
     max_total_tokens: int | None = Field(gt=0)
     model_turn_timeout: float | None = Field(gt=0)
     total_turn_timeout: float | None = Field(gt=0)
-    """The agent's time budget. Reaching it ends the episode, which is still graded."""
+    """The agent's wall-clock time budget. Reaching it ends the episode, which is still graded."""
     verifier_timeout: float | None = Field(gt=0)
     attempt_timeout: float | None = Field(gt=0)
     """The infrastructure backstop. An expired attempt is an infrastructure failure, retried on resume."""

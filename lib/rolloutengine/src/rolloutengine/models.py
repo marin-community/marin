@@ -31,6 +31,7 @@ REPETITION_STOP_REASON = "repetition"
 REPEAT_STALL_STOP_REASON = "repeat_stall"
 MAX_TURNS_STOP_REASON = "max_turns"
 TOTAL_TURN_TIMEOUT_STOP_REASON = "total_turn_timeout"
+TOTAL_TOOL_TIME_STOP_REASON = "total_tool_time"
 BUDGET_STOP_REASON = "budget_reached"
 
 
@@ -558,6 +559,8 @@ class RolloutLimits(BaseModel):
     model_turn_timeout: float | None = Field(gt=0)
     tool_turn_timeout: float | None = Field(gt=0)
     total_turn_timeout: float | None = Field(gt=0)
+    total_tool_time: float | None = Field(default=None, gt=0)
+    """The cumulative tool-turn time the attempt may spend; the deadline pauses during model requests."""
     attempt_timeout: float | None = Field(gt=0)
     verifier_timeout: float | None = Field(gt=0)
     cleanup_timeout: float = Field(gt=0)
