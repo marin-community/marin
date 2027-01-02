@@ -66,7 +66,7 @@ async def _run(image_workdir: str, instance: str, digest: str, command: str) -> 
     async with ShellboxContext((factory,)) as ctx:
         machine = await ctx.create_machine(request)
         try:
-            result = await machine.run(Command(("bash", "-lc", command), cwd=image_workdir, timeout=180))
+            result = await machine.run(Command(("bash", "-c", command), cwd=image_workdir, timeout=180))
         finally:
             await machine.close()
     print(f"[cmd] exit={result.exit_code} reason={result.reason} truncated={result.stdout_truncated}", flush=True)
