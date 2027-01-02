@@ -19,7 +19,13 @@ import requests
 import shellsim
 from marin.inference import python_tool_routes, shell_workspace, shellsim_runtime
 from marin.inference.chat_template_protocol import ChatTemplateProtocol, ToolCallFormat, protocol_for_chat_template
-from marin.inference.dashboard_server import ServingInfo, bind_serving_socket, build_dashboard_app, serve_app_background
+from marin.inference.dashboard_server import (
+    MODELS_REQUEST_TIMEOUT_SECONDS,
+    ServingInfo,
+    bind_serving_socket,
+    build_dashboard_app,
+    serve_app_background,
+)
 from marin.inference.python_tool_routes import TOOL_WORKER_TIMEOUT
 from marin.inference.python_tools import python_tools_from_source
 from marin.inference.repository_snapshot import RepositorySnapshotTooLarge, clone_repository_snapshot
@@ -521,3 +527,19 @@ def test_dashboard_web_search_forwards_only_search_arguments_with_server_key():
     with TestClient(unconfigured) as client:
         assert client.get("/info").json()["web_search"] is False
         assert client.post("/web-search", json={"objective": "x", "search_queries": ["x"]}).status_code == 404
+
+
+def test_dashboard_uses_a_dedicated_pool_for_model_listing():
+    info = ServingInfo(
+        model="fake-model",
+        backend="vllm",
+        tensor_parallel_size=1,
+        max_model_len=4096,
+        dtype="bfloat16",
+        has_chat_template=True,
+        endpoint="/serve/fake",
+    )
+    app = build_dashboard_app(upstream_base_url="http://127.0.0.1:1", model_id="fake-model", info=info)
+    with TestClient(app):
+        assert app.state.models_client is not app.state.upstream_client
+        assert app.state.models_client.timeout.read == MODELS_REQUEST_TIMEOUT_SECONDS
