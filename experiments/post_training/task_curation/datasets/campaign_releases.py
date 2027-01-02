@@ -493,7 +493,68 @@ def sources() -> list[RlDataSource]:
                     "and one as a reviewed defect; refused rows are the conversion's own reviewed outcome "
                     "classes. Withdrawn reward-only claim: setup fidelity matches on every converted row "
                     f"and {SAMPLED_PER_BASE} of {SAMPLED_PER_BASE} sampled verifiers return a negative verdict on an"
-                    "empty submission. "
+                    "empty submission. Superseded by competitive-coding-v2: every V1 prompt still demanded "
+                    "a ```python chat answer the grader never reads. The repository is private pending "
+                    "release."
+                ),
+            ),
+            lock_grader=_LockGraderEvidence(
+                agent_identities=1,
+                sampled=SAMPLED_PER_BASE,
+                spread=SINGLE_ENVIRONMENT_SPREAD,
+                campaign="RL Data Atlas",
+                recipe_revision="datasets/tasktrove/code.py @ e6be97168d",
+                level=OversightLevel.NONE,
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="competitive-coding-v2-rebuilt",
+                version="2026.12.26.1",
+                repo="open-athena/tasktrove-competitive-coding-v2-taskcompendium-20261202",
+                revision="f327d04c66e1960edb5480b23820621e115ec000",
+                expected_rows=12295,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-competitive-coding-rebuilt-v2",
+                upstream_name="TaskTrove competitive-coding repaired cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
+                family="competitive-programming",
+                tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=1,
+                oracle_validation=OracleValidation.SKIPPED,
+                oversight=OversightEvidence(
+                    campaign="RL Data Atlas",
+                    recipe_revision="datasets/tasktrove/competitive_coding_reconvert.py @ repair_revision 4",
+                    verification=(
+                        "Audit-sample re-grade through the shipped grader with the instructed chat answer "
+                        "written to /app/solution.py: 22 of the 28 chat-answer records in the 50-record "
+                        "audit sample pass every hidden case (they scored 0.0 as-run), 6 wrong solutions "
+                        "still score 0.0, and the 3 print-any problems are rejected from the cohort. The "
+                        "multi-answer rule reads unnegated output clauses only: of the 1,694 rows the "
+                        "previous rule rejected, 16 were negated operations rather than output promises "
+                        "(0.9%), a 30-row hand-checked sample of the 1,678 rejects found every one "
+                        "promising several valid outputs, and the narrowed rule rejects no row the "
+                        "previous rule kept"
+                    ),
+                    reviewed=12295,
+                    admitted=12295,
+                    level=OversightLevel.NONE,
+                ),
+                notes=(
+                    "Instruction/grader repair of competitive-coding-v1 (#12727): the chat-answer protocol "
+                    "block (verbatim in 13,973/13,973 V1 instructions) is dropped so the workspace contract "
+                    "— write /app/solution.py, the verifier runs each hidden case — is the only stated "
+                    "protocol, and problems whose statement promises any of several correct outputs are "
+                    "rejected because exact line comparison cannot grade them soundly (1,678 rows, 12.0%); "
+                    "a negated output clause stays in the cohort. Graders, hidden cases, environment and "
+                    "fixtures are unchanged from V1; every row carries importer_revision 4. Parent: "
+                    "open-athena/tasktrove-competitive-coding-v1-taskcompendium-20261112 @ 5a7b7a75, "
+                    f"upstream laion__nemotron-gym-competitive-coding-v2 @ {TASKTROVE_REVISION}. "
                     "The repository is private pending release."
                 ),
             ),
@@ -504,6 +565,58 @@ def sources() -> list[RlDataSource]:
                 campaign="RL Data Atlas",
                 recipe_revision="datasets/tasktrove/code.py @ e6be97168d",
                 level=OversightLevel.NONE,
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="structured-outputs-v2-converted",
+                version="2026.12.26.1",
+                repo="open-athena/tasktrove-structured-outputs-v2-taskcompendium-20261202",
+                revision="ca783e64505288d9af0f5dbbaf2c5d461f8c958f",
+                expected_rows=50606,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="TaskTrove:laion__nemotron-gym-structured-outputs-v4",
+                upstream_name="TaskTrove structured-outputs reply-contract cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
+                family="instruction-following",
+                tags=("campaign-release", "converted", "reply-contract"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.SKIPPED,
+                oversight=OversightEvidence(
+                    campaign="RL Data Atlas",
+                    recipe_revision="datasets/tasktrove/structured_outputs.py @ recipe version 3 (issue #12718)",
+                    verification=(
+                        "The audit sample's stored replies, written to the verifier's answer file and graded "
+                        "through the shipped composed grader: the audit's named false negative passes the "
+                        "format gate (reward 1.0) that scored it 0.0 as-run, and all 846 mapped records "
+                        "receive real verdicts with informative diagnostics (parse_error 445, "
+                        "schema_violation 162, missing_columns 45, missing_elements 31). The two records "
+                        "that reach the grounding judge under the campaign MICRO210_JUDGE profile "
+                        "(zai-org/GLM-5.3-Flash, temperature 0) score 0 only because their answers omit "
+                        "values their documents state: a grounded control for one of those same tasks, with "
+                        "__MISSING__ wherever its document states nothing, scores 1.0 through the same "
+                        "composed grader, and a contradicted copy of the control scores 0.0. The reward is "
+                        "reachable and the judge discriminates (evidence/grounded-control.json)"
+                    ),
+                    reviewed=50606,
+                    admitted=50606,
+                    level=OversightLevel.NONE,
+                ),
+                notes=(
+                    "Reply-contract conversion of the structured-outputs source (#12718): the November 27 "
+                    "run consumed the native workspace-state release whose tasks demanded a terminal file "
+                    "write on a no-tool chat path, so nothing could pass. This release states the reply "
+                    "contract, rewrites the source's Python dict repr schemas as JSON (8,332 rows; zero "
+                    "repr markers remain), and points the grounding judge's reference at the repaired "
+                    "instruction. 50,606 of 53,870 source rows released; 2,438 null-grader, 523 "
+                    "unsupported-variant, 302 unsatisfiable-schema and 1 reviewed-defect rows rejected by "
+                    "the conversion. Upstream laion__nemotron-gym-structured-outputs-v4 @ 02923004. "
+                    "The repository is private pending release."
+                ),
             ),
         ),
         _rebuilt_cohort(
