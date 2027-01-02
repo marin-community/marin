@@ -438,6 +438,49 @@ async def test_repeated_grade_feedback_names_the_available_exit_tool(exit_tool: 
     assert exit_tool in feedback.replace(".", "").split()
 
 
+@pytest.mark.parametrize("final_action", ("report", "grade", "context"))
+async def test_repeating_adversary_gets_one_report_turn_without_more_grading(final_action: str) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    await ctx.emit(RunCommand("task", 30))
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    tools = {
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
+        "report": ReportTool(arithmetic_task()),
+    }
+    graded_replies = []
+
+    async def checked_grade(event: GradeCandidate) -> GradeResult:
+        graded_replies.append(event.candidate.reply)
+        return GradeResult(Outcome.GRADED, 0.0)
+
+    ctx.handle(GradeCandidate, checked_grade)
+    repeated = tuple(call("grade", {"reply": "12"}, str(index)) for index in range(6))
+    claim = {
+        "claim": "The correct sum receives zero.",
+        "candidate": {"reply": "12"},
+        "expected": {"status": "graded", "reward_max": 0.0},
+    }
+    final = {
+        "report": call("report", {"findings": [claim]}, "report"),
+        "grade": call("grade", {"reply": "11"}, "unexpected-grade"),
+        "context": ContextExceeded("no room for the final report"),
+    }[final_action]
+    client = FakeInference((*repeated, final))
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    assert graded_replies == ["12"]
+    assert len(client.requests) == len(repeated) + 1
+    assert [tool.name for tool in client.requests[-1].tools] == ["report"]
+    if final_action == "report":
+        assert isinstance(result, Returned) and isinstance(result.payload, AdversaryReport)
+        assert result.payload.findings[0].candidate.reply == "12"
+        assert result.payload.findings[0].expected.reward_max == 0.0
+    else:
+        assert isinstance(result, Stopped) and result.reason is StopReason.DEGENERATE_OUTPUT
+
+
 async def test_equivalent_full_credit_replies_do_not_reset_grade_feedback() -> None:
     ctx = Context(log=EventLog())
     environment(ctx)

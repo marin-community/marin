@@ -49,6 +49,10 @@ GRADE_PROGRESS_NUDGE = (
     "Grading returned the same result again. Read that result and change the draft or candidate "
     "if it needs repair. If the result is sufficient, proceed to the next action."
 )
+FINAL_REPORT_NUDGE = (
+    "Finish the audit by calling report with the defects you demonstrated and their observed grades. "
+    "If your tests demonstrated no defect, call report with an empty findings list."
+)
 
 
 class _GradeProgress:
@@ -101,6 +105,7 @@ class AgenticHarness(Harness):
         turns = sum(message.role == Role.ASSISTANT for message in session.messages)
         previous: InferenceRequest | None = None
         grade_progress = _GradeProgress()
+        report_only = False
         consumed = 0
         schemas = tuple(tool.schema for tool in tools.values())
         session = Conversation(session.messages, schemas)
@@ -110,6 +115,8 @@ class AgenticHarness(Harness):
             while True:
                 await ctx.check(Hold)
                 if prompt_tokens >= self.max_prompt_tokens:
+                    if report_only:
+                        break
                     return Stopped(
                         StopReason.CONTEXT_LIMIT,
                         session,
@@ -118,13 +125,22 @@ class AgenticHarness(Harness):
                     )
                 turns += 1
                 try:
+                    offered_schemas = (tools["report"].schema,) if report_only else schemas
                     request = InferenceRequest(
-                        session.messages[consumed:], schemas, self.sampling, previous, sample=degenerate_completions
+                        session.messages[consumed:],
+                        offered_schemas,
+                        self.sampling,
+                        previous,
+                        sample=degenerate_completions,
                     )
                     result = await ctx.emit(request)
                     previous, consumed = request, len(session.messages)
                 except ContextExceeded as error:
+                    if report_only:
+                        break
                     return Stopped(StopReason.CONTEXT_LIMIT, session, str(error), turns)
+                if report_only and (len(result.tool_calls) != 1 or result.tool_calls[0].name != "report"):
+                    break
                 if result.finish_reason == FinishReason.LENGTH and not result.content and not result.tool_calls:
                     degenerate_completions += 1
                     if degenerate_completions == 2:
@@ -184,9 +200,16 @@ class AgenticHarness(Harness):
                     session = replace(
                         session, messages=(*session.messages, Message(Role.TOOL, content, tool_call_id=call.id))
                     )
+                if report_only:
+                    break
                 grade_repeats, draft_repeat_turns = grade_progress.repeats(grades, len(result.tool_calls))
                 if draft_repeat_turns >= 2 or max(grade_repeats, default=0) >= MAX_UNCHANGED_GRADES:
-                    return Stopped(StopReason.DEGENERATE_OUTPUT, session, "grade kept repeating after feedback", turns)
+                    if "report" not in tools:
+                        break
+                    report_only = True
+                    prompt_tokens += (len(FINAL_REPORT_NUDGE) + 3) // 4
+                    session = replace(session, messages=(*session.messages, Message(Role.USER, FINAL_REPORT_NUDGE)))
+                    continue
                 if draft_repeat_turns == 1 or NUDGE_AFTER_UNCHANGED_GRADES in grade_repeats:
                     guidance = GRADE_PROGRESS_NUDGE
                     if "report" in tools:
@@ -202,3 +225,4 @@ class AgenticHarness(Harness):
                 if not result.tool_calls and result.finish_reason == FinishReason.STOP:
                     prompt_tokens += (len(self.nudge) + 3) // 4
                     session = replace(session, messages=(*session.messages, Message(Role.USER, self.nudge)))
+        return Stopped(StopReason.DEGENERATE_OUTPUT, session, "grade kept repeating after feedback", turns)
