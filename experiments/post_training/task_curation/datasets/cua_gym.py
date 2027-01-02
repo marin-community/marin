@@ -965,7 +965,7 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
 
 @cache
 def _download_archive() -> dict[str, dict[str, bytes]]:
-    local = Path(hf_hub_download(REPO, ARCHIVE_PATH, repo_type="dataset", revision=REVISION, token=False))
+    local = Path(hf_hub_download(REPO, ARCHIVE_PATH, repo_type="dataset", revision=REVISION))
     digest = hashlib.sha256(local.read_bytes()).hexdigest()
     if digest != ARCHIVE_SHA256:
         raise ValueError(f"{ARCHIVE_PATH} has SHA-256 {digest}, expected {ARCHIVE_SHA256}")
