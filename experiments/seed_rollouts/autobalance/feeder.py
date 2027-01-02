@@ -78,10 +78,12 @@ from experiments.seed_rollouts.agentic.sandbox_admission import SandboxBudget, S
 from experiments.seed_rollouts.autobalance.autoscaler import (
     DEFAULT_CONFIG,
     RECOVERY_KV_LIMIT,
+    VERIFIED_SEQUENCE_LIMITS,
     AliasLoad,
     TelemetrySnapshot,
     UnqueuedLoad,
     _log_server_url,
+    observed_vllm_versions,
     probe_vllm,
 )
 from experiments.seed_rollouts.autobalance.queue_build import (
@@ -865,6 +867,52 @@ def offline_discards(log: LogClient, now: int, receipt_root: StoragePath) -> Dis
     return DiscardSummary({runner: count * 3600 / DISCARD_WINDOW for runner, count in counts.items()}, accounts, routes)
 
 
+def registered_sequence_limits(
+    log: LogClient,
+    registrations: list[controller_pb2.Controller.Endpoint],
+    models: Mapping[str, str],
+    audited: Mapping[str, int],
+    verified: dict[str, int],
+) -> dict[str, int]:
+    """Associate direct vLLM probes and telemetry with the same live engine limit."""
+    aliases = {
+        JobName.from_string(ep.task_id).parent: models[ep.name]
+        for ep in registrations
+        if ep.task_id and ep.name in models
+    }
+    model_addresses: dict[str, set[str]] = defaultdict(set)
+    for ep in registrations:
+        if ep.name in models and ep.address:
+            model_addresses[ep.address].add(models[ep.name])
+    tasks = {}
+    for ep in registrations:
+        if not ep.task_id:
+            continue
+        task = JobName.from_string(ep.task_id)
+        candidates = model_addresses.get(ep.address, set())
+        model = next(iter(candidates)) if len(candidates) == 1 else models.get(ep.name)
+        if model is None and ep.name.endswith("-auxiliary"):
+            model = next((label for parent, label in aliases.items() if parent and parent.is_ancestor_of(task)), None)
+        if model is not None:
+            tasks[ep.task_id] = (task, model, ep.endpoint_id)
+    pending = {
+        name
+        for name, (task, _, identity) in tasks.items()
+        if identity not in verified and str(task.parent) not in audited
+    }
+    versions = observed_vllm_versions(log, pending)
+    limits = dict(audited)
+    for name, (task, model, identity) in tasks.items():
+        job = str(task.parent)
+        limit = (
+            audited.get(job) or verified.get(identity) or VERIFIED_SEQUENCE_LIMITS.get((model, versions.get(name, "")))
+        )
+        if limit is not None:
+            verified[identity] = limit
+            limits[name] = limits[job] = limit
+    return limits
+
+
 def read_route_load(
     log: LogClient,
     route: Route,
@@ -874,10 +922,13 @@ def read_route_load(
 ) -> AliasLoad | None:
     aliases: dict[JobName, set[str]] = defaultdict(set)
     worker_endpoints: list[tuple[JobName, str]] = []
+    address_limits: dict[str, int] = {}
     for instance in registrations:
         if not instance.task_id or not instance.address:
             continue
         task = JobName.from_string(instance.task_id)
+        if task.parent is not None and sequence_limits and (limit := sequence_limits.get(str(task.parent))):
+            address_limits[instance.address] = limit
         if instance.name == route.endpoint:
             # An autoscaler can own sibling serving jobs for different teachers.
             if (service := task.parent) is not None:
@@ -899,12 +950,17 @@ def read_route_load(
     )
     # A complete set of broker roots can still omit workers behind those brokers.
     registered_workers = sum(len(auxiliaries[root] or addresses) for root, addresses in aliases.items())
-    if series is not None and series.observed_roots == len(roots) and series.workers >= registered_workers:
+    if (
+        series is not None
+        and series.observed_roots == len(roots)
+        and series.workers >= registered_workers
+        and (not route.adaptive_admission or series.sequence_capacity is not None or not address_limits)
+    ):
         return series
 
     loads = []
     for root, addresses in aliases.items():
-        options = {"per_engine": True} if route.adaptive_admission else {}
+        options = {"per_engine": True, "sequence_limits": address_limits} if route.adaptive_admission else {}
         load = probe_vllm(sorted(auxiliaries[root]), **options) if auxiliaries[root] else None
         load = load or probe_vllm(sorted(addresses), **options)
         if load is not None:
@@ -1681,7 +1737,10 @@ def run_pass(
     shard_limit: int | None = None,
     throughput_sample: RateSample | None = None,
     queue_readers: dict[tuple[str, str], TeacherQueue] | None = None,
+    verified_engine_limits: dict[str, int] | None = None,
+    hublot_sample_duration: float = 0.0,
 ) -> list[str]:
+    pass_started = time.monotonic()
     now = int(time.time())
     rates = update_throughput(shared, rate_window, throughput_sample, dry_run=dry_run)
     feeder = config["feeder"]
@@ -1742,7 +1801,11 @@ def run_pass(
         fallback = unclaimed[0] if unclaimed else route.queue_key
         route_queues[route] = next((key for key in unclaimed if key in resume_queues), fallback)
 
+    queue_duration = time.monotonic() - pass_started
+    phase_started = time.monotonic()
     registrations = client.list_endpoints("/serve/") if routes else []
+    endpoint_duration = time.monotonic() - phase_started
+    phase_started = time.monotonic()
     sequence_limits = {}
     if any(route.adaptive_admission for route in routes):
         receipt = read_shared_snapshot(shared / ENGINE_SEQUENCE_LIMITS_FILE) or {}
@@ -1751,10 +1814,26 @@ def run_pass(
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Verified vLLM sequence limits must be positive integers")
             sequence_limits[f"/{parent.user}/{job}"] = limit
-    route_loads = {
-        route: read_route_load(log, route, int(time.time()), registrations, sequence_limits) for route in routes
-    }
+        models = {
+            route.endpoint: feeder["queues"][route.teacher]["queue"] for route in routes if route.adaptive_admission
+        }
+        sequence_limits = registered_sequence_limits(
+            log,
+            registrations,
+            models,
+            sequence_limits,
+            verified_engine_limits if verified_engine_limits is not None else {},
+        )
+    with ThreadPoolExecutor(max_workers=8) as probes:
+        loads = probes.map(
+            lambda route: read_route_load(log, route, int(time.time()), registrations, sequence_limits), routes
+        )
+        route_loads = dict(zip(routes, loads, strict=True))
+    load_duration = time.monotonic() - phase_started
+    phase_started = time.monotonic()
     capacity = asyncio.run(daytona_capacity(accounts))
+    inventory_duration = time.monotonic() - phase_started
+    launch_started = time.monotonic()
     headroom = {account: limits.headroom for account, limits in capacity.items()}
     if rl_closed:
         headroom[Account.RL] = 0
@@ -2243,6 +2322,20 @@ def run_pass(
             "retiring_controllers": retiring,
             "teachers": {teacher: asdict(report) for teacher, report in queue_reports.items()},
             "routes": route_reports,
+            "adaptive_routes_without_sequence_capacity": [
+                route.name
+                for route, load in route_loads.items()
+                if route.adaptive_admission and (load is None or load.sequence_capacity is None)
+            ],
+            "phase_seconds": {
+                "hublot_sample": round(hublot_sample_duration, 3),
+                "queue_reads": round(queue_duration, 3),
+                "list_endpoints": round(endpoint_duration, 3),
+                "route_loads": round(load_duration, 3),
+                "daytona_capacity": round(inventory_duration, 3),
+                "plan_and_launch": round(time.monotonic() - launch_started, 3),
+                "pass": round(time.monotonic() - pass_started, 3),
+            },
             "hublot": [asdict(point) for point in rate_window],
         },
         dry_run=dry_run,
@@ -2358,9 +2451,12 @@ def run_controller(
             )
         saturation: dict[str, SaturationEstimate] = {}
         queue_readers: dict[tuple[str, str], TeacherQueue] = {}
+        verified_engine_limits: dict[str, int] = {}
         throughput_sample = None
         next_throughput_sample = 0.0
         while True:
+            tick_started = time.monotonic()
+            hublot_sample_duration = 0.0
             delay = args.interval
             try:
                 if canary_root is not None:
@@ -2375,6 +2471,7 @@ def run_controller(
                     except httpx.HTTPError:
                         logger.warning("Hublot overview is unavailable")
                         throughput_sample = None
+                    hublot_sample_duration = time.monotonic() - tick_started
                     next_throughput_sample = time.monotonic() + args.interval
                 admission = create_lock(str(shared / ADMISSION_LOCK_FILE))
                 if args.dry_run or admission.try_acquire():
@@ -2420,6 +2517,8 @@ def run_controller(
                                     shard_limit=1 if args.canary else None,
                                     throughput_sample=throughput_sample,
                                     queue_readers=queue_readers,
+                                    verified_engine_limits=verified_engine_limits,
+                                    hublot_sample_duration=hublot_sample_duration,
                                 )
                                 if args.canary and launched:
                                     canary_root = JobName.from_string(launched[0])
@@ -2448,7 +2547,8 @@ def run_controller(
                 logger.warning("Feeder could not reach Hublot")
             if args.once:
                 return False
-            wait_for_pass_or_handoff(regional, parent, delay)
+            elapsed = time.monotonic() - tick_started
+            wait_for_pass_or_handoff(regional, parent, max(CONTROLLER_LOCK_RETRY, delay - elapsed))
 
     try:
         if should_drain_after_admission():

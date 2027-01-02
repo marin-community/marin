@@ -438,7 +438,9 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "deepseek-west-0830-1",
@@ -447,7 +449,9 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-0830-1",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "deepseek-west-qc-0830",
@@ -456,7 +460,9 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-deepseek-west-qc-0830",
         "running_per_worker": 16,
-        "concurrency": 8
+        "concurrency": 8,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "deepseek-west-188",
@@ -467,7 +473,9 @@
         "running_per_worker": 16,
         "concurrency": 4,
         "handoff": true,
-        "max_starts_per_pass": 3
+        "max_starts_per_pass": 3,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "ergo-rno",
@@ -488,7 +496,9 @@
         "cluster": "cw-us-west-01a",
         "endpoint": "/serve/teacher-ergo-west-glmret-1045",
         "running_per_worker": 35,
-        "concurrency": 8
+        "concurrency": 8,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "inkling-rno",
@@ -571,7 +581,9 @@
         "endpoint": "/serve/teacher-muse-west-0830",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "inkling-08a",
@@ -591,7 +603,9 @@
         "endpoint": "/serve/teacher-muse-08a-lead-v2-1610",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "ergo-08a",
@@ -600,7 +614,9 @@
         "endpoint": "/serve/teacher-ergo-08a-lead-v2-1610",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       },
       {
         "name": "deepseek-08a",
@@ -609,7 +625,9 @@
         "endpoint": "/serve/teacher-deepseek-08a-lead-v2-1610",
         "running_per_worker": 16,
         "concurrency": 8,
-        "fallback_min_concurrency": 2
+        "fallback_min_concurrency": 2,
+        "admission_kv_limit": 0.8,
+        "adaptive_admission": true
       }
     ],
     "sandbox_accounts": [

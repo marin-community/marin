@@ -1050,6 +1050,36 @@ def test_sequence_limit_receipt_matches_exact_engine_jobs():
     assert unknown_load is not None and unknown_load.sequence_capacity is None
 
 
+def test_caps_follow_live_same_pin_registrations_across_job_replacements():
+    alias = "/serve/teacher-deepseek"
+    model = "deepseek-v4.1-flash-1214"
+    automatic = "/unit/autobalance-rno2a/teacher-deepseek-auto-20261229-1356"
+    replacement = "/unit/teacher-deepseek-rno-connection-recovery-lead-v2-0910-02"
+    different_build = "/unit/teacher-deepseek-rno-connection-recovery-lead-v2-0910-01"
+    registrations = [
+        SimpleNamespace(
+            name=alias, task_id=job + "/0", endpoint_id=f"registration-{index}", address=f"http://engine{index}"
+        )
+        for index, job in enumerate((automatic, replacement, different_build))
+    ]
+    known_version = "0.0.0.dev20261118+marin.47a8e415bff1"
+    logs = Mock()
+    logs.query.return_value = pa.Table.from_pylist(
+        [
+            {"key": job + "/0:2", "data": f"Initializing a V1 LLM engine (v{version}) with config:"}
+            for job, version in ((replacement, known_version), (different_build, "0.34.0"))
+        ]
+    )
+    cache = {}
+
+    limits = feeder.registered_sequence_limits(logs, registrations, {alias: model}, {automatic: 1024}, cache)
+
+    assert limits == {automatic: 1024, automatic + "/0": 1024, replacement: 1024, replacement + "/0": 1024}
+    assert set(cache.values()) == {1024}
+    assert different_build in logs.query.call_args.args[0]
+    assert automatic not in logs.query.call_args.args[0]
+
+
 def test_sustained_waiting_pauses_adaptive_claims_without_a_downward_ratchet():
     route = replace(MISTRAL, concurrency=8, adaptive_admission=True)
     low_kv = replace(WEST_LOAD, workers=4, running=20, kv_cache_usage=0.04, sequence_capacity=64)
@@ -2013,6 +2043,32 @@ def test_partial_regional_route_load_uses_worker_gauges_and_preserves_pressure(m
         route, load, (), starting=False, unclaimed_tasks=32, headroom={Account.DATA: 12}, handed_off=False
     )
     assert decision.reason == "serving_pressure"
+
+
+def test_direct_dp_gauges_use_only_the_exact_verified_worker_cap(monkeypatch):
+    route = replace(MISTRAL, adaptive_admission=True)
+    broker = "/unit/mistral"
+    worker = f"{broker}/worker"
+    registrations = [
+        SimpleNamespace(name=route.endpoint, task_id=f"{broker}/0", address="http://broker.test"),
+        SimpleNamespace(name=f"{route.endpoint}-auxiliary", task_id=f"{worker}/0", address="http://worker.test"),
+    ]
+    metrics = "\n".join(
+        f'vllm:{metric}{{engine="{engine}"}} {value}'
+        for engine in (0, 1)
+        for metric, value in (("num_requests_running", 3), ("num_requests_waiting", 0), ("kv_cache_usage_perc", 0.2))
+    )
+    http = Mock(
+        return_value=httpx.Response(200, text=metrics, request=httpx.Request("GET", "http://worker.test/metrics"))
+    )
+    monkeypatch.setattr(httpx, "get", http)
+    finelog = Mock()
+    finelog.query.return_value = pa.Table.from_pylist([])
+
+    load = feeder.read_route_load(finelog, route, 100, registrations, {worker: 1024, broker: 64})
+
+    assert load is not None and (load.workers, load.running, load.sequence_capacity) == (2, 6, 2048)
+    http.assert_called_once_with("http://worker.test/metrics", timeout=5.0)
 
 
 def test_nested_teacher_load_ignores_sibling_workers_and_queue(monkeypatch):

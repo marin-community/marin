@@ -32,6 +32,7 @@ import argparse
 import importlib.util
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -153,6 +154,39 @@ class AliasLoad:
     average_broker_queue: float | None = None
     average_kv_cache_usage: float | None = None
     sequence_capacity: int | None = None
+
+
+# Pinned API engine limits verified against startup logs and the matching scheduler defaults.
+VERIFIED_SEQUENCE_LIMITS = {
+    ("deepseek-v4.1-flash-1214", "0.0.0.dev20261118+marin.47a8e415bff1"): 1024,
+    ("amazon-ergo-1.0", "0.36.0rc1.dev373+g4bbd03628"): 1024,
+    ("muse-spark-open-816b-a42b-nvfp4-h100", "0.36.0rc1.dev373+g4bbd03628"): 1024,
+}
+VLLM_STARTUP_VERSION = re.compile(
+    r"(?:\bvLLM (?:API server )?version(?::|=|\s)+|Initializing a V1 LLM engine \()v?([0-9][0-9A-Za-z.+-]*)",
+    re.I,
+)
+
+
+def observed_vllm_versions(log: LogClient, task_ids: set[str]) -> dict[str, str]:
+    """Read startup versions for the exact live task registrations."""
+    if not task_ids:
+        return {}
+    prefixes = [repr(f"{task}:") for task in sorted(task_ids)]
+    predicate = " OR ".join(f'starts_with("key", {prefix})' for prefix in prefixes)
+    rows = log.query(
+        f"""SELECT "key", data FROM "log" WHERE ({predicate})
+          AND (contains(data, 'vLLM API server version') OR contains(data, 'vLLM version')
+               OR contains(data, 'Initializing a V1 LLM engine'))
+          ORDER BY epoch_ms DESC LIMIT {4 * len(task_ids)}"""
+    ).to_pylist()
+    versions = {}
+    for row in rows:
+        if match := VLLM_STARTUP_VERSION.search(row["data"]):
+            task = row["key"].rsplit(":", 1)[0]
+            if task in task_ids:
+                versions.setdefault(task, match[1])
+    return versions
 
 
 @dataclass(frozen=True)
@@ -294,7 +328,11 @@ class TelemetrySnapshot:
         if regional:
             cluster += " OR coalesce(cluster, '') = ''"
         gauges = (RUNNING, WAITING, KV_USAGE, BROKER_QUEUE, "max_num_seqs")
-        engine = "coalesce(json_get(attributes_json, 'engine'), '')" if per_engine else "''"
+        engine = (
+            "coalesce(json_get(attributes_json, 'engine'), json_get(attributes_json, 'data_parallel_rank'), '')"
+            if per_engine
+            else "''"
+        )
         rows = self._query(
             f"""
             WITH latest AS (
@@ -383,11 +421,16 @@ def probe_alias(client: IrisClient, endpoint: str) -> AliasLoad | None:
     return probe_vllm([instance.address for instance in client.list_endpoint_instances(endpoint)])
 
 
-def probe_vllm(addresses: list[str], *, per_engine: bool = False) -> AliasLoad | None:
+def probe_vllm(
+    addresses: list[str],
+    *,
+    per_engine: bool = False,
+    sequence_limits: Mapping[str, int] | None = None,
+) -> AliasLoad | None:
     """Read complete vLLM gauge sets from addressable registrations."""
     loads = []
-    for address in dict.fromkeys(addresses):
-        address = address.rstrip("/")
+    for registration in dict.fromkeys(addresses):
+        address = registration.rstrip("/")
         if not address.startswith(("http://", "https://")):
             address = f"http://{address}"
         try:
@@ -401,7 +444,9 @@ def probe_vllm(addresses: list[str], *, per_engine: bool = False) -> AliasLoad |
         if running is not None and waiting is not None and kv is not None:
             engines = len(gauge_values(response.text, "vllm:num_requests_running")) if per_engine else 1
             cap = gauge_values(response.text, "vllm:max_num_seqs")
-            loads.append((running, waiting, kv, engines, int(sum(cap)) if len(cap) == engines else None))
+            verified = sequence_limits.get(registration) if sequence_limits else None
+            capacity = int(sum(cap)) if len(cap) == engines else engines * verified if verified else None
+            loads.append((running, waiting, kv, engines, capacity))
     if not loads:
         return None
     available = [
