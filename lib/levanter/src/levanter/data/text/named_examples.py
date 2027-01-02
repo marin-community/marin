@@ -5,6 +5,7 @@
 
 
 import dataclasses
+from typing import TypeGuard
 
 import haliax as hax
 import jax
@@ -18,10 +19,20 @@ from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.layers.attention import AttentionMask
 
 
+def is_lm_example(value: object) -> TypeGuard[LmExample | LabeledLmExample]:
+    return isinstance(value, (LmExample, LabeledLmExample))
+
+
 def lm_batch_pspecs(
-    example: LmExample | LabeledLmExample, Batch: Axis, Pos: Axis, axis_resources: ResourceMapping | None
+    example: LmExample | LabeledLmExample,
+    Batch: Axis,
+    axis_resources: ResourceMapping | None,
+    *,
+    Pos: Axis | None = None,
 ):
     """Place token fields on position and the key segments on key_position."""
+    if Pos is None:
+        Pos = Axis("position", example.tokens.shape[-1])
     token_spec = hax.partitioning.pspec_for_axis((Batch, Pos), axis_resources)
     batch_spec = hax.partitioning.pspec_for_axis(Batch, axis_resources)
     specs = jax.tree.map(lambda array: token_spec if array.ndim else batch_spec, example)

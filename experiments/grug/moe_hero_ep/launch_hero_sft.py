@@ -18,7 +18,6 @@ from levanter.callbacks.profiler import ProfilerConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.compat.hf_checkpoints import load_tokenizer
 from levanter.data.mixture import StopStrategy
 from levanter.data.text.datasets import (
     ConcatDatasetComponent,
@@ -28,6 +27,7 @@ from levanter.data.text.datasets import (
 )
 from levanter.data.text.formats import TextLmDatasetFormat
 from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
+from levanter.tokenizers import load_tokenizer
 from levanter.tracker.wandb import WandbConfig
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
@@ -86,7 +86,7 @@ from experiments.grug.moe_hero_ep.train import (
     run_grug,
 )
 from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER
-from experiments.sft.launcher import PreparedData
+from experiments.sft.prepared_data import PreparedData
 
 logger = logging.getLogger(__name__)
 
