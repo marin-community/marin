@@ -372,16 +372,13 @@ def test_checklist_requires_complete_key_coverage_for_split_and_direct_shards(tm
     )
     index.refresh()
     assert index.get_overview()["totals"]["shards_complete"] == 0
-    assert {row["shard_id"]: row["state"] for row in index.claimable_agentic_shards(TEACHER, 96)} == {
-        parent: "partial" for parent in parents
-    }
+    assert index.get_overview()["totals"]["shards_remaining"] == 3
 
     _write_rollout_parquet(second, shard_id=second.stem, grade=1.0, outcome="graded", keys=[assignments[0][1]])
     index.refresh()
     totals = index.get_overview()["totals"]
     assert totals["shards_complete"] == 1
     assert totals["shards_remaining"] == 2
-    assert {row["shard_id"] for row in index.claimable_agentic_shards(TEACHER, 96)} == set(parents[1:])
 
 
 def test_checklist_excludes_openmed_assignments_and_preserves_archive_history(tmp_path: Path) -> None:

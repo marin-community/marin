@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -34,7 +35,7 @@ from pydantic import BaseModel, Field
 from rigging.connect import proxy_path
 from rigging.port_lease import allocate_tcp_port
 
-from experiments.seed_rollouts.hublot.checklist import Checklist, checklist_payload
+from experiments.seed_rollouts.hublot.checklist import STALE_AFTER, Checklist, checklist_payload
 from experiments.seed_rollouts.hublot.store import (
     DEFAULT_AGENTIC_ROOT,
     DEFAULT_NONAGENTIC_ROOT,
@@ -113,12 +114,18 @@ def create_app(store: SeedRolloutStore, dist_dir: Path, *, checklist: Checklist 
         manifest_version: Annotated[int, Query(ge=1)],
     ) -> JSONResponse:
         refresh = store.status_dict()["last_refresh_at"]
-        if refresh is None:
+        read = checklist.display() if checklist is not None else None
+        if refresh is None or read is None or time.time() - read.as_of > STALE_AFTER:
             return JSONResponse(
-                {"error": "Hublot has not completed an index refresh."}, status_code=503, headers=NO_STORE
+                {"error": "The canonical checklist is unavailable or stale."}, status_code=503, headers=NO_STORE
             )
+        remaining = {
+            shard_id: "not_started" if shard.state == "unstarted" else shard.state
+            for shard_id, shard in read.shards.items()
+            if shard.teacher == teacher and shard.mode == "agentic" and shard.state in {"partial", "unstarted"}
+        }
         return JSONResponse(
-            {"shards": store.claimable_agentic_shards(teacher, manifest_version), "refreshed_at": refresh},
+            {"shards": store.claimable_agentic_shards(teacher, manifest_version, remaining), "refreshed_at": refresh},
             headers=NO_STORE,
         )
 

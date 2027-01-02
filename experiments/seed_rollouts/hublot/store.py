@@ -1415,20 +1415,24 @@ class SeedRolloutStore:
             ).fetchall()
         return [row["pool_task_key"] for row in rows]
 
-    def claimable_agentic_shards(self, teacher: str, manifest_version: int) -> list[dict[str, Any]]:
-        """Read the canonical agentic work list in resume and assignment order."""
+    def claimable_agentic_shards(
+        self, teacher: str, manifest_version: int, remaining_states: Mapping[str, str]
+    ) -> list[dict[str, Any]]:
+        """Order remaining canonical checklist shards using indexed assignment metadata."""
         restricted = ", ".join("?" for _ in AGGREGATE_ONLY_SOURCES)
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT shard_id, source, state, root, n_tasks, rows_written, pass_num, queue_position
-                FROM shards
+                SELECT shards.shard_id, source, remaining.value AS state, shards.root, n_tasks,
+                       rows_written, pass_num, queue_position
+                FROM json_each(?) AS remaining
+                JOIN shards ON shards.shard_id = remaining.key
                 WHERE teacher = ? AND manifest_version = ? AND mode = 'agentic' AND in_manifest = 1
-                  AND state IN ('partial', 'not_started') AND source NOT IN ({restricted})
-                ORDER BY CASE WHEN state = 'partial' THEN 0 ELSE 1 END,
-                         pass_num, queue_position NULLS LAST, shard_id
+                  AND source NOT IN ({restricted})
+                ORDER BY CASE WHEN remaining.value = 'partial' THEN 0 ELSE 1 END,
+                         pass_num, queue_position NULLS LAST, shards.shard_id
                 """,
-                [teacher, manifest_version, *AGGREGATE_ONLY_SOURCES],
+                [json.dumps(remaining_states), teacher, manifest_version, *AGGREGATE_ONLY_SOURCES],
             ).fetchall()
         return [dict(row) for row in rows]
 

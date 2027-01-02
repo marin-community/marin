@@ -143,7 +143,9 @@ def test_canonical_work_list_and_indexed_keys(tmp_path: Path) -> None:
             "harness, shard_id) VALUES ('rollouts', ?, ?, ?, ?, 'task', 'office', 'pi', 'resume')",
             [(0, "chat-key", "mistral", "chat"), (1, "agentic-key", "mistral", "agentic"), (2, "other", "kimi", "chat")],
         )
-    assert [row["shard_id"] for row in store.claimable_agentic_shards("mistral", 96)] == ["resume", "pending"]
+    remaining = {shard: "partial" for shard in ("resume", "retired", "older", "chat")}
+    remaining["pending"] = "not_started"
+    assert [row["shard_id"] for row in store.claimable_agentic_shards("mistral", 96, remaining)] == ["resume", "pending"]
     assert store.indexed_task_keys("mistral", ["chat-key", "agentic-key", "missing", "other"]) == [
         "agentic-key",
         "chat-key",

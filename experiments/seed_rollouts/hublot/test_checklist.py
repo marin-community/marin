@@ -115,6 +115,17 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
                 ("f", TEACHER, "unstarted", 4, None, "invalid_task"),
             ],
         )
+        db.executemany(
+            """INSERT INTO shards (shard_id,mode,teacher,source,state,n_tasks,in_manifest,manifest_version)
+               VALUES (?, 'agentic', ?, 'work', ?, 1, 1, 96)""",
+            [
+                ("split-parent", TEACHER, "partial"),
+                ("missing-key", TEACHER, "partial"),
+                ("imported-partial", TEACHER, "running"),
+                ("unstarted", TEACHER, "complete"),
+            ],
+        )
+    store._status.last_refresh_at = "2027-01-02T08:00:00+00:00"
     view = checklist.Checklist(store)
     try:
         view._view = view.read_source()
@@ -131,6 +142,13 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
         client = TestClient(create_app(store, tmp_path / "dist", checklist=view))
         presented = client.get("/api/checklist?include_shards=true").json()
         reference = client.get("/api/checklist/source").json()
+        work_list = f"/api/claimable-agentic-shards?teacher={TEACHER}&manifest_version=96"
+        live_work = client.get(work_list).json()
+        assert [(row["shard_id"], row["state"]) for row in live_work["shards"]] == [
+            ("imported-partial", "partial"),
+            ("missing-key", "partial"),
+            ("unstarted", "not_started"),
+        ]
         assert presented["totals"] == {
             "finished": 1,
             "partial": 2,
@@ -156,6 +174,7 @@ def test_display_reconciles_canonical_assignments_receipts_and_archive(tmp_path:
         previous = view._view
         view._view = replace(previous, queue_at=time.time() - checklist.STALE_AFTER - 1)
         assert client.get("/api/checklist").json() == {"status": "stale", "source": checklist.COUNT_SOURCE}
+        assert client.get(work_list).status_code == 503
         view._view = previous
         fleet.unlink()
         assert client.get("/api/checklist/source").json()["status"] == "stale"
