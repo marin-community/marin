@@ -207,8 +207,10 @@ def _check_numeric_inclusion(text: str, params: dict) -> tuple[bool, str]:
 
 
 def _check_heading_depth(text: str, params: dict) -> tuple[bool, str]:
-    levels = params["levels"]
-    headings = {len(match[0]) for match in re.finditer(r"^\s*(#+)[ \t]+(.*)", text, re.MULTILINE)}
+    levels = params.get("levels")
+    if not isinstance(levels, list) or not levels or not all(type(level) is int for level in levels):
+        return False, "levels must be a non-empty list of integers"
+    headings = {len(match.group(1)) for match in re.finditer(r"^\s*(#+)[ \t]+(.*)", text, re.MULTILINE)}
     for level in levels:
         if level not in headings:
             return False, f"Heading of level {level} not found"
