@@ -19,8 +19,9 @@ from haliax.state_dict import ModuleWithStateDictSerialization
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.compat.hf_config import hf_config_from_kwargs
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
+from levanter.inference.paged_decode import PagedDecodeOutput
 from levanter.layers.attention import Attention, AttentionMask
-from levanter.layers.kv_cache import KvPageCache, ListCache, PagedDecodeOutput
+from levanter.layers.kv_cache import KvPageCache, ListCache
 from levanter.layers.rotary import Llama3RotaryEmbeddingsConfig, RotaryEmbeddingsConfig
 from levanter.models.llama import LlamaConfig, LlamaEmbedding
 from levanter.models.lm_model import LmConfig, LmHeadModel, resize_embeddings_and_lm_head

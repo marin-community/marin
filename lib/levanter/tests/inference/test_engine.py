@@ -16,7 +16,8 @@ import levanter.inference.engine as engine_module
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
-from levanter.layers.kv_cache import KvPageCache, PagedDecodeOutput
+from levanter.inference.paged_decode import PagedDecodeOutput
+from levanter.layers.kv_cache import KvPageCache
 from levanter.models.apertus import ApertusConfig
 from levanter.models.llama import LlamaConfig
 from levanter.utils.mesh import create_mesh_from_axis_specs

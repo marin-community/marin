@@ -5,7 +5,7 @@
 
 import dataclasses
 import functools
-from typing import Generic, Iterable, Iterator, NamedTuple, Self, TypeVar
+from typing import Generic, Iterable, Iterator, Self, TypeVar
 
 import equinox as eqx
 import haliax as hax
@@ -95,21 +95,6 @@ class StackedKvPageCache(_InterleavedKvPageCache):
 
 
 PageCacheT = TypeVar("PageCacheT", bound=PageCache)
-
-
-class DecodeRoutes(NamedTuple):
-    """Expert IDs for every input row, including the padding marked by token_valid."""
-
-    expert_ids: jax.Array  # [layer, position, top_k]
-    token_valid: jax.Array  # [position]
-
-
-class PagedDecodeOutput(NamedTuple, Generic[PageCacheT]):
-    """Logits for the requested rows and updated KV state for all input rows."""
-
-    logits: NamedArray
-    cache: PageCacheT
-    routed_experts: DecodeRoutes | None = None
 
 
 class ListCache(PageCache, Generic[PageCacheT]):
