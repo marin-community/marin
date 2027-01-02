@@ -167,9 +167,7 @@ class NativeLlamaConfig:
     def build(self, *, key: PRNGKeyArray, sharding: NativeLlamaSharding = NativeLlamaSharding()) -> "NativeLlamaModel":
         return NativeLlamaModel.init(self, key=key, sharding=sharding)
 
-    def validate_sharding(
-        self, sharding: NativeLlamaSharding, mesh: Mesh | AbstractMesh, vocab_size: int | None = None
-    ) -> None:
+    def validate_sharding(self, sharding: NativeLlamaSharding, mesh: Mesh | AbstractMesh) -> None:
         """Validate a native model's dimensions against the explicit mesh shape."""
         if mesh.empty or any(axis_type != AxisType.Explicit for axis_type in mesh.axis_types):
             raise ValueError("llama_native requires an active mesh with explicit axis types")
@@ -184,7 +182,7 @@ class NativeLlamaConfig:
                 raise ValueError("llama_native num_kv_heads must be divisible by the tensor-parallel mesh size")
             if self.intermediate_dim % model_size:
                 raise ValueError("llama_native intermediate_dim must be divisible by the tensor-parallel mesh size")
-            if vocab_size is not None and vocab_size % model_size:
+            if self.vocab_size % model_size:
                 raise ValueError("llama_native source vocabulary must be divisible by the tensor-parallel mesh size")
 
     def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:

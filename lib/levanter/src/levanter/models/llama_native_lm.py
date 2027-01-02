@@ -17,7 +17,7 @@ from haliax.jax_utils import maybe_rng_split
 from haliax.nn.scan import ScanCheckpointPolicy as NamedScanCheckpointPolicy
 from haliax.partitioning import round_axis_for_partitioning
 from haliax.state_dict import ModuleWithStateDictSerialization
-from jax.sharding import AbstractMesh, Mesh, PartitionSpec as P, get_abstract_mesh, reshard
+from jax.sharding import PartitionSpec as P, get_abstract_mesh, reshard
 from jaxtyping import PRNGKeyArray
 from transformers import PreTrainedTokenizerBase
 from transformers import PretrainedConfig as HfConfig
@@ -263,11 +263,6 @@ class NativeLlamaLmConfig(LlamaConfig):
             if attention_factor != expected_factor:
                 raise ValueError("llama_native HF YaRN attention factor does not match the configured RoPE")
 
-    def validate_sharding(
-        self, sharding: NativeLlamaSharding, mesh: Mesh | AbstractMesh, vocab_size: int | None = None
-    ) -> None:
-        self.native_config(vocab_size or 1).validate_sharding(sharding, mesh, vocab_size)
-
     def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:
         return self.native_config(1).checkpoint_vocab_size(metadata)
 
@@ -327,8 +322,9 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
     ) -> "NativeLlamaLmHeadModel":
         mesh = get_abstract_mesh()
         sharding = NativeLlamaSharding.from_mesh(mesh)
-        config.validate_sharding(sharding, mesh, Vocab.size)
-        return cls(config.native_config(Vocab.size).build(key=key, sharding=sharding), config)
+        native = config.native_config(Vocab.size)
+        native.validate_sharding(sharding, mesh)
+        return cls(native.build(key=key, sharding=sharding), config)
 
     def _attention_mask(
         self, mask: AttentionMask | NamedArray | None, token_axes: tuple[Axis, ...]

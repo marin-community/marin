@@ -68,7 +68,7 @@ def train_native_lm(config: TrainNativeLmConfig) -> None:
     ):
         mesh = trainer.device_mesh
         sharding = NativeLlamaSharding.from_mesh(mesh)
-        model.validate_sharding(sharding, mesh, model.vocab_size)
+        model.validate_sharding(sharding, mesh)
         checkpoint = trainer.checkpoint_to_load
         source = None
         if checkpoint is None and config.initialize_from_checkpoint_path is not None:
