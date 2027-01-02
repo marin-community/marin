@@ -193,6 +193,7 @@ class SourceOrigin(StrEnum):
     MARCUSM117 = "marcusm117"
     MARIN = "Marin"
     MARIN_COMMUNITY = "marin-community"
+    MENV_DATA = "MEnvData-SWE"
     NEMOTRON = "Nemotron"
     NUPRL = "nuprl"
     NVIDIA = "Nvidia"
