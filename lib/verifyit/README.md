@@ -353,5 +353,7 @@ Its TOML reference is encoded as a JSON string so null and nested JSON types sur
 `render_spec` and `parse_spec`; JSON tables keep decoded values. Its `numeric_types`
 defaults to `"value"`; set `"strict"` to distinguish integers from floats. Its `token_spelling_keys`
 defaults to empty, comparing every string literally; name members to compare their strings as
-letter and number runs, so two spellings that differ only in separators match. Structured and predicted-action
+letter and number runs, so two spellings that differ only in separators match. The `d` member is
+the SVG path attribute, whose commands may abut, so it compares one letter at a time (`zM` equals
+`z M`) while other members keep runs (`home` is not `h ome`). Structured and predicted-action
 candidate JSON rejects duplicate object keys.

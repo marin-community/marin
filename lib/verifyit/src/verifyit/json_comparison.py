@@ -9,6 +9,9 @@ from typing import TypeAlias
 from verifyit.compat import StrEnum
 from verifyit.token_strings import tokens_equal
 
+PATH_DATA_KEY = "d"
+"""The SVG path attribute, whose commands may be written together as readily as apart."""
+
 # The verifier package supports Python 3.10, before the type statement was introduced.
 JsonValue: TypeAlias = str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]  # noqa: UP040
 
@@ -25,7 +28,11 @@ class JsonComparisonPolicy:
     numeric_tolerance: float | None = None
     numeric_types: NumericTypePolicy = NumericTypePolicy.VALUE
     token_spelling_keys: tuple[str, ...] = field(default=())
-    """Members whose strings compare as letter and number runs instead of literally."""
+    """Members whose strings compare as letter and number runs instead of literally.
+
+    ``d`` is the SVG path attribute, whose commands may abut, so it compares its letters one at a
+    time (``zM`` equals ``z M``) while other members keep letter runs (``home`` is not ``h ome``).
+    """
 
 
 def json_values_equal(
@@ -53,7 +60,7 @@ def _values_equal(
 ) -> bool:
     if isinstance(expected, str) and isinstance(actual, str):
         if key in policy.token_spelling_keys:
-            return tokens_equal(expected, actual)
+            return tokens_equal(expected, actual, single_letters=key == PATH_DATA_KEY)
         return expected == actual
     if type(expected) is not type(actual):
         if policy.numeric_types is NumericTypePolicy.VALUE and type(expected) in (int, float):
