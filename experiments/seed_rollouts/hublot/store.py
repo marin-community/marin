@@ -2024,7 +2024,10 @@ class SeedRolloutStore:
             -- Evaluate the canonical choice once per ranked row before joining its payload.
             selected AS MATERIALIZED (
                 SELECT COALESCE(
-                    CASE WHEN p.in_manifest = 1 AND p.grade IS NULL AND original.release IS NULL THEN (
+                    CASE WHEN p.in_manifest = 1 AND (
+                        (p.grade IS NULL AND original.release IS NULL)
+                        OR (p.mode = 'agentic' AND original.release IS NOT NULL AND original.canonical_grade IS NULL)
+                    ) THEN (
                         SELECT child.rowid
                         FROM rollout_rows child
                         LEFT JOIN indexed_files cf ON cf.path = child.parquet_path
@@ -2035,7 +2038,14 @@ class SeedRolloutStore:
                           AND child.teacher_revision IS p.teacher_revision
                           AND (
                               (child.shard_revision = p.shard_revision
-                               AND substr(child.shard_id, 1, length(p.shard_id) + 3) = p.shard_id || '--s')
+                               AND (
+                                   substr(child.shard_id, 1, length(p.shard_id) + 3) = p.shard_id || '--s'
+                                   OR (
+                                       p.mode = 'agentic'
+                                       AND substr(child.shard_id, 1, length(p.shard_id) + 2) = p.shard_id || '--'
+                                       AND COALESCE(cs.in_manifest, 0) = 0
+                                   )
+                               ))
                               OR (child.shard_revision = p.manifest_version
                                   AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
                           )
