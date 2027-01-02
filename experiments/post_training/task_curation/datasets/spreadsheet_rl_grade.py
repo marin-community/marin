@@ -5,11 +5,14 @@
 
 import json
 import math
+import shutil
 import subprocess
-from collections.abc import Iterator
+import sys
+import tempfile
 from pathlib import Path
 
 import openpyxl
+from spreadsheet_rl_positions import SPREADSHEET_ERROR_VALUES, parse_answer_positions, resolve_sheet_name
 
 REWARD_PATH = Path("/logs/verifier/reward.txt")
 WORK_BOOK = Path("/workspace/data.xlsx")
@@ -27,17 +30,29 @@ def _normalize(value: object) -> object:
 
 
 def _recalculate(workbook: Path) -> Path:
-    recalc_dir = Path("/tmp/recalc")
-    recalc_dir.mkdir(exist_ok=True)
-    subprocess.run(
-        ["soffice", "--headless", "--convert-to", "xlsx", "--outdir", str(recalc_dir), str(workbook)],
-        capture_output=True,
-        check=False,
-    )
-    evaluated = recalc_dir / workbook.name
-    if not evaluated.exists():
-        raise RuntimeError("LibreOffice recalculation produced no workbook")
-    return evaluated
+    recalc_dir = Path(tempfile.mkdtemp(prefix="spreadsheet-recalc-"))
+    profile_dir = Path(tempfile.mkdtemp(prefix="spreadsheet-lo-profile-"))
+    try:
+        subprocess.run(
+            [
+                "soffice",
+                f"-env:UserInstallation=file://{profile_dir}",
+                "--headless",
+                "--convert-to",
+                "xlsx",
+                "--outdir",
+                str(recalc_dir),
+                str(workbook),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        evaluated = recalc_dir / workbook.name
+        if not evaluated.exists():
+            raise RuntimeError("LibreOffice recalculation produced no workbook")
+        return evaluated
+    finally:
+        shutil.rmtree(profile_dir, ignore_errors=True)
 
 
 def _cells(sheet, cell_range: str) -> tuple[tuple, ...]:
@@ -49,26 +64,49 @@ def _cells(sheet, cell_range: str) -> tuple[tuple, ...]:
     return cells
 
 
-def _answer_positions(answer_position: str, target_book) -> Iterator[tuple[str, str]]:
-    for position in (part.strip() for part in answer_position.split(",") if part.strip()):
-        if "!" in position:
-            sheet, cell_range = position.split("!", 1)
-            yield sheet.strip("'\""), cell_range
-        else:
-            yield target_book.sheetnames[0], position
+def _meta_positions(meta: dict, target_book) -> list[tuple[str, str]]:
+    entries = meta.get("positions")
+    if (
+        isinstance(entries, list)
+        and entries
+        and all(
+            isinstance(entry, dict) and isinstance(entry.get("sheet"), str) and isinstance(entry.get("range"), str)
+            for entry in entries
+        )
+    ):
+        return [(resolve_sheet_name(entry["sheet"], target_book.sheetnames), entry["range"]) for entry in entries]
+    return parse_answer_positions(str(meta.get("answer_position") or ""), target_book.sheetnames)
 
 
-def _score(student_book, target_book, answer_position: str) -> float:
+def _target_needs_recalculation(target_book, formula_book, positions: list[tuple[str, str]]) -> bool:
+    for sheet, cell_range in positions:
+        if sheet not in target_book.sheetnames or sheet not in formula_book.sheetnames:
+            continue
+        cached_rows = _cells(target_book[sheet], cell_range)
+        for row in cached_rows:
+            for cell in row:
+                cached = cell.value
+                formula_value = formula_book[sheet][cell.coordinate].value
+                if isinstance(cached, str) and cached.strip() in SPREADSHEET_ERROR_VALUES:
+                    return True
+                if isinstance(formula_value, str) and formula_value.startswith("="):
+                    return True
+    return False
+
+
+def _score(student_book, target_book, positions: list[tuple[str, str]]) -> float:
     total = 0
     matched = 0
-    for sheet, cell_range in _answer_positions(answer_position, target_book):
-        if sheet not in target_book.sheetnames or sheet not in student_book.sheetnames:
+    for sheet, cell_range in positions:
+        student_sheet = resolve_sheet_name(sheet, student_book.sheetnames, fallback_single=False)
+        if sheet not in target_book.sheetnames or student_sheet not in student_book.sheetnames:
             total += 1
             continue
-        for row in _cells(target_book[sheet], cell_range):
+        target_rows = _cells(target_book[sheet], cell_range)
+        for row in target_rows:
             for cell in row:
                 total += 1
-                student_value = _normalize(student_book[sheet][cell.coordinate].value)
+                student_value = _normalize(student_book[student_sheet][cell.coordinate].value)
                 target_value = _normalize(cell.value)
                 if student_value == target_value:
                     matched += 1
@@ -83,15 +121,26 @@ def _score(student_book, target_book, answer_position: str) -> float:
 
 def main() -> None:
     REWARD_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if not WORK_BOOK.is_file():
+    try:
+        if not WORK_BOOK.is_file():
+            REWARD_PATH.write_text("0.0\n", encoding="utf-8")
+            return
+        meta = json.loads(Path("/tests/meta.json").read_text(encoding="utf-8"))
+        target_cached = openpyxl.load_workbook(TARGET_BOOK, data_only=True)
+        positions = _meta_positions(meta, target_cached)
+        target_formulas = openpyxl.load_workbook(TARGET_BOOK, data_only=False)
+        if _target_needs_recalculation(target_cached, target_formulas, positions):
+            evaluated_target = _recalculate(TARGET_BOOK)
+            target_book = openpyxl.load_workbook(evaluated_target, data_only=True)
+        else:
+            target_book = target_cached
+        evaluated = _recalculate(WORK_BOOK)
+        student_book = openpyxl.load_workbook(evaluated, data_only=True)
+        score = _score(student_book, target_book, positions)
+        REWARD_PATH.write_text(f"{score:.6f}\n", encoding="utf-8")
+    except Exception as error:
+        print(f"grade failed: {type(error).__name__}: {error}", file=sys.stderr)
         REWARD_PATH.write_text("0.0\n", encoding="utf-8")
-        return
-    meta = json.loads(Path("/tests/meta.json").read_text(encoding="utf-8"))
-    evaluated = _recalculate(WORK_BOOK)
-    student_book = openpyxl.load_workbook(evaluated, data_only=True)
-    target_book = openpyxl.load_workbook(TARGET_BOOK, data_only=True)
-    score = _score(student_book, target_book, str(meta.get("answer_position") or ""))
-    REWARD_PATH.write_text(f"{score:.6f}\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

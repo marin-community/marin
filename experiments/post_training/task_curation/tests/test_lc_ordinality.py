@@ -18,12 +18,13 @@ from taskcompendium.models import (
     verifyit_spec,
 )
 from taskcompendium.pipeline.controls import run_controls
-from taskcompendium.pipeline.models import CheckStatus, Controls, ImportRejection, IntendedUse
+from taskcompendium.pipeline.models import CheckStatus, Controls, ImportFailureKind, ImportRejection, IntendedUse
 from taskcompendium.runtime.task_grading import grade_answer
 from verifyit.spec import EmptyOutputPolicy, ExactSpec
 
 from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc
 from experiments.post_training.task_curation.datasets.lc_ordinality import tasks
+from experiments.post_training.task_curation.datasets.lc_ordinality.overlap_filter import EXCLUSION_REASON
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
@@ -81,6 +82,24 @@ def _grade(task: TaskSpec, submission: str):
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=submission)))
     )
     return grade_answer(task, attempt)
+
+
+@pytest.fixture(autouse=True)
+def _no_pinned_overlap_exclusions(monkeypatch):
+    """Conversion reads the pinned overlap report in region; these tests carry no dropped ids."""
+    monkeypatch.setattr(tasks, "excluded_train_task_ids", lambda: frozenset())
+
+
+def test_a_train_row_the_overlap_filter_drops_is_rejected_with_its_reason(monkeypatch):
+    monkeypatch.setattr(tasks, "excluded_train_task_ids", lambda: frozenset({ROW["task_id"]}))
+    source = _sources()["Marin:lc-ordinality/train"]
+
+    rejection = convert_row(source.config, dict(ROW))
+
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.kind is ImportFailureKind.SOURCE_DEFECT
+    assert (rejection.reason, rejection.detail) == (EXCLUSION_REASON, ROW["task_id"])
+    assert isinstance(_task(EVAL_ROW), TaskSpec)
 
 
 def test_the_release_declares_a_training_and_a_held_out_population():

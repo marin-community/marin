@@ -36,7 +36,7 @@ from experiments.datasets.eval_policy_answer_bpb import (
     AnswerExample,
     encode_example,
     mmlu_pro_prompt,
-    sampled_rows,
+    sampled_rows_by_index,
     truthful_qa_prompt,
 )
 from experiments.grug.fast_track.launch import (
@@ -137,7 +137,8 @@ TASKS = (
 
 def task_questions(task: ChoiceTask) -> list[Question]:
     """The task's questions, from the rows that the Eval Policy answer tasks sample."""
-    return [task.to_question(row) for row in sampled_rows(task.repo, task.config, task.split, task.revision)]
+    rows = sampled_rows_by_index(task.repo, task.config, task.split, task.revision)
+    return [task.to_question(row) for row in rows.values()]
 
 
 def choice_rows(tokenizer: MarinTokenizer, questions: Sequence[Question]) -> list[tuple[list[int], list[float]]]:
