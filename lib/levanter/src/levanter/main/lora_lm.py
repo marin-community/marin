@@ -17,7 +17,7 @@ import levanter.tracker
 import levanter.eval
 from levanter import callbacks
 from levanter.callbacks._iris_status import iris_status_reporter
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.data.text.datasets import LmDataConfig
 from levanter.adaptor.lora import (
     LoraConfig,
@@ -27,7 +27,8 @@ from levanter.adaptor.lora import (
     save_peft_checkpoint_callback,
 )
 from levanter.field_dtype_overrides import hf_load_dtype
-from levanter.models.lm_model import LmExample, LmHeadModel
+from levanter.models.lm_model import LmHeadModel
+from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.utils.jax_utils import parameter_count
@@ -55,7 +56,7 @@ class LoraLmConfig:
     train_seq_len: int = 4096
 
 
-def load_base_model(converter: HFCheckpointConverter, model_config, parameter_axis_mapping, mp: jmp.Policy):
+def load_base_model(converter: HfLmCheckpointConverter, model_config, parameter_axis_mapping, mp: jmp.Policy):
     """Load the HF base model; fields in the policy's dtype overrides keep their stored dtype."""
     return converter.load_pretrained(
         model_config.model_type, axis_mapping=parameter_axis_mapping, dtype=hf_load_dtype(mp)
@@ -66,7 +67,7 @@ def main(config: LoraLmConfig):
     levanter.trainer.initialize(config)
     tokenizer = config.data.the_tokenizer
 
-    converter = HFCheckpointConverter.from_hf(config.initialize_from_hf, trust_remote_code=config.trust_remote_code)
+    converter = HfLmCheckpointConverter.from_hf(config.initialize_from_hf, trust_remote_code=config.trust_remote_code)
     converter.warn_if_tokenizer_mismatch(tokenizer)
 
     converter = converter.replaced(tokenizer=tokenizer)
@@ -85,14 +86,14 @@ def main(config: LoraLmConfig):
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
 
     def loss_fn(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.compute_next_token_loss(example, key=key)
+        return model.compute_next_token_loss(example, key=key, batch_axis=config.trainer.batch_axis_name)
 
     with Trainer(config.trainer, optimizer, loss_fn=loss_fn) as trainer:  # type: ignore[arg-type]
         # how we shard parameters across devices
         parameter_axis_mapping = config.trainer.parameter_axis_mapping
 
-        train_dataset = config.data.train_set(
-            Pos,
+        train_dataset = config.data.train_mixture(
+            Pos.size,
             batch_schedule=config.trainer.batch_schedule,
             key=data_key,
         )
@@ -100,7 +101,7 @@ def main(config: LoraLmConfig):
         if train_dataset is None:
             raise ValueError("No training set!")
 
-        eval_datasets = config.data.validation_sets(Pos)
+        eval_datasets = config.data.validation_sets(Pos.size)
 
         if len(eval_datasets) == 0:
             logger.warning("No evaluation datasets provided.")
@@ -141,7 +142,7 @@ def main(config: LoraLmConfig):
         if max_eval_examples_per_ds is not None:
             max_eval_examples_per_ds *= config.trainer.eval_batch_size
 
-        tagged_eval_datasets = config.data.tagged_eval_sets(Pos)
+        tagged_eval_datasets = config.data.tagged_eval_sets(Pos.size)
 
         if len(tagged_eval_datasets) == 0:
             logger.warning("No evaluation datasets provided.")

@@ -10,11 +10,13 @@ import jaxtyping
 from haliax import NamedArray
 from haliax import haxtyping as ht
 from jax import numpy as jnp
+from jax.sharding import PartitionSpec
 
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.utils import (
     INVALID,
     get_unique_in_order,
+    is_invalid,
     is_stop_signal,
     is_valid,
     masked_set,
@@ -260,6 +262,8 @@ class SequenceTable(eqx.Module):
         current_lens = self.seq_lens
         active_mask_for_updated = hax.where(valid_updated, self.used_mask["seq", safe_updated], False)
 
+        num_updated_seqs = hax.sum(valid_updated).scalar().astype(jnp.int32)
+
         masked_seq_len = (masked_max_pos + 1) * active_mask_for_updated.astype(new_counts.dtype)
         new_lens = current_lens.at["seq", safe_updated].max(masked_seq_len, mode="drop")
         # jax.debug.print("masked_seq_len={msl} new_lens={nl} safe_updated={su}", msl=masked_seq_len, nl=new_lens, su=safe_updated)
@@ -271,32 +275,65 @@ class SequenceTable(eqx.Module):
         old_num_pages_needed = num_allocated_pages
         old_num_pages_needed = hax.where(valid_updated, old_num_pages_needed["seq", safe_updated], 0)
         new_num_pages_needed = hax.where(valid_updated, new_num_pages_needed["seq", safe_updated], 0)
+        # jax.debug.print("new_num_pages_needed={nnp} old_num_pages_needed={onp}", nnp=new_num_pages_needed, onp=old_num_pages_needed)
+        # jax.debug.print(
+        #     "nnp per seq: seq0={s0} seq1={s1} seq2={s2}",
+        #     s0=new_num_pages_needed["seq", 0],
+        #     s1=new_num_pages_needed["seq", 1],
+        #     s2=new_num_pages_needed["seq", 2],
+        # )
 
-        required = jnp.maximum(new_num_pages_needed.array - old_num_pages_needed.array, 0)
-        offsets = jnp.cumsum(required)
-        total_required = offsets[-1]
+        page_indices = self.page_indices
+        page_ref_counts = page_table.page_ref_counts
 
-        def allocate(state):
-            indices, refs = state
-            free = refs.array == 0
-            num_pages = page_table.num_pages
-            available = jnp.nonzero(free, size=num_pages, fill_value=num_pages)[0]
-            available = eqx.error_if(available, total_required > jnp.sum(free), "Out of free pages during allocation")
+        # NB seq_offset refers to the offset into updated_seqs, not the actual seq_id
+        def _alloc_pages_for_seq(seq_offset, carry):
+            indices, ref_counts = carry
+            num_needed = new_num_pages_needed["seq", seq_offset].scalar()
+            old_needed = old_num_pages_needed["seq", seq_offset].scalar()
+            seq_id = safe_updated["seq", seq_offset].scalar()
+            # jax.debug.print(
+            #     "alloc seq {seq_id} lookup nnp={nnp}", seq_id=seq_id, nnp=new_num_pages_needed["seq", seq_id]
+            # )
+            # jax.debug.print("alloc seq {seq_id} old_needed={old} num_needed={new}", seq_id=seq_id, old=old_needed, new=num_needed)
 
-            logical = jnp.arange(page_table.pages_per_seq)[None, :]
-            previous = old_num_pages_needed.array[:, None]
-            write = (previous <= logical) & (logical < new_num_pages_needed.array[:, None])
-            # Each sequence takes a disjoint run of the ascending free-page list.
-            ranks = (offsets - required)[:, None] + logical - previous
-            physical = available.at[jnp.where(write, ranks, num_pages)].get(mode="fill", fill_value=INVALID)
-            slots = jnp.where(write, safe_updated.array[:, None], self.max_seqs)
-            updated = indices.array.at[slots, logical].set(physical, mode="drop")
-            assigned = jnp.where(jnp.arange(num_pages) < total_required, available, num_pages)
-            updated_refs = refs.array.at[assigned].set(1, mode="drop")
-            return hax.named(updated, indices.axes), hax.named(updated_refs, refs.axes)
+            def body(page_idx, state):
+                indices, ref_counts = state
+                has_free = hax.any(ref_counts == 0).scalar()
 
-        base = (self.page_indices, page_table.page_ref_counts)
-        page_indices, page_ref_counts = jax.lax.cond(total_required > 0, allocate, lambda state: state, base)
+                ref_counts = eqx.error_if(ref_counts, ~has_free, "Out of free pages during allocation")
+
+                def do_alloc(state):
+                    indices, ref_counts = state
+                    # choose a page with the smallest ref count; when has_free, argmin will pick a zero-ref page
+                    free_page_idx = hax.argmin(ref_counts, "page")
+                    ref_counts = ref_counts.at["page", free_page_idx].add(1)
+                    indices = indices.at["seq", seq_id, "page", page_idx].set(free_page_idx)
+                    return indices, ref_counts
+
+                def no_alloc(state):
+                    # No-op; leave index INVALID so downstream gets INVALID destinations
+                    state = eqx.error_if(state, jnp.zeros(()) < 4, "INVALID!")
+                    return state
+
+                return jax.lax.cond(has_free, do_alloc, no_alloc, (indices, ref_counts))
+
+            return jax.lax.fori_loop(old_needed, num_needed, body, (indices, ref_counts))
+
+        def outer(i, carry):
+            page_indices, page_ref_counts = carry
+
+            def do_alloc(carry):
+                return _alloc_pages_for_seq(i, carry)
+
+            seq_id = updated_seqs["seq", i].scalar()
+            cond = is_valid(seq_id)
+            # jax.debug.print("outer iter {i}: seq_id={seq} is_valid={iv}", i=i, seq=seq_id, iv=is_valid(seq_id))
+
+            page_indices, page_ref_counts = jax.lax.cond(cond, do_alloc, lambda c: c, (page_indices, page_ref_counts))
+            return page_indices, page_ref_counts
+
+        page_indices, page_ref_counts = jax.lax.fori_loop(0, num_updated_seqs, outer, (page_indices, page_ref_counts))
 
         batch_info = self._create_batch_info(
             updated_seqs,
@@ -323,13 +360,24 @@ class SequenceTable(eqx.Module):
         seq_lens = new_lens["seq", safe_updated]
         seq_lens = hax.where(mask, seq_lens, INVALID)
 
-        valid = is_valid(token_slot_ids) & (token_slot_ids < self.max_seqs) & is_valid(token_pos_ids)
-        safe_slots = hax.where(valid, token_slot_ids, 0)
-        safe_positions = hax.where(valid, token_pos_ids, 0)
-        pages = page_indices["seq", safe_slots, "page", safe_positions // self.page_size]
-        token_dests = hax.where(
-            valid & is_valid(pages), pages * self.page_size + safe_positions % self.page_size, INVALID
-        )
+        token_dests = hax.full(token_slot_ids.shape, INVALID, dtype=jnp.int32)
+
+        def token_body(i, token_dests):
+            seq_id = token_slot_ids["position", i].scalar()
+            pos_id = token_pos_ids["position", i].scalar()
+
+            def assign(dest):
+                page_idx = pos_id // self.page_size
+                page_offset = pos_id % self.page_size
+                page = page_indices["seq", seq_id, "page", page_idx]
+                dest_value = hax.where(is_invalid(page), INVALID, page * self.page_size + page_offset)
+                return dest.at["position", i].set(dest_value)
+
+            seq_valid = (seq_id >= 0) & (seq_id < self.max_seqs) & is_valid(seq_id)
+            pos_valid = is_valid(pos_id)
+            return jax.lax.cond(seq_valid & pos_valid, assign, lambda d: d, token_dests)
+
+        token_dests = jax.lax.fori_loop(0, token_slot_ids.axis_size("position"), token_body, token_dests)
 
         batch_info = PageBatchInfo(
             slot_ids=updated_seqs,
@@ -385,14 +433,34 @@ class SequenceTable(eqx.Module):
     ) -> tuple["SequenceTable", "PageTable"]:
         assert finished_mask.ndim == 1
 
-        released = hax.named(finished_mask, "seq") & self.used_mask
-        pages = self.page_indices.array
-        destinations = jnp.where(released.array[:, None] & is_valid(pages), pages, page_table.num_pages)
-        ref_counts = page_table.page_ref_counts
-        # Each released sequence contributes one decrement per page, including shared pages.
-        updated = jnp.maximum(ref_counts.array.at[destinations].add(-1, mode="drop"), 0)
-        table = dataclasses.replace(page_table, page_ref_counts=hax.named(updated, ref_counts.axes))
-        return self.clear_slots(released), table
+        def dec_refcounts_for_seq(pages_row, ref_counts):
+            valid = is_valid(pages_row)
+
+            def body(i, rc):
+                def dec(rc):
+                    page = pages_row["page", i].scalar()
+                    return rc.at["page", page].add(-1)
+
+                return jax.lax.cond(valid["page", i].scalar(), dec, lambda x: x, rc)
+
+            updated = jax.lax.fori_loop(0, pages_row.axis_size("page"), body, ref_counts)
+            return hax.maximum(updated, hax.zeros_like(updated))
+
+        def body(i, state):
+            ref_counts, sequences = state
+
+            def do(state):
+                ref_counts, sequences = state
+                pages_row = sequences.page_indices["seq", i]
+                ref_counts = dec_refcounts_for_seq(pages_row, ref_counts)
+                sequences = sequences.release_slot(i)
+                return ref_counts, sequences
+
+            return jax.lax.cond(finished_mask[i], do, lambda s: s, (ref_counts, sequences))
+
+        ref_counts, sequences = jax.lax.fori_loop(0, self.max_seqs, body, (page_table.page_ref_counts, self))
+        new_page_table = dataclasses.replace(page_table, page_ref_counts=ref_counts)
+        return sequences, new_page_table
 
     @eqx.filter_jit(donate="all")
     def clone_pages_from(
@@ -487,7 +555,7 @@ class DecodeState(eqx.Module):
     # Page table for KV page allocation and per-sequence lengths/usage
     page_table: PageTable
 
-    pad_token_id: int
+    pad_token_id: int = eqx.field(static=True)
 
     # Per sequence sampling parameters
     max_num_tokens: ht.i32[NamedArray, "seq"]
@@ -537,6 +605,10 @@ class DecodeState(eqx.Module):
 
         sequence_table = SequenceTable.init(max_seqs, pages_per_seq, page_size)
 
+        key = jax.random.PRNGKey(0)
+        # Explicitly replicate the key buffer so a jitted reset retains the same
+        # argument sharding as sequence assignment and sampling.
+        key_sharding = None if jax.sharding.get_abstract_mesh().empty else PartitionSpec(None, None)
         return DecodeState(
             sequences=sequence_table,
             page_size=page_size,
@@ -556,7 +628,7 @@ class DecodeState(eqx.Module):
             ),
             temperature=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
             top_p=hax.ones({"seq": max_seqs}, dtype=jnp.float32),
-            prng_keys=jax.vmap(jax.random.PRNGKey, axis_size=max_seqs, in_axes=None)(0),
+            prng_keys=jnp.broadcast_to(key, (max_seqs, *key.shape), out_sharding=key_sharding),
             tqueue=TokenQueue.init(max_queued_tokens),
             finished=hax.zeros({"seq": max_seqs}, dtype=bool),
         )
@@ -769,75 +841,55 @@ class DecodeState(eqx.Module):
 
     def update_tokens(
         self,
-        new_tokens: ht.i32[NamedArray, " position"],  # type: ignore
-        local_slot_ids: ht.i32[NamedArray, " position"],  # type: ignore
-        new_log_probs: ht.Float[NamedArray, " position"],  # type: ignore
+        new_tokens: NamedArray,
+        local_slot_ids: NamedArray,
+        new_log_probs: NamedArray,
         num_new_tokens: jnp.ndarray | int,
-    ) -> "DecodeState":  # type: ignore
-        """
-        Update the tokens and (optional) log probabilities for the given local slot IDs,
-        and enqueue these tokens onto the pending TokenQueue.
-        """
-        tokens = self.tokens
+    ) -> "DecodeState":
+        """Commit a batch of sampled tokens with at most one valid row per sequence slot."""
+        slots = local_slot_ids.array
+        valid = (jnp.arange(slots.size) < num_new_tokens) & is_valid(slots) & (slots < self.max_seqs)
+        safe_slots = jnp.where(valid, slots, 0)
+        write_slots = jnp.where(valid, slots, self.max_seqs)
+        positions = self.seq_lens.array[safe_slots]
+        values = new_tokens.array
+        finished = positions + 1 >= self.max_num_tokens.array[safe_slots]
+        if self.stop_tokens is not None:
+            width = self.stop_tokens.axis_size("position")
+            offsets = positions[:, None] + 1 - width + jnp.arange(width)
+            previous = self.tokens.array.at[safe_slots[:, None], offsets].get(
+                mode="fill", fill_value=INVALID, wrap_negative_indices=False
+            )
+            tail = previous.at[:, -1].set(values)
+
+            def matches_stop(tail_row, stop_rows):
+                return is_stop_signal(
+                    hax.named(tail_row, "position"), hax.named(stop_rows, ("stop_seq", "position"))
+                ).array
+
+            finished |= jax.vmap(matches_stop)(tail, self.stop_tokens.array[safe_slots])
+
+        tokens = self.tokens.array.at[write_slots, positions].set(values, mode="drop")
         logprobs = self.logprobs
-        sequences = self.sequences
-        counts = sequences.seq_lens
-        fins = self.finished
-
-        # We'll also compute per-token absolute position ids to feed into the TokenQueue.
-        pos_ids = hax.full_like(new_tokens, INVALID)
-        should_purge = hax.full_like(new_tokens, True, dtype=bool)
-
-        def body(i, state):
-            sid = local_slot_ids["position", i].scalar()
-
-            def update(state):
-                tkns, lps, cnts, pids, f, should_purge = state
-                pos = cnts["seq", sid].scalar()
-                tkns = tkns.at["seq", sid, "position", pos].set(new_tokens["position", i])
-                if lps is not None:
-                    lps = lps.at["seq", sid, "position", pos].set(new_log_probs["position", i])
-                cnts = cnts.at["seq", sid].add(1)
-                # completion checks
-                max_allowed = self.max_num_tokens["seq", sid].scalar()
-                len_done = (pos + 1) >= max_allowed
-                stop_done = False
-                if self.stop_tokens is not None:
-                    stop_len = self.stop_tokens.axis_size("position")
-                    row = tkns["seq", sid].array
-                    padded = jnp.concatenate([jnp.full((stop_len,), INVALID, dtype=jnp.int32), row])
-                    tail = jax.lax.dynamic_slice(padded, (pos + 1,), (stop_len,))
-                    stop_done = is_stop_signal(hax.named(tail, axis=("position",)), self.stop_tokens["seq", sid]).array
-                f = f.at["seq", sid].set(len_done | stop_done)
-                should_purge = should_purge.at["position", i].set(len_done | stop_done)
-
-                # record position id for this token in the outgoing queue payload
-                # pos here is the absolute position of this token in the sequence buffer
-                pids = pids.at["position", i].set(pos)
-                return tkns, lps, cnts, pids, f, should_purge
-
-            return jax.lax.cond(is_valid(sid), update, lambda s: s, state)
-
-        tokens, logprobs, counts, pos_ids, fins, should_purge = jax.lax.fori_loop(
-            0, num_new_tokens, body, (tokens, logprobs, counts, pos_ids, fins, should_purge)
+        if logprobs is not None:
+            scores = logprobs.array.at[write_slots, positions].set(new_log_probs.array, mode="drop")
+            logprobs = hax.named(scores, logprobs.axes)
+        lengths = self.seq_lens.array.at[write_slots].set(positions + 1, mode="drop")
+        flags = self.finished.array.at[write_slots].set(finished, mode="drop")
+        should_purge = hax.named(~valid | finished, "position")
+        queue = self.tqueue.enqueue_tokens(
+            purge(new_tokens, should_purge),
+            purge(local_slot_ids, should_purge),
+            purge(hax.named(positions, "position"), should_purge),
+            hax.sum((~should_purge).astype(jnp.int32)).scalar(),
         )
-
-        # TODO: we want to purge new_tokens of any sequences that have finished, to avoid re-processing them
-        # easiest is to set the purge mask inside the loop above (based on fins)
-        # jax.debug.print("should_purge: {}", should_purge)
-        # jax.debug.print("before {} {} {} {}", local_slot_ids, new_tokens, pos_ids, num_new_tokens)
-        local_slot_ids = purge(local_slot_ids, should_purge)
-        new_tokens = purge(new_tokens, should_purge)
-        pos_ids = purge(pos_ids, should_purge)
-        num_new_tokens_to_queue = hax.sum((~should_purge).astype(jnp.int32)).scalar()
-
-        # Enqueue tokens and their corresponding position ids into the queue
-        new_tqueue = self.tqueue.enqueue_tokens(new_tokens, local_slot_ids, pos_ids, num_new_tokens_to_queue)
-
-        new_sequences = dataclasses.replace(sequences, seq_lens=counts)
-
         return dataclasses.replace(
-            self, tokens=tokens, logprobs=logprobs, sequences=new_sequences, tqueue=new_tqueue, finished=fins
+            self,
+            tokens=hax.named(tokens, self.tokens.axes),
+            logprobs=logprobs,
+            sequences=dataclasses.replace(self.sequences, seq_lens=hax.named(lengths, self.seq_lens.axes)),
+            tqueue=queue,
+            finished=hax.named(flags, self.finished.axes),
         )
 
     def is_finished(self, slot_id: jnp.ndarray) -> jnp.ndarray:
@@ -1050,35 +1102,6 @@ class TokenQueue(eqx.Module):
         jax.experimental.io_callback(callback, None, ordered=True, self=self)
 
 
-class _CapturedRoutes(eqx.Module):
-    """Device buffer of expert IDs and the corresponding request slots and positions."""
-
-    experts: NamedArray
-    slots: NamedArray
-    positions: NamedArray
-    count: jax.Array
-
-    @classmethod
-    def init(cls, capacity: int, layers: int, top_k: int, dtype: jnp.dtype) -> "_CapturedRoutes":
-        return cls(
-            hax.zeros({"position": capacity, "layer": layers, "expert_slot": top_k}, dtype=dtype),
-            hax.full({"position": capacity}, INVALID, dtype=jnp.int32),
-            hax.full({"position": capacity}, INVALID, dtype=jnp.int32),
-            jnp.asarray(0, dtype=jnp.int32),
-        )
-
-    def append(self, experts: jax.Array, slots: NamedArray, positions: NamedArray, count: jax.Array):
-        expert_rows = hax.named(
-            experts.transpose(1, 0, 2).astype(self.experts.dtype), ("position", "layer", "expert_slot")
-        )
-        return _CapturedRoutes(
-            masked_set(self.experts, "position", self.count, expert_rows, count),
-            masked_set(self.slots, "position", self.count, slots, count),
-            masked_set(self.positions, "position", self.count, positions, count),
-            self.count + count,
-        )
-
-
 class _DecodeOutputs(eqx.Module):
     """
     A simple queue-like buffer for outputs emitted by the decode generation loop.
@@ -1095,7 +1118,6 @@ class _DecodeOutputs(eqx.Module):
     logprobs: ht.Float[NamedArray, "position"] | None
     num_tokens: jax.Array
     finished: ht.bool_[NamedArray, "seq"]
-    routes: _CapturedRoutes | None = None
 
     @property
     def max_queued_tokens(self) -> int:

@@ -15,20 +15,19 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from einops import rearrange
-from haliax import Axis
-from haliax.jax_utils import named_call
 from jax import core, random
 from jax.sharding import NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
 from levanter.layers.stacked import ArrayStacked
+from levanter.utils.profiling import named_call
+from levanter.utils.types import NamedAxis
 
 try:
     from jax.shard_map import shard_map
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
-from levanter.compat.hf_checkpoints import HFCheckpointConverter
-from levanter.grug._moe.common import _CHECKPOINT_DISPATCH_OUTPUT
+from levanter.grug._moe.common import _CHECKPOINT_DISPATCH_OUTPUT, _CHECKPOINT_SELECTED_EXPERTS
 from levanter.grug.attention import (
     AttentionMask,
     GrugAttentionImplementation,
@@ -66,6 +65,14 @@ _CE_BLOCK_SIZES = BlockSizes(v_block_size=4096)
 # the tag worth its C2C traffic: keeping it stops the backward from re-running the expert GEMMs and
 # the expert-weight all-gather that feeds them.
 _MOE_OFFLOAD_NAMES = (_CHECKPOINT_DISPATCH_OUTPUT,)
+# The top-k expert choice stays on device beside it: recomputed, a near-tie can flip it and send the
+# offloaded output's gradients to other tokens and experts.
+OFFLOAD_MOE_REMAT_POLICY = jax.checkpoint_policies.save_and_offload_only_these_names(
+    names_which_can_be_saved=(_CHECKPOINT_SELECTED_EXPERTS,),
+    names_which_can_be_offloaded=_MOE_OFFLOAD_NAMES,
+    offload_src="device",
+    offload_dst="pinned_host",
+)
 # The embedding is fully replicated for a local lookup. The language-model head
 # is replicated across racks and FSDP-sharded within each rack.
 _EMBED_PARTITION_SPEC = P(None, None)
@@ -219,7 +226,9 @@ class GrugModelConfig:
         validate_moe_implementation(self.moe_implementation)
 
     @property
-    def Embed(self) -> Axis:
+    def Embed(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("embed", self.hidden_dim)
 
     @property
@@ -242,15 +251,17 @@ class GrugModelConfig:
             return self.num_kv_heads
         return max(self.local_kv_heads, self.global_kv_heads)
 
-    def build(self, Vocab: Axis, *, key: PRNGKeyArray) -> "Transformer":
+    def build(self, Vocab: NamedAxis, *, key: PRNGKeyArray) -> "Transformer":
         cfg = self if Vocab.size == self.vocab_size else dataclasses.replace(self, vocab_size=Vocab.size)
         return Transformer.init(cfg, key=key)
 
     def hf_checkpoint_converter(
         self,
         ref_checkpoint: str | None = None,
-    ) -> HFCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
-        return HFCheckpointConverter(
+    ):
+        from levanter.compat.hf_checkpoints import HfLmCheckpointConverter  # noqa: PLC0415 - optional HF export
+
+        return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref_checkpoint,
             HfConfigClass=GrugMoeHfConfig,
@@ -864,12 +875,12 @@ class Transformer(eqx.Module):
 
     @staticmethod
     def init(
-        cfg_or_vocab: GrugModelConfig | Axis,
+        cfg_or_vocab: GrugModelConfig | NamedAxis,
         config: GrugModelConfig | None = None,
         *,
         key: PRNGKeyArray,
     ) -> "Transformer":
-        if isinstance(cfg_or_vocab, Axis):
+        if not isinstance(cfg_or_vocab, GrugModelConfig):
             if config is None:
                 raise ValueError("config must be provided when initializing with a Vocab axis")
             cfg = (
@@ -906,7 +917,9 @@ class Transformer(eqx.Module):
         )
 
     @property
-    def Vocab(self) -> Axis:
+    def Vocab(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("vocab", self.config.vocab_size)
 
     @named_call
@@ -938,12 +951,7 @@ class Transformer(eqx.Module):
         if cfg.remat_mode == "save_moe":
             remat_policy = jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
         elif cfg.remat_mode == "offload_moe":
-            remat_policy = jax.checkpoint_policies.save_and_offload_only_these_names(
-                names_which_can_be_saved=(),
-                names_which_can_be_offloaded=_MOE_OFFLOAD_NAMES,
-                offload_src="device",
-                offload_dst="pinned_host",
-            )
+            remat_policy = OFFLOAD_MOE_REMAT_POLICY
         else:
             remat_policy = None
 
@@ -1012,7 +1020,7 @@ class Transformer(eqx.Module):
     def next_token_loss(
         self,
         token_ids: Int[Array, "B S"],
-        loss_weight: Float[Array, "B S"],
+        loss_weight: Float[Array, "B S"] | None,
         *,
         mask: AttentionMask | jax.Array | None = None,
         reduction: str = "mean",
@@ -1022,7 +1030,8 @@ class Transformer(eqx.Module):
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         hidden, router_metrics = self(token_ids, mask=mask)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
-        loss_weight = loss_weight.astype(loss_dtype)
+        if loss_weight is not None:
+            loss_weight = loss_weight.astype(loss_dtype)
 
         cross_entropy_loss = fused_linear_softmax_cross_entropy_loss(
             hidden,

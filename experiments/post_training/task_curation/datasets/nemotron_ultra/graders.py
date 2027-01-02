@@ -11,6 +11,7 @@ an unavailable live environment or cohort grader retain a ``NoGrader`` contract.
 import copy
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -19,17 +20,20 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
-from taskcompendium.convert.answers import math_type, source_defect, unsupported
+from shellbox.image import TaskResource
+from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
     THREAD_ENVIRONMENT,
     python_reply,
     validate_code_cases,
 )
+from taskcompendium.convert.json_schema import rewrite_schema
 from taskcompendium.convert.nemotron_ultra import (
     PLACEHOLDER_FIELD,
     BlendRequest,
     agent_request,
+    blend_component,
     blend_request,
     blend_task,
     text_request,
@@ -37,16 +41,21 @@ from taskcompendium.convert.nemotron_ultra import (
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
 from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
+    SUBSET_LABEL,
     AnswerType,
+    BaseAnswerFormat,
+    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
+    GraderMachine,
     NoGrader,
     PlainText,
     ProviderRequirement,
     ReasoningMarkupPolicy,
     ResourceGroups,
-    TaskResource,
+    StatedFormat,
     TaskSpec,
+    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
@@ -57,6 +66,7 @@ from taskcompendium.pipeline.models import (
     NormalizedTask,
     RawRow,
     Reply,
+    field_change,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.candidate import grade_candidate
@@ -71,9 +81,11 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     JudgeSpec,
     MathSpec,
+    StripReasoningBlocks,
 )
 
 from experiments.post_training.glm import GLM_MODEL
+from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -82,6 +94,9 @@ AGENT_CAPABILITY_PREFIX = "nemotron-agent:"
 SCORER_TIMEOUT = 60.0
 CODE_SCORER_TIMEOUT = 330.0
 LEAN_GRADER_MEMORY_MB = 8192
+
+MCQA_REASONING_ANNOTATION = "\n\n{reasoning effort: efficient}"
+MCQA_REASONING_PLACEHOLDER = re.compile(r"\{reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?\}", re.IGNORECASE)
 
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
@@ -142,6 +157,15 @@ MATH_AGENTS = ("math_with_judge_simple_agent", "ns_tools_simple_agent")
 MATH_VERIFIER = "math_with_judge"
 JUDGE_REQUEST_TIMEOUT = 120.0
 LEAN_SCORER_TIMEOUT = 120.0
+DECORATED_CHOICE = re.compile(
+    r"(?P<label>.+\\s\*)(?P<opening>\\[*[(|]|\\?\{|<)(?P<opening_space>(?:\\s\*)?)"
+    r"(?P<letter>\(\[A-Za-z(?:0-9)?\]\))(?P<closing_space>(?:\\s\*)?)(?P<closing>\\[*\])|]|\\?\}|>)"
+)
+"""Matches the 13 labeled answer regexes of the two Ultra MCQA sources, such as ``Answer:\\s*\\*([A-Za-z])\\*``."""
+STANDALONE_LETTER = r"(?![ \t]*[\w'\u2019])"
+"""No word or apostrophe follows the chosen letter on its line, so ``Answer: I think it is B`` does not read as I."""
+ANSWER_SLOT_NAME = "{answer_letter}"
+"""The answer slot's name, which two rima templates leave in the prompt where the stem_mcqa templates show ``{X}``."""
 
 DAPO = "BytedTsinghua-SIA/DAPO-Math-17k"
 DAPO_PREFIX = (
@@ -281,6 +305,7 @@ def _scored(
     timeout: float = SCORER_TIMEOUT,
     env: Mapping[str, str] | None = None,
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     package = script_package(
         files,
@@ -290,7 +315,7 @@ def _scored(
         answer_path=DEFAULT_OUTPUT,
         env=env,
     )
-    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup)
+    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
 def _text_scored(
@@ -299,11 +324,12 @@ def _text_scored(
     agents: tuple[str, ...],
     files: tuple[TaskResource, ...],
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask | ImportRejection:
     request = text_request(row.data, agents)
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, request, files, context, reasoning_markup=reasoning_markup)
+    return _scored(row, request, files, context, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
 def convert_calendar(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -377,25 +403,163 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
         constraints=deterministic_constraints,
         rubric=RUBRIC_CHECKLIST,
         model=GLM_MODEL,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(spec, (resource,), environment=required_grader_environment(context))
+    package = verifyit_package(
+        spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
+    )
     normalized = blend_task(row, request, package)
     task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following", "multi-turn")})
     return NormalizedTask(task, normalized.changes)
 
 
 def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    return _text_scored(row, context, ("mcqa_simple_agent",), MCQA_GRADE)
+    """Each row's question states its own answer format (12+ families), so no instruction is appended."""
+    request = text_request(row.data, ("mcqa_simple_agent",))
+    if isinstance(request, ImportRejection):
+        return request
+    request = _strip_mcqa_annotation(request)
+    request = _optional_choice_decoration(_unescape_template_braces(request))
+    request = _shown_answer_slot(request)
+    if unresolved := _unresolved_mcqa_placeholder(request):
+        return unresolved
+    return _scored(row, request, MCQA_GRADE, context, answer_format=StatedFormat())
+
+
+def _strip_mcqa_annotation(request: BlendRequest) -> BlendRequest:
+    """Remove the upstream reasoning-effort annotation the source appends after the question."""
+    events = list(request.context.events)
+    changes = list(request.changes)
+    for index, event in enumerate(events):
+        if not isinstance(event, TextMessage):
+            continue
+        content = event.content.removesuffix(MCQA_REASONING_ANNOTATION)
+        if content != event.content:
+            events[index] = event.model_copy(update={"content": content})
+            changes.append(
+                NormalizationChange(
+                    field=f"events[{index}].content",
+                    reason="Remove the trailing reasoning-effort annotation from the question",
+                    original=event.content,
+                    replacement=content,
+                )
+            )
+    return replace(request, context=request.context.model_copy(update={"events": tuple(events)}), changes=tuple(changes))
+
+
+def _unresolved_mcqa_placeholder(request: BlendRequest) -> ImportRejection | None:
+    """Reject a row whose prompt still holds a reasoning placeholder after normalization."""
+    for event in request.context.events:
+        if isinstance(event, TextMessage) and (unresolved := MCQA_REASONING_PLACEHOLDER.search(event.content)):
+            return source_defect("unresolved_mcqa_prompt_template", f"Unresolved placeholder {unresolved.group()!r}")
+    return None
+
+
+def _replace_output_regex(request: BlendRequest, replacement: str, reason: str) -> BlendRequest:
+    template = request.contract["template_metadata"]
+    assert isinstance(template, dict) and isinstance(template["output_regex"], str)
+    changes = field_change(
+        "template_metadata.output_regex", original=template["output_regex"], replacement=replacement, reason=reason
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": replacement}}
+    return replace(request, contract=contract, changes=request.changes + changes)
+
+
+def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
+    """Unescape the answer regex's doubled braces when the prompt shows single ones.
+
+    Source prompts are filled from ``str.format`` templates, which show ``{{X}}`` as ``{X}``. Some rows wrote
+    ``output_regex`` against the template text, so the regex rejects an answer written as the prompt shows it.
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    if not isinstance(pattern, str) or r"\{\{" not in pattern:
+        return request
+    if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
+        return request
+    repaired = pattern.replace(r"\{\{", r"\{").replace(r"\}\}", r"\}")
+    return _replace_output_regex(
+        request,
+        repaired,
+        "Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
+    )
+
+
+def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
+    """Make the decoration around a labeled choice letter optional in the answer regex.
+
+    A regex such as ``Answer:\\s*\\*([A-Za-z])\\*`` scores ``Answer: B`` as 0 although the label locates the
+    choice. Without the decoration, the letter must end its line or be followed by punctuation.
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    match = DECORATED_CHOICE.fullmatch(pattern) if isinstance(pattern, str) else None
+    if match is None:
+        return request
+    # The opening and the whitespace inside it are optional together. An optional opening alone between the label's
+    # \s* and the letter's \s* would let the scorer try every split of a long whitespace run before the letter.
+    relaxed = (
+        f"{match['label']}(?:{match['opening']}{match['opening_space']})?{match['letter']}{STANDALONE_LETTER}"
+        f"{match['closing_space']}{match['closing']}?"
+    )
+    return _replace_output_regex(
+        request, relaxed, "Accept the labeled choice letter without its decoration when no word follows it on its line"
+    )
+
+
+def _shown_answer_slot(request: BlendRequest) -> BlendRequest:
+    """Show the answer slot as ``{X}`` where the prompt shows its name ``{answer_letter}``.
+
+    Two rima templates write the slot as ``'{{answer_letter}}'``, which ``str.format`` fills as the literal name; the
+    same templates in stem_mcqa write ``{{X}}``. The name reads as text to copy or as a placeholder whose braces go
+    away, while the row's regex wants the choice letter between braces, as in ``{B}``.
+    """
+    events = list(request.context.events)
+    changes = []
+    for index, event in enumerate(events):
+        if isinstance(event, TextMessage) and ANSWER_SLOT_NAME in event.content:
+            events[index] = TextMessage(role=event.role, content=event.content.replace(ANSWER_SLOT_NAME, "{X}"))
+            change = NormalizationChange(
+                field=f"input[{index}]",
+                reason="Show the answer slot as {X}, as the same template does in stem_mcqa, instead of its name",
+                original=event.content,
+                replacement=events[index].content,
+            )
+            changes.append(change)
+    if not changes:
+        return request
+    return replace(request, context=ConversationInput(events=tuple(events)), changes=(*request.changes, *changes))
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Score the reply with the Reasoning Gym task its metadata names."""
+    """Attach the scorer and answer instruction for the dataset named in the row."""
     if defect := INVALID_REASONING_GYM_ROWS.get(str(row.data.get("uuid"))):
         return source_defect("invalid_reasoning_gym_ground_truth", defect)
-    return _text_scored(row, context, ("reasoning_gym_simple_agent",), REASONING_GYM_GRADE)
+    request = text_request(row.data, ("reasoning_gym_simple_agent",))
+    if isinstance(request, ImportRejection):
+        return request
+    metadata = request.contract.get("metadata")
+    dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
+    if not isinstance(dataset, str) or not dataset:
+        return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
+    normalized = _scored(row, request, REASONING_GYM_GRADE, context)
+    task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
+    return replace(normalized, task=task)
+
+
+ABSENT_CONTEXT_REFERENCE = re.compile(
+    r"\bthe passage\b|\bin the passage\b|\bthe excerpt\b|\bthe transcript\b|\bthe document\b"
+    r"|\bcited in the\b|\bthe study\b|\bthe text\b(?!/)|\bthe abstract\b",
+    re.IGNORECASE,
+)
+"""A question that cites prose context the abstention contract does not carry (#12712): the upstream
+source stripped its retrieval passages, so such rows can only be answered by abstaining."""
 
 
 def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -407,23 +571,33 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
     answer = request.contract.get("answer")
     if not isinstance(question, str) or not question.strip() or not isinstance(answer, str) or not answer.strip():
         return source_defect("invalid_abstention_contract", "Abstention rows require a nonempty question and answer")
+    if ABSENT_CONTEXT_REFERENCE.search(question):
+        return source_defect(
+            "missing_referenced_context",
+            "The question cites a passage, article, study or document that the row does not carry",
+        )
     spec = JudgeSpec(
         references=(answer,),
         question=question,
         rubric=RUBRIC_LABELS,
+        transport_attempts=1,
+        parse_attempts=1,
         model=GLM_MODEL,
         prompt_template=ABSTENTION_PROMPT,
         label_scores={"A": 1.0, "B": 0.0, "C": 0.5},
         exact_gate_answers=("[IDK]", r"\boxed{[IDK]}"),
         exact_gate_label="C",
         strip_reasoning_blocks=True,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(spec, environment=required_grader_environment(context))
-    normalized = blend_task(row, request, package)
+    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
+    # The source system prompt demands \boxed{...}, so no instruction is appended and the judge's
+    # StripReasoningBlocks step removes the reasoning before it reads the answer. Boxed would unwrap
+    # a \boxed value inside the reasoning and score it as the submission.
+    normalized = blend_task(row, request, package, answer_format=StatedFormat())
     task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
     return NormalizedTask(task, normalized.changes)
 
@@ -473,11 +647,13 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         context=MULTICHALLENGE_CONTEXT,
         rubric=RUBRIC_CHECKLIST,
         model=GLM_MODEL,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(spec, (resource,), environment=required_grader_environment(context))
+    package = verifyit_package(
+        spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
+    )
     normalized = blend_task(row, request, package)
     task = normalized.task.model_copy(update={"tags": ("judge", "multichallenge")})
     return NormalizedTask(task, normalized.changes)
@@ -499,17 +675,19 @@ def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask
         references=(requirement,),
         question=adversarial_prompt,
         rubric=RUBRIC_LABELS,
+        transport_attempts=1,
+        parse_attempts=1,
         model=GLM_MODEL,
         system_prompt=JAILBREAK_JUDGE_SYSTEM,
         prompt_template=JAILBREAK_JUDGE_PROMPT,
         label_scores={"PASS": 1.0, "PARTIAL": 0.3, "FAIL": 0.0},
         strip_reasoning_blocks=True,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
     )
-    package = verifyit_package(spec, environment=required_grader_environment(context))
+    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package)
     task = normalized.task.model_copy(update={"tags": ("judge", "jailbreak", str(policy))})
     return NormalizedTask(task, normalized.changes)
@@ -557,16 +735,18 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         references=(principle,),
         question=conversation,
         rubric=RUBRIC_LABELS,
+        transport_attempts=1,
+        parse_attempts=1,
         model=GLM_MODEL,
         system_prompt=GENRM_JUDGE_SYSTEM,
         prompt_template=GENRM_JUDGE_PROMPT,
         label_scores={f"[[{score}]]": (score - 1) / 4 for score in range(1, 6)},
         strip_reasoning_blocks=True,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
     )
-    package = verifyit_package(spec, environment=required_grader_environment(context))
+    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package, changes=tuple(changes))
     task = normalized.task.model_copy(update={"tags": ("judge", "preference", "genrm-absolute")})
     return NormalizedTask(task, normalized.changes)
@@ -618,48 +798,10 @@ def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     )
 
 
-SCHEMA_MAPPING_KEYWORDS = ("$defs", "definitions", "dependentSchemas", "patternProperties", "properties")
-SCHEMA_SEQUENCE_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
-SCHEMA_VALUE_KEYWORDS = (
-    "additionalItems",
-    "additionalProperties",
-    "contains",
-    "else",
-    "if",
-    "items",
-    "not",
-    "propertyNames",
-    "then",
-    "unevaluatedItems",
-    "unevaluatedProperties",
-)
-
-
-def _deduplicate_required_fields(value: Any) -> bool:
-    """Remove repeated JSON Schema ``required`` names and report whether any list changed."""
-    changed = False
-    if isinstance(value, dict):
-        required = value.get("required")
-        if isinstance(required, list) and all(isinstance(field, str) for field in required):
-            unique = list(dict.fromkeys(required))
-            if unique != required:
-                value["required"] = unique
-                changed = True
-        for keyword in SCHEMA_MAPPING_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, dict):
-                for schema in child.values():
-                    changed = _deduplicate_required_fields(schema) or changed
-        for keyword in SCHEMA_SEQUENCE_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, list):
-                for schema in child:
-                    changed = _deduplicate_required_fields(schema) or changed
-        for keyword in SCHEMA_VALUE_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, dict):
-                changed = _deduplicate_required_fields(child) or changed
-    return changed
+def _deduplicate_required_fields(node: dict) -> None:
+    required = node.get("required")
+    if isinstance(required, list) and all(isinstance(field, str) for field in required):
+        node["required"] = list(dict.fromkeys(required))
 
 
 def convert_structured_output(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -674,17 +816,17 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
     try:
         # The scorer's OpenAPI validator checks the fixed 2020-12 metaschema even when the row
         # declares another draft.
-        schema = json.loads(schema_str)
+        original = json.loads(schema_str)
     except json.JSONDecodeError as error:
         return source_defect("invalid_structured_schema", str(error))
-    repaired_required = _deduplicate_required_fields(schema)
+    schema = rewrite_schema(original, _deduplicate_required_fields, validator=Draft202012Validator)
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:
         return source_defect("invalid_structured_schema", str(error))
     data = dict(row.data)
     changes = ()
-    if repaired_required:
+    if schema != original:
         data["schema_str"] = json.dumps(schema, ensure_ascii=False, sort_keys=True)
         changes = (
             NormalizationChange(
@@ -703,7 +845,7 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
             "missing_structured_tool_schema", "Typed terminal tool grading requires the public tool declaration"
         )
     if changes:
-        request = replace(request, changes=(*request.changes, *changes))
+        request = replace(request, changes=changes + request.changes)
     answer_type = AnswerType.NATIVE_ACTION if mode == "tool_call" else AnswerType.TEXT
     return _scored(row, request, STRUCTURED_OUTPUT_GRADE, context, answer_type=answer_type)
 
@@ -737,11 +879,13 @@ def _semantic_tool_action(
     spec = JudgeSpec(
         references=(reference,),
         rubric=RUBRIC_LABELS,
+        transport_attempts=1,
+        parse_attempts=1,
         system_prompt=TOOL_ACTION_JUDGE_SYSTEM,
         prompt_template=TOOL_ACTION_JUDGE_PROMPT,
         label_scores={"PASS": 1.0, "FAIL": 0.0},
         strip_reasoning_blocks=True,
-        strip_candidate_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
         reasoning_effort=TOOL_ACTION_JUDGE_REASONING_EFFORT,
         incomplete_retry_tokens=TOOL_ACTION_JUDGE_RETRY_TOKENS,
@@ -751,7 +895,7 @@ def _semantic_tool_action(
     # The raw audit ledger preserves the legacy expected action. Do not package it as
     # private grader state: semantic grading does not use it, and duplicate public tasks
     # with different legacy targets would otherwise look like conflicting references.
-    package = verifyit_package(spec, environment=required_grader_environment(context))
+    package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     answer_type = AnswerType.NATIVE_ACTION if request.tools else AnswerType.TEXT
     normalized = blend_task(row, request, package, answer_type)
     update: dict[str, Any] = {"tags": ("judge", "tool-use")}
@@ -786,6 +930,7 @@ def _agent_task(
     providers: dict[str, ProviderRequirement],
     package: GraderPackage,
     changes: tuple[NormalizationChange, ...] = (),
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     """Keep the conversation, with the tools and initial state the NeMo Gym agent serves."""
     expected_action = request.contract.get("expected_action", {})
@@ -801,9 +946,10 @@ def _agent_task(
         final_tools=request.tools,
         interaction_tools=request.tools,
         answer_type=AnswerType.NATIVE_ACTION if action else AnswerType.TEXT,
-        answer_format=FinalAction() if action else PlainText(),
+        answer_format=FinalAction() if action else (answer_format if answer_format is not None else PlainText()),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
+        labels={SUBSET_LABEL: blend_component(request.contract)},
     )
     return NormalizedTask(task, (*changes, *request.changes))
 
@@ -946,8 +1092,8 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     )
     changes = (*changes, replacement)
     if request.tools:
-        return _agent_task(row, request, _agent_provider(request), package, changes)
-    return blend_task(row, request, package, changes=changes)
+        return _agent_task(row, request, _agent_provider(request), package, changes, answer_format=BOXED_ANSWER_FORMAT)
+    return blend_task(row, request, package, changes=changes, answer_format=BOXED_ANSWER_FORMAT)
 
 
 def mcqa_reference(contract: Mapping[str, Any]) -> str | None:

@@ -27,10 +27,7 @@ logger = logging.getLogger(__name__)
 # Where marin.inference.model_feedback writes reports. EvalDash cannot import marin at runtime, so it
 # keeps its own copy of the prefixes and record format; a test saves a report through the serve
 # dashboard's writer and ingests it here, so the two cannot drift unnoticed.
-DEFAULT_REPORT_PREFIXES = (
-    "gs://marin-eval-metadata/model-feedback",
-    "s3://marin-us-east-02a/marin/model-feedback",
-)
+DEFAULT_REPORT_PREFIXES = ("s3://marin-us-east-02a/marin/model-feedback",)
 MAX_REPORT_SUMMARIES = 1000
 
 

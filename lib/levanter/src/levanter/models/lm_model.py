@@ -4,19 +4,23 @@
 import abc
 import dataclasses
 from dataclasses import dataclass
-from typing import Generic, Optional, Protocol, Type, TypeVar, cast
+from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast
 
 import draccus
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import haliax.nn as hnn
 from haliax.jax_utils import maybe_rng_split
+from haliax.partitioning import ResourceMapping, round_axis_for_partitioning
 from jaxtyping import PRNGKeyArray
 from typing_extensions import Self
 
 import haliax as hax
 from haliax import Axis, NamedArray, NamedOrNumeric
 
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.layers.attention import AttentionMask
 from levanter.metrics import Metric
 from levanter.models.loss import maybe_fused_next_token_loss
@@ -57,98 +61,23 @@ def resize_embeddings_and_lm_head(
     return new_embeddings, new_lm_head
 
 
-class LmExample(eqx.Module):
-    tokens: hax.NamedArray
-    loss_weight: hax.NamedArray
-    attn_mask: AttentionMask | NamedArray = AttentionMask.causal()
+@dataclass(frozen=True)
+class ModelPlacement:
+    """Framework mappings available to a model under the active device mesh."""
 
-    @staticmethod
-    def causal(
-        tokens: hax.NamedArray,
-        *,
-        loss_weight: Optional[hax.NamedArray] = None,
-        ignore_id: Optional[int] = None,
-        eos_id: Optional[int] = None,
-        segment_ids: Optional[hax.NamedArray] = None,
-        sliding_window: int | None = None,
-        block_cross_document_attention: bool = True,
-    ) -> "LmExample":
-        if tokens.ndim != 1:
-            raise ValueError("tokens must be a 1D array")
+    parameter_mapping: ResourceMapping
+    compute_mapping: ResourceMapping
+    batch_axis_name: str = "batch"
 
-        if not jnp.issubdtype(tokens.dtype, jnp.integer):
-            raise ValueError("tokens must be an integer array")
+    @property
+    def batch_axes(self):
+        return self.compute_mapping.get(self.batch_axis_name, self.compute_mapping.get("batch"))
 
-        Pos = tokens.axes[0]
-
-        causal_loss_mask = LmExample.causal_loss_mask(Pos)
-
-        if loss_weight is not None:
-            dtype = jnp.result_type(loss_weight.dtype, jnp.float32)
-            loss_weight = loss_weight.astype(dtype) * causal_loss_mask.astype(dtype)
-        else:
-            dtype = jnp.float32
-            loss_weight = causal_loss_mask.astype(dtype)
-
-        if ignore_id is not None:
-            # we don't compute loss for any tokens matching the ignore index
-            ignore_mask = hax.roll(tokens, -1, Pos) != ignore_id
-            ignore_mask = ignore_mask.astype(loss_weight.dtype)
-            loss_weight = loss_weight * ignore_mask
-
-        loss_weight = loss_weight.astype(dtype)
-
-        attn_mask = AttentionMask.causal(sliding_window=sliding_window)
-
-        if block_cross_document_attention:
-            if eos_id is not None and segment_ids is None:
-                # the next token after an eos token is in a new segment
-                eos_mask = hax.roll(tokens, 1, Pos) == eos_id
-                # first token is always in segment 0
-                eos_mask = eos_mask.at[Pos, 0].set(False).astype(jnp.int32)
-                segment_ids = hax.cumsum(eos_mask, axis=Pos)
-                attn_mask = attn_mask.with_segment_ids(segment_ids)
-            elif segment_ids is not None:
-                attn_mask = attn_mask.with_segment_ids(segment_ids)
-
-        return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
-
-    @staticmethod
-    def from_prompt_and_completion(
-        Pos,
-        tokens: hax.NamedArray,
-        prompt_length: NamedOrNumeric,
-        *,
-        ignore_id: Optional[int] = None,
-        all_causal: bool = True,
-        sliding_window: int | None = None,
-    ) -> "LmExample":
-        if all_causal:
-            attn_mask = AttentionMask.causal(sliding_window=sliding_window)
-        else:
-            # causal just for the completion part. We don't have a special structured mask for this, so we just
-            raise NotImplementedError("Not implemented yet")
-
-        # mask out the prompt tokens
-        loss_weight = LmExample.causal_loss_mask(Pos, prompt_length=prompt_length).astype(jnp.float32)
-
-        if ignore_id is not None:
-            # we don't compute loss for any tokens matching the ignore index
-            ignore_mask = hax.roll(tokens, -1, Pos) != ignore_id
-            loss_weight = loss_weight * ignore_mask.astype(loss_weight.dtype)
-
-        return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
-
-    @staticmethod
-    def causal_loss_mask(Pos: Axis, prompt_length: Optional[int] = None) -> NamedArray:
-        loss_weight = hax.logical_not(hax.nn.one_hot(-1, Pos, dtype=jnp.bool_))
-
-        if prompt_length is not None:
-            # don't predict the prompt tokens
-            prompt_mask = hax.arange(Pos) >= prompt_length - 1
-            loss_weight = hax.logical_and(loss_weight, prompt_mask)
-
-        return loss_weight
+    def evaluation_mapping(self, mesh) -> ResourceMapping:
+        """Remove unit mesh axes from the batch placement used by named evaluation."""
+        batch = self.batch_axes
+        axes = (batch,) if isinstance(batch, str) else batch or ()
+        return {**self.compute_mapping, self.batch_axis_name: tuple(axis for axis in axes if mesh.shape[axis] > 1)}
 
 
 # TODO: for some reason, pyrefly doesn't like the discover_packages_path argument?
@@ -180,6 +109,28 @@ class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_
         decide whether to set ``TrainerConfig.use_explicit_mesh_axes``.
         """
         return False
+
+    @property
+    def owns_parameter_placement(self) -> bool:
+        """Whether checkpoint templates carry the model's complete parameter placement."""
+        return False
+
+    def vocab_axis_for_mesh(self, Vocab: Axis, placement: ModelPlacement) -> Axis:
+        """Round a fresh model vocabulary to its parameter partition size."""
+        return round_axis_for_partitioning(Vocab, placement.parameter_mapping)
+
+    def checkpoint_vocab(self, Vocab: Axis, metadata: Mapping[str, Any]) -> Axis:
+        """Use the stored vocabulary after validating the checkpoint architecture."""
+        size = self.checkpoint_vocab_size(metadata)
+        if size is None:
+            return Vocab
+        if Vocab.size > size:
+            raise ValueError("Tokenizer vocabulary exceeds the checkpoint vocabulary")
+        return Vocab.resize(size)
+
+    def checkpoint_vocab_size(self, metadata: Mapping[str, Any]) -> int | None:
+        """Return the complete checkpoint vocabulary when the model records it."""
+        return None
 
     @property
     @abc.abstractmethod
@@ -224,6 +175,11 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     @abc.abstractmethod
     def Vocab(self) -> Axis:
         pass
+
+    @property
+    def inference_cache_axis_resources(self) -> ResourceMapping:
+        """Return model-required overrides for the inference cache's named axes."""
+        return {}
 
     @property
     def Pos(self) -> Axis:
@@ -272,11 +228,9 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             # For backward compatibility with models that don't yet support pos_ids
             x = self.activations(input_ids, attn_mask, key=key)
 
-        return self.project_logits(x)
+        lm_logits = hax.dot(x, self.get_lm_head(), axis=self.Embed)
 
-    def project_logits(self, activations: NamedArray) -> NamedArray:
-        """Project the hidden state to vocabulary logits."""
-        return hax.dot(activations, self.get_lm_head(), axis=self.Embed)
+        return lm_logits
 
     @abc.abstractmethod
     def activations(
@@ -319,27 +273,30 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     def vocab_size(self) -> int:
         return self.Vocab.size
 
+    def evaluation_logits(self, example: LmExample, batch_axis: Axis) -> NamedArray:
+        """Project the hidden states for evaluation, discarding auxiliary MoE losses."""
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
+        hidden, _ = split_activations(self.activations(tokens, key=None, attn_mask=mask))
+        return hax.dot(hidden, self.get_lm_head(), axis=self.Embed)
+
     def compute_next_token_loss(
         self,
         example: LmExample,
         *,
+        batch_axis: str = "batch",
         key=None,
         reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
         reduction_axis: Optional[hax.AxisSelection] = None,
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
-    ) -> jnp.ndarray | NamedArray:
-        """
-        Compute next-token cross-entropy for a language modeling example.
-
-        If `reduction` is not None, the loss is reduced across `reduction_axis` (`None` means all axes).
-        If `reduction` is None, the loss is returned unreduced as a `NamedArray` with axes
-        (*batch axes, sequence_length).
-        """
+    ) -> jnp.ndarray:
+        """Compute weighted next-token losses, reducing over the requested axes."""
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
         return self._loss_from_activations(
-            example,
-            self.activations(example.tokens, example.attn_mask, key=key),
+            tokens,
+            example.loss_weight,
+            self.activations(tokens, mask, key=key),
             reduction=reduction,
             reduction_axis=reduction_axis,
             logsumexp_weight=logsumexp_weight,
@@ -349,13 +306,14 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
 
     def next_token_loss_and_metrics(
         self, example: LmExample, *, key=None, **kwargs
-    ) -> tuple[jnp.ndarray | NamedArray, dict[str, Metric]]:
+    ) -> tuple[jnp.ndarray, dict[str, Metric]]:
         """Compute the training loss and any metrics returned by its forward pass."""
         return self.compute_next_token_loss(example, key=key, **kwargs), {}
 
     def _loss_from_activations(
         self,
-        example: LmExample,
+        tokens: NamedArray,
+        weights: jax.Array,
         activations: NamedArray | tuple[NamedArray, NamedOrNumeric],
         *,
         reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
@@ -363,7 +321,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
-    ) -> jnp.ndarray | NamedArray:
+    ) -> jnp.ndarray:
         activations, aux_loss = split_activations(activations)
         loss = maybe_fused_next_token_loss(
             self.Pos,
@@ -371,8 +329,8 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             self.Vocab,
             activations,
             self.get_lm_head(),
-            example.tokens,
-            loss_weight=example.loss_weight,
+            tokens,
+            loss_weight=hax.named(weights, tokens.axes),
             reduction=reduction,
             reduction_axis=reduction_axis,
             logsumexp_weight=logsumexp_weight,
@@ -380,4 +338,4 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             logit_soft_cap=logit_soft_cap,
         )
 
-        return loss + aux_loss
+        return (loss + aux_loss).array

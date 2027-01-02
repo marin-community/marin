@@ -39,8 +39,8 @@ from levanter.analysis.perplexity_gap import (
     tokenize_text_with_byte_spans,
     write_report_files,
 )
-from levanter.compat.hf_checkpoints import HFCheckpointConverter, HFCompatConfig
-from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
+from levanter.data.text.examples import LmExample
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.models.lm_model import LmConfig, LmHeadModel
@@ -130,7 +130,7 @@ class _ModelRunner:
             if length > 1:
                 loss_weight[row, : length - 1] = 1.0
 
-        batch = GrugLmExample(
+        batch = LmExample(
             tokens=jax.device_put(tokens),
             loss_weight=jax.device_put(loss_weight),
             attn_mask=GrugAttentionMask.causal(),
@@ -343,7 +343,7 @@ def _resolved_model_spec(spec: GapFinderModelConfig) -> GapFinderModelConfig:
     if model is None:
         if not spec.checkpoint_is_hf:
             raise ValueError("Native checkpoints require an explicit model config.")
-        model = HFCheckpointConverter.from_hf(
+        model = HfLmCheckpointConverter.from_hf(
             spec.checkpoint_path,
             trust_remote_code=spec.trust_remote_code,
         ).config_from_hf_checkpoint(spec.checkpoint_path)
@@ -377,7 +377,6 @@ def _load_model_runner(
     vocab_size = len(tokenizer)
     eval_length = min(max_eval_length, spec.model.max_Pos.size)
     EvalBatch = trainer.EvalBatch
-    Pos = Axis("position", eval_length)
     Vocab = round_axis_for_partitioning(Axis("vocab", vocab_size), compute_axis_mapping)
     if vocab_size != Vocab.size:
         logger.info("Rounding vocab size from %s to %s for partitioning", vocab_size, Vocab.size)
@@ -385,11 +384,10 @@ def _load_model_runner(
     mp: jmp.Policy = trainer.mp
 
     @hax.named_jit(axis_resources=compute_axis_mapping)
-    def compute_losses(model: LmHeadModel, batch: GrugLmExample):
+    def compute_losses(model: LmHeadModel, batch: LmExample):
         model = inference_mode(model, True)
         model = mp.cast_to_compute(model)
-        named_batch = named_lm_example_from_grug(batch, Pos=Pos, batch_axis=EvalBatch)
-        return model.compute_next_token_loss(named_batch, reduction=None, reduction_axis=()).array
+        return model.compute_next_token_loss(batch, reduction=None, batch_axis=EvalBatch.name)
 
     if spec.checkpoint_is_hf:
         if not isinstance(spec.model, HFCompatConfig):

@@ -2,9 +2,39 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
+import draccus
+
 ConfigT = TypeVar("ConfigT")
+
+
+@dataclass(frozen=True)
+class RepoRef:
+    """Hugging Face repository or local path with an optional `@revision` suffix."""
+
+    model_name_or_path: str
+    revision: str | None = None
+
+    @staticmethod
+    def from_string(s: str) -> "RepoRef":
+        if "@" not in s:
+            return RepoRef(s)
+        model_name_or_path, revision = s.split("@")
+        return RepoRef(model_name_or_path, revision)
+
+    def __str__(self) -> str:
+        if self.revision is None:
+            return self.model_name_or_path
+        return f"{self.model_name_or_path}@{self.revision}"
+
+    def __repr__(self) -> str:
+        return f"RemoteRev({self.model_name_or_path!r}, {self.revision!r})"
+
+
+draccus.decode.register(RepoRef, RepoRef.from_string)
+draccus.encode.register(RepoRef, str)
 
 
 def hf_config_from_kwargs(config_cls: type[ConfigT], **kwargs: Any) -> ConfigT:

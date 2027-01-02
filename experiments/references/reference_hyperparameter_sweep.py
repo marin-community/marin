@@ -20,7 +20,6 @@ materializes them in dependency order.
 
 Run:
     uv run iris --cluster=marin job run --no-wait --cpu=1 --memory=2G --extra=cpu \\
-      -e WANDB_API_KEY "$WANDB_API_KEY" \\
       -- python -m experiments.references.reference_hyperparameter_sweep
 """
 
@@ -55,7 +54,7 @@ from experiments.datasets.proofpile import proofpile_dataset
 from experiments.datasets.starcoder import starcoder_dataset
 from experiments.datasets.uncheatable import uncheatable_datasets
 from experiments.grug.base.launch import GRUG_130M_MODEL, GrugBaseLaunchConfig, run_grug_base_trial
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 logger = logging.getLogger(__name__)
 

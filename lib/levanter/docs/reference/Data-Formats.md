@@ -44,6 +44,13 @@ format:
 - Tokenizes the value in `text_key`
 - Appends EOS token and prepends BOS token if not already present
 
+With `pack: false`, text documents form a continuous stream split into context-length sequences.
+Training drops the incomplete final sequence. Validation retains that sequence with right padding,
+so a nonempty corpus shorter than the context length still yields an example. Padding has segment
+ID `-1` and zero loss weight, including the position predicting the first padding token. Existing
+document boundaries remain intact; an empty corpus yields no examples. Direct datasets retain
+their caller-provided packing and masks.
+
 ---
 
 ## `chat` Format
@@ -197,36 +204,68 @@ component = DirectDatasetComponent(datasets={"train": train_ds, "validation": va
 config = LmDataConfig(components={"special": component})
 ```
 
-Direct datasets are expected to yield `LmExample` instances that already include any masking/packing behavior.
+Direct datasets yield `levanter.data.text.examples.LmExample` with any masking and packing already applied.
+Use one-dimensional JAX arrays for tokens and loss weights. The loader adds the leading batch dimension.
+Weight `i` scores the prediction of token `i + 1`. The last position has no target.
+
+```python
+import jax.numpy as jnp
+from levanter.data.text.examples import LmExample
+
+example = LmExample.causal(
+    tokens=jnp.array([3, 4, 5, 6]),
+    segment_ids=jnp.array([0, 0, 1, 1]),
+)
+# The two documents contribute one prediction each, with weights [1, 0, 1, 0].
+```
 
 ---
 
+
+## Image captions and conversations
+
+- **Captions (`type: caption`)** — `ImageCaptionDatasetSourceConfig` reads one `image` and one `text` caption per row. Use `image_key` and `text_key` for other column names.
+- **Conversations (`type: conversation`)** — `ImageTextConversationSourceConfig` reads turns from `messages`. Each `{"type": "image"}` in a turn takes the next image from the row’s `images` list.
+
+Set `id` for a Hugging Face dataset, or list JSON, JSONL, or Parquet files in `train_urls` and `validation_urls`. Do not configure both forms on one source.
+
+Captions work without a chat template. For conversations, wrap assistant replies in `{% generation %}` and `{% endgeneration %}`, or set `mask_prompt: false` to train on all text tokens.
+
+For mixtures, set `shuffle` to `true` for a full shuffle, `false` for source order, or a `BlockShuffleConfig` with `io_block_size` and `window_blocks`.
+
+The cache skips conversations that exceed `max_length` after image tokens are expanded and logs how many rows it drops. Text-only conversations can omit the `images` list.
+
+Set `pixel_cache_dtype` on a single dataset or a mixture. The default, `uint8`, stores RGB pixels as bytes and restores normalized pixel tensors when the dataset is read. A 384×384 RGB image takes about 0.44 MB for byte pixels or 1.77 MB for float32 pixels before compression, excluding padding metadata. Set `pixel_cache_dtype: float32` to keep the processor's native outputs, including layouts that cannot round-trip through uint8. The two formats use separate cache paths.
+
+The cache skips a row if any of its HTTP image downloads fails or returns unreadable image data. The build logs the total number of rows skipped across newly processed shards as `levanter/rows_skipped_failed_image_download`. Errors reading or decoding images from local files, object stores, or embedded bytes fail the build.
 
 # API
 
 
 ## Overall Configs
 
-::: levanter.data.text.LmDataConfig
-::: levanter.data.text.BlockShuffleConfig
-::: levanter.data.text.DatasetComponent
-::: levanter.data.text.DatasetComponentBase
-::: levanter.data.text.DirectDatasetComponent
-::: levanter.data.text.LmDatasetSourceConfigBase
-::: levanter.data.text.HfDatasetSourceConfig
-::: levanter.data.text.UrlDatasetSourceConfig
+::: levanter.data.text.datasets.LmDataConfig
+::: levanter.data.text.datasets.BlockShuffleConfig
+::: levanter.data.text.datasets.DatasetComponent
+::: levanter.data.text.datasets.DatasetComponentBase
+::: levanter.data.text.datasets.DirectDatasetComponent
+::: levanter.data.text.datasets.LmDatasetSourceConfigBase
+::: levanter.data.text.datasets.HfDatasetSourceConfig
+::: levanter.data.text.datasets.UrlDatasetSourceConfig
 
 ## Formats
 
-::: levanter.data.text.LmDatasetFormatBase
+::: levanter.data.text.formats.LmDatasetFormatBase
 
-::: levanter.data.text.ChatLmDatasetFormat
-::: levanter.data.text.PrebuiltLmDatasetFormat
-::: levanter.data.text.TextLmDatasetFormat
+::: levanter.data.text.formats.ChatLmDatasetFormat
+::: levanter.data.text.formats.PrebuiltLmDatasetFormat
+::: levanter.data.text.formats.TextLmDatasetFormat
 
 ## Datasets
 
 
-::: levanter.data.text.TokenSeqDataset
-::: levanter.data.text.CausalLmDataset
-::: levanter.data.text.ChatDataset
+::: levanter.data.packing.pack_documents
+
+::: levanter.data.text.datasets.TokenSeqDataset
+::: levanter.data.text.datasets.CausalLmDataset
+::: levanter.data.text.datasets.ChatDataset

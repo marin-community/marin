@@ -45,6 +45,7 @@ class AuthProvider(StrEnum):
     """
 
     IAP = "iap"
+    CF_ACCESS = "cf_access"
     GCP = "gcp"
     NONE = "none"
 
@@ -66,11 +67,21 @@ class IapAuth:
 
 
 @dataclass(frozen=True)
+class CfAccessAuth:
+    """Cloudflare Access edge-auth parameters a client needs to authenticate."""
+
+    url: str
+    team_domain: str = ""
+    audience: str = ""
+
+
+@dataclass(frozen=True)
 class ClusterAuth:
     """How clients authenticate to a cluster's edge, plus the admin allowlist."""
 
     provider: AuthProvider
     iap: IapAuth | None = None
+    cf_access: CfAccessAuth | None = None
     admin_users: tuple[str, ...] = ()
 
 
@@ -106,10 +117,23 @@ def _parse_iap(raw: Mapping[str, Any]) -> IapAuth:
     )
 
 
+def _parse_cf_access(raw: Mapping[str, Any]) -> CfAccessAuth:
+    url = raw.get("url")
+    if not url:
+        raise ValueError("auth.cf_access requires a 'url'")
+    return CfAccessAuth(
+        url=str(url),
+        team_domain=str(raw.get("team_domain") or ""),
+        audience=str(raw.get("audience") or ""),
+    )
+
+
 def _parse_auth(raw: Mapping[str, Any]) -> ClusterAuth:
     admin_users = tuple(str(u) for u in raw.get("admin_users") or ())
     if "iap" in raw:
         return ClusterAuth(AuthProvider.IAP, iap=_parse_iap(raw["iap"]), admin_users=admin_users)
+    if "cf_access" in raw:
+        return ClusterAuth(AuthProvider.CF_ACCESS, cf_access=_parse_cf_access(raw["cf_access"]), admin_users=admin_users)
     if raw.get("gcp"):
         return ClusterAuth(AuthProvider.GCP, admin_users=admin_users)
     return ClusterAuth(AuthProvider.NONE, admin_users=admin_users)

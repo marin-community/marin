@@ -15,11 +15,7 @@ The step submits an Iris orchestrator job and waits for its records. The launche
 GCS or CoreWeave ``evals`` output root, while the artifact path stores the pipeline cache record. The
 pipeline itself must run where it can reach Iris::
 
-    uv run iris --cluster marin job run --container-profile CONTAINER_PROFILE_PRIVILEGED \\
-      -- python -m experiments.evaluation.pipeline
-
-Checkpoint pipelines that submit curated evaluations need this same parent profile:
-Iris permits nested grader workers to inherit it, but forbids elevation from a default task.
+    uv run iris --cluster marin job run -- python -m experiments.evaluation.pipeline
 
 The demo pipeline below runs the smoke suite for one small model.
 """
@@ -37,6 +33,8 @@ from marin.evaluation.model_config import ModelConfig
 from marin.execution.artifact import Artifact, is_mutable_version
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
 from marin.execution.step_runner import StepRunner
+from pydantic import Field
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.evals import EvaluationDefinition, resolve_evaluations
 from experiments.evaluation.launch import (
@@ -52,6 +50,7 @@ _ACCELERATOR_RUNTIME_ARG = "accelerator"
 _SUBMISSION_CLUSTER_RUNTIME_ARG = "submission_cluster"
 _FEDERATED_CLUSTER_RUNTIME_ARG = "federated_cluster"
 _INSTANCES_RUNTIME_ARG = "instances"
+EVALUATION_SUBMISSION_FILE = "evaluation-submission.json"
 
 
 @dataclass(frozen=True)
@@ -89,9 +88,10 @@ class EvaluationResult(Artifact):
     records_prefix: str
     run_ids: tuple[str, ...]
     results_paths: tuple[str, ...]
+    eval_names: dict[str, str] = Field(default_factory=dict)
 
 
-def run_eval_pipeline_step(config: EvalStepConfig) -> EvaluationResult:
+def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float = float("inf")) -> EvaluationResult:
     spec = LaunchSpec(
         model=config.model,
         evals=config.evals,
@@ -109,16 +109,27 @@ def run_eval_pipeline_step(config: EvalStepConfig) -> EvaluationResult:
         cache_key=None if is_mutable_version(config.version) else config.artifact_path,
     )
     submitted = launch_group(prepare_evaluation_batch(spec), iris_ctx().client)
-    submitted.job.wait(timeout=float("inf"))
     run_ids = tuple(evaluation.run_id for evaluation in submitted.evaluations)
-    return EvaluationResult(
+    result = EvaluationResult(
         path=config.artifact_path,
         group_id=submitted.group_id,
         records_prefix=submitted.records_prefix,
         run_ids=run_ids,
-        results_paths=tuple(
-            read_record(record_path(submitted.records_prefix, run_id)).results_path for run_id in run_ids
-        ),
+        results_paths=(),
+        eval_names={evaluation.run_id: evaluation.eval_name for evaluation in submitted.evaluations},
+    )
+    (StoragePath(config.artifact_path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
+    try:
+        submitted.job.wait(timeout=timeout)
+    except TimeoutError:
+        submitted.job.cancel()
+        raise
+    return result.model_copy(
+        update={
+            "results_paths": tuple(
+                read_record(record_path(submitted.records_prefix, run_id)).results_path for run_id in run_ids
+            ),
+        }
     )
 
 

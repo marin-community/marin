@@ -22,7 +22,7 @@ import click
 import uvicorn
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from finelog.deploy.cli import down_cmd, logs_cmd, restart_cmd, status_cmd, up_cmd
+from finelog.deploy.cli import logs_cmd, status_cmd
 from rigging.config_discovery import list_cluster_configs
 from rigging.provenance import Provenance
 from rigging.secrets import SecretResolutionError, as_secret_spec, resolve_secret_spec
@@ -55,19 +55,16 @@ from iris.cluster.controller.autoscaler.scaling_group import (
 from iris.cluster.controller.dashboard import ProxyControllerDashboard
 from iris.cluster.controller.main import controller_serve_options, run_controller_serve
 from iris.cluster.controller.rollout import (
-    ROLLOUT_RECORD_FILENAME,
     RolloutPhase,
     RolloutRecord,
-    read_rollout_record,
-    write_rollout_record,
+    RolloutRecordStore,
 )
 from iris.cluster.dashboard_common import VUE_DIST_DIR
 from iris.cluster.local_cluster import LocalCluster
 from iris.cluster.platforms.factory import ProviderBundle
 from iris.cluster.platforms.gcp.worker_bootstrap import build_worker_bootstrap_script
 from iris.cluster.platforms.gcp.workers import GcpWorkerProvider
-from iris.cluster.platforms.k8s.controller import PRINCIPAL_DIRECTORY_ENV_VAR, resolve_controller_secrets
-from iris.cluster.platforms.types import Labels
+from iris.cluster.platforms.types import InfraError, Labels
 from iris.cluster.provenance import is_same_image_provenance, provenance_from_proto
 from iris.rpc import controller_pb2, job_pb2, query_pb2, vm_pb2
 from iris.rpc.proto_display import format_accelerator_display, vm_state_name
@@ -121,20 +118,22 @@ def _fetch_worker_bootstrap_rows(client, worker_ids: list[str]) -> dict[str, Wor
 # =============================================================================
 
 
-def _preflight_principal_references(config: IrisClusterConfig) -> IrisClusterConfig:
+def _preflight_controller_secrets(config: IrisClusterConfig) -> IrisClusterConfig:
     try:
         if config.controller.controller_kind() != "local":
             assert_no_inlined_secrets(config)
+        if config.controller.controller_kind() == "coreweave":
+            # The provider reads the directory from the deploy's own source: the
+            # operator's shell, or the cluster's synced Secrets.
+            provider_bundle(config).controller.preflight_controller(config)
+            return config
         if config.auth and config.auth.principal_directory:
-            if config.controller.controller_kind() == "coreweave":
-                directory = resolve_controller_secrets(config)[PRINCIPAL_DIRECTORY_ENV_VAR]
-            else:
-                directory = resolve_secret_spec(as_secret_spec(config.auth.principal_directory)).value
+            directory = resolve_secret_spec(as_secret_spec(config.auth.principal_directory)).value
             auth = config.auth.model_copy(update={"principal_directory": directory})
             config = config.model_copy(update={"auth": auth})
         return resolve_principal_references(config)
-    except (ValueError, SecretResolutionError) as e:
-        raise click.ClickException(f"Principal directory preflight failed: {e}") from e
+    except (ValueError, SecretResolutionError, InfraError) as e:
+        raise click.ClickException(f"Controller secret preflight failed: {e}") from e
 
 
 def _format_timestamp(ms: int) -> str:
@@ -699,7 +698,7 @@ def cluster_start(ctx, local: bool, fresh: bool, task_image_platforms: str | Non
         raise click.ClickException("--config is required for cluster start")
     if local:
         config = make_local_config(config)
-    resolved_config = _preflight_principal_references(config)
+    resolved_config = _preflight_controller_secrets(config)
     is_local = config.controller.controller_kind() == "local"
     if is_local:
         config = resolved_config
@@ -790,7 +789,7 @@ def cluster_restart(ctx):
     config = ctx.obj.get("config")
     if not config:
         raise click.ClickException("--config is required for cluster restart")
-    _preflight_principal_references(config)
+    _preflight_controller_secrets(config)
     ctx.invoke(cluster_stop)
     click.echo("")
     ctx.invoke(cluster_start)
@@ -803,7 +802,7 @@ def cluster_restart(ctx):
 
 @cluster.group("log-server")
 def log_server() -> None:
-    """Manage the log server referenced by this cluster's finelog.config."""
+    """Inspect the log server referenced by this cluster's finelog.config (deploy via `marin-deploy finelog rollout`)."""
 
 
 def _require_log_server_config(ctx: click.Context) -> str:
@@ -812,48 +811,9 @@ def _require_log_server_config(ctx: click.Context) -> str:
         raise click.ClickException("--config is required for cluster log-server commands")
     if not cfg.finelog.config:
         raise click.ClickException(
-            "cluster does not declare finelog.config; set it or manage the log server via `finelog deploy` directly"
+            "cluster does not declare finelog.config; set it or inspect the log server via `finelog deploy` directly"
         )
     return cfg.finelog.config
-
-
-@log_server.command("up")
-@click.option(
-    "--build/--no-build",
-    "build",
-    default=True,
-    show_default=True,
-    help="Build and push the finelog image before provisioning. Pass --no-build to use the registry's existing :latest.",
-)
-@click.pass_context
-def log_server_up(ctx: click.Context, build: bool) -> None:
-    """Provision/refresh the cluster's finelog deployment (idempotent)."""
-    name = _require_log_server_config(ctx)
-    ctx.invoke(up_cmd, name=name, build=build)
-
-
-@log_server.command("down")
-@click.option("-y", "--yes", is_flag=True, help="Skip confirmation; for k8s also deletes the PVC.")
-@click.pass_context
-def log_server_down(ctx: click.Context, yes: bool) -> None:
-    """Tear down the cluster's finelog deployment."""
-    name = _require_log_server_config(ctx)
-    ctx.invoke(down_cmd, name=name, yes=yes)
-
-
-@log_server.command("restart")
-@click.option(
-    "--build/--no-build",
-    "build",
-    default=True,
-    show_default=True,
-    help="Build and push the finelog image before restarting. Pass --no-build to reuse the registry's :latest.",
-)
-@click.pass_context
-def log_server_restart(ctx: click.Context, build: bool) -> None:
-    """Restart the cluster's finelog deployment."""
-    name = _require_log_server_config(ctx)
-    ctx.invoke(restart_cmd, name=name, build=build)
 
 
 @log_server.command("status")
@@ -1312,7 +1272,7 @@ def controller_restart(
     if not config:
         raise click.ClickException("--config is required")
 
-    _preflight_principal_references(config)
+    _preflight_controller_secrets(config)
     is_local = config.controller.controller_kind() == "local"
     if is_local:
         raise click.ClickException(
@@ -1322,17 +1282,18 @@ def controller_restart(
 
     bundle = provider_bundle(config)
     try:
-        bundle.controller.preflight_controller(config)
+        storage_credentials = bundle.controller.preflight_controller(config)
     except Exception as e:
         raise click.ClickException(f"Controller restart preflight failed: {e}") from e
 
     remote_state_dir = config.storage.remote_state_dir
-    prior_record = read_rollout_record(remote_state_dir) if remote_state_dir else None
+    record_store = RolloutRecordStore(remote_state_dir, storage_credentials) if remote_state_dir else None
+    prior_record = record_store.read() if record_store is not None else None
 
     if rollback:
         if prebuilt_tag is not None:
             raise click.ClickException("--prebuilt-tag cannot be combined with --rollback")
-        _rollback_last_deploy(ctx, bundle, config, remote_state_dir, prior_record)
+        _rollback_last_deploy(ctx, bundle, config, record_store, prior_record)
         return
 
     # Forward deploy. Fall back to a fresh start when no controller exists.
@@ -1354,7 +1315,7 @@ def controller_restart(
             raise SystemExit(1) from e
         click.echo(f"Controller started at {address}")
         _record_rollout(
-            remote_state_dir,
+            record_store,
             RolloutRecord(
                 phase=RolloutPhase.COMMITTED,
                 image=new_image,
@@ -1383,7 +1344,7 @@ def controller_restart(
     # Record the in-flight deploy before restarting: a crash mid-restart leaves a
     # rollback pointer, and a later --rollback reads back these coordinates.
     _record_rollout(
-        remote_state_dir,
+        record_store,
         RolloutRecord(
             phase=RolloutPhase.PENDING,
             image=new_image,
@@ -1397,12 +1358,12 @@ def controller_restart(
         address = bundle.controller.restart_controller(config)
     except Exception as e:
         click.echo(f"Deploy failed its post-restart health check: {e}", err=True)
-        _auto_rollback(bundle, config, remote_state_dir, previous_image, pre_deploy_checkpoint)
+        _auto_rollback(bundle, config, record_store, previous_image, pre_deploy_checkpoint)
         raise SystemExit(1) from e
 
     click.echo(f"Controller restarted at {address}")
     _record_rollout(
-        remote_state_dir,
+        record_store,
         RolloutRecord(
             phase=RolloutPhase.COMMITTED,
             image=new_image,
@@ -1413,7 +1374,9 @@ def controller_restart(
     )
 
 
-def _rollback_last_deploy(ctx, bundle, config, remote_state_dir: str | None, prior_record: RolloutRecord | None) -> None:
+def _rollback_last_deploy(
+    ctx, bundle, config, record_store: RolloutRecordStore | None, prior_record: RolloutRecord | None
+) -> None:
     """Revert the last deploy from the rollout record: previous image + pre-deploy checkpoint.
 
     Restarts the previous image in place (a running controller is required) and lets
@@ -1421,15 +1384,21 @@ def _rollback_last_deploy(ctx, bundle, config, remote_state_dir: str | None, pri
     on boot. There is no pre-deploy checkpoint of its own — this is a revert to older
     state, not a forward deploy.
     """
-    if not remote_state_dir:
+    if record_store is None:
         raise click.ClickException("--rollback needs config.storage.remote_state_dir to read the rollout record.")
     if prior_record is None or not prior_record.previous_image:
-        raise click.ClickException(f"No deploy to roll back to in {remote_state_dir}/{ROLLOUT_RECORD_FILENAME}.")
+        raise click.ClickException(f"No deploy to roll back to in {record_store.url}.")
     try:
         require_controller_url(ctx)
     except (RuntimeError, click.ClickException):
         raise click.ClickException("Rollback needs a running controller to restart in place; none was found.") from None
-    _rollback_controller(bundle, config, remote_state_dir, prior_record.previous_image, prior_record.rollback_checkpoint)
+    _rollback_controller(
+        bundle,
+        config,
+        record_store,
+        prior_record.previous_image,
+        prior_record.rollback_checkpoint,
+    )
 
 
 def _build_forward_image(
@@ -1475,7 +1444,7 @@ def _take_pre_deploy_checkpoint(ctx, controller_url: str, checkpoint_timeout: in
 def _rollback_controller(
     bundle,
     config,
-    remote_state_dir: str | None,
+    record_store: RolloutRecordStore | None,
     rollback_image: str,
     rollback_checkpoint: str | None,
 ) -> None:
@@ -1487,7 +1456,7 @@ def _rollback_controller(
     config.controller.image = rollback_image
     detail = rollback_checkpoint or "(none — reuse local DB)"
     click.echo(f"Rolling back: image {rollback_image}, checkpoint {detail}")
-    _request_rollback(remote_state_dir, rollback_image, rollback_checkpoint)
+    _request_rollback(record_store, rollback_image, rollback_checkpoint)
     try:
         address = bundle.controller.restart_controller(config)
     except Exception as e:
@@ -1499,7 +1468,7 @@ def _rollback_controller(
 def _auto_rollback(
     bundle,
     config,
-    remote_state_dir: str | None,
+    record_store: RolloutRecordStore | None,
     previous_image: str | None,
     pre_deploy_checkpoint: str | None,
 ) -> None:
@@ -1511,10 +1480,12 @@ def _auto_rollback(
         )
         return
     click.echo(f"Auto-rolling back to previous image {previous_image}...")
-    _rollback_controller(bundle, config, remote_state_dir, previous_image, pre_deploy_checkpoint)
+    _rollback_controller(bundle, config, record_store, previous_image, pre_deploy_checkpoint)
 
 
-def _request_rollback(remote_state_dir: str | None, rollback_image: str, rollback_checkpoint: str | None) -> None:
+def _request_rollback(
+    record_store: RolloutRecordStore | None, rollback_image: str, rollback_checkpoint: str | None
+) -> None:
     """Write a ROLLBACK_REQUESTED record so the restarted controller restores on boot.
 
     A checkpoint restore requires the record: without it the old image would boot
@@ -1528,14 +1499,14 @@ def _request_rollback(remote_state_dir: str | None, rollback_image: str, rollbac
         rollback_checkpoint=rollback_checkpoint,
         updated_at_ms=int(time.time() * 1000),
     )
-    if not remote_state_dir:
+    if record_store is None:
         if rollback_checkpoint:
             raise click.ClickException(
                 "Rollback checkpoint restore needs config.storage.remote_state_dir to record the request."
             )
         return
     try:
-        write_rollout_record(remote_state_dir, record)
+        record_store.write(record)
     except OSError as e:
         if rollback_checkpoint:
             raise click.ClickException(
@@ -1544,23 +1515,23 @@ def _request_rollback(remote_state_dir: str | None, rollback_image: str, rollbac
             ) from e
         click.echo(f"Warning: could not record rollback request: {e}", err=True)
         return
-    click.echo(f"Rollout record: rollback_requested -> {remote_state_dir}/{ROLLOUT_RECORD_FILENAME}")
+    click.echo(f"Rollout record: rollback_requested -> {record_store.url}")
 
 
-def _record_rollout(remote_state_dir: str | None, record: RolloutRecord) -> None:
+def _record_rollout(record_store: RolloutRecordStore | None, record: RolloutRecord) -> None:
     """Best-effort write of a PENDING/COMMITTED rollout marker; never fails the command.
 
     A failed write only costs the later --rollback convenience, so it warns and
     continues rather than aborting the restart.
     """
-    if not remote_state_dir:
+    if record_store is None:
         return
     try:
-        write_rollout_record(remote_state_dir, record)
+        record_store.write(record)
     except OSError as e:
         click.echo(f"Warning: could not write rollout record: {e}", err=True)
         return
-    click.echo(f"Rollout record: {record.phase} -> {remote_state_dir}/{ROLLOUT_RECORD_FILENAME}")
+    click.echo(f"Rollout record: {record.phase} -> {record_store.url}")
 
 
 @controller.command("worker-restart")

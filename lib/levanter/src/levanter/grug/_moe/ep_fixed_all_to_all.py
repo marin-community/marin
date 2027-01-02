@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Bool, Float, Int
 
-from haliax.jax_utils import tree_checkpoint_name
+from levanter.layers.stacked import tree_checkpoint_name
 from levanter.grug._moe.common import (
     _CHECKPOINT_DISPATCH_INPUT,
     _CHECKPOINT_MOE_OUTPUT,

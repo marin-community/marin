@@ -10,12 +10,12 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from einops import rearrange
-from haliax import Axis
-from haliax.jax_utils import named_call
 from jax import core, random
 from jax.sharding import NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
 from levanter.layers.stacked import ArrayStacked
+from levanter.utils.profiling import named_call
+from levanter.utils.types import NamedAxis
 
 try:
     from jax.shard_map import shard_map
@@ -140,7 +140,9 @@ class GrugModelConfig:
             raise ValueError("num_experts_per_token must be < num_experts, because QB routing selects top-(k+1)")
 
     @property
-    def Embed(self) -> Axis:
+    def Embed(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("embed", self.hidden_dim)
 
     @property
@@ -163,7 +165,7 @@ class GrugModelConfig:
             return self.num_kv_heads
         return max(self.local_kv_heads, self.global_kv_heads)
 
-    def build(self, Vocab: Axis, *, key: PRNGKeyArray) -> "Transformer":
+    def build(self, Vocab: NamedAxis, *, key: PRNGKeyArray) -> "Transformer":
         cfg = self if Vocab.size == self.vocab_size else dataclasses.replace(self, vocab_size=Vocab.size)
         return Transformer.init(cfg, key=key)
 
@@ -722,12 +724,12 @@ class Transformer(eqx.Module):
 
     @staticmethod
     def init(
-        cfg_or_vocab: GrugModelConfig | Axis,
+        cfg_or_vocab: GrugModelConfig | NamedAxis,
         config: GrugModelConfig | None = None,
         *,
         key: PRNGKeyArray,
     ) -> "Transformer":
-        if isinstance(cfg_or_vocab, Axis):
+        if not isinstance(cfg_or_vocab, GrugModelConfig):
             if config is None:
                 raise ValueError("config must be provided when initializing with a Vocab axis")
             cfg = (
@@ -761,7 +763,9 @@ class Transformer(eqx.Module):
         )
 
     @property
-    def Vocab(self) -> Axis:
+    def Vocab(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("vocab", self.config.vocab_size)
 
     @named_call
@@ -857,7 +861,7 @@ class Transformer(eqx.Module):
     def next_token_loss(
         self,
         token_ids: Int[Array, "B S"],
-        loss_weight: Float[Array, "B S"],
+        loss_weight: Float[Array, "B S"] | None,
         *,
         mask: AttentionMask | jax.Array | None = None,
         reduction: str = "mean",
@@ -867,7 +871,8 @@ class Transformer(eqx.Module):
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
         hidden, router_metrics = self(token_ids, mask=mask)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
-        loss_weight = loss_weight.astype(loss_dtype)
+        if loss_weight is not None:
+            loss_weight = loss_weight.astype(loss_dtype)
 
         cross_entropy_loss = fused_linear_softmax_cross_entropy_loss(
             hidden,

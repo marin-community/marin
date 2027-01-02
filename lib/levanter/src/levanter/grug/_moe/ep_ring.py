@@ -10,10 +10,10 @@ from typing import NamedTuple, TypeAlias
 
 import jax
 import jax.numpy as jnp
-from haliax.jax_utils import tree_checkpoint_name
+from levanter.layers.stacked import tree_checkpoint_name
 from jaxtyping import Array, Bool, Float, Int
 
-from haliax.nn.ragged_dot import ragged_dot
+from levanter.kernels.ragged_dot import ragged_dot
 from levanter.grug._moe.common import (
     _CHECKPOINT_DISPATCH_INPUT,
     _CHECKPOINT_DISPATCH_OUTPUT,
@@ -21,6 +21,7 @@ from levanter.grug._moe.common import (
     _assignment_validity,
     _scaled_capacity,
     CapacityDrops,
+    split_moe_w13_output,
 )
 from levanter.grug._moe.ep_common import _assignment_sources, _prefix_cap_counts
 
@@ -196,7 +197,6 @@ def _moe_mlp_ep_ring_local(
     capacity_factor: float,
     token_sharding_axes: tuple[str, ...],
     combine_in_fp32: bool = False,
-    megablox_tiles: tuple[int, int | None] | None = None,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops]:
     """Ring-style EP routed path: all-gather dispatch + psum-scatter collect.
 
@@ -258,16 +258,12 @@ def _moe_mlp_ep_ring_local(
         x_dispatch = tree_checkpoint_name(dispatch_combine.dispatch(x_global), _CHECKPOINT_DISPATCH_INPUT)
         weight_dispatch = jnp.where(valid, weight_local, jnp.zeros_like(weight_local))
 
-    dot = ragged_dot if megablox_tiles is None else partial(ragged_dot, megablox_tiles=megablox_tiles)
     with jax.named_scope("moe_up_down"):
-        w13_out = tree_checkpoint_name(
-            dot(x_dispatch, moe_w13_local, group_sizes),
-            _CHECKPOINT_EXPERT_HIDDEN,
-        )
+        w13_out = tree_checkpoint_name(ragged_dot(x_dispatch, moe_w13_local, group_sizes), _CHECKPOINT_EXPERT_HIDDEN)
         moe_dim = moe_w2_local.shape[1]
         gate, up = jnp.split(w13_out, [moe_dim], axis=-1)
         out_dispatch = tree_checkpoint_name(
-            dot(activation_fn(gate) * up, moe_w2_local, group_sizes),
+            ragged_dot(activation_fn(gate) * up, moe_w2_local, group_sizes),
             _CHECKPOINT_DISPATCH_OUTPUT,
         )
 
@@ -285,10 +281,9 @@ def _moe_mlp_ep_ring_local(
 def _moe_mlp_ep_small_local(
     x: jax.Array,
     selected: jax.Array,
-    weights: jax.Array,
+    combine_weights: jax.Array,
     token_valid: jax.Array,
-    w_gate: jax.Array,
-    w_up: jax.Array,
+    gate_up: tuple[jax.Array, ...],
     w_down: jax.Array,
     *,
     activation: Callable[[jax.Array], jax.Array],
@@ -296,12 +291,12 @@ def _moe_mlp_ep_small_local(
     """Evaluate active routes in a small decode batch with capacity for every assignment."""
     x = jax.lax.all_gather(x, "expert", tiled=True)
     selected = jax.lax.all_gather(selected, "expert", tiled=True)
-    weights = jax.lax.all_gather(weights, "expert", tiled=True)
+    combine_weights = jax.lax.all_gather(combine_weights, "expert", tiled=True)
     token_valid = jax.lax.all_gather(token_valid, "expert", tiled=True)
     tokens, top_k = selected.shape
-    shard_start = jax.lax.axis_index("expert") * w_gate.shape[0]
+    shard_start = jax.lax.axis_index("expert") * gate_up[0].shape[0]
     local_experts = selected - shard_start
-    local_mask = token_valid[:, None] & (local_experts >= 0) & (local_experts < w_gate.shape[0])
+    local_mask = token_valid[:, None] & (local_experts >= 0) & (local_experts < gate_up[0].shape[0])
     assignments = jnp.nonzero(local_mask.reshape(-1), size=tokens * top_k)[0]
     assignment_count = jnp.sum(local_mask, dtype=jnp.int32)
 
@@ -309,11 +304,21 @@ def _moe_mlp_ep_small_local(
         assignment = assignments[i]
         token, route = assignment // top_k, assignment % top_k
         expert = local_experts[token, route]
-        gate = jnp.dot(x[token], w_gate[expert], preferred_element_type=x.dtype)
-        up = jnp.dot(x[token], w_up[expert], preferred_element_type=x.dtype)
+        # Splitting only the selected matrix keeps unselected weights out of the projection.
+        gate_weights = gate_up[0][expert]
+        if len(gate_up) == 1:
+            gate_weights, up_weights = split_moe_w13_output(
+                gate_weights, intermediate_dim=w_down.shape[1], interleaved=False
+            )
+        else:
+            up_weights = gate_up[1][expert]
+        gate = jnp.dot(x[token], gate_weights, preferred_element_type=x.dtype)
+        up = jnp.dot(x[token], up_weights, preferred_element_type=x.dtype)
         down = jnp.dot(activation(gate) * up, w_down[expert], preferred_element_type=x.dtype)
         previous = jax.lax.dynamic_index_in_dim(outputs, token, keepdims=False)
-        return jax.lax.dynamic_update_index_in_dim(outputs, previous + down * weights[token, route], token, axis=0)
+        return jax.lax.dynamic_update_index_in_dim(
+            outputs, previous + down * combine_weights[token, route], token, axis=0
+        )
 
     local_output = jax.lax.fori_loop(0, assignment_count, apply, jnp.zeros_like(x))
     return jax.lax.psum_scatter(local_output, "expert", scatter_dimension=0, tiled=True)

@@ -110,9 +110,12 @@ uv run marina apps versions UUID --json
 uv run marina release my-app --base-version CURRENT_VERSION --json
 ```
 
-Use `--allow-dirty` to explicitly release branch or uncommitted source without
-verified Git provenance; `release-status` then reports `unrecorded` from a clean checkout. Use `--local`
-for a disposable preview.
+Add `--release-branch <name>` to release a clean checkout whose commit origin's
+declared branch already contains — the integration-branch path, with the branch
+recorded beside the source commit. Use `--allow-dirty` to explicitly release
+branch or uncommitted source without verified Git provenance; `release-status`
+then reports `unrecorded` from a clean checkout. `--allow-dirty` cannot combine
+with `--release-branch`. Use `--local` for a disposable preview.
 
 Use zero for a new declared UUID. Version conflicts mean the live selection changed;
 inspect the new revision before retrying. Do not blindly reread the version and
@@ -121,8 +124,9 @@ Any authenticated internal Marina user can update an existing application;
 publisher identity is attribution, not ownership. Mode changes, rollback and
 archive use the same shared access policy. Operators are required only for
 initial named registration and host bindings.
-The default origin is `https://marina.oa.dev`, authenticated through cached Marin
-login or ambient IAP credentials.
+For interactive access, run `cloudflared access login https://marina.oa.dev`
+or use the configured Marina origin. Automation uses a Cloudflare Access
+service token via `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
 
 An ad hoc app without a declared `applet_id` or Git repository uses the same command:
 

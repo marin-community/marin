@@ -62,12 +62,15 @@ You can also use `--help` or poke around other configs to see all the options av
 <!--levanter-installation-start-->
 
 After [installing JAX](https://github.com/google/jax/blob/main/README.md#installation) with the appropriate configuration
-for your platform, install Levanter from PyPI:
+for your platform, install Levanter with the `named` extra for the training CLI and named models.
 
 ```bash
-pip install marin-levanter
+pip install "marin-levanter[named]"
 wandb login  # optional, we use wandb for logging
 ```
+
+Use `pip install marin-levanter` to [train Native Llama with `Trainer`](docs/reference/Native-Llama.md#training-with-the-array-apis)
+using JAX arrays without Haliax.
 
 For development, clone the marin monorepo and use `uv sync` to install Levanter
 alongside its sibling packages (Haliax, Iris, etc.) in editable form:

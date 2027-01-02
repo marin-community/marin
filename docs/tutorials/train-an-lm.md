@@ -62,7 +62,7 @@ this dict as `datasets=` to `train_lm`; it assembles the Levanter data mixture i
 
 ```python
 from experiments.datasets.dclm import DCLM_MIXTURE_WEIGHTS, dclm_datasets
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 train = dclm_datasets(tokenizer=llama3_tokenizer)
 weighted = {train[name]: DCLM_MIXTURE_WEIGHTS[name] for name in train}
@@ -96,7 +96,7 @@ from marin.execution.step_runner import StepRunner
 from marin.experiment.train import EvalSuite, train_lm
 from marin.training.training import LevanterCheckpoint
 from experiments.datasets.uncheatable import uncheatable_datasets
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 from experiments.datasets.paloma import paloma_datasets
 from experiments.datasets.dclm import DCLM_MIXTURE_WEIGHTS, dclm_datasets
 from experiments.evals.task_configs import CORE_TASKS
@@ -173,7 +173,6 @@ TPU training sub-job via Fray:
 ```bash
 uv run iris --cluster=marin job run \
   --cpu=1 --memory=2G --extra=cpu \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
   -- python -m experiments.tutorials.exp1078_reproduce_dclm_7b1x
 ```
 

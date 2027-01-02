@@ -18,6 +18,7 @@ IRIS_PRIORITY_CLASS_SYSTEM = "iris-system"
 IRIS_PRIORITY_CLASS_PRODUCTION = "iris-production"
 IRIS_PRIORITY_CLASS_INTERACTIVE = "iris-interactive"
 IRIS_PRIORITY_CLASS_BATCH = "iris-batch"
+IRIS_PRIORITY_CLASS_SCAVENGER = "iris-scavenger"
 
 # Stable pod metadata shared by the Kubernetes backend and node agent. Labels
 # support API selection; the annotation retains the full task id because label
@@ -34,11 +35,16 @@ IRIS_TASK_CONTAINER_NAME = "task"
 # Kueue installer reuses the iris-system entry so the manager is pinned to the
 # same class. value/preemptionPolicy are immutable on a PriorityClass, so a
 # change here forces a delete+recreate (see ensure_priority_classes).
+# The lowest band stays at 0, above CoreWeave's priority -1 node-health-check
+# Pods, so every Iris Pod can preempt them. Scavenger, batch, and interactive sit
+# 5 apart, which leaves room for their three Kueue admission tiers (see
+# kueue_manifests).
 IRIS_PRIORITY_CLASSES: tuple[tuple[str, int, str], ...] = (
     (IRIS_PRIORITY_CLASS_SYSTEM, 10000, "PreemptLowerPriority"),
     (IRIS_PRIORITY_CLASS_PRODUCTION, 1000, "PreemptLowerPriority"),
     (IRIS_PRIORITY_CLASS_INTERACTIVE, 10, "PreemptLowerPriority"),
-    (IRIS_PRIORITY_CLASS_BATCH, 0, "PreemptLowerPriority"),
+    (IRIS_PRIORITY_CLASS_BATCH, 5, "PreemptLowerPriority"),
+    (IRIS_PRIORITY_CLASS_SCAVENGER, 0, "PreemptLowerPriority"),
 )
 
 

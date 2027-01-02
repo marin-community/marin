@@ -9,7 +9,7 @@ from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 from levanter.testing.devices import use_cpu_devices
 from levanter.kernels.pallas import xsa as xsa_module
-from levanter.kernels.pallas.xsa import XsaUnsupportedError, xsa_forward, xsa_pallas_tpu, xsa_reference
+from levanter.kernels.pallas.xsa import xsa_forward, xsa_reference
 
 
 def _oracle(y, v):
@@ -27,6 +27,16 @@ def test_xsa_reference_matches_independent_oracle_and_batch_shape():
     np.testing.assert_allclose(actual, _oracle(y, v), rtol=1e-6, atol=1e-6)
     flattened = xsa_reference(y.reshape(6, 128), v.reshape(6, 128)).reshape(y.shape)
     np.testing.assert_allclose(actual, flattened, rtol=0, atol=0)
+
+
+def test_xsa_reference_projects_and_differentiates_beyond_tpu_row_limit():
+    y = jnp.broadcast_to(jnp.array([1.0, 2.0, 3.0]), (4096, 3))
+    v = jnp.broadcast_to(jnp.array([1.0, 0.0, 0.0]), y.shape)
+
+    projected = jax.jit(xsa_forward)(y, v)
+    dy = jax.jit(jax.grad(lambda value: xsa_forward(value, v).sum()))(y)
+    np.testing.assert_allclose(projected, np.broadcast_to([0, 2, 3], y.shape), rtol=0, atol=1e-6)
+    np.testing.assert_allclose(dy, np.broadcast_to([0, 1, 1], y.shape), rtol=0, atol=1e-6)
 
 
 def test_xsa_reference_custom_vjp_matches_reference_gradient():
@@ -68,23 +78,6 @@ def test_xsa_reference_preserves_supported_storage_dtype(dtype):
         np.testing.assert_array_equal(np.asarray(actual).view(np.uint16), expected.view(np.uint16))
     else:
         np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
-
-
-def test_xsa_pallas_rejects_actual_width_before_flatten(monkeypatch):
-    monkeypatch.setattr(xsa_module, "xsa_pallas_tpu", lambda *_: pytest.fail("width was flattened before validation"))
-    y = jnp.ones((2, 256), dtype=jnp.float32)
-    v = jnp.ones((2, 256), dtype=jnp.float32)
-    with pytest.raises(XsaUnsupportedError, match="head width 128"):
-        xsa_forward(y, v, "pallas_tpu")
-
-
-def test_xsa_pallas_tpu_is_explicit_on_cpu():
-    y = jnp.ones((1, 128), dtype=jnp.float32)
-    v = jnp.ones((1, 128), dtype=jnp.float32)
-    if jax.default_backend() != "cpu":
-        return
-    with pytest.raises(XsaUnsupportedError):
-        xsa_pallas_tpu(y, v)
 
 
 @pytest.mark.timeout(120)
