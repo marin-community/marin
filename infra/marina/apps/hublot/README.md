@@ -107,6 +107,39 @@ Search checks prompts, replies, tool calls and results across all pages.
 When you select a task, search results include only its attempts.
 Select a match to open the exact field in the stored JSON.
 
+## Performance checks
+
+Open **Warnings** beside the live status to see the latest example of
+each problem in view. Overlapping examples share one entry. **Observed**
+reports a measurement. **Possible** suggests an explanation to check.
+An exclamation mark identifies affected stages.
+
+Choose an entry to pause and compare its charts. The shaded interval
+marks the evidence. Move the pointer or use the arrow keys to compare
+values across charts. **Previous range** restores the range. **Follow
+latest** resumes live updates. Your pinned charts stay open.
+
+Checks use complete updates and fixed minutes, independent of the
+Inspector. Engine and environment checks use the latest 15 complete
+minutes in view. Batch records cover up to 24 hours and 2,000 steps.
+Family checks require recorded snapshots. Hublot reads up to 1,200
+snapshots or 512 KB. Zoom to check an earlier interval. A missing signal
+can prevent a warning. Only **Measure failed attempts in archive** opens
+the archive index for these checks. Its totals cover saved completions
+during the interval. Admission can happen much later.
+
+A cold prefix cache is expected after weights change. Hublot compares
+hits per queried token with the two complete minutes before a training
+sync. Each minute needs at least a million queried tokens. Recovery
+shows when the first full minute came within 10 percentage points of
+the baseline. Gaps stop the comparison.
+
+A single cold sample stays quiet. A warning needs at least two low
+samples across one or more publications. Together, the hit shortfalls
+at the baseline rates must reach half a minute of typical query volume.
+Without a publication marker, Hublot can still detect a drop in reuse
+but cannot time recovery.
+
 ## Finelog reads
 
 Marina authorizes access to the named app and proxies its read API. Hublot

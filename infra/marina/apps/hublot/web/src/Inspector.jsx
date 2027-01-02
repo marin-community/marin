@@ -15,10 +15,10 @@ import { phaseTypes } from './phases.js';
 echarts.use([BarChart, LineChart, ScatterChart, GridComponent, MarkAreaComponent, MarkLineComponent, CanvasRenderer]);
 
 const grid = { left: 49, right: 16, top: 13, bottom: 29 };
-const colors = ['#055fa6', '#11826d', '#7651a7', '#a65443', '#416078', '#aa5a02'];
+export const colors = ['#055fa6', '#11826d', '#7651a7', '#a65443', '#416078', '#aa5a02'];
 const axisNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 
-function option(series, range, origin, phases, events, unit) {
+function option(series, range, origin, phases, events, unit, highlight) {
   const overlays = {
     markArea: {
       silent: true, animation: false, label: { show: false },
@@ -37,6 +37,9 @@ function option(series, range, origin, phases, events, unit) {
       })),
     },
   };
+  if (highlight) overlays.markArea.data.push([
+    { xAxis: highlight.from - origin, itemStyle: { color: '#fff0d4' } }, { xAxis: highlight.to - origin },
+  ]);
   const plot = series.map((signal, i) => ({
     id: signal.id,
     name: signal.label,
@@ -71,7 +74,7 @@ function option(series, range, origin, phases, events, unit) {
   };
 }
 
-function TimePlot({ id, series, range, origin, cursor, setHover, onPoint, phases, events, unit, cardTitle, sampled }) {
+export function TimePlot({ highlight, id, series, range, origin, cursor, setHover, onPoint, phases, events, unit, cardTitle, sampled }) {
   const element = useRef(null);
   const instance = useRef(null);
   useEffect(() => {
@@ -89,8 +92,8 @@ function TimePlot({ id, series, range, origin, cursor, setHover, onPoint, phases
   }, []);
 
   useEffect(() => {
-    instance.current.setOption(option(series, range, origin, phases, events, unit), { notMerge: true });
-  }, [series, range, origin, phases, events, unit]);
+    instance.current.setOption(option(series, range, origin, phases, events, unit, highlight), { notMerge: true });
+  }, [series, range, origin, phases, events, unit, highlight]);
 
   function pointerTime(event) {
     const box = event.currentTarget.getBoundingClientRect();
@@ -587,6 +590,7 @@ export function InspectorCard({
           {series.length > 0 && <button type="button" aria-label={'Full screen ' + definition.title} title="Full screen"
             onClick={() => { setHover(null); setFullscreen(true); }}><i className="fullscreen-icon" aria-hidden="true" /></button>}
           {pinned ? <>
+            <button type="button" aria-label={"Unpin " + definition.title} onClick={() => onPin(id)}>Unpin</button>
             <button type="button" aria-label={'Move ' + definition.title + ' up'} disabled={pinIndex === 0} onClick={() => onMove(id, -1)}>Up</button>
             <button type="button" aria-label={'Move ' + definition.title + ' down'} disabled={pinIndex === pinCount - 1} onClick={() => onMove(id, 1)}>Down</button>
           </> : <button type="button" aria-label={'Pin ' + definition.title} onClick={() => onPin(id)}>Pin</button>}
