@@ -14,9 +14,7 @@ to fit the context window and lowers the request's output limit to the room that
 Pi's output streams to ``/logs/agent/pi.txt`` on the task machine. The rollout, not the log, records the turns.
 """
 
-import asyncio
 import json
-import logging
 import shlex
 import tempfile
 from collections.abc import Mapping
@@ -25,28 +23,28 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from shellbox import http_service
-from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
-from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
+from taskcompendium.models import ProviderRequirement
 
-from rolloutengine.agents.environment import ExecResult, MachineEnvironment
-from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.agents.environment import MachineEnvironment
+from rolloutengine.agents.installed import (
+    AGENT_LOGS_DIR,
+    API_KEY,
+    PROVIDER,
+    RELAY_PORT,
+    AgentCommands,
+    InstalledAgentHarness,
+    NonZeroAgentExitCodeError,
+    check_agent_version,
+    raise_classified_agent_failure,
+    run_agent_setup,
+    run_installed_agent,
+)
+from rolloutengine.agents.model_relay import PromptTokenizer, tokenize_url
+from rolloutengine.agents.taskcontext import mcp_servers, task_instruction
+from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
-
-logger = logging.getLogger(__name__)
 
 PI_HARNESS = "pi"
-PROVIDER = "hosted_vllm"
-"""Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
-RELAY_PORT = 8788
-"""The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
-RELAY_TIMEOUT_MARGIN = 30.0
-"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
-API_KEY = "EMPTY"
-"""The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
-AGENT_LOGS_DIR = "/logs/agent"
 INSTALLED_AGENT_DIR = "/installed-agent"
 OUTPUT_FILENAME = "pi.txt"
 API_BASE_ENV = "HARBOR_PI_API_BASE"
@@ -54,9 +52,6 @@ API_KEY_ENV = "HARBOR_PI_API_KEY"
 STAGING_DIR_TEMPLATE = "/tmp/harbor-pi.XXXXXXXX"
 ENDPOINT_ENV_FILENAME = "harbor-pi-endpoint.env"
 CONTEXT_BUDGET_EXTENSION_FILENAME = "harbor-pi-context-budget.js"
-MCP_INTERFACE = "mcp:v1"
-"""The action interface of a task's MCP server, which Pi's MCP extension connects to."""
-MCP_TRANSPORTS = frozenset({"sse", "streamable-http"})
 MCP_EXTENSION_PATH = "/opt/harbor-pi/node_modules/pi-mcp-extension/src/index.ts"
 MCP_CONFIGURE_SCRIPT = Path(__file__).with_name("pi_configure_mcp.cjs")
 MCP_CONFIGURE_PATH = f"{INSTALLED_AGENT_DIR}/pi_configure_mcp.cjs"
@@ -71,7 +66,6 @@ CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
 CONNECTION_FAILURE_MARKER = "HARBOR_PI_MODEL_CONNECTION_ERROR"
 AUTHENTICATION_PATTERN = "authentication required|authenticationerror"
 CONTEXT_LENGTH_PATTERN = "maximum context length|context_length_exceeded"
-OUTPUT_PREVIEW_CHARACTERS = 1000
 VALIDATE_OUTPUT_SCRIPT = (
     """
 const readline = require("readline");
@@ -413,63 +407,7 @@ class PiOptions:
         }
 
 
-class NonZeroAgentExitCodeError(RuntimeError):
-    """A Pi command exited with a non-zero exit code."""
-
-    def __init__(self, message: str, *, result: ExecResult):
-        super().__init__(message)
-        self.result = result
-
-
-class ModelAuthenticationError(NonZeroAgentExitCodeError):
-    """Pi could not authenticate to its model endpoint."""
-
-
-class AgentKilledBySignalError(NonZeroAgentExitCodeError):
-    """A Pi command exited with the shell's status for a signal, for example after an out-of-memory kill."""
-
-    def __init__(self, message: str, *, signal_number: int, result: ExecResult):
-        super().__init__(message, result=result)
-        self.signal_number = signal_number
-
-
-class ContextLengthExceededError(Exception):
-    """Pi ended on a request that exceeded the model's context window."""
-
-
-@dataclass(frozen=True)
-class PiHarness(Harness):
-    """A harness that runs Pi on the task machine, with the task's MCP servers.
-
-    ``check`` accepts the task's ``mcp:v1`` tool providers, which Pi's MCP extension serves, and otherwise
-    applies ``AgentHarness.check``. The task context must be one user instruction.
-    """
-
-    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
-
-    harness: AgentHarness
-
-    @property
-    def context_recovery(self) -> ContextRecovery:
-        return self.harness.context_recovery
-
-    def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        task_instruction(task)
-        requirements = task.environment_requirements
-        servers = mcp_servers(requirements.tool_providers)
-        others = {name: provider for name, provider in requirements.tool_providers.items() if name not in servers}
-        self.harness.check(
-            task.model_copy(
-                update={"environment_requirements": requirements.model_copy(update={"tool_providers": others})}
-            ),
-            limits,
-        )
-
-    async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        await self.harness.run(context, session)
-
-
-def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
+def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> InstalledAgentHarness:
     """A harness that runs Pi with ``options`` and counts its prompt tokens with ``tokenize``.
 
     Pi decides itself what to do after a reply cut by its output limit, so the harness never ends the attempt
@@ -479,44 +417,23 @@ def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         await run_pi(options, tokenize, context, complete)
 
-    return PiHarness(AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT))
+    return InstalledAgentHarness(
+        name="Pi",
+        mcp_filter=pi_mcp_servers,
+        harness=AgentHarness(run, length_stop=LengthStopPolicy.NEW_CONVERSATION, reply_match=ReplyMatch.EXACT),
+    )
 
 
-def task_instruction(task: TaskSpec) -> str:
-    events = task.context.events
-    if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise UnsupportedTask("Pi requires one user instruction as the task context")
-    return events[0].content
-
-
-def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:
+def pi_mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[str, Any]]:
     """Pi's MCP extension configuration of each ``mcp:v1`` provider, by name.
 
     Raises:
         UnsupportedTask: A provider's initial state is not an HTTP transport and URL.
     """
-    servers: dict[str, dict[str, Any]] = {}
-    for name, provider in providers.items():
-        if provider.action_interface != MCP_INTERFACE:
-            continue
-        state = provider.initial_state
-        if (
-            not isinstance(state, dict)
-            or state.keys() != {"transport", "url"}
-            or state["transport"] not in MCP_TRANSPORTS
-            or not isinstance(state["url"], str)
-        ):
-            raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
-        servers[name] = {"transport": state["transport"], "lifecycle": "eager", "url": state["url"]}
-    return servers
-
-
-def _relay_request_timeout(limits: RolloutLimits) -> float:
-    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
-    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
-    if budget is None:
-        return http_service.REQUEST_TIMEOUT
-    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
+    return {
+        name: {"transport": server.transport, "lifecycle": "eager", "url": server.url}
+        for name, server in mcp_servers(providers).items()
+    }
 
 
 async def run_pi(
@@ -532,42 +449,26 @@ async def run_pi(
     Raises:
         UnsupportedTask: The task is not one user instruction.
     """
-    instruction = task_instruction(context.task)
+    instruction = task_instruction(context.task, agent="Pi")
     if context.machine is None:
         raise ValueError("Pi requires a task machine")
     agent = PiAgent(
         options,
         MachineEnvironment(context.machine, context.rollout_id),
-        mcp_servers(context.task.environment_requirements.tool_providers),
+        pi_mcp_servers(context.task.environment_requirements.tool_providers),
     )
-    completed_turn = False
-
-    async def relayed_complete(prompt: Prompt) -> ModelTurn:
-        nonlocal completed_turn
-        turn = await complete(prompt)
-        completed_turn = True
-        return turn
-
-    relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(
-        context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
-    ):
-        await agent.setup()
-        if options.setup_timeout is not None:
-            context.begin_turn_budget()
-        try:
-            await agent.run(instruction)
-        except (AgentKilledBySignalError, ModelAuthenticationError):
-            raise
-        except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:
-            if relay.upstream_failure is not None:
-                # Pi stopped after the host failed its request, so the attempt fails with the host's error.
-                raise relay.upstream_failure from error
-            if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
-                if CONNECTION_FAILURE_MARKER in error.result.stderr.splitlines():
-                    raise ConnectionError(f"Pi's first model turn failed in transport: {error}") from error
-                raise
-            logger.warning("Pi failed in attempt %s; grading its work: %s", context.rollout_id, error)
+    await run_installed_agent(
+        "Pi",
+        agent=agent,
+        context=context,
+        machine=context.machine,
+        instruction=instruction,
+        complete=complete,
+        tokenize=tokenize,
+        relay_port=options.relay_port,
+        setup_timeout=options.setup_timeout,
+        connection_marker=CONNECTION_FAILURE_MARKER,
+    )
 
 
 class PiAgent:
@@ -579,69 +480,36 @@ class PiAgent:
         self.mcp_servers = mcp_servers
         self.version: str | None = options.version
         # Harbor's launcher gives an installed agent's commands the guest endpoint of its model relay.
-        self.extra_env = {
-            "OPENAI_BASE_URL": options.api_base,
-            "OPENAI_API_BASE": options.api_base,
-            "OPENAI_API_KEY": API_KEY,
-        }
+        self.commands = AgentCommands(
+            environment,
+            {
+                "OPENAI_BASE_URL": options.api_base,
+                "OPENAI_API_BASE": options.api_base,
+                "OPENAI_API_KEY": API_KEY,
+            },
+            redactions=(API_KEY,),
+        )
 
     async def setup(self) -> None:
         """Create the agent directories, and check that the image's Pi has the pinned version."""
-        try:
-            async with asyncio.timeout(self.options.setup_timeout):
-                await self.environment.exec(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}", user="root")
-                await self.environment.exec(command=f"mkdir -p {INSTALLED_AGENT_DIR}", user="root")
-                await self.check_version()
-        except TimeoutError as error:
-            raise TimeoutError(f"Pi setup timed out after {self.options.setup_timeout} seconds") from error
+
+        async def steps() -> None:
+            await self.commands.exec_as_root(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}")
+            await self.commands.exec_as_root(command=f"mkdir -p {INSTALLED_AGENT_DIR}")
+            await self.check_version()
+
+        await run_agent_setup("Pi", setup_timeout=self.options.setup_timeout, steps=steps)
 
     async def check_version(self) -> None:
         """Check that the environment image's Pi has the pinned version, and record that version."""
-        result = await self.exec_as_agent(command="pi --version")
-        installed_version = result.stdout.strip().splitlines()[-1].strip()
-        if self.version is not None and installed_version != self.version:
-            raise RuntimeError(f"Image provides Pi {installed_version}, but the agent requires {self.version}")
-        self.version = installed_version
-
-    def _truncate_output(self, text: str | None) -> str:
-        if not text:
-            return "None"
-        text = text.replace(API_KEY, "<redacted>")
-        if len(text) > OUTPUT_PREVIEW_CHARACTERS:
-            return "[truncated] ... " + text[-OUTPUT_PREVIEW_CHARACTERS:]
-        return text
-
-    async def _exec(self, command: str, user: str | None = None, env: dict[str, str] | None = None) -> ExecResult:
-        """Run ``command`` with the agent environment; raise on a non-zero exit."""
-        result = await self.environment.exec(
-            command=f"set -o pipefail; {command}", user=user, env={**(env or {}), **self.extra_env}
-        )
-        if result.return_code == 0:
-            return result
-        # The output comes before the command, whose instruction can fill a failure record's message.
-        message = (
-            f"Command failed (exit {result.return_code})\n"
-            f"stderr: {self._truncate_output(result.stderr)}\n"
-            f"stdout: {self._truncate_output(result.stdout)}\n"
-            f"command: {command}"
-        )
-        # A return code of 128 + N (N in 1..64) is the shell's convention for "terminated by signal N".
-        if 128 < result.return_code <= 128 + 64:
-            raise AgentKilledBySignalError(message, signal_number=result.return_code - 128, result=result)
-        raise NonZeroAgentExitCodeError(message, result=result)
-
-    async def exec_as_root(self, command: str) -> ExecResult:
-        return await self._exec(command, user="root")
-
-    async def exec_as_agent(self, command: str, env: dict[str, str] | None = None) -> ExecResult:
-        return await self._exec(command, env=env)
+        self.version = await check_agent_version("Pi", self.commands, command="pi --version", version=self.version)
 
     async def configure_mcp_servers(self) -> None:
         """Configure the image-provided pi-mcp-extension before Pi starts."""
         if not self.mcp_servers and not self.options.mcp_excluded_tools:
             return
         await self.environment.upload_file(MCP_CONFIGURE_SCRIPT, MCP_CONFIGURE_PATH)
-        await self.exec_as_agent(
+        await self.commands.exec_as_agent(
             command=(
                 f"node {shlex.quote(MCP_CONFIGURE_PATH)} "
                 f"{shlex.quote(MCP_EXTENSION_PATH)} "
@@ -672,7 +540,7 @@ class PiAgent:
     async def _create_staging_dir(self) -> PurePosixPath:
         # Create as the agent so it can unlink provider-owned uploads. Keep
         # capability URLs outside collected logs even when cleanup is killed.
-        result = await self.exec_as_agent(command=f"mktemp -d {shlex.quote(STAGING_DIR_TEMPLATE)}")
+        result = await self.commands.exec_as_agent(command=f"mktemp -d {shlex.quote(STAGING_DIR_TEMPLATE)}")
         return PurePosixPath(result.stdout.strip())
 
     async def _stage_endpoint_env(self, target_path: PurePosixPath) -> None:
@@ -695,7 +563,7 @@ class PiAgent:
             await self.environment.upload_file(local_path, str(target_path))
         # The parent was created by the task user; uploads can be root-owned.
         quoted_path = shlex.quote(str(target_path))
-        await self.exec_as_root(
+        await self.commands.exec_as_root(
             command=(
                 f"chown --reference={shlex.quote(str(target_path.parent))} -- {quoted_path} && "
                 f"chmod 600 -- {quoted_path}"
@@ -735,7 +603,7 @@ class PiAgent:
         # End option parsing so Pi accepts instructions that start with "-".
         cli_flags += f"--extension {extension_path} -- "
         try:
-            await self.exec_as_agent(
+            await self.commands.exec_as_agent(
                 command=(
                     f"{runtime_prelude}"
                     f"pi --print --mode json --no-session "
@@ -749,11 +617,9 @@ class PiAgent:
                 env={},
             )
         except NonZeroAgentExitCodeError as error:
-            error_lines = (error.result.stderr or "").lower().splitlines()
-            if AUTHENTICATION_FAILURE_MARKER.lower() in error_lines:
-                raise ModelAuthenticationError(
-                    "Pi could not authenticate to its model endpoint", result=error.result
-                ) from error
-            if CONTEXT_LENGTH_FAILURE_MARKER.lower() in error_lines:
-                raise ContextLengthExceededError("Pi exceeded the model's served context window") from error
-            raise
+            raise_classified_agent_failure(
+                "Pi",
+                error,
+                authentication_marker=AUTHENTICATION_FAILURE_MARKER,
+                context_marker=CONTEXT_LENGTH_FAILURE_MARKER,
+            )

@@ -42,8 +42,9 @@ from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.secrets import get_secret
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
+from rolloutengine.agents.installed import AgentKilledBySignalError, ModelAuthenticationError
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
-from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
+from rolloutengine.agents.pi.agent import PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness, UnsupportedTask
@@ -106,6 +107,7 @@ from taskcompendium.evaluation.spec import (
     LikelihoodRequest,
     MetricKind,
     MiniSweAgent,
+    OpencodeAgent,
     OperationKind,
     PiAgent,
     TextGeneration,
@@ -995,12 +997,12 @@ async def _score_rollout(
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config, operation, case.item.episode)
-        # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
-        # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
+        # Pi, OpenCode and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as
+        # they do under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
         policy_model = (
             model
-            if isinstance(operation.harness, PiAgent | MiniSweAgent)
+            if isinstance(operation.harness, OpencodeAgent | PiAgent | MiniSweAgent)
             else partial(episode_turn, model=model, options=agent_options)
         )
     else:

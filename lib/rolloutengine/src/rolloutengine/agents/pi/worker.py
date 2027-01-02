@@ -15,16 +15,15 @@ from typing import Any, BinaryIO
 from shellbox.http_service import MAX_BODY, HttpRequest
 from shellbox.machine import Command, GuestPathError, Machine
 
+from rolloutengine.agents.installed import API_KEY, PROVIDER
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer
 from rolloutengine.agents.pi.agent import (
-    API_KEY,
     API_KEY_ENV,
     AUTHENTICATION_PATTERN,
     CONTEXT_LENGTH_PATTERN,
-    PROVIDER,
     PiOptions,
-    task_instruction,
 )
+from rolloutengine.agents.taskcontext import task_instruction
 from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 
@@ -133,7 +132,7 @@ async def _session(context: HarnessContext, relay: ModelRelay, options: PiOption
         raise ValueError("Pi requires a task machine")
     async with asyncio.timeout(options.setup_timeout) as deadline:
         package = _pi_package()
-        config = await _setup(machine, options, task_instruction(context.task), directory)
+        config = await _setup(machine, options, task_instruction(context.task, agent="Pi"), directory)
         with TemporaryFile() as stderr:
             process = await _start_worker(package, directory, stderr)
             try:

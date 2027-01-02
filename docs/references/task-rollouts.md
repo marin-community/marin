@@ -410,6 +410,45 @@ attempt as an infrastructure failure, which an evaluation does not score and ret
 The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 
+### OpenCode
+
+`opencode_harness(options)` from `rolloutengine.agents.opencode.agent` runs Harbor's installed OpenCode agent in
+the task machine. The task image provides OpenCode, or `OpencodeOptions.install` names the pinned Node
+distribution and npm package that `rolloutengine.agents.bundle` builds into one tarball on the runner and uploads
+into the machine, where setup extracts it at `/opt/harbor-opencode` and puts its `bin` first on the agent's
+`PATH`; with `OpencodeOptions.version` set, setup fails unless `opencode --version` matches. The task context must
+be one user instruction, which can start with a dash.
+
+```python
+from rolloutengine.agents.opencode.agent import OPENCODE_INSTALL, OpencodeOptions, opencode_harness
+
+options = OpencodeOptions(
+    model="served-model",
+    max_input_tokens=131072,
+    max_output_tokens=16384,
+    install=OPENCODE_INSTALL,
+)
+engine = RolloutEngine(machines, {"opencode": opencode_harness(options)})
+```
+
+OpenCode calls the model through the same relay as Pi, at `http://127.0.0.1:8788/v1` inside the task machine, so
+its requests are recorded as rollout turns and the policy model's credentials stay on the host. Its configuration
+registers the relay as the `hosted_vllm` provider through the `@ai-sdk/openai-compatible` package, with a
+per-model `limit`: `output` is each request's output limit and `context` is the window OpenCode compacts its
+history to, so a request cannot exceed the served window. OpenCode installs that provider package and its own
+plugin package into `~/.config/opencode` on first run, so the task machine needs egress for them; a pinned bundle
+removes the need for Node, but not that download. The harness sets `OPENCODE_FAKE_VCS` and
+`OPENCODE_DISABLE_FFF`, as Harbor does, and runs `opencode run --format=json --thinking --auto`. Its configuration
+disables OpenCode's session-title agent: that agent asks the model for a name beside the episode's first request,
+which the relay refuses as an overlapping request, and a run keeps no session to name.
+
+A run's JSON stream can report an error event and still exit zero, so a small Node filter passes the stream to
+`/logs/agent/opencode.txt` and fails the command on the last error event. The harness then classifies the exit as
+Pi's does: a context-window error or an ordinary error after a completed turn is graded, a signal kill, an
+authentication error or a transport failure before the first completed turn is infrastructure, and an error after
+a completed turn that the host did not cause is graded. The harness accepts the task's `mcp:v1` tool providers
+and configures them as remote MCP servers.
+
 ### mini-swe-agent
 
 `mini_swe_harness(options, tokenize)` from `rolloutengine.agents.mini_swe.agent` returns an `AgentHarness` that
