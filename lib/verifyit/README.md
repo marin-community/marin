@@ -62,6 +62,10 @@ A `format_regex` answer passes when at least `min_matches` lines match one of it
 malformed pattern list, a pattern matching an empty line, and a nonpositive threshold are invalid
 tasks rather than silent passes.
 
+`verifyit.modes.ifeval_satisfiability.contradictory_constraints` reports the constraint sets no
+response can satisfy under the shared `ifeval` checks, so an importer can reject a row instead of
+shipping a task that always scores zero.
+
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
 violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
 checks raw JSON submissions only when given an explicit schema. It reports EOF violations only
