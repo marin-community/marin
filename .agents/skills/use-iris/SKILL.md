@@ -46,7 +46,11 @@ uv run iris --cluster=<parent> query \
   "SELECT job_id, peer_id, handoff_state FROM federated_jobs WHERE job_id='<root-job>'"
 ```
 
-Only root jobs federate; their whole tree stays on the peer. Parent `job describe` is the liveness source, while forwarded logs may lag. CoreWeave tasks normally read regional S3 and GCP tasks read GCS.
+Only root jobs federate. Their whole tree stays on the peer. Check the parent's
+`job describe` for liveness because forwarded logs may lag. The
+[Marin hub](../../../lib/iris/config/marin.yaml) has only CoreWeave peers.
+Match `--target-cluster` to the regional S3 input. A GCS or TPU workload
+needs a separately verified GCP cluster in the data region.
 
 ## Job secrets
 
@@ -59,6 +63,7 @@ uv run iris --cluster=marin secret put hf HF_TOKEN  # prompts (hidden) for the H
 uv run iris --cluster=marin secret list --keys
 
 uv run iris --cluster=marin job run --secret-behavior isolate \
+  --tracking-category development --description "Test app.py with isolated secrets" \
   --secret-ref secret/tasks/users/me/hf \
   --secret-ref secret/tasks/teams/research/wandb \
   -- python app.py

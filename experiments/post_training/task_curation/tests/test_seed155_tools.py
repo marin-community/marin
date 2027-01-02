@@ -17,7 +17,7 @@ from experiments.post_training.task_curation.sources import all_sources
 def test_tools_sources_bind_pinned_full_releases_and_license_receipts():
     declared = all_sources()
     sources = seed155_tools.sources()
-    assert len(sources) == 5
+    assert len(sources) == 4
     assert len({source.info.id for source in sources}) == len(sources)
     rules = Counter()
     for source in sources:
@@ -39,7 +39,7 @@ def test_tools_sources_bind_pinned_full_releases_and_license_receipts():
         assert (receipt.dataset_id, receipt.revision) == (dataset.name, dataset.revision)
         assert receipt.evidence[0].url.endswith(f"/{dataset.revision}/README.md")
         rules[check_license(receipt).rule_id] += 1
-    assert rules == Counter({LicenseCheckRule.PERMISSIVE: 5})
+    assert rules == Counter({LicenseCheckRule.PERMISSIVE: 4})
 
 
 def test_zinc_recipe_prompt_formula_matches_the_reference_heavy_atom_parser():

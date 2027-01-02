@@ -27,7 +27,7 @@ import tensorstore as ts
 from dataclasses_json import dataclass_json
 from fray.types import ResourceConfig
 from fsspec import AbstractFileSystem
-from haliax.jax_utils import broadcast_one_to_all
+from jax.experimental.multihost_utils import broadcast_one_to_all
 from jaxtyping import PyTree
 from tqdm_loggable.tqdm_logging import tqdm_logging
 from zephyr.dataset import Dataset

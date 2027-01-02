@@ -12,7 +12,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # Pinned Paloma download (out-of-region: gated HF, no in-region download step).
 _PALOMA_RAW = "raw/paloma-fc6827/65cd6fc"

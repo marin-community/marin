@@ -22,8 +22,9 @@ uv run python scripts/iris/rollout_controllers.py smoke --cluster <name>
 Production CoreWeave spokes set `controller.coreweave.synced_secrets`: the
 deploy mounts the Secrets that VSO syncs from OpenBao and reads them through the
 operator's kubeconfig. Restart preflight stops before any change when a Secret or
-key is missing. Never run Iris cluster commands with `--cluster=marin`; after
-all spokes pass, roll the `marin` hub per
+key is missing. Never run `cluster start`, `cluster stop`, `cluster restart` or
+`cluster controller restart` with `--cluster=marin`. After all spokes pass,
+roll the hub only if explicitly requested, following
 [CoreWeave operations](../../../../docs/ops/coreweave-operations.md#hub). Stop on every failure. A dirty/ahead/behind tree requires approval for that exact tree before this rerun; never add the flag automatically:
 
 ```bash

@@ -68,6 +68,16 @@ ReadTask = Callable[[str], NormalizedTask]
 RejectTask = Callable[[TaskSpec], ImportRejection | None]
 
 
+def require_recorded_hash(document: str, recorded_sha256: str, task_id: str) -> None:
+    """Fail when a published row's task-spec document differs from its recorded hash.
+
+    The hash covers the document a publish recorded, so a row edited after publication fails here even
+    when it still parses.
+    """
+    if hashlib.sha256(document.encode()).hexdigest() != recorded_sha256:
+        raise ValueError(f"Published task differs from its recorded hash: {task_id}")
+
+
 def _published_task(document: str) -> NormalizedTask:
     return NormalizedTask(TaskSpec.model_validate_json(document))
 
@@ -172,10 +182,11 @@ def _canonical_rows(
     seen = set()
     for row in _table_rows(local):
         document = row[TASK_SPEC_COLUMN]
-        if hashlib.sha256(document.encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
-            raise ValueError(f"Published task differs from its recorded hash: {row[TASK_SPEC_SHA256_COLUMN]}")
         item = read_task(document)
         task = item.task
+        # Every published row must match its recorded hash, including one this source pins as
+        # defective: the hash is evidence about the cohort, while the pin only decides admission.
+        require_recorded_hash(document, row[TASK_SPEC_SHA256_COLUMN], task.id)
         if task.id in defect_keys:
             if absent is not None:
                 absent.discard(task.id)

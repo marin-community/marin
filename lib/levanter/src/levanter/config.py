@@ -16,8 +16,6 @@ import draccus
 import jax.numpy as jnp
 import jmp
 from draccus import parse
-from draccus.parsers.decoding import decode_dataclass
-from haliax import ScanCheckpointPolicy
 from jax.sharding import PartitionSpec
 from rigging.filesystem.storage_path import StoragePath
 
@@ -51,18 +49,6 @@ def register_codecs():
 
     draccus.decode.register(timedelta, parse_timedelta)
     draccus.encode.register(timedelta, encode_timedelta)
-
-    def scan_checkpoint_policy_encode(policy: ScanCheckpointPolicy):
-        return policy
-
-    def scan_checkpoint_policy_decode(policy: str | dict | bool):
-        if not isinstance(policy, dict):
-            return ScanCheckpointPolicy.from_bool_or_str(policy)
-
-        return decode_dataclass(ScanCheckpointPolicy, policy)
-
-    draccus.decode.register(ScanCheckpointPolicy, scan_checkpoint_policy_decode)
-    draccus.encode.register(ScanCheckpointPolicy, scan_checkpoint_policy_encode)
 
     # jax.sharding.PartitionSpec has no default draccus codec, so dumping a config that
     # carries one (e.g. Grug's batch spec P(("replica_dcn", "data"))) previously raised and

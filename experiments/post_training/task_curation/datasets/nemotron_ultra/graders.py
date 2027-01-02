@@ -21,13 +21,20 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
 from shellbox.image import TaskResource
-from taskcompendium.convert.answers import BOXED_ANSWER_FORMAT, math_type, source_defect, unsupported
+from taskcompendium.convert.answers import (
+    BOXED_ANSWER_FORMAT,
+    instruction_constraints,
+    math_type,
+    source_defect,
+    unsupported,
+)
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
     THREAD_ENVIRONMENT,
     python_reply,
     validate_code_cases,
 )
+from taskcompendium.convert.json_schema import rewrite_schema
 from taskcompendium.convert.nemotron_ultra import (
     PLACEHOLDER_FIELD,
     BlendRequest,
@@ -76,7 +83,6 @@ from verifyit.spec import (
     DEFAULT_OUTPUT,
     RUBRIC_CHECKLIST,
     RUBRIC_LABELS,
-    Constraint,
     EmptyOutputPolicy,
     JudgeSpec,
     MathSpec,
@@ -352,27 +358,14 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     request = text_request(row.data, ("instruction_following_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
-    names = request.contract.get("instruction_id_list")
-    parameters = request.contract.get("kwargs")
-    if (
-        not isinstance(names, list)
-        or not isinstance(parameters, list)
-        or len(names) != len(parameters)
-        or not names
-        or not all(
-            isinstance(name, str) and (arguments is None or isinstance(arguments, dict))
-            for name, arguments in zip(names, parameters, strict=True)
-        )
-    ):
-        return source_defect(
-            "invalid_instruction_constraints", "Instruction names and parameter objects must be nonempty and aligned"
-        )
     if request.contract.get("grading_mode", "binary") != "binary":
         return unsupported("unsupported_instruction_grading_mode", str(request.contract.get("grading_mode")))
-    constraints = tuple(
-        Constraint(name, {key: value for key, value in (arguments or {}).items() if value is not None})
-        for name, arguments in zip(names, parameters, strict=True)
-    )
+    try:
+        constraints = instruction_constraints(
+            request.contract.get("instruction_id_list"), request.contract.get("kwargs")
+        )
+    except ValueError as error:
+        return source_defect("invalid_instruction_constraints", str(error))
     try:
         resolve_checks(constraints)
     except (InvalidTask, ValueError) as error:
@@ -797,48 +790,10 @@ def convert_code(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     )
 
 
-SCHEMA_MAPPING_KEYWORDS = ("$defs", "definitions", "dependentSchemas", "patternProperties", "properties")
-SCHEMA_SEQUENCE_KEYWORDS = ("allOf", "anyOf", "oneOf", "prefixItems")
-SCHEMA_VALUE_KEYWORDS = (
-    "additionalItems",
-    "additionalProperties",
-    "contains",
-    "else",
-    "if",
-    "items",
-    "not",
-    "propertyNames",
-    "then",
-    "unevaluatedItems",
-    "unevaluatedProperties",
-)
-
-
-def _deduplicate_required_fields(value: Any) -> bool:
-    """Remove repeated JSON Schema ``required`` names and report whether any list changed."""
-    changed = False
-    if isinstance(value, dict):
-        required = value.get("required")
-        if isinstance(required, list) and all(isinstance(field, str) for field in required):
-            unique = list(dict.fromkeys(required))
-            if unique != required:
-                value["required"] = unique
-                changed = True
-        for keyword in SCHEMA_MAPPING_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, dict):
-                for schema in child.values():
-                    changed = _deduplicate_required_fields(schema) or changed
-        for keyword in SCHEMA_SEQUENCE_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, list):
-                for schema in child:
-                    changed = _deduplicate_required_fields(schema) or changed
-        for keyword in SCHEMA_VALUE_KEYWORDS:
-            child = value.get(keyword)
-            if isinstance(child, dict):
-                changed = _deduplicate_required_fields(child) or changed
-    return changed
+def _deduplicate_required_fields(node: dict) -> None:
+    required = node.get("required")
+    if isinstance(required, list) and all(isinstance(field, str) for field in required):
+        node["required"] = list(dict.fromkeys(required))
 
 
 def convert_structured_output(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -853,17 +808,17 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
     try:
         # The scorer's OpenAPI validator checks the fixed 2020-12 metaschema even when the row
         # declares another draft.
-        schema = json.loads(schema_str)
+        original = json.loads(schema_str)
     except json.JSONDecodeError as error:
         return source_defect("invalid_structured_schema", str(error))
-    repaired_required = _deduplicate_required_fields(schema)
+    schema = rewrite_schema(original, _deduplicate_required_fields, validator=Draft202012Validator)
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:
         return source_defect("invalid_structured_schema", str(error))
     data = dict(row.data)
     changes = ()
-    if repaired_required:
+    if schema != original:
         data["schema_str"] = json.dumps(schema, ensure_ascii=False, sort_keys=True)
         changes = (
             NormalizationChange(
@@ -882,7 +837,7 @@ def convert_structured_output(row: RawRow, context: ConversionContext) -> Normal
             "missing_structured_tool_schema", "Typed terminal tool grading requires the public tool declaration"
         )
     if changes:
-        request = replace(request, changes=(*request.changes, *changes))
+        request = replace(request, changes=changes + request.changes)
     answer_type = AnswerType.NATIVE_ACTION if mode == "tool_call" else AnswerType.TEXT
     return _scored(row, request, STRUCTURED_OUTPUT_GRADE, context, answer_type=answer_type)
 
