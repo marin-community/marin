@@ -34,14 +34,13 @@ import jax
 import jax.random as jrandom
 import jmp
 import levanter.trainer
-import numpy as np
 from haliax import Axis
 from levanter import callbacks
 from levanter.callbacks._metrics import log_throughput_summary
 from levanter.callbacks.profiler import ProfileOptionsConfig, ProfilerConfig, XprofUploadConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.examples import LmExample
+from levanter.data.text.examples import synthetic_examples
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import GrugAttentionImplementation
 from levanter.models.snowball import SnowballConfig, num_long_attention_layers
@@ -152,16 +151,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-id", help="Run id under --log-dir (default: size and timestamp).")
     parser.add_argument("--compilation-cache-dir", help="Persistent JAX compilation cache directory.")
     return parser.parse_args()
-
-
-def synthetic_examples(count: int, seq_len: int, vocab_size: int, seed: int = 0) -> list[LmExample]:
-    rng = np.random.default_rng(seed)
-    loss_weight = np.ones(seq_len, dtype=np.float32)
-    loss_weight[-1] = 0
-    return [
-        LmExample(tokens=rng.integers(0, vocab_size, seq_len, dtype=np.int32), loss_weight=loss_weight)
-        for _ in range(count)
-    ]
 
 
 def report_memory() -> None:

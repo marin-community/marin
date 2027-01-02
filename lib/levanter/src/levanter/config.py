@@ -10,6 +10,7 @@ import tempfile
 import urllib.parse
 from datetime import timedelta
 from functools import wraps
+from importlib.util import find_spec
 from typing import List, Optional, Union
 
 import draccus
@@ -17,7 +18,6 @@ import jax.numpy as jnp
 import jmp
 from draccus import parse
 from draccus.parsers.decoding import decode_dataclass
-from haliax import ScanCheckpointPolicy
 from jax.sharding import PartitionSpec
 from rigging.filesystem.storage_path import StoragePath
 
@@ -52,17 +52,16 @@ def register_codecs():
     draccus.decode.register(timedelta, parse_timedelta)
     draccus.encode.register(timedelta, encode_timedelta)
 
-    def scan_checkpoint_policy_encode(policy: ScanCheckpointPolicy):
-        return policy
+    if find_spec("haliax") is not None:
+        from haliax import ScanCheckpointPolicy  # noqa: PLC0415 - optional named model configs
 
-    def scan_checkpoint_policy_decode(policy: str | dict | bool):
-        if not isinstance(policy, dict):
-            return ScanCheckpointPolicy.from_bool_or_str(policy)
+        def scan_checkpoint_policy_decode(policy: str | dict | bool):
+            if not isinstance(policy, dict):
+                return ScanCheckpointPolicy.from_bool_or_str(policy)
+            return decode_dataclass(ScanCheckpointPolicy, policy)
 
-        return decode_dataclass(ScanCheckpointPolicy, policy)
-
-    draccus.decode.register(ScanCheckpointPolicy, scan_checkpoint_policy_decode)
-    draccus.encode.register(ScanCheckpointPolicy, scan_checkpoint_policy_encode)
+        draccus.decode.register(ScanCheckpointPolicy, scan_checkpoint_policy_decode)
+        draccus.encode.register(ScanCheckpointPolicy, lambda policy: policy)
 
     # jax.sharding.PartitionSpec has no default draccus codec, so dumping a config that
     # carries one (e.g. Grug's batch spec P(("replica_dcn", "data"))) previously raised and

@@ -76,10 +76,10 @@ from levanter.callbacks import StepInfo
 from levanter.compat.hf_checkpoints import (
     GenerationConfigDict,
     HfLmCheckpointConverter,
-    RepoRef,
     _save_tokenizer_pretrained,
     upload_to_hub,
 )
+from levanter.compat.hf_config import RepoRef
 from levanter.utils.cloud_utils import temp_dir_before_upload
 from levanter.utils.jax_utils import key_iterator
 from levanter.utils.tree_utils import join_key, leaf_key_paths
