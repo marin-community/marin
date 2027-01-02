@@ -571,7 +571,6 @@ def _training_step(
             mesh=MeshConfig(
                 axes={"data": -1, "model": 1, "replica": 1},
                 dcn_axes={"replica_dcn": -1},
-                batch_axis_name="batch",
                 compute_mapping={
                     "token": ["replica_dcn", "replica", "data"],
                     "token_repeat": ["replica_dcn", "replica", "data"],
