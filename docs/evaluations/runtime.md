@@ -109,7 +109,7 @@ Before running any judged task, Marin checks that its grading timeout is at leas
 <!-- BEGIN GENERATED: runtime:harnesses -->
 | Harness | Marin harness revision | Implementation |
 | --- | --- | --- |
-| `shell` | `2026.12.04.4` | [`shell.py#L181-L241`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/shell.py#L181-L241) |
+| `shell` | `2026.12.24.2` | [`shell.py#L181-L241`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/shell.py#L181-L241) |
 | `terminus-2` | `2026.12.04.2` | [`agent.py#L126-L135`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/terminus/agent.py#L126-L135) |
 | `pi` | `2026.12.04.2` | [`agent.py#L417-L427`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/pi/agent.py#L417-L427) |
 | `mini-swe-agent` | `2026.12.04.2` | [`agent.py#L121-L131`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/mini_swe/agent.py#L121-L131) |

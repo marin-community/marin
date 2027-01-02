@@ -71,6 +71,7 @@ The ADMET families ask for wet-lab measurements within 0.1 to 0.3 log units. On 
 
 TWO_DECIMAL_TOLERANCE = 0.005
 """The smallest absolute window a correct answer rounded to two decimals always falls within."""
+AGENT = "litmus_agent_agent"
 
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
@@ -89,9 +90,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
     match = row.data.get("match") or {}
     if match.get("rule") == "abs_window" and match.get("abs_tol", 0.0) < TWO_DECIMAL_TOLERANCE:
         return unsupported("unsupported_float_tolerance", "The absolute window is tighter than two decimals")
-    result = contract_task(
-        row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
-    )
+    result = contract_task(row, text_request(row.data, (AGENT,)), LitmusSpec(), required_grader_environment(context))
     if isinstance(result, ImportRejection):
         return result
     return replace(result, task=result.task.model_copy(update={"answer_format": ANSWER_FORMAT}))
