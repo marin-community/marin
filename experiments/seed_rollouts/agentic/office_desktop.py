@@ -17,10 +17,31 @@ from taskcompendium.models import FunctionDefinition, ImageInput, ProviderRequir
 INTERFACE = "office-desktop-v1"
 DESKTOP_COMMAND_TIMEOUT = 45
 DESKTOP_REQUEST_IMAGE_LIMIT = 16
+# The Hy4 serving endpoint rejects a request with more than eight images (it fails on the ninth
+# screenshot), so its projection window is narrower than the service-wide sixteen-image ceiling.
+DESKTOP_ENDPOINT_IMAGE_LIMITS = {"hy4": 8}
 
 
-def office_desktop_model(model: Model) -> Model:
+def desktop_request_image_limit(*labels: str) -> int:
+    """The request image ceiling for an endpoint or served model name."""
+    for label in labels:
+        normalized = str(label or "").lower()
+        for marker, limit in DESKTOP_ENDPOINT_IMAGE_LIMITS.items():
+            if marker in normalized:
+                return limit
+    return DESKTOP_REQUEST_IMAGE_LIMIT
+
+
+def task_declares_office_desktop(task) -> bool:
+    """True when a TaskSpec requires the office desktop tool provider."""
+    return INTERFACE in task.environment_requirements.tool_providers
+
+
+def office_desktop_model(model: Model, *, image_limit: int | None = None) -> Model:
     """Keep recent screenshots in the serving window and retain the full rollout history."""
+    limit = DESKTOP_REQUEST_IMAGE_LIMIT if image_limit is None else image_limit
+    if not 0 < limit <= DESKTOP_REQUEST_IMAGE_LIMIT:
+        raise ValueError(f"desktop image limit must be between 1 and {DESKTOP_REQUEST_IMAGE_LIMIT}, not {limit}")
 
     async def complete(request: ModelRequest) -> ModelTurn:
         image_count = 0
@@ -41,7 +62,7 @@ def office_desktop_model(model: Model) -> Model:
                 ):
                     screenshots.append((message_index, position))
 
-        omitted = set(screenshots[: max(0, image_count - DESKTOP_REQUEST_IMAGE_LIMIT)])
+        omitted = set(screenshots[: max(0, image_count - limit)])
         if not omitted:
             return await model(request)
 

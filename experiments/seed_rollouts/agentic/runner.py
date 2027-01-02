@@ -69,7 +69,12 @@ from verifyit.modes.grade_judge import JudgeConnection
 from experiments.seed_rollouts.agentic.geoguesser import INTERFACE as GEOGUESSER_INTERFACE
 from experiments.seed_rollouts.agentic.geoguesser import GeoGuesserProvider
 from experiments.seed_rollouts.agentic.office_desktop import INTERFACE as OFFICE_DESKTOP_INTERFACE
-from experiments.seed_rollouts.agentic.office_desktop import OfficeDesktopProvider, office_desktop_model
+from experiments.seed_rollouts.agentic.office_desktop import (
+    OfficeDesktopProvider,
+    desktop_request_image_limit,
+    office_desktop_model,
+    task_declares_office_desktop,
+)
 from experiments.seed_rollouts.agentic.placement import verified_vision_slots
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
@@ -145,6 +150,19 @@ def read_queue(manifest: str, teacher: str, region: str, stream: int) -> list[Qu
 def sandbox_claimant_id(job: str) -> str:
     """Return a provider-safe label value for an Iris claimant."""
     return hashlib.blake2s(job.encode(), digest_size=12).hexdigest()
+
+
+def shard_uses_office_desktop(shard: shards.ShardRow) -> bool:
+    """True when any pool row in the shard requires the office desktop provider."""
+    rows = shards.read_seed_rows(shard.pool, shard.task_keys)
+    for position, key in enumerate(shard.task_keys):
+        row = rows.get(key)
+        if row is None:
+            continue
+        task = shards.seed_task_spec(row, shard=shard, source_row=f"{shard.shard_id}:{position}")
+        if task_declares_office_desktop(task):
+            return True
+    return False
 
 
 def run_config(
@@ -444,7 +462,9 @@ async def run_one(
                 max_tokens=None,
                 context_window=teacher.context_window if bounded_context else None,
             )
-            model = office_desktop_model(chat_model) if shard.source == CUA_DESKTOP_SOURCE else chat_model
+            uses_office_desktop = await asyncio.to_thread(shard_uses_office_desktop, shard)
+            image_limit = desktop_request_image_limit(endpoint_name, config.model.name, teacher.label)
+            model = office_desktop_model(chat_model, image_limit=image_limit) if uses_office_desktop else chat_model
             await shards.run_shard(
                 shard,
                 corpus_root=corpus_root,
