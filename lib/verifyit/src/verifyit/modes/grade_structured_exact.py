@@ -22,7 +22,16 @@ def validate_structured_exact(spec: StructuredExactSpec) -> None:
 
 def grade_structured_exact_candidate(spec: StructuredExactSpec, candidate: JsonValue) -> Reward:
     validate_structured_exact(spec)
-    return scored(float(json_values_equal(spec.expected, candidate, numeric_types=spec.numeric_types)))
+    return scored(
+        float(
+            json_values_equal(
+                spec.expected,
+                candidate,
+                numeric_types=spec.numeric_types,
+                token_spelling_keys=spec.token_spelling_keys,
+            )
+        )
+    )
 
 
 def grade(spec: StructuredExactSpec, _tests_dir: Path, workspace: Path) -> Reward:
