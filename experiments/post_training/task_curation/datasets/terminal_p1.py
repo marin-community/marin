@@ -28,11 +28,11 @@ from finestore.rl.licenses import (
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
-    convert_package_with_shared_bases,
+    convert_package_or_defect,
 )
 from experiments.post_training.task_curation.harbor_packages import package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
@@ -188,21 +188,8 @@ def prepare_seta_env(directory: Path) -> None:
 def _rejecting_convert(
     row: RawRow, context: ConversionContext, *, prepare: Callable[[Path], None] | None = None
 ) -> TaskSpec | ImportRejection:
-    """Lower one package, turning an unresolvable image reference into a row-level source defect.
-
-    The Harbor image resolver raises ``RuntimeError("Cannot resolve image ...")`` when a registry
-    does not serve the package's local image; that is a defect of the row, not of the conversion run.
-    """
-    try:
-        return convert_package_with_shared_bases(row, context, prepare=prepare)
-    except RuntimeError as error:
-        if str(error).startswith("Cannot resolve image"):
-            return ImportRejection(
-                kind=ImportFailureKind.SOURCE_DEFECT,
-                reason="unresolvable_image",
-                detail=str(error)[:300],
-            )
-        raise
+    """Lower one package, keeping unresolvable-image failures a row-level source defect."""
+    return convert_package_or_defect(row, context, prepare=prepare)
 
 
 def _endless_terminals() -> RlDataSource[CurationRecipe]:
