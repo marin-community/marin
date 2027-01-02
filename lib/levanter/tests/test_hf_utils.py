@@ -10,7 +10,7 @@ import huggingface_hub
 import pytest
 from rigging.filesystem.storage_path import StoragePath
 
-from levanter.compat.hf_checkpoints import _patch_hf_hub_download, load_tokenizer
+from levanter.compat.hf_hub import patch_hf_hub_download, load_tokenizer
 from levanter.utils.hf_utils import byte_length_of_token
 
 
@@ -82,7 +82,7 @@ def test_load_tokenizer_honors_auto_map_with_generic_class(tmp_path):
 def test_model_info_patch_for_fsspec_urls():
     """transformers calls model_info() in _patch_mistral_regex to check if a model is a base Mistral model."""
 
-    with _patch_hf_hub_download():
+    with patch_hf_hub_download():
         # This should NOT raise or make a network call - it should return a mock
         result = huggingface_hub.hf_api.model_info("memory://some/path")
         assert result.id == "monkeypatched"
