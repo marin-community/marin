@@ -425,10 +425,11 @@
         "teacher": "deepseek",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-deepseek",
-        "running_per_worker": 16,
-        "concurrency": 8,
+        "running_per_worker": 24,
+        "concurrency": 12,
         "fallback_min_concurrency": 2,
-        "max_starts_per_pass": 4
+        "max_starts_per_pass": 6,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "deepseek-west",
@@ -473,10 +474,11 @@
         "teacher": "ergo",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-ergo",
-        "running_per_worker": 40,
-        "concurrency": 8,
+        "running_per_worker": 48,
+        "concurrency": 12,
         "fallback_min_concurrency": 2,
-        "max_starts_per_pass": 3
+        "max_starts_per_pass": 5,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "ergo-west-glmret-1045",
@@ -491,18 +493,22 @@
         "teacher": "inkling",
         "cluster": "cw-rno2a",
         "endpoint": "/serve/teacher-inkling-rno-0205",
-        "running_per_worker": 16,
-        "concurrency": 12,
-        "fallback_min_concurrency": 2
+        "running_per_worker": 18,
+        "concurrency": 16,
+        "fallback_min_concurrency": 2,
+        "max_starts_per_pass": 2,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "inkling-east",
         "teacher": "inkling",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-inkling",
-        "running_per_worker": 16,
-        "concurrency": 12,
-        "fallback_min_concurrency": 3
+        "running_per_worker": 18,
+        "concurrency": 16,
+        "fallback_min_concurrency": 3,
+        "max_starts_per_pass": 2,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "inkling-west",
@@ -517,32 +523,40 @@
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-muse",
-        "running_per_worker": 16,
-        "concurrency": 8
+        "running_per_worker": 24,
+        "concurrency": 12,
+        "max_starts_per_pass": 2,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "muse-east-1",
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-muse-02a-v96-1",
-        "running_per_worker": 16,
-        "concurrency": 8
+        "running_per_worker": 24,
+        "concurrency": 12,
+        "max_starts_per_pass": 2,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "muse-east-2",
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-muse-02a-v96-2",
-        "running_per_worker": 16,
-        "concurrency": 8
+        "running_per_worker": 24,
+        "concurrency": 12,
+        "max_starts_per_pass": 2,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "muse-east-3",
         "teacher": "muse",
         "cluster": "cw-us-east-02a",
         "endpoint": "/serve/teacher-muse-02a-v96-3",
-        "running_per_worker": 16,
-        "concurrency": 8
+        "running_per_worker": 24,
+        "concurrency": 12,
+        "max_starts_per_pass": 2,
+        "admission_kv_limit": 0.8
       },
       {
         "name": "muse-west-0830",

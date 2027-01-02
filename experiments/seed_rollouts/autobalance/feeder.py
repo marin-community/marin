@@ -171,10 +171,13 @@ class Route:
     fallback_min_concurrency: int | None = None
     max_starts_per_pass: int = 1
     priced_window_keys: int | None = None
+    admission_kv_limit: float | None = None
     shards_per_claimant: int = 1
     trial_scheduling: TrialScheduling = TrialScheduling.BATCHED
 
     def __post_init__(self) -> None:
+        if self.admission_kv_limit is not None and not 0 < self.admission_kv_limit <= HIGH_KV:
+            raise ValueError(f"{self.name} admission KV limit must be above zero and at most {HIGH_KV}")
         if self.max_starts_per_pass < 1:
             raise ValueError(f"{self.name} must allow at least one start per pass")
         if self.priced_window_keys is not None and self.priced_window_keys < self.concurrency:
@@ -368,6 +371,8 @@ def decide_streams(
         return StreamDecision("daytona_account_handoff", fence=closed_account_roots)
     if load is None:
         return StreamDecision("metrics_unavailable")
+    if route.admission_kv_limit is not None and load.kv_cache_usage >= route.admission_kv_limit:
+        return StreamDecision("kv_admission_limit")
     unqueued_spare = spare_on_unqueued_workers(route, load)
     has_pressure = has_serving_pressure(load)
     if has_pressure and unqueued_spare < route.concurrency:

@@ -553,6 +553,18 @@ def test_multiple_extra_streams_charge_each_slot_and_stop_at_queue_limit():
     assert feeder.extra_stream_accounts(route, load, 16, 2, budget, order) == (Account.EVAL, Account.EVAL)
 
 
+def test_admission_kv_limit_pauses_new_starts_without_fencing_the_live_claimant():
+    route = replace(MISTRAL, admission_kv_limit=0.8, max_starts_per_pass=2)
+    claimant = ("existing-stream",)
+    inputs = dict(starting=False, unclaimed_tasks=100, headroom={Account.EVAL: 30}, handed_off=False)
+    high = decide_streams(route, replace(WEST_LOAD, kv_cache_usage=0.8), claimant, **inputs)
+    lower = decide_streams(route, replace(WEST_LOAD, kv_cache_usage=0.79), claimant, **inputs)
+
+    assert high.start is None
+    assert not high.fence
+    assert lower.start == Account.EVAL
+
+
 def test_handoff_can_refill_a_replica_already_serving_above_the_startup_target():
     route = replace(MISTRAL, running_per_worker=16, concurrency=8)
     inherited = replace(WEST_LOAD, workers=1, running=74, waiting=0, kv_cache_usage=0.60)
