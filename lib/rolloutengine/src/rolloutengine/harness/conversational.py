@@ -12,6 +12,7 @@ a1cc480b10fdb7e78c6e009057bf59959b32f613, using the policy endpoint for both sim
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -108,8 +109,11 @@ def _tool_definition_text(tool: dict[str, Any]) -> str:
     )
 
 
-def _nested_tool(function: FunctionDefinition) -> dict[str, Any]:
-    return {"type": "function", "function": function.model_dump(exclude_none=True)}
+ToolAdapter = Callable[[FunctionDefinition], tuple[dict[str, Any], Callable[[dict[str, Any]], bool] | None]]
+
+
+def _nested_tool(function: FunctionDefinition) -> tuple[dict[str, Any], None]:
+    return {"type": "function", "function": function.model_dump(exclude_none=True)}, None
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,7 @@ class ConversationalToolUseHarness(Harness):
     model: str
     simulator_max_tokens: int = DEFAULT_SIMULATOR_MAX_TOKENS
     max_agent_steps: int = DEFAULT_MAX_AGENT_STEPS
+    tool_adapter: ToolAdapter = _nested_tool
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         requirement = task.environment_requirements.tool_providers.get(CONVERSATIONAL_REQUIREMENT)
@@ -257,13 +262,13 @@ class ConversationalToolUseHarness(Harness):
         task = context.task
         policy, scenario, tool_specs = self._requirement_state(task)
         tool_definitions = "\n".join(_tool_definition_text(tool) for tool in tool_specs)
-        tool_names = {function.name for function in task.interaction_tools}
+        tools = {function.name: self.tool_adapter(function) for function in task.interaction_tools}
         first_user = await self._first_user_message(scenario)
         history: list[dict[str, Any]] = list(conversation_messages(task.context.events))
         history.append({"role": "user", "content": first_user})
         prompt = Prompt(
             tuple(history),
-            {"tools": [_nested_tool(function) for function in task.interaction_tools]},
+            {"tools": [tool for tool, _ in tools.values()]},
         )
         turn = await session.start(prompt)
         steps = 0
@@ -278,8 +283,10 @@ class ConversationalToolUseHarness(Harness):
             if isinstance(message, AssistantToolCalls):
                 observations = []
                 for call in message.calls:
-                    if call.name not in tool_names or not isinstance(call.arguments, dict):
+                    if call.name not in tools or not isinstance(call.arguments, dict):
                         content = json.dumps({"error": f"Unknown tool: {call.name}"})
+                    elif (validate := tools[call.name][1]) is not None and not validate(call.arguments):
+                        content = json.dumps({"error": "Arguments do not match the original tool schema"})
                     else:
                         content = await self._tool_result(
                             policy, scenario, tool_definitions, history, call.name, call.arguments

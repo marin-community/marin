@@ -74,6 +74,7 @@ from experiments.seed_rollouts.agentic.placement import verified_vision_slots
 from experiments.seed_rollouts.agentic.teachers import Teacher, teachers
 from experiments.seed_rollouts.agentic.toolscale import INTERFACE as TOOLSCALE_INTERFACE
 from experiments.seed_rollouts.agentic.toolscale import ToolScaleProvider
+from experiments.seed_rollouts.autobalance.conversational_schemas import conversational_tool
 from experiments.seed_rollouts.source_holds import (
     ROLLOUT_ADMISSION_BLOCKED_SOURCES,
     includes_legacy_silicongym_tasks,
@@ -273,6 +274,7 @@ def harnesses(
         CONVERSATIONAL_HARNESS: lambda _agent, _budget: ConversationalToolUseHarness(
             client=client,
             model=config.model.name,
+            tool_adapter=conversational_tool,
         ),
     }
 
