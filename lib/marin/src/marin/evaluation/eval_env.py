@@ -5,6 +5,8 @@
 
 import os
 
+from rigging.secrets import SecretResolutionError, SecretSpec, resolve_secret_spec
+
 DAYTONA_EVAL_API_KEY_ENV = "DAYTONA_EVAL_API_KEY"
 
 # Settings propagated from the eval orchestrator into its children.
@@ -41,6 +43,14 @@ EVAL_ENV_KEYS: tuple[str, ...] = (
 def env_vars_from_keys(keys: tuple[str, ...]) -> dict[str, str]:
     """The subset of ``keys`` present in the launch environment, as an env-var mapping."""
     return {key: os.environ[key] for key in keys if os.environ.get(key)}
+
+
+def require_secret_spec(name: str, spec: SecretSpec) -> str:
+    """Resolve ``spec`` and reject empty values."""
+    value = resolve_secret_spec(spec).value
+    if not value:
+        raise SecretResolutionError(f"required secret {name!r} is empty")
+    return value
 
 
 EVALUATION_REQUEST_TIMEOUT_SECONDS = 1800

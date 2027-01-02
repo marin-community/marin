@@ -34,6 +34,7 @@ from marin.inference.types import OpenAIEndpoint, RunningModel
 from rigging.filesystem.conditional_object import ConditionalWriteError, VersionedBytes
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import launch_provenance
+from rigging.secrets import SECRETS_DIR_ENV
 
 _ERROR_TAXONOMY = HarborErrorTaxonomy(
     infrastructure=frozenset({"InfrastructureError", "InternalServerError"}),
@@ -541,6 +542,15 @@ def test_harbor_driver_classifies_fast_exit_from_unavailable_dependency(tmp_path
         )
 
 
+def _write_passing_trial(config: ValidatedHarborConfig, overlay: HarborRuntimeOverlay) -> None:
+    _write_job_record(Path(overlay.jobs_dir) / overlay.job_name, 1, config)
+    trial_dir = Path(overlay.jobs_dir) / overlay.job_name / "trial-one"
+    trial_dir.mkdir(parents=True, exist_ok=True)
+    (trial_dir / "result.json").write_text(
+        json.dumps({"task_name": "trial-one", "verifier_result": {"rewards": {"reward": 1.0}}})
+    )
+
+
 @pytest.mark.parametrize("dataset_kind", [HarborDatasetKind.HARBOR_REGISTRY, HarborDatasetKind.HUGGING_FACE])
 @pytest.mark.parametrize("api_key", [None, "candidate-private-key"])
 def test_harbor_executor_passes_opaque_policy_and_runtime_overlay_to_driver(
@@ -552,17 +562,7 @@ def test_harbor_executor_passes_opaque_policy_and_runtime_overlay_to_driver(
         captured["config"] = config
         captured["overlay"] = overlay
         captured["env"] = driver_env
-        _write_job_record(Path(overlay.jobs_dir) / overlay.job_name, 1, config)
-        trial_dir = Path(overlay.jobs_dir) / overlay.job_name / "trial-one"
-        trial_dir.mkdir(parents=True, exist_ok=True)
-        (trial_dir / "result.json").write_text(
-            json.dumps(
-                {
-                    "task_name": "trial-one",
-                    "verifier_result": {"rewards": {"reward": 1.0}},
-                }
-            )
-        )
+        _write_passing_trial(config, overlay)
 
     monkeypatch.setattr("marin.evaluation.harbor.runner.run_harbor_driver", run_driver)
     monkeypatch.setenv("OPENAI_API_KEY", "must-not-reach-harbor")
@@ -585,7 +585,7 @@ def test_harbor_executor_passes_opaque_policy_and_runtime_overlay_to_driver(
         judge_config=ModelConfigRef.model_validate(
             asdict(ModelConfig(name="qwen-judge", location="org/judge@revision"))
         ),
-        secret_env_keys=("DAYTONA_API_KEY", "OPENAI_API_KEY"),
+        secret_specs={"DAYTONA_API_KEY": ("secret:DAYTONA_API_KEY",), "OPENAI_API_KEY": ("secret:OPENAI_API_KEY",)},
     )
     env_vars = {
         "DAYTONA_API_KEY": "daytona-key",
@@ -628,6 +628,34 @@ def test_harbor_executor_passes_opaque_policy_and_runtime_overlay_to_driver(
         assert api_key not in json.dumps(asdict(captured["overlay"]))
     assert outcome.canonical_metrics[executor.config.record_dataset]["reward"] == 1.0
     assert json.loads((tmp_path / "harbor_resume_identity.json").read_text())["model"]["location"] == "org/checkpoint"
+
+
+def test_harbor_executor_resolves_secret_specs_when_env_vars_omit_secrets(tmp_path, monkeypatch):
+    captured_env: dict[str, str] = {}
+
+    def run_driver(config, overlay, driver_env, _backend_state) -> None:
+        captured_env.update(driver_env)
+        _write_passing_trial(config, overlay)
+
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "DAYTONA_EVAL_API_KEY").write_text("openbao-daytona-key\n")
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(secrets_dir))
+    monkeypatch.delenv("DAYTONA_API_KEY", raising=False)
+    monkeypatch.delenv("DAYTONA_EVAL_API_KEY", raising=False)
+    monkeypatch.setattr("marin.evaluation.harbor.runner.run_harbor_driver", run_driver)
+
+    executor = replace(
+        _harbor_executor("openbao-harbor"),
+        secret_specs={"DAYTONA_API_KEY": ("secret:DAYTONA_EVAL_API_KEY", "secret:DAYTONA_API_KEY")},
+    )
+    executor(
+        _inference_session(),
+        str(tmp_path / "results"),
+        {},
+        backend_state=lambda: InferenceBackendState.READY,
+    )
+    assert captured_env["DAYTONA_API_KEY"] == "openbao-daytona-key"
 
 
 def test_harbor_executor_explicit_recovery_prunes_only_unscored_trials(tmp_path, monkeypatch):

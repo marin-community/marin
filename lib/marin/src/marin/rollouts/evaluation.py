@@ -1210,6 +1210,7 @@ async def run_evaluation(
     reuse_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    task_secrets: Mapping[str, str] | None = None,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
@@ -1232,7 +1233,11 @@ async def run_evaluation(
         judge_connection = dataclasses.replace(
             judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
         )
-    task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
+    resolved_task_secrets = (
+        dict(task_secrets)
+        if task_secrets is not None
+        else {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
+    )
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora
@@ -1456,7 +1461,7 @@ async def run_evaluation(
                     selection.max_tokens,
                     machines=machines,
                     harnesses=harnesses,
-                    task_secrets=task_secrets,
+                    task_secrets=resolved_task_secrets,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,

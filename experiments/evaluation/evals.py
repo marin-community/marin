@@ -100,7 +100,7 @@ class HarborDefinition:
             model_agent_kwargs=harbor_model_agent_kwargs(model),
             model_config=ModelConfigRef.model_validate(asdict(model)),
             judge_config=ModelConfigRef.model_validate(asdict(judge_model)) if judge_model is not None else None,
-            secret_env_keys=tuple(secret_env),
+            secret_specs=dict(secret_env),
             retry_unscored_trials=retry_unscored_trials,
         )
 

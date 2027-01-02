@@ -15,6 +15,7 @@ from evalrecords.records import EvalRef, JudgeIdentity, RunStatus
 from evalrecords.rollout_results import evaluation_coverage
 from finestore.reader import ReadView
 from marin.evaluation.dataset_evaluator import DatasetEvaluator
+from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS
 from marin.evaluation.hardware import AcceleratorChoice
 from marin.evaluation.model_config import ModelConfig, load_model_config
 from marin.evaluation.runner import (
@@ -76,7 +77,7 @@ class PolicyJudge:
         inference = inference_config_for_model(
             self.model,
             self.accelerator,
-            env_vars=env_vars,
+            env_vars={key: value for key, value in env_vars.items() if key in EVAL_RUNTIME_ENV_KEYS},
             priority=self.priority,
             api_model=self.model.location,
         )
