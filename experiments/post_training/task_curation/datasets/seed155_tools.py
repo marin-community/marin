@@ -284,6 +284,7 @@ def sources() -> list[RlDataSource]:
             manifest_subset_rows=10565,
             defect_keys=systemverilog_rl_12k.content_defects(),
             read_task=systemverilog_rl_12k.repair_task,
+            require_task_sha256=False,
         ),
         _release(
             "TaskTrove:laion__toolscale-v4",

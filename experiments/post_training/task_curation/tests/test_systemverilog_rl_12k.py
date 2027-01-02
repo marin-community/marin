@@ -170,6 +170,7 @@ def test_the_declaration_admits_the_repaired_population_and_drops_the_content_de
     defects = systemverilog_rl_12k.content_defects()
 
     assert cohort.expected_rows == 10563 - 1401
+    assert cohort.require_task_sha256 is False
     assert cohort.defect_keys == frozenset(defects)
     assert Counter(defects.values()) == DEFECT_COUNTS
     assert "9,162 admitted tasks" in source.info.notes

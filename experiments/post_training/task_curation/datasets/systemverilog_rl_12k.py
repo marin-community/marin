@@ -26,7 +26,7 @@ from pathlib import Path
 
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import EnvironmentRequirements, GraderMachine, ScriptGrader, TaskSpec
-from taskcompendium.pipeline.models import NormalizedTask, field_change
+from taskcompendium.pipeline.models import NormalizationChange, NormalizedTask, field_change
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 GRADER_PATH = "grade.py"
@@ -65,7 +65,7 @@ def content_defects() -> dict[str, str]:
 
 
 def repair_task(document: str) -> NormalizedTask:
-    """Read a published task, installing the maintained grader in place of the audited one."""
+    """Install the maintained grader and offline-after-setup environments on a published task."""
     task = TaskSpec.model_validate_json(document)
     grader = task.grader
     if not isinstance(grader, ScriptGrader) or tuple(grader.argv) != GRADER_ARGV:
@@ -84,17 +84,18 @@ def repair_task(document: str) -> NormalizedTask:
         for resource in task.resources.verifier
     )
     environment = _offline_after_setup(task.environment_requirements)
-    grader = task.grader
-    placement = getattr(grader, "placement", None)
-    if isinstance(placement, GraderMachine) and placement.environment is not None:
-        grader_env = _offline_after_setup(placement.environment)
-        if grader_env is not placement.environment:
-            grader = grader.model_copy(update={"placement": placement.model_copy(update={"environment": grader_env})})
+    repaired_grader = grader
+    if isinstance(grader.placement, GraderMachine):
+        grader_environment = _offline_after_setup(grader.placement.environment)
+        if grader_environment is not grader.placement.environment:
+            repaired_grader = grader.model_copy(
+                update={"placement": grader.placement.model_copy(update={"environment": grader_environment})}
+            )
     repaired = task.model_copy(
         update={
             "resources": task.resources.model_copy(update={"verifier": verifier}),
             "environment_requirements": environment,
-            "grader": grader,
+            "grader": repaired_grader,
         }
     )
     changes = list(
@@ -106,24 +107,19 @@ def repair_task(document: str) -> NormalizedTask:
         )
     )
     if environment is not task.environment_requirements:
-        changes.extend(
-            field_change(
-                "environment_requirements.offline_after_setup",
-                original="false",
-                replacement="true",
-                reason="SystemVerilog verifies offline after its image setup",
-            )
-        )
-    if grader is not task.grader:
-        changes.extend(
-            field_change(
-                "grader.placement.environment.offline_after_setup",
-                original="false",
-                replacement="true",
-                reason="SystemVerilog verifies offline after its image setup",
-            )
-        )
+        changes.extend(_offline_change("environment_requirements.offline_after_setup"))
+    if repaired_grader is not grader:
+        changes.extend(_offline_change("grader.placement.environment.offline_after_setup"))
     return NormalizedTask(repaired, tuple(changes))
+
+
+def _offline_change(field: str) -> tuple[NormalizationChange, ...]:
+    return field_change(
+        field,
+        original="false",
+        replacement="true",
+        reason="SystemVerilog verifies offline after its image setup",
+    )
 
 
 def _offline_after_setup(environment: EnvironmentRequirements) -> EnvironmentRequirements:

@@ -165,6 +165,7 @@ def release(
     manifest_subset_rows: int | None = None,
     defect_keys: Mapping[str, str] | None = None,
     read_task: ReadTask | None = None,
+    require_task_sha256: bool = True,
 ):
     validate_population(source_id, rows=rows, upstream_rows=upstream_rows, filter_reason=filter_reason)
     require_defects_accounted(source_id, rows=rows, upstream_rows=upstream_rows, defect_keys=defect_keys)
@@ -183,6 +184,7 @@ def release(
         revision=revision,
         expected_rows=rows,
         defect_keys=frozenset(defect_keys or ()),
+        require_task_sha256=require_task_sha256,
     )
     info = SourceInfo(
         origin=origin,
