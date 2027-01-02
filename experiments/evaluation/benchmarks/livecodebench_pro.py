@@ -90,6 +90,7 @@ CONVERSION_REVISION = "1-" + canonical_sha256({resource.path: resource.source.co
 """Names the prepared corpus. The hash follows the grade script; bump the leading counter whenever this
 module's conversion output changes, such as the prompt, the grader config or the test selection."""
 EVIDENCE_FIELDS = ("problem_id", "problem_title", "difficulty", "platform", "link", "time_limit", "memory_limit")
+TASK_TAGS = ("eval", "source:livecodebench-pro", "benchmark:livecodebench-pro", "code")
 
 
 def seconds(limit: str) -> float:
@@ -139,10 +140,10 @@ def judge_config(archive: zipfile.ZipFile) -> dict:
     }
 
 
-def judgeable(data: dict, context: ConversionContext) -> bool:
+def offline_judgeable(data: dict, context: ConversionContext, *, test_files: tuple[str, ...]) -> bool:
     """Whether the offline judge can score the problem: it is not interactive, has tests, and they agree."""
     problem = data["problem_id"]
-    if INTERACTIVE.search(data["problem_statement"]) or f"{problem}.zip" not in TEST_FILES:
+    if INTERACTIVE.search(data["problem_statement"]) or f"{problem}.zip" not in test_files:
         return False
     with zipfile.ZipFile(BytesIO((context.inputs[TESTS_INPUT] / f"{problem}.zip").read_bytes())) as archive:
         if not READS_ANSWER.search(archive.read("checker.cpp").decode()):
@@ -150,7 +151,14 @@ def judgeable(data: dict, context: ConversionContext) -> bool:
         return answers_agree(archive, judge_config(archive)["cases"])
 
 
-def convert_livecodebench_pro(row: RawRow, context: ConversionContext) -> TaskSpec:
+def judgeable(data: dict, context: ConversionContext) -> bool:
+    return offline_judgeable(data, context, test_files=TEST_FILES)
+
+
+def judged_task(
+    row: RawRow, context: ConversionContext, *, tags: tuple[str, ...], evidence_fields: tuple[str, ...]
+) -> TaskSpec:
+    """A C++ task judged on the problem's test archive, which it ships unchanged."""
     data = row.data
     archive_bytes = (context.inputs[TESTS_INPUT] / f"{data['problem_id']}.zip").read_bytes()
     with zipfile.ZipFile(BytesIO(archive_bytes)) as archive:
@@ -165,9 +173,13 @@ def convert_livecodebench_pro(row: RawRow, context: ConversionContext) -> TaskSp
     )
     events = (TextMessage(role="user", content=PROMPT + data["problem_statement"]),)
     task = conversation_task(
-        row, events=events, package=package, evidence={field: data[field] for field in EVIDENCE_FIELDS}
+        row, events=events, package=package, evidence={field: data[field] for field in evidence_fields}
     )
-    return task.model_copy(update={"tags": ("eval", "source:livecodebench-pro", "benchmark:livecodebench-pro", "code")})
+    return task.model_copy(update={"tags": tags})
+
+
+def convert_livecodebench_pro(row: RawRow, context: ConversionContext) -> TaskSpec:
+    return judged_task(row, context, tags=TASK_TAGS, evidence_fields=EVIDENCE_FIELDS)
 
 
 def livecodebench_pro_item(task: TaskSpec) -> EvaluationItem:
