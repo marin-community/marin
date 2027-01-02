@@ -18,10 +18,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from urllib.parse import unquote, urlparse
 
@@ -37,7 +37,7 @@ from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
 from rigging.redaction import is_credential_env_var, redact_string
-from rigging.secrets import get_secret, list_secret_names
+from rigging.secrets import get_secret, list_secret_names, openbao_managed_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
 from cloud.iris.launch import LaunchOutcome
@@ -68,6 +68,31 @@ from cloud.iris.runtime_environment import (
 AUTOMATIC_RESOURCE_REQUEST = "auto"
 MEMORY_RESOURCE = "memory"
 DISK_RESOURCE = "ephemeral-storage"
+# Optional provider keys the training runtime may read; absent names are skipped.
+OPTIONAL_PROVIDER_CREDENTIALS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
+    "TOGETHER_API_KEY",
+)
+# ── Per-cluster infra-env DEFAULTS (fill-gap belt for cluster-specific footguns) ──────────
+# A cluster can need a specific network/NCCL interface that a cluster-agnostic RL config
+# won't (and shouldn't) carry. Fill it in here, keyed on the execution cluster, only if the
+# config's extra_env did not set it (lowest precedence — an explicit value always wins).
+# cw-rno2a's host_network nodes expose IB/IPoIB (ibs*/ibp*) and virtual interfaces, so NCCL
+# and Ray's raylet/GCS mis-detect the bootstrap interface and a multi-node gang silently
+# never forms. Pin the bootstrap socket to the host ethernet PF with the exclude pattern.
+# No-op on cw-us-east-02a, where auto-detection already lands on the PF. Add a cluster row
+# here rather than editing every RL config.
+# Do NOT add GLOO_SOCKET_IFNAME here with this value. Gloo does not accept NCCL's
+# `^exclude` syntax, wants a literal interface name, and fails with
+# `Unable to find address for: ^ibs` at engine init. Gloo picking loopback on multi-node
+# gangs needs a real per-node interface name, so the exclusion trick does not transfer.
+CLUSTER_INFRA_ENV_DEFAULTS: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {"cw-rno2a": MappingProxyType({"NCCL_SOCKET_IFNAME": "^ibs,ibp,lo,docker,veth,cilium,lxc"})}
+)
+FR_SLUG_ENV_VARS = ("TORCH_NCCL_DEBUG_INFO_TEMP_FILE", "TORCH_FR_DUMP_TEMP_FILE")
 # Leave the remainder of live allocatable RAM and disk to kubelet, daemonsets,
 # and filesystem overhead.
 NODE_RESOURCE_FRACTION = 0.80
@@ -305,12 +330,85 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
     return args
 
 
-def _forwarded_environment(names: tuple[str, ...]) -> dict[str, str]:
-    values = {name: value for name in names if (value := get_secret(name)) is not None}
-    missing = [name for name in names if name not in values]
-    if missing:
-        raise ValueError(f"Missing forwarded environment variables: {', '.join(missing)}")
-    return values
+@dataclass(frozen=True)
+class SecretDelivery:
+    """Child credentials: values to submit, names delivered by inherited OpenBao refs, and plain env vars."""
+
+    values: dict[str, str] = field(default_factory=dict, repr=False)
+    inherited: tuple[str, ...] = ()
+    environment: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True)
+class _NameSplit:
+    """Launch names split into OpenBao-inherited refs and names resolved locally."""
+
+    inherited: tuple[str, ...]
+    local: tuple[str, ...]
+
+
+def _split_inherited(names: Sequence[str]) -> _NameSplit:
+    """Split deduplicated names by whether this process received them through an OpenBao ref."""
+    managed = openbao_managed_secret_names()
+    ordered = tuple(dict.fromkeys(names))
+    return _NameSplit(
+        inherited=tuple(name for name in ordered if name in managed),
+        local=tuple(name for name in ordered if name not in managed),
+    )
+
+
+def _refuse_value_delivery(name: str) -> None:
+    """Refuse to copy a locally supplied credential into a child job."""
+    if get_job_info() is not None:
+        raise ValueError(
+            f"Credential {name} is not supplied by an OpenBao secret ref, so a child job cannot inherit it; "
+            "submitting its value would store the credential in Iris job state. Submit the enclosing job with "
+            "--secret-behavior isolate --secret-ref secret/tasks/users/me/<entry> that includes this key."
+        )
+
+
+def _deliver_credentials(names: Sequence[str], *, required: bool) -> SecretDelivery:
+    """Deliver credentials through an inherited OpenBao ref, or by value for a top-level launch."""
+    split = _split_inherited(names)
+    values: dict[str, str] = {}
+    for name in split.local:
+        value = get_secret(name)
+        if not value:
+            if required:
+                raise ValueError(f"Missing credential: {name}")
+            continue
+        _refuse_value_delivery(name)
+        values[name] = value
+    return SecretDelivery(values=values, inherited=split.inherited)
+
+
+def _forwarded_environment(names: Sequence[str]) -> SecretDelivery:
+    """Split ``--forward-env`` names into inherited refs, secret values, and ordinary env vars."""
+    split = _split_inherited(names)
+    mounted = set(list_secret_names())
+    values: dict[str, str] = {}
+    environment: dict[str, str] = {}
+    for name in split.local:
+        value = get_secret(name)
+        if value is None:
+            raise ValueError(f"Missing forwarded environment variable: {name}")
+        if name in mounted or is_credential_env_var(name, value):
+            _refuse_value_delivery(name)
+            values[name] = value
+        else:
+            environment[name] = value
+    return SecretDelivery(values=values, inherited=split.inherited, environment=environment)
+
+
+def _merge_deliveries(*deliveries: SecretDelivery) -> SecretDelivery:
+    """Combine deliveries; a later source wins a repeated value and env name."""
+    values: dict[str, str] = {}
+    environment: dict[str, str] = {}
+    for delivery in deliveries:
+        values.update(delivery.values)
+        environment.update(delivery.environment)
+    inherited = tuple(dict.fromkeys(name for delivery in deliveries for name in delivery.inherited))
+    return SecretDelivery(values=values, inherited=inherited, environment=environment)
 
 
 class IrisBackend:
@@ -571,7 +669,7 @@ def _load_cluster_config(cluster_config: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class TaskSettings:
     environment: dict[str, str]
-    secrets: dict[str, str] = field(default_factory=dict, repr=False)
+    delivery: SecretDelivery = field(default_factory=SecretDelivery)
     egress_allow: tuple[str, ...] = ()
 
 
@@ -611,13 +709,12 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
         if host is None:
             raise ValueError("Remote judge base_url must contain a hostname")
         domains.append(host)
-    secrets = {}
-    for name in credential_names:
-        value = get_secret(name)
-        if not value:
-            raise ValueError(f"Missing credential: {name}")
-        secrets[name] = value
-    return TaskSettings(environment=out, secrets=secrets, egress_allow=tuple(dict.fromkeys(domains)))
+    delivery = _deliver_credentials(credential_names, required=True)
+    return TaskSettings(
+        environment=out,
+        delivery=delivery,
+        egress_allow=tuple(dict.fromkeys(domains)),
+    )
 
 
 def _job_scope_fr_dump_path(prefix: str, job_name: str) -> str:
@@ -659,6 +756,62 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
     ]
 
 
+@dataclass(frozen=True)
+class TaskEnvironment:
+    """Child job environment: ordinary env vars and the secret values to submit."""
+
+    env_vars: dict[str, str]
+    secrets: dict[str, str] = field(default_factory=dict, repr=False)
+
+
+def task_environment(
+    args: SimpleNamespace,
+    task_settings: TaskSettings,
+    *,
+    forward_env: tuple[str, ...] = (),
+) -> TaskEnvironment:
+    """Build the child job environment, delivering OpenBao credentials through inherited refs.
+
+    Credentials this process fetched from OpenBao stay out of the submitted map: the
+    non-isolated child inherits the parent's ``secret_refs`` and re-fetches those keys
+    at startup.
+    """
+    env_vars: dict[str, str] = {}
+    # Forward runtime.task_env; launcher-owned rendezvous and secret values below
+    # win on collision.
+    config_extra_env = task_settings.environment
+    if config_extra_env:
+        env_vars.update(config_extra_env)
+        print(f"[rl-iris] Config extra_env: {', '.join(sorted(config_extra_env))}", flush=True)
+    env_vars.update(args.launch_config_bundle.task_environment())
+    for key, value in CLUSTER_INFRA_ENV_DEFAULTS.get(args.cluster, {}).items():
+        if key not in env_vars:
+            env_vars[key] = value
+            print(f"[rl-iris] Cluster infra-env default for {args.cluster}: {key}={value}", flush=True)
+    # FR-slug fix: a config may hardcode a JOB-SCOPED NCCL flight-recorder dump path
+    # (/tmp/fr_dumps/<slug>/nccl_fr_rank) with a STALE slug from the config it was
+    # copied from. Re-scope the slug to the live --job-name so a future FR dump lands
+    # under the right per-job dir (the controller mkdir -p's the cvar's dirname). No-op
+    # for the bare generic /tmp/nccl_fr_rank path every non-80B config uses.
+    for fr_cvar in FR_SLUG_ENV_VARS:
+        old = env_vars.get(fr_cvar)
+        if old:
+            new = _job_scope_fr_dump_path(old, args.job_name)
+            if new != old:
+                env_vars[fr_cvar] = new
+                print(f"[rl-iris] FR-slug re-scope: {fr_cvar} {old} -> {new}", flush=True)
+    if args.rendezvous_dir:
+        env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
+    provider_credentials = _deliver_credentials(OPTIONAL_PROVIDER_CREDENTIALS, required=False)
+    forwarded_credentials = _forwarded_environment(forward_env)
+    delivery = _merge_deliveries(task_settings.delivery, provider_credentials, forwarded_credentials)
+    env_vars.update(delivery.environment)
+    if delivery.inherited:
+        print(f"[rl-iris] Secrets via inherited OpenBao refs: {', '.join(delivery.inherited)}", flush=True)
+    env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    return TaskEnvironment(env_vars=env_vars, secrets=delivery.values)
+
+
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:
     """Submit a resolved launch config and, unless detached, wait for its terminal state."""
     if get_job_info() is not None and (args.target_cluster or args.parent_cluster_config):
@@ -674,7 +827,6 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
         args.job_name = f"rl-iris-{time.strftime('%Y%m%d-%H%M%S')}"
 
     task_settings = config_task_settings(args.config)
-    config_extra_env = task_settings.environment
     command = build_config_task_command(args)
 
     # Per-task resources: one whole selected GPU node per task.
@@ -763,62 +915,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
 
     priority_band = job_pb2.PriorityBand.Value(f"PRIORITY_BAND_{args.priority.upper()}")
 
-    # Env: secrets file values + the standard RL/iris-serve signals. iris injects
-    # IRIS_TASK_ID / IRIS_NUM_TASKS / IRIS_ADVERTISE_HOST per task automatically.
-    env_vars: dict[str, str] = {}
-    # Forward runtime.task_env; launcher-owned rendezvous and secret values below
-    # win on collision.
-    if config_extra_env:
-        env_vars.update(config_extra_env)
-        print(f"[rl-iris] Config extra_env: {', '.join(sorted(config_extra_env))}", flush=True)
-    env_vars.update(args.launch_config_bundle.task_environment())
-    # ── Per-cluster infra-env DEFAULTS (fill-gap belt for cluster-specific footguns) ──────────
-    # Some clusters need a specific network/NCCL interface that a cluster-AGNOSTIC RL config
-    # won't (and shouldn't) carry. Fill it in here, keyed on the execution cluster, only if the
-    # config's extra_env did not set it (lowest precedence — an explicit
-    # value always wins). cw-rno2a: its host_network:true nodes expose IB/IPoIB (ibs*/ibp*) +
-    # virtual ifaces, so NCCL AND Ray's raylet/GCS mis-detect the bootstrap interface and the
-    # multi-node gang SILENTLY never forms (keep-6 2026-07-19: 6 arms idle-heartbeated 3.4h at
-    # zero progress before this was diagnosed). Pin the bootstrap socket to the host ethernet PF
-    # via the exclude pattern (value = cw-rno2a.yaml:128). No-op on cw-us-east-02a (auto-detect
-    # already lands on the PF). Add a cluster row here rather than editing every RL config.
-    # Do NOT add GLOO_SOCKET_IFNAME here with this value. Gloo does not accept
-    # NCCL's `^exclude` syntax — it wants a literal interface name and fails with
-    # `Unable to find address for: ^ibs` at engine init. Gloo picking loopback on
-    # multi-node gangs is still an open problem; the fix needs a real interface
-    # name, which differs per node, so the exclusion trick does not transfer.
-    _CLUSTER_ENV_DEFAULTS: dict[str, dict[str, str]] = {
-        "cw-rno2a": {"NCCL_SOCKET_IFNAME": "^ibs,ibp,lo,docker,veth,cilium,lxc"},
-    }
-    for _k, _v in _CLUSTER_ENV_DEFAULTS.get(args.cluster, {}).items():
-        if _k not in env_vars:
-            env_vars[_k] = _v
-            print(f"[rl-iris] Cluster infra-env default for {args.cluster}: {_k}={_v}", flush=True)
-    # FR-slug fix: a config may hardcode a JOB-SCOPED NCCL flight-recorder dump path
-    # (/tmp/fr_dumps/<slug>/nccl_fr_rank) with a STALE slug from the config it was
-    # copied from. Re-scope the slug to the live --job-name so a future FR dump lands
-    # under the right per-job dir (the controller mkdir -p's the cvar's dirname). No-op
-    # for the bare generic /tmp/nccl_fr_rank path every non-80B config uses.
-    for _fr_cvar in ("TORCH_NCCL_DEBUG_INFO_TEMP_FILE", "TORCH_FR_DUMP_TEMP_FILE"):
-        _old = env_vars.get(_fr_cvar)
-        if _old:
-            _new = _job_scope_fr_dump_path(_old, args.job_name)
-            if _new != _old:
-                env_vars[_fr_cvar] = _new
-                print(f"[rl-iris] FR-slug re-scope: {_fr_cvar} {_old} -> {_new}", flush=True)
-    if args.rendezvous_dir:
-        env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
-    secrets = dict(task_settings.secrets)
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
-        if value := get_secret(name):
-            secrets[name] = value
-    mounted = list_secret_names()
-    for name, value in _forwarded_environment(forward_env).items():
-        if name in mounted or name in secrets or is_credential_env_var(name, value):
-            secrets[name] = value
-        else:
-            env_vars[name] = value
-    env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    child_environment = task_environment(args, task_settings, forward_env=forward_env)
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,
         cluster_pin,
@@ -833,8 +930,8 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             container_profile=args.container_profile,
             resources=resources,
             environment=EnvironmentSpec(
-                env_vars=env_vars,
-                secrets=secrets,
+                env_vars=child_environment.env_vars,
+                secrets=child_environment.secrets,
                 extras=["gpu"],
                 setup_scripts=[task_setup_command(args.runtime_profile)],
             ),
