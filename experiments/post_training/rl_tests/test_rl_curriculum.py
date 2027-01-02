@@ -114,7 +114,12 @@ def _write_selection(root: Path, rows: list[dict]) -> ArtifactStep:
     root.mkdir()
     pq.write_table(pa.Table.from_pylist(rows, schema=TASK_SCHEMA), root / TRAIN_FILENAME)
     (root / SUMMARY_FILENAME).write_text(
-        json.dumps({"recipe": {"heldout": []}, "selection_strata": {"name": "curriculum", "version": "2026.11.25"}})
+        json.dumps(
+            {
+                "recipe": {"sources": {}, "heldout": []},
+                "selection_strata": {"name": "curriculum", "version": "2026.11.25"},
+            }
+        )
     )
     return ArtifactStep.adopt(f"tests/{root.name}", "2026.11.25", str(root))
 

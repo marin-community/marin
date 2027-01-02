@@ -146,6 +146,7 @@ def cache_native_compositions(monkeypatch, native_compositions):
 def fake_s3(monkeypatch, *paths: str) -> None:
     allowed = set(paths)
     monkeypatch.setattr("s3fs.S3FileSystem.exists", lambda _, path, **kw: str(path).removeprefix("s3://") in allowed)
+    monkeypatch.setattr("s3fs.S3FileSystem.glob", lambda _, path, **kw: [])
 
 
 def fake_s3_checkpoint(monkeypatch, uri: str, root: Path) -> None:
@@ -449,6 +450,7 @@ def append_metrics(root: Path, metrics: dict[int, dict]) -> None:
 def selection(tmp_path, monkeypatch):
     monkeypatch.setattr(command, "configure_coreweave_s3", lambda: None)
     monkeypatch.setattr(recipe, "SELECTION_ROOT", str(tmp_path / recipe.SELECTION_PREFIX))
+    monkeypatch.setattr(recipe, "TASK_EDITS_ROOT", str(tmp_path / recipe.TASK_EDITS_PREFIX))
     monkeypatch.setattr(recipe, "artifact_prefix", lambda cluster: str(tmp_path))
     training = {preset.tasks for preset in snowball_model.SNOWBALL.by_name.values()}
     held_out_sets = {preset.held_out_tasks for preset in snowball_model.SNOWBALL.presets if preset.held_out_tasks}

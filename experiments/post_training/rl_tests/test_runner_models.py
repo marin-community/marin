@@ -34,7 +34,7 @@ from experiments.evaluation.pipeline import EvaluationResult
 from experiments.post_training import rl, rl_compose, rl_gate, rl_hublot, rl_mini, task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_compose import artifact_prefix
-from experiments.post_training.rl_measurements import read_run_inputs
+from experiments.post_training.rl_measurements import RunInputs, read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
 from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
@@ -444,6 +444,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
         return source_launch
 
     monkeypatch.setattr(rl_compose, "read_skyrl_launch_config", stored_launch)
+    monkeypatch.setattr(rl, "read_run_inputs", lambda _path: RunInputs(preset_name=preset.name))
     source = f"{pilot.name}@{pilot.version}"
     planned = plan(table, preset.name, "--racks", "10", "--resume", f"{source}:2", *pilot_args)
     assert planned.exit_code == 0, (planned.output, planned.exception)
@@ -613,7 +614,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         with pytest.raises(SystemExit) as exit_:
             runpy.run_module(module, run_name="__main__", alter_sys=True)
         assert exit_.value.code == 0
-    assert submitted == [(submitted[0][0], argv)] * 2
+    assert submitted == [(submitted[0][0], (*argv, "--task-edits", "none"))] * 2
     declared = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"].recipe.layout
     assert watch_deadlines == [(declared.coordinator_timeout_hours + (20 if model == "snowball" else 0)) * 3600] * 2
 
@@ -844,7 +845,7 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     launched = runner.invoke(command, argv)
     assert launched.exit_code == 0, launched.output
     (submission,) = iris.requests
-    assert submission["entrypoint"].command == ["python", "-m", module, *argv]
+    assert submission["entrypoint"].command == ["python", "-m", module, *argv, "--task-edits", "none"]
     training_hours = MOCHI.by_name[preset].recipe.layout.coordinator_timeout_hours
     assert submission["timeout"].to_seconds() == (training_hours + (7 if during_run else 6)) * 3600
     environment = submission["environment"]

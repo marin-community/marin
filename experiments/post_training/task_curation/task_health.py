@@ -51,6 +51,7 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     with_agentic_tag,
 )
+from experiments.post_training.task_curation.task_edits import EDITED_SET_MARKER
 from experiments.post_training.task_sets import read_lock, validate_task_set_name
 
 MIN_FAILED_ATTEMPTS = 2
@@ -81,6 +82,7 @@ NATIVE_VERIFIER_TASK_FAILURES = frozenset(
         GradingFailure.GRADER_EXIT,
     }
 )
+_TRAINED_COPY = re.compile(rf"({EDITED_SET_MARKER}[0-9a-f]+)?(-pi-native)?")
 HARBOR_SETUP_COMMAND_FAILURE = re.compile(r"^Declared task setup command \d+ exited -?[1-9]\d*\b")
 # Only ungraded attempts carry the output tails and the attempt's address.
 ATTEMPT_COLUMNS = (
@@ -310,9 +312,10 @@ def publish_skip_list(
         raise ValueError("Attempts must name one training selection")
     reference = references.pop()
     trained_name, trained_version = _name_version(reference)
+    # A run trains on a derived copy: edited tasks, then lowered SWESmith wrappers, then a holdout removed.
     copy, holdout, _ = trained_name.removeprefix(name).partition("-holdout-")
     hint = "" if explicit else f". Pass {name}@VERSION for the training version"
-    if not trained_name.startswith(name) or copy not in ("", "-pi-native"):
+    if not trained_name.startswith(name) or not _TRAINED_COPY.fullmatch(copy):
         raise ValueError(f"Attempts name a different training selection: {reference}{hint}")
     version = _name_version(selection_ref)[1] if explicit else read_lock(name).version if holdout else trained_version
     if not holdout and trained_version != version:

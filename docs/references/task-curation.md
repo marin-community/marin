@@ -127,6 +127,43 @@ and any source pins, evaluation pins, skip lists, and row counts. Existing pins 
 Full selection and EvalLite locks record a manifest hash that the launcher verifies before use.
 Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
 
+### Fix or disable single tasks
+
+An edit changes one training task without a new lock. It replaces fields of the task, or leaves the task out.
+Name a locked training set that holds the task:
+
+```bash
+uv run python -m experiments.post_training.task_sets.edit show NAME TASK_ID
+uv run python -m experiments.post_training.task_sets.edit replace NAME TASK_ID \
+  --set grader.parameters.expected=15 --reason "The answer is 15"
+uv run python -m experiments.post_training.task_sets.edit disable NAME TASK_ID --reason "The text has two answers"
+```
+
+`--set` changes a field that exists. To change files or to edit many tasks, call `TaskEdits` in
+`experiments/post_training/task_curation/task_edits.py`. A task has one current edit. A second `replace`
+keeps the fields that the first one changed, `disable` overrides a wrong fix, and `withdraw` returns the
+locked task. `list` prints the active edits of a set.
+
+An edit belongs to the source row, so it applies to every set that holds the task. It also follows the task
+into another source revision when exactly one task there has the same prompt. When edits of several revisions match
+one task, the latest one wins. If the new revision changed an edited field to another value, the task is left out and
+reported as a `conflict`.
+
+The launcher applies edits to the locked training rows and publishes the result as `NAME-edited-HASH`.
+Its `summary.json` lists the outcome of each edit in `task_edits`. The locked set and the evaluation files do
+not change. Edits do not run deduplication or held-out checks again. `--task-edits` selects the edits:
+
+| Value | Edits |
+|---|---|
+| `auto` (default) | The latest edits for a new run. An unfinished run and a `--resume` keep their edits. |
+| `latest` | The latest edits, which can start a new run. |
+| `none` | The locked tasks. |
+| `COMMIT` | The edits at a commit that an earlier plan printed as `task_edits`. |
+
+Gated presets always train on the locked tasks. To leave a task out of them, add it to `skip` in the definition
+and lock the set again. If a converter or a grader causes the defect, fix it there: an edit stays in the store and
+does not change the source. Each new combination of edits stores a full copy of the training file.
+
 ### Checkpoint evaluation cohorts
 
 A definition with `kind: "harbor_cohort"` pins 30 distinct Harbor package names.

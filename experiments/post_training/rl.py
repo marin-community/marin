@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from enum import StrEnum
 from functools import partial, wraps
 from itertools import islice
 from pathlib import Path
@@ -104,9 +105,11 @@ from experiments.post_training.rl_measurements import (
     evaluation_status,
     lineage_gpu_hours,
     read_recorded_launch,
+    read_run_inputs,
     run_inputs,
 )
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, PanelFormat
+from experiments.post_training.task_curation.task_edits import TaskEditsPin
 from experiments.post_training.task_sets import task_set_ref
 from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
 
@@ -114,6 +117,8 @@ _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
 _KEY_PANEL_FORMATS = frozenset(PanelFormat) - {PanelFormat.TASK_DIGEST}
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
+# Joins a run name and the hash of the task edits the run trains on.
+TASK_EDITS_RUN_MARKER = "-edits-"
 _FAILED_RUN_STATES = {JobState.FAILED, JobState.KILLED, JobState.WORKER_FAILED, JobState.UNSCHEDULABLE}
 logger = logging.getLogger(__name__)
 _SUBMITTED_INDEX = TypeAdapter(dict[str, RunIndexIdentity])
@@ -197,6 +202,7 @@ def _run_name(
     table: presets.ModelPresets,
     control: str | None,
     resume_step: int | None,
+    edits: TaskEditsPin | None = None,
 ) -> str:
     if control:
         if replicate is None:
@@ -205,6 +211,9 @@ def _run_name(
     name = f"checkpoints/{table.namespace}/{preset.name}-{provenance.tree_hash}-in-{inputs_hash}"
     if resume_step is not None:
         name += f"-resume-step-{resume_step}"
+    # Runs that differ only in their edits share the name before this suffix.
+    if edits is not None:
+        name += f"{TASK_EDITS_RUN_MARKER}{edits.sha256[:12]}"
     return user_owned_name(name + (f"-r{replicate}" if preset.gated and replicate is not None else ""))
 
 
@@ -255,6 +264,76 @@ def _with_run_options(
         raise click.BadParameter(str(error)) from error
 
 
+class TaskEditsChoice(StrEnum):
+    """Which task edits a run trains on. Every other ``--task-edits`` value is a commit of the edits store."""
+
+    # An unfinished run and a resumed run keep their edits. A new run gets the latest edits.
+    AUTO = "auto"
+    LATEST = "latest"
+    NONE = "none"
+
+
+def _unfinished_task_edits(preset: presets.Preset, name: str) -> list[TaskEditsPin | None]:
+    """The edits of each started and unfinished run whose other inputs give it this name."""
+    run = StoragePath(recipe.run_prefix(preset)) / name
+    pattern = re.compile(re.escape(run.name) + rf"({TASK_EDITS_RUN_MARKER}[0-9a-f]+)?")
+    outputs = [
+        path.parent for path in (run.parent / f"{run.name}*" / recipe.RUN_ARTIFACT_VERSION / RUN_INPUTS_FILENAME).glob()
+    ]
+    return [
+        read_run_inputs(str(output)).task_edits
+        for output in outputs
+        if pattern.fullmatch(output.parent.name) and not check_cache(str(output))
+    ]
+
+
+def _resumed_task_edits(preset: presets.Preset, resume: presets.StoredResume) -> TaskEditsPin | None:
+    output = recipe.source_run_path(preset, resume.artifact_name, resume.artifact_version, RUN_INPUTS_FILENAME)
+    try:
+        return read_run_inputs(output).task_edits
+    except FileNotFoundError:
+        # A run that records no inputs predates task edits.
+        return None
+
+
+def _task_edits(
+    choice: str, preset: presets.Preset, selection: ArtifactStep, name: str, resume: presets.StoredResume | None
+) -> TaskEditsPin | None:
+    """Resolve ``--task-edits`` for the run that has this name without edits."""
+    if choice == TaskEditsChoice.NONE or (choice == TaskEditsChoice.AUTO and preset.gated):
+        return None
+    if preset.gated:
+        raise click.BadParameter("gated presets compare runs on the locked tasks", param_hint="--task-edits")
+    if choice == TaskEditsChoice.LATEST:
+        return recipe.selection_edits(selection)
+    if choice != TaskEditsChoice.AUTO:
+        return recipe.selection_edits(selection, choice)
+    unfinished = _unfinished_task_edits(preset, name)
+    if len(unfinished) > 1:
+        commits = ", ".join(pin.commit_id if pin is not None else TaskEditsChoice.NONE for pin in unfinished)
+        raise click.BadParameter(
+            f"unfinished runs with these inputs have different edits: {commits}. Pass one of them to continue its run, "
+            f"or {TaskEditsChoice.LATEST} to start a new run.",
+            param_hint="--task-edits",
+        )
+    latest = recipe.selection_edits(selection)
+    if unfinished:
+        kept = unfinished[0]
+    elif resume is not None:
+        source = _resumed_task_edits(preset, resume)
+        # The selection can have other sources than the resumed run, so its edits at that commit can differ.
+        kept = recipe.selection_edits(selection, source.commit_id) if source is not None else None
+    else:
+        return latest
+    if (kept.sha256 if kept is not None else None) != (latest.sha256 if latest is not None else None):
+        click.echo(
+            "This run keeps the task edits it started with. Newer edits exist: "
+            f"use --task-edits {TaskEditsChoice.LATEST} to train on them.",
+            err=True,
+        )
+    return kept
+
+
 def _full_validation_exclusions(summary: dict, selection: ArtifactStep) -> list[dict]:
     """Match versioned full-validation exclusions that record deduplication keys."""
     expected = str(StoragePath(selection.path()) / FULL_VALIDATION_FILENAME)
@@ -282,6 +361,7 @@ def build_experiment(
     forward_env: tuple[str, ...] = (),
     validate_plan: bool = False,
     provenance: Provenance | None = None,
+    task_edits: str = TaskEditsChoice.NONE,
 ) -> RLExperiment:
     """Construct an RL experiment: one run step per replicate."""
     wandb_entity = os.environ.get(_WANDB_ENTITY_ENV)
@@ -326,7 +406,8 @@ def build_experiment(
                 "with a key-based format such as task_spec"
             )
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
-    spec = recipe.run_spec(
+    configured = partial(
+        recipe.run_spec,
         preset,
         name="rl-config",
         tasks=tasks,
@@ -336,6 +417,7 @@ def build_experiment(
         draft=draft,
         model_family=table.model,
     )
+    spec = configured()
     # A training holdout is the evaluated selection; the spec carries the derived step.
     evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
     evaluation_inputs = [
@@ -363,6 +445,17 @@ def build_experiment(
         changes["run_options"] = options.model_dump(mode="json")
     provenance = provenance or _provenance(control=bool(control))
     inputs_hash = fingerprint_hash(json.dumps(changes, sort_keys=True, default=str))
+    run_name = partial(
+        _run_name,
+        preset,
+        provenance,
+        inputs_hash,
+        table=table,
+        resume_step=resume.step if resume is not None else None,
+    )
+    edits = _task_edits(task_edits, preset, selection, run_name(None, control=None), resume)
+    if edits is not None:
+        spec = configured(task_edits=edits)
     inputs = run_inputs(
         preset.name,
         settings,
@@ -374,18 +467,11 @@ def build_experiment(
         sft_preset=sft_preset,
         preset=preset,
         draft=recorded,
+        task_edits=edits,
     )
     runs = []
     for replicate in range(replicates):
-        name = _run_name(
-            preset,
-            provenance,
-            inputs_hash,
-            replicate,
-            table=table,
-            control=control,
-            resume_step=resume.step if resume is not None else None,
-        )
+        name = run_name(replicate, control=control, edits=edits)
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runner = partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env, multiple=replicates > 1)
         runs.append(replace(run, run=runner))
@@ -394,16 +480,9 @@ def build_experiment(
         if validate_plan
         else None
     )
-    group_name = _run_name(
-        preset,
-        provenance,
-        inputs_hash,
-        None,
-        table=table,
-        control=None,
-        resume_step=resume.step if resume is not None else None,
+    return RLExperiment(
+        tuple(runs), inputs=inputs, group_name=run_name(None, control=None, edits=edits), nominal_config=nominal_config
     )
-    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name, nominal_config=nominal_config)
 
 
 def _evaluation_failed(snapshot: dict, preset: presets.Preset) -> bool:
@@ -919,6 +998,9 @@ def _submit_from_launcher(
             if flag != "--control-handoff":
                 forwarded.extend([arg, *values])
         argv = tuple(forwarded)
+    if not preset.gated:
+        # Edits can arrive before the coordinator starts. The last value of a repeated option applies.
+        argv = (*argv, "--task-edits", context.meta["rl_task_edits"])
     job = submit_or_run(
         module,
         handles,
@@ -1147,6 +1229,14 @@ def command(
         "snowball_rl.MODEL_URI. Only presets that accept initial weights. The initial weights are evaluated too, so "
         "the report shows the gain.",
     )
+    @click.option(
+        "--task-edits",
+        metavar="|".join((*TaskEditsChoice, "COMMIT")),
+        default=TaskEditsChoice.AUTO,
+        show_default=True,
+        help="Fixes and disabled tasks to apply to the training selection. With auto, a new run gets the latest edits, "
+        "and an unfinished or resumed run keeps the edits it started with. Gated presets train on the locked tasks.",
+    )
     @click.option("--draft", "draft_name", metavar="NAME", help=f"Preset draft to serve, or {presets.NO_DRAFT!r}.")
     @click.option(
         "--replicates",
@@ -1180,6 +1270,7 @@ def command(
         preset_name: str,
         settings: tuple[str, ...],
         tasks_name: str | None,
+        task_edits: str,
         init_name: str | None,
         draft_name: str | None,
         resume_name: str | None,
@@ -1316,8 +1407,11 @@ def command(
             issue=issue,
             validate_plan=from_launcher,
             provenance=provenance,
+            task_edits=task_edits,
         )
         assert run.inputs is not None
+        edits = run.inputs.task_edits
+        context.meta["rl_task_edits"] = edits.commit_id if edits is not None else TaskEditsChoice.NONE.value
         scored: tuple[ArtifactStep, ...] = ()
         if mini_size is not None:
             serving_key = rl_mini.MINI_SERVING.get(table.model)
@@ -1377,6 +1471,7 @@ def command(
         snapshot = _status(replace(run, gate=rl_gate.completed_gate(run.gate)), preset, stored_only=do_run, issue=issue)
         if preset_version is not None:
             snapshot["preset_version"] = preset_version
+        snapshot["task_edits"] = context.meta["rl_task_edits"]
         _print_status(snapshot)
         if not do_run and _evaluation_failed(snapshot, preset):
             raise click.exceptions.Exit(EXIT_CODES[Verdict.FAIL])

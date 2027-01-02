@@ -6,7 +6,8 @@
 import hashlib
 import io
 import json
-from collections import Counter
+import logging
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
@@ -66,6 +67,14 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec
+from experiments.post_training.task_curation.task_edits import (
+    EDITED_SET_MARKER,
+    EditOutcome,
+    MatchedEdits,
+    TaskEditsPin,
+    statement_sha256,
+    stored_edits,
+)
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -120,6 +129,7 @@ FAMILY_CATEGORIES = MappingProxyType(
 )
 TASK_MANIFEST_SCHEMA = arrow_schema(SelectionTaskRow)
 TRAINING_HOLDOUT_VERSION = "2026.11.25.1"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -456,13 +466,13 @@ def _panel_source_tasks(
         if json.loads((root / MANIFEST_FILENAME).read_text())["intended_use"] != IntendedUse.EVAL:
             raise ValueError(f"Panel source is not reserved for evaluation: {source.uri}")
         paths = sorted((root / "normalize/*.parquet").glob(), key=str)
-        raw = (row[TASK_JSON_COLUMN] for path in paths for row in _parquet_rows(path, TASK_JSON_COLUMN))
+        raw = (row[TASK_JSON_COLUMN] for path in paths for row in parquet_rows(path, TASK_JSON_COLUMN))
         tasks = (TaskSpec.model_validate_json(value) for value in raw if value is not None)
     elif source.format == PanelFormat.HISTORICAL:
-        tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
+        tasks = (validation_task(row, grader_environments) for row in parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
     else:
         column = LOWERED_TASK_SPEC_COLUMN if source.format == PanelFormat.LOWERED else TASK_SPEC_COLUMN
-        tasks = (_parse_task_spec(row[column], column) for row in _parquet_rows(root, column))
+        tasks = (_parse_task_spec(row[column], column) for row in parquet_rows(root, column))
     for task in tasks:
         count += 1
         yield task
@@ -470,7 +480,8 @@ def _panel_source_tasks(
         raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}, read {count}")
 
 
-def _parquet_rows(path: StoragePath, *columns: str) -> Iterator[dict[str, Any]]:
+def parquet_rows(path: StoragePath, *columns: str) -> Iterator[dict[str, Any]]:
+    """Stream the given columns of a Parquet file as rows."""
     with path.open("rb") as stream:
         for batch in pq.ParquetFile(stream).iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=list(columns)):
             yield from batch.to_pylist()
@@ -519,7 +530,7 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
     if manifest["intended_use"] != IntendedUse.TRAIN:
         raise ValueError(f"Selection source is not a training population: {source.source_id}")
     for path in sorted((root / "final" / "*.parquet").glob(), key=str):
-        for row in _parquet_rows(path, TASK_JSON_COLUMN):
+        for row in parquet_rows(path, TASK_JSON_COLUMN):
             task_json = row[TASK_JSON_COLUMN]
             yield TaskSpec.model_validate_json(task_json), task_json
 
@@ -646,7 +657,7 @@ def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator
 
 
 def _grader_counts(path: Path) -> dict[str, int]:
-    rows = _parquet_rows(StoragePath(str(path)), TASK_SPEC_COLUMN)
+    rows = parquet_rows(StoragePath(str(path)), TASK_SPEC_COLUMN)
     counts = Counter(_grader_kind(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])) for row in rows)
     return {kind.value: counts[kind] for kind in GraderKind}
 
@@ -798,7 +809,7 @@ def prepare(config: SelectionConfig) -> None:
         digests = set()
         for source in config.exclusions:
             if source.format == PanelFormat.TASK_DIGEST:
-                rows = list(_parquet_rows(StoragePath(source.uri), TASK_SPEC_COLUMN))
+                rows = list(parquet_rows(StoragePath(source.uri), TASK_SPEC_COLUMN))
                 if len(rows) != source.rows:
                     raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}")
                 digests.update(stored_task_digest(row[TASK_SPEC_COLUMN]) for row in rows)
@@ -888,7 +899,7 @@ def _publish_selection(directory: Path, output_path: str, task_files: tuple[str,
 def _sample_training_holdout(train: StoragePath, holdout: TrainingHoldout) -> tuple[int, list[dict[str, Any]]]:
     """Return the training population and its seeded holdout rows, keyed on task id so row order is irrelevant."""
     population, validation = seeded_sample(
-        _parquet_rows(train, *TASK_SCHEMA.names),
+        parquet_rows(train, *TASK_SCHEMA.names),
         size=holdout.count,
         key=lambda row: seeded_order(json.loads(row[TASK_SPEC_COLUMN])["id"], holdout.seed),
     )
@@ -902,7 +913,7 @@ def _rows_outside_holdout(train: StoragePath, validation: list[dict[str, Any]]) 
     heldout_keys = {
         key for row in validation for key in _panel_keys(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])).exclusion
     }
-    for row in _parquet_rows(train, *TASK_SCHEMA.names):
+    for row in parquet_rows(train, *TASK_SCHEMA.names):
         if heldout_keys.isdisjoint(_panel_keys(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])).exclusion):
             yield row
 
@@ -923,7 +934,7 @@ def _publish_training_holdout(
         for filename in (VALIDATION_FILENAME, FULL_VALIDATION_FILENAME):
             write_parquet_file(iter(validation), str(directory / filename), schema=TASK_SCHEMA)
         training_families = Counter(
-            row["family"] for row in _parquet_rows(StoragePath(str(directory / TRAIN_FILENAME)), "family")
+            row["family"] for row in parquet_rows(StoragePath(str(directory / TRAIN_FILENAME)), "family")
         )
 
         def manifest_rows():
@@ -974,6 +985,122 @@ def curriculum_holdout_step(selection: ArtifactStep, holdout: TrainingHoldout) -
         holdout=holdout,
         parent_identity=identity,
         selection_name=name,
+    )
+
+
+@dataclass(frozen=True)
+class EditedTrainingConfig:
+    """A locked selection and the task edits to apply to its training rows."""
+
+    selection: str
+    output_path: str
+    name: str
+    version: str
+    # Source ID by the value of a row's ``source`` column.
+    source_ids: dict[str, str]
+    edits_sha256: str
+    edits_root: str
+    edits_commit_id: str
+
+
+def publish_edited_training(config: EditedTrainingConfig) -> None:
+    """Publish the selection with its training tasks replaced or left out as their edits say."""
+    source = StoragePath(config.selection)
+    summary = json.loads((source / SUMMARY_FILENAME).read_text())
+    definition = SelectionDefinition.model_validate(summary["selection_strata"])
+    pin = TaskEditsPin(root=config.edits_root, commit_id=config.edits_commit_id, sha256=config.edits_sha256)
+    edits = stored_edits(pin.root, set(config.source_ids.values()), pin.commit_id)
+    edited_sources = {edit.source_id for edit in edits}
+    task_files = tuple(dict.fromkeys((*definition.task_files, *definition.active_files)))
+    outcomes: defaultdict[str, list[str]] = defaultdict(list)
+    changed: dict[str, SelectionTaskRow | None] = {}
+    training_families = dict.fromkeys(summary["training_family_counts"], 0)
+    with TemporaryDirectory(prefix="edited-training-") as temporary:
+        directory = Path(temporary)
+        for filename in (*task_files, TASK_MANIFEST_FILENAME):
+            (source / filename).download_to(str(directory / filename))
+        locked = StoragePath(str((directory / TRAIN_FILENAME).rename(directory / "locked.parquet")))
+        matched = MatchedEdits.match(
+            edits,
+            (
+                (source_id, TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]))
+                for row in parquet_rows(locked, TASK_SPEC_COLUMN, "source")
+                if (source_id := config.source_ids.get(row["source"])) in edited_sources
+            ),
+        )
+
+        def training_rows() -> Iterator[dict[str, Any]]:
+            for row in parquet_rows(locked, *TASK_SCHEMA.names):
+                task_id = json.loads(row[TASK_SPEC_COLUMN])["id"]
+                if task_id in matched.by_task_id:
+                    outcome, task = matched.apply(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]))
+                    outcomes[outcome].append(task_id)
+                    if task is None:
+                        changed[task_id] = None
+                        continue
+                    if outcome == EditOutcome.REPLACED:
+                        row = {**row, TASK_SPEC_COLUMN: task.model_dump_json()}
+                        changed[task_id] = _active_selection_row(row)
+                training_families[row["family"]] += 1
+                yield row
+
+        write_parquet_file(training_rows(), str(directory / TRAIN_FILENAME), schema=TASK_SCHEMA)
+        annotations = pq.read_table(directory / TASK_MANIFEST_FILENAME).to_pylist()
+
+        def manifest_rows() -> Iterator[dict[str, Any]]:
+            for value in annotations:
+                row = changed.get(value["task_id"], SelectionTaskRow.model_validate(value))
+                if row is not None:
+                    yield row.model_dump(mode="json")
+
+        write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
+        for outcome, task_ids in (
+            (EditOutcome.NOT_IN_SET, matched.not_in_set),
+            (EditOutcome.SUPERSEDED, matched.superseded),
+        ):
+            if task_ids:
+                outcomes[outcome].extend(task_ids)
+        logger.info("Task edits of %s: %s", config.name, {key: len(value) for key, value in outcomes.items()})
+        edited = definition.model_copy(
+            update={
+                "name": config.name,
+                "version": config.version,
+                "parent": SelectionParent(root=config.selection, name=definition.name, version=definition.version),
+            }
+        )
+        summary |= {
+            "selection_strata": edited.model_dump(mode="json"),
+            "training_rows": sum(training_families.values()),
+            "training_family_counts": training_families,
+            "task_edits": {**pin.model_dump(), "outcomes": dict(outcomes)},
+        }
+        _publish_selection(directory, config.output_path, task_files, summary)
+
+
+def edited_training_step(selection: ArtifactStep, source_ids: dict[str, str], edits: TaskEditsPin) -> ArtifactStep:
+    """Bind a locked selection and pinned task edits as one selection, identified by what the edits say."""
+    name = f"{selection.name}{EDITED_SET_MARKER}{edits.sha256[:12]}"
+
+    def build_config(context: StepContext) -> EditedTrainingConfig:
+        return EditedTrainingConfig(
+            selection=context.artifact_path(selection),
+            output_path=context.output_path,
+            name=name.rsplit("/", 1)[-1],
+            version=selection.version,
+            source_ids=source_ids,
+            edits_sha256=edits.sha256,
+            edits_root=context.runtime_arg("edits_root"),
+            edits_commit_id=context.runtime_arg("edits_commit_id"),
+        )
+
+    return ArtifactStep(
+        name=name,
+        version=selection.version,
+        artifact_type=Artifact,
+        run=publish_edited_training,
+        build_config=build_config,
+        deps=(selection,),
+        runtime_args={"edits_root": edits.root, "edits_commit_id": edits.commit_id},
     )
 
 
@@ -1120,8 +1247,8 @@ def _eval_lite_measurements(measurement: EvalLiteMeasurement | None) -> dict[str
 
 def _panel_keys(task: TaskSpec) -> PanelKeys:
     """Exact ID and conversation keys; exclusion adds the normalized final user statement when there is one."""
-    users = [event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"]
-    statement = (("statement", hashlib.sha256(" ".join(users[-1].split()).encode()).hexdigest()),) if users else ()
+    digest = statement_sha256(task)
+    statement = (("statement", digest),) if digest is not None else ()
     exact = (("id", task.id), ("context", canonical_sha256(task.context.model_dump(mode="json"))))
     return PanelKeys(exact, (*exact, *statement))
 
@@ -1216,7 +1343,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
         ):
             raise ValueError("EvalLite parent identity differs from its stored selection")
         reference_revisions.update(parent.definition.reference_revisions)
-        for value in _parquet_rows(StoragePath(recipe.parent.root) / FULL_VALIDATION_FILENAME, TASK_SPEC_COLUMN):
+        for value in parquet_rows(StoragePath(recipe.parent.root) / FULL_VALIDATION_FILENAME, TASK_SPEC_COLUMN):
             raw = value[TASK_SPEC_COLUMN]
             task = TaskSpec.model_validate_json(raw)
             raw_tasks[task.id] = raw

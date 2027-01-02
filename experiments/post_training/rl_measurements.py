@@ -43,6 +43,7 @@ from experiments.post_training.rl_scoring import (
     score_slices,
 )
 from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
+from experiments.post_training.task_curation.task_edits import TaskEditsPin
 
 
 class InvalidComparison(ValueError):
@@ -247,6 +248,7 @@ class RunInputs(BaseModel, frozen=True):
     sft_preset: str | None = None
     evaluation_profiles: tuple[StoredEvaluation, ...] | None = None
     draft: str | None = None
+    task_edits: TaskEditsPin | None = None
 
 
 def run_inputs(
@@ -261,6 +263,7 @@ def run_inputs(
     sft_preset: str | None = None,
     preset: presets.Preset | None = None,
     draft: str | None = None,
+    task_edits: TaskEditsPin | None = None,
 ) -> RunInputs:
     values = recipe.override_document(tuple(settings))
     return RunInputs(
@@ -274,6 +277,7 @@ def run_inputs(
         sft_preset=sft_preset,
         evaluation_profiles=_declared_evaluations(preset) if preset is not None else None,
         draft=draft,
+        task_edits=task_edits,
     )
 
 
