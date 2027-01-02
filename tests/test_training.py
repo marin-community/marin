@@ -12,23 +12,18 @@ from fray.types import ResourceConfig
 from fsspec.implementations.memory import MemoryFileSystem
 from levanter.adaptor import LoraAdaptorConfig
 from levanter.checkpoint import CheckpointerConfig, discover_checkpoint_candidates
-from levanter.data.text.datasets import DatasetComponent
-from levanter.data.text.preference import PreferenceChatLmDatasetFormat, PreferenceLmDataConfig
 from levanter.infra.cli_helpers import CliConfig
 from levanter.main import train_lm
 from levanter.main.train_dpo import TrainDpoConfig
 from levanter.trainer import TrainerConfig
 from marin.processing.tokenize import tokenized_cache_stats_path
+from marin.training.launch import GPU_NCCL_TERMINATION_TIMEOUT_FLAG, resolve_training_env
 from marin.training.levanter import (
-    GPU_NCCL_TERMINATION_TIMEOUT_FLAG,
-    _maybe_auto_resolve_dpo_schedule,
     _resolve_run_id,
     apply_output_path,
     doublecheck_paths,
-    resolve_training_env,
 )
 from marin.training.training import (
-    TrainDpoOnPodConfig,
     TrainLmOnPodConfig,
     temporary_checkpoint_base_path,
 )
@@ -294,105 +289,13 @@ def test_resolve_run_id_prefers_explicit_id_over_output_path(trainer_config):
     assert updated.trainer.id == "explicit-run"
 
 
-def test_auto_resolve_dpo_schedule_from_stats(trainer_config, tmp_path):
-    train_dir = tmp_path / "train"
-    train_dir.mkdir(parents=True)
-    (train_dir / ".stats.json").write_text(json.dumps({"total_tokens": 0, "total_elements": 108765}))
-
-    data = PreferenceLmDataConfig(
-        components={
-            "prefs": DatasetComponent(
-                cache_dir=str(tmp_path),
-                format=PreferenceChatLmDatasetFormat(),
-            )
-        },
-        train_weights={"prefs": 1.0},
-    )
-    train_config = TrainDpoConfig(
-        data=data,
-        trainer=dataclasses.replace(trainer_config, train_batch_size=64, num_train_steps=1, steps_per_eval=1),
-        validation_split_fraction=None,
-    )
-    config = TrainDpoOnPodConfig(
-        train_config=train_config,
-        resources=ResourceConfig.with_tpu("v4-8"),
-        auto_num_epochs=1.0,
-        auto_validation_runs=5,
-    )
-
-    resolved = _maybe_auto_resolve_dpo_schedule(config)
-
-    assert resolved.train_config.trainer.num_train_steps == 1700
-    assert resolved.train_config.run_initial_eval is True
-    assert resolved.train_config.scheduled_eval_steps == [425, 850, 1275]
-
-
-def test_auto_resolve_dpo_schedule_applies_validation_split(trainer_config, tmp_path):
-    train_dir = tmp_path / "train"
-    train_dir.mkdir(parents=True)
-    (train_dir / ".stats.json").write_text(json.dumps({"total_tokens": 0, "total_elements": 250}))
-
-    data = PreferenceLmDataConfig(
-        components={
-            "prefs": DatasetComponent(
-                cache_dir=str(tmp_path),
-                format=PreferenceChatLmDatasetFormat(),
-            )
-        },
-        train_weights={"prefs": 1.0},
-    )
-    train_config = TrainDpoConfig(
-        data=data,
-        trainer=dataclasses.replace(trainer_config, train_batch_size=128, num_train_steps=1, steps_per_eval=1),
-        validation_split_fraction=0.1,
-    )
-    config = TrainDpoOnPodConfig(
-        train_config=train_config,
-        resources=ResourceConfig.with_tpu("v4-8"),
-        auto_num_epochs=1.0,
-    )
-
-    resolved = _maybe_auto_resolve_dpo_schedule(config)
-
-    assert resolved.train_config.trainer.num_train_steps == 2
-
-
-def test_auto_resolve_dpo_schedule_does_not_require_stats_for_eval_only(trainer_config, tmp_path):
-    data = PreferenceLmDataConfig(
-        components={
-            "prefs": DatasetComponent(
-                cache_dir=str(tmp_path),
-                format=PreferenceChatLmDatasetFormat(),
-            )
-        },
-        train_weights={"prefs": 1.0},
-    )
-    train_config = TrainDpoConfig(
-        data=data,
-        trainer=dataclasses.replace(trainer_config, train_batch_size=64, num_train_steps=100, steps_per_eval=1),
-        validation_split_fraction=None,
-    )
-    config = TrainDpoOnPodConfig(
-        train_config=train_config,
-        resources=ResourceConfig.with_tpu("v4-8"),
-        auto_validation_runs=5,
-    )
-
-    resolved = _maybe_auto_resolve_dpo_schedule(config)
-
-    assert resolved.train_config.trainer.num_train_steps == 100
-    assert resolved.train_config.run_initial_eval is True
-    assert resolved.train_config.scheduled_eval_steps == [25, 50, 75]
-
-
 def test_resolve_training_env_adds_collective_watchdog_for_gpu():
     """A GPU run appends the collective-watchdog flag without dropping operator XLA_FLAGS; CPU is untouched."""
     base = {
         "JAX_COMPILATION_CACHE_DIR": "/tmp/cache",  # preset skips the temp-bucket lookup
         "XLA_FLAGS": "--xla_gpu_enable_latency_hiding_scheduler=true",
     }
-    with patch("marin.training.levanter._cli_helpers_module") as mod:
-        mod.return_value.load_config.return_value = CliConfig()
+    with patch("marin.training.launch.cli_helpers.load_config", return_value=CliConfig()):
         gpu_flags = resolve_training_env(dict(base), ResourceConfig.with_gpu("H100", count=8))["XLA_FLAGS"]
         cpu_flags = resolve_training_env(dict(base), ResourceConfig.with_cpu())["XLA_FLAGS"]
 
@@ -417,8 +320,7 @@ def test_resolve_training_env_adds_collective_watchdog_for_gpu():
 )
 def test_resolve_training_env_bounds_stalled_tensorstore_requests(overrides, expected_time, expected_limit):
     base = {"JAX_COMPILATION_CACHE_DIR": "/tmp/cache", **overrides}
-    with patch("marin.training.levanter._cli_helpers_module") as mod:
-        mod.return_value.load_config.return_value = CliConfig()
+    with patch("marin.training.launch.cli_helpers.load_config", return_value=CliConfig()):
         env = resolve_training_env(base, ResourceConfig.with_gpu("H100", count=8))
 
     assert env["TENSORSTORE_CURL_LOW_SPEED_TIME_SECONDS"] == expected_time

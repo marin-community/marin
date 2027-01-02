@@ -667,7 +667,7 @@ async def test_trace_chat_dataset_shifts_labels_without_cross_document_bleed(tmp
 
     dataset = TraceChatDataset(
         writer.result(),
-        Axis("position", 6),
+        6,
         max_segments_per_example=2,
         slice_strategy="raise",
         block_cross_document_attention=True,
@@ -814,7 +814,7 @@ def test_dataset_for_trace_chat_format_unpacked_yields_one_padded_example_per_tr
     )
     trace_format = TraceChatEvaluationFormat(pack=pack)
     Pos = Axis("position", 8)
-    ds = dataset_for_trace_chat_format(trace_format, Pos, cache).as_sync_dataset()
+    ds = dataset_for_trace_chat_format(trace_format, Pos.size, cache).as_sync_dataset()
 
     # one example per trace; unpacked mode never packs two traces together
     assert len(ds) == 2
@@ -838,7 +838,7 @@ def test_dataset_for_trace_chat_format_unpacked_raises_on_document_longer_than_p
     trace_format = TraceChatEvaluationFormat(pack=False)
     Pos = Axis("position", 4)
     with pytest.raises(ValueError, match="exceeds"):
-        dataset_for_trace_chat_format(trace_format, Pos, cache)
+        dataset_for_trace_chat_format(trace_format, Pos.size, cache)
 
 
 # ---------------------------------------------------------------------------

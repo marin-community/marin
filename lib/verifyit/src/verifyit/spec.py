@@ -43,6 +43,7 @@ class Mode(StrEnum):
     CSV_COLUMNS = "csv-columns"
     IFEVAL = "ifeval"
     CITATION = "citation"
+    FORMAT_REGEX = "format_regex"
     REASONING_GYM = "reasoning-gym"
     STDIO = "stdio"
     PYTEST = "pytest"
@@ -296,6 +297,16 @@ class CitationSpec:
 
     needles: tuple[str, ...]
     part_count: int | None = None
+    output: str = DEFAULT_OUTPUT
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+
+
+@dataclass(frozen=True)
+class FormatRegexSpec:
+    """The answer carries enough lines matching one of the declared format patterns."""
+
+    patterns: tuple[str, ...]
+    min_matches: int = 1
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
 
@@ -561,6 +572,7 @@ Spec = (
     | CsvColumnsSpec
     | IfevalSpec
     | CitationSpec
+    | FormatRegexSpec
     | ReasoningGymSpec
     | StdioSpec
     | PytestSpec
@@ -646,6 +658,11 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     ),
     Mode.CITATION: ModeDescriptor(
         CitationSpec, "grade_citation", CandidateEntrypoints("validate_citation", "grade_citation_candidate")
+    ),
+    Mode.FORMAT_REGEX: ModeDescriptor(
+        FormatRegexSpec,
+        "grade_format_regex",
+        CandidateEntrypoints("validate_format_regex", "grade_format_regex_candidate"),
     ),
     Mode.STDIO: ModeDescriptor(StdioSpec, "grade_stdio"),
     Mode.PYTEST: ModeDescriptor(PytestSpec, "grade_pytest"),

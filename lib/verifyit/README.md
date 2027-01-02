@@ -34,6 +34,7 @@ process exit after a verdict has been written.
 | `csv-columns` | required CSV header columns |
 | `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
 | `citation` | every required document part cited in an accepted marker form |
+| `format_regex` | at least `min_matches` answer lines matching a declared format pattern |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
@@ -55,6 +56,11 @@ its part number. A citation-shaped token outside that set is a malformed marker,
 `part_count` — the last part the prompt offers — cites an invented part, and an unaccepted
 parenthesised number or bracketed prose is not a marker at all. A needle that is not an accepted
 marker, or one past `part_count`, is an invalid task rather than a zero.
+
+A `format_regex` answer passes when at least `min_matches` lines match one of its regular-expression
+`patterns`. A line matches when any pattern matches it; blank answers score zero. An empty or
+malformed pattern list, a pattern matching an empty line, and a nonpositive threshold are invalid
+tasks rather than silent passes.
 
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
 violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
@@ -190,7 +196,7 @@ markers, and decides when a completed attempt can be scored.
 `candidate_spec(mode, parameters)` builds and validates the specification of an in-process mode
 from a JSON table. `grade_candidate(spec, candidate, resources)` scores an answer the caller
 already extracted, with no filesystem or harness operations. `IN_PROCESS_MODES` lists the modes it
-accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `citation`, `json-schema`, `xml-elements`,
+accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `citation`, `format_regex`, `json-schema`, `xml-elements`,
 `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, `reasoning-gym` and
 `predicted_action`. Text modes take a string, `structured_exact` takes a decoded JSON value,
 `predicted_action` takes a tuple of `FunctionCall`, and `reasoning_markup` takes a

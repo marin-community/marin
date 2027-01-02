@@ -20,7 +20,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from transformers import AutoTokenizer
 
 from experiments.datasets.paloma import _PALOMA_SUBSETS
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 _EXEMPLAR = {"input_ids": np.zeros((0,), dtype=np.int32)}
 

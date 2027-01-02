@@ -51,10 +51,11 @@ from levanter.dpo import (
     reference_eval_cache_path,
 )
 from levanter.main.model_init import load_model_from_source, prepare_model_init_context
-from levanter.models.loss import next_token_ids
 from levanter.models.llama import LlamaConfig
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
+from levanter.models.lm_model import LmConfig, LmHeadModel
+from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig, OptimizerConfig
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.utils.jax_utils import parameter_count
@@ -503,8 +504,8 @@ def _maybe_prepare_cached_validation_specs(
         ref_chosen, ref_rejected = build_or_load_reference_eval_cache(
             reference_model=reference_model,
             dataset=base_dataset,
-            eval_loader=trainer.data_loader(base_dataset, trainer.EvalBatch),
-            compute_axis_mapping=trainer.compute_axis_mapping,
+            eval_loader=trainer.data_loader(base_dataset, trainer.eval_batch_size),
+            compute_axis_mapping=trainer.config.compute_axis_mapping,
             mp=trainer.mp,
             cache_dir=cache_dir,
             metadata=metadata,
@@ -615,7 +616,9 @@ def main(config: TrainDpoConfig):
             key_rejected=key_rejected,
         )
 
-    with Trainer(config.trainer, optimizer, loss_function) as trainer:
+    with Trainer(
+        config.trainer, optimizer, loss_function, layout=NamedTrainingLayout.from_config(config.trainer)
+    ) as trainer:
         seed = config.trainer.seed
         data_key, model_key, policy_key, adapter_key, training_key = _derive_training_keys(seed)
 
@@ -623,7 +626,7 @@ def main(config: TrainDpoConfig):
             logger.info(f"Overriding data seed with {config.data_seed}")
             data_key = jrandom.PRNGKey(config.data_seed)
 
-        parameter_axis_mapping = trainer.parameter_axis_mapping
+        parameter_axis_mapping = trainer.config.parameter_axis_mapping
 
         model_max_seq_len = config.model.max_seq_len
         train_length = config.train_seq_len if config.train_seq_len is not None else model_max_seq_len
@@ -788,26 +791,20 @@ def main(config: TrainDpoConfig):
 
         lm_eval_callback: Callable[[Any], Any] | None = None
         if config.lm_validation_data is not None:
-            tagged_lm_eval_datasets = config.lm_validation_data.tagged_eval_sets(Pos)
+            tagged_lm_eval_datasets = config.lm_validation_data.tagged_eval_sets(Pos.size)
             if tagged_lm_eval_datasets:
                 checkpoint_path = None
                 if config.trainer.checkpointer is not None:
                     checkpoint_path = config.trainer.checkpointer.expanded_path(trainer.run_id)
 
                 def lm_eval_loss(model: DpoModel | LmHeadModel, batch: LmExample) -> levanter.eval.LossFnOutput:
-                    policy_model = inference_mode(_policy_model_for_hf_save(model), True)
-                    policy_model = trainer.mp.cast_to_compute(policy_model)
-                    per_pos_loss = policy_model.compute_next_token_loss(batch, reduction=None, reduction_axis=()).array
-                    per_pos_weight = batch.loss_weight.array
-                    per_pos_token_id = next_token_ids(policy_model.Pos.name, batch.tokens).array
-                    return per_pos_loss, per_pos_weight, per_pos_token_id
+                    return levanter.eval.lm_eval_loss(_policy_model_for_hf_save(model), batch, mp=trainer.mp)
 
                 lm_eval_callback = levanter.eval.cb_tagged_lm_evaluate(
-                    trainer.EvalBatch,
+                    trainer.eval_batch_size,
                     tagged_lm_eval_datasets,
                     tokenizer=tokenizer,
-                    device_mesh=trainer.device_mesh,
-                    axis_mapping=trainer.compute_axis_mapping,
+                    batch_sharding=trainer.layout.batch_sharding,
                     max_examples_per_dataset=max_eval_examples_per_ds,
                     prefix=config.lm_validation_prefix,
                     mp=trainer.mp,
@@ -824,7 +821,7 @@ def main(config: TrainDpoConfig):
             hook_every = 1 if eval_steps is not None else config.trainer.steps_per_eval
 
             for name, spec in validation_specs.items():
-                eval_loader = trainer.data_loader(spec.dataset, trainer.EvalBatch)
+                eval_loader = trainer.data_loader(spec.dataset, trainer.eval_batch_size)
                 if not eval_loader or (
                     trainer.config.max_eval_batches is not None and trainer.config.max_eval_batches <= 0
                 ):
@@ -845,16 +842,14 @@ def main(config: TrainDpoConfig):
                     wrapped_callback = _periodic_eval_callback(compute_loss)
                 else:
                     wrapped_callback = _scheduled_eval_callback(compute_loss, eval_steps)
-                initial_eval_callbacks.append(wrapped_callback)
-                trainer.add_hook(wrapped_callback, every=hook_every)
+                initial_eval_callbacks.append(trainer.add_eval_callback(wrapped_callback, every=hook_every))
 
             if lm_eval_callback is not None:
                 if eval_steps is None:
                     wrapped_callback = _periodic_eval_callback(lm_eval_callback)
                 else:
                     wrapped_callback = _scheduled_eval_callback(lm_eval_callback, eval_steps)
-                initial_eval_callbacks.append(wrapped_callback)
-                trainer.add_hook(wrapped_callback, every=hook_every)
+                initial_eval_callbacks.append(trainer.add_eval_callback(wrapped_callback, every=hook_every))
         else:
             logger.warning("No validation datasets provided.")
 
