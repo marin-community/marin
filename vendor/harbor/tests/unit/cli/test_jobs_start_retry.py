@@ -1,3 +1,5 @@
+import json
+from dataclasses import asdict
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ from harbor.models.trial.config import AgentConfig
 from harbor.models.trial.paths import TrialPaths
 from shellbox.backends.daytona.connection import DAYTONA_API_URL, DAYTONA_TARGET
 from typer.testing import CliRunner
+from tests.unit.environments.transport import TEST_LIFECYCLE
 
 runner = CliRunner()
 
@@ -233,14 +236,25 @@ def test_cli_snapshots_private_backend_connection_after_dotenv_and_isolates_gues
         return _FakeJob(config, tmp_path)
 
     monkeypatch.setattr("harbor.job.Job.create", create)
-    arguments = ["jobs", "start", "--agent", "pi", "--env", "daytona"]
+    arguments = [
+        "jobs",
+        "start",
+        "--agent",
+        "pi",
+        "--env",
+        "daytona",
+        "--ek",
+        "lifecycle=" + json.dumps(asdict(TEST_LIFECYCLE)),
+    ]
+    job_config = {
+        "environment": {"type": "daytona", "kwargs": {"lifecycle": asdict(TEST_LIFECYCLE)}},
+        "agents": [{"name": "pi"}],
+    }
     if command == "resume":
         job_dir = tmp_path / "existing-job"
         job_dir.mkdir()
         (job_dir / "config.json").write_text(
-            JobConfig.model_validate(
-                {"environment": {"type": "daytona"}, "agents": [{"name": "pi"}]}
-            ).model_dump_json()
+            JobConfig.model_validate(job_config).model_dump_json()
         )
         arguments = ["jobs", "resume", "--job-path", str(job_dir)]
     if use_env_file:
@@ -261,7 +275,7 @@ def test_cli_snapshots_private_backend_connection_after_dotenv_and_isolates_gues
     assert connections[0].api_url == DAYTONA_API_URL == "https://app.daytona.io/api"
     assert connections[0].target == DAYTONA_TARGET == "us"
     assert "private-backend-canary" not in configurations[0].model_dump_json()
-    assert configurations[0].environment.kwargs == {}
+    assert configurations[0].environment.kwargs == {"lifecycle": asdict(TEST_LIFECYCLE)}
     monkeypatch.delenv("DAYTONA_API_KEY")
     disconnected = runner.invoke(app, ["jobs", "start", "--env", "daytona"])
     assert disconnected.exit_code == 1

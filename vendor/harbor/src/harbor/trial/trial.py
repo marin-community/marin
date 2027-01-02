@@ -19,6 +19,7 @@ from harbor.agents.factory import AgentFactory
 from harbor.environments.setup import run_environment_setup
 from harbor.environments.base import BaseEnvironment, SandboxDiskFullError
 from harbor.environments.factory import EnvironmentFactory
+from harbor.models.environment_type import EnvironmentType
 from harbor.host_capabilities import HostCapabilities
 from harbor.models.agent.context import AgentContext
 from harbor.models.task.config import (
@@ -1037,6 +1038,7 @@ class Trial(ABC):
             mounts=self._verifier_env_mounts(env_config),
             host_capabilities=self.host_capabilities,
             guest_environment=self.guest_environment,
+            **self._environment_lifecycle(),
         )
         primary: BaseException | None = None
         try:
@@ -1204,6 +1206,26 @@ class Trial(ABC):
             self.agent.session_id = f"{getattr(self.config, 'trial_name', '')}__agent"
             self.agent.context_id = getattr(self.config, "job_id", None)
 
+    def _environment_lifecycle(self) -> dict[str, object]:
+        """Return provider lifecycle settings a long-lived sandbox needs for this trial's clocks."""
+        if self.config.environment.type is not EnvironmentType.DAYTONA:
+            return {}
+        from shellbox.backends.daytona.lifecycle import lifecycle_for_clock  # noqa: PLC0415
+
+        phase_seconds = math.fsum(
+            timeout or 0.0
+            for timeout in (
+                self._agent_setup_timeout_sec,
+                self._agent_timeout_sec,
+                self._verifier_timeout_sec,
+                self._environment_build_timeout_sec,
+            )
+        )
+        # An unset phase clock runs until the attempt deadline cancels it, so that
+        # deadline can outlast the phases this trial declares.
+        clock_seconds = max(phase_seconds, self.config.trial_attempt_timeout_sec or 0.0)
+        return {"lifecycle": lifecycle_for_clock(self.config.environment.kwargs.get("lifecycle"), clock_seconds)}
+
     def _init_agent_environment(self) -> None:
         session_id = self.config.trial_name
         attempt_index = self._attempt_index
@@ -1220,6 +1242,7 @@ class Trial(ABC):
             mounts=self._agent_env_mounts,
             host_capabilities=self.host_capabilities,
             guest_environment=self.guest_environment,
+            **self._environment_lifecycle(),
         )
         if self.agent_environment.capabilities.mounted:
             self.paths.chmod_dir()

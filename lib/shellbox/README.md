@@ -357,14 +357,17 @@ reference or build-context contents and the requested resources. Use immutable
 image references. A mutable tag can select a snapshot built from an earlier image.
 Snapshot creation requires available organization quota.
 Machine cleanup deletes the sandbox and retains the snapshot for reuse.
-`DaytonaMachineFactory(auto_stop_interval=30)` sets the idle-stop interval in
-minutes and configures Daytona to delete sandboxes immediately on stop. An open
-machine renews activity at one-third of that interval because a running guest command does not
-reset Daytona's idle timer. Closing the machine stops renewal before deleting
-the sandbox. If the client process exits without cleanup, renewal stops and idle cleanup
-reclaims the sandbox. `auto_stop_interval=0` disables idle stop and renewal.
-`ttl_minutes` remains the hard wall-clock cap, defaulting to 360 minutes,
-including while activity is renewed.
+`DaytonaMachineFactory` requires an explicit `DaytonaLifecycle`: the hard TTL,
+the idle-stop interval and the delay before a stopped sandbox is deleted, all in
+minutes. `daytona_lifecycle(session_seconds)` derives one from the caller's
+longest tool, agent or verifier clock, and both windows cover that clock plus an
+hour. A stopped sandbox survives the same hour, so the provider never deletes
+one the moment it stops: `auto_delete_interval` must stay positive. An open
+machine renews activity at one-third of the idle-stop interval because a running
+guest command does not reset Daytona's idle timer. Closing the machine stops
+renewal before deleting the sandbox. A renewal that keeps failing is reported as
+a lost machine instead of being ignored, so a sandbox that can no longer be kept
+alive fails its trial instead of disappearing mid-work.
 Pass `labels={"owner": "agent-eval", "lane": "eval", "job": "swe-rebench"}`
 to attach ownership metadata to every sandbox the factory creates. Use a job
 prefix and lane, without personal information or credentials. The default

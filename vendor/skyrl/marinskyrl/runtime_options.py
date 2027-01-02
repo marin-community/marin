@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from shellbox.backends.daytona.lifecycle import lifecycle_for_clock
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
 
@@ -15,10 +16,48 @@ class RemoteJudgeSettings:
     api_key_env: str
 
 
+def _session_clock_seconds(settings: Mapping[str, Any]) -> float | None:
+    """Return the longest clock an RL task session can hold a sandbox, when it declares one."""
+    clocks = []
+
+    def add(tier: Mapping[str, Any] | None) -> None:
+        for key in ("attempt_timeout", "total_turn_timeout"):
+            value = (tier or {}).get(key)
+            if value is not None:
+                clocks.append(float(value))
+
+    task_spec = settings.get("task_spec") or {}
+    add(settings.get("session"))
+    add(task_spec.get("session"))
+    # Per-dataset limits reach each row after the deployment exists, so they count too.
+    for override in (task_spec.get("by_dataset") or {}).values():
+        if isinstance(override, Mapping):
+            add(override)
+    return max(clocks) if clocks else None
+
+
+def _with_daytona_lifecycle(deployment: Mapping[str, Any], clock_seconds: float | None) -> dict[str, Any]:
+    """Give a Daytona deployment lifecycle windows that outlast its session clock."""
+    options = dict(deployment["options"])
+    daytona = options.get("daytona")
+    if daytona is None:
+        return {"order": tuple(deployment["order"]), "options": options}
+    daytona = dict(daytona)
+    daytona["lifecycle"] = lifecycle_for_clock(daytona.get("lifecycle"), clock_seconds)
+    options["daytona"] = daytona
+    return {"order": tuple(deployment["order"]), "options": options}
+
+
 def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:
     """Return training and evaluation deployments, applying overrides to evaluation."""
     training, evaluation = shellbox_options(settings)
-    return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
+    if not any("daytona" in deployment["options"] for deployment in (training, evaluation)):
+        return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
+    clock = _session_clock_seconds(settings)
+    return (
+        ShellboxConfig.model_validate(_with_daytona_lifecycle(training, clock)),
+        ShellboxConfig.model_validate(_with_daytona_lifecycle(evaluation, clock)),
+    )
 
 
 POLICY_MODEL_ID = "policy"

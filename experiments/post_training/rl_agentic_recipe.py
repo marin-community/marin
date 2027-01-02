@@ -61,7 +61,6 @@ def agentic_limits(
     return RecipePatch(
         environment=sections.Environment(
             task_sessions={
-                "daytona": {"ttl_minutes": (trial_timeout + 59) // 60},
                 "task_spec": {
                     "session": {
                         "attempt_timeout": trial_timeout,
@@ -133,12 +132,12 @@ def agentic_preset(preset: Preset, *, name: str, limits: RecipePatch) -> Preset:
 
 
 TOOL_TURNS = 16
+SHELL_TOOL_TURN_TIMEOUT = 600
 _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "daytona": {"ttl_minutes": 60},
             "task_spec": {
-                "session": {"max_turns": TOOL_TURNS},
+                "session": {"attempt_timeout": TOOL_TURNS * SHELL_TOOL_TURN_TIMEOUT, "max_turns": TOOL_TURNS},
                 "task_machine": {
                     "memory_mb": 2048,
                     "network": "allow",

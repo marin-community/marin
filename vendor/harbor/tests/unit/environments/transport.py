@@ -10,10 +10,14 @@ import signal
 import socket
 from pathlib import Path
 
+from shellbox.backends.daytona.lifecycle import DaytonaLifecycle
 from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineSpec, Result
 from shellbox.process_session import SubprocessSession, acquire_owned
 from shellbox.task import MachineFactory, Task, TaskSpec
+
+
+TEST_LIFECYCLE = DaytonaLifecycle(ttl_minutes=120, auto_stop_interval=120, auto_delete_interval=60)
 
 
 def available_port() -> int:

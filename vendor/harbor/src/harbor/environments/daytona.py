@@ -4,7 +4,7 @@
 """Harbor's single-container adapter for Shellbox Daytona machines."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from pathlib import Path
 from typing import cast
@@ -33,9 +33,9 @@ from harbor.environments.model_relay import (
 )
 from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.paths import EnvironmentPaths
+from shellbox.backends.daytona.lifecycle import DaytonaLifecycle
 from shellbox.backends.daytona.machine import (
     DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
-    DEFAULT_SANDBOX_TTL_MINUTES,
     DaytonaImageBuild,
     DaytonaMachine,
 )
@@ -99,7 +99,7 @@ class DaytonaEnvironment(BaseEnvironment):
         *args,
         client_factory: Callable[[], AsyncDaytona] | None = None,
         network_policy: dict[str, str] | None = None,
-        ttl_minutes: int = DEFAULT_SANDBOX_TTL_MINUTES,
+        lifecycle: DaytonaLifecycle | Mapping[str, int],
         create_timeout: float = 600,
         image_build: str = DaytonaImageBuild.SNAPSHOT,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
@@ -127,12 +127,13 @@ class DaytonaEnvironment(BaseEnvironment):
                 connection.client_factory() if connection is not None else None
             )
         self.image_build = DaytonaImageBuild(image_build)
+        self.lifecycle = DaytonaLifecycle.of(lifecycle)
         self.deployment = ShellboxConfig(
             order=(Backend.DAYTONA,),
             options={
                 Backend.DAYTONA: {
                     "client_factory": client_factory,
-                    "ttl_minutes": ttl_minutes,
+                    "lifecycle": self.lifecycle,
                     "create_timeout": create_timeout,
                     "output_collection_timeout": output_collection_timeout,
                     "network_policy": network_policy,

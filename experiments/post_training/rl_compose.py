@@ -50,6 +50,7 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
+from shellbox.backends.daytona.lifecycle import lifecycle_for_clock
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
 from skyrlrecipe import RecipePatch, SkyRLRecipe, sections
@@ -61,7 +62,7 @@ from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_checkpoint_eval import (
-    CHECKPOINT_DAYTONA_TTL,
+    CHECKPOINT_EVALUATION_TIMEOUT,
     CHECKPOINT_HARNESS_OPTIONS,
     CHECKPOINT_PROFILE,
     CHECKPOINT_REPLY_TOKENS,
@@ -575,7 +576,7 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
         retry = {"max_retries": CHECKPOINT_RETRY_BUDGET}
     evaluation_daytona = {
         "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
-        "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
+        "lifecycle": lifecycle_for_clock(None, CHECKPOINT_EVALUATION_TIMEOUT).as_kwargs(),
         "image_build": "declarative",
     }
     return RecipePatch(

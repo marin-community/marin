@@ -16,7 +16,7 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 from shellbox.machine import MachineSpec, PackageSpec
-from tests.unit.environments.transport import ProcessMachine
+from tests.unit.environments.transport import TEST_LIFECYCLE, ProcessMachine
 
 
 class ScriptedLLM(BaseLLM):
@@ -99,6 +99,7 @@ async def test_run_after_cleanup_starts_a_new_terminal_and_retains_phase_files(
         session_id="session-lifecycle",
         trial_paths=TrialPaths(tmp_path / "trial"),
         task_env_config=EnvironmentConfig(docker_image="test/image"),
+        lifecycle=TEST_LIFECYCLE,
         client_factory=lambda: pytest.fail("Unexpected provider access"),
     )
     with tempfile.TemporaryDirectory(prefix="harbor-tmux-") as socket_dir:
@@ -182,6 +183,7 @@ async def test_cancelled_run_stops_foreground_job_and_preserves_background_servi
         session_id="foreground-lifecycle",
         trial_paths=TrialPaths(tmp_path / "trial"),
         task_env_config=EnvironmentConfig(docker_image="test/image"),
+        lifecycle=TEST_LIFECYCLE,
         client_factory=lambda: pytest.fail("Unexpected provider access"),
     )
     with tempfile.TemporaryDirectory(prefix="harbor-tmux-") as socket_dir:

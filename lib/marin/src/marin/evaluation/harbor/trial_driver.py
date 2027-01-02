@@ -63,6 +63,7 @@ from harbor_config.models.trial.config import AgentConfig  # pyrefly: ignore[mis
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.s3_compat import s3_credential_options
 from rigging.task_errors import ErrorCategory, errors_by_category, known_error_types
+from shellbox.backends.daytona.lifecycle import lifecycle_for_clock  # pyrefly: ignore[missing-import]
 
 from marin.evaluation.harbor.agent_context import (
     CANDIDATE_API_KEY_ENV,
@@ -77,6 +78,9 @@ _HOSTED_VLLM_DISPLAY_NAME = "Hosted vLLM"
 _OPENAI_COMPATIBLE_PACKAGE = "@ai-sdk/openai-compatible"
 _LLM_CALL_KWARGS_KEY = "llm_call_kwargs"
 _MAX_TOKENS_KEY = "max_tokens"
+# Snapshot preflight starts no sandbox; a one-minute trial clock keeps the adapter's
+# required lifecycle honest without inventing a session.
+PREFLIGHT_SESSION_CLOCK = 60.0
 _STABLE_JOB_NAME = "__marin_job__"
 _STABLE_JOBS_DIR = "/__marin_jobs__"
 _STABLE_MODEL = "__marin_model__"
@@ -747,6 +751,7 @@ async def _snapshot_specs(config: JobConfig, overlay: RuntimeOverlay | None) -> 
                 # credentials; the adapter builds its client lazily.
                 host_capabilities=HostCapabilities(),
                 guest_environment={},
+                lifecycle=lifecycle_for_clock(config.environment.kwargs.get("lifecycle"), PREFLIGHT_SESSION_CLOCK),
             )
             assert isinstance(environment, DaytonaEnvironment)
             request = environment.snapshot_request()

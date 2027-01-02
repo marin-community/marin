@@ -26,6 +26,7 @@ from marin.rl.skyrl import (
 )
 from pydantic import BaseModel, Field, PositiveInt
 from rigging.task_errors import RetrySettings
+from shellbox.backends.daytona.lifecycle import lifecycle_for_clock
 from skyrlrecipe import RecipePatch, sections
 from skyrlrecipe.declared import (
     BestCheckpointCallback,
@@ -388,8 +389,8 @@ def validate_agentic_recipe(config: RecipePatch) -> None:
     if attempt_timeout is None:
         return
     daytona = sessions.get("daytona") or {}
-    if "ttl_minutes" in daytona and daytona["ttl_minutes"] * 60 < attempt_timeout:
-        raise ValueError("Daytona ttl_minutes must cover the task attempt timeout")
+    if daytona.get("lifecycle") is not None:
+        lifecycle_for_clock(daytona["lifecycle"], attempt_timeout)
     stall = config.trainer.algorithm.group_admission.stall_timeout
     retry = RetrySettings.model_validate(sessions.get("retry", {}))
     if stall is not None and stall < (1 + retry.max_retries) * attempt_timeout:
