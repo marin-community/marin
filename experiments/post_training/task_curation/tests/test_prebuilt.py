@@ -106,8 +106,10 @@ def _write(tmp_path, rows: list[dict]):
     return path
 
 
-def _cohort(rows: int):
-    return prebuilt.PrebuiltCohort(name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows)
+def _cohort(rows: int, **overrides):
+    return prebuilt.PrebuiltCohort(
+        name="c", version="2026.11.12.1", repo="org/repo", revision="rev", expected_rows=rows, **overrides
+    )
 
 
 def _source(pipeline, rows: int) -> RlDataSource:
@@ -158,14 +160,25 @@ def test_a_canonical_cohort_validates_its_rows_and_ignores_sibling_publisher_nul
     assert prebuilt.canonical_cohort(_cohort(2)) == str(path)
 
 
-def test_a_legacy_canonical_cohort_without_recorded_hashes_is_admitted(tmp_path, monkeypatch):
+def test_a_legacy_canonical_cohort_without_recorded_hashes_is_admitted_when_declared(tmp_path, monkeypatch):
     rows = [_canonical_row("a")]
     del rows[0]["task_sha256"]
     path = tmp_path / "tasks.parquet"
     table = pa.Table.from_pylist(rows, schema=pa.schema([("path", pa.string()), ("task_spec", pa.string())]))
     pq.write_table(table, path)
     monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
-    assert prebuilt.canonical_cohort(_cohort(1)) == str(path)
+    assert prebuilt.canonical_cohort(_cohort(1, require_task_sha256=False)) == str(path)
+
+
+def test_a_canonical_cohort_requires_recorded_hashes_by_default(tmp_path, monkeypatch):
+    rows = [_canonical_row("a")]
+    del rows[0]["task_sha256"]
+    path = tmp_path / "tasks.parquet"
+    table = pa.Table.from_pylist(rows, schema=pa.schema([("path", pa.string()), ("task_spec", pa.string())]))
+    pq.write_table(table, path)
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    with pytest.raises(ValueError, match="no recorded hash"):
+        prebuilt.canonical_cohort(_cohort(1))
 
 
 def test_a_canonical_task_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
