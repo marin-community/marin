@@ -115,6 +115,15 @@ jobs:
           uv sync --package marin-core --no-dev --locked
           uv run --no-sync python -m experiments.grug.check_array_training
 
+      - name: Train and resume the Marin Native Llama recipe without Haliax
+        if: matrix.label == 'marin' || startsWith(matrix.label, 'marin 1/')
+        env:
+          JAX_NUM_CPU_DEVICES: "2"
+          HF_HUB_OFFLINE: "1"
+        run: |
+          uv sync --package marin-core --extra dedup --no-dev --locked
+          uv run --no-sync python lib/marin/scripts/check_native_training.py
+
       - name: Exercise Native Llama without Haliax
         if: matrix.label == 'levanter' || startsWith(matrix.label, 'levanter 1/')
         env:

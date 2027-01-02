@@ -55,6 +55,22 @@ llama_1_4b = LlamaConfig(
 
 Pre-defined configurations for common sizes live in `experiments/llama.py`.
 
+### Training Native Llama without Haliax
+
+Pass a `NativeLlamaConfig` from `levanter.models.llama_native` to the same
+`train_lm` recipe. Set `vocab_size` to cover the tokenizer vocabulary and make
+it divisible by the tensor-parallel size. Use `evals=None` and supply validation
+caches with `validation=` for tagged loss evaluation. The native recipe saves
+Levanter checkpoints and supports resume and `init_from`. Hugging Face export
+and harness evaluation require the named model path.
+
+To exercise the recipe offline on two logical CPU devices with a generated
+tokenizer and token caches, run:
+
+```bash
+JAX_NUM_CPU_DEVICES=2 uv run --package marin-core --extra dedup --no-dev python lib/marin/scripts/check_native_training.py
+```
+
 ## Building the data mixture
 
 Training data is expressed as a dict of `ArtifactStep[TokenizedCache]` handles to weights. Pass

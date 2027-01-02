@@ -19,18 +19,14 @@ from rigging.filesystem.storage_path import StoragePath
 import levanter
 import levanter.config
 import levanter.tracker
-import levanter.callbacks
-import levanter.eval
 import levanter.eval_harness
-from levanter import callbacks
 from levanter.analysis.entropy import cb_compute_entropies
-from levanter.callbacks._iris_status import iris_status_reporter
-from levanter.callbacks.labeled_eval import LabeledLmEvalConfig, add_labeled_lm_eval_callbacks
+from levanter.callbacks.labeled_eval import LabeledLmEvalConfig
+from levanter.main.lm_training import add_lm_hooks, train_from_step
 from levanter.adaptor import AdaptorConfig, AdaptorExportConfig, NoAdaptorConfig
 from levanter.callbacks.tensorstore_callbacks import install_tensorstore_metrics_hook_if_enabled
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint, resolve_checkpoint
 from levanter.compat.hf_checkpoints import HFCompatConfig, build_generation_config
-from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import LmExample
 from levanter.eval_harness import LmEvalHarnessConfig
@@ -45,7 +41,6 @@ from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
 from levanter.training_control import TrainingDashboard
-from levanter.utils.jax_utils import parameter_count
 from levanter.utils.types import LossAux
 
 logger = logging.getLogger(__name__)
@@ -397,9 +392,6 @@ def main(config: TrainLmConfig):
         )
         install_tensorstore_metrics_hook_if_enabled(trainer)
 
-        # Get the tagged evaluation datasets
-        tagged_eval_datasets = config.data.tagged_eval_sets(Pos.size)
-
         adapter_key = jrandom.fold_in(model_key, ord("a"))
         load_source_model = functools.partial(
             _load_lm_model_from_configured_source,
@@ -459,57 +451,15 @@ def main(config: TrainLmConfig):
                 ),
             )
 
-        levanter.tracker.log_summary({"parameter_count": parameter_count(state.model)})
-
-        max_eval_examples_per_ds = config.trainer.max_eval_batches
-        if max_eval_examples_per_ds is not None:
-            max_eval_examples_per_ds *= config.trainer.eval_batch_size
-
-        if len(tagged_eval_datasets) == 0:
-            logger.warning("No evaluation datasets provided.")
-        else:
-            # Write eval metrics to the same directory as checkpoints
-            checkpoint_path = None
-            if config.trainer.checkpointer is not None:
-                checkpoint_path = config.trainer.checkpointer.expanded_path(trainer.run_id)
-
-            cb = levanter.eval.cb_tagged_lm_evaluate(
-                trainer.eval_batch_size,
-                tagged_eval_datasets,
-                batch_sharding=trainer.layout.batch_sharding,
-                tokenizer=tokenizer,
-                max_examples_per_dataset=max_eval_examples_per_ds,
-                mp=trainer.mp,
-                checkpoint_path=checkpoint_path,
-            )
-            trainer.add_eval_callback(cb, every=config.trainer.steps_per_eval)
-
-        if config.labeled_eval is not None:
-            add_labeled_lm_eval_callbacks(
-                trainer,
-                labeled_eval_config=config.labeled_eval,
-                data_config=config.data,
-                seq_len=Pos.size,
-                tokenizer=tokenizer,
-                max_eval_examples_per_dataset=max_eval_examples_per_ds,
-            )
-
-        flops_per_token = config.model.flops_per_token(vocab_size, Pos.size)
-        flops_per_example = 3 * flops_per_token * Pos.size if flops_per_token is not None else None
-        trainer.add_hook(
-            callbacks.log_performance_stats(Pos.size, trainer.config.batch_schedule, flops_per_example), every=1
+        add_lm_hooks(
+            trainer,
+            state,
+            train_dataset,
+            config.data,
+            Pos.size,
+            flops_per_token=config.model.flops_per_token(vocab_size, Pos.size),
+            labeled_eval=config.labeled_eval,
         )
-        trainer.add_hook(
-            iris_status_reporter(
-                Pos.size, trainer.config.batch_schedule, trainer.config.num_train_steps, flops_per_example
-            ),
-            every=10,
-        )
-
-        if isinstance(train_dataset, MixtureDataset):
-            trainer.add_hook(
-                callbacks.mixture_weight_logging_hook(trainer.config.batch_schedule, train_dataset), every=1
-            )
 
         config.adapter.install_export_hooks(
             trainer=trainer,
@@ -558,15 +508,7 @@ def main(config: TrainLmConfig):
                     every=config.trainer.steps_per_eval,
                 )
 
-        train_loader = trainer.data_loader(train_dataset)
-        if state.step > 0:
-            logger.info(f"Resuming training from step {state.step}")
-            train_loader = train_loader.iter_from_step(state.step)
-        else:
-            train_loader = train_loader.iter_from_step(0)
-
-        ## OK, actually run training!
-        trainer.train(state, train_loader)
+        train_from_step(trainer, state, train_dataset)
 
     # This isn't necessary except when Levanter is run in a subprocess (as happens under Iris/Fray)
     trainer.tracker.finish()
