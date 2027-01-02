@@ -6,8 +6,8 @@
 Each eval question and each training text is reduced to the shingles of its tokens after NFKC normalization,
 casefolding, dropping LaTeX layout commands and delimiters, and folding LaTeX synonyms, so a restatement with other
 LaTeX or spacing keeps its shingles. Names are numbered inside each shingle, so a restatement with renamed points or
-variables keeps its shingles too. Each bare letter inside math is a separate name, so ``$AB$`` and ``$A B$`` agree.
-Single letters outside math also count as names unless the whole shingle is a list of letters. The names become
+variables keeps its shingles too. Each bare ASCII letter inside math is a separate name, so ``$AB$`` and ``$A B$`` agree.
+Single ASCII letters outside math also count as names unless the whole shingle is a list of letters. The names become
 ``#1``, ``#2``, ... in order of first appearance. ``$x + y = x$`` and ``$p + q = p$`` give the same shingles;
 ``$x + x$`` and ``$x + y$`` do not.
 
@@ -90,7 +90,7 @@ MATH = re.compile(
 """A math region; it never spans a blank line, so a lone ``$`` (``Answer: $LETTER``) pairs with nothing."""
 _MATH_TEXT = r"\\(?:text|textrm|textbf|textit|mathrm|mathbf|mbox|operatorname)\s*\{[^{}]*\}"
 MATH_WORD = re.compile(rf"{_MATH_TEXT}|\\(?:[A-Za-z]+|.)|[A-Za-z]")
-"""Inside math, preserve LaTeX commands and text arguments and mark each bare letter separately."""
+"""Inside math, preserve LaTeX commands and text arguments and mark each bare ASCII letter separately."""
 NAME_MARK = "zqxjname"
 """Prefixes a math name so it stays one token through normalization; no word of English or LaTeX starts with it."""
 
@@ -113,7 +113,8 @@ class QuestionShingles:
     shingles: list[np.ndarray]
     by_eval: dict[str, list[int]]
     """The indices of each eval's questions."""
-    has_diagram: list[bool]
+    diagrams: set[int]
+    """Indices of questions that lost an Asymptote diagram."""
 
 
 @dataclass(frozen=True)
@@ -185,14 +186,16 @@ def _without(values: np.ndarray, removed: np.ndarray) -> np.ndarray:
 
 def question_shingles(questions: Iterable[Question]) -> QuestionShingles:
     """The shingles of every question in *questions*."""
-    keys, values, has_diagram = [], [], []
+    keys, values = [], []
     by_eval: dict[str, list[int]] = {}
-    for question in questions:
-        by_eval.setdefault(question.eval, []).append(len(keys))
+    diagrams: set[int] = set()
+    for index, question in enumerate(questions):
+        by_eval.setdefault(question.eval, []).append(index)
         keys.append((question.eval, question.item_id))
         values.append(shingles(question.text))
-        has_diagram.append(ASY.search(question.text) is not None)
-    return QuestionShingles(keys, values, by_eval, has_diagram)
+        if ASY.search(question.text):
+            diagrams.add(index)
+    return QuestionShingles(keys, values, by_eval, diagrams)
 
 
 def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]:
@@ -224,7 +227,7 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
     weights = np.repeat(1.0 / holder_counts, holder_counts)
     text_weights = np.bincount(owners, weights=weights, minlength=len(unique_texts))
     pairs = []
-    for (eval_name, item_id), value, diagram in zip(questions.keys, question_values, questions.has_diagram, strict=True):
+    for question_index, value in enumerate(question_values):
         if len(value) < MIN_SHINGLES:
             continue
         starts, ends = np.searchsorted(hashes, value, "left"), np.searchsorted(hashes, value, "right")
@@ -240,17 +243,18 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
         question_weight = (len(value) - held.sum()) + (1.0 / (ends[held] - starts[held])).sum()
         weighted = np.bincount(slots, weights=holder_weights) / np.minimum(text_weights[candidates], question_weight)
         posed = (text_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP) & (weighted >= MIN_WEIGHTED_OVERLAP)
+        eval_name, item_id = questions.keys[question_index]
         for slot in np.flatnonzero(posed):
             text = unique_texts[candidates[slot]]
             # Removing the drawing can leave just a common stem such as "the number of square units in the area".
-            if shared[slot] < MIN_SHINGLES and (diagram or ASY.search(text)):
+            if shared[slot] < MIN_SHINGLES and (question_index in questions.diagrams or ASY.search(text)):
                 continue
             pairs.extend(Pair(index, eval_name, item_id, float(overlap[slot])) for index in indices_by_text[text])
     return pairs
 
 
 def item_questions(items_dir: str) -> Iterator[Question]:
-    """The question, choices and passage of every active item of the eval item table under *items_dir*."""
+    """Each active item's question, choices and passage, clipped together at ``MAX_QUESTION_CHARS``."""
     paths = sorted((StoragePath(items_dir) / "*.parquet").glob(), key=str)
     if not paths:
         raise ValueError(f"Eval item table {items_dir} has no parquet shards")

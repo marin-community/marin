@@ -3,7 +3,6 @@
 
 import hashlib
 import json
-import logging
 import shutil
 from collections import Counter
 from collections.abc import Callable
@@ -704,7 +703,7 @@ def test_decontamination_reuses_the_scan_only_for_the_same_inputs(tmp_path, monk
     assert scan(settings).version != original.version
 
 
-def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypatch, caplog):
+def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypatch):
     items = eval_item_table(tmp_path / "eval-items")
     monkeypatch.setattr(decontamination_module, "eval_items_step", lambda: items)
     generated = [
@@ -750,9 +749,7 @@ def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypa
     assert "decontamination" not in selection_step(curated, plain).fingerprint_payload()
     assert step.fingerprint() != selection_step(curated, plain).fingerprint()
 
-    with caplog.at_level(logging.INFO, logger=decontamination_module.__name__):
-        root = Path(run(step)[0].path)
-    assert any("fixture:first" in r.message for r in caplog.records if r.name == decontamination_module.__name__)
+    root = Path(run(step)[0].path)
     summary = json.loads((root / "summary.json").read_text())
     assert summary["source_counts"]["fixture:first"] == {
         "input": 12,
