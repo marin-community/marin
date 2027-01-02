@@ -11,7 +11,6 @@ import draccus
 import numpy as np
 import pytest
 from fray.current_client import set_current_client
-from haliax import Axis
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, dataset_for_component
 from levanter.data.text.formats import PrebuiltLmDatasetFormat, SerializedChatLmDatasetFormat, TextLmDatasetFormat
 from levanter.store.cache import SerialCacheWriter
@@ -36,7 +35,8 @@ from experiments.post_training.snowball_sft import (
     SNOWBALL_SFT,
 )
 from experiments.sft import launcher
-from experiments.sft.launcher import PreparedData, PreparedModel
+from experiments.sft.launcher import PreparedModel
+from experiments.sft.prepared_data import PreparedData
 
 
 def invoke_sft(monkeypatch, presets, *args):
@@ -119,7 +119,7 @@ def test_openthoughts_keeps_one_conversation_per_context_window(tmp_path):
         writer.write_batch(conversations)
     dataset = dataset_for_component(
         component,
-        Axis("position", 8),
+        8,
         writer.result(),
         eos_id=None,
         block_cross_document_attention=True,

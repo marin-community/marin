@@ -4,23 +4,53 @@
 import dataclasses
 from dataclasses import dataclass
 from functools import partial
-from typing import NamedTuple, Optional
+from typing import Literal, NamedTuple, Optional
 
 import jax
 import jax.numpy as jnp
 import optax
 from optax import tree_utils as otu
 
-import haliax
-
 from levanter.optim.config import OptimizerConfig
-from levanter.optim.util import (
-    CoefficientType,
-    label_linear_like_module,
-    map_flattened_linear_layers,
-    zeropower_via_newtonschulz5,
-)
 from levanter.utils.tree_utils import leaf_key_paths
+
+
+class ScaleByMuonState(NamedTuple):
+    """State for the Muon algorithm."""
+
+    momentum_buffer: optax.Updates
+
+
+# Newton-Schulz coefficient options for zeropower iteration
+CoefficientType = Literal["simple", "quintic", "polar_express", "aol"]
+
+# Coefficient sets from https://github.com/NVIDIA-NeMo/Emerging-Optimizers
+NEWTON_SCHULZ_COEFFICIENTS = {
+    "simple": [(3.4445, -4.7750, 2.0315)],
+    "quintic": [
+        (4.0848, -6.8946, 2.9270),
+        (3.9505, -6.3029, 2.6377),
+        (3.7418, -5.5913, 2.3037),
+        (2.8769, -3.1427, 1.2046),
+        (2.8366, -3.0525, 1.2012),
+    ],
+    "polar_express": [
+        (8.2051, -22.9019, 16.4607),
+        (4.0664, -2.8612, 0.5184),
+        (3.9096, -2.8234, 0.5250),
+        (3.2856, -2.4153, 0.4853),
+        (2.2779, -1.6198, 0.3985),
+        (1.8726, -1.2307, 0.3585),
+        (1.8564, -1.2132, 0.3568),
+        (1.8750, -1.2500, 0.3750),
+    ],
+    "aol": [
+        (4.0098, -7.0585, 2.4635),
+        (3.4585, -5.5479, 2.5959),
+        (2.7573, -3.2939, 1.4254),
+        (2.7215, -3.0494, 1.3169),
+    ],
+}
 
 
 @OptimizerConfig.register_subclass("muon")
@@ -103,6 +133,9 @@ class MuonConfig(OptimizerConfig):
         Creates a mask that labels parameters as 'muon' or 'adamw' based on their
         dimensionality and module path, using AdamW for Embedding and lm_head parameters.
         """
+        import haliax  # noqa: PLC0415 - optional named optimizer
+        from levanter.optim.util import label_linear_like_module  # noqa: PLC0415
+
         paths = leaf_key_paths(params)
 
         def mask_fn(param, path):
@@ -121,15 +154,12 @@ class MuonConfig(OptimizerConfig):
         return haliax.tree_util.tree_map(mask_fn, params, paths, is_leaf=lambda x: isinstance(x, haliax.nn.Linear))
 
 
-class ScaleByMuonState(NamedTuple):
-    """State for the Muon algorithm."""
-
-    momentum_buffer: optax.Updates
-
-
 def scale_with_muon(
     momentum=0.95, nesterov=True, steps=5, muon_eps=1e-8, use_kimi_scaling=False, coefficient_type="quintic"
 ):
+    import haliax  # noqa: PLC0415 - optional named optimizer
+    from levanter.optim.util import map_flattened_linear_layers, zeropower_via_newtonschulz5  # noqa: PLC0415
+
     # Convert steps to concrete int at function definition time
     steps = int(steps)
 

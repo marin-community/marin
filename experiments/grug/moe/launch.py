@@ -35,7 +35,7 @@ from marin.experiment.cli import experiment_main
 from marin.experiment.data import mixture, tokenized
 from marin.experiment.namespacing import user_namespaced_name
 from marin.processing.tokenize.tokenize import TokenizedCache
-from marin.training.levanter import resolve_checkpointer_output_path
+from marin.training.launch import resolve_checkpointer_output_path
 from marin.training.training import LevanterCheckpoint
 
 from experiments.datasets.nemotron import nemotron_datasets
@@ -46,7 +46,7 @@ from experiments.datasets.uncheatable import uncheatable_datasets
 from experiments.grug.moe.heuristic import build_from_heuristic
 from experiments.grug.moe.model import GrugModelConfig
 from experiments.grug.moe.train import GrugEvalConfig, GrugRunConfig, GrugTrainerConfig, run_grug
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # SlimPajama-6B tokenization OOMs at the default 10g worker resources.
 _SLIMPAJAMA_TOKENIZE_RESOURCES = ResourceConfig(ram="64g", disk="64g")
