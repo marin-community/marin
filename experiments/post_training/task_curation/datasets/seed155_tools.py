@@ -279,33 +279,6 @@ def sources() -> list[RlDataSource]:
             manifest_subset_rows=10565,
         ),
         _release(
-            "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
-            SourceOrigin.TASKTROVE,
-            "laion__nemotron-gym-instruction-following-freeform-v2",
-            None,
-            None,
-            "TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2",
-            "instruction-following",
-            ("agentic", "instruction-following"),
-            (
-                "Full upstream task population of"
-                " TaskTrove:laion__nemotron-gym-instruction-following-freeform-v2 converted to canonical"
-                " TaskSpecs with the #155 repair: 8,869 upstream tasks, 8,869 published tasks, 0 dropped."
-                " Upstream pin ['open-thoughts/TaskTrove@02923004846e4e73862c20962f823a6d05100e7a']. Private"
-                " canonical release"
-                " open-athena/seed155-tasktrove-laion-nemotron-gym-instruction-following-freeform-v2@"
-                "e1ce6767a1c9700e1e21b7af9abec76b148410ff."
-            ),
-            "open-athena/seed155-tasktrove-laion-nemotron-gym-instruction-following-freeform-v2",
-            "e1ce6767a1c9700e1e21b7af9abec76b148410ff",
-            8869,
-            "83c83a43037499ff8fc6183fc780fb2be54ecb1cba0b944b0ff7bf364aa49cce",
-            ["apache-2.0"],
-            "Upstream source license: apache-2.0",
-            upstream_rows=8869,
-            manifest_subset_rows=8869,
-        ),
-        _release(
             "TaskTrove:laion__toolscale-v4",
             SourceOrigin.TASKTROVE,
             "laion__toolscale-v4",
