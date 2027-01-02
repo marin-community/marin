@@ -27,7 +27,7 @@ def test_packed_loglikelihood_scores_only_completion_tokens_in_partial_batch():
     Batch = Axis("batch", 2 * len(jax.devices()))
     Pos = config.max_Pos
     requests = [PromptCompletion([1, 2, 3], 1), PromptCompletion([4, 5, 6, 7], 2)]
-    packed = greedy_pack_prompt_completions(Pos, requests, pad_token=0)
+    packed = greedy_pack_prompt_completions(Pos.size, requests, pad_token=0)
     (batch,) = stack_batches(iter(packed), Pos, Batch)
     with use_test_mesh(tensor_parallelism=1):
         model = ToyLmHeadModel.init(Axis("vocab", 16), config, key=jax.random.PRNGKey(0))

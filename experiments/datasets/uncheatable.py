@@ -17,7 +17,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, raw_download, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 UNCHEATABLE_REPOSITORY_OWNER = "ziqing-huang"
 UNCHEATABLE_REPOSITORY_NAME = "uncheatable_eval"

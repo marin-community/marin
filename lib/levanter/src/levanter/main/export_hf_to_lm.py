@@ -21,7 +21,8 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 import levanter
 import levanter.config
 from levanter.checkpoint import save_checkpoint
-from levanter.compat.hf_checkpoints import RepoRef, load_tokenizer
+from levanter.compat.hf_config import RepoRef
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig
 from levanter.utils.mesh import local_cpu_mesh
