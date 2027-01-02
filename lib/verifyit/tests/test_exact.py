@@ -62,6 +62,24 @@ def test_exact_empty_output_scores_zero_with_no_output(tmp_path):
     assert (result.status, result.reward, result.detail["reason"]) == (Status.SCORED, 0.0, "no_output")
 
 
+@pytest.mark.parametrize(
+    ("candidate", "reward"),
+    [
+        ("\n2a0fReef log", 1.0),
+        ("2a0freef log", 1.0),
+        ("2A0FReef log", 0.0),
+        ("2 a 0 fReef log", 0.0),
+        ("Reef log", 0.0),
+        ("2a0fEstuary log", 0.0),
+        (r"\boxed{2a0fReef log}", 0.0),
+    ],
+)
+def test_exact_required_prefix_precedes_normalization(tmp_path, candidate: str, reward: float) -> None:
+    _answer(tmp_path, candidate)
+    spec = ExactSpec(("2a0fReef log",), required_prefix="2a0f")
+    assert grade_exact.grade(spec, tmp_path, tmp_path).reward == reward
+
+
 def test_exact_reward_detail_carries_the_extracted_candidate(tmp_path):
     _answer(tmp_path, "The capital is \\boxed{Lyon}.\n")
     detail = grade_exact.grade(ExactSpec(expected=("Paris",)), tmp_path, tmp_path).detail

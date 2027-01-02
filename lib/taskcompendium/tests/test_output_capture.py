@@ -20,7 +20,18 @@ from shellbox.machine import (
 from verifyit.spec import StdioSpec
 
 from taskcompendium.convert.tasks import workspace_task
-from taskcompendium.models import EnvironmentRequirements, GradingAttempt, Source
+from taskcompendium.grader import verifyit_package
+from taskcompendium.grading_result import Outcome
+from taskcompendium.models import (
+    AnswerType,
+    ConversationTrace,
+    EnvironmentRequirements,
+    GraderMachine,
+    GradingAttempt,
+    Source,
+    StatedFormat,
+    TextMessage,
+)
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
@@ -76,6 +87,25 @@ class GradingMachines(DockerMachineFactory):
         machine = GradingMachine()
         self.machines.append(machine)
         return machine
+
+
+@pytest.mark.asyncio
+async def test_missing_stdio_reply_scores_zero_without_a_verifier_machine(executable_task):
+    placement = executable_task.grader.placement
+    assert isinstance(placement, GraderMachine)
+    grader = verifyit_package(
+        StdioSpec(command="python3 /app/solution.py", submission_path="/app/solution.py"),
+        placement=placement,
+    ).grader
+    task = executable_task.model_copy(
+        update={"answer_type": AnswerType.TEXT, "answer_format": StatedFormat(), "grader": grader}
+    )
+    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
+    machines = GradingMachines()
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE)))
+    assert result.status is Outcome.SUBMISSION_FAILURE
+    assert result.reward == 0.0
+    assert not machines.machines
 
 
 @pytest.mark.asyncio

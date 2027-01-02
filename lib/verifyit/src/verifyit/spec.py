@@ -46,6 +46,7 @@ class Mode(StrEnum):
     FORMAT_REGEX = "format_regex"
     REASONING_GYM = "reasoning-gym"
     STDIO = "stdio"
+    WORKSPACE_STATE = "workspace_state"
     PYTEST = "pytest"
     JUNIT = "junit"
     GOTEST = "gotest"
@@ -79,6 +80,7 @@ class SchemaFormat(StrEnum):
 
 class Compare(StrEnum):
     EXACT = "exact"
+    LITERAL = "literal"
     TOKENS = "tokens"
     FLOAT = "float"
     DECIMAL_LINES = "decimal_lines"
@@ -170,6 +172,7 @@ class McqSpec:
     # instead of a guess; the task chooses the share.
     abstention: str | None = field(default=None, kw_only=True)
     abstention_reward: float = field(default=0.0, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -181,6 +184,8 @@ class MathSpec:
     profile: MathProfile = MathProfile.ANCHORED
     allow_additive_constant: bool = False
     positive_symbols: tuple[str, ...] = field(default=(), kw_only=True)
+    reject_conflicting_boxes: bool = field(default=False, kw_only=True)
+    """Require agreement across boxes and other explicit final math claims."""
 
 
 SECH_ZERO_ERROR = 40.0
@@ -195,6 +200,7 @@ class NumericSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     sech_scale: float | None = field(default=None, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -207,6 +213,7 @@ class ExactSpec:
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     strip_outer_whitespace: bool = True
     substring: bool = False
+    required_prefix: str = field(default="", kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -332,6 +339,22 @@ class StdioSpec:
     min_cases: int = 1
     float_tolerance: float = 1e-6
     workspace: str = DEFAULT_WORKSPACE
+    submission_path: str | None = field(default=None, kw_only=True)
+    """Optional absolute path where a caller places a solver's submitted program."""
+    empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
+    """TaskCompendium's policy for an empty conversational submission."""
+
+    def __post_init__(self) -> None:
+        if self.empty_output is not EmptyOutputPolicy.ZERO:
+            raise ValueError("stdio requires empty_output='zero'")
+
+
+@dataclass(frozen=True)
+class WorkspaceStateSpec:
+    """Grade a stopped worker against private declarative filesystem assertions."""
+
+    manifest: str = "workspace-state.json"
+    workspace: str = DEFAULT_WORKSPACE
 
 
 @dataclass(frozen=True)
@@ -387,6 +410,7 @@ class GotestSpec:
 RUBRIC_REFERENCE = "reference"
 RUBRIC_CHECKLIST = "checklist"
 RUBRIC_LABELS = "labels"
+SINGLE_COMMITTED_RESPONSE_FIELD = "single_committed_response"
 RUBRIC_ANSWERS = "answers"
 RUBRIC_PAIRWISE = "pairwise"
 RUBRICS = frozenset({RUBRIC_REFERENCE, RUBRIC_CHECKLIST, RUBRIC_LABELS, RUBRIC_ANSWERS, RUBRIC_PAIRWISE})
@@ -447,12 +471,29 @@ class JudgeSamplingParams:
 
 
 @dataclass(frozen=True)
+class JudgeField:
+    """One named JSON answer field with a numeric target or qualitative criterion."""
+
+    name: str
+    criterion: str = ""
+    expected: str = ""
+    tolerance_abs: float = 0.0
+    tolerance_rel: float = 0.0
+
+    def numeric_spec(self) -> NumericSpec | None:
+        """Build the shared numeric contract for a field with a scalar target."""
+        if self.expected:
+            return NumericSpec(self.expected, self.tolerance_abs, self.tolerance_rel)
+        return None
+
+
+@dataclass(frozen=True)
 class JudgeSpec:
     """An LLM judge over the answer file.
 
-    ``candidate_steps`` rewrite the answer, in order, before the constraints, the exact gates and
-    the prompt, for every rubric. ``constraints`` are IFEval checks that must all pass before the
-    judge is consulted.
+    ``candidate_steps`` rewrite the answer in order before constraints and rubric grading.
+    The commitment and single-answer checks, and the reference exact gate when either check is
+    enabled, read the original reply. ``constraints`` must all pass before the judge is consulted.
 
     Rubric ``reference`` asks whether the answer matches any of ``references``, after an exact gate
     that scores verbatim matches 1 without a model call. Rubric ``checklist`` asks one yes/no
@@ -472,6 +513,13 @@ class JudgeSpec:
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
     uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+    ``require_committed_answer`` adds a judge gate for a response that explicitly disclaims its answer
+    or leaves incompatible answers unresolved. The reference exact gate then compares the whole reply.
+    ``require_claim_endorsement`` requires explicit endorsement and a separate verdict on the
+    closing position before any rubric credit. Deterministic rejection gates can still score zero.
+    ``require_single_answer`` rejects distinct boxed expressions or final disjunctions before scoring.
+    ``answer_fields`` uses an exact JSON field schema for a conjunctive checklist. Numeric fields use
+    the numeric mode. Each qualitative criterion sees only its own submitted field.
     """
 
     references: tuple[str, ...] = ()
@@ -482,6 +530,10 @@ class JudgeSpec:
     rubric: str = RUBRIC_REFERENCE
     model: str = ""
     exact_gate: bool = True
+    require_committed_answer: bool = field(default=False, kw_only=True)
+    require_claim_endorsement: bool = field(default=False, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
+    answer_fields: tuple[JudgeField, ...] = field(default=(), kw_only=True)
     request_timeout: float = 120.0
     transport_attempts: int = field(default=3, kw_only=True)
     transport_budget: float = field(default=180.0, kw_only=True)
@@ -502,6 +554,7 @@ class JudgeSpec:
     reasoning_effort: str = ""
     label_scan: str = "literal"
     label_field: str = ""
+    positive_label_requires_true: tuple[str, ...] = field(default=(), kw_only=True)
     label_case: str = "sensitive"
     api: str = "chat_completions"
     context_char_limit: int = field(default=60_000, kw_only=True)
@@ -575,6 +628,7 @@ Spec = (
     | FormatRegexSpec
     | ReasoningGymSpec
     | StdioSpec
+    | WorkspaceStateSpec
     | PytestSpec
     | JunitSpec
     | GotestSpec
@@ -659,6 +713,7 @@ MODE_DESCRIPTORS: dict[Mode, ModeDescriptor] = {
     ),
     Mode.REASONING_GYM: ModeDescriptor(ReasoningGymSpec, "grade_reasoning_gym"),
     Mode.STDIO: ModeDescriptor(StdioSpec, "grade_stdio"),
+    Mode.WORKSPACE_STATE: ModeDescriptor(WorkspaceStateSpec, "grade_workspace_state"),
     Mode.PYTEST: ModeDescriptor(PytestSpec, "grade_pytest"),
     Mode.JUNIT: ModeDescriptor(JunitSpec, "grade_junit"),
     Mode.GOTEST: ModeDescriptor(GotestSpec, "grade_gotest"),
@@ -694,7 +749,24 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
             raise ValueError(f"field {name!r} expects strings")
         return tuple(value)
     if annotation == tuple[Constraint, ...]:
-        return tuple(Constraint(name=c["name"], params=dict(c.get("params", {}))) for c in value)
+        if not isinstance(value, (list, tuple)) or any(
+            not isinstance(entry, dict)
+            or set(entry) - {"name", "params"}
+            or not isinstance(entry.get("name"), str)
+            or not isinstance(entry.get("params", {}), dict)
+            for entry in value
+        ):
+            raise ValueError(f"field {name!r} expects a list of constraint tables with a name and optional params table")
+        return tuple(Constraint(name=entry["name"], params=dict(entry.get("params", {}))) for entry in value)
+    if annotation == tuple[JudgeField, ...]:
+        if not isinstance(value, (list, tuple)) or any(not isinstance(entry, dict) for entry in value):
+            raise ValueError("answer_fields expects a list of named field tables")
+        declared = {f.name: f.type for f in fields(JudgeField)}
+        if any("name" not in entry or set(entry) - declared.keys() for entry in value):
+            raise ValueError("answer_fields entries require a name and declared field parameters")
+        return tuple(
+            JudgeField(**{key: _coerce(key, declared[key], member) for key, member in entry.items()}) for entry in value
+        )
     if annotation == tuple[CandidateStep, ...]:
         if not isinstance(value, (list, tuple)):
             raise ValueError(f"field {name!r} expects a list of steps")
@@ -753,6 +825,8 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
 
 def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
     """Upgrade candidate preprocessing and sampling in previously serialized judges."""
+    if table.get("positive_label_requires_true") == "":
+        table = {key: value for key, value in table.items() if key != "positive_label_requires_true"}
     if "strip_candidate_reasoning_blocks" not in table and "temperature" not in table:
         return table
     table = dict(table)

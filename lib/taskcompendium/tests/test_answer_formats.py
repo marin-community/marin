@@ -13,6 +13,9 @@ from verifyit.spec import (
     ExactSpec,
     FunctionCall,
     JudgeSpec,
+    MathSpec,
+    McqExtraction,
+    McqSpec,
     NumericSpec,
     PredictedActionSpec,
     StructuredExactSpec,
@@ -612,3 +615,31 @@ def test_conversation_transcript_appends_no_answer_instruction(specification):
 def test_conversation_transcript_cannot_carry_a_json_answer(specification):
     with pytest.raises(ValueError, match="cannot carry a json answer"):
         _revised(specification, answer_type=AnswerType.JSON, answer_format=ConversationTranscript())
+
+
+@pytest.mark.parametrize(
+    ("spec", "right", "wrong"),
+    [
+        (MathSpec("12", reject_conflicting_boxes=True), "12", "0"),
+        (NumericSpec("12", 0.0, 0.0, require_single_answer=True), "12", "0"),
+        (McqSpec("C", require_single_answer=True), "C", "A"),
+        (McqSpec("C", extraction=McqExtraction.FINAL_CHOICE, require_single_answer=True), "C", "A"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("render", "separator"),
+    [
+        (r"\boxed{{{value}}}", " "),
+        (r"\boxed{{{value}}}", "\n"),
+        ("Answer: {value}", "\n"),
+    ],
+)
+def test_boxed_format_replays_complete_reply_for_strict_verifyit(specification, spec, right, wrong, render, separator):
+    task = _revised(specification, answer_format=Boxed(), grader=verifyit_package(spec).grader)
+    correct = render.format(value=right)
+    incorrect = render.format(value=wrong)
+    for reply in (correct + separator + incorrect, incorrect + separator + correct):
+        assert grade_answer(task, _attempt(task, _reply(reply))).reward == 0.0
+    assert grade_answer(task, _attempt(task, _reply(correct))).reward == 1.0
+    if render.startswith(r"\boxed"):
+        assert grade_answer(task, _attempt(task, _reply(correct + separator + correct))).reward == 1.0

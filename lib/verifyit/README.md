@@ -37,6 +37,7 @@ process exit after a verdict has been written.
 | `format_regex` | at least `min_matches` answer lines matching a declared format pattern |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
+| `workspace_state` | exact declarative assertions over files staged from a stopped worker |
 | `pytest` | pytest JSON report with required and protected tests |
 | `junit` | JUnit XML report |
 | `gotest` | `go test -json` events |
@@ -48,6 +49,11 @@ process exit after a verdict has been written.
 `structure_closure` scores zero when output follows the first completed region; `trailing_content` and
 `success` in the details still report the region on its own.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
+
+Set `reject_conflicting_boxes` on `math` or `require_single_answer` on `numeric` and `mcq` to check for
+conflicting final claims. TaskCompendium passes the full reply to these modes so answer extraction
+does not discard an earlier competing answer. Set `required_prefix` on `exact` to require a literal
+prefix before comparing the rest of the reply.
 
 A `citation` answer passes only when a marker cites every part number its needles require and
 nothing else fires. The accepted markers are `[ref:N]`, `[web:N]`, `[source:N]`, `[N]`, `{ref:N}`,

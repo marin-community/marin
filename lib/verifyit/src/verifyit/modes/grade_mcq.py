@@ -22,6 +22,8 @@ from verifyit.modes.extract import (
     BOLD_MARKERS,
     BOXED,
     EMPHASIS,
+    boxed_expressions,
+    boxed_spans,
     brace_end,
     collapse_whitespace,
     extract_boxed,
@@ -39,6 +41,7 @@ WRAPPERS = re.compile(r"[*`_()\[\]]")
 # The trailing boundary is Marin's: lm-eval reads `Final Answer: Bone marrow` as B.
 MEDMCQA_FINAL_ANSWER = re.compile(r"Final Answer:\s*(?:\*\*)?\s*([A-D])(?![A-Za-z0-9])")
 MAX_OPTIONS = len(string.ascii_uppercase)
+CONFLICTING_FINAL_ANSWERS = "conflicting_final_answers"
 
 _LATEX_TEXT_WRAPPERS = (r"\textbf", r"\text", r"\mathbf", r"\mathrm", r"\mathit", r"\mbox")
 _ENCLOSING_COMMANDS = (*_LATEX_TEXT_WRAPPERS, r"\boxed")
@@ -65,29 +68,11 @@ _LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
 _EMPHASIS_MARKS = re.compile("|".join(BOLD_MARKERS))
 
 
-def _boxed_spans(text: str) -> list[tuple[int, int]]:
-    """Start and end index of each outermost brace-balanced ``\\boxed{...}`` in ``text``, in order."""
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    while (start := text.find(BOXED, pos)) >= 0:
-        end = brace_end(text, start + len(BOXED))
-        if end < 0:
-            break
-        spans.append((start, end + 1))
-        pos = end + 1
-    return spans
-
-
-def _all_boxed(text: str) -> list[str]:
-    """Brace-balanced contents of each outermost ``\\boxed{...}`` in ``text``, in order."""
-    return [text[start + len(BOXED) : end - 1].strip() for start, end in _boxed_spans(text)]
-
-
 def _strip_boxed(text: str) -> str:
     """``text`` with every ``\\boxed{...}`` removed."""
     pieces: list[str] = []
     pos = 0
-    for start, end in _boxed_spans(text):
+    for start, end in boxed_spans(text):
         pieces.append(text[pos:start])
         pos = end
     pieces.append(text[pos:])
@@ -228,7 +213,7 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
     line = last_line(stripped)
     assert line is not None
     # 1. Boxed expression(s) on the final line: all must parse and agree.
-    line_boxes = _all_boxed(line)
+    line_boxes = boxed_expressions(line)
     if line_boxes:
         parsed = [_parse_choice_expression(box, letters, option_texts) for box in line_boxes]
         if any(choice is None for choice in parsed):
@@ -366,6 +351,10 @@ def answer_letters(text: str) -> list[str]:
 
 def validate_mcq(spec: McqSpec) -> None:
     empty_output_policy(spec)
+    if not isinstance(spec.require_single_answer, bool):
+        raise InvalidTask("mcq require_single_answer must be boolean")
+    if spec.require_single_answer and spec.extraction not in (McqExtraction.ANSWER_LINE, McqExtraction.FINAL_CHOICE):
+        raise InvalidTask("mcq require_single_answer needs answer_line or final_choice extraction")
     if type(spec.options) is not int or not 1 <= spec.options <= MAX_OPTIONS:
         raise InvalidTask(f"mcq options must be 1..{MAX_OPTIONS}, got {spec.options}")
     letters = tuple(string.ascii_uppercase[: spec.options])
@@ -409,6 +398,22 @@ def mcq_reward(spec: McqSpec, answer: str | None) -> float:
     return float(answer == spec.expected.strip().upper())
 
 
+def _conflicting_choices(spec: McqSpec, text: str, selected: str, letters: tuple[str, ...]) -> bool:
+    declared = [_parse_choice_expression(box, letters, spec.option_texts) for box in boxed_expressions(text)]
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if spec.extraction is McqExtraction.FINAL_CHOICE:
+        for line in lines:
+            if claim := _CHOICE_CLAIM.match(_EMPHASIS_MARKS.sub("", line)):
+                declared.append(_parse_choice_expression(claim.group("answer"), letters, spec.option_texts))
+    else:
+        declared.extend(letter.upper() for letter in answer_letters(text))
+    for line in reversed(lines):
+        if _ENCLOSED_LETTER.fullmatch(line) is None:
+            break
+        declared.append(_parse_choice_expression(line, letters, spec.option_texts))
+    return any(choice != selected for choice in declared)
+
+
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
     """Score an extracted option letter (``ANSWER_LINE``) or the full response for other modes."""
     validate_mcq(spec)
@@ -422,8 +427,23 @@ def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
         answer = match.group(1) if match else None
         return scored(mcq_reward(spec, answer), extracted=answer, expected=expected)
     if spec.extraction is McqExtraction.FINAL_CHOICE:
-        answer = extract_final_choice(final_text(candidate), letters, spec.option_texts)
+        text = final_text(candidate)
+        answer = extract_final_choice(text, letters, spec.option_texts)
+        if spec.require_single_answer and answer is not None and _conflicting_choices(spec, text, answer, letters):
+            return scored(0.0, reason=CONFLICTING_FINAL_ANSWERS, expected=expected)
         return scored(mcq_reward(spec, answer), extracted=answer, expected=expected)
+    if spec.require_single_answer:
+        text = final_text(candidate)
+        declared = answer_letters(text)
+        if declared:
+            candidate = declared[-1]
+        elif BOXED in text:
+            candidate = extract_final_choice(text, letters, spec.option_texts) or ""
+        else:
+            candidate = text
+        selected = candidate.strip().upper()
+        if selected in letters and _conflicting_choices(spec, text, selected, letters):
+            return scored(0.0, reason=CONFLICTING_FINAL_ANSWERS, expected=expected)
     extracted = candidate.strip().upper()
     if not extracted:
         return scored(0.0, reason="no_answer_line", expected=expected)
@@ -437,7 +457,7 @@ def grade(spec: McqSpec, tests_dir: Path, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
         return scored(0.0, reason="no_output")
-    if spec.extraction in (
+    if spec.require_single_answer or spec.extraction in (
         McqExtraction.SUPERGPQA_REFERENCE,
         McqExtraction.MEDMCQA_COT_REFERENCE,
         McqExtraction.FINAL_CHOICE,
