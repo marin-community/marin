@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from types import MappingProxyType
 
-from finestore.rl.curation import SourceUse, huggingface_dataset_root, huggingface_dataset_url
+from finestore.rl.curation import SourceUse, pinned_dataset_url
 from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionReason
 
 from marin.datakit.chat_render import render_chat_step
@@ -165,9 +165,7 @@ class ExcludedSftSource:
 
     @property
     def evidence_url(self) -> str:
-        if self.revision is None:
-            return huggingface_dataset_root(self.hf_repo)
-        return huggingface_dataset_url(self.hf_repo, self.revision)
+        return pinned_dataset_url(self.hf_repo, self.revision)
 
 
 # Registered SFT sources, each with the license its pinned card states and the
@@ -329,6 +327,17 @@ SFT_EXCLUSIONS: Mapping[str, ExcludedSftSource] = MappingProxyType(
         )
     }
 )
+
+
+SFT_TEACHER_MODELS: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+"""The generating models recorded for each SFT source, by registry source.
+
+A source whose rows are model output inherits its teachers' output terms, and a teacher
+whose license is unclear or non-permissive excludes the source at the dataset level. A
+source with no record here declares no teacher, so the license review publishes that gap
+instead of inferring one; the entry names the generating models whose licenses the
+model-license registry answers for.
+"""
 
 
 @cache

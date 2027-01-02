@@ -6,7 +6,7 @@ import shutil
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
@@ -42,10 +42,13 @@ from finestore.sft import (
     SftDecontaminationEvidence,
     SftEvalFamily,
     SftEvidenceReference,
+    SftMixingStats,
     SftPreparationReceipt,
     SftStage,
 )
+from finestore.sft_mixing import ConversationMeasurement, SftMixingMeasurements
 from finestore.store import DataStore
+from marin.datakit.sft_license import review_sft_license, unresolved_teacher_license
 from marin.datakit.sft_sources import all_sft_registrations, registered_source_pin
 from marina.applets import AppletServices, validate_query
 from marina.client import AppletQuery
@@ -59,6 +62,7 @@ from infra.marina.apps.rl_data_catalog.server.app import create_api, migrate
 from infra.marina.apps.rl_data_catalog.sft_inventory import (
     datakit_sft_inventory,
     filer_url,
+    license_blocked_sft_source,
     read_sft_receipts,
 )
 
@@ -744,6 +748,14 @@ def test_source_grade_uses_sample_fractions_and_zero_output(catalog_database, ve
         assert row["good_fraction"] == 0.99
 
 
+def sft_mixing(rows: int, conversations: int) -> SftMixingStats:
+    """A mixing summary over ``conversations`` retained single-turn conversations of 100 tokens."""
+    measurements = SftMixingMeasurements()
+    for _ in range(conversations):
+        measurements.add(ConversationMeasurement(token_length=100, supervised_tokens=50, turns=1, language_id="und"))
+    return measurements.stats(rows=rows)
+
+
 def sft_receipt(
     name: str, *, chat_rows: int = 1_000, training_rows: int = 1_000, revision: str | None = None
 ) -> SftPreparationReceipt:
@@ -790,6 +802,7 @@ def sft_receipt(
         stage_files={stage: evidence for stage in SFT_FILE_STAGES},
         training_tokens=chat_rows * 10,
         supervised_tokens=chat_rows * 5,
+        mixing_stats=sft_mixing(chat_rows, training_rows),
         training_sha256="0" * 64,
         completed_at=datetime(2026, 12, 29, tzinfo=UTC),
     )
@@ -844,6 +857,47 @@ def test_atlas_serves_admitted_and_excluded_sft_sources_beside_rl_rows(catalog_d
         assert row["independent_qc"] is None
         assert row["task_count"] is None
         assert row["assessment"]["status"] == "skipped"
+
+
+def test_a_published_sft_row_carries_the_receipt_and_review_that_admitted_it():
+    """SFT mixing and licensing read the row the registration already publishes, so the
+    projection hands back the receipt's own mixing summary and the review unchanged."""
+    receipts = sft_receipts(chat_rows=1_000, training_rows=900)
+    rows = datakit_sft_inventory(receipts)
+    admitted = [row for row in rows if row.declaration.status == "Available"]
+    assert len(admitted) == len(all_sft_registrations())
+    for row in admitted:
+        name = row.declaration.name
+        assert row.declaration.sft_registration == receipts[name]
+        review = row.declaration.sft_license_review
+        assert review is not None and review.disposition == "admit"
+        assert review.declared_license == row.declaration.sft_license
+        assert row.declaration.exclusion_claims == []
+    # The typed summary has to survive the row's JSON encoding into the declaration column.
+    payload = admitted[0].row()["declaration"]
+    assert payload["sft_registration"]["mixing_stats"]["turns_per_conversation"]["mean"] == 1.0
+    assert payload["sft_license_review"]["disposition"] == "admit"
+
+
+def test_a_registered_source_its_license_review_excludes_publishes_claims_without_a_population():
+    """A card license the policy leaves unestablished withholds the row: no population, no
+    receipt, and the review's typed claim carries its pinned evidence."""
+    registration = all_sft_registrations()["matlab-questions-answers"]
+    unestablished = replace(registration, license="other")
+    decision = review_sft_license(unestablished, teacher_models=(), teacher_licenses=unresolved_teacher_license)
+    assert not decision.admitted
+
+    row = license_blocked_sft_source(unestablished, decision)
+    assert row.declaration.status == "Excluded"
+    assert row.measured_task_count is None
+    assert row.declaration.sft_registration is None
+    assert [claim.reason for claim in row.declaration.exclusion_claims] == [ExclusionReason.LICENSE_NOT_ESTABLISHED]
+    assert row.declaration.exclusion_claims[0].evidence_url.startswith("https://huggingface.co/datasets/")
+    assert row.declaration.sft_license_review == decision.review
+    assert (row.declaration.dataset_id, row.declaration.dataset_revision) == (
+        registration.hf_repo,
+        registration.revision,
+    )
 
 
 def test_a_changed_sft_inventory_alone_selects_a_new_atlas_load(catalog_database, catalog_query, tmp_path):

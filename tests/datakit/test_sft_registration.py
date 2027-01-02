@@ -372,6 +372,19 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
         loaded.training_tokens,
         loaded.supervised_tokens,
     ) == (3, 1, 1, 1, 2, 1)
+    assert loaded.mixing_stats is not None
+    assert (loaded.mixing_stats.rows, loaded.mixing_stats.conversations) == (3, 1)
+    assert loaded.mixing_stats.turns_per_conversation.model_dump() == {"mean": 1.0, "p50": 1, "p90": 1}
+    assert loaded.mixing_stats.token_length_distribution.model_dump() == {
+        "p50": 2,
+        "p90": 2,
+        "p99": 2,
+        "share_over_32k": 0.0,
+        "share_over_65k": 0.0,
+    }
+    # The canonical chat record declares no language, so the retained conversation is undetermined.
+    assert loaded.mixing_stats.language_id_mix == {"und": 1.0}
+    assert loaded.mixing_stats.supervised_token_share == 0.5
     receipt_path = root / "receipt.json"
     assert qualify_sft_variant(plan, str(receipt_path)) == loaded
     stale = loaded.model_dump(mode="json")
