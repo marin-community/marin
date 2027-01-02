@@ -146,7 +146,7 @@ def test_writer_asset_bundle_lowers_open_and_sleep_with_standalone_reward():
 def test_non_office_family_is_outside_phase_without_guessing():
     result = _convert(app_type="vscode")
     assert isinstance(result, ImportRejection)
-    assert result.reason == "app_family_outside_phase"
+    assert result.reason == "app_family_outside_office_scope"
 
 
 def test_setup_with_missing_module_is_rejected():
