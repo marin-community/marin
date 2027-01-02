@@ -3,7 +3,6 @@
 
 import numpy as np
 import pytest
-from haliax import Axis
 
 from levanter.data.text.datasets import DatasetComponent, dataset_for_component
 from levanter.data.text.formats import SerializedChatLmDatasetFormat
@@ -23,7 +22,7 @@ def _cached_transcript_dataset(tmp_path, documents, *, pack, length, block_atten
     )
     return dataset_for_component(
         component,
-        Axis("position", length),
+        length,
         writer.result(),
         eos_id=None,
         block_cross_document_attention=block_attention,

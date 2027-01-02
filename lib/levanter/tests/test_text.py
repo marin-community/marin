@@ -55,7 +55,7 @@ def test_dont_blow_up_without_validation_set():
 
         Pos = hax.Axis("position", 10)
         # mostly just making sure this doesn't blow up
-        assert config.validation_sets(Pos) == {}
+        assert config.validation_sets(Pos.size) == {}
 
 
 @pytest.mark.parametrize("token_count", [0, 3, 8, 11])
@@ -71,8 +71,8 @@ def test_continuous_validation_retains_partial_sequences_without_changing_traini
         vocab_size=32,
     )
     Pos = hax.Axis("position", 8)
-    train = config.build_token_datasets({"tiny": cache}, Pos, split="train")["tiny"].as_sync_dataset()
-    validation = config.build_token_datasets({"tiny": cache}, Pos, split="validation")["tiny"].as_sync_dataset()
+    train = config.build_token_datasets({"tiny": cache}, Pos.size, split="train")["tiny"].as_sync_dataset()
+    validation = config.build_token_datasets({"tiny": cache}, Pos.size, split="validation")["tiny"].as_sync_dataset()
 
     assert len(train) == token_count // 8
     assert len(validation) == (token_count + 7) // 8
@@ -102,7 +102,6 @@ def test_padded_continuous_validation_preserves_weights_and_document_boundaries(
         writer.write_batch([exemplar])
     dataset = CausalLmDataset(
         PaddedTokenSeqDataset(writer.result(), 8, loss_weights_key="weights"),
-        hax.Axis("position", 8),
         eos_id=3,
         block_cross_document_attention=block_cross_document_attention,
     ).as_sync_dataset()
@@ -125,7 +124,7 @@ def test_validation_corpus_stats_count_padded_sequences(tmp_path, local_gpt2_tok
     )
 
     stats = count_corpus_sizes(config, seq_len=8)
-    validation = config.validation_sets(hax.Axis("position", 8))["tiny"].as_sync_dataset()
+    validation = config.validation_sets(8)["tiny"].as_sync_dataset()
 
     assert stats["data/stats/validation/tiny/total_seqs"] == len(validation) == (token_count + 7) // 8
     assert stats["data/stats/train/tiny/total_seqs"] == token_count // 8
@@ -136,7 +135,7 @@ async def test_padded_continuous_validation_batches_full_and_partial_sequences(t
     tokens = np.arange(11, dtype=np.int32)
     with SerialCacheWriter(str(tmp_path), {"input_ids": tokens}) as writer:
         writer.write_batch([{"input_ids": tokens}])
-    dataset = CausalLmDataset(PaddedTokenSeqDataset(writer.result(), 8), hax.Axis("position", 8))
+    dataset = CausalLmDataset(PaddedTokenSeqDataset(writer.result(), 8))
 
     tail, full, repeated_tail = await dataset.get_batch([1, 0, 1])
     batched = jax.tree.map(lambda *arrays: jnp.stack(arrays), tail, full, repeated_tail)
@@ -434,7 +433,7 @@ def test_prebuilt_cache_with_loss_weights(tmp_path):
     Pos = hax.Axis("position", 4)
     ds = dataset_for_component(
         component,
-        Pos,
+        Pos.size,
         cache,
         eos_id=None,
         block_cross_document_attention=config.block_cross_document_attention,
@@ -500,7 +499,7 @@ def test_prebuilt_cache_without_loss_weights(tmp_path):
     Pos = hax.Axis("position", 4)
     ds = dataset_for_component(
         component,
-        Pos,
+        Pos.size,
         cache,
         eos_id=None,
         block_cross_document_attention=config.block_cross_document_attention,
@@ -531,9 +530,9 @@ def test_train_mixture_preserves_component_tokens_and_weights(tmp_path):
     )
 
     Pos = hax.Axis("position", 4)
-    train_sets = config.train_sets(Pos, initial_batch_size=1, key=jax.random.PRNGKey(0))
+    train_sets = config.train_sets(Pos.size, initial_batch_size=1, key=jax.random.PRNGKey(0))
     component_example = train_sets["prebuilt"].as_sync_dataset()[0]
-    example = config.train_mixture(Pos, BatchSchedule(1), key=jax.random.PRNGKey(0)).as_sync_dataset()[0]
+    example = config.train_mixture(Pos.size, BatchSchedule(1), key=jax.random.PRNGKey(0)).as_sync_dataset()[0]
     np.testing.assert_array_equal(example.tokens, component_example.tokens)
     np.testing.assert_array_equal(example.loss_weight, component_example.loss_weight)
 
@@ -544,7 +543,7 @@ def test_dataset_for_component_rejects_lookahead_on_prebuilt_format():
     with pytest.raises(ValueError):
         dataset_for_component(
             component,
-            hax.Axis("position", 8),
+            8,
             None,  # type: ignore[arg-type]
             eos_id=None,
             block_cross_document_attention=True,
@@ -558,7 +557,7 @@ def test_dataset_for_component_rejects_preference_format():
     with pytest.raises(ValueError, match="Unknown format"):
         dataset_for_component(
             component,
-            Pos,
+            Pos.size,
             None,  # type: ignore[arg-type]
             eos_id=None,
             block_cross_document_attention=True,
@@ -789,7 +788,7 @@ def test_chat_dataset_build_and_pack(dummy_chat_data, public_marin_tokenizer_pat
 
         # now test packing
         Pos = hax.Axis("position", 100)
-        packed_ds = ChatDataset(ds, Pos, max_segments_per_example=2)
+        packed_ds = ChatDataset(ds, Pos.size, max_segments_per_example=2)
         packed_ds = packed_ds.as_sync_dataset()
 
         assert len(packed_ds) == 1
@@ -802,7 +801,7 @@ def test_chat_dataset_build_and_pack(dummy_chat_data, public_marin_tokenizer_pat
         assert_loss_weight_matches_all_assistants(ex, tokenizer)
 
         # test no packing
-        packed_ds = ChatDataset(ds, Pos, max_segments_per_example=1).as_sync_dataset()
+        packed_ds = ChatDataset(ds, Pos.size, max_segments_per_example=1).as_sync_dataset()
 
         # we supplied two conversations, so we should still have two examples
         assert len(packed_ds) == 2
@@ -861,7 +860,7 @@ def test_dataset_for_component_chat_unpacked_yields_one_padded_example_per_conve
     Pos = hax.Axis("position", 128)
     ds = dataset_for_component(
         component,
-        Pos,
+        Pos.size,
         cache,
         eos_id=None,
         block_cross_document_attention=True,
@@ -902,7 +901,7 @@ def test_dataset_for_component_text_unpacked_masks_padding(tmp_path, public_mari
     Pos = hax.Axis("position", 16)
     ds = dataset_for_component(
         component,
-        Pos,
+        Pos.size,
         cache,
         eos_id=None,
         block_cross_document_attention=True,
@@ -930,7 +929,7 @@ def test_packed_text_loss_respects_document_boundaries(tmp_path, block_cross_doc
     cache = TreeCache.load(cache_dir, exemplar={"input_ids": np.asarray([], dtype=np.int32)})
     dataset = dataset_for_component(
         component,
-        hax.Axis("position", 8),
+        8,
         cache,
         eos_id=None,
         remainder="drop",
@@ -1014,7 +1013,7 @@ def test_build_caches_rebuilds_on_unloadable_cache(tmp_path):
     Pos = hax.Axis("position", 4)
     ds = dataset_for_component(
         component,
-        Pos,
+        Pos.size,
         rebuilt,
         eos_id=None,
         block_cross_document_attention=config.block_cross_document_attention,

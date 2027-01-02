@@ -13,7 +13,7 @@ from fray.cluster import ResourceConfig
 from fray.current_client import current_client
 from fray.types import Entrypoint, JobRequest, JobTags, create_environment
 from iris.cluster.types import JobCategory
-from marin.training.levanter import resolve_training_env
+from marin.training.launch import resolve_training_env
 from marin.training.run_environment import extras_for_resources
 
 logger = logging.getLogger(__name__)

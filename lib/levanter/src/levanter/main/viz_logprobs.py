@@ -59,7 +59,7 @@ def main(config: VizLmConfig):
     EvalBatch = config.trainer.EvalBatch
     Pos = config.model.max_Pos.resize(config.max_eval_length)
 
-    validation_sets = config.data.validation_sets(Pos)
+    validation_sets = config.data.validation_sets(Pos.size)
 
     compute_axis_mapping = config.trainer.compute_axis_mapping
     parameter_axis_mapping = config.trainer.parameter_axis_mapping
