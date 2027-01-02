@@ -22,6 +22,7 @@ import numpy as np
 from haliax import NamedArray
 from haliax.jax_utils import is_jax_array_like
 from haliax.partitioning import current_thread_local_mapping, ResourceMapping
+from jax.sharding import PartitionSpec
 
 import levanter.tracker
 from levanter.compat.hf_generation_config import stop_token_ids
@@ -36,6 +37,7 @@ from levanter.inference.jit_scheduler import (
 from levanter.inference.page_table import PageBatchInfo, PageTable
 from levanter.inference.utils import INVALID, is_valid
 from levanter.inference.window_page_map import WindowPageMap
+from levanter.kernels.pallas.autotune_utils import named_sharding_of
 from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import ListCache, PageCache
 from levanter.layers.sampler import LogprobMode, Sampler
@@ -334,11 +336,14 @@ class GenState(eqx.Module):
         batch: PageBatchInfo,
         tokens: NamedArray,
         pos_ids: NamedArray,
-        sample_indices: NamedArray,
+        sample_indices: NamedArray | None,
         slot_ids: NamedArray,
         routes: _CapturedRoutes | None,
     ) -> _DecodedBatch:
-        """Update KV state and optional expert routes, returning logits for sampled rows."""
+        """Update KV state and optional expert routes, returning logits for sampled rows.
+
+        With no indices, keep all decode rows sharded for local sampling.
+        """
         window_pages = self.window_pages
         window_batch = None
         if window_pages is not None:
@@ -360,8 +365,10 @@ class GenState(eqx.Module):
             )
         else:
             logits, cache = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
+        if sample_indices is not None:
+            logits = hax.shard(logits, {})
         state = dataclasses.replace(self, cache=cache, window_pages=window_pages)
-        return _DecodedBatch(state, hax.shard(logits, {}), routes)
+        return _DecodedBatch(state, logits, routes)
 
     def clone_sequence(
         self,
@@ -492,6 +499,44 @@ def _capture_buffer(model: LmHeadModel, capacity: int) -> _CapturedRoutes:
         raise ValueError("Expert route capture requires a Snowball model")
     config = model.config
     return _CapturedRoutes.init(capacity, config.num_layers, config.num_experts_per_token, _route_dtype(model))
+
+
+def _sample_sharded_positions(
+    sampler: Sampler, logits: NamedArray, temperatures: NamedArray, top_ps: NamedArray, keys: jax.Array
+) -> tuple[NamedArray, NamedArray]:
+    sharding = named_sharding_of(logits.array)
+    if sharding is None or sharding.mesh.empty or not sharding.spec or sharding.spec[0] is None:
+        return hax.vmap(sampler, "position")(logits, temperatures, top_ps=top_ps, key=keys)
+
+    row_spec = PartitionSpec(sharding.spec[0])
+    logits_spec = PartitionSpec(sharding.spec[0], None)
+
+    def local_sample(local_logits, local_temps, local_top_ps, local_keys):
+        rows = hax.Axis("position", local_logits.shape[0])
+        tokens, scores = hax.vmap(sampler, "position")(
+            hax.named(local_logits, (rows, sampler.Vocab)),
+            hax.named(local_temps, rows),
+            top_ps=hax.named(local_top_ps, rows),
+            key=local_keys,
+        )
+        return tokens.array, scores.array
+
+    sample = jax.shard_map(
+        local_sample,
+        mesh=sharding.mesh,
+        in_specs=(logits_spec, row_spec, row_spec, row_spec),
+        out_specs=(row_spec, row_spec),
+        check_vma=False,
+    )
+    row_sharding = sharding.update(spec=row_spec)
+    tokens, scores = sample(
+        jax.reshard(logits.array, sharding.update(spec=logits_spec)),
+        jax.reshard(temperatures.array, row_sharding),
+        jax.reshard(top_ps.array, row_sharding),
+        jax.reshard(keys, row_sharding),
+    )
+    gathered = sharding.update(spec=PartitionSpec())
+    return hax.named(jax.reshard(tokens, gathered), "position"), hax.named(jax.reshard(scores, gathered), "position")
 
 
 def _prefill_kernel(
@@ -802,10 +847,18 @@ def _run_generation_loop(
 
         decode_state, binfo = decode_state.allocate_for_seq(token_slot_ids=slot_ids, token_pos_ids=pos_ids)
 
-        seq_lens = decode_state.seq_lens
-
+        # Decode rows are already in queue order, one predictor per active slot.
+        # Keep that layout through the vocabulary projection when sampling on expert shards.
         max_sample_indices = min(decode_state.page_table.max_seqs, max_tokens_per_round)
-        sample_indices = _compute_sample_indices(pos_ids, slot_ids, seq_lens, max_sample_indices)
+        sample_locally = (
+            isinstance(model, SnowballLMHeadModel)
+            and model.has_expert_sharded_kv
+            and decode_state.max_seqs > 1
+            and max_sample_indices == max_tokens_per_round
+        )
+        sample_indices = None
+        if not sample_locally:
+            sample_indices = _compute_sample_indices(pos_ids, slot_ids, decode_state.seq_lens, max_sample_indices)
 
         # Decode logits and sample new tokens
         binfo = dataclasses.replace(binfo, is_decode=True)
@@ -815,17 +868,24 @@ def _run_generation_loop(
         gen_state = decoded.state
         outputs = dataclasses.replace(outputs, routes=decoded.routes)
 
-        num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
-        new_slot_ids = slot_ids["position", sample_indices]
-        new_pos_ids = pos_ids["position", sample_indices]
+        if sample_indices is None:
+            num_new_tokens = binfo.num_new_tokens
+            new_slot_ids, new_pos_ids = slot_ids, pos_ids
+        else:
+            num_new_tokens = hax.sum(sample_indices != INVALID).scalar().astype(jnp.int32)
+            new_slot_ids = slot_ids["position", sample_indices]
+            new_pos_ids = pos_ids["position", sample_indices]
         prng_keys = decode_state.prng_keys_for(new_slot_ids, new_pos_ids)
 
         temps = decode_state.temperature["seq", new_slot_ids]
         top_ps = decode_state.top_p["seq", new_slot_ids]
 
-        new_tokens, log_probs = sampler.sample_positions(
-            decoded.logits, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
-        )
+        if sample_locally:
+            new_tokens, log_probs = _sample_sharded_positions(sampler, decoded.logits, temps, top_ps, prng_keys)
+        else:
+            new_tokens, log_probs = sampler.sample_positions(
+                decoded.logits, temps, top_ps=top_ps, num_samples=num_new_tokens, key=prng_keys
+            )
 
         # Update decode state with the freshly sampled tokens (also enqueues them)
         decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
