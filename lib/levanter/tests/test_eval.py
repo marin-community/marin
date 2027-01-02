@@ -5,6 +5,7 @@ import json
 import logging
 from types import SimpleNamespace
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -145,6 +146,60 @@ def test_tagged_evaluator_weights_packed_and_plain_examples_once(packed_first):
         for example, tag in domains:
             expected = model.compute_next_token_loss(example)
             np.testing.assert_allclose(result.tag_micro_losses[tag], expected, rtol=1e-5)
+
+
+def test_evaluators_exclude_aux_loss():
+    cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
+    Vocab = Axis("vocab", 32)
+    model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
+    model_with_aux = eqx.tree_at(lambda m: m.aux_loss, model, jnp.array(0.75, dtype=jnp.float32))
+
+    batch_size = len(jax.devices())
+    examples = [
+        LmExample.causal(jnp.mod(jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + i, Vocab.size))
+        for i in range(batch_size)
+    ]
+    labeled_examples = [
+        LabeledLmExample(
+            tokens=ex.tokens,
+            loss_labels=jnp.ones_like(ex.tokens).at[-1].set(0),
+        )
+        for ex in examples
+    ]
+    tokenizer = PassthroughTokenizer(Vocab.size)
+    label_spec = LossLabelSpec(id_to_name={0: "dont_score", 1: "assistant"})
+
+    with use_test_mesh(tensor_parallelism=1) as mesh:
+        sharding = NamedSharding(mesh, P("data"))
+        tagged = TaggedEvaluator(
+            batch_size=batch_size,
+            tagged_eval_sets=[(ListAsyncDataset(examples), ["domain"])],
+            loss_fn=lambda m, b: lm_eval_loss(m, b, mp=None),
+            tokenizer=tokenizer,
+            batch_sharding=sharding,
+        )
+        base_tagged = tagged.evaluate(model)
+        aux_tagged = tagged.evaluate(model_with_aux)
+
+        labeled = LabeledEvaluator.for_labeled_examples(
+            batch_size=batch_size,
+            eval_set=ListAsyncDataset(labeled_examples),
+            label_spec=label_spec,
+            tokenizer=tokenizer,
+            batch_sharding=sharding,
+        )
+        base_labeled = labeled.evaluate(model)
+        aux_labeled = labeled.evaluate(model_with_aux)
+
+    np.testing.assert_allclose(aux_tagged.micro_avg_loss, base_tagged.micro_avg_loss, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(aux_tagged.micro_bpb, base_tagged.micro_bpb, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(
+        aux_labeled.label_losses["assistant"], base_labeled.label_losses["assistant"], rtol=1e-6, atol=1e-6
+    )
+    assert base_labeled.label_bpb is not None and aux_labeled.label_bpb is not None
+    np.testing.assert_allclose(
+        aux_labeled.label_bpb["assistant"], base_labeled.label_bpb["assistant"], rtol=1e-6, atol=1e-6
+    )
 
 
 def test_tagged_evaluator_accepts_grug_loss_protocol():

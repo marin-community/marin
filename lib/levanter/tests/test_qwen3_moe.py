@@ -14,8 +14,9 @@ from transformers import Qwen3MoeConfig as HfQwen3MoeConfig
 import haliax as hax
 from haliax.state_dict import from_torch_compatible_state_dict, to_torch_compatible_state_dict
 
-from levanter.layers.attention import AttentionMask
 from levanter.data.text.examples import LmExample
+from levanter.eval import lm_eval_loss
+from levanter.layers.attention import AttentionMask
 from levanter.models.qwen3_moe import Qwen3MoeConfig, Qwen3MoeLMHeadModel, Qwen3MoeSparseMoeBlock
 from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.tree_utils import inference_mode
@@ -296,6 +297,33 @@ def test_qwen3_moe_router_aux_loss_added_to_next_token_loss():
     # The aux loss is a positive term added on top of the (weight-identical) cross-entropy.
     assert aux > 0
     np.testing.assert_allclose(loss_aux - loss_no_aux, aux, rtol=1e-5, atol=1e-6)
+
+
+def test_qwen3_moe_eval_loss_excludes_router_aux_loss():
+    Batch = hax.Axis("batch", 2)
+    Vocab = hax.Axis("vocab", 64)
+    base = _tiny_moe_config(dense_router_gradient=False)
+    Pos = base.max_Pos
+    input_ids = hax.random.randint(random.PRNGKey(1), (Batch, Pos), 0, Vocab.size)
+    example = LmExample(tokens=input_ids.array, loss_weight=jnp.ones(input_ids.array.shape, dtype=jnp.float32))
+
+    with use_test_mesh():
+        model_aux = Qwen3MoeLMHeadModel.init(
+            Vocab, dataclasses.replace(base, router_aux_loss_coef=0.5), key=random.PRNGKey(0)
+        )
+        model_no_aux = Qwen3MoeLMHeadModel.init(
+            Vocab, dataclasses.replace(base, router_aux_loss_coef=None), key=random.PRNGKey(0)
+        )
+
+        @eqx.filter_jit
+        def eval_losses(model, ex):
+            return lm_eval_loss(model, ex, mp=None).losses
+
+        eval_aux = eval_losses(model_aux, example)
+        eval_no_aux = eval_losses(model_no_aux, example)
+
+    np.testing.assert_allclose(np.asarray(eval_aux), np.asarray(eval_no_aux), rtol=1e-5, atol=1e-6)
+    assert jnp.all(eval_aux[:, -1] == 0)
 
 
 @skip_if_no_torch

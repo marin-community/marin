@@ -520,7 +520,12 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
+        include_aux_loss: bool | None = None,
     ):
+        if include_aux_loss is True and reduction is None:
+            raise ValueError(
+                "include_aux_loss=True requires a reduction; scalar auxiliary losses cannot be added to per-position losses"
+            )
         spec = P(self._batch_partition, None) if example.tokens.ndim == 2 else P(None)
         tokens = reshard(example.tokens, spec)
         weights = reshard(example.loss_weight, spec)
@@ -556,6 +561,7 @@ class NativeLlamaLmHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Nativ
                 logsumexp_weight=logsumexp_weight,
                 loss_dtype=loss_dtype,
                 logit_soft_cap=logit_soft_cap,
+                include_aux_loss=include_aux_loss,
             )
 
     def resize_vocab(self, new_size: int, key: Optional[PRNGKeyArray] = None) -> "NativeLlamaLmHeadModel":
