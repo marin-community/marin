@@ -345,29 +345,23 @@ class GenState(eqx.Module):
         With no indices, keep all decode rows sharded for local sampling.
         """
         window_pages = self.window_pages
-        window_batch = None
-        if window_pages is not None:
-            window_pages, window_batch = window_pages.remap(decode_state.sequences, batch)
-
         if routes is not None:
-            if not isinstance(model, SnowballLMHeadModel):
-                raise ValueError("Expert route capture requires a Snowball model")
-            result = model.decode_with_routes(
-                tokens, self.cache, batch, pos_ids, sample_indices=sample_indices, window_batch=window_batch
-            )
-            logits, cache = result.logits, result.cache
-            assert result.routes is not None
-            routes = routes.append(result.routes, slot_ids, pos_ids, batch.num_new_tokens)
-        elif window_batch is not None:
             assert isinstance(model, SnowballLMHeadModel)
-            logits, cache = model.decode(
+            model = dataclasses.replace(model, return_routed_experts=True)
+
+        if window_pages is None:
+            decoded = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
+        else:
+            assert isinstance(model, SnowballLMHeadModel)
+            window_pages, window_batch = window_pages.remap(decode_state.sequences, batch)
+            decoded = model.decode(
                 tokens, self.cache, batch, pos_ids, logit_positions=sample_indices, window_batch=window_batch
             )
-        else:
-            logits, cache = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
-        if sample_indices is not None:
-            logits = hax.shard(logits, {})
-        state = dataclasses.replace(self, cache=cache, window_pages=window_pages)
+        if routes is not None:
+            assert decoded.routed_experts is not None
+            routes = routes.append(decoded.routed_experts.expert_ids, slot_ids, pos_ids, batch.num_new_tokens)
+        state = dataclasses.replace(self, cache=decoded.cache, window_pages=window_pages)
+        logits = decoded.logits if sample_indices is None else hax.shard(decoded.logits, {})
         return _DecodedBatch(state, logits, routes)
 
     def clone_sequence(
@@ -1344,7 +1338,10 @@ class InferenceEngine:
     def generate(
         self, requests: Sequence[Request], step_callback=None, *, capture_routes: bool = False
     ) -> GenerationResult:
-        """Generate each request and return choices in input order."""
+        """Generate each request and return choices in input order.
+
+        Set capture_routes for this call to include Snowball expert IDs for learner replay.
+        """
         results: dict[int, GenerationResult] = {}
         self.generate_continuously(
             requests,

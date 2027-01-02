@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
+from levanter.inference.paged_decode import PagedDecodeOutput
 from levanter.layers.kv_cache import KvPageCache
 
 
@@ -28,7 +29,7 @@ class _FixedTokenModel(eqx.Module):
     def decode(self, input_ids, kv_cache, batch_info, pos_ids, *, logit_positions=None):
         logits = hax.nn.one_hot(self.token_id, self.Vocab, dtype=jnp.float32)
         rows = input_ids if logit_positions is None else logit_positions
-        return logits.broadcast_axis(rows.resolve_axis("position")), kv_cache
+        return PagedDecodeOutput(logits.broadcast_axis(rows.resolve_axis("position")), kv_cache)
 
 
 @pytest.fixture(scope="module")

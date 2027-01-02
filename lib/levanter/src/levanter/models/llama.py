@@ -20,6 +20,7 @@ from haliax.state_dict import ModuleWithStateDictSerialization
 from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, HFCompatConfig
 from levanter.compat.hf_config import hf_config_from_kwargs, hf_rope_config
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
+from levanter.inference.paged_decode import PagedDecodeOutput
 from levanter.layers.normalization import LayerNormConfigBase, RmsNormConfig
 from levanter.layers.attention import Attention, AttentionBackend, AttentionConfig, AttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache
@@ -627,7 +628,7 @@ class LlamaLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[LlamaConfig
         *,
         logit_positions: NamedArray | None = None,
         key=None,
-    ) -> tuple[NamedArray, ListCache[KvPageCache]]:
+    ) -> PagedDecodeOutput[ListCache[KvPageCache]]:
         """Run one decode / pre-fill step with an existing paged-KV *state*.
 
         Parameters
@@ -636,7 +637,7 @@ class LlamaLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[LlamaConfig
             Token IDs for the positions being decoded **this call**.
         kv_cache : ListCache[KvPageCache]
             Current paged-KV cache (one per layer). Obtain the initial value via
-            ``self.initial_cache`` and update with the returned *new_state* each step.
+            ``self.initial_cache`` and pass the returned ``cache`` into the next step.
         pos_ids : NamedArray
             Absolute position IDs matching *input_ids* (negative IDs can mark padding as
             in the lower-level API).
@@ -647,10 +648,8 @@ class LlamaLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[LlamaConfig
 
         Returns
         -------
-        logits : NamedArray
-            Logits in the requested row order, with ``Vocab`` as the final axis.
-        new_state : ListCache[KvPageCache]
-            Updated cache to pass into the next decode call.
+        PagedDecodeOutput
+            Logits in the requested row order and the updated cache for all input rows.
         """
 
         # Embed the incoming token IDs
@@ -669,4 +668,4 @@ class LlamaLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[LlamaConfig
         else:
             logits = self.embeddings.unembed(x)
 
-        return logits, new_state
+        return PagedDecodeOutput(logits, new_state)

@@ -69,6 +69,17 @@ Set a maximum fused query width to enable fused writes. The new positions
 must form a contiguous suffix in private writable pages for each sequence.
 The separate write path uses the scheduler's explicit destinations.
 
+### Snowball expert replay
+
+Set `capture_routes=True` on a call to `InferenceEngine.generate` or
+`generate_continuously` to record expert IDs for learner replay. Each choice
+has one entry in `GenerationResult.expert_routes` covering the prompt and
+generated tokens. The validity mask marks positions that ran through the
+model. The last sampled token has no forward pass yet.
+
+Capture defaults to off on each call. With capture off, `expert_routes` is
+`None`.
+
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
