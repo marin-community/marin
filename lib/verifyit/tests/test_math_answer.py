@@ -990,20 +990,66 @@ def test_math_trailing_sentence_punctuation(expected, math_type, text, reward):
 
 
 @pytest.mark.parametrize(
-    "reply, reward",
+    "expected, reply, reward",
     [
-        (r"Either \boxed{0} or \boxed{1/2}.", 0.0),
-        (r"Either \boxed{1/2} or \boxed{0}.", 0.0),
-        (r"\boxed{1/2}, equivalently \boxed{\frac{1}{2}}.", 1.0),
-        (r"\boxed{1/2}", 1.0),
-        (r"\boxed{0, 1/2}", 0.0),
-        (r"\boxed{} or \boxed{1/2}", 0.0),
+        ("1/2", r"Either \boxed{0} or \boxed{1/2}.", 0.0),
+        ("1/2", r"Either \boxed{1/2} or \boxed{0}.", 0.0),
+        ("1/2", r"\boxed{1/2}, equivalently \boxed{\frac{1}{2}}.", 1.0),
+        ("1/2", r"\boxed{1/2}", 1.0),
+        ("1/2", r"\boxed{0, 1/2}", 0.0),
+        ("1/2", r"\boxed{} or \boxed{1/2}", 0.0),
+        ("160", "So the result is\n$$160$$", 1.0),
+        ("160", "Answer: 159\nSo the result is\n$$160$$", 0.0),
+        ("160", "$$160$$", 1.0),
+        ("160", "Thus\n$$\n160\n$$", 1.0),
+        ("160", "Therefore\n\\[\n160\n\\]", 1.0),
+        ("160", "Collecting terms gives\n$$x^2-x=x(x-1)$$\nTherefore\n$$160$$", 1.0),
+        ("160", "Squaring gives $$y^2=25600$$ Therefore $$\\boxed{160}$$", 1.0),
+        ("160", r"\[x^2-x=x(x-1)\] Thus \[160\]", 1.0),
+        ("160", "Working gives $$4N=640$$ Hence $$N=160$$", 1.0),
+        ("160", "So the result is\n$$160$$\nIn other words,\n$$160$$", 1.0),
+        ("160", "Thus $$0$$ Therefore $$160$$", 0.0),
+        ("160", "$$160$$ Hence $$0$$", 0.0),
+        ("160", "$$N=0$$ Hence $$N=160$$", 0.0),
+        ("160", "Final answer:\n$$4N=0$$\nTherefore\n$$160$$", 0.0),
+        ("160", "So the result is\n$$160$$\n\nHence\n$$160$$", 1.0),
+        ("160", "So the result is\n$$160$$\nHence\n$$160.0$$", 1.0),
+        ("160", "So the result is\n$$159$$\nHence\n$$160.0$$", 0.0),
+        ("(4^m-1)^2", r"\boxed{16^m-2\cdot 4^m+1}", 1.0),
+        ("(4^m-1)^2", r"16^m-2\cdot 4^m+1", 1.0),
+        ("(4^m-1)^2", r"4^{2m}-2\cdot 4^m+1", 1.0),
+        ("(4^m-1)^2", r"4^{2m}-2\cdot 4^m+2", 0.0),
+        (r"100^\circ", "100°", 1.0),
+        (r"100^\circ", "Therefore\n100°", 1.0),
+        (r"100^\circ", "∠ADB = 100°", 1.0),
+        ("160", "160.0\n$$160$$", 1.0),
+        ("160", "159\n$$160$$", 0.0),
+        ("160", "$$159$$\n$$160$$", 0.0),
+        pytest.param("1.50", "$1.50$", 1.0, id="inline-decimal-1.50"),
+        pytest.param("98.0", "The answer is $98.0$.", 1.0, id="inline-decimal-98.0"),
+        ("1/2", "Therefore\n\\[\n\\frac{1}{2}\n\\]", 1.0),
+        (r"(4^m-1)^2", "Therefore\n$$\n(4^m-1)^2\n$$", 1.0),
+        ("1/2", r"\boxed{x = \frac{1}{2}}", 1.0),
+        (r"\frac{22-\pi^2}{18}", r"\boxed{\frac{|M_{+-}|}{|M_{++}|}=\frac{22-\pi^2}{18}}", 1.0),
+        (r"\frac{22-\pi^2}{18}", r"\[\frac{|M_{+-}|}{|M_{++}|}=\frac{22-\pi^2}{18}\]", 1.0),
+        ("1/2", r"\[0\]" "\n" r"\[\frac{1}{2}\]", 0.0),
+        ("1/2", r"\[\frac{1}{2}\]" "\n" r"\[0\]", 0.0),
+        ("1/2", r"\[0\] or \[\frac{1}{2}\]", 0.0),
+        ("1/2", r"\[\frac{1}{2}\] or", 0.0),
+        ("1/2", r"\[12+1\]. Thus the normalized value is" "\n" r"\[\frac{1}{2}\]", 1.0),
     ],
 )
-def test_strict_math_boxes_match_through_the_public_grader(tmp_path, reply, reward):
-    spec = MathSpec("1/2", reject_conflicting_boxes=True)
+def test_strict_final_math_claims_through_the_public_grader(tmp_path, expected, reply, reward):
+    spec = MathSpec(expected, reject_conflicting_boxes=True)
     _answer(tmp_path, reply)
     config = tmp_path / "verifier.toml"
     config.write_text(render_spec(spec))
     assert run(config, tmp_path).reward == reward
     assert grade_candidate(spec, reply, {}).reward == reward
+
+
+def test_final_math_answer_exposes_the_expression_in_a_displayed_equation():
+    spec = MathSpec("1/2", reject_conflicting_boxes=True)
+    text = r"\[x = \frac{1}{2}\]"
+    assert grade_math.final_math_answer(spec, text) == r"\frac{1}{2}"
+    assert grade_math.grade_math_text_candidate(spec, text).reward == 1

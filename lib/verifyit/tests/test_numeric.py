@@ -187,3 +187,26 @@ def test_numeric_sech_scale_rejects_nonpositive_or_nonfinite(tmp_path, bad_scale
     spec = NumericSpec("1.0", tolerance_abs=0.0, tolerance_rel=0.0, sech_scale=bad_scale)
     _answer(tmp_path, "1.0")
     assert dispatch(spec, tmp_path, tmp_path).status == Status.INVALID_TASK
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        (r"\boxed{150} \boxed{144.504}", 0),
+        (r"\boxed{144.504} \boxed{150}", 0),
+        (r"\boxed{150}" + "\n\n" + r"\boxed{144.504}", 0),
+        ("Answer: 150\nAnswer: 144.504", 0),
+        ("Answer: 150. Answer: 144.504", 0),
+        (r"Answer: 150. Answer: \boxed{144.504}", 0),
+        ("150.000\n144.504", 0),
+        ("144.504\n150.000", 0),
+        (r"\boxed{144.504}" + "\n\n" + r"\boxed{144.5040}", 1),
+        ("Answer: 144.504\nAnswer: 144.5040", 1),
+        ("An early estimate was 150.\nThe angle is 144.504 degrees.", 1),
+    ],
+)
+def test_strict_numeric_file_and_candidate_require_agreeing_claims(tmp_path, reply, reward):
+    spec = NumericSpec("144.504", 0.0005, 0.0, require_single_answer=True)
+    _answer(tmp_path, reply)
+    assert dispatch(spec, tmp_path, tmp_path).reward == reward
+    assert grade_candidate(spec, reply, {}).reward == reward

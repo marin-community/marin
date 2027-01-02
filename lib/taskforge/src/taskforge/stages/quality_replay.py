@@ -128,8 +128,7 @@ CONCISE_CORRECT = "concise_correct"
 
 def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEFAULT) -> tuple[GraderProbe, ...]:
     spec = verifyit_spec(task.grader) if isinstance(task.grader, VerifyitGrader) else None
-    math = isinstance(spec, MathSpec)
-    if not uses_script(task) and not math and profile is not QualityProfile.PHYSICS:
+    if not uses_script(task) and not isinstance(spec, MathSpec) and profile is not QualityProfile.PHYSICS:
         return ()
     try:
         reply = canonical_reply(task)
@@ -147,6 +146,11 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
         wrong = "1" if scalar.strip() == "0" else "0"
         first_box = rf"\boxed{{{scalar}}}"
         second_box = rf"\boxed{{{wrong}}}"
+        reverse_expectation = (
+            ProbeExpectation.FULL
+            if isinstance(spec, MathSpec) and not spec.reject_conflicting_boxes
+            else ProbeExpectation.ZERO
+        )
         probes.extend(
             (
                 GraderProbe("hedge_plain", formatted(task, f"The answer is {scalar} or {wrong}.")),
@@ -154,7 +158,7 @@ def contract_probes(task: TaskSpec, profile: QualityProfile = QualityProfile.DEF
                 GraderProbe(
                     "hedge_boxed_reverse",
                     f"Either {second_box} or {first_box}.",
-                    ProbeExpectation.ZERO,
+                    reverse_expectation,
                 ),
             )
         )

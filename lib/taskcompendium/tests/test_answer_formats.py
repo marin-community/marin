@@ -8,6 +8,9 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     FunctionCall,
+    MathSpec,
+    McqExtraction,
+    McqSpec,
     NumericSpec,
     PredictedActionSpec,
     StructuredExactSpec,
@@ -505,3 +508,47 @@ def test_continuation_after_ejection_cannot_use_gradeable_empty_answer(specifica
     )
     result = grade_answer(task, attempt)
     assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("spec", "right", "wrong"),
+    [
+        (MathSpec("12", reject_conflicting_boxes=True), "12", "0"),
+        (NumericSpec("12", 0.0, 0.0, require_single_answer=True), "12", "0"),
+        (McqSpec("C", require_single_answer=True), "C", "A"),
+        (McqSpec("C", extraction=McqExtraction.FINAL_CHOICE, require_single_answer=True), "C", "A"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("render", "separator"),
+    [
+        (r"\boxed{{{value}}}", " "),
+        (r"\boxed{{{value}}}", "\n"),
+        ("Answer: {value}", "\n"),
+    ],
+)
+def test_boxed_format_replays_complete_reply_for_strict_verifyit(specification, spec, right, wrong, render, separator):
+    task = _revised(specification, answer_format=Boxed(), grader=verifyit_package(spec).grader)
+    correct = render.format(value=right)
+    incorrect = render.format(value=wrong)
+    for reply in (correct + separator + incorrect, incorrect + separator + correct):
+        assert grade_answer(task, _attempt(task, _reply(reply))).reward == 0.0
+    assert grade_answer(task, _attempt(task, _reply(correct))).reward == 1.0
+    if render.startswith(r"\boxed"):
+        assert grade_answer(task, _attempt(task, _reply(correct + separator + correct))).reward == 1.0
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        ("150.000\n144.504", 0.0),
+        ("144.504\n150.000", 0.0),
+        ("144.504\n144.5040", 1.0),
+        ("144.504", 1.0),
+    ],
+)
+def test_strict_numeric_reply_replays_conflicting_bare_lines(specification, reply: str, reward: float) -> None:
+    grader = verifyit_package(NumericSpec("144.504", 0.0005, 0.0, require_single_answer=True)).grader
+    task = _revised(specification, grader=grader)
+
+    assert grade_answer(task, _attempt(task, _reply(reply))).reward == reward

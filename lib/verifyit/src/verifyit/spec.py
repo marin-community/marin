@@ -168,6 +168,7 @@ class McqSpec:
     # instead of a guess; the task chooses the share.
     abstention: str | None = field(default=None, kw_only=True)
     abstention_reward: float = field(default=0.0, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,7 @@ class MathSpec:
     allow_additive_constant: bool = False
     positive_symbols: tuple[str, ...] = field(default=(), kw_only=True)
     reject_conflicting_boxes: bool = field(default=False, kw_only=True)
+    """Require agreement across boxes and other explicit final math claims."""
 
 
 SECH_ZERO_ERROR = 40.0
@@ -194,6 +196,7 @@ class NumericSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     sech_scale: float | None = field(default=None, kw_only=True)
+    require_single_answer: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)

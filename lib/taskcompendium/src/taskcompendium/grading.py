@@ -21,6 +21,8 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
+    MathSpec,
+    McqSpec,
     NumericSpec,
     PredictedActionSpec,
     ReasoningMarkupSpec,
@@ -102,8 +104,15 @@ def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
     Raises ``SubmissionFailure`` when the attempt carries no valid submission.
     """
     if task.answer_type in CONVERSATION_ANSWERS:
+        answer_format = task.answer_format
+        if isinstance(visible_format(answer_format), Boxed) and isinstance(task.grader, VerifyitGrader):
+            verifier = verifyit_spec(task.grader)
+            if (isinstance(verifier, MathSpec) and verifier.reject_conflicting_boxes) or (
+                isinstance(verifier, NumericSpec | McqSpec) and verifier.require_single_answer
+            ):
+                answer_format = PlainText()
         submission = extract_submission(
-            task.answer_format, attempt, answer_type=task.answer_type, context_length=len(task.context.events)
+            answer_format, attempt, answer_type=task.answer_type, context_length=len(task.context.events)
         )
         if is_ejection(submission) and not any(tool.name == EJECT_CALL_NAME for tool in task.final_tools):
             raise SubmissionFailure("Ejection was not advertised for this task")
