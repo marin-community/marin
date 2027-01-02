@@ -407,6 +407,53 @@ def test_changed_helper_module_forces_full_scope(tmp_path: Path) -> None:
     assert result.direct_tests == {}
 
 
+def test_control_plane_tracks_transitive_iris_imports(tmp_path: Path) -> None:
+    service = "lib/iris/src/iris/cluster/platforms/k8s/service.py"
+    policy = "infra/control-plane/tests/test_control_plane.py"
+    write(tmp_path, service)
+    write(tmp_path, "infra/control-plane/iris_hub.py", "import iris.cluster.platforms.k8s.service\n")
+    write(tmp_path, policy, "from iris_hub import IrisHubStack\n")
+
+    assert select_matrix([service], tmp_path) == [matrix_leg("iac", [policy])]
+
+
+def test_hub_yaml_selects_both_config_readers(tmp_path: Path) -> None:
+    hub = "lib/iris/tests/cluster/backends/test_config.py"
+    policy = "infra/control-plane/tests/test_control_plane.py"
+    write(tmp_path, hub)
+    write(tmp_path, policy)
+
+    for select in (select_changed_tests, select_local_tests):
+        matrix = select(["lib/iris/config/marin.yaml"], tmp_path).matrix
+        assert hub in leg_paths(matrix, "iris")
+        assert leg_paths(matrix, "iac") == [policy]
+        stack = select(["infra/control-plane/Pulumi.cw-us-east-02a.yaml"], tmp_path).matrix
+        assert leg_paths(stack, "iac") == [policy]
+        assert scopes_in(stack) == {"iac"}
+
+
+def test_spoke_yaml_selects_cluster_and_provisioning_tests(tmp_path: Path) -> None:
+    pods = "lib/iris/tests/cluster/backends/k8s/test_coreweave.py"
+    pools = "infra/pulumi/tests/test_nodepools.py"
+    policy = "infra/control-plane/tests/test_control_plane.py"
+    for test in (pods, pools, policy):
+        write(tmp_path, test)
+
+    east = select_matrix(["lib/iris/config/cw-us-east-02a.yaml"], tmp_path)
+    assert leg_paths(east, "iris") == [pods]
+    assert set(leg_paths(east, "iac")) == {pools, policy}
+    reno = select_matrix(["lib/iris/config/cw-rno2a.yaml"], tmp_path)
+    assert leg_paths(reno, "iac") == [pools]
+
+
+def test_new_iris_cluster_selects_forwarding_check_without_selecting_docs(tmp_path: Path) -> None:
+    forwarding = "lib/iris/tests/cluster/controller/test_observability_rows.py"
+    write(tmp_path, forwarding)
+    matrix = select_matrix(["lib/iris/config/cw-new.yaml"], tmp_path)
+    assert leg_paths(matrix, "iris") == [forwarding]
+    assert not select_matrix(["lib/iris/config/README.md"], tmp_path)
+
+
 @pytest.mark.parametrize(
     "path", [".github/workflows/ops-codehealth-refinement.yaml", ".github/actions/launch-loom-run/action.yaml"]
 )
@@ -415,6 +462,12 @@ def test_loom_workflow_change_runs_the_iac_suite(tmp_path: Path, path: str) -> N
     write(tmp_path, "infra/pulumi/tests/test_stack.py", "def test_stack():\n    assert True\n")
 
     assert scopes_in(select_matrix([path], tmp_path)) == {"iac"}
+
+
+def test_native_llama_script_change_selects_levanter(tmp_path: Path) -> None:
+    write(tmp_path, "lib/levanter/tests/test_native_llama_core.py", "def test_forward(): pass\n")
+    matrix = select_matrix(["lib/levanter/scripts/check_native_llama.py"], tmp_path)
+    assert scopes_in(matrix) == {"levanter"}
 
 
 def test_every_github_file_read_by_loom_tests_selects_the_iac_suite() -> None:
@@ -639,6 +692,22 @@ def test_verifier_change_selects_library_and_dependent_marin_tests(tmp_path: Pat
     assert leg_paths(matrix, "marin") == ["tests/test_verifier.py"]
     verifier_leg = next(leg for leg in matrix if leg.package == "marin-verifyit")
     assert verifier_leg.extras == "--extra all"
+
+
+def test_verifier_source_change_selects_the_grader_interpreter_sweep(tmp_path: Path) -> None:
+    # The sweep imports every verifyit module at run time; no import edge reaches it from a grading mode.
+    write(tmp_path, "lib/verifyit/src/verifyit/__init__.py")
+    write(tmp_path, "lib/verifyit/src/verifyit/modes/__init__.py")
+    write(tmp_path, "lib/verifyit/src/verifyit/modes/ifeval.py", "PATTERN = 'x'\n")
+    write(tmp_path, "lib/verifyit/tests/test_grader_interpreters.py", "import verifyit\n\ndef test_sweep(): ...\n")
+    write(tmp_path, "lib/verifyit/tests/test_grade.py", "import verifyit.modes.ifeval\n\ndef test_grade(): ...\n")
+
+    matrix = select_matrix(["lib/verifyit/src/verifyit/modes/ifeval.py"], tmp_path)
+
+    assert leg_paths(matrix, "verifyit") == [
+        "lib/verifyit/tests/test_grade.py",
+        "lib/verifyit/tests/test_grader_interpreters.py",
+    ]
 
 
 @pytest.mark.parametrize("run_all_tests", [False, True])

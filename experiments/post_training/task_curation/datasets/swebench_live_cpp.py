@@ -1,0 +1,461 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""SWE-bench-Live MultiLang C++ repository repairs, graded by each repository's own tests.
+
+Every row of ``SWE-bench-Live/MultiLang``'s ``cpp`` split names one Docker image built at its
+``base_commit``, a hidden test patch, the repository's rebuild and test commands, a Python parser
+for that repository's test log, and the ``FAIL_TO_PASS``/``PASS_TO_PASS`` ids that decide
+resolution. The declaration keeps the contributor cohort of 121 instance ids minus the eight
+repositories whose licenses are copyleft or source-available; a row outside that cohort, or inside a
+banned repository, is rejected with its reason instead of being dropped silently.
+
+Grading follows SWE-bench-Live's own evaluator: apply the hidden test patch, apply the submitted
+patch, rebuild, run the row's test command, print the log, and resolve every declared id from the
+row's own parser. The submitted patch is the agent's workspace diff, collected from the agent's
+machine and applied in a fresh grading machine, so a build tree the agent left behind cannot stand
+in for its changes. The grader scores with an exit code, which makes a patch that does not apply and
+a build that does not compile score zero rather than an infrastructure error; only a machine that
+never starts or a grader that never runs is an infrastructure failure.
+
+Each row's dependencies are installed and each repository is built once during setup, before the
+network is cut: the images ship a prebuilt tree, so the graded rebuild is incremental, and the apt,
+pip, npm and submodule steps of a row's rebuild command keep the network they need without letting
+the graded command reach it.
+"""
+
+import json
+import re
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from finestore.rl.curation import source_identifier
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
+from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import TaskResource
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from taskcompendium.convert.answers import source_defect, unsupported
+from taskcompendium.importers.harbor.images import resolve_image_digest
+from taskcompendium.models import (
+    AnswerType,
+    ArtifactKind,
+    ConversationInput,
+    EnvironmentRequirements,
+    ExitCodeReward,
+    GraderMachine,
+    PlainText,
+    ResourceGroups,
+    ScriptGrader,
+    TaskSpec,
+    TextMessage,
+    VerifierArtifact,
+    VerifierCommand,
+)
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, WorkspaceFiles
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
+
+from experiments.post_training.task_curation.datasets.harbor_cohorts import REGISTRY_HOSTS
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+
+REPO = "SWE-bench-Live/MultiLang"
+REVISION = "dd79647e74fd1db6297b636edbed3a528bf0ef05"
+SPLIT = "cpp"
+SPLIT_FILES = ("data/cpp-*.parquet",)
+VERSION = "2026.12.30.9"
+README_SHA256 = "d26b8f48f43064fd1058033ffacec1e803e3d5e1dec8ad6c74268f13a975f9e8"
+"""The pinned dataset card, whose front matter declares ``license: mit``."""
+
+HERE = Path(__file__).resolve().parent
+COHORT_FILE = HERE / "swebench_live_cpp_cohort.json"
+GRADE_SCRIPT = HERE / "swebench_live_cpp_grade.py"
+EVAL_SCRIPT = HERE / "swebench_live_cpp_eval.sh"
+
+WORKDIR = "/testbed"
+BASE_REF = "refs/taskcompendium/base"
+PREEXISTING_UNTRACKED = "/tmp/taskcompendium/preexisting-untracked.txt"
+"""The paths the image and its warm build leave untracked, so a submission is not their diff."""
+SUBMISSION_PATH = "/tmp/submission/model.patch"
+"""Where a supplied submission (the golden control's gold patch) lands."""
+COLLECTED_PATH = "/tmp/submission/collected.patch"
+"""Where the collector writes the agent's workspace diff, so it never overwrites a supplied one."""
+TEST_PATCH = "test_patch.diff"
+GOLD_PATCH = "solution/gold.patch"
+CONTROL_MEMORY_MB = 8192
+CONTROL_STORAGE_MB = 10240
+"""The largest sandbox one Daytona account allows is 4 CPUs, 8 GiB of memory and 10 GiB of disk, and
+these C++ builds do not fit the smaller default tier."""
+
+COHORT_CPUS = 4
+BUILD_JOBS = 2
+"""Concurrent compile jobs a row's rebuild may run: the largest sandbox holds 8 GiB, and a C++ test
+translation unit of these projects reaches gigabytes, so the row's own 4-8 job request is capped."""
+RESOURCE_BUDGET_BYTES = 8_000_000
+"""The tail patch reaches 6.2 MB (``duckdb__duckdb-24150`` ships a binary diff), so the default 1 MB
+budget would defer four rows before their golden control ran."""
+
+GRADER_TIMEOUT = 9000.0
+"""One graded command may build and test a repository for up to 150 minutes, the source's own limit."""
+
+REPORT_LIST_LIMIT = 20
+"""How many ids of each verdict list the grader prints; the full verdict stays in the exit code."""
+
+COHORT_DOCUMENT = json.loads(COHORT_FILE.read_text(encoding="utf-8"))
+COHORT = frozenset(COHORT_DOCUMENT["instance_ids"])
+"""The 121 ``cpp`` instance ids the contributor offered."""
+
+BANNED_REPOS: Mapping[str, str] = MappingProxyType(COHORT_DOCUMENT["banned_repositories"])
+"""The eight repositories excluded before conversion, each with the license that excludes it."""
+
+BANNED_INSTANCES = frozenset(COHORT_DOCUMENT["banned_instance_ids"])
+"""The 22 cohort rows those repositories own, so a ban is one edit in one file."""
+
+RETAINED = COHORT - BANNED_INSTANCES
+"""The 99 rows that reach conversion."""
+
+if len(COHORT) != 121 or len(BANNED_INSTANCES) != 22 or len(RETAINED) != 99:
+    raise ValueError(f"{COHORT_FILE.name} does not hold 121 cohort ids, 22 banned ids and 99 retained ids")
+if not BANNED_INSTANCES < COHORT:
+    raise ValueError(f"{COHORT_FILE.name} bans an id outside its own cohort")
+
+
+def _string_list(value: Any, field: str) -> tuple[str, ...]:
+    decoded = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(decoded, list) or not all(isinstance(item, str) for item in decoded):
+        raise ValueError(f"{field} is not a list of strings")
+    return tuple(decoded)
+
+
+def _command(value: Any, field: str) -> str:
+    """One shell line for a row's command list, which the row runs as one command upstream."""
+    return " ; ".join(part.strip() for part in _string_list(value, field) if part.strip())
+
+
+def _bounded_parallelism(command: str) -> str:
+    """Bound a rebuild command's job count, whether it names one or leaves it to the machine.
+
+    Every other argument is left untouched. An unnumbered ``--parallel`` builds at the machine's CPU
+    count, and four concurrent translation units of these projects do not fit the sandbox.
+    """
+    command = re.sub(
+        r"--parallel(\s+)(\d+)",
+        lambda match: f"--parallel {min(int(match.group(2)), BUILD_JOBS)}",
+        command,
+    )
+    return re.sub(r"--parallel(?!\s*\d)(\s|$)", lambda match: f"--parallel {BUILD_JOBS}{match.group(1)}", command)
+
+
+def _pinned_environment(image: str, setup_commands: tuple[str, ...]) -> EnvironmentRequirements:
+    return EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=image,
+        capabilities=("shell", "filesystem", "git_repository"),
+        working_directory=WORKDIR,
+        network=NetworkPolicy.ALLOW,
+        offline_after_setup=True,
+        setup_commands=setup_commands,
+        cpus=COHORT_CPUS,
+        memory_mb=CONTROL_MEMORY_MB,
+        storage_mb=CONTROL_STORAGE_MB,
+    )
+
+
+def _setup_commands(rebuild: str) -> tuple[str, ...]:
+    """Prepare the image once with the network on, then leave the tracked tree at its base commit.
+
+    The rebuild runs here rather than only at grade time because a row's command may install
+    packages or fetch submodules, which the graded command cannot do offline. The images ship a
+    prebuilt tree, so this replay is incremental and the graded rebuild recompiles only changes.
+    """
+    commands = [
+        f"cd {WORKDIR}",
+        f"git config --global --add safe.directory {WORKDIR}",
+        # The graded step needs an interpreter; a failure here is reported by the grader, not ignored.
+        "command -v python3 >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq python3) "
+        ">/tmp/python-install.log 2>&1 || true",
+    ]
+    if rebuild:
+        # A warm build that cannot finish leaves the graded rebuild to decide, never a half-prepared
+        # tree; the images ship a prebuilt tree, so a failing replay is the exception.
+        commands.append(f"bash -c {shlex.quote(rebuild)} || true")
+    commands.extend(
+        (
+            f"git -C {WORKDIR} reset --hard HEAD",
+            f"mkdir -p {Path(PREEXISTING_UNTRACKED).parent}",
+            f"git -C {WORKDIR} ls-files --others --exclude-standard > {PREEXISTING_UNTRACKED}",
+            f"git -C {WORKDIR} update-ref {BASE_REF} HEAD",
+        )
+    )
+    return tuple(commands)
+
+
+def _eval_script(rebuild: str, test: str, print_log: str) -> str:
+    template = EVAL_SCRIPT.read_text(encoding="utf-8")
+    for marker, value in (
+        ("@@REBUILD@@", rebuild),
+        ("@@TEST@@", test),
+        ("@@PRINT@@", print_log),
+        ("@@BUILD_JOBS@@", str(BUILD_JOBS)),
+    ):
+        template = template.replace(marker, value)
+    return template
+
+
+def _verifier_files(
+    row: Mapping[str, Any],
+    *,
+    fail_to_pass: tuple[str, ...],
+    pass_to_pass: tuple[str, ...],
+    rebuild: str,
+    test: str,
+    print_log: str,
+) -> tuple[TaskResource, ...]:
+    return (
+        inline_resource("evaluate.sh", _eval_script(rebuild, test, print_log).encode()),
+        inline_resource("grade.py", GRADE_SCRIPT.read_bytes()),
+        inline_resource("log_parser.py", str(row["log_parser"]).encode()),
+        inline_resource(TEST_PATCH, str(row["test_patch"]).encode()),
+        inline_resource(
+            "config.json",
+            json.dumps(
+                {"FAIL_TO_PASS": list(fail_to_pass), "PASS_TO_PASS": list(pass_to_pass)}, sort_keys=True
+            ).encode(),
+        ),
+    )
+
+
+def _oracle_files(patch: str) -> tuple[TaskResource, ...]:
+    return (inline_resource(GOLD_PATCH, patch.encode()),)
+
+
+def _pinned_image(reference: str) -> str:
+    """Pin the row's image to the manifest digest the registry serves now."""
+    if "@sha256:" in reference:
+        return reference
+    return f"{reference}@{resolve_image_digest(reference)}"
+
+
+@dataclass(frozen=True)
+class RowFields:
+    """The row fields one task is built from, after validation."""
+
+    image: str
+    base_commit: str
+    problem_statement: str
+    test_patch: str
+    gold_patch: str
+    log_parser: str
+    rebuild: str
+    test: str
+    print_log: str
+    fail_to_pass: tuple[str, ...]
+    pass_to_pass: tuple[str, ...]
+
+
+class _RowDefect(Exception):
+    """A row that cannot become a task, with the defect the receipt records."""
+
+
+def _row_fields(data: Mapping[str, Any]) -> RowFields:
+    """The validated row fields; a row that cannot be graded raises :class:`_RowDefect`."""
+    try:
+        base_commit = str(data["base_commit"])
+        if len(base_commit) != 40 or any(character not in "0123456789abcdef" for character in base_commit):
+            raise ValueError(f"base_commit is not a 40-character commit: {base_commit!r}")
+        fields = RowFields(
+            image=str(data["docker_image"]),
+            base_commit=base_commit,
+            problem_statement=str(data["problem_statement"]),
+            test_patch=str(data["test_patch"]),
+            gold_patch=str(data["patch"]),
+            log_parser=str(data["log_parser"]),
+            rebuild=_bounded_parallelism(_command(data.get("rebuild_cmds") or [], "rebuild_cmds")),
+            test=_command(data["test_cmds"], "test_cmds"),
+            print_log=_command(data["print_cmds"], "print_cmds"),
+            fail_to_pass=_string_list(data["FAIL_TO_PASS"], "FAIL_TO_PASS"),
+            pass_to_pass=_string_list(data["PASS_TO_PASS"], "PASS_TO_PASS"),
+        )
+    except (KeyError, ValueError) as error:
+        raise _RowDefect(str(error)) from error
+    if not fields.test_patch.strip():
+        raise _RowDefect("the row carries an empty test patch")
+    if not fields.fail_to_pass:
+        raise _RowDefect("the row declares no FAIL_TO_PASS id")
+    if "def parser(" not in fields.log_parser:
+        raise _RowDefect("the row's log parser does not define parser(log)")
+    if not fields.image:
+        raise _RowDefect("the row names no docker image")
+    return fields
+
+
+def golden_control(task: TaskSpec) -> WorkspaceFiles:
+    """The row's own gold patch, submitted where an agent's collected workspace patch lands."""
+    patch = next(resource for resource in task.resources.oracle if resource.path == GOLD_PATCH)
+    return WorkspaceFiles({SUBMISSION_PATH: resource_bytes(patch)})
+
+
+def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    data: Mapping[str, Any] = row.data
+    instance_id = str(data.get("instance_id") or "")
+    repo = str(data.get("repo") or "")
+    if instance_id not in COHORT:
+        return unsupported("outside_declared_cohort", f"{instance_id} is not one of the 121 contributor ids")
+    if repo in BANNED_REPOS:
+        return unsupported("license_banned_repo", f"{repo}: {BANNED_REPOS[repo]}")
+    if instance_id not in RETAINED:
+        return unsupported("outside_retained_cohort", f"{instance_id} is not one of the 99 retained ids")
+    try:
+        fields = _row_fields(data)
+    except _RowDefect as defect:
+        return source_defect("malformed_swebench_live_row", f"{instance_id}: {defect}")
+
+    image = _pinned_image(fields.image)
+    environment = _pinned_environment(image, _setup_commands(fields.rebuild))
+    return TaskSpec(
+        # The row's own instance id keeps the task's identity stable across re-conversions; the
+        # pipeline's row id is the position in the pinned file.
+        id=instance_id,
+        source=row.source,
+        context=ConversationInput(events=(TextMessage(role="user", content=fields.problem_statement),)),
+        environment_requirements=environment,
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        output_paths=(SUBMISSION_PATH,),
+        grader=_grader(environment),
+        resources=ResourceGroups(
+            oracle=_oracle_files(fields.gold_patch),
+            verifier=_verifier_files(
+                data,
+                fail_to_pass=fields.fail_to_pass,
+                pass_to_pass=fields.pass_to_pass,
+                rebuild=fields.rebuild,
+                test=fields.test,
+                print_log=fields.print_log,
+            ),
+        ),
+        tags=("agentic", "multi-turn", "swe", "swe-repo", "language:cpp"),
+        labels={
+            "instance_id": instance_id,
+            "repo": repo,
+            "base_commit": fields.base_commit,
+            "docker_image": image,
+            "fail_to_pass": str(len(fields.fail_to_pass)),
+            "pass_to_pass": str(len(fields.pass_to_pass)),
+        },
+    )
+
+
+COLLECT_PATCH = (
+    "set -e\n"
+    'mkdir -p "$(dirname "$1")"\n'
+    "git add -u\n"
+    f"if [ -s {PREEXISTING_UNTRACKED} ]; then\n"
+    f"  new=$(git ls-files --others --exclude-standard | grep -vxF -f {PREEXISTING_UNTRACKED} || true)\n"
+    "else\n"
+    "  new=$(git ls-files --others --exclude-standard)\n"
+    "fi\n"
+    'if [ -n "$new" ]; then printf "%s\\n" "$new" | git add --pathspec-from-file=-; fi\n'
+    'git diff --cached --binary "$2" > "$1"\n'
+)
+"""Collect tracked changes plus the files the agent created, never the image's own untracked output."""
+
+
+def _grader(environment: EnvironmentRequirements) -> ScriptGrader:
+    """Grade a collected workspace patch in a fresh machine from the row's own image.
+
+    The collect step runs on the agent's machine and writes the same file the oracle writes, so both
+    submissions reach the grader as one patch.
+    """
+    return ScriptGrader(
+        placement=GraderMachine(
+            environment=environment,
+            collect=(
+                VerifierCommand(
+                    argv=("bash", "-c", COLLECT_PATCH, "collect-patch", COLLECTED_PATH, BASE_REF),
+                    cwd=WORKDIR,
+                ),
+            ),
+            artifacts=(VerifierArtifact(source=COLLECTED_PATH, target=COLLECTED_PATH, kind=ArtifactKind.FILE),),
+        ),
+        argv=("bash", "/tests/evaluate.sh", SUBMISSION_PATH),
+        cwd=WORKDIR,
+        answer_path=None,
+        reward=ExitCodeReward(),
+        timeout=GRADER_TIMEOUT,
+    )
+
+
+def license_receipt() -> LicenseReceipt:
+    """The pinned dataset card's MIT data license."""
+    return LicenseReceipt(
+        source_id=SOURCE_ID,
+        dataset_id=REPO,
+        revision=REVISION,
+        resolved_at="2026-12-30T15:00:00+00:00",
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            LicenseEvidence(
+                url=f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}/README.md",
+                kind="readme_license",
+                sha256=README_SHA256,
+                license_ids=["mit"],
+                quoted_lines=["license: mit"],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+
+
+SOURCE_ID = source_identifier(SourceOrigin.SWE_BENCH_LIVE, REPO, SPLIT, None)
+
+
+def sources() -> list[RlDataSource[CurationRecipe]]:
+    return [
+        RlDataSource(
+            pipeline=process_rows,
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                origin=SourceOrigin.SWE_BENCH_LIVE,
+                upstream_dataset=REPO,
+                upstream_name="SWE-bench-Live MultiLang",
+                subset=SPLIT,
+                variant=None,
+                upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
+                build_path="Pinned C++ repository repairs graded by each repository's own test command",
+                family="swe-repo",
+                tags=("agentic", "multi-turn", "language:cpp", "license:mit", "swe"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=license_receipt(),
+                daytona_snapshot_count=None,
+                daytona_count_basis=(
+                    "one distinct digest-pinned sweb.eval image per retained row; the count is measured "
+                    "on the conversion ledger rather than taken from the upstream image name list"
+                ),
+                notes=(
+                    f"The {len(RETAINED)} retained cpp rows of {REPO} at the {REVISION} pin, each a repository "
+                    "repair in its own SWE-bench image at base_commit. A row is graded by applying the hidden "
+                    "test patch, applying the collected workspace patch, rebuilding, running the row's test "
+                    "command and resolving its FAIL_TO_PASS/PASS_TO_PASS ids with the row's own log parser. "
+                    f"{len(BANNED_REPOS)} repositories are excluded for copyleft or source-available licenses "
+                    f"({', '.join(sorted(BANNED_REPOS))}), and rows outside the contributor cohort are "
+                    "rejected unsupported."
+                ),
+            ),
+            config=CurationRecipe(
+                name="swebench-live-multilang-cpp",
+                source=HfSource(REPO, REVISION, SPLIT_FILES, SourceFormat.PARQUET),
+                convert=convert,
+                version=VERSION,
+                intended_use=IntendedUse.TRAIN,
+                controls=Controls(golden=golden_control, memory_mb=CONTROL_MEMORY_MB, storage_mb=CONTROL_STORAGE_MB),
+                resource_budget_bytes=RESOURCE_BUDGET_BYTES,
+                web_hosts=REGISTRY_HOSTS,
+            ),
+        )
+    ]

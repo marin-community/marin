@@ -11,6 +11,7 @@ import dataclasses
 import math
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import Any, Literal, NamedTuple
 
 import equinox as eqx
@@ -18,19 +19,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from einops import rearrange
-from haliax import Axis
-from haliax.jax_utils import named_call, tree_checkpoint_name
 from jax import core, random
 from jax.sharding import NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
-from levanter.layers.stacked import ArrayStacked
+from levanter.layers.stacked import ArrayStacked, tree_checkpoint_name
+from levanter.utils.profiling import named_call
+from levanter.utils.types import NamedAxis
 
 try:
     from jax.shard_map import shard_map
 except ModuleNotFoundError:
     from jax.experimental.shard_map import shard_map
 from jaxtyping import Array, Bool, Float, Int, Integer, PRNGKeyArray
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
 from levanter.grug._moe.common import (
     _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
     _zero_dropped_assignments,
@@ -75,7 +75,7 @@ from levanter.grug.sharding import unshard
 from levanter.kernels.triton.short_conv import short_conv
 from levanter.tracker.histogram import Histogram, SummaryStats
 from levanter.utils.activation import ActivationFunctionEnum
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 from transformers import PretrainedConfig as HfConfig
 
 _GATED_NORM_RANK = 128
@@ -440,7 +440,9 @@ class GrugModelConfig:
         validate_moe_implementation(self.moe_implementation)
 
     @property
-    def Embed(self) -> Axis:
+    def Embed(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("embed", self.hidden_dim)
 
     @property
@@ -463,14 +465,16 @@ class GrugModelConfig:
             return self.num_kv_heads
         return max(self.local_kv_heads, self.global_kv_heads)
 
-    def build(self, Vocab: Axis, *, key: PRNGKeyArray) -> "Transformer":
+    def build(self, Vocab: NamedAxis, *, key: PRNGKeyArray) -> "Transformer":
         cfg = self if Vocab.size == self.vocab_size else dataclasses.replace(self, vocab_size=Vocab.size)
         return Transformer.init(cfg, key=key)
 
     def hf_checkpoint_converter(
         self,
         ref_checkpoint: str | None = None,
-    ) -> HfLmCheckpointConverter["GrugModelConfig"]:  # type: ignore[type-var]
+    ):
+        from levanter.compat.hf_checkpoints import HfLmCheckpointConverter  # noqa: PLC0415 - optional HF export
+
         return HfLmCheckpointConverter(
             self.__class__,
             reference_checkpoint=ref_checkpoint,
@@ -1380,6 +1384,51 @@ def _long_layer_schedule(num_layers: int, global_every: int) -> jax.Array:
     return (((layer_indices + 1) % global_every) == 0) | (layer_indices == num_layers - 1)
 
 
+@jax.custom_vjp
+def _with_gradient_to(target: jax.Array, value: jax.Array) -> jax.Array:
+    """Return ``value`` and send its gradient to ``target``, whose value is never read."""
+    return value
+
+
+def _with_gradient_to_fwd(target: jax.Array, value: jax.Array) -> tuple[jax.Array, None]:
+    return value, None
+
+
+def _with_gradient_to_bwd(_: None, grad: jax.Array) -> tuple[jax.Array, None]:
+    return grad, None
+
+
+_with_gradient_to.defvjp(_with_gradient_to_fwd, _with_gradient_to_bwd)
+
+
+def _cast_layer(compute_layer: Block, layer: Block) -> Block:
+    """Cast ``layer`` to the dtypes of ``compute_layer`` (None keeps a weight) and send the gradients to it."""
+
+    def cast(compute_weight: jax.Array | None, weight: jax.Array) -> jax.Array:
+        if compute_weight is None:
+            return weight
+        # Without the stop_gradient the scan would also stack a zero gradient for `weight`. The barrier keeps the
+        # rounding of the weights that the layer widens again (the RMSNorm weights and the router bias): XLA's GPU
+        # compiler removes an f32 -> bf16 -> f32 round trip when excess precision is allowed, as it is by default.
+        value = jax.lax.optimization_barrier(jax.lax.stop_gradient(weight).astype(compute_weight.dtype))
+        return _with_gradient_to(compute_weight, value)
+
+    return jax.tree.map(cast, compute_layer, layer, is_leaf=lambda x: x is None)
+
+
+def _cast_and_run_layer(
+    compute_layer: Block,
+    layer: Block,
+    x: Float[Array, "B S D"],
+    mask: AttentionMask,
+    disable_rope: jax.Array,
+    is_global: jax.Array,
+    global_query_scale: Float[Array, "B S"] | None,
+    replay: _LayerReplay | None,
+) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
+    return _cast_layer(compute_layer, layer)(x, mask, disable_rope, is_global, global_query_scale, replay)
+
+
 class Transformer(eqx.Module):
     token_embed: jax.Array
     embed_norm: RMSNorm
@@ -1392,12 +1441,12 @@ class Transformer(eqx.Module):
 
     @staticmethod
     def init(
-        cfg_or_vocab: GrugModelConfig | Axis,
+        cfg_or_vocab: GrugModelConfig | NamedAxis,
         config: GrugModelConfig | None = None,
         *,
         key: PRNGKeyArray,
     ) -> "Transformer":
-        if isinstance(cfg_or_vocab, Axis):
+        if not isinstance(cfg_or_vocab, GrugModelConfig):
             if config is None:
                 raise ValueError("config must be provided when initializing with a Vocab axis")
             cfg = (
@@ -1430,7 +1479,9 @@ class Transformer(eqx.Module):
         )
 
     @property
-    def Vocab(self) -> Axis:
+    def Vocab(self) -> NamedAxis:
+        from haliax import Axis  # noqa: PLC0415 - optional named model interface
+
         return Axis("vocab", self.config.vocab_size)
 
     @named_call
@@ -1515,16 +1566,25 @@ class Transformer(eqx.Module):
         valid = reshard(valid, bounds_spec)
         global_query_scale = _global_query_scale(cfg, long_lower_bounds, valid)
 
+        # The train step leaves the layer stacks in the param dtype, and each layer is cast inside its checkpoint, so
+        # no compute-dtype copy of every layer is held. `compute_layers`, a cast of the stacks whose values are never
+        # read, takes the layers' gradients, so the backward stacks them in the compute dtype, as for a model cast
+        # whole. It is None for weights already in the compute dtype.
+        layers = self.stacked_blocks.stacked
+        compute_layers = jax.tree.map(
+            lambda w: w.astype(hidden.dtype) if eqx.is_inexact_array(w) and w.dtype != hidden.dtype else None, layers
+        )
+
         def _scan_layers(
             carry_hidden: Float[Array, "B S D"],
-            scan_inputs: tuple[Block, jax.Array, jax.Array | None],
+            scan_inputs: tuple[Block, Block, jax.Array, jax.Array | None],
         ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-            layer, layer_use_long_mask, experts = scan_inputs
+            layer, compute_layer, layer_use_long_mask, experts = scan_inputs
             use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
             layer_mask = long_mask.for_layer(
                 long_lower_bounds, short_lower_bounds, valid, window=cfg.sliding_window, use_global=use_long
             )
-            return eqx.filter_checkpoint(layer, policy=remat_policy)(
+            return eqx.filter_checkpoint(partial(_cast_and_run_layer, compute_layer, layer), policy=remat_policy)(
                 carry_hidden,
                 layer_mask,
                 use_long,
@@ -1534,7 +1594,7 @@ class Transformer(eqx.Module):
             )
 
         hidden, stacked_router_stats = jax.lax.scan(
-            _scan_layers, hidden, xs=(self.stacked_blocks.stacked, mask_schedule, layer_experts)
+            _scan_layers, hidden, xs=(layers, compute_layers, mask_schedule, layer_experts)
         )
         # One cross-device reduction for the whole stack of layers, instead of one inside every
         # scan iteration. See `moe_routing_stats_local`.

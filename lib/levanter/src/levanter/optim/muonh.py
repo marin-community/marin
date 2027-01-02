@@ -12,14 +12,14 @@ from optax import tree_utils as otu
 import haliax
 
 from levanter.optim.config import OptimizerConfig
+from levanter.optim.muon import CoefficientType
 from levanter.optim.util import (
-    CoefficientType,
     label_linear_like_module,
     map_flattened_linear_layers,
     norm_preserving_update,
     zeropower_via_newtonschulz5,
 )
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.utils.tree_utils import leaf_key_paths
 from levanter.optim.adamh import scale_by_adamh
 
 

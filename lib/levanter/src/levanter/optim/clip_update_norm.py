@@ -3,12 +3,48 @@
 
 from dataclasses import dataclass
 
+import equinox as eqx
 import jax
 import optax
 from jax import numpy as jnp
 from jax.tree_util import register_dataclass
 
 import levanter.tracker
+from levanter.layers.stacked import LayerStack
+
+
+def scan_aware_clip_by_block_rms(threshold: float) -> optax.GradientTransformation:
+    """Clip each parameter update independently, including each layer of a scanned stack."""
+
+    def clip_leaf(value):
+        if isinstance(value, LayerStack):
+            return eqx.tree_at(lambda stack: stack.stacked, value, value.vmap_via(clip_tree)())
+        rms = jnp.sqrt(jnp.mean(jnp.square(value)))
+        return value / jnp.maximum(1.0, rms / threshold)
+
+    def clip_tree(tree):
+        return jax.tree.map(clip_leaf, tree, is_leaf=lambda leaf: isinstance(leaf, LayerStack))
+
+    def update_fn(updates, state, params=None):
+        return clip_tree(updates), state
+
+    return optax.GradientTransformation(optax.init_empty_state, update_fn)
+
+
+def log_norm_passthrough(desc: str) -> optax.GradientTransformation:
+    """
+    Creates a gradient transformation that logs the L2 norm of the updates
+    and returns the updates unchanged.
+    """
+
+    def init_fn(params):
+        return None
+
+    def update_fn(updates, state, params, **extra_args):
+        levanter.tracker.jit_log({desc: optax.tree_utils.tree_l2_norm(updates)})
+        return updates, None
+
+    return optax.GradientTransformationExtraArgs(init_fn, update_fn)
 
 
 @register_dataclass

@@ -7,8 +7,8 @@ import jax
 import jax.numpy as jnp
 import optax
 from levanter.optim.config import OptimizerConfig
-from levanter.optim.util import CoefficientType
-from levanter.utils.jax_utils import leaf_key_paths
+from levanter.optim.muon import CoefficientType
+from levanter.utils.tree_utils import leaf_key_paths
 
 from experiments.grug.moe_hero_fsdp.adamh import scale_by_adamh
 from experiments.grug.moe_hero_fsdp.grugmuon_hero import _grug_scale_with_muon_hero

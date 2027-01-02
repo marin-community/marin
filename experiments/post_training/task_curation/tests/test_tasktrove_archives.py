@@ -15,7 +15,8 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, RawRow
 from verifyit.grade import Status
 from verifyit.modes import grade_pytest
-from verifyit.spec import PytestSpec
+from verifyit.modes.grade_stdio import grade_stdio_candidate
+from verifyit.spec import PytestSpec, StdioSpec
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import INSTRUCTION, SOLVE_SH
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.code_contests import convert_code_contests
@@ -82,6 +83,19 @@ def test_converter_failures_become_typed_rejections(convert, files, kind, reason
     assert rejection.detail
 
 
+def test_python_archive_rejects_hidden_test_that_fails_to_compile():
+    files = {
+        "tests/test_solution.py": (
+            b"import solution\n\nfrom __future__ import annotations\n\n\n"
+            b"def test_add():\n    assert solution.add(2, 3) == 5\n"
+        ),
+    }
+    rejection = archive_conversion(archive_data(files), convert_python)
+    assert isinstance(rejection, ImportRejection)
+    assert (rejection.kind, rejection.reason) == (ImportFailureKind.UNSUPPORTED, "unsupported_variant")
+    assert "not valid Python" in rejection.detail
+
+
 def test_archive_solution_files_are_the_oracle_when_the_converter_supplies_none():
     files = {
         "tests/test_data.json": json.dumps({"inputs": ["10 20\n"], "outputs": ["30\n"]}).encode(),
@@ -93,10 +107,18 @@ def test_archive_solution_files_are_the_oracle_when_the_converter_supplies_none(
     assert converted.solution_files == {SOLVE_SH: ARCHIVE_ORACLE, "solution/solution.py": SUM_SOLUTION}
 
 
+def taco_cases(count: int) -> dict[str, bytes]:
+    """``count`` hidden sum cases in taco's ``tests/inputs`` / ``tests/outputs`` layout."""
+    files = {}
+    for n in range(count):
+        files[f"tests/inputs/input_{n}.txt"] = f"{n} {10 * n}\n".encode()
+        files[f"tests/outputs/output_{n}.txt"] = f"{11 * n}\n".encode()
+    return files
+
+
 def test_converter_oracle_replaces_the_archive_oracle():
     files = {
-        "tests/inputs/input_0.txt": b"10 20\n",
-        "tests/outputs/output_0.txt": b"30\n",
+        **taco_cases(5),
         SOLVE_SH: b"#!/bin/bash\nexit 1\n",
         "solution/solution.py": SUM_SOLUTION,
     }
@@ -114,6 +136,8 @@ def test_converter_oracle_replaces_the_archive_oracle():
         ("app.practical", "/app/practical.py"),
         ("calculator", "calculator.py"),
         ("app.calculator", "calculator.py"),
+        ("core", "app/core.py"),
+        ("app.core", "app/core.py"),
     ],
 )
 def test_python_archive_missing_public_module_scores_zero_then_implementation_passes(tmp_path, module, location):
@@ -210,3 +234,59 @@ def test_a_conversion_lowers_the_archive_environment():
     # The fixture installs nothing; a recipe's RUN steps become setup commands, covered
     # by the lowering tests in test_environment_fidelity.
     assert requirements.setup_commands == ()
+
+
+@pytest.mark.parametrize(
+    "prompt, count, kind, reason",
+    [
+        (SUM_PROMPT, 4, ImportFailureKind.SOURCE_DEFECT, "too_few_cases"),
+        (
+            SUM_PROMPT + b" If there are several answers, print any of them.",
+            5,
+            ImportFailureKind.UNSUPPORTED,
+            "multi_answer",
+        ),
+        (
+            SUM_PROMPT + b"\n\n**Input:**\n```\n1 10\n```\n\n**Output:**\n```\n12\n```\n",
+            5,
+            ImportFailureKind.SOURCE_DEFECT,
+            "sample_mismatch",
+        ),
+    ],
+)
+def test_taco_classifies_unsupported_answers_and_defective_cases(prompt, count, kind, reason):
+    files = {INSTRUCTION: prompt, **taco_cases(count), "solution/solution.py": SUM_SOLUTION}
+
+    rejection = archive_conversion(archive_data(files), convert_taco)
+
+    assert isinstance(rejection, ImportRejection)
+    assert (rejection.kind, rejection.reason) == (kind, reason)
+
+
+def test_taco_with_five_hidden_cases_and_a_matching_example_converts():
+    prompt = SUM_PROMPT + b"\n\n**Input:**\n```\n1 10\n```\n\n**Output:**\n```\n11\n```\n"
+    files = {INSTRUCTION: prompt, **taco_cases(5), "solution/solution.py": SUM_SOLUTION}
+
+    assert isinstance(archive_conversion(archive_data(files), convert_taco), ConvertedTask)
+
+
+@pytest.mark.parametrize(
+    "clause,limit",
+    [
+        ("The result may include a precision error of up to 0.00001.", 1e-5),
+        ("The output should be a real number with an error margin of 0.00001 or less.", 1e-5),
+        ("The output should be accurate to within an error margin of 0.00001.", 1e-5),
+        ("Print decimal fractions with an error less than 0.000001.", 1e-6),
+    ],
+)
+def test_taco_prompt_tolerance_applies_to_samples_and_submissions(clause, limit):
+    prompt = f"Print the sum. {clause}\n```\nInput\n0 0\nOutput\n-0.000000\n```"
+    files = {INSTRUCTION: prompt.encode(), **taco_cases(5), "solution/solution.py": SUM_SOLUTION}
+
+    task = archive_conversion(archive_data(files), convert_taco)
+
+    assert isinstance(task, ConvertedTask)
+    assert isinstance(task.spec, StdioSpec)
+    assert grade_stdio_candidate(task.spec, "0.000000", "-0.000000").reward == 1.0
+    assert grade_stdio_candidate(task.spec, str(limit / 2), "0").reward == 1.0
+    assert grade_stdio_candidate(task.spec, str(limit * 2), "0").reward == 0.0

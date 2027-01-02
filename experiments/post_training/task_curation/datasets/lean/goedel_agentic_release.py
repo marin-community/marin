@@ -5,11 +5,10 @@
 
 Constructs deduplicated compiler-interactive ``/work/Main.lean`` workspace tasks from
 ``PrincetonPLI/Goedel-Prover-V3-train`` (``iter1`` + ``iter2`` at the pinned revision)
-using ``convert_goedel_prover_v3_agentic`` (which applies the eval-overlap filter and
-the Goedel QC repair/exclusion registry). Runs golden + four negative controls
-(``sorry``, ``changed_statement``, ``axiom``, ``empty``) in real sandboxes on a seeded
-sample, then publishes a private ``open-athena`` release with authenticated read-back
-verification and an S3 receipt.
+using ``convert_goedel_prover_v3_agentic`` (whole-file ``Main.lean`` reads, subject to the
+eval-overlap filter). Runs golden + four negative controls (``sorry``, ``changed_statement``,
+``axiom``, ``empty``) in real sandboxes on a seeded sample, then publishes a private
+``open-athena`` release with authenticated read-back verification and an S3 receipt.
 """
 
 import asyncio
@@ -55,11 +54,6 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
     convert_goedel_prover_v3_agentic,
     extract_golden_main_lean,
 )
-from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair import (
-    EXCLUSIONS,
-    REPAIRS,
-    legacy_row_id,
-)
 from experiments.post_training.task_curation.datasets.lean.lean_grade import LEAN_VERSION, Contract
 from experiments.post_training.task_curation.datasets.lean.proofs import LEAN_GRADER_MEMORY_MB
 from experiments.post_training.task_curation.datasets.lean.workspace import (
@@ -73,8 +67,8 @@ from experiments.post_training.task_curation.datasets.lean.workspace import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RELEASE_REPO = "open-athena/goedel-prover-v3-train-iter12-agentic-20261219-v1"
-DEFAULT_S3_ROOT = "s3://marin-us-east-02a/marin/users/benfeuer/goedel-agentic-rl-20261219-v1"
+DEFAULT_RELEASE_REPO = "open-athena/goedel-prover-v3-train-iter12-agentic-20270102-v1"
+DEFAULT_S3_ROOT = "s3://marin-us-east-02a/marin/users/benfeuer/goedel-agentic-rl-20270102-v1"
 IMPORTER_REVISION = "1"
 PARQUET_COLUMNS = [
     "key",
@@ -140,15 +134,13 @@ def _download_and_extract_goldens() -> tuple[dict[str, list[dict[str, Any]]], di
 
 def _convert_cohort_rows(
     iteration_rows: dict[str, list[dict[str, Any]]], golden_by_key: dict[str, str]
-) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int], list[str], list[str]]:
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
     """Convert deduplicated segment-0 rows via ``convert_goedel_prover_v3_agentic``."""
     context = ConversionContext({}, None)
     seen_keys: set[str] = set()
     records: list[dict[str, Any]] = []
     golden_by_task_id: dict[str, str] = {}
     rejections: dict[str, int] = {}
-    repaired_ids: list[str] = []
-    excluded_ids: list[str] = []
 
     for iteration in ITERATIONS:
         for idx, data in enumerate(iteration_rows[iteration]):
@@ -168,15 +160,10 @@ def _convert_cohort_rows(
                 ),
                 data=data,
             )
-            registry_id = legacy_row_id(raw_row)
             converted = convert_goedel_prover_v3_agentic(raw_row, context)
             if isinstance(converted, ImportRejection):
                 rejections[converted.reason] = rejections.get(converted.reason, 0) + 1
-                if registry_id is not None and registry_id in EXCLUSIONS:
-                    excluded_ids.append(registry_id)
                 continue
-            if registry_id is not None and registry_id in REPAIRS:
-                repaired_ids.append(registry_id)
             seen_keys.add(key)
             task_json = converted.model_dump_json()
             records.append(
@@ -190,16 +177,14 @@ def _convert_cohort_rows(
             )
             if key in golden_by_key:
                 golden_by_task_id[task_id] = golden_by_key[key]
-    return records, golden_by_task_id, rejections, repaired_ids, excluded_ids
+    return records, golden_by_task_id, rejections
 
 
 def build_cohort(output_dir: Path) -> dict[str, Any]:
     """Build deduplicated agentic Goedel-Prover-V3 tasks and extract golden proofs."""
     output_dir.mkdir(parents=True, exist_ok=True)
     iteration_rows, golden_by_key = _download_and_extract_goldens()
-    records, golden_by_task_id, rejections, repaired_ids, excluded_ids = _convert_cohort_rows(
-        iteration_rows, golden_by_key
-    )
+    records, golden_by_task_id, rejections = _convert_cohort_rows(iteration_rows, golden_by_key)
     tasks_path = output_dir / "tasks.parquet"
     pq.write_table(pa.Table.from_pylist(records), tasks_path)
     (output_dir / "golden_proofs.json").write_text(json.dumps(golden_by_task_id, indent=2, sort_keys=True) + "\n")
@@ -217,8 +202,6 @@ def build_cohort(output_dir: Path) -> dict[str, Any]:
         },
         "total_tasks": len(records),
         "tasks_with_golden_proof": len(golden_by_task_id),
-        "repaired_ids": sorted(repaired_ids),
-        "excluded_ids": sorted(excluded_ids),
         "rejections": dict(sorted(rejections.items())),
         "tasks_parquet_sha256": _file_sha256(tasks_path),
     }
@@ -461,7 +444,7 @@ multi-turn `lean -j1 Main.lean` feedback, kernel-replay grading via `lean_worksp
 ## Build Summary
 
 - Total tasks: `{manifest['total_tasks']}` (deduplicated across `iter1` and `iter2`;
-  eval overlap and unrepairable references excluded)
+  statements frozen from whole-file `Main.lean` reads; eval overlap excluded)
 - Lean toolchain / grader image: Lean v{manifest['lean_version']} + Mathlib (`{manifest['grader_image']}`)
 - Machine shape: `{manifest['machine_shape']}` (1 Daytona snapshot shared by agent and grader)
 - `tasks.parquet` SHA-256: `{manifest['tasks_parquet_sha256']}`

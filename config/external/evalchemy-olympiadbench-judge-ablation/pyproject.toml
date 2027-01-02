@@ -5,7 +5,7 @@ requires-python = "==3.12.*"
 dependencies = ["evalchemy"]
 
 [tool.uv]
-constraint-dependencies = ["nltk>=3.10.4"]
+constraint-dependencies = ["nltk>=3.10.4", "pyarrow>=26.0.1"]
 package = false
 exclude-dependencies = ["litellm"]
 
