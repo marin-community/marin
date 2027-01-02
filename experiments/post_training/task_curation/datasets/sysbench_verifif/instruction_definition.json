@@ -1,0 +1,158 @@
+{
+ "stylistic:tone_formality": {
+  "instruction_label": "stylistic:tone_formality",
+  "instruction_name": "Formal Tone",
+  "definition": "The overall tone of the response must match the specified tone level.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:emotional_tone": {
+  "instruction_label": "stylistic:emotional_tone",
+  "instruction_name": "Emotional Tone",
+  "definition": "The response must express the specified emotion type consistently throughout.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:politeness": {
+  "instruction_label": "stylistic:politeness",
+  "instruction_name": "Politeness Level",
+  "definition": "Determines the overall politeness of the response.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:literary_style": {
+  "instruction_label": "stylistic:literary_style",
+  "instruction_name": "Literary Style",
+  "definition": "Defines the overall writing style.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:sentence_tone_consistency": {
+  "instruction_label": "stylistic:sentence_tone_consistency",
+  "instruction_name": "Sentence Tone Consistency",
+  "definition": "Ensures each sentence maintains the same tone throughout. A mixed tone (e.g., [partly formal, partly informal] or [partly positive or partly negative]) within one response is considered a violation.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:voice": {
+  "instruction_label": "stylistic:voice",
+  "instruction_name": "Passive or Active Voice",
+  "definition": "The response must primarily use the selected grammatical voice.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:figurative_language": {
+  "instruction_label": "stylistic:figurative_language",
+  "instruction_name": "Figurative Language Presence",
+  "definition": "Requires inclusion/restriction of use of a specific figure type (simile, metaphor, personification, hyperbole, idiom) instances based on the relation. The figure type count must satisfy the given relation to num_occurrences.",
+  "instruction_type": "relational_with_subinstruction"
+ },
+ "stylistic:emotive_adjectives": {
+  "instruction_label": "stylistic:emotive_adjectives",
+  "instruction_name": "Use of Emotive Adjectives",
+  "definition": "The response must include or restrict the number of emotionally expressive adjectives (e.g., beautiful, horrifying, delightful). The count must satisfy the given relation to num_adjectives.",
+  "instruction_type": "relational_without_subinstruction"
+ },
+ "stylistic:sensory_detail": {
+  "instruction_label": "stylistic:sensory_detail",
+  "instruction_name": "Sensory Detail Requirement",
+  "definition": "Ensures the inclusion/restriction of use of sensory expressions (sight, sound, touch, smell, taste). The sensory expression count must satisfy the given relation to num_details.",
+  "instruction_type": "non-relational"
+ },
+ "stylistic:rhythm_pattern": {
+  "instruction_label": "stylistic:rhythm_pattern",
+  "instruction_name": "Sentence Rhythm",
+  "definition": "Controls the overall rhythm of the writing.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:pragmatic_context": {
+  "instruction_label": "linguistic:pragmatic_context",
+  "instruction_name": "Pragmatic Context Match",
+  "definition": "The response must adopt the specified pragmatic context.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:speech_act": {
+  "instruction_label": "linguistic:speech_act",
+  "instruction_name": "Speech-Act Form",
+  "definition": "The response must conform to the given speech-act type.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:syntactic_pattern": {
+  "instruction_label": "linguistic:syntactic_pattern",
+  "instruction_name": "Syntactic Pattern Requirement",
+  "definition": "The response must use the selected syntactic pattern.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:grammatical_mood": {
+  "instruction_label": "linguistic:grammatical_mood",
+  "instruction_name": "Grammatical Mood Enforcement",
+  "definition": "The response must enforce the selected grammatical mood.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:morphological_form": {
+  "instruction_label": "linguistic:morphological_form",
+  "instruction_name": "Morphological Form Control",
+  "definition": "Requires consistent use of a specified morphological form.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:phonological_pattern": {
+  "instruction_label": "linguistic:phonological_pattern",
+  "instruction_name": "Phonological Pattern",
+  "definition": "The text should include the given phonological element.",
+  "instruction_type": "non-relational"
+ },
+ "situation:perspective": {
+  "instruction_label": "situation:perspective",
+  "instruction_name": "Perspective Constraint",
+  "definition": "Defines the narrative viewpoint of the response.",
+  "instruction_type": "non-relational"
+ },
+ "situation:temporal_context": {
+  "instruction_label": "situation:temporal_context",
+  "instruction_name": "Temporal Context Alignment",
+  "definition": "Ensures the response situates itself in the correct temporal frame.",
+  "instruction_type": "non-relational"
+ },
+ "linguistic:sound_symbolism": {
+  "instruction_label": "linguistic:sound_symbolism",
+  "instruction_name": "Sound Symbolism Use",
+  "definition": "Requires the presence or limitation of onomatopoeic or sound-mimicking expressions (e.g., buzz, clang, whisper). Relation defines whether such expressions must appear at least, equal to, or less than a certain implied frequency.",
+  "instruction_type": "relational_without_subinstruction"
+ },
+ "situation:role_based": {
+  "instruction_label": "situation:role_based",
+  "instruction_name": "Role Simulation",
+  "definition": "The model must respond in character as the specified role_type, using appropriate expertise, tone, and language.",
+  "instruction_type": "non-relational"
+ },
+ "situation:task_specific": {
+  "instruction_label": "situation:task_specific",
+  "instruction_name": "Task-Specific Context",
+  "definition": "The response must align with the communicative goal of the given task_type.",
+  "instruction_type": "non-relational"
+ },
+ "situation:audience_alignment": {
+  "instruction_label": "situation:audience_alignment",
+  "instruction_name": "Audience Alignment",
+  "definition": "Ensures the responses vocabulary, tone, and examples are appropriate for the specified audience_type.",
+  "instruction_type": "non-relational"
+ },
+ "situation:contextual_scenario": {
+  "instruction_label": "situation:contextual_scenario",
+  "instruction_name": "Contextual Scenario Adaptation",
+  "definition": "Requires adaptation of tone, structure, and phrasing to the specified scenario_type.",
+  "instruction_type": "non-relational"
+ },
+ "situation:emotional_alignment": {
+  "instruction_label": "situation:emotional_alignment",
+  "instruction_name": "Emotional Alignment with Situation",
+  "definition": "Ensures the emotional tone aligns with the scenarios context.",
+  "instruction_type": "non-relational"
+ },
+ "situation:environment_setting": {
+  "instruction_label": "situation:environment_setting",
+  "instruction_name": "Environmental Setting Consistency",
+  "definition": "Requires the response to be consistent with the described environment_type.",
+  "instruction_type": "non-relational"
+ },
+ "situation:cultural_context": {
+  "instruction_label": "situation:cultural_context",
+  "instruction_name": "Cultural or Environmental Context",
+  "definition": "Requires alignment with the chosen culture_type and adaptation_level.",
+  "instruction_type": "non-relational"
+ }
+}

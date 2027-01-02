@@ -195,16 +195,20 @@ class HarborHubSource:
 
 @dataclass(frozen=True)
 class HarborRepoSource:
-    """Harbor task packages directly under ``root`` of a pinned Hugging Face dataset repository.
+    """Harbor task packages under ``root`` of a pinned Hugging Face dataset repository.
 
     Acquisition stages each package as a reproducible archive in Harbor Hub's layout, so ``read`` sees
-    the same files as for a ``HarborHubSource``.
+    the same files as for a ``HarborHubSource``. Set ``recursive`` for repositories grouped by
+    environment subdirectories, and ``split`` to select packages whose ``task.toml`` declares that
+    ``[metadata].split``.
     """
 
     repo: str
     revision: str
     read: FileReader
     root: str = field(default="", metadata={"fingerprint_omit_value": ""})
+    recursive: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    split: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
     def __post_init__(self) -> None:
         if re.fullmatch(r"[0-9a-f]{40}", self.revision) is None:
@@ -622,6 +626,8 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
             "revision": source.revision,
             "archive_revision": PACKAGE_ARCHIVE_REVISION,
             **({"root": source.root} if source.root else {}),
+            **({"recursive": source.recursive} if source.recursive else {}),
+            **({"split": source.split} if source.split is not None else {}),
         }
     if isinstance(source, HarborArchiveSource):
         return {
@@ -717,7 +723,14 @@ def download_source(request: DownloadRequest, *, campaign: CampaignRuntime) -> N
                 source.prepare(task.destination_path, campaign.context)
         return
     if isinstance(source, HarborRepoSource):
-        stage_repository_packages(source.repo, source.revision, StoragePath(request.output_path), root=source.root)
+        stage_repository_packages(
+            source.repo,
+            source.revision,
+            StoragePath(request.output_path),
+            root=source.root,
+            recursive=source.recursive,
+            split=source.split,
+        )
         return
     if isinstance(source, HarborHubSource):
         acquire_release(f"{source.name}@{source.revision}", StoragePath(request.output_path), ())

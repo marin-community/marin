@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -134,21 +135,48 @@ def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -
     return _stage_snapshot(repo, revision, directory / "snapshot")
 
 
-def stage_repository_packages(repo: str, revision: str, output: StoragePath, *, root: str = "") -> None:
-    """Archive packages directly under ``root`` of a pinned Hugging Face repository.
+def _package_split(directory: Path) -> str | None:
+    """Return ``[metadata].split`` from ``task.toml`` when declared as a string."""
+    metadata = tomllib.loads((directory / TASK_CONFIG).read_text()).get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("split"), str):
+        return metadata["split"]
+    return None
 
-    A directory is a package when it holds ``task.toml``. The repository is fetched with git when the
-    server serves its pin, so thousands of small files cost one pack; a checkout that leaves an
-    LFS pointer under ``root`` or a failed fetch falls back to the Hub snapshot download.
+
+def stage_repository_packages(
+    repo: str,
+    revision: str,
+    output: StoragePath,
+    *,
+    root: str = "",
+    recursive: bool = False,
+    split: str | None = None,
+) -> None:
+    """Archive packages under ``root`` of a pinned Hugging Face repository.
+
+    A directory is a package when it holds ``task.toml``. By default only directories directly under
+    ``root`` are scanned; set ``recursive=True`` for repositories grouped by environment
+    subdirectories. When ``split`` is set, only packages whose ``task.toml`` declares
+    ``[metadata].split == split`` are staged. The repository is fetched with git when the server
+    serves its pin, so thousands of small files cost one pack; a checkout that leaves an LFS pointer
+    under ``root`` or a failed fetch falls back to the Hub snapshot download.
     """
     with TemporaryDirectory(prefix="harbor-repository-") as directory:
         snapshot = _repository_snapshot(repo, revision, Path(directory), root)
         package_root = (snapshot / root).resolve()
         if not package_root.is_relative_to(snapshot.resolve()):
             raise ValueError(f"Package root escapes the repository: {root!r}")
-        packages = sorted(path.parent for path in package_root.glob(f"*/{TASK_CONFIG}"))
+        matches = package_root.rglob(TASK_CONFIG) if recursive else package_root.glob(f"*/{TASK_CONFIG}")
+        packages = sorted(path.parent for path in matches)
+        if split is not None:
+            packages = [package for package in packages if _package_split(package) == split]
         if not packages:
             raise ValueError(f"{repo}@{revision} has no Harbor packages")
+        seen: set[str] = set()
+        for package in packages:
+            if package.name in seen:
+                raise ValueError(f"{repo}@{revision} has duplicate Harbor package name {package.name!r}")
+            seen.add(package.name)
         write_package_archives(packages, output)
 
 
