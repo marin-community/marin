@@ -18,11 +18,11 @@ from jax.sharding import AxisType
 from levanter.utils import multihost
 from levanter.utils.multihost import barrier_sync
 from levanter.testing.devices import use_test_devices
+from levanter.utils.named_sharding import sharded_tree_size
 from levanter.utils.jax_utils import (
     axis_resource_is_explicit,
     best_effort_sharding,
     move_tree_to_memory_kind,
-    sharded_tree_size,
     tree_broadcast_to,
 )
 from levanter.utils.mesh import create_mesh_from_axis_specs
