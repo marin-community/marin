@@ -32,6 +32,7 @@ from levanter.main.train_lm import (
     _restore_lm_model_from_partial_checkpoint,
 )
 from levanter.testing.helpers import use_test_mesh
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import TrainerState
 
@@ -158,7 +159,13 @@ def fp32_snowball(tmp_path, local_gpt2_tokenizer_path):
             checkpointer=CheckpointerConfig(base_path=str(tmp_path / "ckpts")),
         )
         lm_config = TrainLmConfig(model=config, adapter=adaptor, trainer=trainer_config, initialize_from_hf=True)
-        trainer = Trainer(trainer_config, optax.adamw(0.1, weight_decay=0.1), loss, add_default_hooks=False)
+        trainer = Trainer(
+            trainer_config,
+            optax.adamw(0.1, weight_decay=0.1),
+            loss,
+            layout=NamedTrainingLayout.from_config(trainer_config),
+            add_default_hooks=False,
+        )
         source_kwargs = dict(
             config=lm_config,
             converter=source_converter,
@@ -248,7 +255,13 @@ def assert_bf16_export_with_fp32_biases(env, export_dir, expected):
 def test_without_field_dtype_overrides_frozen_biases_round_to_compute_dtype(fp32_snowball):
     env = fp32_snowball
     compute_config = dataclasses.replace(env.trainer_config, field_dtype_overrides={})
-    compute_trainer = Trainer(compute_config, optax.adamw(0.1), loss, add_default_hooks=False)
+    compute_trainer = Trainer(
+        compute_config,
+        optax.adamw(0.1),
+        loss,
+        layout=NamedTrainingLayout.from_config(compute_config),
+        add_default_hooks=False,
+    )
     rounded = _load_lm_model_from_configured_source(
         **{
             **env.source_kwargs,
