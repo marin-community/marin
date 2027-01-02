@@ -44,7 +44,7 @@ from rigging.secrets import (
 )
 from rigging.timing import Duration
 
-from iris.cluster.egress import parse_egress_rules
+from iris.cluster.egress import is_domain_pattern, parse_egress_rules, validate_egress_domain
 from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
 from iris.cluster.secrets import validate_task_credentials
@@ -843,6 +843,18 @@ class EgressEndpointsConfig(_Config):
     namespace: str
     labels: dict[str, str] = Field(default_factory=dict)  # empty selects every pod in the namespace
     tcp_ports: list[Annotated[int, Field(ge=1, le=65535)]] = Field(default_factory=list)  # empty permits all ports
+    tls_server_name: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_tls(self) -> EgressEndpointsConfig:
+        if self.tls_server_name is None:
+            return self
+        if not self.tcp_ports:
+            raise ValueError("tls_server_name requires explicit tcp_ports")
+        validate_egress_domain(self.tls_server_name)
+        if is_domain_pattern(self.tls_server_name):
+            raise ValueError("tls_server_name must be an exact hostname")
+        return self
 
 
 class CiliumConfig(_Config):

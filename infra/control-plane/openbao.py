@@ -46,7 +46,9 @@ OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.clu
 # (whose cert-manager ingress-shim owns `Certificate/openbao-tls`).
 OPENBAO_API_TLS_SECRET_NAME = "openbao-api-tls"
 OPENBAO_API_TLS_CERTIFICATE_NAME = "openbao-api-tls"
+TRAEFIK_API_VERSION = "traefik.io/v1alpha1"
 OPENBAO_API_INGRESS_ROUTE_NAME = "openbao-api"
+OPENBAO_API_TLS_OPTION_NAME = "openbao-api-sni"
 OPENBAO_CW_SPOKES_MIDDLEWARE_NAME = "openbao-cw-spokes-ipallowlist"
 OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
 OPENBAO_BACKUP_R2_SECRET_NAME = "openbao-r2-backup-creds"
@@ -321,7 +323,7 @@ def build_openbao_spokes_ipallowlist_middleware_manifest(
 ) -> dict[str, Any]:
     """Build the Traefik IPAllowList Middleware restricting spoke endpoints to CoreWeave CIDRs."""
     return {
-        "apiVersion": "traefik.io/v1alpha1",
+        "apiVersion": TRAEFIK_API_VERSION,
         "kind": "Middleware",
         "metadata": {
             "name": OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
@@ -399,7 +401,7 @@ def build_openbao_api_ingress_route_manifest(
     if not ingress_class:
         raise ValueError("ingress_class must be non-empty so Traefik's CRD provider selects IngressRoute/openbao-api")
     return {
-        "apiVersion": "traefik.io/v1alpha1",
+        "apiVersion": TRAEFIK_API_VERSION,
         "kind": "IngressRoute",
         "metadata": {
             "name": OPENBAO_API_INGRESS_ROUTE_NAME,
@@ -410,7 +412,10 @@ def build_openbao_api_ingress_route_manifest(
             "ingressClassName": ingress_class,
             "entryPoints": ["websecure"],
             "routes": build_openbao_api_routes(host=host),
-            "tls": {"secretName": tls_secret},
+            "tls": {
+                "secretName": tls_secret,
+                "options": {"name": OPENBAO_API_TLS_OPTION_NAME, "namespace": OPENBAO_NAMESPACE},
+            },
         },
     }
 
@@ -714,6 +719,19 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
             opts=child_opts(),
         )
 
+        # Traefik rejects an HTTP host with different TLS options from the SNI host.
+        self.api_tls_option = k8s.apiextensions.CustomResource(
+            OPENBAO_API_TLS_OPTION_NAME,
+            api_version=TRAEFIK_API_VERSION,
+            kind="TLSOption",
+            metadata={
+                "name": OPENBAO_API_TLS_OPTION_NAME,
+                "namespace": OPENBAO_NAMESPACE,
+                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+            },
+            spec={"sniStrict": True},
+            opts=child_opts(),
+        )
         api_route_manifest = build_openbao_api_ingress_route_manifest(ingress_class=ingress_class)
         self.api_ingress_route = k8s.apiextensions.CustomResource(
             "openbao-api-ingress-route",
@@ -721,7 +739,7 @@ class OpenBaoPublicRoutes(pulumi.ComponentResource):
             kind=api_route_manifest["kind"],
             metadata=api_route_manifest["metadata"],
             spec=api_route_manifest["spec"],
-            opts=child_opts(extra_deps=[self.api_certificate, self.spokes_ipallowlist_middleware]),
+            opts=child_opts(extra_deps=[self.api_certificate, self.api_tls_option, self.spokes_ipallowlist_middleware]),
         )
 
         self.register_outputs({"openbaoApiHost": OPENBAO_PUBLIC_HOST})

@@ -1576,7 +1576,7 @@ def test_start_controller_creates_the_allowlist_policy_only_on_cilium_clusters(c
     } in endpoints
 
 
-def test_local_openbao_task_egress_allows_only_traefik_https() -> None:
+def test_local_task_egress_requires_openbao_sni_on_traefik_https() -> None:
     config = load_config(Path(__file__).parents[4] / "config" / "cw-us-east-02a.yaml")
     provider = config.kubernetes_provider
     assert provider is not None and provider.cilium is not None
@@ -1597,7 +1597,7 @@ def test_local_openbao_task_egress_allows_only_traefik_https() -> None:
                 "k8s:app.kubernetes.io/name": "traefik",
                 "k8s:app.kubernetes.io/instance": "traefik-traefik",
             },
-            [{"ports": [{"port": "8443", "protocol": "TCP"}]}],
+            [{"ports": [{"port": "8443", "protocol": "TCP"}], "serverNames": ["openbao.oa.dev"]}],
         )
     ]
 
