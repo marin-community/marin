@@ -75,8 +75,8 @@ archives. Historical Evalchemy scores remain eligible alongside curated scores w
 rerunning models. Comparison uses canonical metric names and statistical kinds;
 recorded shot counts must agree when both are known. Missing historical corpus
 identities do not exclude scores. Two runs with recorded, differing corpus identities
-remain separate, even when an unidentified record is newer. Stored scores, uncertainty, coverage and cohort provenance are
-preserved. Reproduction uses the recorded historical checkout and cohort.
+remain separate, even when an unidentified record is newer. Stored scores, uncertainty, coverage and policy provenance are
+preserved. Reproduction uses the recorded historical checkout and policy version.
 
 ## Other evaluation paths
 
@@ -89,4 +89,4 @@ using the shared inference lifecycle and record catalog. See
 Start with [running evaluations](../tutorials/run-lm-evals.md) for commands,
 [task rollouts](../references/task-rollouts.md) for single-task execution, and
 [eval policy](eval-policy.md) for commit-pinned policy matrices, release
-manifests, and verified EvalDash cohorts.
+manifests, and verified EvalDash policy releases.

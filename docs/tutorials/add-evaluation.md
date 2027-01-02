@@ -38,6 +38,7 @@ machine with a pinned Python environment.
 | Source pin, protocol | `experiments/evaluation/benchmarks/<family>.py`, exposing `benchmarks()` |
 | Catalog registration | `experiments/evaluation/catalog.py` |
 | Non-default selections, judge bindings, suites | `experiments/evaluation/configs/evaluations.yaml` |
+| Canonical policy membership and release overrides | `experiments/evaluation/policy/versions/<version>/` |
 | Prompt and scorer tests | `lib/taskcompendium/tests/`: `test_checkpoint_harness.py` for likelihood templates, `test_evalchemy_<family>.py` for converters and scorers |
 
 Reuse an existing scorer when its answer format fits. `choices.py` extracts
@@ -268,7 +269,10 @@ Register the module in `experiments/evaluation/catalog.py` by adding it to the
 imported families and the tuple in `evaluation_benchmarks()`. The benchmark is
 then available as `--evals <key>`. Add an entry to `configs/evaluations.yaml`
 only for a non-default selection, such as a judge binding or a bounded smoke
-variant. Add it to a suite only when the suite's owners agree.
+variant. Add it to a suite only when the suite's owners agree. To include the
+benchmark in a canonical evaluation policy release, declare it under
+`experiments/evaluation/policy/versions/<version>/`; see
+[evaluation policies](../evaluations/index.md).
 
 ## 6. Test
 

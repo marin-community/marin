@@ -60,7 +60,7 @@ uv run python -m experiments.evaluation.cli launch \
 | `--max-concurrent N` | Run at most N evaluators at once on shared serving. Default: 1. |
 | `--seed N` | Override the curated run seed. Default: 0, or unseeded on TPU vLLM, which rejects seeded sampling. |
 | `--task-machine-backend daytona\|docker\|local` | Run curated agent benchmarks' task machines on this backend. Default: each selection's `run.task_machine`, else Daytona. |
-| `--version <label>` | Set the cohort label. Labels do not change evaluator settings. |
+| `--version <label>` | Set the policy or run version label. Labels do not change evaluator settings. |
 | `--records-prefix <URI>` | Choose the root for records and default result paths. |
 | `--run-id <id>` | Set a launch ID that you can reuse to retry failed evaluations. |
 | `--tracking-category <category>` | Tag the orchestrator job with an Iris job category. Default: `evaluation`. |
@@ -200,7 +200,7 @@ run again. If inference ends permanently, unfinished evaluations fail.
 
 To repeat a CLI launch while retaining completed steps, set `--run-id` on the
 first launch and reuse it with the same settings. Without it, each CLI launch
-gets new run directories. Changed model, evaluation, judge, or cohort settings
+gets new run directories. Changed model, evaluation, judge, or policy settings
 create separate evaluation run IDs.
 
 To recover an existing Harbor archive in a new launch, use
