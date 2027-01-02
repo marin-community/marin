@@ -44,6 +44,9 @@ from verifyit.spec import (
 )
 
 SUBSET_LABEL = "subset_id"
+ORACLE_ABSENT_LABEL = "oracle_absent"
+"""Task label set when a converter admits a task without a golden control."""
+ORACLE_ABSENT_VALUE = "true"
 
 SCHEMA_VERSION = "0.31"
 UPGRADABLE_SCHEMA_VERSION = "0.30"

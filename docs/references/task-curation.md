@@ -310,6 +310,11 @@ environment with its worker resources and setup commands and score each
 control against that untouched machine: golden and negative controls
 upload any workspace files or run the oracle in it before grading.
 
+A golden control is optional: verified oracles are stored and scored, while
+tasks without one are admitted with `oracle_absent="true"` and checked against
+negative controls (e.g. an empty submission scoring zero). Only broken/partial
+solution files are rejected as source defects.
+
 Judge controls require an explicit `JudgeConnection` and a remote verdict,
 even when a local check could reject the control input. Credentials stay on
 the host and out of task evidence. Verification does not reuse remote verdicts
@@ -335,10 +340,9 @@ every row.
 ## Sources without oracle solutions
 
 Some sources ship no oracle solution: every row has `has_solution` false, or its
-`solution_binary` is an empty archive. The controls above cannot run there, so
-execution is qualified by three checks that need no oracle. Apply them whenever a
-source is admitted without one, including every rebuilt cohort that inherits a
-native source's missing oracles.
+`solution_binary` is an empty archive. Admitted rows carry `oracle_absent`, and
+execution is qualified by three oracle-free checks (including rebuilt cohorts
+that inherit a native source's missing oracles).
 
 **Payload preservation (offline).** For each rebuilt task, every file the native
 recipe `COPY`s into the workspace must appear in the rebuilt setup payload with

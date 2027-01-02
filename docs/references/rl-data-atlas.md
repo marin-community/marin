@@ -20,6 +20,10 @@ flowchart LR
 TaskSpecs carry agent and verifier requirements. Control results stay in the
 verification report, where Atlas can display them with the curation decision.
 
+Oracles are optional: verified oracles are stored with pinned provenance, while
+tasks admitted without one carry the `oracle_absent` label and are verified with
+negative controls (such as an empty submission).
+
 The checked-in app also reads immutable curriculum-matching releases. The
 curriculum pane shows task coverage by subject, group, capability and source.
 Its loader and selected release are independent of the sampled grading catalog.

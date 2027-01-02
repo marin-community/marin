@@ -10,7 +10,15 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import numeric_answer_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import AnswerType, EnvironmentRequirements, ResourceGroups, Source, TaskSpec
+from taskcompendium.models import (
+    ORACLE_ABSENT_LABEL,
+    ORACLE_ABSENT_VALUE,
+    AnswerType,
+    EnvironmentRequirements,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+)
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.conversion import convert_row
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -21,7 +29,6 @@ from verifyit.spec import JudgeSpec
 from experiments.post_training.task_curation.datasets.taskforge import (
     JUDGE_GRADED,
     MACHINE_SHAPE,
-    MISSING_GOLDEN,
     NO_ENVIRONMENT,
     UNBUILDABLE_GOLDEN,
     sources,
@@ -137,19 +144,42 @@ def test_a_task_that_needs_a_machine_is_kept_only_with_a_declared_environment(re
     [
         (reply_task(solve=b"true\n"), ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN),
         (file_task(answer=b"7"), ImportFailureKind.SOURCE_DEFECT, UNBUILDABLE_GOLDEN),
-        (reply_task(), ImportFailureKind.UNSUPPORTED, MISSING_GOLDEN),
     ],
     ids=[
         "reply-graded solve script without an answer",
         "file-graded answer without a solve script",
-        "script grader without solution files",
     ],
 )
-def test_a_task_without_a_buildable_golden_control_is_rejected(task, kind, reason):
+def test_a_task_whose_solution_files_cannot_build_a_golden_control_is_rejected(task, kind, reason):
     result = converted(CANONICAL_RELEASE, task)
 
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (kind, reason)
+
+
+def test_a_task_without_a_golden_control_is_admitted_with_the_absence_recorded():
+    result = converted(CANONICAL_RELEASE, reply_task())
+
+    assert not isinstance(result, ImportRejection)
+    assert result.task.labels == {ORACLE_ABSENT_LABEL: ORACLE_ABSENT_VALUE}
+    assert {change.field for change in result.changes} == {"id", "source", f"labels.{ORACLE_ABSENT_LABEL}"}
+
+
+def test_a_task_with_a_verified_golden_control_keeps_its_oracle_and_records_no_absence():
+    task = file_task(solve=b"mkdir -p /app; printf 7 > /app/solution.txt\n").model_copy(
+        update={"environment_requirements": AGENT_ENVIRONMENT}
+    )
+
+    result = converted(CANONICAL_RELEASE, task)
+
+    assert not isinstance(result, ImportRejection)
+    assert result.task.resources.oracle == task.resources.oracle
+    assert ORACLE_ABSENT_LABEL not in result.task.labels
+    assert {change.field for change in result.changes} == {"id", "source"}
+
+
+def test_an_admitted_task_without_an_oracle_falls_back_to_the_empty_control():
+    assert control_checks(reply_task(), ShellboxContext((ShellSimImages(),))) == {"empty": PASS}
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
