@@ -332,9 +332,11 @@ Caller cancellation also closes the sandbox. A failed close preserves the
 classified outcome; its error is logged for a returned timeout result or attached
 as a note to the raised exception.
 
-Iris reset runs as a trusted helper with a 30s controller deadline and the padded
-client deadline. It uses the image environment and bypasses command supervision,
-whose timer would otherwise be killed by reset's process cleanup.
+Iris reset runs as a trusted shell helper with a 30s controller deadline and the
+padded client deadline. It reads process identities from Linux procfs and uses
+the image's standard file tools. It restores the original permissions and
+ownership of task roots after clearing their contents. It bypasses command
+supervision because reset's process cleanup also stops the supervisor's timer.
 
 Daytona repeats a request that failed in transit: one that lost its connection or got a 502, 503, or 504 status.
 A command whose request failed in transit runs once: the command script claims its private directory before it runs,
