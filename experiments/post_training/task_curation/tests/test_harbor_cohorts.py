@@ -124,10 +124,12 @@ def test_the_eight_cohort_ids_are_the_served_catalog_ids():
 
 
 def test_the_rts_upstream_declares_train_use_and_its_cc_by_licence_at_the_pin():
+    """The release's CC BY 4.0 evidence passes; admission waits on naming its generating model."""
     source = next(source for source in harbor_cohorts.sources() if source.info.id == RTS_UPSTREAM_SOURCE)
     receipt = source.info.license_receipt
 
-    source.require_license()
+    with pytest.raises(ValueError, match="blocks ingest"):
+        source.require_license()
     assert source.config.intended_use is IntendedUse.TRAIN
     assert source.intended_use is SourceUse.TRAIN
     assert receipt is not None

@@ -250,28 +250,38 @@ def test_require_license_applies_a_registry_ban():
         decision_by="coordinator",
         issue_url=ISSUE_URL,
     )
+    banned_receipt = receipt([evidence(("mit",))])
     with pytest.raises(ValueError, match="blocks ingest and admission"):
-        require_license(receipt([evidence(("mit",))]), source_id, "math", "rev-1", "ingest", ban=ban)
+        require_license(
+            banned_receipt,
+            source_id,
+            "math",
+            "rev-1",
+            "ingest",
+            ban=ban,
+            license_check=check_license(banned_receipt, ban),
+        )
 
 
 def test_require_license_fails_closed_on_each_missing_prerequisite():
     source_id = "nemotron_sft_v3/math_v2/medium"
+    allowed = receipt([evidence(("mit",))])
+    allowed_check = check_license(allowed)
     with pytest.raises(ValueError):
-        require_license(None, source_id, "math", "rev-1", "ingest", ban=None)
-    stale = receipt([evidence(("mit",))])
-    stale = stale.model_copy(update={"resolver_version": "atlas-license-v1"})
+        require_license(None, source_id, "math", "rev-1", "ingest", ban=None, license_check=allowed_check)
+    stale = allowed.model_copy(update={"resolver_version": "atlas-license-v1"})
     with pytest.raises(ValueError):
-        require_license(stale, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(stale, source_id, "math", "rev-1", "ingest", ban=None, license_check=allowed_check)
     with pytest.raises(ValueError):
-        require_license(receipt([evidence(("mit",))]), source_id, "math", "rev-2", "ingest", ban=None)
+        require_license(allowed, source_id, "math", "rev-2", "ingest", ban=None, license_check=allowed_check)
     banned = receipt([evidence(("mit",))], [decision(LicenseDecisionKind.BAN, True)])
     with pytest.raises(ValueError):
-        require_license(banned, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(banned, source_id, "math", "rev-1", "ingest", ban=None, license_check=check_license(banned))
     failing = receipt([evidence(("mit",), restrictive_terms=True)])
     with pytest.raises(ValueError):
-        require_license(failing, source_id, "math", "rev-1", "ingest", ban=None)
+        require_license(failing, source_id, "math", "rev-1", "ingest", ban=None, license_check=check_license(failing))
     excepted = receipt(
         [evidence(("mit",), restrictive_terms=True)],
         [decision(LicenseDecisionKind.EXCEPTION, True)],
     )
-    require_license(excepted, source_id, "math", "rev-1", "ingest", ban=None)
+    require_license(excepted, source_id, "math", "rev-1", "ingest", ban=None, license_check=check_license(excepted))

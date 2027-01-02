@@ -3,6 +3,7 @@
 
 import re
 
+import pytest
 from finestore.rl.licenses import LicenseClass
 from taskcompendium.models import ScriptGrader, Source
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
@@ -98,7 +99,9 @@ def test_declared_source_is_an_evaluation_benchmark():
     assert declaration.type == "eval"
     assert source.info.license_receipt is not None
     assert source.info.license_receipt.classification is LicenseClass.PERMISSIVE
-    source.require_license()
+    # A model-generated receipt that names no model waits on the model record.
+    with pytest.raises(ValueError, match="blocks ingest"):
+        source.require_license()
 
 
 def test_the_grader_image_installs_exactly_the_declared_toolchains():

@@ -270,6 +270,32 @@ the pinned release and reuses completed archives. Run
 `uv run python -m experiments.post_training.task_curation.harbor_hub --help`
 for local acquisition.
 
+## Model licenses
+
+A source built from a model's outputs carries that model's license as well as the dataset's.
+Model licenses are many documents: weights terms, output-use terms, competing-model and
+distillation clauses, attribution, user or revenue caps, acceptable-use policies and service or
+security-review clauses each bind a different use. [`finestore.rl.model_licenses`][model-licenses]
+holds one pinned record per model: the repository and revision, or a dated terms snapshot for a
+closed-API model, with the weights license and the output terms pinned separately by URL,
+SHA-256 of the fetched text and the exact quoted lines. The records live in
+`lib/finestore/src/finestore/rl/model_licenses.yaml`.
+
+A weights license on the Blue Oak Council permissive list, or OpenMDW, passes automatically.
+Every other model — closed API, custom license, missing or unclear terms — escalates until a
+person records one judgment for it, scoped to the uses Marin makes of it: `rl_rollouts`,
+`sft_traces`, `distillation` and `evaluation`. The judgment approves or denies each use, and a
+custom license never fails automatically: an unrecorded model is a question, not a verdict.
+Records ship without judgments, so a new model reaches a person before any source built from its
+outputs is admitted. Record judgments against the
+[model-license registry issue][model-registry-issue].
+
+A source built from a model's outputs names those models on its license receipt, and
+`check_receipt_licenses` escalates on their records instead of on the source: one unresolved
+model pauses every source built from it, and one recorded judgment releases them all. A receipt
+that names no model is checked on its dataset evidence alone, so a source gains model resolution
+only by naming its teacher.
+
 Canonical prebuilt readers return `NormalizedTask`. Use `field_change` to record
 repairs in order. The importer checks the original checksum before repairs.
 The `normalize` view keeps all repairs and rejection reasons. The `final` view
@@ -617,6 +643,8 @@ image for its grader.
 [environment]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/environment.py
 [harbor]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/harbor_hub.py
 [local-loop]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#local-conversion-loop
+[model-licenses]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/model_licenses.py
+[model-registry-issue]: https://github.com/marin-community/marin/issues/13948
 [pipeline-contract]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md
 [pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
