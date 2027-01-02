@@ -25,7 +25,6 @@ images would replace the environments the release measured its ids in.
 
 import hashlib
 import json
-import re
 from ast import literal_eval
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -73,9 +72,8 @@ LICENSE = "mit"
 RELEASE_IMAGE = "ghcr.io/timesler/swe-polybench.eval.x86_64.{instance}"
 IMAGE_TAGS = ("v1.1", "v1.0", "latest")
 """The tags the release published, newest first; the first that resolves is pinned."""
-VERSION = "2026.12.26.4"
+VERSION = "2027.01.01.1"
 GRADE_SCRIPT = "swe_polybench_grade.py"
-WORKDIR = "/testbed"
 BASE_COMMIT_FILE = "/tmp/swe-polybench-base-commit"
 MACHINE_CPUS = 4
 MACHINE_MEMORY_MB = 8192
@@ -121,20 +119,22 @@ PATCH_BUDGET_BYTES = 600_000
 """A verifier's resources hold both patches and must stay inside the 1 MB resource budget."""
 CSV_BLOCK_BYTES = 1 << 25
 """The release's quoted patches and Dockerfiles are larger than pyarrow's 1 MiB default block."""
-WORKDIR_RE = re.compile(r"(?m)^\s*WORKDIR\s+(\S+)")
 
 
 @dataclass(frozen=True)
 class PublishedImage:
-    """One instance's released image, pinned by the manifest digest it was published under."""
+    """One instance's released image, pinned by its manifest digest and image workdir."""
 
     digest: str
+    workdir: str
 
 
 def _published_images() -> dict[str, PublishedImage]:
     """Read the pinned fixture that [swe_polybench_images](swe_polybench_images.py) resolves in-region."""
     payload = json.loads((HERE / "swe_polybench_images.json").read_text(encoding="utf-8"))
-    return {instance: PublishedImage(digest=entry["digest"]) for instance, entry in payload.items()}
+    return {
+        instance: PublishedImage(digest=entry["digest"], workdir=entry["workdir"]) for instance, entry in payload.items()
+    }
 
 
 PUBLISHED_IMAGES = _published_images()
@@ -280,11 +280,9 @@ def _verifier_resources(state: ConversionState) -> tuple[TaskResource, TaskResou
     )
 
 
-def conversion_state(data: dict) -> ConversionState:
-    """Read the fields every later stage of the conversion needs from one released row."""
+def conversion_state(data: dict, workdir: str) -> ConversionState:
+    """Read one released row's fields with the checkout directory its published image declares."""
     language = LANGUAGE_TAG[str(data["language"])]
-    dockerfile = str(data.get("Dockerfile") or "")
-    match = WORKDIR_RE.search(dockerfile)
     return ConversionState(
         instance_id=str(data["instance_id"]),
         repository=str(data["repo"]),
@@ -296,7 +294,7 @@ def conversion_state(data: dict) -> ConversionState:
         gold_patch=str(data["patch"]),
         fail_to_pass=_ids(data["F2P"], "F2P")[0],
         pass_to_pass=_ids(data["P2P"], "P2P")[0],
-        workdir=match.group(1) if match else WORKDIR,
+        workdir=workdir,
         parser=PARSER_BY_REPOSITORY[str(data["repo"])],
     )
 
@@ -311,7 +309,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     image = PUBLISHED_IMAGES.get(str(data["instance_id"]))
     if image is None:
         return source_defect("image_not_published", str(data["instance_id"]))
-    state = conversion_state(data)
+    state = conversion_state(data, image.workdir)
     task = TaskSpec(
         id=row.id,
         source=row.source,

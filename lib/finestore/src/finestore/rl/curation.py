@@ -181,6 +181,9 @@ class SourceOrigin(StrEnum):
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
+    CAMEL_AI = "camel-ai"
+    OBIWAN96 = "obiwan96"
+    SNOWFLAKE = "Snowflake"
     LITE_CODER = "Lite-Coder"
     LLM4BINARY = "LLM4Binary"
     LM_EVAL = "lm-eval"
@@ -253,6 +256,7 @@ class SourceOrigin(StrEnum):
     KYHE = "kyhe"
     ALEA_INSTITUTE = "alea-institute"
     CRAWLSHARK = "crawlshark"
+    CAIJIANFENG = "caijanfeng"
     CCORE = "ccore"
     PIYUSHGUPTA53 = "piyushgupta53"
     DATTASID = "dattasid"
@@ -272,6 +276,7 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    DEEPAUTONOMY = "DeepAutonomy"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:

@@ -30,6 +30,7 @@ from levanter.metrics import (
 )
 from levanter.schedule import BatchSchedule, ScheduleStep
 from levanter.tracker import NoopConfig
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig, WrappedLossFunction
 
 # Use a batch size that remains divisible by the data-parallel axis on multi-device setups.
@@ -259,7 +260,7 @@ def test_wrapped_loss_function_invalid_metrics():
     def bad_loss(model, batch):
         return hax.sum(batch), [1, 2, 3]
 
-    wrapped = WrappedLossFunction(bad_loss, jmp.get_policy("f32"), {})
+    wrapped = WrappedLossFunction(bad_loss, jmp.get_policy("f32"), NamedTrainingLayout.from_config(TrainerConfig()))
 
     with pytest.raises(ValueError, match="metrics"):
         wrapped(model, batch)
@@ -285,7 +286,9 @@ def test_eval_loss_loop(has_metrics, max_batches):
             return val, {"metric_a": val * 2, "metric_b": val + 10}
         return val
 
-    wrapped_loss_fn = WrappedLossFunction(raw_loss_fn, jmp.get_policy("f32"), {})
+    wrapped_loss_fn = WrappedLossFunction(
+        raw_loss_fn, jmp.get_policy("f32"), NamedTrainingLayout.from_config(TrainerConfig())
+    )
 
     dataset = [
         {"value": hax.full((Batch, Embed), 1.0)},
@@ -336,7 +339,9 @@ def test_trainer_train_step(loss_fn, per_device_parallelism, expected_metrics):
     )
 
     optimizer = optax.sgd(0.01)
-    trainer = Trainer(config, optimizer, loss_fn, add_default_hooks=False)
+    trainer = Trainer(
+        config, optimizer, loss_fn, layout=NamedTrainingLayout.from_config(config), add_default_hooks=False
+    )
 
     logged_metrics = {}
     trainer.tracker.log = lambda metrics, step=None, commit=None: logged_metrics.update(metrics)
@@ -375,7 +380,9 @@ def test_trainer_microbatching_preserves_parameter_axes_that_match_batch_size():
         per_device_parallelism=2,
         id="parameter-axis-regression",
     )
-    trainer = Trainer(config, optax.sgd(1.0), loss_fn, add_default_hooks=False)
+    trainer = Trainer(
+        config, optax.sgd(1.0), loss_fn, layout=NamedTrainingLayout.from_config(config), add_default_hooks=False
+    )
     model = PerExampleWeights(jnp.ones((Feature.size, Feature.size)))
     batch = hax.named(
         jnp.arange(Batch.size * Feature.size, dtype=jnp.float32).reshape(Batch.size, Feature.size), (Batch, Feature)
@@ -404,7 +411,13 @@ def test_microbatching_metric_aggregation():
     )
 
     optimizer = optax.sgd(0.01)
-    trainer = Trainer(config, optimizer, varied_metrics_loss_fn, add_default_hooks=False)
+    trainer = Trainer(
+        config,
+        optimizer,
+        varied_metrics_loss_fn,
+        layout=NamedTrainingLayout.from_config(config),
+        add_default_hooks=False,
+    )
 
     logged_metrics = {}
     trainer.tracker.log = lambda metrics, step=None, commit=None: logged_metrics.update(metrics)
