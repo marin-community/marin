@@ -1,5 +1,6 @@
 name: qwen3-32b-1000_sera_46_47000
 location: ethanlshen/Qwen3-32B-1000_sera_46_47000
+revision: 111b63a5c142276a2c83c1b2686f5c3e0f508df9
 apply_chat_template: true
 resource_hint:
   gpu:

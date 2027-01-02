@@ -1,5 +1,6 @@
 name: grug-agentic-s3-step1903
 location: s3://marin-us-east-02a/marin/exports/grug/june-67b-a2b-sft-s3-agentic/step-1903/hf-bf16-vllm/
+identity: s3://marin-us-east-02a/marin/exports/grug/june-67b-a2b-sft-s3-agentic/step-1903/hf-bf16-vllm/
 tokenizer: penfever/grug-67b-a2b-sft-s2-thinking-step630-tok
 apply_chat_template: true
 resource_hint:

@@ -825,6 +825,12 @@ class ControlsSandboxProbe:
         detail = "; ".join(
             f"{failure.task_id}/{failure.control_kind}: {failure.stderr[:200]}" for failure in result.failures[:3]
         )
+        print(
+            f"[profile] role={request.role.value} sizing={request.sizing.to_dict()} "
+            f"controls={result.controls_tested} oracle={result.oracle_tested} noop_fp={result.noop_false_positives} "
+            f"infra={infra_failures} failures={len(result.failures)} elapsed={elapsed:.1f}s detail={detail[:300]}",
+            flush=True,
+        )
         return ProbeOutcome(
             golden_passed=max(golden_passed, 0),
             golden_tested=golden_tested,

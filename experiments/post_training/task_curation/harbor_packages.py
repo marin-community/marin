@@ -18,6 +18,8 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO, NamedTuple
 
+from concurrent.futures import ThreadPoolExecutor
+
 from huggingface_hub import snapshot_download
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -116,6 +118,38 @@ def _stage_snapshot(repo: str, revision: str, directory: Path) -> Path:
     return Path(snapshot_download(repo, repo_type="dataset", revision=revision, local_dir=str(directory)))
 
 
+def _materialize_lfs_pointers(repo: str, revision: str, checkout: Path, pointers: list[Path]) -> bool:
+    """Download only the files git left as LFS pointers and replace them in ``checkout``."""
+    import httpx
+    import time
+
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HF_HUB_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+    def fetch(path: Path) -> bool:
+        relative = path.relative_to(checkout).as_posix()
+        url = f"https://huggingface.co/datasets/{repo}/resolve/{revision}/{relative}?download=true"
+        for attempt in range(1, 6):
+            try:
+                response = httpx.get(url, headers=headers, follow_redirects=True, timeout=300.0)
+                if response.status_code == 429:
+                    wait = min(60.0, 5.0 * attempt * attempt)
+                    time.sleep(wait)
+                    continue
+                response.raise_for_status()
+                path.write_bytes(response.content)
+                return not path.read_bytes().startswith(LFS_POINTER)
+            except Exception as error:  # noqa: BLE001
+                if attempt == 5:
+                    logger.warning("LFS download of %s failed: %s", relative, error)
+                    return False
+                time.sleep(2.0 * attempt)
+        return False
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return all(pool.map(fetch, pointers))
+
+
 def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -> Path:
     """A git checkout of the pin, or the Hub snapshot when git cannot serve a usable tree."""
     checkout = directory / "repository"
@@ -123,6 +157,8 @@ def _repository_snapshot(repo: str, revision: str, directory: Path, root: str) -
         package_root = (checkout / root).resolve()
         pointers = _lfs_pointers(package_root) if package_root.is_relative_to(checkout.resolve()) else []
         if not pointers:
+            return checkout
+        if _materialize_lfs_pointers(repo, revision, checkout, pointers):
             return checkout
         logger.warning(
             "%s@%s leaves %d package file(s) as LFS pointers (e.g. %s); downloading the Hub snapshot",

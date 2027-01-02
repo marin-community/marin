@@ -3,6 +3,7 @@
 
 """Bridge reusing CurationRecipe converters and taskcompendium/verifyit graders."""
 
+import hashlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +59,12 @@ from experiments.post_training.atlas_v2.models import (
 from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
 from experiments.post_training.task_curation.images.build import built_environment, compile_lock
+from experiments.post_training.task_curation.prebuilt import (
+    TASK_SPEC_COLUMN,
+    TASK_SPEC_SHA256_COLUMN,
+    PrebuiltCohort,
+    import_canonical_prebuilt,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     Environment,
@@ -116,12 +123,83 @@ def _resolve_grader_environment(grader: Environment | None) -> EnvironmentRequir
     )
 
 
+def _atlas_task(
+    converted: TaskCompendiumSpec,
+    *,
+    source_id: str,
+    dataset: str,
+    recipe_name: str,
+    recipe_version: str,
+    intended_use: str,
+    golden: Reply | None,
+) -> TaskSpec:
+    """Map one TaskCompendium task onto the Atlas row that serves it."""
+    return TaskSpec(
+        task_id=converted.id,
+        prompt=_extract_prompt_text(converted),
+        reference_solution=golden.event.content if isinstance(golden, Reply) else None,
+        grader_type=_classify_grader_type(converted),
+        grader_config={
+            TASKCOMPENDIUM_SPEC_KEY: converted.model_dump(mode="json"),
+            "recipe_name": recipe_name,
+            "recipe_version": recipe_version,
+        },
+        intended_use=intended_use,
+        has_golden_control=golden is not None,
+        metadata={"source_id": source_id, "dataset": dataset},
+    )
+
+
+def convert_canonical_cohort_rows(
+    *,
+    source: RlDataSource[PrebuiltCohort],
+    rows: Sequence[Mapping[str, Any]],
+) -> ConversionResult:
+    """Read a published canonical cohort back as Atlas tasks.
+
+    ``import_canonical_prebuilt`` validates every published row as a TaskSpec document and admits
+    it unchanged; the Atlas conversion is the same row, so the document is re-validated here and a
+    row whose recorded digest disagrees is refused instead of served.
+    """
+    config = source.config
+    assert isinstance(config, PrebuiltCohort)
+    tasks: list[TaskSpec] = []
+    rejections: Counter[str] = Counter()
+    for row in rows:
+        document = row.get(TASK_SPEC_COLUMN)
+        recorded = row.get(TASK_SPEC_SHA256_COLUMN)
+        if not isinstance(document, str):
+            rejections["missing_task_spec"] += 1
+            continue
+        if isinstance(recorded, str) and recorded and hashlib.sha256(document.encode()).hexdigest() != recorded:
+            rejections["task_spec_digest_mismatch"] += 1
+            continue
+        try:
+            converted = TaskCompendiumSpec.model_validate_json(document)
+        except ValueError:
+            rejections["invalid_task_spec"] += 1
+            continue
+        tasks.append(
+            _atlas_task(
+                converted,
+                source_id=source.info.id,
+                dataset=config.name,
+                recipe_name=config.name,
+                recipe_version=config.version,
+                intended_use=config.intended_use.value,
+                golden=None,
+            )
+        )
+    return ConversionResult(tasks=tasks, raw_rows=len(rows), rejection_reasons=dict(sorted(rejections.items())))
+
+
 def convert_raw_rows_with_main_recipe(
     *,
     source: RlDataSource[Any],
     rows: Sequence[Mapping[str, Any]],
     revision: str,
     importer_revision: str,
+    raw_dir: Path | None = None,
 ) -> ConversionResult:
     """Convert raw rows against the supplied source's task-curation recipe."""
     if not isinstance(source.config, CurationRecipe):
@@ -132,13 +210,37 @@ def convert_raw_rows_with_main_recipe(
     recipe = source.config
     dataset_name = recipe.dataset.name if recipe.dataset is not None else source.info.upstream_dataset
     grader_environment = _resolve_grader_environment(recipe.grader)
-    ctx = ConversionContext(inputs={}, grader_environment=grader_environment)
-    select_fn = recipe.dataset.select if recipe.dataset is not None else None
-    decode_fn = recipe.dataset.decode if recipe.dataset is not None else None
+    declared_inputs = dict(recipe.inputs or {})
+    if declared_inputs and raw_dir is None:
+        raise ValueError(
+            f"Source {source.info.id!r} declares inputs {sorted(declared_inputs)}; the conversion needs "
+            "the archived files they live beside"
+        )
+    ctx = ConversionContext(
+        inputs={name: raw_dir for name in declared_inputs} if raw_dir is not None else {},
+        grader_environment=grader_environment,
+    )
+    select_fn = getattr(recipe.dataset, "select", None) if recipe.dataset is not None else None
+    decode_fn = getattr(recipe.dataset, "decode", None) if recipe.dataset is not None else None
 
     tasks: list[TaskSpec] = []
     rejections: Counter[str] = Counter()
     golden_control = recipe.controls.golden if recipe.controls is not None else None
+
+    read_fn = getattr(recipe.dataset, "read", None) if recipe.dataset is not None else None
+    if read_fn is not None:
+        if raw_dir is None:
+            raise ValueError(f"Source {source.info.id!r} declares a read over its archived files, not raw rows")
+        rows = []
+        for pattern in (str(name) for name in recipe.dataset.files):
+            matched = sorted(raw_dir.glob(pattern)) if any(ch in pattern for ch in "*?[") else [raw_dir / pattern]
+            present = [path for path in matched if path.exists()]
+            if not present:
+                raise ValueError(
+                    f"Source {source.info.id!r} declares read input {pattern!r} but no archived file matches it"
+                )
+            for path in present:
+                rows.extend(read_fn(path, ctx))
 
     for idx, raw_data in enumerate(rows):
         row_dict = dict(raw_data)
@@ -163,25 +265,16 @@ def convert_raw_rows_with_main_recipe(
         if isinstance(converted, NormalizedTask):
             converted = converted.task
 
-        grader_type = _classify_grader_type(converted)
         golden = golden_control(converted) if golden_control is not None else None
         tasks.append(
-            TaskSpec(
-                task_id=converted.id,
-                prompt=_extract_prompt_text(converted),
-                reference_solution=golden.event.content if isinstance(golden, Reply) else None,
-                grader_type=grader_type,
-                grader_config={
-                    TASKCOMPENDIUM_SPEC_KEY: converted.model_dump(mode="json"),
-                    "recipe_name": recipe.name,
-                    "recipe_version": recipe.version,
-                },
+            _atlas_task(
+                converted,
+                source_id=source.info.id,
+                dataset=dataset_name,
+                recipe_name=recipe.name,
+                recipe_version=recipe.version,
                 intended_use=recipe.intended_use.value,
-                has_golden_control=golden is not None,
-                metadata={
-                    "source_id": source.info.id,
-                    "dataset": dataset_name,
-                },
+                golden=golden,
             )
         )
 
@@ -205,15 +298,26 @@ class MainRecipeRowConverter:
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
+        raw_dir: Path | None = None,
     ) -> ConversionResult | None:
         raw_source = self._raw_sources.get(source.source_id)
-        if raw_source is None or not isinstance(raw_source.config, CurationRecipe):
+        if raw_source is None:
+            return None
+        if isinstance(raw_source.config, PrebuiltCohort):
+            if raw_source.pipeline is not import_canonical_prebuilt:
+                raise ValueError(
+                    f"{source.source_id}: the declared pipeline is not the canonical prebuilt import; "
+                    "a cohort that lowers its packages needs its own reader"
+                )
+            return convert_canonical_cohort_rows(source=raw_source, rows=raw_rows)
+        if not isinstance(raw_source.config, CurationRecipe):
             return None
         return convert_raw_rows_with_main_recipe(
             source=raw_source,
             rows=raw_rows,
             revision=revision,
             importer_revision=stage_commit_sha,
+            raw_dir=raw_dir,
         )
 
 

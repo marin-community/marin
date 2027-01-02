@@ -1,5 +1,6 @@
 name: swe-agent-lm-7b
 location: SWE-bench/SWE-agent-LM-7B
+revision: a44fce0216647696a7437126e82fc1eaa34008d7
 apply_chat_template: true
 resource_hint:
   gpu:

@@ -1,5 +1,6 @@
 name: swe-lego-qwen3-8b
 location: SWE-Lego/SWE-Lego-Qwen3-8B
+revision: 00f37992485b78e9579a2674161d512781aee21e
 apply_chat_template: true
 resource_hint:
   gpu:
