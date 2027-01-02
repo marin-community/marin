@@ -65,7 +65,6 @@ CoreWeave H100 runs use an ``s3://`` ``MARIN_PREFIX``. Use the recipe's H100 res
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -75,7 +74,6 @@ from functools import partial
 from typing import Protocol, runtime_checkable
 
 import click
-import draccus
 import jax.numpy as jnp
 import jmp
 from fray.types import ANY_REGION, GpuConfig, ResourceConfig
@@ -99,7 +97,7 @@ from marin.processing.tokenize.tokenize import TokenizeConfig, TokenizedCache
 from marin.processing.tokenize.tokenize import tokenize as run_tokenize
 from marin.rl.skyrl import ArtifactHfModel
 from marin.training.training import DEFAULT_HF_CHECKPOINTS_PATH, LevanterCheckpoint, TrainLmOnPodConfig
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import prefix_join
 from rigging.timing import Duration
 
 from experiments.datasets.instruction import (
@@ -108,6 +106,7 @@ from experiments.datasets.instruction import (
     transform_dataset_step,
 )
 from experiments.models import ModelConfig, download_model
+from experiments.sft.prepared_data import PreparedData
 
 # Runtime-arg key for the accelerator the job is dispatched onto (excluded from the fingerprint).
 _TRAIN_RESOURCES = "train_resources"
@@ -574,23 +573,6 @@ class LevanterCheckpointModel(_LevanterModelSource):
             model_config=self.model,
             eos_token_ids=self.eos_token_ids,
         )
-
-
-@dataclass(frozen=True)
-class PreparedData:
-    """A published LM data manifest and its tokenizer identity."""
-
-    step: ArtifactStep
-    file: str
-    tokenizer: str
-
-    def load(self, ctx: StepContext) -> LmDataConfig:
-        """Read the manifest, checking its declared tokenizer."""
-        with (StoragePath(ctx.artifact_path(self.step)) / self.file).open("r") as stream:
-            data = draccus.decode(LmDataConfig, json.load(stream))
-        if data.tokenizer != self.tokenizer:
-            raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
-        return data
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from iris.cluster.setup_scripts import default_setup_script
 from iris.rpc import job_pb2
-from levanter.compat.hf_checkpoints import load_tokenizer
+from levanter.compat.hf_hub import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import get_secret, require_secret
