@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from shellbox.machine import (
     Backend,
@@ -144,6 +144,26 @@ class Task:
         if self._closing is None:
             self._closing = asyncio.ensure_future(self._close())
         await asyncio.shield(self._closing)
+
+
+@runtime_checkable
+class QueuedStartFactory(Protocol):
+    """A factory whose starts queue at a node boundary before the machine is created.
+
+    ``create_queued`` sets ``admitted`` once its start leaves the queue, so a caller
+    bounds only the startup work that follows and a start that waited behind other
+    machines keeps its whole budget. A factory without it has no observable queue, and
+    its whole creation is startup work.
+    """
+
+    async def create_queued(self, spec: MachineSpec, admitted: asyncio.Event) -> Machine: ...
+
+
+@runtime_checkable
+class QueuedTaskStartFactory(Protocol):
+    """A factory whose grouped-task starts queue at a node boundary."""
+
+    async def create_task_queued(self, spec: TaskSpec, admitted: asyncio.Event) -> Task: ...
 
 
 class MachineFactory(Protocol):
