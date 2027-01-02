@@ -1,6 +1,8 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib
+
 import haliax as hax
 import numpy as np
 import pytest
@@ -18,6 +20,9 @@ from levanter.layers.rotary import (
 )
 from levanter.layers.rotary_native import apply_rotary
 from levanter.layers.rotary_named import _rotate_half as levanter_rotate_half
+from levanter.models.apertus import ApertusConfig
+from levanter.models.gemma import Gemma3Config
+from levanter.models.llama import LlamaConfig as LevanterLlamaConfig
 from levanter.testing.model_configs import llama_test_config
 
 
@@ -200,6 +205,36 @@ def test_yarn_rotary_embedding_vs_hf(factor):
         atol=1e-5,
         err_msg=f"YARN rotary embeddings don't match HF for factor={factor}",
     )
+
+
+@skip_if_no_torch
+@pytest.mark.parametrize(
+    ("config_cls", "hf_module", "hf_rotary_name", "rotary_kwargs"),
+    [
+        (LevanterLlamaConfig, "llama.modeling_llama", "LlamaRotaryEmbedding", {}),
+        (Gemma3Config, "gemma3.modeling_gemma3", "Gemma3RotaryEmbedding", {"layer_type": "full_attention"}),
+        (ApertusConfig, "apertus.modeling_apertus", "ApertusRotaryEmbedding", {}),
+    ],
+    ids=["llama", "gemma3", "apertus"],
+)
+def test_exported_linear_rope_matches_hf(config_cls, hf_module, hf_rotary_name, rotary_kwargs):
+    """Transformers must apply the linear factor when it reads an exported config."""
+    import torch  # noqa: PLC0415  # optional dep: torch
+
+    hf_rotary_cls = getattr(importlib.import_module(f"transformers.models.{hf_module}"), hf_rotary_name)
+    rope = DefaultRotaryEmbeddingsConfig(theta=100000.0, factor=4.0)
+    config = config_cls(hidden_dim=64, num_heads=4, num_kv_heads=4, num_layers=2, max_seq_len=128, rope=rope)
+    hf_config = config.to_hf_config(vocab_size=128)
+
+    positions = np.arange(config.max_seq_len)
+    hf_cos, hf_sin = hf_rotary_cls(hf_config)(
+        torch.zeros(1, dtype=torch.float32), torch.from_numpy(positions)[None], **rotary_kwargs
+    )
+
+    half_dim = hf_cos.shape[-1] // 2
+    angles = positions[:, None] * np.asarray(rope.inverse_frequencies(2 * half_dim))
+    np.testing.assert_allclose(hf_cos[0, :, :half_dim].numpy(), np.cos(angles), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(hf_sin[0, :, :half_dim].numpy(), np.sin(angles), rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.tpu

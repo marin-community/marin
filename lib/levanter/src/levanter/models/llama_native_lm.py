@@ -177,14 +177,10 @@ class NativeLlamaLmConfig(LlamaConfig):
 
     def to_hf_config(self, vocab_size: int, config_overrides: Optional[dict] = None) -> HfLlamaConfig:
         self.validate_hf_export()
-        # Reuse the architecture translation without its untyped legacy linear
-        # scaling dictionary, then emit matching Transformers 4/5 RoPE metadata.
-        unscaled = dataclasses.replace(self, rope=DefaultRotaryEmbeddingsConfig(theta=self.rope.theta))
-        fields = LlamaConfig.to_hf_config(unscaled, vocab_size).to_dict()
+        # Reuse the architecture translation, then emit matching Transformers 4/5 RoPE metadata.
+        fields = LlamaConfig.to_hf_config(self, vocab_size).to_dict()
         _, scaling = self.rope.to_hf_config()
-        if isinstance(self.rope, DefaultRotaryEmbeddingsConfig):
-            scaling = None if self.rope.factor == 1 else {"rope_type": "linear", "factor": self.rope.factor}
-        elif isinstance(self.rope, YarnRotaryEmbeddingsConfig):
+        if isinstance(self.rope, YarnRotaryEmbeddingsConfig):
             assert scaling is not None
             scaling["attention_factor"] = self.rope.attention_factor
         fields.update(

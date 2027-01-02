@@ -57,7 +57,9 @@ from levanter.compat.hf_checkpoints import (
 )
 from levanter.compat.hf_config import RepoRef
 from levanter.compat.hf_hub import load_tokenizer
+from levanter.layers.rotary import DefaultRotaryEmbeddingsConfig
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
+from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.qwen import Qwen3Config
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
@@ -902,6 +904,32 @@ def test_save_pretrained_writes_transformers4_and_5_rope_keys(tmp_path, local_gp
         "high_freq_factor": 4.0,
         "original_max_position_embeddings": 8192,
     }
+
+
+def test_save_pretrained_keeps_linear_rope_scaling(tmp_path, local_gpt2_tokenizer_path):
+    config = LlamaConfig(
+        max_seq_len=64,
+        hidden_dim=32,
+        intermediate_dim=64,
+        num_heads=2,
+        num_kv_heads=2,
+        num_layers=2,
+        rope=DefaultRotaryEmbeddingsConfig(theta=100000.0, factor=4.0),
+        reference_checkpoint=None,
+        tokenizer=local_gpt2_tokenizer_path,
+    )
+    converter = config.hf_checkpoint_converter()
+
+    with use_test_mesh():
+        model = LlamaLMHeadModel.init(converter.Vocab, config, key=PRNGKey(0))
+        converter.save_pretrained(model, str(tmp_path), save_tokenizer=False)
+
+    saved = json.loads((tmp_path / "config.json").read_text())
+
+    assert saved["rope_parameters"] == {"rope_type": "linear", "rope_theta": 100000.0, "factor": 4.0}
+    assert saved["rope_theta"] == 100000.0
+    assert saved["rope_scaling"] == {"rope_type": "linear", "factor": 4.0}
+    assert converter.config_from_hf_checkpoint(str(tmp_path)).rope == config.rope
 
 
 @dataclass(frozen=True)

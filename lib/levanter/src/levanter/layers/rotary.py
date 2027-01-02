@@ -60,7 +60,8 @@ class DefaultRotaryEmbeddingsConfig(RotaryEmbeddingsConfig):
     def to_hf_config(self) -> tuple[float, dict | None]:
         if self.factor == 1.0:
             return self.theta, None
-        return self.theta, {"factor": self.factor}
+        # Transformers reads a missing rope_type as "default", which ignores the factor.
+        return self.theta, {"rope_type": "linear", "factor": self.factor}
 
 
 RotaryEmbeddingsConfig.register_subclass("default", DefaultRotaryEmbeddingsConfig)
