@@ -2,9 +2,8 @@
 
 import re
 
+from verifyit.modes.extract import extract_boxed
 from verifyit.reasoning_markup import REASONING_DELIMITERS
-
-from skyrl_gym.envs.aime.utils import last_boxed_only_string, remove_boxed
 
 
 def final_answer_text(text: str) -> str:
@@ -26,8 +25,8 @@ def final_answer_text(text: str) -> str:
 
 
 def last_boxed_answer(text: str) -> str | None:
-    boxed = last_boxed_only_string(text)
-    return None if boxed is None else remove_boxed(boxed).strip()
+    """The last brace-balanced ``\boxed{...}`` body, or None."""
+    return extract_boxed(text)
 
 
 def final_verdict(text: str, labels: set[str]) -> str:

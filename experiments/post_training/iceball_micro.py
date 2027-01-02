@@ -65,6 +65,8 @@ from marin.rl.skyrl import (
 from marin.training.training import LevanterCheckpoint
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import ContextBudget, SkyRLRecipe, sections
+from taskcompendium.convert.answers import math_answer_task, source_row
+from taskcompendium.pipeline.models import ImportRejection
 from zephyr.writers import write_parquet_file
 
 from experiments.evaluation.evals import resolve_evaluations
@@ -103,7 +105,9 @@ FINEWEB_TRAIN_FILENAME = "train.jsonl.gz"
 GSM8K_ARTIFACT_NAME = f"documents/{ICEBALL_MODEL_NAME}-gsm8k-skyrl"
 GSM8K_TRAIN_FILENAME = "train.parquet"
 GSM8K_VALIDATION_FILENAME = "validation.parquet"
-SKYRL_GSM8K_ENVIRONMENT = "gsm8k"
+GSM8K_SOURCE = "iceball-gsm8k"
+GSM8K_SOURCE_REVISION = "iceball-gsm8k-v1"
+GSM8K_IMPORTER_REVISION = "skyrl-answer-task-v1"
 
 _FINAL_ANSWER = re.compile(r"####\s*(-?[0-9.,]+)")
 
@@ -154,7 +158,7 @@ ICEBALL_RL_RECIPE = SkyRLRecipe(
     context_budget=ContextBudget(
         request_window_tokens=ICEBALL_SEQUENCE_LENGTH, max_new_tokens_per_turn=256, max_turns=1
     ),
-    environment=sections.Environment(env_class=SKYRL_GSM8K_ENVIRONMENT),
+    environment=sections.Environment(task_sessions={"task_spec": {"harness_by_dataset": {GSM8K_SOURCE: "exact_chat"}}}),
     trainer=sections.Trainer(
         strategy="megatron",
         flash_attn=False,
@@ -253,28 +257,18 @@ def _fineweb_texts(config: FineWebSliceConfig) -> Iterator[str]:
 
 
 def _gsm8k_record(example: Mapping[str, str], split: str, index: int) -> dict[str, object]:
+    """One GSM8K task whose grader reads the final ``####`` claim."""
     match = _FINAL_ANSWER.search(example["answer"])
     if match is None:
         raise ValueError(f"GSM8K row {split}/{index} has no final answer marker")
     answer = match.group(1).replace(",", "")
-    question = example["question"]
-    return {
-        "data_source": GSM8K_DATASET,
-        "prompt": [
-            {
-                "role": "user",
-                "content": f'{question} Let\'s think step by step and output the final answer after "####".',
-            }
-        ],
-        "env_class": SKYRL_GSM8K_ENVIRONMENT,
-        "reward_spec": {"method": "rule", "ground_truth": answer},
-        "extra_info": {
-            "split": split,
-            "index": index,
-            "answer": example["answer"],
-            "question": question,
-        },
-    }
+    prompt = f'{example["question"]} Let\'s think step by step and output the final answer after "####".'
+    task = math_answer_task(
+        source_row(GSM8K_SOURCE, GSM8K_SOURCE_REVISION, index, GSM8K_IMPORTER_REVISION), prompt=prompt, answer=answer
+    )
+    if isinstance(task, ImportRejection):
+        raise ValueError(f"GSM8K row {split}/{index} is unusable: {task.reason}")
+    return {"task_spec": task.model_dump_json(), "data_source": GSM8K_DATASET, "split": split}
 
 
 def write_gsm8k_parquet(config: Gsm8kParquetConfig) -> None:

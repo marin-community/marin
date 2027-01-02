@@ -60,11 +60,11 @@ from rolloutengine.models import (
 )
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
-from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
+from rolloutengine.harness.shell import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
 from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_context_limit
-from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
+from skyrl_gym.task_factories import EpisodeOpener, episode_harnesses, episode_openers
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
 from skyrl_train.config.rollout_validation import Refill
@@ -475,7 +475,7 @@ class TaskRolloutWorker:
         concurrent_tasks: int | None = None,
         retry_wait: Callable[[float], Awaitable[None]] = asyncio.sleep,
         group_graders: Mapping[str, GroupGrader] = GROUP_GRADERS,
-        sessions: Mapping[str, EpisodeFactory] | None = None,
+        sessions: Mapping[str, EpisodeOpener] | None = None,
         *,
         shutdown_timeout: float,
         evaluation_machines: ShellboxContext | None = None,
@@ -516,7 +516,7 @@ class TaskRolloutWorker:
             if max_verifier_workers > 0
             else None
         )
-        self.sessions = episode_factories(executor=self.verifier_executor)
+        self.sessions = episode_openers()
         if sessions is not None:
             self.sessions.update(sessions)
 
@@ -538,7 +538,7 @@ class TaskRolloutWorker:
     def _harnesses(self, lowered: TaskRolloutSpec, agents: Mapping[str, Harness]) -> dict[str, Harness]:
         if lowered.harness in agents:
             return {lowered.harness: agents[lowered.harness]}
-        harnesses = episode_harnesses(lowered, self.sessions)
+        harnesses = episode_harnesses(lowered, self.sessions, executor=self.verifier_executor)
         if (
             lowered.harness == ASSISTANT_PREFIX_HARNESS
             and lowered.task.reasoning_markup == ReasoningMarkupPolicy.REJECT
@@ -853,7 +853,7 @@ def machine_contexts(task_sessions: Mapping[str, Any]) -> tuple[ShellboxContext,
 class TaskRolloutWorkerSpec:
     config: DictConfig
     engines: list[InferenceEngineInterface]
-    sessions: dict[str, EpisodeFactory] = field(default_factory=dict)
+    sessions: dict[str, EpisodeOpener] = field(default_factory=dict)
 
     @classmethod
     def from_config(
@@ -861,7 +861,7 @@ class TaskRolloutWorkerSpec:
         config,
         engines,
         *,
-        sessions: Mapping[str, EpisodeFactory] | None = None,
+        sessions: Mapping[str, EpisodeOpener] | None = None,
     ):
         if not (config.get("runtime") or {}).get("attempt_id"):
             raise ValueError("The driver must set runtime.attempt_id before starting rollout workers")

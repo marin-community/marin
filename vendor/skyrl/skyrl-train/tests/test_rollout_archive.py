@@ -210,16 +210,16 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     model_error.add_note("The second model request produced no response.")
 
     class Episode:
-        def __init__(self, _spec, _machine):
+        """A two-turn episode injected under an existing session name."""
+
+        def __init__(self, _context):
             pass
 
         async def prepare(self):
             return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
 
         async def advance(self, _turn):
-            return TaskTransition(
-                False, observations=({"role": "user", "content": "Follow-up"},), token_ids=pinned_prompt
-            )
+            return Transition(done=False, observations=({"role": "user", "content": "Follow-up"},), token_ids=pinned_prompt)
 
         async def close(self):
             pass

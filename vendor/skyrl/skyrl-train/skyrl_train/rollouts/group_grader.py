@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from skyrl_gym.source_task import session_parameters
+from rolloutengine.session import session_parameters
 from rolloutengine.models import TaskRolloutSpec
 from taskcompendium.models import NoGrader
 

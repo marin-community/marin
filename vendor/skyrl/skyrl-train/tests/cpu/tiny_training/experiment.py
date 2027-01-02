@@ -30,6 +30,7 @@ from skyrl_train.inference_engines.inference_engine_client import InferenceEngin
 from skyrl_train.inference_engines.ray_wrapped_inference_engine import RayWrappedInferenceEngine
 
 from tests.cpu.tiny_training.cpu_backend import CPUInferenceEngine, CPUPolicyWorker
+from tests.cpu.tiny_training.rows import SOURCE as TINY_SOURCE
 from tests.cpu.tiny_training.tiny_model import build_tiny_policy, write_gsm8k_dataset
 
 # Eight logical CPUs leave room for rollout workers and a second run's policy actor in a shared session.
@@ -133,6 +134,11 @@ def tiny_training_config(
             "ckpt_path": str(root / "ckpts"),
             "export_path": str(root / "exports"),
             "logger": "records",
+        },
+        "environment": {
+            "task_sessions": {
+                "task_spec": {"harness_by_dataset": {TINY_SOURCE: "math_correction"} if max_turns > 1 else {}}
+            }
         },
         "generator": {
             "num_inference_engines": 1,

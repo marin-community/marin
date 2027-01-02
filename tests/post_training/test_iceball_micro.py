@@ -7,24 +7,27 @@ import gzip
 import json
 from pathlib import Path
 
+from taskcompendium.models import TaskSpec, verifyit_spec
+from verifyit.candidate import grade_candidate
+
 from experiments.post_training import iceball_micro
 
 
-def test_gsm8k_record_matches_skyrl_reward_schema() -> None:
+def test_gsm8k_record_grades_the_declared_final_claim() -> None:
     record = iceball_micro._gsm8k_record(
         {"question": "What is 20 + 22?", "answer": "Add the values. #### 42"},
         "train",
         3,
     )
 
-    assert record["prompt"] == [
-        {
-            "role": "user",
-            "content": 'What is 20 + 22? Let\'s think step by step and output the final answer after "####".',
-        }
-    ]
-    assert record["reward_spec"] == {"method": "rule", "ground_truth": "42"}
-    assert record["extra_info"]["index"] == 3
+    task = TaskSpec.model_validate_json(record["task_spec"])
+    assert task.context.events[-1].content == (
+        'What is 20 + 22? Let\'s think step by step and output the final answer after "####".'
+    )
+    spec = verifyit_spec(task.grader)
+    assert spec.expected == "42"
+    assert grade_candidate(spec, "The answer is 42", {}).reward == 1.0
+    assert grade_candidate(spec, "#### 41", {}).reward == 0.0
 
 
 def test_fineweb_slice_streams_only_the_declared_prefix(tmp_path: Path, monkeypatch) -> None:

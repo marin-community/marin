@@ -22,13 +22,13 @@ verifiable answers (TheoremQA, HARDMath).
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 import requests
 from datasets import concatenate_datasets, load_dataset
@@ -37,6 +37,10 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep
 from marin.execution.remote import remote
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.convert.answers import math_answer_task, reasoning_gym_task, source_row
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.models import ImportRejection
+from taskcompendium.submission import conversation_messages
 from transformers import AutoTokenizer
 from zephyr.writers import write_parquet_file
 
@@ -76,6 +80,10 @@ THEOREMQA_REVISION = "a340b17"
 HARDMATH_DATASET = "pafitis/HARDMath_processed_training"
 HARDMATH_REVISION = "937e9f1"
 
+POOL_SOURCE = "curriculum-rl-pool"
+POOL_SOURCE_REVISION = "curriculum-rl-pool-v1"
+IMPORTER_REVISION = "skyrl-answer-task-v1"
+# Which verifyit mode grades each bin family.
 GSM8K_ENV = "gsm8k"
 ANSWER_LINE_ENV = "aime"
 REASONING_GYM_ENV = "reasoning_gym"
@@ -282,26 +290,31 @@ def _pool_record(
     split: str,
     index: int,
     data_source: str | None = None,
+    entry: Mapping[str, Any] | None = None,
 ) -> dict[str, object]:
+    """One task graded by verifyit: math-verify for the math bins, the dataset scorer for reasoning-gym."""
     instruction = GSM8K_INSTRUCTION if pool_bin.env_class == GSM8K_ENV else ANSWER_LINE_INSTRUCTION
     source = data_source or pool_bin.name
+    row = source_row(POOL_SOURCE, POOL_SOURCE_REVISION, index, IMPORTER_REVISION)
+    if pool_bin.env_class == REASONING_GYM_ENV:
+        if entry is None:
+            raise ValueError(f"reasoning-gym bin {pool_bin.name} needs its generated entry")
+        task = reasoning_gym_task(
+            row,
+            system=SYSTEM_PROMPT,
+            prompt=f"{question}{instruction}",
+            dataset=entry["metadata"]["source_dataset"],
+            entry=entry,
+        )
+    else:
+        task = math_answer_task(row, system=SYSTEM_PROMPT, prompt=f"{question}{instruction}", answer=answer)
+    if isinstance(task, ImportRejection):
+        raise ValueError(f"bin {pool_bin.name} row {index} is unusable: {task.reason}")
     return {
+        "task_spec": task.model_dump_json(),
         "data_source": source,
-        "prompt": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"{question}{instruction}"},
-        ],
-        "env_class": pool_bin.env_class,
-        # The gsm8k env reads reward_spec.ground_truth; the aime env reads
-        # reward_model.ground_truth. Every row carries both.
-        "reward_spec": {"method": "rule", "ground_truth": answer},
-        "reward_model": {"ground_truth": answer},
-        "extra_info": {
-            "data_source": source,
-            "grade": pool_bin.grade,
-            "split": split,
-            "index": index,
-        },
+        "grade": pool_bin.grade,
+        "split": split,
     }
 
 
@@ -541,14 +554,14 @@ def _reasoning_gym_records(rg_bin: ReasoningGymBin, split: str) -> list[dict[str
     for index, entry in enumerate(dataset):
         # The reasoning_gym env re-scores against the full entry (question,
         # answer, metadata), so the ground truth carries it verbatim.
-        ground_truth = json.dumps({"task": rg_bin.task, "entry": entry}, sort_keys=True)
         records.append(
             _pool_record(
                 question=entry["question"],
-                answer=ground_truth,
+                answer=entry["answer"],
                 pool_bin=rg_bin.pool_bin,
                 split=split,
                 index=index,
+                entry=entry,
             )
         )
     return records
@@ -560,8 +573,13 @@ def _drop_over_length_records(records: list[dict[str, object]]) -> list[dict[str
     kept = []
     dropped: Counter[str] = Counter()
     for record in records:
+        task = TaskSpec.model_validate_json(str(record["task_spec"]))
         encoded = tokenizer.apply_chat_template(
-            record["prompt"], add_generation_prompt=True, tokenize=True, return_dict=True, enable_thinking=False
+            conversation_messages(task.context.events),
+            add_generation_prompt=True,
+            tokenize=True,
+            return_dict=True,
+            enable_thinking=False,
         )
         if len(encoded["input_ids"]) > MAX_PROMPT_TOKENS:
             dropped[str(record["data_source"])] += 1
