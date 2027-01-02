@@ -157,6 +157,22 @@ needs both top rungs. A null arm, which gives up no share, has some group below 
 it usually runs on. In 4,000 simulated null arms none ended yes at this model's seed spread, and 0.3% at the
 vanilla Track's (1.1% at either without the 1% floor on a gain).
 
+## Eval contamination
+
+Both prepare commands check the catalog keys, model directories and item counts before tokenization.
+By default, H100 workers on Iris score candidate pairs. For a local run without CUDA, add
+`--score-workers cpu` to `prepare` or `prepare-datakit`. CPU scoring can take longer.
+
+Both commands mark the train cache's documents with the Datakit catalog's decontamination steps
+([`experiments/datakit/decontam/`](../datakit/decontam/)) at its cutoff (0.6). The steps write under `decon/` in the
+cache directory and resume from it. The command prints, and the cache manifest records, the fraction of documents that
+match a scored item of each verdict group. Knowledge includes the sampled TriviaQA rows and TruthfulQA MC1.
+TriviaQA can repeat a question, so the scan checks the original validation row index and the prompt.
+Commonsense includes WinoGrande. A document counts once per group, even if it matches several items in that group.
+
+The output lists Paloma, MBPP+ and CRUXEval as uncovered. The scan can miss edited or reformatted copies
+([measured here](../datakit/decontam/encoder/README.md)).
+
 ## Model and validation
 
 Runs train the fast-track dense model. The d1024 rung does not yet have fast-track
@@ -167,7 +183,7 @@ and accuracy checks behind the metric choices.
 
 ## Limits
 
-- No contamination scan yet: a gain on one eval set alone needs a check for leakage.
+- The contamination scan does not cover Paloma and some answer tasks (see [Eval contamination](#eval-contamination)).
 - A verdict says whether a candidate helps at one share, not how much compute it saves. For a source under serious
   consideration, run a second share (as FineMath's dose response did) and read the compute saved at equal loss off the
   control's loss curve, by hand for now.

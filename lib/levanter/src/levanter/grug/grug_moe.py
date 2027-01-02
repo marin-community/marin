@@ -15,6 +15,7 @@ Implementation overview:
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from typing import cast
 
@@ -22,6 +23,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
+import numpy as np
 from levanter.kernels.device import is_amd_instinct
 from levanter.layers.stacked import tree_checkpoint_name
 from jax import shard_map
@@ -98,6 +100,14 @@ def _expert_assignment_counts(
     # global count passes that, and rounded counts break the valid-plus-skipped accounting of drop metrics.
     one_hot = jax.nn.one_hot(selected_experts, num_experts, dtype=jnp.int32)
     return jnp.sum(one_hot * token_valid.astype(jnp.int32)[:, None, None], axis=(0, 1))
+
+
+def validate_captured_experts(expert_ids: np.ndarray, num_experts: int) -> None:
+    """Validate the range and uniqueness of the expert IDs for each token."""
+    if np.any((expert_ids < 0) | (expert_ids >= num_experts)):
+        raise ValueError("captured expert IDs must be in [0, num_experts)")
+    if np.any(np.diff(np.sort(expert_ids, axis=-1), axis=-1) == 0):
+        raise ValueError("captured routes must not contain duplicate experts for a token")
 
 
 def moe_routing_stats(
@@ -394,7 +404,8 @@ class MoEExpertMlp(eqx.Module):
     """Expert MLP weights for routed MoE calls."""
 
     w_gate: jax.Array
-    w_up: jax.Array
+    """Gate projection, followed by the up projection when packed."""
+    w_up: jax.Array | None
     w_down: jax.Array
     implementation: MoeImplementation = eqx.field(static=True)
     activation: MoeActivation = eqx.field(static=True)
@@ -446,6 +457,26 @@ class MoEExpertMlp(eqx.Module):
             overflow_rounds=overflow_rounds,
         )
 
+    @property
+    def w_gate_up(self) -> tuple[jax.Array, jax.Array] | jax.Array:
+        """Expose the kernel layout while keeping native checkpoint paths for w_gate and w_up."""
+        return self.w_gate if self.w_up is None else (self.w_gate, self.w_up)
+
+    def with_packed_gate_up(self) -> "MoEExpertMlp":
+        """Store both projections in the layout consumed by grouped experts."""
+        gate_up = self.w_gate_up
+        if not isinstance(gate_up, tuple):
+            return self
+        return replace(self, w_gate=jnp.concatenate(gate_up, axis=-1), w_up=None)
+
+    def split_gate_up(self) -> tuple[jax.Array, jax.Array]:
+        """Return the separate gate and up weights, in that order."""
+        gate_up = self.w_gate_up
+        if isinstance(gate_up, tuple):
+            return gate_up
+        gate, up = jnp.split(gate_up, 2, axis=-1)
+        return gate, up
+
     @named_call
     def __call__(
         self,
@@ -461,7 +492,7 @@ class MoEExpertMlp(eqx.Module):
             x,
             selected_experts,
             combine_weights,
-            (self.w_gate, self.w_up),
+            self.w_gate_up,
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,

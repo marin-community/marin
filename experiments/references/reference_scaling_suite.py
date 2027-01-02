@@ -65,7 +65,7 @@ from experiments.datasets.paloma import paloma_datasets
 from experiments.datasets.proofpile import proofpile_dataset
 from experiments.datasets.starcoder import starcoder_dataset
 from experiments.datasets.uncheatable import uncheatable_datasets
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 from experiments.references.completed_adamh import SEQ_LEN, completed_adamh_heuristic
 
 logger = logging.getLogger(__name__)

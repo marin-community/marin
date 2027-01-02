@@ -20,10 +20,12 @@ from transformers import AutoModelForCausalLM
 from transformers import GPT2Config as HfGpt2Config
 from transformers import GPT2LMHeadModel as HfGpt2LMHeadModel
 
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
+from levanter.compat.hf_config import RepoRef
 from levanter.layers.attention import AttentionMask
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
-from levanter.models.lm_model import LmExample, LmHeadModel
+from levanter.models.lm_model import LmHeadModel
+from levanter.data.text.examples import LmExample
 from levanter.optim.config import AdamConfig
 from levanter.utils.tree_utils import inference_mode
 from levanter.testing.helpers import use_test_mesh
@@ -158,8 +160,8 @@ def _compare_gpt2_checkpoint_gradients(model_id, revision, config: Optional[Gpt2
         torch_out = torch_loss(torch_model, torch.from_numpy(np.array(input.array)).to(torch.int64).unsqueeze(0))
 
         def compute_loss(model: LmHeadModel, input_ids):
-            example = LmExample.causal(input_ids, eos_id=converter.tokenizer.eos_token_id)
-            return model.compute_next_token_loss(example, key=None).scalar()
+            example = LmExample.causal(input_ids.array, eos_id=converter.tokenizer.eos_token_id)
+            return model.compute_next_token_loss(example, key=None)
 
         jax_compute_grad = equinox.filter_value_and_grad(compute_loss, has_aux=False)
         jax_grad: Gpt2LMHeadModel

@@ -25,3 +25,15 @@ axis order. A bias follows the weight axis that it broadcasts over.
 
 See [Native model sharding](Native-Model-Sharding.md) for examples of storage
 and compute specs on a model mesh.
+
+## Array RMS normalization
+
+`RmsNorm.init` accepts three values for `implementation`. Snowball selects
+the same implementation for training and paged generation with
+`model.with_rmsnorm(implementation)`.
+
+| Implementation | Scale arithmetic | Requirements |
+| --- | --- | --- |
+| `reference` (default) | JAX normalizes in FP32, then applies the scale in the input dtype. Snowball sets `reference_weight_dtype=jnp.float32` to round after scaling. | Scale and bias are optional. |
+| `batch_invariant_reference` | JAX uses a fixed per-row reduction order and scales in FP32. | A weight and a hidden width divisible by 128. |
+| `batch_invariant_pallas_tpu` | Pallas uses the same per-row arithmetic on TPU. | The same width and weight requirements, with replicated weights and row-sharded inputs on multi-device meshes. Snowball requires an unsharded context axis. |

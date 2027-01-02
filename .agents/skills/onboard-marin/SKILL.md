@@ -76,9 +76,8 @@ local setup, or not checked.
 7. When the user will operate CoreWeave Pulumi stacks:
    - Check that `kubectl`, `helm`, `bao`, and `pulumi` CLIs plus repository
      deploy dependencies (`uv sync --all-packages --extra deploy`) are present.
-   - Verify `~/.kube/coreweave-iris` defines the expected CoreWeave contexts
-     (`marin-gpu_US-EAST-02A`, `marin-rn02a_RNO2A`, `marin-us-east-08a_US-EAST-08A`,
-     `marin_US-WEST-04A`).
+   - Verify `~/.kube/coreweave-iris` defines the contexts for the target clusters
+     listed in [operator prerequisites](../../../docs/ops/coreweave-operations.md#1-operator-prerequisites).
    - Verify OpenBao operator access and CoreWeave S3 Pulumi state access with a
      read-only export (`pulumi -C infra/pulumi stack export --stack cw-us-east-02a >/dev/null`)
      without printing state or secret contents.

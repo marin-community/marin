@@ -38,7 +38,8 @@ from levanter.adaptor.lora import (
 )
 from levanter.callbacks import StepInfo
 from levanter.checkpoint import Checkpointer
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
+from levanter.compat.hf_config import RepoRef
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.main.lora_lm import load_base_model
 from levanter.layers.attention import AttentionMask
