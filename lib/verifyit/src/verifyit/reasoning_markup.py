@@ -37,6 +37,15 @@ def span_cut_short(stop_reason: str) -> bool:
 
 _CLOSING_MARKER = dict(REASONING_DELIMITERS)
 _REASONING_MARKER = re.compile("|".join(re.escape(marker) for pair in REASONING_DELIMITERS for marker in pair))
+_REASONING_END = re.compile("|".join(re.escape(close) for _, close in REASONING_DELIMITERS))
+
+
+def text_after_reasoning(text: str) -> str:
+    """Return the text after a reply's last closing marker, or the whole reply if it never closes its reasoning.
+
+    Graders use ``verifyit.adapters.completion.final_text``, which does not end reasoning at ``</thinking>``.
+    """
+    return text[max((close.end() for close in _REASONING_END.finditer(text)), default=0) :]
 
 
 class ReasoningViolation(StrEnum):
