@@ -18,7 +18,7 @@ RL_EXECUTION_MAX_SPAN_ROWS = 50_000
 RL_EXECUTION_MAX_STEP_ROWS = 50_000
 RL_EXECUTION_MAX_PROCESS_ROWS = 10_000
 RL_EXECUTION_MAX_RESULT_ROWS = 200_000
-MEGATRON_DETAIL_ROWS = 5_000
+POLICY_DETAIL_ROWS = 5_000
 ROLLOUT_OVERLAP_DETAIL_STEPS = 50
 GIB = 1073741824
 FINITE_VALUE_LIMIT_SQL = "1e308"
@@ -52,6 +52,16 @@ _OPTIMIZER_METRICS = (
     "policy/policy_kl",
     "policy/final_loss",
     "policy/policy_loss",
+)
+_POLICY_UPDATE_METRICS = ("policy/policy_update_steps", "policy/skipped_steps")
+_POLICY_LR_METRICS = ("policy/policy_lr", "policy/adam_lr")
+_ROUTER_REPLAY_METRICS = ("policy/router_replay/hit_fraction", "policy/router_replay/sentinel_fraction")
+_MULTI_TURN_METRICS = (
+    "rollout/multi_turn_rows",
+    "rollout/trained_multi_turn_rows",
+    "rollout/nonzero_advantage_multi_turn_rows",
+    "rollout/positive_advantage_multi_turn_rows",
+    "rollout/negative_advantage_multi_turn_rows",
 )
 _DRIFT_METRICS = (
     "policy/mismatch/pooled/log_ratio_mean",
@@ -141,6 +151,10 @@ _METRIC_NAMES = tuple(
             *_REWARD_METRICS,
             *_LENGTH_STOP_METRICS,
             *_OPTIMIZER_METRICS,
+            *_POLICY_UPDATE_METRICS,
+            *_POLICY_LR_METRICS,
+            *_ROUTER_REPLAY_METRICS,
+            *_MULTI_TURN_METRICS,
             *_DRIFT_METRICS,
             *_CLIP_PRESSURE_METRICS,
             *_DRIFT_COVERAGE_METRICS,
@@ -315,7 +329,7 @@ WITH selected AS (
     FROM {MARINSKYRL_TABLE}
     WHERE {identity}
       AND name IN ({sql_values(_CORE_NAMES)})
-      AND COALESCE(json_get(attributes_json, 'backend'), '') <> 'megatron'
+      AND COALESCE(json_get(attributes_json, 'backend'), '') NOT IN ('megatron', 'levanter')
 ), aggregates AS (
     SELECT 'aggregate' AS statistic,
            t, name, execution_uid, work_kind, phase, outcome, role, rank, wait, stat, disposition,
@@ -415,7 +429,7 @@ LIMIT {RL_EXECUTION_MAX_STEP_ROWS + 1}
 """.strip()
     process = (
         "COALESCE(json_get(resource_attributes_json, 'actor_uid'), json_get(resource_attributes_json, 'ray_task_id'), "
-        "json_get(resource_attributes_json, 'host'))"
+        "json_get(resource_attributes_json, 'process_uid'), json_get(resource_attributes_json, 'host'))"
     )
     processes_sql = f"""
 WITH events AS (
@@ -499,7 +513,7 @@ GROUP BY execution_uid, resource_attributes_json, rank, gpu, phase
 ORDER BY execution, rank, phase
 LIMIT {RL_EXECUTION_MAX_PROCESS_ROWS + 1}
 """.strip()
-    megatron_sql = f"""
+    policy_rank_sql = f"""
 WITH selected AS (
     SELECT {bucket} AS t, execution_uid, timestamp_ms,
            CAST(json_get(attributes_json, 'step') AS BIGINT) AS step,
@@ -510,7 +524,8 @@ WITH selected AS (
     FROM {MARINSKYRL_TABLE}
     WHERE {identity}
       AND name = 'phase_duration_seconds'
-      AND (json_get(attributes_json, 'backend') = 'megatron' OR json_get(attributes_json, 'phase') = 'ppo_train')
+      AND (json_get(attributes_json, 'backend') IN ('megatron', 'levanter')
+           OR json_get(attributes_json, 'phase') = 'ppo_train')
 ), steps AS (
     SELECT rank, execution_uid, step, MAX(timestamp_ms) AS observed_ms
     FROM selected GROUP BY rank, execution_uid, step
@@ -831,7 +846,7 @@ WHERE statistic = 'aggregate' AND name = 'phase_duration_seconds'
 GROUP BY 1, 2
 UNION ALL
 SELECT t, 'ppo_train_residual · all ranks' AS series, min_seconds AS value
-FROM megatron WHERE statistic = 'ranks' AND phase = 'ppo_train_residual' AND outcome = 'success'
+FROM policy_ranks WHERE statistic = 'ranks' AND phase = 'ppo_train_residual' AND outcome = 'success'
 ORDER BY 1, 2
 """.strip()
         ),
@@ -876,21 +891,25 @@ ORDER BY t, series
 """.strip()
         ),
         "optimizer": _payload_metric_points(f"metric IN ({sql_values(_OPTIMIZER_METRICS)})"),
-        "megatron_policy_wall": (
+        "policy_updates": _train_metric_points(_POLICY_UPDATE_METRICS),
+        "policy_learning_rates": _train_metric_points(_POLICY_LR_METRICS),
+        "router_replay": _train_metric_points(_ROUTER_REPLAY_METRICS),
+        "multi_turn_credit": _train_metric_points(_MULTI_TURN_METRICS),
+        "policy_wall": (
             """
 SELECT t, 'ppo_train ' || summary || ' · all ranks' AS series,
        CASE summary WHEN 'min' THEN min_seconds WHEN 'mean' THEN mean_seconds ELSE max_seconds END AS value
-FROM megatron CROSS JOIN (VALUES ('min'), ('mean'), ('max')) AS summaries(summary)
+FROM policy_ranks CROSS JOIN (VALUES ('min'), ('mean'), ('max')) AS summaries(summary)
 WHERE statistic = 'ranks' AND phase = 'ppo_train' AND outcome = 'success'
 ORDER BY t, series
 """.strip()
         ),
-        "megatron_phases": (
+        "policy_phases": (
             f"""
 SELECT execution_uid, step, rank, phase, outcome, mean_seconds AS seconds
-FROM megatron WHERE statistic = 'detail'
+FROM policy_ranks WHERE statistic = 'detail'
 ORDER BY timestamp_ms DESC NULLS LAST, rank, execution_uid, step DESC NULLS LAST, seconds DESC NULLS LAST, phase
-LIMIT {MEGATRON_DETAIL_ROWS}
+LIMIT {POLICY_DETAIL_ROWS}
 """.strip()
         ),
         "exporter": (
@@ -1018,7 +1037,7 @@ FROM windows ORDER BY start, execution
         "staleness": SourceQuery("staleness", staleness_sql, RL_EXECUTION_MAX_STEP_ROWS),
         "processes": SourceQuery("processes", processes_sql, RL_EXECUTION_MAX_PROCESS_ROWS),
         "memory": SourceQuery("memory", memory_sql, RL_EXECUTION_MAX_PROCESS_ROWS),
-        "megatron": SourceQuery("megatron", megatron_sql, RL_EXECUTION_MAX_SPAN_ROWS),
+        "policy_ranks": SourceQuery("policy_ranks", policy_rank_sql, RL_EXECUTION_MAX_SPAN_ROWS),
         "windows": SourceQuery("windows", windows_sql, RL_EXECUTION_MAX_SPAN_ROWS),
         "overlap": SourceQuery("overlap", overlap_sql, RL_EXECUTION_MAX_STEP_ROWS),
         "service": SourceQuery("service", service_sql, RL_EXECUTION_MAX_PROCESS_ROWS),
@@ -1026,13 +1045,13 @@ FROM windows ORDER BY start, execution
     }
     dependencies = {
         "status": ("core", "metrics", "processes"),
-        "residuals": ("core", "megatron"),
+        "residuals": ("core", "policy_ranks"),
         "span_coverage": ("coverage",),
         "lifecycle": ("processes",),
         "exporter": ("processes",),
         "training_overlap": ("overlap",),
-        "megatron_policy_wall": ("megatron",),
-        "megatron_phases": ("megatron",),
+        "policy_wall": ("policy_ranks",),
+        "policy_phases": ("policy_ranks",),
         "learner_memory": ("memory",),
         "inference_service": ("service",),
         "staleness_groups": ("staleness",),
@@ -1044,6 +1063,10 @@ FROM windows ORDER BY start, execution
         "evaluation",
         "length_stops",
         "optimizer",
+        "policy_updates",
+        "policy_learning_rates",
+        "router_replay",
+        "multi_turn_credit",
         "drift",
         "clip_pressure",
         "drift_coverage",

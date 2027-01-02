@@ -473,6 +473,30 @@ def test_the_trainer_panels_render_for_that_run(store) -> None:
     assert [row[1] for row in occupancy] == [pytest.approx(0.75)] * 6
 
 
+def test_ray_scrape_coverage_includes_unreachable_sources(store) -> None:
+    rows = [
+        _row(
+            service="marinskyrl",
+            name="prometheus_source_available",
+            value=value,
+            moment=WINDOW_START + timedelta(minutes=minute),
+            seq=i,
+            run_id=RUN_ID,
+            job_id=JOB_ID,
+            execution_uid=f"collector-{i}",
+            attributes={"metric_source": source, "source_temporality": "current_snapshot"},
+        )
+        for i, (source, value, minute) in enumerate([("ray", 1, 0), ("ray", 0, 0), ("other", 1, 0), ("ray", 0, 35)])
+    ]
+    store.executemany(f'INSERT INTO "telemetry_v1.marinskyrl" VALUES ({", ".join("?" for _ in _COLUMNS)})', rows)
+    points = _overview_rows(store, "ray_object_store")
+    assert points[0]["object_store_used_fraction"] == pytest.approx(0.75)
+    assert points[0]["ray_scrape_success_fraction"] == pytest.approx(0.5)
+    assert points[1]["ray_scrape_success_fraction"] is None
+    assert points[-1]["ray_scrape_success_fraction"] == 0
+    assert points[-1]["object_store_used_fraction"] is None
+
+
 def test_percentile_panels_compute_over_all_executions_in_each_bucket(store) -> None:
     store.execute(
         "DELETE FROM \"telemetry_v1.marinskyrl\" WHERE name='phase_duration_seconds' "

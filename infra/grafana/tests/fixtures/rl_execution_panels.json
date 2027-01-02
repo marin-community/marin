@@ -1297,6 +1297,97 @@
       ]
     ]
   },
+  "159": {
+    "columns": [
+      "t",
+      "series",
+      "value"
+    ],
+    "rows": [
+      [
+        1788566462000,
+        "policy/policy_update_steps · driver",
+        1.0
+      ],
+      [
+        1788566462000,
+        "policy/skipped_steps · driver",
+        0.0
+      ]
+    ]
+  },
+  "160": {
+    "columns": [
+      "t",
+      "series",
+      "value"
+    ],
+    "rows": [
+      [
+        1788566462000,
+        "policy/policy_lr · driver",
+        0.0004
+      ],
+      [
+        1788566462000,
+        "policy/adam_lr · driver",
+        1e-06
+      ]
+    ]
+  },
+  "161": {
+    "columns": [
+      "t",
+      "series",
+      "value"
+    ],
+    "rows": [
+      [
+        1788566462000,
+        "policy/router_replay/hit_fraction · driver",
+        1.0
+      ],
+      [
+        1788566462000,
+        "policy/router_replay/sentinel_fraction · driver",
+        0.25
+      ]
+    ]
+  },
+  "162": {
+    "columns": [
+      "t",
+      "series",
+      "value"
+    ],
+    "rows": [
+      [
+        1788566462000,
+        "rollout/multi_turn_rows · driver",
+        16.0
+      ],
+      [
+        1788566462000,
+        "rollout/trained_multi_turn_rows · driver",
+        12.0
+      ],
+      [
+        1788566462000,
+        "rollout/nonzero_advantage_multi_turn_rows · driver",
+        8.0
+      ],
+      [
+        1788566462000,
+        "rollout/positive_advantage_multi_turn_rows · driver",
+        5.0
+      ],
+      [
+        1788566462000,
+        "rollout/negative_advantage_multi_turn_rows · driver",
+        2.0
+      ]
+    ]
+  },
   "status": {
     "columns": [
       "current_step",

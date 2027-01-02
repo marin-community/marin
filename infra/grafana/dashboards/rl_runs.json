@@ -1,7 +1,7 @@
 {
   "uid": "marin-rl-runs",
   "title": "RL Post-training",
-  "description": "Training progress, rollout timing and Megatron updates for sync and async runs. Select the training type, run, job and executions to inspect. Panels labelled run-wide cover the whole run. Missing telemetry is unknown.",
+  "description": "Training progress, rollout timing and policy updates for sync and async runs. Select the training type, run, job and executions to inspect. Panels labelled run-wide cover the whole run. Missing telemetry is unknown.",
   "tags": [
     "marin",
     "rl"
@@ -3680,7 +3680,7 @@
     {
       "id": 205,
       "type": "row",
-      "title": "Where does Megatron policy-update time go?",
+      "title": "Where does policy update time go?",
       "collapsed": true,
       "gridPos": {
         "x": 0,
@@ -3692,8 +3692,8 @@
         {
           "id": 26,
           "type": "timeseries",
-          "title": "Megatron policy wall across ranks",
-          "description": "Minimum, mean and maximum policy-update wall across observed rank-steps. A growing maximum above the mean suggests rank imbalance. Megatron phases are CPU wall time around asynchronous CUDA launches (clock_domain=cpu_dispatch_wall), so a phase can end before its GPU work does; requires trainer.policy_train_spans.",
+          "title": "Policy update wall time across ranks",
+          "description": "Minimum, mean and maximum policy-update wall across observed rank-steps. A growing maximum above the mean suggests rank imbalance. Enable trainer.policy_train_spans to collect these timings. Megatron measures CPU dispatch, which can finish before CUDA work completes. Levanter waits for the compiled update to finish.",
           "datasource": {
             "type": "yesoreyeram-infinity-datasource",
             "uid": "finelog-marin"
@@ -3742,7 +3742,7 @@
               "format": "timeseries",
               "url": "/v1/rl/execution",
               "targetRef": "rl_execution",
-              "view": "megatron_policy_wall"
+              "view": "policy_wall"
             }
           ],
           "interval": "30s",
@@ -3752,7 +3752,7 @@
           "id": 41,
           "type": "barchart",
           "title": "Learner memory by phase",
-          "description": "Largest observed allocated and reserved learner-memory peaks per phase, with maximum device capacity as a reference. Peaks near capacity leave little headroom; a widening reserved/allocated gap can indicate allocator pressure. Maxima can come from different selected ranks, executions and times; values are GiB. Requires trainer.policy_train_spans.",
+          "description": "Memory in GiB for each rank and phase. Megatron reports PyTorch allocator peaks by phase. Levanter samples the JAX allocator's process lifetime peak at the end of an update. Use sampled free memory to check device headroom. Missing fields are unknown. Enable trainer.policy_train_spans to collect these observations.",
           "datasource": {
             "type": "yesoreyeram-infinity-datasource",
             "uid": "finelog-marin"
@@ -3910,8 +3910,8 @@
         {
           "id": 27,
           "type": "table",
-          "title": "Megatron phase detail (newest 8 steps)",
-          "description": "Phase walls for each rank’s newest eight observed optimizer steps. Compare the same phase across ranks to find dispatch or synchronization outliers. At most 5,000 phase rows are shown. Megatron phases are CPU wall time around asynchronous CUDA launches (clock_domain=cpu_dispatch_wall), so a phase can end before its GPU work does; requires trainer.policy_train_spans.",
+          "title": "Policy phases by rank (newest 8 steps)",
+          "description": "Phase walls for each rank’s newest eight observed optimizer steps. Compare the same phase across ranks to find dispatch or synchronization outliers. At most 5,000 phase rows are shown. Enable trainer.policy_train_spans to collect these timings. Megatron measures CPU dispatch, which can finish before CUDA work completes. Levanter waits for the compiled update to finish.",
           "datasource": {
             "type": "yesoreyeram-infinity-datasource",
             "uid": "finelog-marin"
@@ -3974,7 +3974,7 @@
                 }
               ],
               "targetRef": "rl_execution",
-              "view": "megatron_phases"
+              "view": "policy_phases"
             }
           ],
           "maxDataPoints": 360,
@@ -4940,7 +4940,7 @@
           "id": 106,
           "type": "timeseries",
           "title": "Ray object store occupancy",
-          "description": "Used share of the Ray object store across attributed nodes. Values approaching one indicate limited space and can precede spills or admission delays. The denominator is used plus free bytes, distinct from vLLM KV cache; requires Ray metric collection. Run-wide: this panel ignores the Job and Execution pickers.",
+          "description": "Object store occupancy is used bytes divided by used plus free bytes on reporting nodes. Ray scrape success is the fraction of reported collection attempts that reached the exporter. Below 100%, occupancy and spill data may be incomplete. A missing line means there were no health reports. This run-wide panel ignores the Job and Execution pickers.",
           "datasource": {
             "type": "yesoreyeram-infinity-datasource",
             "uid": "finelog-marin"
@@ -4993,6 +4993,11 @@
                 {
                   "selector": "object_store_used_fraction",
                   "text": "object store used",
+                  "type": "number"
+                },
+                {
+                  "selector": "ray_scrape_success_fraction",
+                  "text": "Ray scrape success",
                   "type": "number"
                 }
               ],
@@ -5415,7 +5420,7 @@
           "id": 16,
           "type": "timeseries",
           "title": "Signed timing residuals",
-          "description": "Signed rollout-call and Megatron residual walls after named child phases. Large positive residuals identify unassigned time; negative values indicate overlapping observations and remain visible. Rollout residuals require trainer.rollout_spans; Megatron residuals require trainer.policy_train_spans. Megatron phases are CPU wall time around asynchronous CUDA launches (clock_domain=cpu_dispatch_wall), so a phase can end before its GPU work does.",
+          "description": "Signed rollout and policy update times after subtracting named child phases. Positive values show unattributed time. Negative values can reflect overlap. Enable trainer.rollout_spans and trainer.policy_train_spans to collect both. Megatron measures CPU dispatch, which can finish before CUDA work completes. Levanter waits for the compiled update to finish.",
           "datasource": {
             "type": "yesoreyeram-infinity-datasource",
             "uid": "finelog-marin"
@@ -5523,6 +5528,258 @@
               "url": "/v1/rl/execution",
               "targetRef": "rl_execution",
               "view": "event_loop_lag"
+            }
+          ],
+          "interval": "30s",
+          "maxDataPoints": 360
+        }
+      ]
+    },
+    {
+      "id": 213,
+      "type": "row",
+      "title": "Which updates and multi-turn rows trained the policy?",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 100,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 159,
+          "type": "timeseries",
+          "title": "Applied and skipped policy updates",
+          "description": "Optimizer updates applied or skipped within each training step. A step with skips may complete without a policy change. Each execution has its own counts.",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 101,
+            "w": 6,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No training-metric observations. Check trainer.training_metrics and the selected Job/Execution.",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 5,
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "displayName": "${__field.labels.series}",
+              "min": 0,
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "format": "timeseries",
+              "url": "/v1/rl/execution",
+              "targetRef": "rl_execution",
+              "view": "policy_updates"
+            }
+          ],
+          "interval": "30s",
+          "maxDataPoints": 360
+        },
+        {
+          "id": 160,
+          "type": "timeseries",
+          "title": "Policy learning rates",
+          "description": "Policy learning rate at each training step. Optimizers with a separately reported Adam learning rate show it alongside the main rate.",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "gridPos": {
+            "x": 6,
+            "y": 101,
+            "w": 6,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "sci",
+              "noValue": "No training-metric observations. Check trainer.training_metrics and the selected Job/Execution.",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 5,
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "displayName": "${__field.labels.series}"
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "format": "timeseries",
+              "url": "/v1/rl/execution",
+              "targetRef": "rl_execution",
+              "view": "policy_learning_rates"
+            }
+          ],
+          "interval": "30s",
+          "maxDataPoints": 360
+        },
+        {
+          "id": 161,
+          "type": "timeseries",
+          "title": "Router replay hits and sentinels",
+          "description": "Hit fraction measures successful replay among positions selected for replay. Sentinel fraction measures the share of unpadded response positions without usable routes. Tool observations can produce sentinels even with a 100% hit rate. Earlier Megatron runs also counted predictions of padding.",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 101,
+            "w": 6,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "noValue": "No training-metric observations. Check trainer.training_metrics and the selected Job/Execution.",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 5,
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "displayName": "${__field.labels.series}",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "format": "timeseries",
+              "url": "/v1/rl/execution",
+              "targetRef": "rl_execution",
+              "view": "router_replay"
+            }
+          ],
+          "interval": "30s",
+          "maxDataPoints": 360
+        },
+        {
+          "id": 162,
+          "type": "timeseries",
+          "title": "Multi-turn rows and training credit",
+          "description": "Rows with at least two model turns. Trained rows contribute to loss on at least two turns. Nonzero counts trained rows with any nonzero advantage. Positive and negative each require that sign on trained tokens in at least two distinct turns. A row can count toward both signs.",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "gridPos": {
+            "x": 18,
+            "y": 101,
+            "w": 6,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "noValue": "No training-metric observations. Check trainer.training_metrics and the selected Job/Execution.",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 5,
+                "showPoints": "auto",
+                "spanNulls": false,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "displayName": "${__field.labels.series}",
+              "min": 0,
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "format": "timeseries",
+              "url": "/v1/rl/execution",
+              "targetRef": "rl_execution",
+              "view": "multi_turn_credit"
             }
           ],
           "interval": "30s",
