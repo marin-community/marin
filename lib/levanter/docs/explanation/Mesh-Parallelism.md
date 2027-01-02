@@ -13,7 +13,7 @@ Most runs never need custom sharding: the defaults are designed to “just work�
     2. Name your batch axis `batch`.
     3. If using model parallelism, name your MLP and attention head axes `mlp` and `heads`, respectively.
 
-    These names are what the default mappings key off of (see `param_mapping` and `batch_axis_name` below).
+    These names are what the default mappings key off of (see `param_mapping` and `compute_mapping` below).
 
 ## The Big Picture
 
@@ -83,7 +83,7 @@ In [`levanter.utils.mesh.MeshConfig`][] this is exposed as `mesh.resolved_comput
 
 - Default `shared_mapping` entries (notably `mlp` and `heads`) → `model`
 - `shared_mapping` overrides (applies to both compute and params)
-- The batch mapping for `batch_axis_name` (defaults to `batch`) → `("replica_dcn", "replica", "data")`
+- The batch mapping for `batch` → `("replica_dcn", "replica", "data")`
 - Any explicit `compute_mapping` overrides
 
 ### `param_mapping`: parameters + optimizer state (“for storage”)

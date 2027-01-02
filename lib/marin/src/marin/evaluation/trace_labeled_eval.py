@@ -18,7 +18,7 @@ import jmp
 import levanter
 import levanter.tracker
 from haliax import Axis
-from haliax.partitioning import round_axis_for_partitioning
+from haliax.partitioning import axis_mapping, round_axis_for_partitioning
 from levanter.data.sharded_datasource import FirstRowsShardedDataSource, ShardedDataSource
 from levanter.data.text.datasets import LmDatasetSourceConfigBase
 from levanter.data.text.trace_chat import (
@@ -498,7 +498,6 @@ def trace_labeled_eval(config: TraceLabeledEvalConfig) -> None:
     try:
         tokenizer = load_marin_tokenizer(config.tokenizer)
 
-        EvalBatch = config.trainer.EvalBatch
         Pos = config.model.max_Pos.resize(config.max_eval_length)
 
         compute_axis_mapping = config.trainer.compute_axis_mapping
@@ -548,22 +547,22 @@ def trace_labeled_eval(config: TraceLabeledEvalConfig) -> None:
                     )
                     dataset = dataset_for_trace_chat_format(
                         current_dataset_config.trace_format,
-                        Pos,
+                        Pos.size,
                         cache,
                         block_cross_document_attention=True,
                     )
 
                     evaluator = LabeledEvaluator.for_labeled_examples(
-                        EvalBatch,
+                        config.trainer.eval_batch_size,
                         dataset,
                         label_spec=current_dataset_config.trace_format.loss_label_spec(),
                         tokenizer=tokenizer,
-                        device_mesh=config.trainer.device_mesh,
-                        axis_mapping=compute_axis_mapping,
+                        batch_sharding=config.trainer.batch_sharding,
                         mp=mp,
                     )
                     prefix = f"trace_labeled_eval/{current_dataset_name}"
-                    return eval_labeled_model(evaluator, model, prefix=prefix)
+                    with axis_mapping(compute_axis_mapping):
+                        return eval_labeled_model(evaluator, model, prefix=prefix)
 
                 log_dict = _run_with_retries(
                     f"Trace dataset {dataset_name}",
