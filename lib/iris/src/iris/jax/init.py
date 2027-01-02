@@ -257,7 +257,8 @@ def initialize_jax(
         port: Coordinator port used when Iris has no named port. If neither
             Iris nor the caller supplies a port, allocate one for the process.
         endpoint_name: Base name for coordinator discovery. Iris scopes the
-            registered name to the coordinator task's current attempt.
+            registered name to the job and to the coordinator task's current
+            attempt.
         poll_timeout: Maximum seconds for non-coordinator tasks to wait for the
             coordinator endpoint to register. Defaults to ``_JAX_DIST_INIT_TIMEOUT``
             so a slow coordinator host on a large-gang cold restart does not abort
@@ -286,6 +287,8 @@ def initialize_jax(
         return
 
     job_info = get_job_info()
+    if job_info is not None:
+        endpoint_name = job_info.job_scoped_endpoint_name(endpoint_name)
     base_endpoint_name = endpoint_name
     if job_info is not None and job_info.task_index == 0:
         endpoint_name = _attempt_endpoint_name(endpoint_name, job_info.attempt_id)

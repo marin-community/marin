@@ -2,89 +2,107 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
-from dataclasses import dataclass
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
+from iris.cluster.client.job_info import JobInfo, set_job_info
+from iris.cluster.types import JobName
+from iris.testing.endpoints import InMemoryEndpointNamespace
 from levanter import megascale
 
-
-@dataclass(frozen=True)
-class _FakeJobInfo:
-    task_index: int
-    num_tasks: int
-    advertise_host: str = "10.0.0.2"
+# A gang whose tasks all start assembles within a few polls. The timeout only bounds one that never does.
+_POLL_INTERVAL = 0.01
+_GANG_TIMEOUT = 30.0
 
 
-@dataclass(frozen=True)
-class _FakeResolveResult:
-    is_empty: bool
-    url: str | None = None
-
-    def first(self):
-        assert self.url is not None
-        return self
+@pytest.fixture(autouse=True)
+def root_namespace(monkeypatch) -> None:
+    """Run every task of a test under one Iris root job."""
+    namespace = InMemoryEndpointNamespace()
+    monkeypatch.setattr(megascale, "iris_ctx", lambda: SimpleNamespace(registry=namespace, resolver=namespace))
 
 
-class _FakeRegistry:
-    def __init__(self, ready_tasks: set[int]):
-        self.ready_tasks = ready_tasks
-        self.registered: list[tuple[str, str]] = []
-
-    def register(self, name: str, address: str) -> str:
-        self.registered.append((name, address))
-        if name.startswith(megascale.MEGASCALE_READY_ENDPOINT_PREFIX):
-            self.ready_tasks.add(int(name.removeprefix(megascale.MEGASCALE_READY_ENDPOINT_PREFIX)))
-        return f"endpoint-{name}"
-
-    def unregister(self, endpoint_id: str) -> None:
-        pass
+def _task(job: str, task_index: int, num_tasks: int) -> JobInfo:
+    job_name = JobName.from_string(job)
+    return JobInfo(
+        task_id=job_name.task(task_index),
+        num_tasks=num_tasks,
+        advertise_host=f"{job_name.name}-{task_index}",
+    )
 
 
-class _FakeResolver:
-    def __init__(self, ready_tasks: set[int], coordinator: str):
-        self.ready_tasks = ready_tasks
-        self.coordinator = coordinator
-
-    def resolve(self, name: str) -> _FakeResolveResult:
-        if name == megascale.MEGASCALE_COORDINATOR_ENDPOINT:
-            return _FakeResolveResult(is_empty=False, url=self.coordinator)
-        if not name.startswith(megascale.MEGASCALE_READY_ENDPOINT_PREFIX):
-            raise AssertionError(f"unexpected endpoint lookup: {name}")
-        task_index = int(name.removeprefix(megascale.MEGASCALE_READY_ENDPOINT_PREFIX))
-        return _FakeResolveResult(is_empty=task_index not in self.ready_tasks)
+@contextmanager
+def _running_as(task: JobInfo) -> Iterator[None]:
+    """Make ``task`` the Iris task of the current thread."""
+    set_job_info(task)
+    try:
+        yield
+    finally:
+        set_job_info(None)
 
 
-@dataclass(frozen=True)
-class _FakeIrisContext:
-    registry: _FakeRegistry
-    resolver: _FakeResolver
+def _megascale_env(task: JobInfo, *, tasks_per_slice: int = 1, timeout: float = _GANG_TIMEOUT) -> dict[str, str]:
+    """Return the Megascale env that ``task`` of a 2-slice job computes."""
+    with _running_as(task):
+        return megascale.megascale_env_for_iris_task(
+            slice_count=2,
+            tasks_per_slice=tasks_per_slice,
+            timeout=timeout,
+            poll_interval=_POLL_INTERVAL,
+        )
+
+
+def _start_gang(job: str) -> list[str]:
+    """Start both tasks of a 2-slice job together; return the coordinator address each task gets."""
+    tasks = [_task(job, task_index, num_tasks=2) for task_index in range(2)]
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        envs = list(pool.map(_megascale_env, tasks))
+    return [env[megascale.MEGASCALE_COORDINATOR_ADDRESS] for env in envs]
 
 
 def test_configure_megascale_maps_iris_slice_topology_to_megascale_env(monkeypatch):
-    ready_tasks = set(range(8))
-    registry = _FakeRegistry(ready_tasks)
-    resolver = _FakeResolver(ready_tasks, coordinator="10.0.0.1:8081")
-
     monkeypatch.setenv(megascale.IRIS_SLICE_COUNT, "2")
     monkeypatch.setenv(megascale.IRIS_TASKS_PER_SLICE, "4")
-    monkeypatch.setattr(megascale, "get_job_info", lambda: _FakeJobInfo(task_index=5, num_tasks=8))
-    monkeypatch.setattr(megascale, "iris_ctx", lambda: _FakeIrisContext(registry=registry, resolver=resolver))
+    monkeypatch.setenv(megascale.LEVANTER_MEGASCALE_TIMEOUT, str(_GANG_TIMEOUT))
+    monkeypatch.setenv(megascale.LEVANTER_MEGASCALE_POLL_INTERVAL, str(_POLL_INTERVAL))
+    peers = [_task("/testuser/train", task_index, num_tasks=8) for task_index in range(8) if task_index != 5]
 
-    env = megascale.configure_megascale_from_iris()
+    with ThreadPoolExecutor(max_workers=len(peers)) as pool:
+        peer_envs = [pool.submit(_megascale_env, peer, tasks_per_slice=4) for peer in peers]
+        with _running_as(_task("/testuser/train", 5, num_tasks=8)):
+            env = megascale.configure_megascale_from_iris()
+        for peer_env in peer_envs:
+            peer_env.result()
 
     assert env == {
-        "MEGASCALE_COORDINATOR_ADDRESS": "10.0.0.1:8081",
+        "MEGASCALE_COORDINATOR_ADDRESS": "train-0:8081",
         "MEGASCALE_NUM_SLICES": "2",
         "MEGASCALE_PORT": "8081",
         "MEGASCALE_SLICE_ID": "1",
     }
     assert all(os.environ[key] == value for key, value in env.items())
-    assert registry.registered == [(f"{megascale.MEGASCALE_READY_ENDPOINT_PREFIX}5", "10.0.0.2")]
 
 
-def test_megascale_env_rejects_wrong_task_count(monkeypatch):
-    monkeypatch.setattr(megascale, "get_job_info", lambda: _FakeJobInfo(task_index=0, num_tasks=3))
+def test_megascale_env_sibling_jobs_under_one_root_join_their_own_coordinators():
+    first = _start_gang("/testuser/sweep/train-a")
+    second = _start_gang("/testuser/sweep/train-b")
 
+    assert first == ["train-a-0:8081", "train-a-0:8081"]
+    assert second == ["train-b-0:8081", "train-b-0:8081"]
+
+
+def test_megascale_ready_barrier_waits_for_its_own_job_tasks():
+    _start_gang("/testuser/sweep/train-a")
+
+    # train-a's tasks are all ready; train-b's task 1 has not started.
+    with pytest.raises(TimeoutError):
+        _megascale_env(_task("/testuser/sweep/train-b", 0, num_tasks=2), timeout=0)
+
+
+def test_megascale_env_rejects_wrong_task_count():
     with pytest.raises(ValueError, match="Megascale expects 4"):
-        megascale.megascale_env_for_iris_task(slice_count=2, tasks_per_slice=2)
+        _megascale_env(_task("/testuser/train", 0, num_tasks=3), tasks_per_slice=2)
