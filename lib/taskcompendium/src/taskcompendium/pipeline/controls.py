@@ -73,7 +73,7 @@ from taskcompendium.runtime.grading import (
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "23"
+CONTROLS_REVISION = "24"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 CONTROL_STDERR_TAIL_CHARS = 2000
@@ -356,10 +356,12 @@ async def _control(
                 )
             except _TaskSetupFailed as error:
                 return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
+    detail = grade.detail or {}
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
-        and "model" not in (grade.detail or {})
+        and "model" not in detail
+        and detail.get("gate") != "constraints"
     ):
         return CheckResult(
             check=name,
