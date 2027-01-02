@@ -283,14 +283,21 @@ _sb_report() {
     # First check avoids interrupting a timer that already fired and started tearing down the group.
     if [ ! -f "$_sb_timed_out" ]; then
         kill -TERM "$_sb_tpid" 2>/dev/null
-        wait "$_sb_tpid" 2>/dev/null || exit 1
+        # A timer killed before it installs its TERM handler exits by signal (143); any other nonzero
+        # status is a timer failure and must not turn into a normal command exit.
+        wait "$_sb_tpid" 2>/dev/null
+        _sb_timer_rc=$?
+        if [ "$_sb_timer_rc" -ne 0 ] && [ "$_sb_timer_rc" -ne 143 ]; then
+            exit 1
+        fi
         # Second check catches a timer that woke and created $_sb_timed_out just before receiving SIGTERM.
         if [ ! -f "$_sb_timed_out" ]; then
             printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
             exit "$_sb_rc"
         fi
+    else
+        wait "$_sb_tpid" 2>/dev/null || exit 1
     fi
-    wait "$_sb_tpid" 2>/dev/null || exit 1
     if read -r _sb_g < "$_sb_pgid" 2>/dev/null && [ "$_sb_g" -gt 1 ] 2>/dev/null && ! _sb_group_alive "$_sb_g"; then
         printf '%s\n' "$_sb_timed_out_marker"
     fi
