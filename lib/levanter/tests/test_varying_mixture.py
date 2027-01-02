@@ -141,3 +141,24 @@ async def test_mixture_dataset_block_boundaries():
 
     assert all(x < 10 for x in first_half), f"Unexpected values at end of first stage: {first_half}"
     assert all(10 <= x < 100 for x in second_half), f"Unexpected values at start of second stage: {second_half}"
+
+
+@pytest.mark.asyncio
+async def test_mixture_dataset_stage_offsets_past_int32_range():
+    # A long run can serve more than 2**31 sequences from one dataset before a later stage starts.
+    block_size = 2048
+    second_stage_start = 3_000_000_000 // block_size * block_size
+    datasets = {"ds1": ListAsyncDataset(list(range(7))), "ds2": ListAsyncDataset(list(range(100, 107)))}
+    stages = [
+        (0, {"ds1": 0.75, "ds2": 0.25}),
+        (second_stage_start, {"ds1": 0.5, "ds2": 0.5}),
+    ]
+
+    mixture_ds = MixtureDataset(datasets, stages, block_size=block_size, key=0, randomize_blocks=False)
+
+    blocks_in_first_stage = second_stage_start // block_size
+    ds1_served = blocks_in_first_stage * 1536
+    ds2_served = blocks_in_first_stage * 512
+    assert ds1_served > 2**31
+    assert mixture_ds.sequence_counts_before_block(blocks_in_first_stage) == {"ds1": ds1_served, "ds2": ds2_served}
+    assert await mixture_ds.getitem_async(second_stage_start) == ds1_served % 7
