@@ -96,10 +96,21 @@ node failure.
 ## How band selection interacts with budgets
 
 Per-user budget tracking lives in
-[`controller/budget.py`](../src/iris/cluster/controller/budget.py). When a user
-exceeds their budget, INTERACTIVE submissions are silently downgraded to BATCH.
-SYSTEM and PRODUCTION are exempt, and SCAVENGER stays SCAVENGER. BATCH and
-SCAVENGER work does not count toward spend.
+[`controller/budget.py`](../src/iris/cluster/controller/budget.py). When active
+spend exceeds a positive limit, new INTERACTIVE assignments run at BATCH.
+For owners whose highest band is BATCH and whose limit is positive, BATCH
+submissions also count toward spend and new BATCH assignments run at SCAVENGER
+once over budget. A limit of zero allows unlimited spend at the owner's
+allowed band.
+
+The worker scheduler uses one snapshot of active spend per scheduling pass.
+Assignments made in the same pass use that snapshot, so several jobs can
+cross the limit together. The next pass counts the new assignments when
+choosing bands for pending work.
+
+Spend follows the submitted band, so downgraded tasks continue to count while
+active. SYSTEM and PRODUCTION assignments retain their band. Explicit SCAVENGER
+submissions are exempt from budget spend.
 
 See [shared budgets](federation.md#shared-budgets) for federation configuration.
 
@@ -112,6 +123,7 @@ the cluster config's `user_budgets` list. The Marin cluster uses these tiers:
 | --- | --- | ---: |
 | Production | `PRODUCTION` | 250,000 |
 | Loom service jobs | `INTERACTIVE` | 75,000 |
+| Collaborator Batch | `BATCH` | 105,000 |
 | Collaborator Scavenger | `SCAVENGER` | Unlimited |
 
 Owners without a saved budget row use the small default INTERACTIVE budget.

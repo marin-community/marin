@@ -11,6 +11,7 @@ from iris.cluster.bundle import BundleStore
 from iris.cluster.controller import jobs as jobs_module
 from iris.cluster.controller.auth import ControllerAuth
 from iris.cluster.controller.budget import (
+    BudgetContext,
     UserTask,
     compute_effective_band,
     interleave_by_user,
@@ -117,34 +118,33 @@ def test_interleave_by_user_three_users_unequal_counts():
 # ---------------------------------------------------------------------------
 
 
-_UNLIMITED_DEFAULTS = UserBudgetDefaults(budget_limit=0, max_band=INTERACTIVE)
-
-
 @pytest.mark.parametrize(
-    "task_band,spend,limit,expected",
+    "task_band,spend,limit,max_band,expected",
     [
-        (INTERACTIVE, 10000, 5000, BATCH),  # over budget → demoted
-        (INTERACTIVE, 3000, 5000, INTERACTIVE),  # within budget → kept
-        (SYSTEM, 10000, 5000, SYSTEM),  # system never demoted
-        (PRODUCTION, 10000, 5000, PRODUCTION),  # production never demoted
-        (INTERACTIVE, 999999, 0, INTERACTIVE),  # limit=0 means unlimited
-        (BATCH, 10000, 5000, BATCH),  # batch stays batch
-        (SCAVENGER, 10000, 5000, SCAVENGER),  # over budget never raises scavenger to batch
+        (INTERACTIVE, 10_000, 5_000, INTERACTIVE, BATCH),
+        (INTERACTIVE, 10_000, 5_000, PRODUCTION, BATCH),
+        (INTERACTIVE, 5_000, 5_000, INTERACTIVE, INTERACTIVE),
+        (INTERACTIVE, 999_999, 0, INTERACTIVE, INTERACTIVE),
+        (SYSTEM, 10_000, 5_000, PRODUCTION, SYSTEM),
+        (PRODUCTION, 10_000, 5_000, PRODUCTION, PRODUCTION),
+        (BATCH, 10_000, 5_000, INTERACTIVE, BATCH),
+        (BATCH, 4_999, 5_000, BATCH, BATCH),
+        (BATCH, 5_000, 5_000, BATCH, BATCH),
+        (BATCH, 5_001, 5_000, BATCH, SCAVENGER),
+        (BATCH, 999_999, 0, BATCH, BATCH),
+        (SCAVENGER, 10_000, 5_000, SCAVENGER, SCAVENGER),
     ],
 )
-def test_effective_band(task_band, spend, limit, expected):
-    assert (
-        compute_effective_band(task_band, "alice", {"alice": spend}, {"alice": limit}, _UNLIMITED_DEFAULTS) == expected
-    )
+def test_effective_band(task_band, spend, limit, max_band, expected):
+    assert compute_effective_band(task_band, spend=spend, limit=limit, max_band=max_band) == expected
 
 
-def test_effective_band_no_limit_row_uses_defaults():
-    """Users without a budget row fall back to defaults.budget_limit."""
-    # Tight default → over-budget spend demotes.
-    tight = UserBudgetDefaults(budget_limit=1000, max_band=INTERACTIVE)
-    assert compute_effective_band(INTERACTIVE, "alice", {"alice": 5000}, {}, tight) == BATCH
-    # Unlimited default (0) → no demotion regardless of spend.
-    assert compute_effective_band(INTERACTIVE, "alice", {"alice": 999999}, {}, _UNLIMITED_DEFAULTS) == INTERACTIVE
+@pytest.mark.parametrize("max_band, expected", [(INTERACTIVE, BATCH), (BATCH, SCAVENGER)])
+def test_effective_band_uses_defaults_for_unlisted_users(max_band, expected):
+    defaults = UserBudgetDefaults(budget_limit=1_000, max_band=max_band)
+    context = BudgetContext({}, defaults).with_spend({"alice": 5_000})
+    assert context.effective_band(max_band, "alice") == expected
+    assert context.effective_band(max_band, "bob") == max_band
 
 
 # ---------------------------------------------------------------------------

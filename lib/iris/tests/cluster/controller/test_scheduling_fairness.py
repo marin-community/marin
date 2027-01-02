@@ -4,9 +4,7 @@
 """Integration tests for priority bands, per-user fairness, and scheduling caps."""
 
 from iris.cluster.controller import reads, writes
-from iris.cluster.controller.budget import (
-    compute_user_spend,
-)
+from iris.cluster.controller.budget import read_budget_context
 from iris.cluster.controller.scheduling.policy import (
     _sort_pending_tasks_by_resolved_band,
     apply_scheduling_gates,
@@ -16,12 +14,13 @@ from iris.cluster.controller.scheduling.policy import (
 from iris.cluster.types import JobName, UserBudgetDefaults
 from iris.rpc import controller_pb2, job_pb2
 from iris.testing.controller import (
+    ControllerTestHarness,
     make_controller_state,
     make_job_request,
     query_tasks_for_job,
     submit_job,
 )
-from iris.testing.controller_state import set_task_state_for_test, submit_job_in_tx
+from iris.testing.controller_state import ControllerTestState, set_task_state_for_test, submit_job_in_tx
 from rigging.timing import Timestamp
 
 
@@ -194,7 +193,7 @@ def test_batch_childs_spend_does_not_count_against_the_budget():
         _activate_job(state, JobName.root("bob", "interactive-job"))
 
         with state._db.read_snapshot() as snap:
-            assert compute_user_spend(snap).keys() == {"bob"}
+            assert read_budget_context(snap, UserBudgetDefaults()).spend.keys() == {"bob"}
 
 
 def test_spend_and_worker_scheduler_use_job_owner():
@@ -226,5 +225,28 @@ def test_spend_and_worker_scheduler_use_job_owner():
         gated = apply_scheduling_gates(context, max_tasks_per_job_per_cycle=100)
         order = compute_scheduling_order(context, gated)
 
-        assert context.user_spend == {"power": 6}
+        assert context.budgets.spend == {"power": 6}
         assert order.task_band_map[pending_id.task(0)] == job_pb2.PRIORITY_BAND_BATCH
+
+
+def test_batch_jobs_share_budget_snapshot_until_next_scheduling_pass(make_controller):
+    batch = job_pb2.PRIORITY_BAND_BATCH
+    # The first assignment alone costs 6 units and crosses the limit.
+    controller = make_controller(user_budget_defaults=UserBudgetDefaults(budget_limit=5, max_band=batch))
+    state = ControllerTestState(controller._db, health=controller.worker_health)
+    harness = ControllerTestHarness(state)
+    harness.add_worker(cpu=4)
+    (first,) = harness.submit("/alice/first", priority_band=batch)
+    (second,) = harness.submit("/alice/second", priority_band=batch)
+
+    controller._run_scheduling()
+    for task in (first, second):
+        assigned = harness.query_task(task.task_id)
+        assert assigned.state == job_pb2.TASK_STATE_ASSIGNED
+        assert assigned.priority_band == batch
+
+    (third,) = harness.submit("/alice/third", priority_band=batch)
+    controller._run_scheduling()
+    assigned = harness.query_task(third.task_id)
+    assert assigned.state == job_pb2.TASK_STATE_ASSIGNED
+    assert assigned.priority_band == job_pb2.PRIORITY_BAND_SCAVENGER

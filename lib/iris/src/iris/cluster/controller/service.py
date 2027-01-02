@@ -76,7 +76,7 @@ class ControllerServiceImpl:
         self._backend_status = backend_status.BackendStatusDependencies(
             db=db,
             runtime=controller,
-            user_budget_defaults=resolved_budget_defaults,
+            budgets=resolved_budgets,
         )
         self._storage_creds = (
             storage_creds.StorageCredsDependencies(

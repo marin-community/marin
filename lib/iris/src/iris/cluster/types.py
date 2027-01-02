@@ -539,8 +539,8 @@ DEFAULT_USER_BUDGET_MAX_BAND = job_pb2.PRIORITY_BAND_INTERACTIVE
 class UserBudgetDefaults:
     """Budget settings applied when a user has no override row in ``user_budgets``.
 
-    ``budget_limit=0`` means unlimited; positive values cap spend before
-    ``compute_effective_band`` downgrades INTERACTIVE work to BATCH.
+    A limit of zero is unlimited. A positive limit determines when active
+    spend downgrades new assignments.
     """
 
     budget_limit: int = DEFAULT_USER_BUDGET_LIMIT
