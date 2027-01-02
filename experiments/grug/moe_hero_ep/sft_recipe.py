@@ -43,7 +43,8 @@ from experiments.grug.moe_hero_ep.ops.export_cpu import (
 from experiments.grug.moe_hero_ep.ops.upload_hf import write_tokenizer_metadata
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
-from experiments.sft.launcher import PreparedData, sft_child_resources
+from experiments.sft.launcher import sft_child_resources
+from experiments.sft.prepared_data import PreparedData
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -22,15 +22,15 @@ from levanter.compat.hf_checkpoints import (
     DEFAULT_EXPORT_HOST_BUDGET_BYTES,
     DEFAULT_MAX_SHARD_SIZE,
     MAX_CONCURRENT_HF_SHARDS,
-    RepoRef,
     build_generation_config,
-    load_tokenizer,
 )
+from levanter.compat.hf_config import RepoRef
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmHeadModel
 from levanter.trainer import TrainerConfig
 from levanter.gradients import is_inexact_arrayish
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 
 logger = logging.getLogger(__name__)
 

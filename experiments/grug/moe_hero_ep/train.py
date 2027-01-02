@@ -25,10 +25,8 @@ import levanter.tracker
 import numpy as np
 import optax
 from fray.cluster import ResourceConfig
-from haliax import Axis
-from haliax.jax_utils import broadcast_one_to_all
-from haliax.partitioning import set_mesh
 from jax._src import config as jax_config
+from jax.experimental.multihost_utils import broadcast_one_to_all
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.tree_util import register_dataclass
@@ -36,11 +34,11 @@ from jaxtyping import PRNGKeyArray, PyTree
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
 from levanter.checkpoint import Checkpointer, discover_checkpoint_candidates, load_checkpoint_metadata
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.eval import TaggedEvaluator, eval_model
 from levanter.grug._moe.ep_ragged_all_to_all import RAGGED_REQUIRED_XLA_FLAGS
 from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
@@ -53,6 +51,7 @@ from levanter.grug.grug_moe import (
     MoeImplementation,
 )
 from levanter.grug.sharding import _axis_names, compact_grug_mesh
+from levanter.layers.stacked import ArrayStacked
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.schedule import BatchSchedule
 from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
@@ -517,8 +516,8 @@ def build_train_dataset(
     max_seq_len: int,
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
-) -> MixtureDataset[GrugLmExample]:
-    return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
+) -> MixtureDataset[LmExample]:
+    return data_config.train_mixture(max_seq_len, batch_schedule, key=key)
 
 
 _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
@@ -535,7 +534,7 @@ def _make_synthetic_batch(
     vocab_size: int,
     seed: int,
     mesh: Mesh,
-) -> GrugLmExample:
+) -> LmExample:
     """Build one deterministic batch directly on the global batch sharding."""
     sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
@@ -563,26 +562,23 @@ def _make_synthetic_batch(
     shape = (batch_size, max_seq_len)
     tokens = jax.make_array_from_callback(shape, sharding, tokens_for_slice)
     loss_weight = jax.make_array_from_callback(shape, sharding, loss_weight_for_slice)
-    return GrugLmExample(tokens=tokens, loss_weight=loss_weight)
+    return LmExample(tokens=tokens, loss_weight=loss_weight)
 
 
 def build_train_loader(
-    dataset: AsyncDataset[GrugLmExample],
+    dataset: AsyncDataset[LmExample],
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
-) -> DataLoader[GrugLmExample]:
-    # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
+) -> ArrayDataLoader[LmExample]:
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
-    return DataLoader(
+    return ArrayDataLoader(
         dataset,
         batch_schedule.schedule,
         max_buffered_batches=_TRAIN_LOADER_BUFFER_SIZE,
-        mesh=mesh,
-        axis_resources={"__BATCH__": _BATCH_AXES},
+        batch_sharding=NamedSharding(mesh, P(_BATCH_AXES)),
         fetch_batch_size=_TRAIN_LOADER_FETCH_BATCH_SIZE,
-        batch_axis_name="__BATCH__",
         allow_nondivisible_batch_size=False,
     )
 
@@ -699,9 +695,10 @@ def build_tagged_evaluator(
     eval_cfg: GrugEvalConfig,
     mp: jmp.Policy,
     model_transform: Callable[[Transformer], Transformer] | None = None,
-) -> TaggedEvaluator[GrugLmExample, Transformer] | None:
-    pos = Axis("position", max_seq_len if eval_cfg.max_seq_len is None else eval_cfg.max_seq_len)
-    tagged_eval_sets = data_config.raw_tagged_eval_sets(pos)
+) -> TaggedEvaluator[LmExample, Transformer] | None:
+    tagged_eval_sets = data_config.tagged_eval_sets(
+        max_seq_len if eval_cfg.max_seq_len is None else eval_cfg.max_seq_len
+    )
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None
@@ -714,11 +711,10 @@ def build_tagged_evaluator(
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
     eval_axis_mapping = {"batch": _BATCH_AXES}
-    eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
-    def eval_loss_fn(model: Transformer, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
-        # Evaluate at the compute dtype, as the train step does at `mp.cast_to_compute(params)`.
+    def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
+        # Evaluate at the compute dtype, as the train step does (see `_cast_to_compute_except_layer_stacks`).
         # Parameters are stored float32, and `gpu_fa4_cute` accepts only bf16/fp16, so without this
         # every eval raises `TypeError: ... supports only bf16/fp16, got float32` on Blackwell. The
         # reference attention path takes float32, which hid this on H100.
@@ -738,7 +734,7 @@ def build_tagged_evaluator(
         return per_pos_loss, per_pos_weight, per_pos_token_id
 
     return TaggedEvaluator(
-        EvalBatch=eval_batch,
+        EvalBatch=eval_cfg.eval_batch_size,
         tagged_eval_sets=tagged_eval_sets,
         loss_fn=eval_loss_fn,
         tokenizer=tokenizer,
@@ -780,7 +776,7 @@ def _mesh_eval_hook(
                 callbacks.ProgressEvent.EVALUATION_STARTED,
                 callbacks.ProgressEvent.EVALUATION_FINISHED,
             ),
-            set_mesh(mesh),
+            jax.set_mesh(mesh),
             jax_config.enable_pgle(False),
         ):
             for field_name in model_fields:
@@ -837,7 +833,7 @@ def build_eval_hooks(
         length_key = f"seq_len_{seq_len}"
         log_unqualified = eval_cfg.seq_lens is None or seq_len == train_seq_len
         if model_fields:
-            with set_mesh(mesh):
+            with jax.set_mesh(mesh):
                 evaluator = build_tagged_evaluator(
                     data_config=data_config, max_seq_len=seq_len, mesh=mesh, eval_cfg=length_cfg, mp=mp
                 )
@@ -854,7 +850,7 @@ def build_eval_hooks(
                 )
         if dropless_mesh is not None:
             # Constants captured by the eval jit must be constructed under its explicit mesh.
-            with set_mesh(dropless_mesh):
+            with jax.set_mesh(dropless_mesh):
                 evaluator = build_tagged_evaluator(
                     data_config=data_config,
                     max_seq_len=seq_len,
@@ -937,6 +933,8 @@ def log_device_memory(step_info) -> None:
     Ported from ``experiments/grug/moe_hero_fsdp/train.py``.
     """
     stats = jax.local_devices()[0].memory_stats()
+    if stats is None:
+        return
     levanter.tracker.log(
         {
             "memory/peak_gib": stats["peak_bytes_in_use"] / 1024**3,
@@ -1075,7 +1073,7 @@ def _drop_metrics(
     }
 
 
-def balance_attention_rows(batch: GrugLmExample) -> GrugLmExample:
+def balance_attention_rows(batch: LmExample) -> LmExample:
     """Permute the global batch's rows so every batch shard gets a similar share of attention work.
 
     With packed documents a row's attention cost (query-key pairs inside a document, padding excluded)
@@ -1120,16 +1118,25 @@ def balance_attention_rows(batch: GrugLmExample) -> GrugLmExample:
         return jax.sharding.reshard(gathered, jax.typeof(x).sharding.spec)
 
     # The model reads only the q segment ids, so gather them once and reuse them for kv.
-    return GrugLmExample(
+    return LmExample(
         tokens=permute(batch.tokens),
         loss_weight=permute(batch.loss_weight),
         attn_mask=batch.attn_mask.with_segment_ids(permute(q_segment_ids)),
     )
 
 
+def _cast_to_compute_except_layer_stacks(mp: jmp.Policy, model: Transformer) -> Transformer:
+    """The layer scan casts the layer stacks itself, one layer at a time."""
+    return jax.tree.map(
+        lambda x: x if isinstance(x, ArrayStacked) else mp.cast_to_compute(x),
+        model,
+        is_leaf=lambda x: isinstance(x, ArrayStacked),
+    )
+
+
 def _loss_and_grads(params, batch, mp: jmp.Policy, z_loss: float | None):
     def loss_fn(model):
-        compute_params = mp.cast_to_compute(model)
+        compute_params = _cast_to_compute_except_layer_stacks(mp, model)
         return compute_params.next_token_loss(
             batch.tokens,
             batch.loss_weight,
@@ -1599,7 +1606,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
     dashboard = (
         TrainingDashboard(config, checkpointer.request_checkpoint, run_id) if checkpointer is not None else nullcontext()
     )
-    with set_mesh(mesh), dashboard, ExitStack() as gc_resources:
+    with jax.set_mesh(mesh), dashboard, ExitStack() as gc_resources:
         batch_schedule = trainer.batch_schedule
 
         @jax.jit

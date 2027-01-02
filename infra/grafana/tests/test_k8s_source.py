@@ -860,8 +860,10 @@ def test_arch_mismatch_message_evidence_does_not_need_the_signature():
     assert row["evidence"] == "message"
 
 
-def test_arch_mismatch_ignores_an_unrelated_message_on_a_normal_failure():
-    routes = _arch_routes([_exec_format_pod("task-0", exit_code=1, message="Traceback: ValueError")])
+def test_arch_mismatch_ignores_the_signature_when_the_message_names_another_cause():
+    # Verbatim from an Iris task on cw-rno2a, 2026-12-29, whose command exceeded the
+    # kernel's per-argument limit. It exited 255 in under a second, like a mismatch.
+    routes = _arch_routes([_exec_format_pod("task-0", message="exec /usr/bin/bash: argument list too long\n")])
     assert make_k8s_source(k8s_api(routes)).arch_mismatch_containers() == []
 
 

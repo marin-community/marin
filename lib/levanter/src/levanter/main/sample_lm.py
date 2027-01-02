@@ -18,7 +18,9 @@ import levanter.config
 import levanter.tracker
 from levanter.callbacks import profile_ctx
 from levanter.checkpoint import latest_checkpoint_path, load_checkpoint
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef, load_tokenizer
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
+from levanter.compat.hf_config import RepoRef
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.utils import INVALID

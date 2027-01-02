@@ -14,18 +14,19 @@ from haliax import Axis
 from haliax.partitioning import round_axis_for_partitioning
 
 import levanter
-import levanter.analysis
 import levanter.config
 import levanter.tracker
-from levanter.compat.hf_checkpoints import RepoRef
+from levanter.analysis.entropy import compute_entropy_histogram, compute_top2_gap_histogram
+from levanter.analysis.tree_stats import summary_statistics_for_tree
+from levanter.compat.hf_config import RepoRef
 from levanter.data.loader import DataLoader
-from levanter.data.text.datasets import LmDataConfig, NamedLmDataset
-from levanter.eval import LmEvalExample, LossFnOutput, TaggedEvaluator, eval_model, lm_eval_loss
+from levanter.data.text.datasets import LmDataConfig
+from levanter.eval import LossFnOutput, TaggedEvaluator, eval_model, lm_eval_loss
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.models.llama import LlamaConfig
-from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, ModelPlacement, split_activations
+from levanter.models.lm_model import LmConfig, LmHeadModel, ModelPlacement
+from levanter.data.text.examples import LmExample
 from levanter.trainer import TrainerConfig
-from levanter.utils.tree_utils import inference_mode
 
 
 logger = logging.getLogger(__name__)
@@ -65,11 +66,11 @@ def main(config: EvalLmConfig):
     Pos = config.model.max_Pos.resize(config.max_eval_length)
 
     if config.eval_on_train:
-        datasets_dict = config.data.train_sets(Pos, key=jax.random.PRNGKey(0))
+        datasets_dict = config.data.train_sets(Pos.size, key=jax.random.PRNGKey(0))
         # need tagged eval sets for the evaluator
-        datasets = [(ds if explicit else NamedLmDataset(ds, Pos), [name]) for name, ds in datasets_dict.items()]
+        datasets = [(ds, [name]) for name, ds in datasets_dict.items()]
     else:
-        datasets = config.data.raw_tagged_eval_sets(Pos) if explicit else config.data.tagged_eval_sets(Pos)
+        datasets = config.data.tagged_eval_sets(Pos.size)
 
     if not datasets:
         raise ValueError("no dataset found!")
@@ -105,7 +106,7 @@ def main(config: EvalLmConfig):
 
         mp: jmp.Policy = config.trainer.mp
 
-        def eval_loss_fn(model: LmHeadModel, batch: LmEvalExample) -> LossFnOutput:
+        def eval_loss_fn(model: LmHeadModel, batch: LmExample) -> LossFnOutput:
             return lm_eval_loss(model, batch, EvalBatch=Batch, mp=mp)
 
         evaluator = TaggedEvaluator(
@@ -119,20 +120,9 @@ def main(config: EvalLmConfig):
         )
 
         @hax.named_jit(axis_resources=compute_axis_mapping)
-        def compute_loss(model: LmHeadModel, example: LmExample):
-            model = inference_mode(model, True)
-            model = mp.cast_to_compute(model)
-            return model.compute_next_token_loss(example, key=None)
-
-        @hax.named_jit(axis_resources=compute_axis_mapping)
         def compute_logits(model: LmHeadModel, example: LmExample):
             model = mp.cast_to_compute(model)
-            activations, _ = split_activations(
-                model.activations(example.tokens, key=None, attn_mask=example.attn_mask)
-            )
-            head = model.get_lm_head()
-            logits = hax.dot(activations, head, axis=model.Embed)
-            return logits
+            return model.evaluation_logits(example, config.trainer.EvalBatch)
 
         # initialize the model
         if config.checkpoint_path is not None:
@@ -164,13 +154,13 @@ def main(config: EvalLmConfig):
 
         if config.log_entropy:
             logger.info("Computing entropy...")
-            for name, dataset in config.data.validation_sets(Pos).items():
+            for name, dataset in config.data.validation_sets(Pos.size).items():
                 if config.trainer.max_eval_batches is not None:
                     dataset = dataset.take(config.trainer.max_eval_batches * config.trainer.eval_batch_size)
                 loader = DataLoader(
                     dataset, batch_size=config.trainer.eval_batch_size, axis_resources=compute_axis_mapping
                 )
-                entropy_hist = levanter.analysis.compute_entropy_histogram(
+                entropy_hist = compute_entropy_histogram(
                     model,
                     Vocab,
                     compute_logits,
@@ -186,13 +176,13 @@ def main(config: EvalLmConfig):
 
         if config.log_top2_gap:
             logger.info("Computing top2_gap...")
-            for name, dataset in config.data.validation_sets(Pos).items():
+            for name, dataset in config.data.validation_sets(Pos.size).items():
                 if config.trainer.max_eval_batches is not None:
                     dataset = dataset.take(config.trainer.max_eval_batches * config.trainer.eval_batch_size)
                 loader = DataLoader(
                     dataset, batch_size=config.trainer.eval_batch_size, axis_resources=compute_axis_mapping
                 )
-                top2_gap_hist = levanter.analysis.compute_top2_gap_histogram(
+                top2_gap_hist = compute_top2_gap_histogram(
                     model,
                     Vocab,
                     compute_logits,
@@ -208,7 +198,7 @@ def main(config: EvalLmConfig):
 
         if config.log_param_stats:
             logger.info("Computing param stats...")
-            log_dict = haliax.named_jit(levanter.analysis.summary_statistics_for_tree)(
+            log_dict = haliax.named_jit(summary_statistics_for_tree)(
                 "params", model, split_scan_layers=True, include_histogram=True
             )
 

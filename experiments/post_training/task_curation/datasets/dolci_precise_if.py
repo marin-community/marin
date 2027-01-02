@@ -12,6 +12,7 @@ Scores need an agreement check before comparison with the original judge.
 
 import json
 
+from finestore.rl.curation import OracleValidation
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -33,6 +34,8 @@ NATIVE_SUBSET = "Dolci Think Precise IF"
 ORIGINAL_JUDGE_MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 CONVERSATION_FILE = "conversation.json"
+FILES = tuple(f"data/train-{index:05d}-of-00128.parquet" for index in range(128))
+"""The Precise IF TRAIN shards at the pinned revision; the release publishes 128."""
 _SOURCE_INFO = SourceInfo(
     origin=SourceOrigin.ALLENAI,
     upstream_dataset=DATASET_NAME,
@@ -41,6 +44,7 @@ _SOURCE_INFO = SourceInfo(
     build_path=VERSION,
     data_restriction=DataRestriction.OPEN,
     task_format=TaskFormat.TASKCOMPENDIUM,
+    oracle_validation=OracleValidation.SKIPPED,
     family="instruction-following",
     notes=(
         f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "

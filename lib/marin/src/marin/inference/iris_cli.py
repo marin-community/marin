@@ -25,7 +25,7 @@ path CUDA vLLM is provisioned in an isolated ``uv`` tool env — stock PyPI vLLM
 or Marin's vLLM fork with ``--vllm-source marin-fork`` (needed for Marin-custom architectures like
 grug_moe); on the vLLM TPU path, vLLM always runs from an isolated ``uv`` tool env holding Marin's
 forked TPU vLLM, so the worker venv only needs the ``tpu`` extra for the serving glue's JAX/libtpu.
-The Levanter backend needs no vLLM at all: it serves from the worker venv's JAX.
+Levanter workers install the accelerator extra and the ``serve`` extra to run inference in-process.
 
 ``--cluster`` selects the controller to submit to; ``--target-cluster`` federates the job to a
 named peer. The slice's tensor-parallel size and (for clamped-RoPE models) max sequence length are
@@ -75,6 +75,7 @@ from rigging.timing import Duration
 
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     WORKER_PYTHON_VERSION,
     BrokerConfig,
@@ -101,10 +102,8 @@ from marin.inference.vllm_release import load_vllm_gpu_release
 # subprocess; CUDA vLLM is provisioned in an isolated uv-tool env (not the workspace
 # lock), so the worker venv needs no accelerator extra at all — base Marin suffices.
 _GPU_WORKER_EXTRAS: tuple[str, ...] = ()
-# Levanter serves in-process, so the worker venv needs the accelerator's JAX and nothing else:
-# marin-core already depends on marin-levanter[serve] for the FastAPI/uvicorn surface.
-_LEVANTER_TPU_EXTRAS = ("tpu",)
-_LEVANTER_GPU_EXTRAS = ("gpu",)
+_LEVANTER_TPU_EXTRAS = ("tpu", "serve")
+_LEVANTER_GPU_EXTRAS = ("gpu", "serve")
 _ENDPOINT_READY_POLL_SECONDS = 5.0
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
@@ -132,10 +131,19 @@ _VLLM_ONLY_OPTIONS = {
     "vllm_metrics_config": "--vllm-metrics-config",
     "max_num_batched_tokens": "--max-num-batched-tokens",
 }
+LEVANTER_EXPERT_PARALLEL_SIZE_FLAG = "--levanter-expert-parallel-size"
+levanter_expert_parallel_option = click.option(
+    LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
+    type=click.IntRange(min=1),
+    default=DEFAULT_LEVANTER_EXPERT_PARALLEL_SIZE,
+    help="Number of expert shards for the Levanter backend.",
+)
+
 _LEVANTER_ONLY_OPTIONS = {
     "max_seqs": "--max-seqs",
     "page_size": "--page-size",
     "hbm_utilization": "--hbm-utilization",
+    "levanter_expert_parallel_size": LEVANTER_EXPERT_PARALLEL_SIZE_FLAG,
 }
 
 
@@ -182,10 +190,9 @@ def _resolve_serving_plan(
     """Pick the backend, the slice's device, and the extras the worker venv needs to run it.
 
     ``vllm`` and ``levanter`` arrive carrying the knobs the user set; what is decided here is which
-    of them serves, and where its runtime comes from. Levanter computes in the worker venv, so that
-    venv carries the accelerator's JAX and nothing else; vLLM runs as a subprocess, either from the
-    vllm on the worker's PATH (a GPU task image) or from an isolated uv-tool env (the TPU forks or
-    the CUDA fork/upstream release).
+    of them serves, and where its runtime comes from. Levanter runs in the worker environment.
+    vLLM runs as a subprocess from the worker's PATH (a GPU task image) or an isolated uv tool
+    environment (the TPU forks or the CUDA fork/upstream release).
     """
     if vllm_source is VllmSource.MARIN_FORK and (gpu is None or backend != "vllm"):
         raise click.ClickException("--vllm-source marin-fork requires --gpu with the vLLM backend.")
@@ -502,6 +509,7 @@ def _wait_and_report_endpoint(
 )
 @click.option("--max-seqs", type=int, default=16, help="Levanter backend: concurrent sequence slots.")
 @click.option("--page-size", type=int, default=128, help="Levanter backend: tokens per KV-cache page.")
+@levanter_expert_parallel_option
 @click.option(
     "--hbm-utilization",
     type=float,
@@ -651,6 +659,7 @@ def main(
     max_seqs: int,
     page_size: int,
     hbm_utilization: float,
+    levanter_expert_parallel_size: int,
     tensor_parallel_size: int | None,
     data_parallel_size: int | None,
     session_router: bool,
@@ -745,7 +754,12 @@ def main(
                 else None
             ),
         ),
-        levanter=LevanterEngineConfig(max_seqs=max_seqs, page_size=page_size, hbm_utilization=hbm_utilization),
+        levanter=LevanterEngineConfig(
+            max_seqs=max_seqs,
+            page_size=page_size,
+            hbm_utilization=hbm_utilization,
+            expert_parallel_size=levanter_expert_parallel_size,
+        ),
         extras=extras,
     )
     if vllm_release is not None:
