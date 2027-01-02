@@ -53,6 +53,10 @@ FINAL_REPORT_NUDGE = (
     "Finish the audit by calling report with the defects you demonstrated and their observed grades. "
     "If your tests demonstrated no defect, call report with an empty findings list."
 )
+FINAL_SUBMIT_NUDGE = (
+    "The draft earned full credit and repeating the grade adds no evidence. Submit the task with its controls. "
+    "Submission still runs all task and control checks."
+)
 
 
 class _GradeProgress:
@@ -105,7 +109,7 @@ class AgenticHarness(Harness):
         turns = sum(message.role == Role.ASSISTANT for message in session.messages)
         previous: InferenceRequest | None = None
         grade_progress = _GradeProgress()
-        report_only = False
+        final_tool: str | None = None
         consumed = 0
         schemas = tuple(tool.schema for tool in tools.values())
         session = Conversation(session.messages, schemas)
@@ -115,7 +119,7 @@ class AgenticHarness(Harness):
             while True:
                 await ctx.check(Hold)
                 if prompt_tokens >= self.max_prompt_tokens:
-                    if report_only:
+                    if final_tool:
                         break
                     return Stopped(
                         StopReason.CONTEXT_LIMIT,
@@ -125,22 +129,22 @@ class AgenticHarness(Harness):
                     )
                 turns += 1
                 try:
-                    offered_schemas = (tools["report"].schema,) if report_only else schemas
+                    offered_schemas = (tools[final_tool].schema,) if final_tool else schemas
                     request = InferenceRequest(
                         session.messages[consumed:],
                         offered_schemas,
                         self.sampling,
                         previous,
                         sample=degenerate_completions,
-                        require_tool_call=report_only,
+                        require_tool_call=final_tool is not None,
                     )
                     result = await ctx.emit(request)
                     previous, consumed = request, len(session.messages)
                 except ContextExceeded as error:
-                    if report_only:
+                    if final_tool:
                         break
                     return Stopped(StopReason.CONTEXT_LIMIT, session, str(error), turns)
-                if report_only and (len(result.tool_calls) != 1 or result.tool_calls[0].name != "report"):
+                if final_tool and (len(result.tool_calls) != 1 or result.tool_calls[0].name != final_tool):
                     break
                 if result.finish_reason == FinishReason.LENGTH and not result.content and not result.tool_calls:
                     degenerate_completions += 1
@@ -201,15 +205,21 @@ class AgenticHarness(Harness):
                     session = replace(
                         session, messages=(*session.messages, Message(Role.TOOL, content, tool_call_id=call.id))
                     )
-                if report_only:
+                if final_tool:
                     break
                 grade_repeats, draft_repeat_turns = grade_progress.repeats(grades, len(result.tool_calls))
                 if draft_repeat_turns >= 2 or max(grade_repeats, default=0) >= MAX_UNCHANGED_GRADES:
-                    if "report" not in tools:
+                    if "report" in tools:
+                        final_tool, guidance = "report", FINAL_REPORT_NUDGE
+                    elif "submit" in tools and any(
+                        outcome.grade_key is not None and outcome.exact_draft_grade_key is not None
+                        for _, outcome in grades
+                    ):
+                        final_tool, guidance = "submit", FINAL_SUBMIT_NUDGE
+                    else:
                         break
-                    report_only = True
-                    prompt_tokens += (len(FINAL_REPORT_NUDGE) + 3) // 4
-                    session = replace(session, messages=(*session.messages, Message(Role.USER, FINAL_REPORT_NUDGE)))
+                    prompt_tokens += (len(guidance) + 3) // 4
+                    session = replace(session, messages=(*session.messages, Message(Role.USER, guidance)))
                     continue
                 if draft_repeat_turns == 1 or NUDGE_AFTER_UNCHANGED_GRADES in grade_repeats:
                     guidance = GRADE_PROGRESS_NUDGE

@@ -482,6 +482,47 @@ async def test_repeating_adversary_gets_one_report_turn_without_more_grading(fin
         assert isinstance(result, Stopped) and result.reason is StopReason.DEGENERATE_OUTPUT
 
 
+@pytest.mark.parametrize(("reward", "check_errors"), ((1.0, ()), (1.0, ("invalid controls",)), (0.0, ())))
+async def test_repeating_author_can_submit_a_full_credit_draft_once(
+    reward: float, check_errors: tuple[str, ...]
+) -> None:
+    ctx = Context(log=EventLog())
+    environment(ctx)
+    await ctx.emit(RunCommand("task", 30))
+    await ctx.emit(RunCommand("controls", 30))
+    settings = LoweringSettings(machine_runtime(), rollout_limits())
+    gate_calls = []
+
+    async def checked_grade(_: GradeCandidate) -> GradeResult:
+        return GradeResult(Outcome.GRADED, reward)
+
+    def check(submission: Submission) -> tuple[str, ...]:
+        gate_calls.append(submission)
+        return check_errors
+
+    tools = {
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings, feedback=GradeFeedback.DRAFT),
+        "submit": SubmitTool(SubmissionDraft("/workspace/task.json", "/workspace/controls.json", check)),
+    }
+    ctx.handle(GradeCandidate, checked_grade)
+    repeated = tuple(call("grade", {"reply": "12"}, str(index)) for index in range(3))
+    client = FakeInference((*repeated, call("submit", {"notes": "Checked arithmetic"}, "submit")))
+    result = await AgenticHarness(10000, LLMPolicy(), "continue", 20000).run(ctx, Conversation((), ()), client, tools)
+    await ctx.drain()
+
+    if reward == 1:
+        assert len(gate_calls) == 1
+        assert len(client.requests) == 4
+        assert [tool.name for tool in client.requests[-1].tools] == ["submit"]
+        assert client.requests[-1].require_tool_call
+    else:
+        assert not gate_calls and len(client.requests) == 3
+    if reward == 1 and not check_errors:
+        assert isinstance(result, Submitted) and result.submission == gate_calls[0]
+    else:
+        assert isinstance(result, Stopped) and result.reason is StopReason.DEGENERATE_OUTPUT
+
+
 async def test_equivalent_full_credit_replies_do_not_reset_grade_feedback() -> None:
     ctx = Context(log=EventLog())
     environment(ctx)
