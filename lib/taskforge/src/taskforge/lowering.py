@@ -24,7 +24,7 @@ from taskcompendium.models import (
     TaskSpec,
     VerifyitGrader,
     grader_environment,
-    grades_with_judge,
+    grades_with_host_judge,
     judge_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -44,7 +44,7 @@ TOOL_HARNESS = "tools"
 
 def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
     grader = task.grader
-    if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
+    if grades_with_host_judge(grader):
         return None
     return grader_environment(grader)
 

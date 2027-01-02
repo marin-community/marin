@@ -13,9 +13,9 @@ from taskcompendium.models import (
     GraderMachine,
     NoGrader,
     TaskSpec,
-    VerifyitGrader,
     grader_collects_task_machine,
     grades_in_agent_machine,
+    grades_with_host_judge,
     grades_with_judge,
 )
 from taskcompendium.runtime.grading import required_verifier_capabilities
@@ -67,8 +67,7 @@ def validate_spec(
     task = spec.task
     grader = task.grader
     judge = grades_with_judge(grader)
-    host_judge = judge and isinstance(grader, VerifyitGrader)
-    placement = None if isinstance(grader, NoGrader) or host_judge else grader.placement
+    placement = None if isinstance(grader, NoGrader) or grades_with_host_judge(grader) else grader.placement
     grader_environment = placement.environment if isinstance(placement, GraderMachine) else None
     if judge:
         judge_connection(spec)

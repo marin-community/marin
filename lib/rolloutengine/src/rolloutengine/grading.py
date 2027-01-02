@@ -26,7 +26,7 @@ from taskcompendium.models import (
     GraderMachine,
     GradingAttempt,
     NoGrader,
-    VerifyitGrader,
+    grades_with_host_judge,
     grades_with_judge,
     judge_spec,
 )
@@ -122,7 +122,7 @@ async def _grade_rollout(
     task = spec.task
     grader = task.grader
     assert not isinstance(grader, NoGrader)
-    if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
+    if grades_with_host_judge(grader):
         return await asyncio.to_thread(grade_remote_judge_answer, task, attempt, judge_connection(spec))
     placement = grader.placement
     if placement is None:
