@@ -18,7 +18,8 @@ from haliax.state_dict import to_torch_compatible_state_dict
 from levanter.adaptor import AdaptorExportConfig, FrozenParameterAdaptorConfig
 from levanter.callbacks import StepInfo
 from levanter.checkpoint import CheckpointerConfig, load_checkpoint, save_checkpoint
-from levanter.compat.hf_checkpoints import RepoRef, save_hf_checkpoint_callback
+from levanter.compat.hf_checkpoints import save_hf_checkpoint_callback
+from levanter.compat.hf_config import RepoRef
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel

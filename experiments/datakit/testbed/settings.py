@@ -8,7 +8,7 @@ token budget, region pin, training seq len) as opposed to the general
 registry in ``marin.datakit.sources``.
 """
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 TESTBED_TOKENIZER: str = llama3_tokenizer
 """Tokenizer shared across every tokenize step in the testbed. Matches Grug MoE."""
