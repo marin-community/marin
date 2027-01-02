@@ -4,7 +4,7 @@
 """A raw-text completion transport without chat template rendering."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 from openai import AsyncOpenAI
 from openai.types.completion import Completion
@@ -18,11 +18,15 @@ RESERVED_OPTIONS = frozenset({"model", "prompt", "stream", "n"})
 class CompletionModel:
     client: AsyncOpenAI
     model: str
+    supports_images: ClassVar[bool] = False
+    """Raw text completions cannot carry image content blocks."""
 
     async def __call__(self, request: ModelRequest) -> ModelTurn:
         if request.continuation is not None:
             raise ValueError("Raw completions do not support a continued rollout")
         (message,) = request.messages
+        if not isinstance(message.get("content"), str):
+            raise ValueError("The completion transport is text-only and cannot send image content blocks")
         options: dict[str, Any] = dict(request.options)
         if RESERVED_OPTIONS & (options.keys() | options.get("extra_body", {}).keys()):
             raise ValueError("The completion transport owns model, prompt, stream and n")

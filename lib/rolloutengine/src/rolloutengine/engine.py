@@ -22,7 +22,7 @@ from taskcompendium.submission import conversation_messages
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
 from rolloutengine.grading import _grade_rollout, _grading_attempt
-from rolloutengine.harness.core import Harness, HarnessContext
+from rolloutengine.harness.core import Harness, HarnessContext, UnsupportedTask
 from rolloutengine.machines import _prepare_machine
 from rolloutengine.models import (
     ATTEMPT_SECONDS_METRIC,
@@ -42,9 +42,10 @@ from rolloutengine.models import (
     RolloutOperation,
     TaskGradeSource,
     TaskRolloutSpec,
+    model_supports_images,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
-from rolloutengine.validation import agent_verifier_capabilities, validate_spec
+from rolloutengine.validation import agent_verifier_capabilities, task_requires_image_transport, validate_spec
 
 
 class _Interrupted(Exception):
@@ -106,13 +107,17 @@ class RolloutEngine:
         self.observer = observer
         self.host_environment = host_environment
 
-    def check(self, spec: TaskRolloutSpec) -> None:
-        """Check the task, harness, and machine requirements before any machine starts."""
+    def check(self, spec: TaskRolloutSpec, model: Model | None = None) -> None:
+        """Check the task, harness, machine, and model transport requirements before any machine starts."""
         if spec.harness not in self.harnesses:
             raise ValueError(f"Unknown harness: {spec.harness!r}")
         harness = self.harnesses[spec.harness]
         validate_spec(spec, self.machines, required_capabilities=harness.required_machine_capabilities)
         harness.check(spec.task, spec.limits)
+        if model is not None and task_requires_image_transport(spec.task) and not model_supports_images(model):
+            raise UnsupportedTask(
+                f"Task {spec.task.id!r} sends image content to the model, but the model transport is text-only"
+            )
 
     async def run_task(
         self,
@@ -134,7 +139,7 @@ class RolloutEngine:
         ``verify``, if supplied, runs the staged verifier using its own machine lifetime.
         ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
-        self.check(spec)
+        self.check(spec, model=model)
         harness = self.harnesses[spec.harness]
         rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
         events = _EventDelivery(self.observer if observer is None else observer, rollout_id, spec.task.id)

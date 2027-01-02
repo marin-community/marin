@@ -59,12 +59,21 @@ from rolloutengine.agents.pi.agent import AgentKilledBySignalError
 from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
+from rolloutengine.harness.providers import DEFAULT_TOOL_PROVIDERS
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import LikelihoodScore, VllmLikelihood
-from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
-from rolloutengine.test_support import machine_runtime
+from rolloutengine.models import (
+    DESKTOP_ACTION_INTERFACE,
+    ModelRequest,
+    ModelTurn,
+    Prompt,
+    RolloutLimits,
+    TokenUsage,
+)
+from rolloutengine.test_support import SHELL, arithmetic_task, machine_runtime, rollout_spec
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
@@ -116,6 +125,7 @@ from taskcompendium.models import (
     ExitCodeReward,
     FileReward,
     GraderMachine,
+    ProviderRequirement,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
@@ -2656,6 +2666,27 @@ async def test_episode_requests_keep_a_smaller_output_limit_than_the_protocols(r
     await episode_turn(request, model=model, options={"max_tokens": 8192, "temperature": 0.6, "extra_body": {"b": 2}})
 
     assert received == [{"max_tokens": sent, "temperature": 0.6, "extra_body": {"a": 1, "b": 2}}]
+
+
+@pytest.mark.asyncio
+async def test_desktop_preflight_reads_the_transport_below_the_sampling_wrapper():
+    requirement = ProviderRequirement(
+        action_interface=DESKTOP_ACTION_INTERFACE, initial_state={"display": ":0", "width": 1024, "height": 768}
+    )
+    task = arithmetic_task(environment_requirements=EnvironmentRequirements(tool_providers={"desktop": requirement}))
+    spec = rollout_spec(task)
+    rollout_engine = RolloutEngine(
+        ShellboxContext(()), {SHELL: ShellHarness(command_timeout=None, tools=DEFAULT_TOOL_PROVIDERS)}
+    )
+    chat = ChatModel(object(), "fixture", 16)
+    completion = CompletionModel(client=object(), model="fixture")
+
+    def sampled(transport):
+        return evaluation._TransportTurn(partial(episode_turn, model=transport, options={"max_tokens": 8}), transport)
+
+    rollout_engine.check(spec, model=sampled(chat))
+    with pytest.raises(UnsupportedTask, match="text-only"):
+        rollout_engine.check(spec, model=sampled(completion))
 
 
 def convert_ignoring_case(row: RawRow, _context: ConversionContext):
