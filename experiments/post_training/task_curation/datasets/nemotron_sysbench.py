@@ -33,7 +33,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
-from verifyit.spec import RUBRIC_CHECKLIST, Constraint, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import RUBRIC_CHECKLIST, Constraint, JudgeSamplingParams
 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows

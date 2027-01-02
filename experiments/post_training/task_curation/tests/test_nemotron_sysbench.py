@@ -28,7 +28,12 @@ def _row(upstream_id: int = 54310) -> RawRow:
                     "relation": "at least",
                     "num_sections": 2,
                 },
-                {"instruction_id": "keywords:letter_frequency", "letter": "z", "let_relation": "equal to", "let_frequency": 1},
+                {
+                    "instruction_id": "keywords:letter_frequency",
+                    "letter": "z",
+                    "let_relation": "equal to",
+                    "let_frequency": 1,
+                },
             ],
             "llm_judge": [{"content": "The answer follows the user's request."}],
             "responses_create_params": {
@@ -101,10 +106,7 @@ def test_source_is_declared_runnable_and_pinned_with_a_permissive_receipt() -> N
     dataset = source.dataset
     assert dataset is not None
     assert (dataset.name, dataset.revision) == (nemotron_sysbench.REPO, nemotron_sysbench.REVISION)
-    assert (
-        dataset.url
-        == f"https://huggingface.co/datasets/{nemotron_sysbench.REPO}/tree/{nemotron_sysbench.REVISION}"
-    )
+    assert dataset.url == f"https://huggingface.co/datasets/{nemotron_sysbench.REPO}/tree/{nemotron_sysbench.REVISION}"
     receipt = source.info.license_receipt
     assert receipt is not None
     assert (receipt.dataset_id, receipt.revision) == (dataset.name, dataset.revision)
