@@ -206,6 +206,7 @@ message FinishInfo {
     uint32 stop_token_id = 3;
     uint32 eos_token_id = 4;
     string stop_string = 5;
+    TokenIds stop_sequence = 50001;  // Exact multi-token suffix supplied in stopping.stop_sequences.
   }
 
   google.protobuf.Struct kv_transfer_params = 6;

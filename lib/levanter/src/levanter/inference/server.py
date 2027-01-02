@@ -41,7 +41,7 @@ from levanter.inference.engine import (
     Request,
     TokenSequenceLogprobs,
 )
-from levanter.inference.jit_scheduler import SeqDecodingParams
+from levanter.inference.jit_scheduler import FinishReason, SeqDecodingParams, format_finish_reason
 from levanter.inference.openai_protocol import (
     ChatCompletionRequest,
     ChatMessage,
@@ -115,6 +115,7 @@ class InferenceResponse:
     tokens: List[int]
     prompt_tokens: int
     completion_tokens: int
+    finish_reason: FinishReason
     logprobs: Optional[List[float]] = None
     echo_token_ids: List[int] | None = None
     echo_logprobs: TokenSequenceLogprobs | None = None
@@ -354,50 +355,39 @@ class InferenceContext:
         logger.info(f"Batch completed in {duration:.2f}s, generated {result.total_generated} tokens")
 
         # Return results to futures
-        output_idx = 0
+        choices = iter(result.choices)
         for req in requests:
             try:
                 req_outputs = []
                 for _ in range(req.n_generations):
-                    if output_idx < len(result.tokens):
-                        generated_tokens = result.tokens[output_idx]
-                        text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
+                    choice = next(choices, None)
+                    if choice is None:
+                        raise RuntimeError(f"Missing output for request {req.request_id}")
+                    generated_tokens = choice.token_list
+                    text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
 
-                        result_logprobs = result.logprobs[output_idx] if result.logprobs is not None else None
-                        echo_token_ids = None
-                        echo_logprobs = None
-                        if req.echo_logprobs_top_k is not None:
-                            echo_token_ids = req.prompt_tokens + generated_tokens
-                            echo_logprobs = self.engine.score_token_logprobs(
-                                echo_token_ids,
-                                req.echo_logprobs_top_k,
-                            )
+                    echo_token_ids = None
+                    echo_logprobs = None
+                    if req.echo_logprobs_top_k is not None:
+                        echo_token_ids = req.prompt_tokens + generated_tokens
+                        echo_logprobs = self.engine.score_token_logprobs(
+                            echo_token_ids,
+                            req.echo_logprobs_top_k,
+                        )
 
-                        req_outputs.append(
-                            InferenceResponse(
-                                text=text,
-                                tokens=result.tokens[output_idx],
-                                logprobs=result_logprobs,
-                                prompt_tokens=len(req.prompt_tokens),
-                                completion_tokens=len(generated_tokens),
-                                request_id=req.request_id,
-                                echo_token_ids=echo_token_ids,
-                                echo_logprobs=echo_logprobs,
-                            )
+                    req_outputs.append(
+                        InferenceResponse(
+                            text=text,
+                            tokens=generated_tokens,
+                            logprobs=choice.logprobs,
+                            prompt_tokens=len(req.prompt_tokens),
+                            completion_tokens=len(generated_tokens),
+                            finish_reason=choice.finish_reason,
+                            request_id=req.request_id,
+                            echo_token_ids=echo_token_ids,
+                            echo_logprobs=echo_logprobs,
                         )
-                        output_idx += 1
-                    else:
-                        logger.error(f"Missing output for request {req.request_id}")
-                        req_outputs.append(
-                            InferenceResponse(
-                                text="<error while generating>",
-                                tokens=[],
-                                logprobs=None,
-                                prompt_tokens=0,
-                                completion_tokens=0,
-                                request_id=req.request_id,
-                            )
-                        )
+                    )
 
                 # Set the future result
                 req.future.get_loop().call_soon_threadsafe(req.future.set_result, req_outputs)
@@ -634,7 +624,7 @@ async def _create_completion(ctx: InferenceContext, request: CompletionRequest) 
                     CompletionChoice(
                         text=choice_text,
                         index=choice_idx,
-                        finish_reason="stop",
+                        finish_reason=format_finish_reason(generation.finish_reason),
                         logprobs=logprobs,
                     )
                 )
@@ -783,7 +773,7 @@ async def _create_chat_completion(ctx: InferenceContext, request: ChatCompletion
                 ChatCompletionChoice(
                     index=i,
                     message=ChatCompletionMessage(role="assistant", content=generation.text),
-                    finish_reason="stop",
+                    finish_reason=format_finish_reason(generation.finish_reason),
                     logprobs=logprobs,
                 )
             )
@@ -831,11 +821,37 @@ def _unsupported_grpc_option(request: pb.GenerateRequest) -> str | None:
     return None
 
 
-def _grpc_sequence_output(index: int, output: InferenceResponse, options: pb.ResponseOptions) -> pb.SequenceOutput:
+def _grpc_finish_info(output: InferenceResponse, prompt: list[int], stops: list[list[int]]) -> pb.FinishInfo:
+    count = len(output.tokens)
+    if output.finish_reason == FinishReason.LENGTH:
+        return pb.FinishInfo(num_output_tokens=count, finish_reason=pb.FinishInfo.LENGTH)
+    if output.finish_reason != FinishReason.STOP:
+        raise ValueError(f"Expected a terminal finish reason, got {output.finish_reason.name}")
+
+    info = pb.FinishInfo(num_output_tokens=count, finish_reason=pb.FinishInfo.STOP)
+    # The scheduler matches suffixes across the prompt boundary. Only copy the bounded tail.
+    for stop in stops:
+        width = len(stop)
+        if stop == (prompt[-width:] + output.tokens[-width:])[-width:]:
+            if width == 1:
+                info.stop_token_id = stop[0]
+            else:
+                info.stop_sequence.ids.extend(stop)
+            return info
+
+    # With no explicit match the model's EOS or chat turn boundary ended the sequence.
+    info.eos_token_id = output.tokens[-1]
+    return info
+
+
+def _grpc_sequence_output(
+    index: int, output: InferenceResponse, options: pb.ResponseOptions, finish_info: pb.FinishInfo
+) -> pb.SequenceOutput:
     include_text = not options.HasField("output_text") or options.output_text
     return pb.SequenceOutput(
         index=index,
         num_tokens=len(output.tokens),
+        finish_info=finish_info,
         token_ids=output.tokens if options.output_token_ids else (),
         text=output.text if include_text else "",
         logprobs=output.logprobs if options.output_logprobs else (),
@@ -924,7 +940,9 @@ class _GrpcInference:
                 await context.abort(grpc.StatusCode.INTERNAL, "Incomplete generation output")
             yield pb.GenerateResponse(
                 prompt_info=prompt_info if index == 0 else None,
-                outputs=_grpc_sequence_output(index, output, request.response),
+                outputs=_grpc_sequence_output(
+                    index, output, request.response, _grpc_finish_info(output, prompt, stops)
+                ),
                 logprob_mode=mode,
             )
 

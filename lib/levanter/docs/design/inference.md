@@ -72,7 +72,9 @@ The separate write path uses the scheduler's explicit destinations.
 ### API Design
 - **OpenAI Compatibility**: Follows OpenAI API v1 specification for `/v1/completions` and `/v1/chat/completions`
 - **Request Schema**: Supports `prompt`, `max_tokens`, `temperature`, `stop`, and `seed`. In chat requests, `max_completion_tokens` takes precedence over `max_tokens`.
-- **Response Schema**: Returns structured responses with `choices`, `usage`, and metadata
+- **Response Schema**: Each choice reports `finish_reason`. A sampled EOS, a chat
+  turn-boundary token, or a matched stop sequence reports `stop`, including on the
+  final allowed token. Budget exhaustion reports `length`.
 - **Error Handling**: Proper HTTP status codes and error messages
 
 ### vLLM gRPC generation
@@ -108,8 +110,12 @@ result = stub.Generate(
 Send either `text` or `token_ids`. Omitted temperature selects greedy decoding.
 The default output limit is 20 tokens. Seeds must fit an unsigned 32-bit key.
 Request token IDs and sampled log probabilities explicitly. The server omits
-ranks, candidate scores and finish metadata. A disconnected caller leaves
-its generation running.
+ranks and candidate scores. A disconnected caller leaves its generation running.
+
+Each completed sequence includes `outputs.finish_info` with the generated token
+count and a `LENGTH` or `STOP` reason. For `STOP`, a matched token ID appears in
+`stop_token_id` and a matched multi-token suffix in the Levanter extension
+`stop_sequence.ids`. Model EOS and chat turn boundaries appear in `eos_token_id`.
 
 Levanter fields above tag 50000 carry rollout metadata. The server labels
 `outputs.logprobs` with the configured behavior or raw policy mode and rejects

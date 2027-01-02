@@ -18,6 +18,8 @@ from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
 from levanter.testing.helpers import skip_if_no_torch
 from levanter.testing.model_configs import llama_test_config
+from levanter.testing.tokenizer import llama3_style_chat_tokenizer
+from levanter.tokenizers import load_tokenizer
 from levanter.trainer import TrainerConfig
 
 try:
@@ -32,6 +34,7 @@ try:
         InferenceEngineConfig,
         score_token_sequence_logprobs,
     )
+    from levanter.inference.jit_scheduler import FinishReason
     from levanter.inference.server import (
         InferenceResponse,
         InferenceServer,
@@ -473,6 +476,7 @@ class _FakeCompletionContext:
                     tokens=[3],
                     prompt_tokens=len(prompt_tokens),
                     completion_tokens=1,
+                    finish_reason=FinishReason.LENGTH,
                     logprobs=[-123.0],
                     echo_token_ids=echo_token_ids,
                     echo_logprobs=score_token_sequence_logprobs(self.model, echo_token_ids, echo_logprobs_top_k),
@@ -746,6 +750,7 @@ def test_vllm_unary_generation_returns_exact_token_ids_and_scores(grpc_channel):
     assert result.outputs.num_tokens == len(result.outputs.token_ids) == len(result.outputs.logprobs) == 2
     assert np.isfinite(result.outputs.logprobs).all()
     assert result.logprob_mode == pb.LOGPROB_MODE_BEHAVIOR
+    assert result.outputs.finish_info == pb.FinishInfo(num_output_tokens=2, finish_reason=pb.FinishInfo.LENGTH)
 
 
 def test_grpc_returns_unwarped_policy_scores(trainer_config, inference_server_config, generated_model_and_tokenizer):
@@ -804,6 +809,10 @@ def test_grpc_choices_keep_stop_sequences_and_indices(grpc_channel, test_client)
     assert [r.outputs.index for r in responses] == [0, 1]
     assert [list(r.outputs.token_ids) for r in responses] == [[stop], [stop]]
     assert all(len(r.outputs.logprobs) == 1 for r in responses)
+    for response in responses:
+        assert response.outputs.finish_info == pb.FinishInfo(
+            num_output_tokens=1, finish_reason=pb.FinishInfo.STOP, stop_token_id=stop
+        )
 
 
 def test_grpc_rejects_unavailable_rollout_guarantees(grpc_channel):
@@ -824,6 +833,109 @@ def test_grpc_rejects_unavailable_rollout_guarantees(grpc_channel):
     with pytest.raises(grpc.RpcError) as invalid:
         stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
     assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+
+
+@pytest.fixture
+def greedy_client(inference_server_config, local_gpt2_tokenizer, fixed_token_model):
+    tokenizer = local_gpt2_tokenizer.with_chat_template(TEST_CHAT_TEMPLATE)
+    token_ids = tokenizer.encode("a", add_special_tokens=False)
+    assert len(token_ids) == 1
+    model = fixed_token_model(len(tokenizer), token_ids[0])
+    service = dataclasses.replace(inference_server_config.service, max_pages=32)
+    config = dataclasses.replace(inference_server_config, service=service)
+    with config.trainer.use_device_mesh(), hax.axis_mapping(config.trainer.compute_axis_mapping):
+        server = InferenceServer.create(config, model, tokenizer)  # type: ignore[arg-type]
+    try:
+        with TestClient(server.app) as client:
+            yield client, server
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("chat", [False, True])
+def test_openai_generation_reports_stop_at_the_token_limit(greedy_client, chat):
+    client, _ = greedy_client
+    path = "/v1/chat/completions" if chat else "/v1/completions"
+    payload = {
+        "model": TEST_MODEL_NAME,
+        "max_tokens": 1,
+        "temperature": 0,
+        "seed": 17,
+        "n": 2,
+    }
+    if chat:
+        payload["messages"] = [{"role": "user", "content": "Hello, my name is"}]
+    else:
+        payload["prompt"] = "Hello, my name is"
+
+    response = client.post(path, json=payload)
+    assert response.status_code == 200, response.text
+    assert [choice["finish_reason"] for choice in response.json()["choices"]] == ["length", "length"]
+
+    stopped = client.post(path, json={**payload, "stop": ["A B", "a"]})
+    assert stopped.status_code == 200, stopped.text
+    assert [choice["finish_reason"] for choice in stopped.json()["choices"]] == ["stop", "stop"]
+
+
+def test_grpc_multi_choice_generation_reports_stop_at_the_token_limit(greedy_client):
+    _, server = greedy_client
+    request = pb.GenerateRequest(
+        token_ids=pb.TokenIds(ids=[18, 7, 3, 18]),
+        sampling=pb.RandomSampling(seed=17, num_sequences=2),
+        stopping=pb.StoppingCriteria(max_new_tokens=1),
+        response=pb.ResponseOptions(output_token_ids=True, output_logprobs=True),
+    )
+    with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
+        stub = inference_pb2_grpc.InferenceStub(channel)
+        limited = [r.outputs for r in stub.GenerateStream(request, timeout=GRPC_TEST_TIMEOUT)]
+        token = limited[0].token_ids[0]
+        request.stopping.stop_sequences.add(ids=[7, token])
+        request.stopping.stop_sequences.add(ids=[18, token])
+        stopped = [r.outputs for r in stub.GenerateStream(request, timeout=GRPC_TEST_TIMEOUT)]
+
+    assert len(limited) == len(stopped) == 2
+    for by_length, by_stop in zip(limited, stopped, strict=True):
+        assert by_length.finish_info == pb.FinishInfo(num_output_tokens=1, finish_reason=pb.FinishInfo.LENGTH)
+        assert by_stop.finish_info == pb.FinishInfo(
+            num_output_tokens=1, finish_reason=pb.FinishInfo.STOP, stop_sequence=pb.TokenIds(ids=[18, token])
+        )
+        assert by_stop.token_ids == by_length.token_ids
+        assert by_stop.logprobs == by_length.logprobs
+
+
+def test_chat_generation_reports_stop_on_an_end_of_turn_token(tmp_path, inference_server_config, fixed_token_model):
+    llama3_style_chat_tokenizer().save_pretrained(tmp_path)
+    tokenizer = load_tokenizer(str(tmp_path))
+    model = fixed_token_model(len(tokenizer), tokenizer.get_vocab()["<|eot_id|>"])
+    options = dataclasses.replace(
+        inference_server_config,
+        service=dataclasses.replace(inference_server_config.service, max_pages=32),
+    )
+    with options.trainer.use_device_mesh(), hax.axis_mapping(options.trainer.compute_axis_mapping):
+        server = InferenceServer.create(options, model, tokenizer)  # type: ignore[arg-type]
+    try:
+        with TestClient(server.app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": TEST_MODEL_NAME,
+                    "messages": [{"role": "user", "content": "hello"}],
+                    "temperature": 0,
+                    "max_tokens": 1,
+                },
+            )
+            with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
+                stub = inference_pb2_grpc.InferenceStub(channel)
+                request = pb.GenerateRequest(text="hello", stopping=pb.StoppingCriteria(max_new_tokens=1))
+                output = stub.Generate(request, timeout=GRPC_TEST_TIMEOUT).outputs
+        assert output.finish_info == pb.FinishInfo(
+            num_output_tokens=1, finish_reason=pb.FinishInfo.STOP, eos_token_id=tokenizer.get_vocab()["<|eot_id|>"]
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["choices"][0]["finish_reason"] == "stop"
+        assert response.json()["usage"]["completion_tokens"] == 1
+    finally:
+        server.shutdown()
 
 
 def test_openai_rejects_stop_sequences_that_exceed_engine_capacity(test_client):
