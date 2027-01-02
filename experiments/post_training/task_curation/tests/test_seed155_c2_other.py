@@ -95,17 +95,6 @@ def test_six_gym_pg_submissions_run_as_a_role_without_server_privileges():
     assert f"createdb -h 127.0.0.1 -U root {db_id} --template={db_id}_template" in setup
 
 
-def test_six_gym_pg_book_database_uses_its_digest_pinned_image():
-    task = six_gym_pg.convert(_row(_pg_row(db_id="book_publishing_company")), ConversionContext({}, None))
-    assert isinstance(task, TaskSpec)
-    environment = task.environment_requirements
-    assert environment.docker_build is None
-    assert environment.docker_image == six_gym_pg.DATABASE_IMAGES["book_publishing_company"]
-    assert environment.docker_image.startswith("cr.hf.co/open-athena/")
-    assert "@sha256:" in environment.docker_image
-    assert "psql" in environment.setup_commands[0]
-
-
 def test_six_gym_pg_rejects_unknown_database_and_dialect():
     assert isinstance(
         six_gym_pg.convert(_row(_pg_row(db_id="not_a_database")), ConversionContext({}, None)), ImportRejection

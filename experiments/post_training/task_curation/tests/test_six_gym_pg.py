@@ -65,6 +65,7 @@ def test_every_database_runs_on_a_digest_pinned_image(db_id: str):
     assert environment.docker_image is not None
     assert environment.docker_image.startswith("cr.hf.co/open-athena/")
     assert "@sha256:" in environment.docker_image
+    assert "psql" in environment.setup_commands[0]
 
 
 def test_unknown_database_and_dialect_are_rejected():
