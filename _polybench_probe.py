@@ -65,9 +65,9 @@ def main(db_uri: str, source_id: str, rows: str, tail_chars: int) -> None:
         client_factory=DaytonaConnection(api_key=key).client_factory(),
         image_build=DaytonaImageBuild.DECLARATIVE,
     )
-    machines = ShellboxContext((factory,))
     controls = Controls(golden=swe_polybench.golden_fix, memory_mb=8192, storage_mb=10240)
     for index in sorted(int(v) for v in rows.split(",") if v.strip()):
+        machines = ShellboxContext((factory,))
         row = records[index]
         raw_row = RawRow(
             id=str(index),

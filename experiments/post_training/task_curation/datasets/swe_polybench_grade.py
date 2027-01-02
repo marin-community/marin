@@ -86,13 +86,26 @@ def json_object_around(text, anchor):
     return None
 
 
-def path_aliases(path):
-    """The spellings a report and a released id may use for the same file."""
+def path_aliases(path, workdir=TESTBED):
+    """The spellings a report and a released id may use for the same file.
+
+    Released ids spell paths relative to ``/testbed``, while some published images carry the
+    checkout at a different work directory such as ``/app``; every spelling maps to the same file.
+    """
     aliases = {path}
-    if path.startswith(TESTBED + "/"):
-        aliases.add(path[len(TESTBED) + 1 :])
-    elif path and not path.startswith("/"):
-        aliases.add(TESTBED + "/" + path)
+    roots = {TESTBED, "/app"}
+    if workdir:
+        roots.add(workdir.rstrip("/") or "/")
+    for root in roots:
+        if root == "/":
+            continue
+        if path.startswith(root + "/"):
+            relative = path[len(root) + 1 :]
+            aliases.add(relative)
+            for alias_root in roots:
+                aliases.add(alias_root + "/" + relative)
+        elif path and not path.startswith("/"):
+            aliases.add(root + "/" + path)
     return aliases
 
 
@@ -102,18 +115,18 @@ def record(records, name, status):
     records.setdefault(name, set()).add(status)
 
 
-def record_title(records, file_name, title, status, separator):
+def record_title(records, file_name, title, status, separator, workdir=TESTBED):
     """Record one reported test under every file spelling, both joined and bare."""
     if not title:
         return
-    aliases = path_aliases(file_name) if file_name else [""]
+    aliases = path_aliases(file_name, workdir) if file_name else [""]
     for alias in aliases:
         if alias:
             record(records, alias + separator + title, status)
         record(records, title, status)
 
 
-def jest_records(text):
+def jest_records(text, workdir=TESTBED):
     """Jest's JSON report: ``testResults[].name`` plus each assertion's ``fullName`` and ``title``."""
     payload = json_object_around(text, '"numFailedTestSuites"')
     if payload is None or not isinstance(payload.get("testResults"), list):
@@ -130,11 +143,11 @@ def jest_records(text):
             if status not in ("passed", "failed"):
                 continue
             for title in (assertion.get("fullName"), assertion.get("title")):
-                record_title(records, file_name, str(title or ""), status, "->")
+                record_title(records, file_name, str(title or ""), status, "->", workdir)
     return records, True
 
 
-def mocha_records(text):
+def mocha_records(text, workdir=TESTBED):
     """Mocha's JSON report: ``fullTitle`` and usually a ``file``, with the status per reporter."""
     payload = json_object_around(text, '"stats"')
     if payload is None:
@@ -155,14 +168,14 @@ def mocha_records(text):
             continue
         title = str(test.get("fullTitle") or "")
         file_name = str(test.get("file") or "")
-        record_title(records, file_name, title, status, "->")
+        record_title(records, file_name, title, status, "->", workdir)
         if file_name and title:
-            for alias in path_aliases(file_name):
+            for alias in path_aliases(file_name, workdir):
                 record(records, alias + " " + title, status)
     return records, True
 
 
-def tap_records(text):
+def tap_records(text, _workdir=TESTBED):
     """TAP output: ``ok <n> <name>``, which the release records with the plan number included."""
     records = {}
     found = False
@@ -179,7 +192,7 @@ def tap_records(text):
     return records, found
 
 
-def bazel_records(text):
+def bazel_records(text, _workdir=TESTBED):
     """Bazel's summary names a target ``//path:target``, which the release records as ``/path:target``."""
     records = {}
     found = False
@@ -204,7 +217,7 @@ PARSERS = {
 }
 
 
-def observed_records(text, preferred):
+def observed_records(text, preferred, workdir=TESTBED):
     """Read the row's runner report, trying the repository's own runner before any other.
 
     A row's repository fixes its runner, so the first parser that finds a report is the one that graded
@@ -213,7 +226,7 @@ def observed_records(text, preferred):
     """
     ordered = [preferred] + [name for name in PARSERS if name != preferred]
     for name in ordered:
-        records, found = PARSERS[name](text)
+        records, found = PARSERS[name](text, workdir)
         if found:
             return records
     return {}
@@ -363,7 +376,9 @@ def main():
     )
     write_text(os.path.join(log_dir, "test_output.txt"), output)
 
-    observed = observed_records(output, str(config.get("parser") or "mocha"))
+    observed = observed_records(
+        output, str(config.get("parser") or "mocha"), str(config.get("workdir") or TESTBED)
+    )
     passed = set(name for name, statuses in observed.items() if "passed" in statuses and "failed" not in statuses)
     failed = set(name for name, statuses in observed.items() if "failed" in statuses)
     missing = [name for name in fail_to_pass if name not in passed]
