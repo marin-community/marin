@@ -226,3 +226,14 @@ class LabeledLmExample:
     tokens: jax.Array
     loss_labels: jax.Array
     attn_mask: GrugAttentionMask = GrugAttentionMask.causal()
+
+
+def synthetic_examples(count: int, seq_len: int, vocab_size: int, seed: int = 0) -> list[LmExample]:
+    """Generate uniform random LM examples with the last prediction masked."""
+    rng = np.random.default_rng(seed)
+    loss_weight = np.ones(seq_len, dtype=np.float32)
+    loss_weight[-1] = 0
+    return [
+        LmExample(tokens=rng.integers(0, vocab_size, seq_len, dtype=np.int32), loss_weight=loss_weight)
+        for _ in range(count)
+    ]
