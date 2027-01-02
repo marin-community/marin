@@ -30,7 +30,15 @@ from shellbox.machine import (
 from shellbox.requirements import machine_spec, resource_capabilities
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
+from verifyit.spec import (
+    EmptyOutputPolicy,
+    ExactSpec,
+    JudgeSpec,
+    MathSpec,
+    McqSpec,
+    NumericSpec,
+    StructureClosureSpec,
+)
 
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
@@ -360,6 +368,7 @@ async def _control(
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in (grade.detail or {})
+        and not _declared_empty_zero(task, grade)
     ):
         return CheckResult(
             check=name,
@@ -367,6 +376,19 @@ async def _control(
             detail=f"Judge control was decided by a local gate without a remote verdict: {grade.detail}",
         )
     return control_result(grade, name, expected)
+
+
+def _declared_empty_zero(task: TaskSpec, grade: GradeResult) -> bool:
+    """Whether a judge spec explicitly scores empty output zero without consulting the model."""
+    if grade.status != Outcome.GRADED or grade.reward != 0.0:
+        return False
+    if (grade.detail or {}).get("reason") != "empty_candidate":
+        return False
+    grader = task.grader
+    if not isinstance(grader, VerifyitGrader):
+        return False
+    spec = verifyit_spec(grader)
+    return isinstance(spec, JudgeSpec) and spec.empty_output is EmptyOutputPolicy.ZERO
 
 
 async def _sandbox_grade(
