@@ -543,8 +543,15 @@ plan, so it doubles as the check on whether trigram pruning fired.
 process-wide Parquet metadata cache limit. Leave it unset to retain DataFusion's
 default. Finelog logs the effective limit at query-engine startup; every slow
 query warning also includes `metadata_cache_limit_bytes`,
-`metadata_cache_size_bytes`, `metadata_cache_entries`, and
-`metadata_cache_hits`. Compare warm-query latency and those fields before
+`metadata_cache_size_bytes`, `metadata_cache_entries`, `metadata_cache_hits`,
+and `metadata_cache_misses`. `GET /api/server` returns the same five values.
+Both read the cache's counters in constant time. `metadata_cache_size_bytes` is
+the total charged against the limit, including keys. `metadata_cache_hits`
+counts lookups that return a cached footer and `metadata_cache_misses` those
+that find none, over the lifetime of the process. Eviction leaves both counts
+intact. The hit rate over a window is the change in hits divided by the change
+in hits plus misses; a full cache with a low rate is evicting footers that
+queries still need. Compare warm-query latency and these fields before
 retaining or increasing an override.
 
 `query_index_cache_mb` bounds decoded `.fidx` headers and sections. Cache
