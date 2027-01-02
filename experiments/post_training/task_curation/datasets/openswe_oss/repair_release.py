@@ -7,10 +7,11 @@ BuildKit mounts a provider-managed resolver at /etc/resolv.conf, so native RUN
 steps that overwrite or append to that file fail with exit 2 before the image
 starts. The 2026-12-15 release has ten such rows (eight distinct patterns, each
 copied into environment/native/Dockerfile and environment/repository/native.Dockerfile).
-This repair removes only the resolver-writing shell segments, keeps the APT
-mirror rewrites and package installs that shared those RUN steps, updates the
-native Dockerfile hash recorded in environment/Dockerfile and task.toml, and
-reseals each affected row.
+This repair removes the resolver-writing shell segments and DNS-only RUN
+instructions with their comment banners, keeps the APT mirror rewrites and
+package installs that shared those RUN steps, updates the native Dockerfile
+hash recorded in environment/Dockerfile and task.toml, and reseals each
+affected row.
 """
 
 import argparse
@@ -27,21 +28,23 @@ from tempfile import NamedTemporaryFile
 import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi
-from taskcompendium.models import TaskSpec
+
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_repair import reseal_row, unseal_row
 
 SOURCE_SHA256 = "d488ca24d5545056b79586228e320a7663e61b0c9b37ae32c81c781a66a5d5ab"
 TASKS_FILENAME = "tasks.parquet"
 
-NATIVE_RESOURCES = ("environment/native/Dockerfile", "environment/repository/native.Dockerfile")
 REPOSITORY_NATIVE = "environment/repository/native.Dockerfile"
+NATIVE_RESOURCES = ("environment/native/Dockerfile", REPOSITORY_NATIVE)
 ENVIRONMENT_DOCKERFILE = "environment/Dockerfile"
 TASK_TOML = "task.toml"
 
 _RESOLV_CONF = "/etc/resolv.conf"
 _RESOLV_WRITE_MARKERS = (
-    re.compile(r">>?\s*/etc/resolv\.conf(?:\s|$)"),
-    re.compile(r"\btee\s+(?:-a\s+)?(?:['\"]?)/etc/resolv\.conf(?:\s|$)"),
-    re.compile(r"\b(?:sed\s+-i|cp|mv)\b[^;&|]*/etc/resolv\.conf(?:\s|$)"),
+    re.compile(r">>?\s*['\"]?/etc/resolv\.conf(?:\s|$)"),
+    re.compile(r"\btee\s+(?:-a\s+)?['\"]?/etc/resolv\.conf(?:\s|$)"),
+    re.compile(r"\bsed\s+-i\b[^;&|]*\s['\"]?/etc/resolv\.conf(?:\s|$)"),
+    re.compile(r"\b(?:cp|mv)\b[^;&|]*\s['\"]?/etc/resolv\.conf['\"]?\s*$"),
 )
 _NATIVE_HASH_TOML = re.compile(r'(native_dockerfile_sha256\s*=\s*["\'])([0-9a-f]{64})(["\'])')
 _NATIVE_HASH_LABEL = re.compile(r'(atlas\.openswe\.native-dockerfile=")([0-9a-f]{64})(")')
@@ -55,8 +58,22 @@ class RepairSummary:
     removed_resolv_writes: int
 
 
+@dataclass(frozen=True)
+class RepairBatch:
+    rows: list[dict]
+    changed_rows: int
+    removed_resolv_writes: int
+
+
+@dataclass(frozen=True)
+class _RunInstruction:
+    indent: str
+    line_ending: str
+    command: str
+
+
 def writes_resolv_conf(segment: str) -> bool:
-    """Whether one shell command segment writes or modifies /etc/resolv.conf."""
+    """Whether a shell segment writes /etc/resolv.conf via redirection, tee, sed -i, or cp/mv destination."""
     if _RESOLV_CONF not in segment:
         return False
     return any(pattern.search(segment) for pattern in _RESOLV_WRITE_MARKERS)
@@ -103,13 +120,12 @@ def split_shell_segments(command: str) -> list[str]:
     return segments
 
 
-def _logical_run_command(block_lines: list[str]) -> tuple[str, str, str]:
-    """Return the indentation, line ending, and joined shell command of one RUN block."""
+def _parse_run_instruction(block_lines: list[str]) -> _RunInstruction:
+    """Parse the indentation, line ending, and joined shell command of one RUN block."""
     first = block_lines[0]
     match = re.match(r"^(\s*)RUN\s+", first, flags=re.IGNORECASE)
     if match is None:
         raise ValueError(f"Not a RUN instruction: {first!r}")
-    indent = match.group(1)
     line_ending = "\r\n" if first.endswith("\r\n") else "\n"
     body: list[str] = []
     for index, raw in enumerate(block_lines):
@@ -121,11 +137,7 @@ def _logical_run_command(block_lines: list[str]) -> tuple[str, str, str]:
             stripped = stripped[:-1].rstrip()
         if stripped:
             body.append(stripped)
-    return indent, line_ending, " ".join(body)
-
-
-def _block_has_line_ending(block_text: str) -> bool:
-    return block_text.endswith(("\n", "\r\n"))
+    return _RunInstruction(indent=match.group(1), line_ending=line_ending, command=" ".join(body))
 
 
 def _format_run(indent: str, line_ending: str, segments: list[str], had_trailing_newline: bool) -> str:
@@ -156,14 +168,16 @@ def repair_native_dockerfile(text: str) -> tuple[str, int]:
             end += 1
         block_lines = lines[index : end + 1]
         block_text = "".join(block_lines)
-        if _RESOLV_CONF not in block_text or not any(
-            writes_resolv_conf(segment) for segment in split_shell_segments(_logical_run_command(block_lines)[2])
-        ):
+        if _RESOLV_CONF not in block_text:
             repaired.append(block_text)
             index = end + 1
             continue
-        indent, line_ending, command = _logical_run_command(block_lines)
-        segments = split_shell_segments(command)
+        instruction = _parse_run_instruction(block_lines)
+        segments = split_shell_segments(instruction.command)
+        if not any(writes_resolv_conf(segment) for segment in segments):
+            repaired.append(block_text)
+            index = end + 1
+            continue
         kept: list[str] = []
         removed_here = 0
         for segment in segments:
@@ -176,9 +190,9 @@ def repair_native_dockerfile(text: str) -> tuple[str, int]:
             kept = []
         removed_writes += removed_here
         if kept:
-            repaired.append(_format_run(indent, line_ending, kept, _block_has_line_ending(block_text)))
+            repaired.append(_format_run(instruction.indent, instruction.line_ending, kept, block_text.endswith("\n")))
         else:
-            # Drop the contiguous comment banner that described only the removed DNS RUN.
+            # Drop contiguous comment lines immediately preceding the removed DNS-only RUN.
             while repaired and repaired[-1].lstrip().startswith("#"):
                 repaired.pop()
         index = end + 1
@@ -203,11 +217,16 @@ def _replace_single(pattern: re.Pattern[str], text: str, replacement: str, *, pa
     return updated
 
 
+def _update_pinned_hash(resource: dict, pattern: re.Pattern[str], *, old_hash: str, new_hash: str, path: str) -> None:
+    text = _decode_resource(resource).decode("utf-8")
+    match = pattern.search(text)
+    if match is None or match.group(2) != old_hash:
+        raise ValueError(f"{path} does not pin the native Dockerfile digest")
+    _set_resource_bytes(resource, _replace_single(pattern, text, new_hash, path=path).encode("utf-8"))
+
+
 def _repair_row_with_count(row: dict) -> tuple[dict, int]:
-    encoded = row["task_spec"]
-    if hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:
-        raise ValueError(f"Task checksum mismatch at {row['path']}")
-    task = json.loads(encoded)
+    task = unseal_row(row)
     verifier = (task.get("resources") or {}).get("verifier") or []
     by_path = {resource["path"]: resource for resource in verifier}
     if not any(path in by_path for path in NATIVE_RESOURCES):
@@ -237,21 +256,13 @@ def _repair_row_with_count(row: dict) -> tuple[dict, int]:
     environment_dockerfile = by_path.get(ENVIRONMENT_DOCKERFILE)
     if task_toml is None or environment_dockerfile is None:
         raise ValueError(f"Missing native hash metadata resources at {row['path']}")
-    task_toml_text = _decode_resource(task_toml).decode("utf-8")
-    match = _NATIVE_HASH_TOML.search(task_toml_text)
-    if match is None or match.group(2) != old_hash:
-        raise ValueError(f"task.toml does not pin the native Dockerfile digest at {row['path']}")
-    _set_resource_bytes(
-        task_toml,
-        _replace_single(_NATIVE_HASH_TOML, task_toml_text, new_hash, path=TASK_TOML).encode("utf-8"),
-    )
-    environment_text = _decode_resource(environment_dockerfile).decode("utf-8")
-    match = _NATIVE_HASH_LABEL.search(environment_text)
-    if match is None or match.group(2) != old_hash:
-        raise ValueError(f"environment/Dockerfile does not pin the native Dockerfile digest at {row['path']}")
-    _set_resource_bytes(
+    _update_pinned_hash(task_toml, _NATIVE_HASH_TOML, old_hash=old_hash, new_hash=new_hash, path=TASK_TOML)
+    _update_pinned_hash(
         environment_dockerfile,
-        _replace_single(_NATIVE_HASH_LABEL, environment_text, new_hash, path=ENVIRONMENT_DOCKERFILE).encode("utf-8"),
+        _NATIVE_HASH_LABEL,
+        old_hash=old_hash,
+        new_hash=new_hash,
+        path=ENVIRONMENT_DOCKERFILE,
     )
 
     for resource in verifier:
@@ -260,13 +271,7 @@ def _repair_row_with_count(row: dict) -> tuple[dict, int]:
         if old_hash.encode() in _decode_resource(resource):
             raise ValueError(f"Unhandled native Dockerfile hash reference in {resource['path']} at {row['path']}")
 
-    repaired_text = json.dumps(task, ensure_ascii=False)
-    TaskSpec.model_validate_json(repaired_text)
-    return {
-        **row,
-        "task_spec": repaired_text,
-        "task_sha256": hashlib.sha256(repaired_text.encode()).hexdigest(),
-    }, repairs[REPOSITORY_NATIVE][1]
+    return reseal_row(row, task), repairs[REPOSITORY_NATIVE][1]
 
 
 def repair_row(row: dict) -> dict:
@@ -274,7 +279,7 @@ def repair_row(row: dict) -> dict:
     return _repair_row_with_count(row)[0]
 
 
-def repair_rows(rows: Iterator[dict]) -> tuple[list[dict], int, int]:
+def repair_rows(rows: Iterator[dict]) -> RepairBatch:
     """Repair a batch, returning the rows and change counts."""
     repaired: list[dict] = []
     changed_rows = 0
@@ -285,7 +290,7 @@ def repair_rows(rows: Iterator[dict]) -> tuple[list[dict], int, int]:
             changed_rows += 1
             removed_writes += removed
         repaired.append(updated)
-    return repaired, changed_rows, removed_writes
+    return RepairBatch(rows=repaired, changed_rows=changed_rows, removed_resolv_writes=removed_writes)
 
 
 def repair_release(source: Path, destination: Path, *, batch_size: int = 64) -> RepairSummary:
@@ -309,12 +314,12 @@ def repair_release(source: Path, destination: Path, *, batch_size: int = 64) -> 
             tmp_path = Path(handle.name)
         with pq.ParquetWriter(tmp_path, schema) as writer:
             for batch in parquet_file.iter_batches(batch_size=batch_size):
-                repaired, changed, removed = repair_rows(iter(batch.to_pylist()))
-                rows += len(repaired)
-                changed_rows += changed
-                removed_resolv_writes += removed
-                if repaired:
-                    writer.write_table(pa.Table.from_pylist(repaired, schema=schema))
+                repaired = repair_rows(iter(batch.to_pylist()))
+                rows += len(repaired.rows)
+                changed_rows += repaired.changed_rows
+                removed_resolv_writes += repaired.removed_resolv_writes
+                if repaired.rows:
+                    writer.write_table(pa.Table.from_pylist(repaired.rows, schema=schema))
         os.link(tmp_path, destination)
     finally:
         if tmp_path is not None and tmp_path.exists():

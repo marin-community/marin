@@ -180,14 +180,6 @@ def test_each_resolv_write_pattern_is_removed_without_touching_other_instruction
     assert hashlib.sha256(repaired["task_spec"].encode()).hexdigest() == repaired["task_sha256"]
 
 
-def test_mirror_rewrite_is_preserved_when_resolver_write_shares_its_run():
-    pattern, _ = RESOLV_PATTERNS["rovr-overwrite-with-apt-mirror-rewrite"]
-    repaired = repair_release.repair_row(_row(pattern))
-    text = _resources(repaired)["environment/native/Dockerfile"].decode()
-    assert "sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list" in text
-    assert "sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debian.sources" in text
-
-
 def test_dns_only_run_drops_its_comment_banner_but_mixed_run_keeps_its_banner():
     dns_only = "# Configure DNS to help with network issues\n" + RESOLV_PATTERNS["poetry-single-quotes"][0]
     repaired = repair_release.repair_native_dockerfile(PREAMBLE + dns_only + POSTAMBLE)[0]
@@ -201,7 +193,10 @@ def test_dns_only_run_drops_its_comment_banner_but_mixed_run_keeps_its_banner():
 
 def test_unaffected_row_is_byte_identical():
     row = _row(None)
-    assert repair_release.repair_row(row) is row
+    repaired = repair_release.repair_row(row)
+    assert repaired == row
+    assert repaired["task_spec"] == row["task_spec"]
+    assert repaired["task_sha256"] == row["task_sha256"]
 
 
 def test_repair_release_refuses_unpinned_input_and_overwrite(tmp_path, monkeypatch):
