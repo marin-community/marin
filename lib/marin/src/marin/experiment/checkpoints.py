@@ -24,7 +24,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 import draccus
 from fray.types import ResourceConfig
-from levanter.compat.hf_checkpoints import RepoRef
+from levanter.compat.hf_config import RepoRef
 from levanter.main.export_hf_to_lm import ImportHfConfig
 from levanter.main.export_hf_to_lm import main as import_hf_to_levanter
 from levanter.models.lm_model import LmConfig
