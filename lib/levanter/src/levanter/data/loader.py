@@ -24,8 +24,8 @@ from haliax.partitioning import ResourceMapping
 from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
 from levanter.grug.attention import AttentionMask
-from levanter.data.text.examples import LabeledLmExample, LmExample
-from levanter.data.text.named_examples import lm_batch_pspecs
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import is_lm_example, lm_batch_pspecs
 from levanter.schedule import IntSchedule
 from levanter.utils.mesh import local_cpu_mesh
 
@@ -80,9 +80,8 @@ class DataLoader(ArrayDataLoader[Ex]):
             return jax.ShapeDtypeStruct((size, *array.shape), array.dtype, sharding=NamedSharding(self.mesh, spec))
 
         def template(leaf):
-            if isinstance(leaf, (LmExample, LabeledLmExample)):
-                pos = hax.Axis("position", leaf.tokens.shape[-1])
-                specs = lm_batch_pspecs(leaf, batch, pos, self.axis_resources)
+            if is_lm_example(leaf):
+                specs = lm_batch_pspecs(leaf, batch, self.axis_resources)
                 return jax.tree.map(array_template, leaf, specs)
             if not is_named_array(leaf):
                 return self._raw_leaf_template(leaf, size)
@@ -91,9 +90,7 @@ class DataLoader(ArrayDataLoader[Ex]):
             shape = jax.ShapeDtypeStruct((size, *leaf.array.shape), leaf.dtype, sharding=sharding)
             return hax.NamedArray(shape, axes)
 
-        return jax.tree.map(
-            template, example, is_leaf=lambda x: is_named_array(x) or isinstance(x, (LmExample, LabeledLmExample))
-        )
+        return jax.tree.map(template, example, is_leaf=lambda x: is_named_array(x) or is_lm_example(x))
 
 
 def _make_dummy_instance(batch, Pos):
