@@ -19,7 +19,7 @@ from shellbox.machine import Machine
 from taskcompendium.grading_result import GradeResult, Outcome
 
 from skyrl_gym.task_records import TaskTransition, episode_prompt
-from skyrl_gym.source_task import session_parameters
+from rolloutengine.session import session_parameters
 
 STRUCTURE_CLOSURE_SESSION = "structure_closure"
 SNOWBALL_TURN_END_MARKERS = ("<|eot_id|>", "<|end_of_text|>")

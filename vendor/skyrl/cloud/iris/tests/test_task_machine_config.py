@@ -8,7 +8,7 @@ from omegaconf import OmegaConf
 from shellbox.backends.local.machine import SandboxUnavailable
 from shellbox.machine import HostImage, MachineSpec, MachineStartupRefused, UnsupportedMachineSpec
 from skyrl_train.rollouts.task_worker import machine_contexts
-from skyrl_gym.rollout_specs import shell_harness
+from rolloutengine.harness.shell import shell_harness
 from skyrl_train.dataset.tasks import source_row_task
 
 from cloud.iris.launch_config import LaunchTopology

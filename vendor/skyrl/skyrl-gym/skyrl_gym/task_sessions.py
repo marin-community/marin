@@ -1,4 +1,4 @@
-"""Direct task sessions for answers, search, and code execution."""
+"""Direct task sessions for answers and code execution."""
 
 import asyncio
 import json
@@ -12,7 +12,7 @@ from typing import Any
 from rolloutengine.models import ModelTurn, Prompt
 from shellbox.machine import ExitReason, Machine
 from skyrl_gym.task_records import TaskTransition, episode_prompt
-from skyrl_gym.source_task import session_parameters
+from rolloutengine.session import session_parameters
 from taskcompendium.grading_result import GradeResult, Outcome
 from rolloutengine.models import TaskRolloutSpec
 
@@ -25,16 +25,10 @@ from skyrl_gym.envs.lcb.livecodebench import (
     extract_code_from_model,
     normalize_lcb_ground_truth,
 )
-from skyrl_gym.envs.search.utils import compute_score as search_score
-from skyrl_gym.python_execution import PythonKernel
 from skyrl_gym.task_records import terminal_grade
-from skyrl_gym.tools.search import SearchClient
 
 AnswerGrader = Callable[[ModelTurn, dict[str, Any], dict[str, Any]], TaskTransition]
 logger = logging.getLogger(__name__)
-SEARCH_CODE_TIMEOUT = 10.0
-
-
 class BlockingOperations:
     """Keep cancelled thread operations until session cleanup can release their resources."""
 
@@ -154,64 +148,6 @@ class MathTaskSession:
         pass
 
 
-class SearchTaskSession:
-    """Execute search actions and grade the task transcript on completion."""
-
-    def __init__(self, lowered: TaskRolloutSpec, machine: Machine | None, *, executor: Executor | None = None):
-        task = lowered.task
-        parameters = session_parameters(task)
-        config = parameters.config
-        self.task = task
-        self.expected = ground_truth(parameters.extras)
-        self.max_turns = lowered.limits.max_turns
-        self.blocking = BlockingOperations(executor)
-        self.tool = SearchClient(**{key: config[key] for key in ("search_url", "topk", "timeout", "log_requests")})
-        self.transcript: list[str] = []
-        self.grades: list[GradeResult] = []
-
-    async def prepare(self) -> Prompt:
-        return episode_prompt(self.task)
-
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
-        for tag in ("</search>", "</answer>"):
-            if tag in turn.text and turn.text.split(tag, 1)[1]:
-                raise ValueError(f"The model response must end at {tag}")
-        self.transcript.append(turn.text)
-        done = len(self.grades) + 1 >= self.max_turns or ("<answer>" in turn.text and "</answer>" in turn.text)
-        reward = search_score("".join(self.transcript), self.expected) if done else 0.0
-        grade = (
-            GradeResult(Outcome.GRADED, reward, passed=reward == 1.0)
-            if done
-            else GradeResult(Outcome.UNAVAILABLE, None, "Tool execution is not a terminal verdict")
-        )
-        self.grades.append(grade)
-        if done:
-            return TaskTransition(done=True, reward=reward, grade=grade)
-        match = re.search(r"<search>(.*?)</search>", turn.text, re.DOTALL)
-        query = match.group(1) if match else None
-        output = await self.blocking.run(self.tool.search, query)
-        observation = "\n<information>" + output + "</information>\n"
-        self.transcript.append(observation)
-        return TaskTransition(
-            done=False,
-            observations=({"role": "user", "content": observation},),
-            reward=0.0,
-            grade=grade,
-            metrics={"tool_name": "search", "tool_input": [query]},
-        )
-
-    async def grade(
-        self, messages: tuple[dict[str, Any], ...], *, stop_reason: str, outputs: dict[str, bytes]
-    ) -> GradeResult:
-        return terminal_grade(self.grades)
-
-    async def close(self) -> None:
-        try:
-            await self.blocking.close()
-        finally:
-            self.tool.close()
-
-
 class CodeTaskSession:
     """Grade one candidate program in Shellbox, with hidden test outputs on the worker."""
 
@@ -270,77 +206,3 @@ class CodeTaskSession:
         pass
 
 
-class SearchCodeTaskSession:
-    """Execute search and Python actions, then grade the completed task transcript.
-
-    Each Python action receives a fresh namespace.
-    """
-
-    def __init__(self, lowered: TaskRolloutSpec, machine: Machine | None, *, executor: Executor | None = None):
-        task = lowered.task
-        assert machine is not None
-        parameters = session_parameters(task)
-        self.task = task
-        self.expected = ground_truth(parameters.extras)
-        self.max_turns = lowered.limits.max_turns
-        self.blocking = BlockingOperations(executor)
-        self.search = SearchClient(**parameters.config.get("search", {}))
-        self.python = PythonKernel(machine)
-        self.transcript: list[str] = []
-        self.grades: list[GradeResult] = []
-
-    async def prepare(self) -> Prompt:
-        await self.python.start()
-        return episode_prompt(self.task)
-
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
-        self.transcript.append(turn.text)
-        done = len(self.grades) + 1 >= self.max_turns or ("<solution>" in turn.text and "</solution>" in turn.text)
-        reward = math_score("\n".join(self.transcript), self.expected) if done else 0.0
-        grade = (
-            GradeResult(Outcome.GRADED, reward, passed=reward == 1.0)
-            if done
-            else GradeResult(Outcome.UNAVAILABLE, None, "Tool execution is not a terminal verdict")
-        )
-        self.grades.append(grade)
-        if done:
-            return TaskTransition(done=True, reward=reward, grade=grade)
-        match = re.search(r"<tool>(.*?)</tool>", turn.text, re.DOTALL)
-        tool = re.search(r"<(\w+)>(.*?)</\1>", match.group(1), re.DOTALL) if match else None
-        if tool is None:
-            output = "No valid tool block found in action string."
-        elif tool.group(1) == "search":
-            output = await self.blocking.run(self.search.search, tool.group(2).strip())
-        elif tool.group(1) == "python":
-            result = await self.python.execute(
-                "exec(" + repr(tool.group(2).strip()) + ", {})", timeout=SEARCH_CODE_TIMEOUT
-            )
-            if result.reason == ExitReason.TIMED_OUT:
-                output = f"Error executing Python code: Execution timed out after {SEARCH_CODE_TIMEOUT} seconds."
-            elif result.exit_code != 0 or result.stderr:
-                output = "Error executing Python code: " + (result.stdout + result.stderr).decode().strip()
-            else:
-                output = result.stdout.decode().strip()
-        else:
-            output = f"Unknown tool: {tool.group(1)}"
-        self.transcript.append(output)
-        return TaskTransition(
-            done=False,
-            observations=({"role": "user", "content": output},) if output else (),
-            reward=0.0,
-            grade=grade,
-        )
-
-    async def grade(
-        self, messages: tuple[dict[str, Any], ...], *, stop_reason: str, outputs: dict[str, bytes]
-    ) -> GradeResult:
-        return terminal_grade(self.grades)
-
-    async def close(self) -> None:
-        try:
-            await self.blocking.close()
-        finally:
-            try:
-                await self.python.close()
-            finally:
-                self.search.close()
