@@ -64,11 +64,15 @@ assessment page shows the curation associated with its selected grade.
 ## Browsing sources
 
 **By source** lists individual sources with their catalog, converted example
-count, training/evaluation use, current sampled quality, any independent QC the
+count, training/evaluation use, type, current sampled quality, any independent QC the
 pinned release performed, whether the source is Daytona safe, and the curriculum domain
 with the most mapped examples. Search names, datasets or tags; filter by catalog,
 use or quality; select a column heading to sort. Filters and sorting are included in the URL. CSV export
 includes the filtered rows in the displayed order.
+
+**Type** is one chip per source: `RLVR` (verifiable RL, including agentic
+tasks), `SFT`, `EVAL` or `RLHF`. Every source has exactly one type; the release
+refuses an empty one.
 
 **Daytona safe** marks sources whose execution needs at most ten unique Daytona
 snapshots. Every non-agentic source is safe because it never provisions a
@@ -254,6 +258,11 @@ After the campaign publishes, run the loader above to refresh Postgres. The shar
 catalog updates during production runs; Atlas refresh remains an explicit operation
 and can be retried without inference or a Marina restart. Curriculum publication
 and import are separate; grading a new source does not generate its heatmap coverage.
+
+A source whose build fails during a release does not block the release. It
+stays Pending with its recorded diagnosis and is declared in a later revision
+after the fix, so a release never freezes a population measured under a known
+defect.
 
 Coordinate the code release and data load: the API returns 503 until a catalog
 has been selected. Schema changes may require downtime. A failed or concurrent

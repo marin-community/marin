@@ -325,14 +325,15 @@ Run the existing QUICK mode on Iris with CW us-east02a outputs:
 
 ```bash
 uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
-  --extra cpu --cpu 0.5 --memory 2GB --timeout 43200 \
+  --extra cpu --cpu 0.5 --memory 2GB \
   -- python -m experiments.post_training.task_curation.driver \
   --mode quick --output-root s3://marin-us-east-02a/marin/rl-data/campaigns/YYYY-MM-DD-N \
   --max-workers 8 --worker-cpu 2 --worker-memory 16g \
   --coordinator-memory 8g --concurrent-sources 4
 ```
 
-Add `--run` to execute. List runnable source names with:
+Add `--run` to execute. Curation jobs carry no execution deadline; read their
+state with `iris job list` or `iris job status`. List runnable source names with:
 
 ```bash
 uv run python -c 'from experiments.post_training.task_curation.sources import runnable_sources; print("\n".join(runnable_sources()))'
@@ -350,7 +351,7 @@ On CoreWeave, disable Xet downloads to avoid cold-cache download stalls:
 
 ```bash
 uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
-  --extra cpu --cpu 0.5 --memory 2GB --timeout 43200 \
+  --extra cpu --cpu 0.5 --memory 2GB \
   -e HF_HUB_DISABLE_XET 1 \
   -- python -m experiments.post_training.task_curation.driver \
   --corpus s3://marin-us-east-02a/marin/rl-data/campaigns/YYYY-MM-DD-N/corpus.json \
