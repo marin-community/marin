@@ -3,6 +3,7 @@
 
 """Daytona provider causes expressed through the shared task error schema."""
 
+import json
 import re
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -10,7 +11,7 @@ from contextlib import asynccontextmanager
 from typing import Any, NotRequired, TypedDict
 
 from daytona import AsyncSandbox, DaytonaConflictError, DaytonaConnectionError, DaytonaError, SandboxState
-from rigging.redaction import REDACTED_VALUE, is_sensitive_key_name, redact_string
+from rigging.redaction import REDACTED_VALUE, is_sensitive_key_name, redact_string, redact_value
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
 from shellbox.machine import MachineOperationFailed
@@ -190,13 +191,28 @@ def _provider_error_message(error: BaseException) -> str | None:
     return " | ".join(fragments) if fragments else None
 
 
+def _scrub_provider_body(body: str) -> str:
+    """Scrub a provider body, redacting secret-bearing JSON fields before the text patterns.
+
+    A response body carries key/value pairs a text scan cannot recognise: a short value under
+    ``password`` or ``token`` looks like ordinary text, so ``redact_string`` leaves it in place.
+    Parsing a JSON body first lets each field be judged by its own key, and the text scrub then
+    still removes credentials embedded in the values that remain.
+    """
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return _scrub_provider_text(body)
+    return _scrub_provider_text(json.dumps(redact_value(parsed), ensure_ascii=False))
+
+
 def _provider_response_body(error: BaseException) -> str | None:
     bodies: list[str] = []
     for nested in _provider_error_chain(error):
         body = _response_body_text(nested)
         if body is None:
             continue
-        cleaned = _scrub_provider_text(body)
+        cleaned = _scrub_provider_body(body)
         if cleaned and cleaned not in bodies:
             bodies.append(cleaned)
     return " | ".join(bodies) if bodies else None

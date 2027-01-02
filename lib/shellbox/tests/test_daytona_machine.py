@@ -3064,6 +3064,28 @@ def test_daytona_generic_error_keeps_sanitized_provider_detail():
     assert "short-token" not in message
 
 
+def test_daytona_response_body_redacts_secret_fields_a_text_scan_cannot_see():
+    """A short value under a secret-bearing key is invisible to the text scrub, so the body is parsed."""
+
+    class GenericError(Exception):
+        pass
+
+    body = '{"error": "unauthorized", "password": "hunter2", "token": "abc", "detail": "retry with a new key"}'
+    provider_error = _sdk_error(GenericError("request rejected"))
+    provider_error.body = body.encode()
+
+    failure = daytona_operation_failure(provider_error, operation="create", elapsed=1.0)
+
+    recorded = failure.diagnostics["provider_response_body"]
+    assert (
+        recorded
+        == '{"error": "unauthorized", "password": "[REDACTED]", "token": "[REDACTED]", "detail": "retry with a new key"}'
+    )
+    assert "hunter2" not in recorded
+    assert '"abc"' not in recorded
+    assert "retry with a new key" in recorded
+
+
 def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
     response = SimpleNamespace(
         status=HTTPStatus.BAD_REQUEST,
