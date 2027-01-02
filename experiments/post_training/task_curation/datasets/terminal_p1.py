@@ -12,14 +12,23 @@ per-task setup overlay, so tasks that rebuild the same base share one sandbox im
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseDecision, LicenseDecisionKind, LicenseEvidence, LicenseReceipt
+from finestore.rl.licenses import (
+    LICENSE_RESOLVER_VERSION,
+    LicenseDecision,
+    LicenseDecisionKind,
+    LicenseEvidence,
+    LicenseReceipt,
+)
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.pipeline.models import IntendedUse
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
@@ -29,7 +38,7 @@ from experiments.post_training.task_curation.harbor_packages import package_rows
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HarborRepoSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-VERSION = "2027.01.01.1"
+VERSION = "2027.01.01.2"
 RESOLVED_AT = "2027-01-01T15:00:00+00:00"
 
 ENDLESS_TERMINALS = "obiwan96/endless-terminals"
@@ -96,7 +105,9 @@ def endless_terminals_license() -> LicenseReceipt:
                     "YAML frontmatter, but its body declares license: mit (atlas-rulings/"
                     "repackager-license-follows-upstream-20261116.md)."
                 ),
-                evidence_urls=[f"https://huggingface.co/datasets/{ENDLESS_TERMINALS}/blob/{ENDLESS_TERMINALS_REVISION}/README.md"],
+                evidence_urls=[
+                    f"https://huggingface.co/datasets/{ENDLESS_TERMINALS}/blob/{ENDLESS_TERMINALS_REVISION}/README.md"
+                ],
                 issue_url="https://github.com/marin-community/marin/issues/11497",
             )
         ],
@@ -174,6 +185,26 @@ def prepare_seta_env(directory: Path) -> None:
         path.unlink()
 
 
+def _rejecting_convert(
+    row: RawRow, context: ConversionContext, *, prepare: Callable[[Path], None] | None = None
+) -> TaskSpec | ImportRejection:
+    """Lower one package, turning an unresolvable image reference into a row-level source defect.
+
+    The Harbor image resolver raises ``RuntimeError("Cannot resolve image ...")`` when a registry
+    does not serve the package's local image; that is a defect of the row, not of the conversion run.
+    """
+    try:
+        return convert_package_with_shared_bases(row, context, prepare=prepare)
+    except RuntimeError as error:
+        if str(error).startswith("Cannot resolve image"):
+            return ImportRejection(
+                kind=ImportFailureKind.SOURCE_DEFECT,
+                reason="unresolvable_image",
+                detail=str(error)[:300],
+            )
+        raise
+
+
 def _endless_terminals() -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         info=SourceInfo(
@@ -197,7 +228,7 @@ def _endless_terminals() -> RlDataSource[CurationRecipe]:
             name="harbor-endless-terminals",
             version=VERSION,
             source=HarborRepoSource(ENDLESS_TERMINALS, ENDLESS_TERMINALS_REVISION, read=package_rows, root=""),
-            convert=partial(convert_package_with_shared_bases, prepare=prepare_endless_terminals),
+            convert=partial(_rejecting_convert, prepare=prepare_endless_terminals),
             intended_use=IntendedUse.TRAIN,
             web_hosts=REGISTRY_HOSTS,
         ),
@@ -229,7 +260,7 @@ def _legoflow_swe() -> RlDataSource[CurationRecipe]:
             name="harbor-legoflow-swe",
             version=VERSION,
             source=HarborRepoSource(LEGOFLOW_SWE, LEGOFLOW_SWE_REVISION, read=package_rows, root="tasks"),
-            convert=convert_package_with_shared_bases,
+            convert=_rejecting_convert,
             intended_use=IntendedUse.TRAIN,
             web_hosts=REGISTRY_HOSTS,
         ),
@@ -260,7 +291,7 @@ def _seta_env(subset: str) -> RlDataSource[CurationRecipe]:
             name=f"harbor-seta-env-{subset.lower().replace('_', '-')}",
             version=VERSION,
             source=HarborRepoSource(SETA_ENV, SETA_ENV_REVISION, read=package_rows, root=subset),
-            convert=partial(convert_package_with_shared_bases, prepare=prepare_seta_env),
+            convert=partial(_rejecting_convert, prepare=prepare_seta_env),
             intended_use=IntendedUse.TRAIN,
             web_hosts=REGISTRY_HOSTS,
         ),
