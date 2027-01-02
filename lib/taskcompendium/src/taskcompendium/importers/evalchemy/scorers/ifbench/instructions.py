@@ -741,7 +741,11 @@ class NestedQuotesChecker(Instruction):
 		min_levels = 3
 		reached_depth = 0
 		current_depth = 0
-		for char in value:
+		for i, char in enumerate(value):
+			# A single quote between letters or digits is a word-internal apostrophe.
+			if (char == "'" and 0 < i < len(value) - 1
+					and value[i - 1].isalnum() and value[i + 1].isalnum()):
+				continue
 			if len(levels) != 0 and char == levels[-1]:
 				levels.pop()
 				current_depth -= 1
@@ -1276,18 +1280,15 @@ class IncrementingWordCountChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if each sentence of the response uses exactly {small_n} more words than the previous sentence."""
 		sentences = instructions_util.split_into_sentences(value)
-		words = sentences[0].translate(str.maketrans('', '', string.punctuation)).strip().split()
-		while '' in words:
-			words.remove('')
-		prev_word_count = len(words)
-		for sentence in sentences[1:]:
-			words = sentence.translate(str.maketrans('', '', string.punctuation)).strip().split()
-			while '' in words:
-				words.remove('')
-			if len(words) != prev_word_count + self._num_increment:
-				return False
-			prev_word_count = len(words)
-		return True
+		strip_punctuation = str.maketrans('', '', string.punctuation)
+		word_counts = []
+		for sentence in sentences:
+			words = sentence.translate(strip_punctuation).split()
+			word_counts.append(sum(any(char.isalnum() for char in word) for word in words))
+		return bool(word_counts) and all(
+			current == previous + self._num_increment
+			for previous, current in zip(word_counts, word_counts[1:])
+		)
 
 
 class NoConsecutiveFirstLetterChecker(Instruction):
@@ -1463,11 +1464,15 @@ class SubBulletPointsChecker(Instruction):
 	def check_following(self, value):
 		"""Checks that there is at least one * that starts a line and each * that starts a line
 		is followed by at least one line starting with -."""
-		bullets = value.split('*')
-		for bullet in bullets[1:]:
-			if "-" not in bullet:
-				return False
-		return True
+		has_sub_bullet = []
+		for line in value.splitlines():
+			line = line.strip()
+			# a line opening with "**" is bold text or a rule, not a bullet
+			if line.startswith('*') and not line.startswith('**'):
+				has_sub_bullet.append(False)
+			elif line.startswith('-') and has_sub_bullet:
+				has_sub_bullet[-1] = True
+		return bool(has_sub_bullet) and all(has_sub_bullet)
 
 
 class SomeBulletPointsChecker(Instruction):

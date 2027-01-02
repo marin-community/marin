@@ -311,7 +311,7 @@ def multiple_choice_reply(
     )
 
 
-# Each case id starts with its finding id in the marin-community/marin#10060 audit,
+# Each case id starts with its finding or decision id in the marin-community/marin#10060 audit,
 # https://github.com/XiaoyuanWang111/ifbench-audit/blob/a31c6841dae2632dafda740bd51496843d9e5f38/reports/AUDIT.md,
 # and each expected verdict follows the instruction text.
 IFBENCH_CASES = {
@@ -405,6 +405,52 @@ IFBENCH_CASES = {
         True,
     ),
     "F43-number-alone-on-a-line": ("format:emoji", {}, "42.\n", False),
+    "F3-bold-bullet-labels": (
+        "format:sub-bullets",
+        {},
+        "* **Join Alex on an Adventure**\n  - Explore the universe and the Earth\n\n"
+        "* **Merging Fantasy and Science**\n  - Discover the marvels of the cosmos",
+        True,
+    ),
+    "F3-dash-list-without-star-bullets": (
+        "format:sub-bullets",
+        {},
+        "- Embark on a magical journey with Alex\n- Merge fantasy and science to explore the cosmos",
+        False,
+    ),
+    "F3-dash-inside-bullet-text": (
+        "format:sub-bullets",
+        {},
+        "* Morally unjust - Life is invaluable\n  - Arbitrariness in verdicts\n"
+        "* Ineffective deterrent - Studies show little evidence\n"
+        "* High risk of error - Innocent people have been executed\n  - Irreversible nature",
+        False,
+    ),
+    "F12-contraction-inside-nested-quotes": (
+        "format:quotes",
+        {},
+        'She said, "He mentioned, \'It\'s true that she claimed, "I never said that!"\'"',
+        True,
+    ),
+    "F12-apostrophes-as-third-level": (
+        "format:quotes",
+        {},
+        "We are prompted to \"examine the 'truths' we've buried.\" "
+        "This is a time for \"releasing 'attachments' that no longer serve our soul's evolution.\"",
+        False,
+    ),
+    "D-word-tokens-spaced-dash": (
+        "sentence:increment",
+        {"small_n": 1},
+        "Artists sketch. Crews paint — backgrounds. Editors assemble finished reels.",
+        True,
+    ),
+    "D-word-tokens-dash-padding": (
+        "sentence:increment",
+        {"small_n": 1},
+        "Artists sketch. Crews paint —. Editors assemble — —.",
+        False,
+    ),
 }
 
 
