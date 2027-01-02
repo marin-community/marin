@@ -11,7 +11,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from shellbox.machine import CommandSemantics
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
@@ -96,6 +96,35 @@ def test_repair_task_installs_the_maintained_script_and_keeps_the_case():
     assert task.output_paths == published.output_paths
     assert [change.field for change in repaired.changes] == ["resources.verifier.grade.py"]
     assert repaired.changes[0].original == systemverilog_rl_12k.PUBLISHED_GRADER_SHA256
+
+
+def test_repair_task_makes_declared_network_setup_only():
+    published = _published_task(grader=PUBLISHED_GRADER.read_bytes())
+    environment = published.environment_requirements.model_copy(
+        update={"network": NetworkPolicy.ALLOW, "offline_after_setup": False}
+    )
+    placement = published.grader.placement
+    grader_environment = placement.environment.model_copy(
+        update={"network": NetworkPolicy.ALLOW, "offline_after_setup": False}
+    )
+    published = published.model_copy(
+        update={
+            "environment_requirements": environment,
+            "grader": published.grader.model_copy(
+                update={"placement": placement.model_copy(update={"environment": grader_environment})}
+            ),
+        }
+    )
+
+    repaired = systemverilog_rl_12k.repair_task(published.model_dump_json())
+
+    assert repaired.task.environment_requirements.offline_after_setup is True
+    assert repaired.task.grader.placement.environment.offline_after_setup is True
+    assert [change.field for change in repaired.changes] == [
+        "resources.verifier.grade.py",
+        "environment_requirements.offline_after_setup",
+        "grader.placement.environment.offline_after_setup",
+    ]
 
 
 def test_repair_task_refuses_a_task_whose_grade_script_moved():
