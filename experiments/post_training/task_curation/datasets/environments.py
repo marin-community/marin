@@ -129,6 +129,16 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 """The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
+LEAN_KERNEL_GRADER_IMAGE = Environment(
+    image="ghcr.io/marin-community/rollout-images@sha256:f6a9282ebf0b853e36a2509cc338126a6a8f843e8101eab28c4169033ff9badb"
+)
+"""The published Lean 4.34.1 + Mathlib v4.34.1 kernel-replay grader image.
+
+The same digest the Goedel-Prover-V3 release pins. ``lean_grade.py`` uses only the Lean binaries and
+the Python standard library, both present in this image, so a source whose grader is this script
+needs no environment artifact built for the task-curation lock.
+"""
+
 CURRICULUM_EASY_TEST_IMPORTS = (
     # TaskTrove curriculum-easy tests need these imports on Linux aarch64 and x86_64.
     "boto3==1.43.108",
