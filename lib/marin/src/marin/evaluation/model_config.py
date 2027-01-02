@@ -21,11 +21,13 @@ from marin.inference.config import (
     ServingGeometry,
     SpeculativeServingConfig,
     UpstreamVllmNightly,
+    VllmRouterConfig,
     VllmSource,
     resolve_tokenizer_revision,
     uses_native_vllm_group,
     validate_serving_geometry_args,
 )
+from marin.inference.vllm_gpu_releases import vllm_gpu_release
 
 
 class ServeBackend(StrEnum):
@@ -117,6 +119,8 @@ class ServeConfig:
     vllm_source: VllmSource | None = None
     vllm_version: str | None = None
     vllm_nightly: UpstreamVllmNightly | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    vllm_release: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    router: VllmRouterConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
@@ -131,6 +135,19 @@ class ServeConfig:
             raise ValueError("vllm_version requires vllm_source=upstream")
         if self.vllm_nightly is not None and self.vllm_version is None:
             raise ValueError("vllm_nightly requires the exact vllm_version its commit index publishes")
+        if self.vllm_release is not None:
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("vllm_release requires the vLLM backend")
+            if self.vllm_source not in (None, VllmSource.MARIN_FORK):
+                raise ValueError("vllm_release names a Marin fork release and requires vllm_source=marin_fork")
+            vllm_gpu_release(self.vllm_release)
+        if self.router is not None:
+            if self.backend is not ServeBackend.VLLM:
+                raise ValueError("router requires the vLLM backend")
+            if self.data_parallel_size is None or self.data_parallel_size <= 1:
+                raise ValueError("router requires data_parallel_size > 1")
+            if self.instances != 1:
+                raise ValueError("router requires instances=1")
         if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
             raise ValueError("vLLM source and plugins require the vLLM backend")
         if self.pipeline_parallel_size < 1:
@@ -271,6 +288,10 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
     Explicit ``vllm_extra_args`` take precedence over derived flags. For a server spanning Iris
     tasks, the task group supplies the data-parallel size. The native server enables
     ``--trust-remote-code`` for every evaluated model.
+
+    A routed server needs its data-parallel size in the engine flags unless the serving geometry
+    supplies it, because its session keys index vLLM's data-parallel ranks. A native multi-task
+    group supplies the flag itself.
     """
     explicit = tuple(serve.vllm_extra_args)
     derived: list[str] = []
@@ -279,7 +300,11 @@ def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | No
         if not has_vllm_option(explicit, option):
             derived.extend((option, *values))
 
-    if serve.data_parallel_size is not None and not uses_native_vllm_group(geometry):
+    if (
+        serve.data_parallel_size is not None
+        and not uses_native_vllm_group(geometry)
+        and (serve.router is None or geometry is None)
+    ):
         add("--data-parallel-size", str(serve.data_parallel_size))
     if serve.gpu_memory_utilization is not None:
         add("--gpu-memory-utilization", str(serve.gpu_memory_utilization))

@@ -685,6 +685,8 @@ def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path,
     # Omit unset serving options that would otherwise change earlier record digests.
     del expected_config["serve"]["vllm_use_nccl_symm_mem"]
     del expected_config["serve"]["vllm_nightly"]
+    del expected_config["serve"]["vllm_release"]
+    del expected_config["serve"]["router"]
     del expected_config["serve"]["pipeline_layer_partition"]
     del expected_config["serve"]["levanter_config"]
     assert succeeded.model.config.model_dump(mode="json") == expected_config

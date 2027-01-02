@@ -32,7 +32,7 @@ evaluation_request_timeout: 7200
 serve:
   tensor_parallel_size: 1
   data_parallel_size: 16
-  gpu_memory_utilization: 0.9
+  gpu_memory_utilization: 0.85
   max_model_len: 131072
   # In the #11430 measurements, 8,192 only shortened a lone long prefill and slowed decode for concurrent requests.
   max_num_batched_tokens: 2048
@@ -41,9 +41,20 @@ serve:
   tool_call_parser: hermes
   reasoning_parser: grug
   vllm_use_nccl_symm_mem: true
+  # Carries the ShortConv verifier fixes required for Mochi DSpark speculative decoding.
+  vllm_release: marin-vllm-gpu-20261212-ea031fb0a6d6
+  # Pin multi-turn agent episodes to one DP rank via X-Session-ID so KV prefixes stay warm across turns.
+  router: {}
+  speculative:
+    method: dspark
+    model:
+      uri: s3://marin-us-east-08a/marin/checkpoints/dspark/mochi-live/809e2c4b/2026.12.22/hf
+      identity: mochi-live-809e2c4b-final
+    num_speculative_tokens: 4
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel
+  - --enable-prefix-caching
   # Distributed Run:ai streaming defaults to an unbounded CPU buffer with no reuse, so each host would hold its
   # ranks' whole share of the 1.07 TB export and exceed the memory request partway through loading. The 16 GiB cap
   # and concurrency 4 are the loader settings of the #11430 measurements.

@@ -33,5 +33,6 @@ POLICY = Policy(
     ),
     evaluations_per_server=4,
     agent_evaluations_per_server=1,
+    dedicated_server_evaluations=("tb2",),
     smoke_limit=20,
 )

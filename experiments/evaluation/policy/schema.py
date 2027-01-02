@@ -62,6 +62,7 @@ class Policy:
     base: str | None = None
     evaluations_per_server: int = 4
     agent_evaluations_per_server: int = 2
+    dedicated_server_evaluations: tuple[str, ...] = ()
     smoke_limit: int = 20
 
     def __post_init__(self) -> None:
@@ -78,6 +79,9 @@ class Policy:
         _require_unique("baseline", list(self.baselines))
         _require_unique("evaluation", [evaluation.name for evaluation in self.evaluations])
         evaluation_names = {evaluation.name for evaluation in self.evaluations}
+        for name in self.dedicated_server_evaluations:
+            if name not in evaluation_names:
+                raise ValueError(f"dedicated_server_evaluations entry {name!r} is not an evaluation of {self.version}")
         for model_name, evaluation_name in self.exclusions:
             if model_name not in self.baselines or evaluation_name not in evaluation_names:
                 raise ValueError(
