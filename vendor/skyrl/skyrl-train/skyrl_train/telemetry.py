@@ -1,20 +1,21 @@
 import contextlib
+import logging
 import math
 import os
 import socket
+import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
-
-import ray
-from loguru import logger
 
 from marinskyrl.environment_contract import RUN_MODEL_ENV, TRAINING_TYPE_ENV, TrainingType
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
 
 from rigging import telemetry
 from rigging.telemetry.serialization import EventBody
+
+logger = logging.getLogger(__name__)
 
 # A process that forwards a foreign system's metrics publishes under that system's name; this one
 # covers everything MarinSkyRL measures about itself.
@@ -83,6 +84,7 @@ def record_training_metrics(metrics: Mapping[str, object], *, step: int, kind: s
                 "reward/",
                 "loss/",
                 "async/",
+                "rollout/",
                 "consumed/",
                 "generate/",
                 "generator/",
@@ -201,7 +203,9 @@ def iris_resources() -> dict[str, str]:
 
 
 def _ray_resources() -> dict[str, str]:
-    if not ray.is_initialized():
+    # Native learner subprocesses run outside Ray and have no Ray dependency.
+    ray = sys.modules.get("ray")
+    if ray is None or not ray.is_initialized():
         return {}
     try:
         context = ray.get_runtime_context()
@@ -210,22 +214,21 @@ def _ray_resources() -> dict[str, str]:
         return {}
 
     resources: dict[str, str] = {}
-    for name, getter_name, keep_zero in (
-        ("ray_job_id", "get_job_id", False),
-        ("ray_task_id", "get_task_id", False),
-        ("ray_task_attempt", "get_task_attempt_number", True),
-        ("actor_uid", "get_actor_id", False),
-        ("node_uid", "get_node_id", False),
+    for name, getter in (
+        ("ray_job_id", context.get_job_id),
+        ("ray_task_id", context.get_task_id),
+        ("actor_uid", context.get_actor_id),
+        ("node_uid", context.get_node_id),
     ):
         try:
-            raw_value = getattr(context, getter_name)()
+            raw_value = getter()
         except Exception:
             logger.warning(f"Could not read {name} for telemetry; continuing without it", exc_info=True)
             continue
         if raw_value is None:
             continue
         value = str(raw_value)
-        if value and (keep_zero or set(value) != {"0"}):
+        if value and set(value) != {"0"}:
             resources[name] = value
     return resources
 
@@ -239,6 +242,9 @@ def _resources(config: TelemetryConfig, role: str) -> dict[str, str]:
         "execution_uid": config.execution_uid or "",
         "role": role,
     }
+    # An Iris host task can own several native GPU workers without Ray identities.
+    if role == WORKER_ROLE and "actor_uid" not in resources and "ray_task_id" not in resources:
+        resources["process_uid"] = f"{resources['host']}:{os.getpid()}"
     if config.model is not None:
         resources["model"] = config.model
     if config.serving_job_id:
@@ -396,7 +402,8 @@ class ProcessTelemetry:
     def __exit__(self, exc_type, exc, traceback) -> bool:
         del exc, traceback
         if self._configured:
-            export = telemetry.runtime_status()
+            # Processes without a Prometheus collector also need an exporter snapshot.
+            export = telemetry.record_runtime_health()
             record_event(
                 "terminal",
                 {
