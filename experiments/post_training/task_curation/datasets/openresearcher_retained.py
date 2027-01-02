@@ -4,15 +4,24 @@
 """The served OpenResearcher training population, imported at its retained pin.
 
 The Atlas serves a retained TaskSpec subset of OpenResearcher/OpenResearcher-Dataset
-(283 of the grounded research tasks). Its runtime, tool binding and judge live in
-`taskcompendium.openresearcher`, which this checkout does not carry; the published
-retained cohort is the served payload, so the declaration imports that cohort and
-keeps the source rebuildable without reinstalling the research runtime.
+(283 of the grounded research tasks). Every row binds the ``machine-tool:v1`` requirement
+that `datasets/openresearcher/contract.py` pins and the runtime in `datasets/openresearcher/`
+serves, so the import rejects a cohort whose requirement or advertised tools differ from
+that pin. The published retained cohort is the served payload, so the declaration imports
+that cohort rather than re-running the grounded research intake.
 """
+
+from functools import partial
 
 from finestore.rl.curation import OversightEvidence, OversightLevel
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.models import TaskSpec
 
+from experiments.post_training.task_curation.datasets.openresearcher.contract import (
+    OPENRESEARCHER_STATE,
+    openresearcher_requirement,
+    openresearcher_tools,
+)
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -44,6 +53,19 @@ NOTES = (
 )
 
 
+def retrieval_task(document: str) -> TaskSpec:
+    """Read one published row and require the pinned retrieval requirement and tools."""
+    task = TaskSpec.model_validate_json(document)
+    requirement = task.environment_requirements.tool_providers.get("retrieval")
+    if requirement is None:
+        raise ValueError(f"{task.id}: the retained research task declares no retrieval provider")
+    if requirement != openresearcher_requirement(OPENRESEARCHER_STATE):
+        raise ValueError(f"{task.id}: the retrieval provider differs from the pinned machine-tool contract")
+    if task.interaction_tools != openresearcher_tools(OPENRESEARCHER_STATE):
+        raise ValueError(f"{task.id}: the advertised tools differ from the pinned retrieval contract")
+    return task
+
+
 def source() -> RlDataSource[PrebuiltCohort]:
     info = SourceInfo(
         origin=SourceOrigin.OPENRESEARCHER,
@@ -72,7 +94,11 @@ def source() -> RlDataSource[PrebuiltCohort]:
         ),
         notes=NOTES,
     )
-    return RlDataSource(info=info, config=COHORT, pipeline=import_canonical_prebuilt)
+    return RlDataSource(
+        info=info,
+        config=COHORT,
+        pipeline=partial(import_canonical_prebuilt, read_task=retrieval_task),
+    )
 
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
