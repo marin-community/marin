@@ -116,7 +116,11 @@ def _gvisor(options: Mapping[str, object], _read: Callable[[str], str]) -> Machi
 def _iris(options: Mapping[str, object], _read: Callable[[str], str]) -> MachineFactory:
     from shellbox.backends.iris.machine import IrisMachineFactory  # noqa: PLC0415
 
-    return IrisMachineFactory(**_IrisOptions.model_validate(options).model_dump(exclude_none=True))
+    settings = _IrisOptions.model_validate(options)
+    arguments = settings.model_dump(exclude_none=True)
+    if "scheduling_timeout" in settings.model_fields_set:
+        arguments["scheduling_timeout"] = settings.scheduling_timeout
+    return IrisMachineFactory(**arguments)
 
 
 def _qemu(options: Mapping[str, object], _read: Callable[[str], str]) -> MachineFactory:

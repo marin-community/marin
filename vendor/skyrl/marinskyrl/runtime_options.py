@@ -21,7 +21,17 @@ def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, Shell
     return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
 
 
+def dataset_shellbox_configs(settings: Mapping[str, Any]) -> dict[str, ShellboxConfig]:
+    """Return the actor and verifier deployment for each explicitly routed training dataset."""
+    return {
+        name: ShellboxConfig.model_validate(config)
+        for name, config in settings.get("deployment_by_dataset", {}).items()
+    }
+
+
 POLICY_MODEL_ID = "policy"
+H3_ORTH_METADATA_PATH = "h3_orth_metadata_path"
+H3_ORTH_VLLM_WORKER = "skyrl_train.inference_engines.vllm.grug_h3_worker.H3OrthWorker"
 
 
 class BatchBuilder(StrEnum):

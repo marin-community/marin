@@ -2939,12 +2939,17 @@ class RayPPOTrainer:
         if max_ckpts < 0:
             return
 
-        protected_steps = protected_hf_export_steps(self.cfg.trainer.ckpt_path)
-        if best_step := best_checkpoint_step(self.cfg.trainer.ckpt_path):
+        checkpoint_root = self.cfg.trainer.ckpt_path
+        protected_steps = protected_hf_export_steps(checkpoint_root)
+        if best_step := best_checkpoint_step(checkpoint_root):
             protected_steps.add(best_step)
         protected_steps.update(
-            periodic_checkpoint_steps(self.cfg.trainer.ckpt_path, self.cfg.trainer.get("checkpoint_keep_every"), step)
+            periodic_checkpoint_steps(checkpoint_root, self.cfg.trainer.get("checkpoint_keep_every"), step)
         )
+
+        if checkpoint_root.startswith("s3://"):
+            cleanup_old_checkpoints(checkpoint_root, max_ckpts, protected_steps, latest_step=step)
+            return
 
         if not self._node_ids:
             self._node_ids = get_node_ids(self.policy_model, self.ref_model)
@@ -2952,7 +2957,7 @@ class RayPPOTrainer:
             run_on_each_node(
                 self._node_ids,
                 cleanup_old_checkpoints,
-                self.cfg.trainer.ckpt_path,
+                checkpoint_root,
                 max_ckpts,
                 protected_steps,
                 latest_step=step,
@@ -2965,9 +2970,7 @@ class RayPPOTrainer:
             # must not kill the run.
             logger.warning(f"Per-node checkpoint cleanup failed, continuing: {e}")
 
-        # Driver-side cleanup. For a shared ckpt_path (GPFS, S3) this alone
-        # suffices; the per-node fan-out above only matters for node-local dirs.
-        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps, latest_step=step)
+        cleanup_old_checkpoints(checkpoint_root, max_ckpts, protected_steps, latest_step=step)
 
     def load_checkpoints(self) -> Tuple[int, str]:
         """

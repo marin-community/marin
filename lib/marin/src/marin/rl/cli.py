@@ -62,7 +62,7 @@ class _IrisSubmissionRoute:
     cluster_config: str
     target_cluster: str | None
     priority: str
-    timeout_hours: int
+    timeout_hours: int | None
     container_profile: job_pb2.ContainerProfile | None
 
 
@@ -142,11 +142,13 @@ def submission_route(executions: tuple[IrisSkyRLExecution, ...]) -> _IrisSubmiss
     if len(priorities) != 1:
         raise ValueError(f"one RL main cannot use multiple coordinator priorities: {sorted(priorities)!r}")
     cluster_config, target_cluster, container_profile = routes.pop()
+    timeouts = [execution.coordinator_timeout_hours for execution in executions]
+    timeout_hours = max(hours for hours in timeouts if hours is not None) if None not in timeouts else None
     return _IrisSubmissionRoute(
         cluster_config=cluster_config,
         target_cluster=target_cluster,
         priority=priorities.pop(),
-        timeout_hours=max(execution.coordinator_timeout_hours for execution in executions),
+        timeout_hours=timeout_hours,
         container_profile=container_profile,
     )
 
@@ -214,7 +216,7 @@ def _coordinator_request(
             extras=["cpu"],
         ),
         priority=priority_band_value(route.priority),
-        timeout=Duration.from_hours(route.timeout_hours),
+        timeout=Duration.from_hours(route.timeout_hours) if route.timeout_hours is not None else None,
         tags=tags,
         description=description,
     )

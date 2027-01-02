@@ -836,8 +836,12 @@ def test_skyrl_temporary_run_path_does_not_repeat_bucket_name(monkeypatch: pytes
         cluster_config.reset_data_config_cache()
 
 
-def test_run_skyrl_returns_exported_policy_and_records_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    step = skyrl_step(_spec(), _execution(), export_hf=True)
+@pytest.mark.parametrize("job_timeout", [0, 1800])
+def test_run_skyrl_returns_exported_policy_and_records_catalog(
+    monkeypatch: pytest.MonkeyPatch, job_timeout: int
+) -> None:
+    execution = dataclasses.replace(_execution(), job_timeout_seconds=job_timeout)
+    step = skyrl_step(_spec(), execution, export_hf=True)
     config = step.build_config(
         StepContext.for_run(
             output_path="s3://test/run",
@@ -881,7 +885,10 @@ def test_run_skyrl_returns_exported_policy_and_records_catalog(monkeypatch: pyte
     assert model.global_step == 8
     assert model.iris_job_id == "01KTEST"
     launch = launch_configs[0]
-    assert launch["iris"]["timeout"] == 1800
+    if job_timeout:
+        assert launch["iris"]["timeout"] == job_timeout
+    else:
+        assert "timeout" not in launch["iris"]
     assert launch["schema_version"] == 1
     assert launch["run"]["export_hf"] is True
     assert launch["iris"]["allocation"] == {

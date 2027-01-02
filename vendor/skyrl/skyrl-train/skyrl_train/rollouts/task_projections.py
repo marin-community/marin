@@ -17,7 +17,7 @@ from skyrl_gym.verification import (
 )
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
-from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
+from rolloutengine.models import LENGTH_STOP_REASON, RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
 from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
@@ -474,6 +474,15 @@ def _training_batch(
         evidence_messages=[[dict(message) for message in rollout.messages] for rollout in rollouts],
         loss_masks=masks,
         stop_reasons=[rollout.stop_reason for rollout in rollouts],
+        length_stopped_turns=[
+            any(step.turn.stop_reason == LENGTH_STOP_REASON for step in rollout.steps)
+            or any(
+                step.turn.stop_reason == LENGTH_STOP_REASON
+                for conversation in rollout.conversations
+                for step in conversation.steps
+            )
+            for rollout in rollouts
+        ],
         rollout_metrics={},
         rollout_logprobs=logprobs if logprobs_required else None,
         exclude_from_baseline=[not decision.disposition.baseline_eligible for decision in decisions],

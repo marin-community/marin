@@ -966,7 +966,7 @@ class IrisMachineFactory(MachineFactory):
         *,
         cluster: str | None = None,
         controller_url: str | None = None,
-        scheduling_timeout: int = DEFAULT_SCHEDULING_TIMEOUT,
+        scheduling_timeout: int | None = DEFAULT_SCHEDULING_TIMEOUT,
         job_ttl: int = DEFAULT_JOB_TTL,
         disk_mb: int = DEFAULT_DISK_MB,
         secret_env: Mapping[str, SecretSpec] | None = None,
@@ -1002,8 +1002,8 @@ class IrisMachineFactory(MachineFactory):
     async def create(self, spec: MachineSpec) -> IrisMachine:
         machine = await asyncio.to_thread(self._submit_sync, spec, self._check_spec(spec))
         try:
-            deadline = time.monotonic() + self.scheduling_timeout
-            while time.monotonic() < deadline:
+            deadline = time.monotonic() + self.scheduling_timeout if self.scheduling_timeout is not None else None
+            while deadline is None or time.monotonic() < deadline:
                 try:
                     status = await asyncio.to_thread(machine.task.status)
                 except ConnectError as error:
@@ -1083,7 +1083,9 @@ class IrisMachineFactory(MachineFactory):
                 task_image=source.reference,
                 container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
                 egress_policy=EGRESS_POLICIES[spec.network],
-                scheduling_timeout=Duration.from_seconds(self.scheduling_timeout),
+                scheduling_timeout=(
+                    Duration.from_seconds(self.scheduling_timeout) if self.scheduling_timeout is not None else None
+                ),
                 timeout=Duration.from_seconds(self.job_ttl),
                 max_retries_failure=0,
                 max_retries_preemption=0,

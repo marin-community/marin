@@ -55,6 +55,7 @@ from rolloutengine.models import (
     ModelTurn,
     RolloutContractError,
     CLEANUP_ERRORS_DIAGNOSTIC,
+    SETUP_COMPLETED_METRIC,
     RolloutOperation,
     TaskRolloutSpec,
 )
@@ -62,7 +63,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
-from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
+from marinskyrl.runtime_options import RemoteJudgeSettings, dataset_shellbox_configs, shellbox_configs
 from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
@@ -75,7 +76,7 @@ from skyrl_train.rollouts.activity import ResponseActivity
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
-from skyrl_train.rollouts.workers import WorkerShard, detached_config
+from skyrl_train.rollouts.workers import WorkerShard, detached_config, training_machine_slots_per_worker
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
@@ -302,6 +303,13 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
         else provider_failure.model_copy(update={"operation": operation})
     )
     exception_type, diagnostics = _failure_diagnostics(error, interruption)
+    cause_type = failure.cause_type or (failure.exception_type if exception_type != failure.exception_type else None)
+    if exception_type == TRIAL_TIMEOUT_ERROR and interruption.rollout.metrics.get(SETUP_COMPLETED_METRIC) == 0:
+        # Charge the trial clock as a startup failure when the agent never got a machine.
+        # Keep the clock as the cause so retry exclusions still apply.
+        exception_type = ENVIRONMENT_START_TIMEOUT_ERROR
+        operation = RolloutOperation.START.value
+        cause_type = TRIAL_TIMEOUT_ERROR
     disposition = failure.retry_disposition
     if disposition is not RetryDisposition.PERMANENT and isinstance(error, TimeoutError):
         disposition = retry_disposition_from_record(exception_type, None, failure.provider_status_code)
@@ -310,8 +318,8 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
             "exception_type": exception_type,
             "category": error_category(exception_type, categories=ERROR_CATEGORIES),
             "diagnostics": diagnostics,
-            "cause_type": failure.cause_type
-            or (failure.exception_type if exception_type != failure.exception_type else None),
+            "cause_type": cause_type,
+            "operation": operation,
             "retry_disposition": disposition,
         }
     )
@@ -352,7 +360,7 @@ def _failed_rollout(
     if isinstance(error, MachineOperationFailed) and error.__cause__ is not None:
         cause = error.__cause__
         detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
-    logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
+    logger.warning("Task {} interrupted during {}: {}", task.id, failure.operation, detail)
     return replace(
         rollout,
         grade=grade,
@@ -479,6 +487,7 @@ class TaskRolloutWorker:
         *,
         shutdown_timeout: float,
         evaluation_machines: ShellboxContext | None = None,
+        dataset_machines: Mapping[str, ShellboxContext] | None = None,
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
         judge_connection: JudgeConnection | None = None,
@@ -491,6 +500,7 @@ class TaskRolloutWorker:
         self.judge_connection = judge_connection
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
+        self.dataset_machines = dict(dataset_machines or {})
         self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks, task_limit=concurrent_tasks)
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
@@ -572,8 +582,15 @@ class TaskRolloutWorker:
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
-        machines = self.training_machines if phase == "train" else self.evaluation_machines
-        engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
+        engines = [
+            RolloutEngine(
+                self.dataset_machines.get(spec.task.source.dataset, self.training_machines)
+                if phase == "train"
+                else self.evaluation_machines,
+                self._harnesses(spec, agents),
+            )
+            for spec in lowered_tasks
+        ]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
             engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]
@@ -807,7 +824,7 @@ class TaskRolloutWorker:
                 if remaining:
                     logger.error("Task worker shutdown deadline expired with {} active rollouts", len(remaining))
                     failures.append(TimeoutError("Task rollouts did not stop before the shutdown deadline"))
-            contexts = {self.training_machines, self.evaluation_machines}
+            contexts = {self.training_machines, self.evaluation_machines, *self.dataset_machines.values()}
             timeout = max(0, deadline - asyncio.get_running_loop().time())
             results = await asyncio.gather(*(context.close(timeout=timeout) for context in contexts), return_exceptions=True)
             failures.extend(result for result in results if isinstance(result, Exception))
@@ -918,14 +935,13 @@ class TaskRolloutWorkerSpec:
             client,
             machines,
             evaluation_machines=evaluation_machines,
+            dataset_machines={name: config.context() for name, config in dataset_shellbox_configs(task_sessions).items()},
             retry=RetrySettings.model_validate(OmegaConf.to_container(task_sessions.retry, resolve=True)),
             max_verifier_workers=int(task_sessions.max_verifier_workers),
             concurrent_tasks=int(self.config.trajectory_runner.max_concurrent_tasks),
             sessions=self.sessions,
             shutdown_timeout=float(self.config.trajectory_runner.shutdown_timeout),
-            concurrent_training_machine_tasks=None
-            if machine_task_limit is None
-            else max(1, machine_task_limit // shard.count),
+            concurrent_training_machine_tasks=training_machine_slots_per_worker(machine_task_limit, shard.count),
             agents=agents,
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,

@@ -56,6 +56,22 @@ def _execution() -> IrisSkyRLExecution:
     )
 
 
+def test_coordinator_submission_without_execution_deadline():
+    bounded = _execution()
+    unbounded = dataclasses.replace(bounded, coordinator_timeout_hours=None)
+    _, request = _coordinator_request(
+        [_step(bounded), _step(unbounded)],
+        "experiments.test_rl",
+        ("--run",),
+        Path("/workspace/marin"),
+        {},
+        JobTags(),
+        None,
+        secret_refs=("secret/tasks/users/me/rl",),
+    )
+    assert request.timeout is None
+
+
 def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) -> None:
     cluster_config, request = _coordinator_request(
         [_step(_execution())],

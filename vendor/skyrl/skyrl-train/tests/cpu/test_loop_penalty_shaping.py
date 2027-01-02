@@ -4,8 +4,11 @@
 """Behavior tests for the outcome-gated ``loop.penalty`` and gated ``non_termination``."""
 
 import pytest
+from skyrl_gym.verification import VerificationResult
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, FailureClass, Layer, StructuralViolation
 
 from skyrl_train.trajectory_runners.loop_detection import action_identities
+from skyrl_train.trajectory_runners.trajectory_processing import get_trajectory_passes
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
 
@@ -268,3 +271,51 @@ def test_loop_family_diagnostic_logs_separately_from_penalized_rate():
     assert metrics["generate/reward_shaping/loop_family_incidence_failed"] == 0.5
     assert metrics["generate/reward_shaping/loop_penalty_incidence"] == 0.5
     assert metrics["generate/reward_shaping/loop_penalty_pass_fp"] == 0.0
+
+
+def test_length_stop_caps_passing_grade_without_masking_the_completion():
+    batch = make_batch([1, 1, -0.25], stop_reasons=["length", "stop", "length"])
+    batch["verification_results"] = [
+        VerificationResult.verified(1, passed=True),
+        VerificationResult.verified(1, passed=True),
+        VerificationResult.verified(0, passed=False),
+    ]
+
+    shape_trajectory_rewards(batch, {"enabled": True, "cap_length_stopped_rewards": True})
+
+    assert batch["rewards"] == [0.0, 1.0, -0.25]
+    assert batch["unshaped_rewards"] == [0.0, 1.0, -0.25]
+    assert get_trajectory_passes(batch) == [False, True, False]
+    assert batch["loss_masks"] == [[1, 1, 1]] * 3
+
+
+def test_length_stop_caps_all_step_rewards_and_preserves_closure_penalty():
+    batch = make_batch([0, 0, 0], stop_reasons=["tool_calls", "length", "stop"])
+    batch["is_last_step"] = [False, True, True]
+    batch["rewards"] = [[0.0, 0.3, 0.0], [0.0, -0.1, 0.8], [0.0, 0.0, 1.0]]
+    batch["unshaped_rewards"] = [0.0, 0.4, 1.0]
+    batch["verification_results"][1] = VerificationResult.verified(0.4, passed=False)
+    batch["token_level_shaping"] = [[0.2, 0.0, 0.0], [0.0, -0.1, 0.0], [0.0, 0.0, 0.1]]
+    batch[CLOSURE_VIOLATIONS_KEY] = [
+        [],
+        [StructuralViolation(FailureClass.UNCLOSED, Layer.MARKUP, "reasoning", 8, at_eof=True, token_index=2)],
+        [],
+    ]
+
+    shape_trajectory_rewards(
+        batch, {"enabled": True, "cap_length_stopped_rewards": True, "closure_compiler": {"enabled": True}}
+    )
+
+    assert batch["rewards"] == [[0.0, 0.0, 0.0], [0.0, -0.1, 0.0], [0.0, 0.0, 1.0]]
+    assert batch["token_level_shaping"] == [[0.0, 0.0, 0.0], [0.0, -0.1, 0.0], [0.0, 0.0, 0.1]]
+    assert batch["closure_advantages"] == [[0.0, 0.0, 0.0], [0.0, 0.0, -0.25], [0.0, 0.0, 0.0]]
+
+
+def test_length_stop_in_an_earlier_agent_conversation_caps_the_attempt():
+    batch = make_batch([1, 1], stop_reasons=["stop", "stop"])
+    batch["length_stopped_turns"] = [True, False]
+
+    shape_trajectory_rewards(batch, {"enabled": True, "cap_length_stopped_rewards": True})
+
+    assert batch["rewards"] == [0.0, 1.0]
+    assert batch["stop_reasons"] == ["stop", "stop"]

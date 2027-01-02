@@ -5,11 +5,13 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
 from rolloutengine.agents.model_relay import PromptTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, PiThinkingFormat, pi_harness
+from rolloutengine.agents.pi.install import PiInstall
 from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, WORKER_PI_VERSION, worker_pi_harness
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS, TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.harness.core import Harness
 
 from marinskyrl.runtime_options import POLICY_MODEL_ID
+
 
 class PiSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -17,7 +19,8 @@ class PiSettings(BaseModel):
     version: str = Field(min_length=1)
     thinking: PiThinking
     thinking_format: PiThinkingFormat
-    setup_timeout: PositiveFloat
+    setup_timeout: PositiveFloat | None
+    install: PiInstall | None = None
 
 
 class WorkerPiSettings(PiSettings):
@@ -62,6 +65,7 @@ class TaskAgentHarnesses:
                     version=pi.version,
                     thinking=pi.thinking,
                     setup_timeout=pi.setup_timeout,
+                    install=pi.install,
                 ),
                 self.tokenize,
             )

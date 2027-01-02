@@ -5,6 +5,7 @@ import math
 import os
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any
@@ -34,6 +35,8 @@ from skyrl_train.distributed.megatron.megatron_utils import (
     get_model_config,
     materialize_megatron_params,
     dp_weight_checksum_mismatch,
+    load_megatron_copy_params,
+    offload_megatron_copy_params,
     print_model_size,
 )
 from skyrl_train.distributed.megatron.optimizer import (
@@ -48,6 +51,7 @@ from skyrl_train.timing_observability import PhaseBreakdown
 from marinskyrl.runtime_options import PolicyLossType
 from skyrl_train.training_batch import (
     TrainingBatchIterator,
+    TrainingInputBatch,
     TrainingOutputBatch,
     gradient_accumulation_steps,
 )
@@ -152,6 +156,10 @@ class MegatronWorker:
         flash_attn = flash_attn or (bf16 and getattr(hf_config, "model_type", None) == GRUG_MOE_MODEL_TYPE)
         transformer_config_kwargs = OmegaConf.to_container(transformer_config_kwargs, resolve=True)
         transformer_config_kwargs["attention_backend"] = AttnBackend.flash if flash_attn else AttnBackend.auto
+        if transformer_config_kwargs.pop("grug_h3_orth", False):
+            if hf_config.model_type != GRUG_MOE_MODEL_TYPE:
+                raise ValueError("H3-orth is specific to Grug MoE")
+            transformer_config_kwargs["grug_h3_orth_model_path"] = model_path
 
         if not self.cfg.trainer.gradient_checkpointing:
             for key in ("recompute_granularity", "recompute_method", "recompute_num_layers"):
@@ -443,6 +451,12 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         self._warned_exact_unit_policy_ratio = False
         self._consecutive_nonfinite_steps = 0
 
+    def ppo_train(self, train_data: TrainingInputBatch) -> TrainingOutputBatch:
+        output = super().ppo_train(train_data)
+        if self.cfg.trainer.policy.megatron_config.trim_pinned_host_cache_after_update:
+            self._memory.trim_pinned_host_cache(int(train_data.metadata["global_step"]))
+        return output
+
     def forward(self, data, *, probe_micro_batch_size: int | None = None):
         with self._memory.span("forward", step=data.metadata.get("global_step")):
             return super().forward(data, probe_micro_batch_size=probe_micro_batch_size)
@@ -618,6 +632,27 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             ),
         )
 
+    @contextmanager
+    def _master_weight_storage(self):
+        if not self.cfg.trainer.policy.megatron_config.get("offload_master_weights_during_backward", False):
+            yield
+            return
+
+        # MuonH's non-distributed optimizer has separate FP32 copies. The
+        # scheduler's forward and gradient finalization use the model buffers.
+        allocated_before = torch.cuda.memory_allocated()
+        try:
+            offload_megatron_copy_params(self.optimizer)
+            torch.cuda.synchronize()
+            record_event(
+                "megatron_master_weights_offloaded",
+                {"released_device_bytes": allocated_before - torch.cuda.memory_allocated()},
+                attributes={"rank": str(self._rank)},
+            )
+            yield
+        finally:
+            load_megatron_copy_params(self.optimizer)
+
     def profile_train_memory(self) -> dict:
         """Exercise the configured optimizer warm at capacity before initial weight publication/rollouts."""
         config = self.cfg.trainer.policy.megatron_config.memory_profile
@@ -669,12 +704,13 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
             for chunk in self.actor_module:
                 chunk.zero_grad_buffer()
             # Fill the real pipeline's activation slots, not just one under-filled PP microbatch.
-            self.model.forward_backward_mini_batch(
-                [micro] * mpu.get_pipeline_model_parallel_world_size(),
-                seq_len=tokens,
-                micro_batch_size=batch_size,
-                temperature=self.scoring_temperature,
-            )
+            with self._master_weight_storage():
+                self.model.forward_backward_mini_batch(
+                    [micro] * mpu.get_pipeline_model_parallel_world_size(),
+                    seq_len=tokens,
+                    micro_batch_size=batch_size,
+                    temperature=self.scoring_temperature,
+                )
             result = self.strategy.optimizer_step(self.optimizer, self.model, self.scheduler, name="sizing")
             if not result.applied:
                 raise RuntimeError("Synthetic trainer sizing did not apply its optimizer update")
@@ -777,7 +813,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
             micro_buffer = []
             for local_step, experience in enumerate(pbar):
-                experience.to_device(torch.cuda.current_device())
+                # Replay targets are consumed one microbatch at a time by the scheduler.
+                experience.to_device(torch.cuda.current_device(), move_router_replay=False)
                 sequences = experience.sequences
                 attention_mask = experience.attention_mask
                 position_ids = attention_mask.long().cumsum(-1) - 1
@@ -826,14 +863,15 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                     micro_bsz = micro_buffer[0].sequences.shape[0]
                     profiler = self.profiler.for_mini_batch(policy_update_steps) if self.profiler is not None else None
 
-                    metrics_list = self.model.forward_backward_mini_batch(
-                        micro_batches=micro_buffer,
-                        seq_len=seq_len,
-                        micro_batch_size=micro_bsz,
-                        temperature=self.scoring_temperature,
-                        timings=timing,
-                        profiler=profiler,
-                    )
+                    with self._master_weight_storage():
+                        metrics_list = self.model.forward_backward_mini_batch(
+                            micro_batches=micro_buffer,
+                            seq_len=seq_len,
+                            micro_batch_size=micro_bsz,
+                            temperature=self.scoring_temperature,
+                            timings=timing,
+                            profiler=profiler,
+                        )
 
                     if self.empty_cuda_cache:
                         torch.cuda.empty_cache()

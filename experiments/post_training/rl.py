@@ -446,10 +446,11 @@ def _status(
         else:
             source = f"preset's {ttl}-day storage"
     output = {"root": prefix, "source": source}
+    timeout_hours = preset.recipe.layout.coordinator_timeout_hours
     if (
         ttl
         and (source != "MARIN_PREFIX" or f"/tmp/ttl={ttl}d" in prefix)
-        and preset.recipe.layout.coordinator_timeout_hours > 24 * ttl
+        and (timeout_hours is None or timeout_hours > 24 * ttl)
     ):
         output["warning"] = "The coordinator time limit exceeds storage lifetime. Set MARIN_PREFIX to a durable root."
     rows = []
@@ -697,7 +698,7 @@ class _PublicationWatch(BaseModel):
     outputs: tuple[str, ...]
     cached_attempts: dict[str, str]
     gate: rl_gate.GateAddress | None
-    timeout_seconds: float
+    timeout_seconds: float | None
     service_url: str | None
     issue: int | None = None
 
@@ -712,13 +713,14 @@ def _publication_watch(
 ) -> _PublicationWatch:
     run = _from_handles(handles)
     prefix = recipe.run_prefix(preset)
+    timeout_hours = preset.recipe.layout.coordinator_timeout_hours
     return _PublicationWatch(
         job=str(job),
         preset=preset.name,
         outputs=tuple(step.path(prefix) for step in run.runs),
         cached_attempts=cached_attempts,
         gate=rl_gate.gate_address(run.gate, prefix) if run.gate is not None else None,
-        timeout_seconds=preset.recipe.layout.coordinator_timeout_hours * 3600,
+        timeout_seconds=timeout_hours * 3600 if timeout_hours is not None else None,
         service_url=service_url,
         issue=issue,
     )
@@ -742,7 +744,7 @@ def _watch_publication(
 ) -> tuple[JobState, rl_publication.PublicationOutcome, str | None]:
     preset = table.by_name[watch.preset]
     published, eval_cache = {}, {}
-    deadline = time.monotonic() + watch.timeout_seconds
+    deadline = time.monotonic() + watch.timeout_seconds if watch.timeout_seconds is not None else None
     with open_iris_client(config_file=Path(IRIS_HUB_CLUSTER_CONFIG), workspace=recipe.REPO_ROOT) as client:
         parent = client.job(JobName.from_wire(watch.job))
         while True:
@@ -753,7 +755,7 @@ def _watch_publication(
                 )
             if is_job_finished(state):
                 break
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 click.echo(
                     f"Timed out waiting for {watch.job}. Check its Iris state before resubmitting with --wait.",
                     err=True,
@@ -1270,18 +1272,20 @@ def command(
             sft_model = sft_recipe.model if isinstance(sft_recipe, SFTSpec) else None
             if isinstance(sft_model, HFModel) and sft_model.task_timeout_seconds is not None:
                 layout = preset.recipe.layout
-                hours = layout.coordinator_timeout_hours + math.ceil(sft_model.task_timeout_seconds / 3600)
-                layout = replace(layout, coordinator_timeout_hours=hours)
-                preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
+                if layout.coordinator_timeout_hours is not None:
+                    hours = layout.coordinator_timeout_hours + math.ceil(sft_model.task_timeout_seconds / 3600)
+                    layout = replace(layout, coordinator_timeout_hours=hours)
+                    preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
         mini_size = "full" if mini_during_run else mini
         if mini_size is not None:
             from experiments.post_training import rl_mini  # noqa: PLC0415 - optional evaluation dependencies
 
             layout = preset.recipe.layout
-            drain = rl_mini.CHECKPOINT_MINI_TIMEOUT_SECONDS if mini_during_run else 0
-            hours = math.ceil((rl_mini.MINI_TIMEOUT_SECONDS + drain) / 3600)
-            layout = replace(layout, coordinator_timeout_hours=layout.coordinator_timeout_hours + hours)
-            preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
+            if layout.coordinator_timeout_hours is not None:
+                drain = rl_mini.CHECKPOINT_MINI_TIMEOUT_SECONDS if mini_during_run else 0
+                hours = math.ceil((rl_mini.MINI_TIMEOUT_SECONDS + drain) / 3600)
+                layout = replace(layout, coordinator_timeout_hours=layout.coordinator_timeout_hours + hours)
+                preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
         context.meta["rl_preset"] = preset
         if resume_name is not None:
             _check_resume(preset, has_init=init is not None or init_name is not None)
@@ -1363,11 +1367,12 @@ def command(
                 gate=rl_gate.gate_step(preset, run.runs, inputs=run.inputs, cohort=cohort, group_name=run.group_name),
             )
         model = preset.model
+        export_marker = preset.default_export_marker or table.default_export_marker
         if (
-            table.default_export_marker is not None
+            export_marker is not None
             and run.inputs.init is None
             and (run.inputs.resume is None or run.inputs.resume.model is None)
-            and not (StoragePath(model.step.path()) / table.default_export_marker).exists()
+            and not (StoragePath(model.step.path()) / export_marker).exists()
         ):
             sft_hint = "Build it with --sft PRESET or use" if sft_presets is not None else "Use"
             raise click.BadParameter(

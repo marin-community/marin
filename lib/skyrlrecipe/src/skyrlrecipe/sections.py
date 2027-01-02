@@ -176,6 +176,10 @@ class PolicyMegatronConfig(Section):
     optimizer_config_kwargs: OptimizerConfigKwargs = Field(default_factory=OptimizerConfigKwargs)
     transformer_config_kwargs: OpenMap = unset_field()
     empty_cuda_cache: bool = field(True)
+    trim_pinned_host_cache_after_update: bool = field(False)
+    "Release idle CUDA pinned host allocations after each policy update."
+    offload_master_weights_during_backward: bool = field(False)
+    "Store MuonH's independent FP32 master weights on the host during forward and backward."
     logprob_chunk_size: int = field(1024)
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = field("fully_reshardable")
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
@@ -254,6 +258,10 @@ class RefMegatronConfig(Section):
     torch_profiler_config: RefTorchProfilerConfig = unset_field()
     optimizer_config_kwargs: RefOptimizerConfigKwargs = unset_field()
     empty_cuda_cache: bool = unset_field()
+    trim_pinned_host_cache_after_update: bool = unset_field()
+    "Release idle CUDA pinned host allocations after each policy update."
+    offload_master_weights_during_backward: bool = unset_field()
+    "Store MuonH's independent FP32 master weights on the host during forward and backward."
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = unset_field()
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""
@@ -322,9 +330,9 @@ class DynamicSampling(Section):
 
 
 class GroupAdmission(Section):
-    stall_timeout: int | float | None = field(None)
+    stall_timeout: int | float | Literal["disabled"] | None = field(None)
     """Null uses a shared adaptive sync/async deadline: 30 minutes before timing exists, then max(5 x recent median
-    step time, 10 minutes)."""
+    step time, 10 minutes). Use ``disabled`` to let the batch wait for trial results."""
 
 
 class ClipCov(Section):
@@ -749,6 +757,7 @@ class ClosureCompiler(Section):
 class TrajectoryRewardShaping(Section):
     schema_version: int = field(3)
     enabled: bool = field(False)
+    cap_length_stopped_rewards: bool = field(False)
     loop: Loop = Field(default_factory=Loop)
     passthrough: Passthrough = Field(default_factory=Passthrough)
     non_termination: NonTermination = Field(default_factory=NonTermination)
@@ -848,14 +857,14 @@ class RolloutWorkers(Section):
     cpus_per_worker: int = field(8)
     executor_threads: int = field(256)
     "Default thread pool for blocking task operations."
-    progress_timeout_seconds: int = field(21600)
-    "fail a worker's requests when none of them completes for this long"
+    progress_timeout_seconds: int | None = field(21600)
+    "Fail a worker's requests when none completes for this long. Null lets requests finish under their own deadlines."
     start_interval_seconds: int | float = field(0.0)
     "Zero starts workers together; a positive interval staggers their imports and tokenizer loads."
 
 
 class TrajectoryRunner(Section):
-    command_timeout: int = field(120)
+    command_timeout: int | None = field(120)
     cleanup_timeout: int = field(30)
     shutdown_timeout: int = field(45)
     max_concurrent_tasks: int = field(1024)

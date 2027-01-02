@@ -1,6 +1,7 @@
 # @package environment.task_sessions
 factory_order: null # Defaults to ShellSim and Docker. List other backends here to enable them.
 local: {}
+deployment_by_dataset: {} # Training dataset name -> Shellbox deployment
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
 # Set api_key_env, ttl_minutes, and image_build for Daytona tasks. Evaluation can override
@@ -27,9 +28,8 @@ task_spec:
   default_harness: shellbox
   harness_by_dataset: {}
   by_dataset: {} # max_turns, max_tokens (training only), total_turn_timeout, attempt_timeout
-  # Selection family name -> {session: {...}, task_machine: {...}}. These settings replace the
-  # session and actor machine defaults when a row loads, so they can set a machine's network and
-  # separate families that share a dataset. by_dataset limits apply later, per request, and win.
+  # Each family can override session, task_machine, and verifier_machine defaults when a row loads.
+  # by_dataset limits apply later, per request, and win.
   by_family: {}
   # These families may download dependencies before the actor goes offline.
   online_setup_families: []
