@@ -28,6 +28,7 @@ from marin.evaluation.harbor.driver_config import (
     harbor_runtime_descriptor,
     run_harbor_driver,
 )
+from marin.evaluation.harbor.failures import harbor_exception_type
 from marin.evaluation.rollouts import normalize_rollouts
 from marin.evaluation.runner import EvaluationError, EvaluationOutcome, InferenceUnavailable
 from marin.inference.iris import RemoteInferenceSession
@@ -217,8 +218,9 @@ def _read_trial(result_file: StoragePath, taxonomy: HarborErrorTaxonomy) -> Harb
     reward = rewards.get("reward", 0.0)
     reward = float(reward) if isinstance(reward, int | float) else 0.0
     exc = data.get("exception_info")
-    exception_type = exc.get("exception_type") if exc else None
-    error = {"type": exception_type, "message": exc.get("exception_message")} if exc else None
+    message = exc.get("exception_message") if exc else None
+    exception_type = harbor_exception_type(exc.get("exception_type"), message) if exc else None
+    error = {"type": exception_type, "message": message} if exc else None
     if error is None:
         scored = verifier_result is not None
     elif exception_type in taxonomy.agent:
