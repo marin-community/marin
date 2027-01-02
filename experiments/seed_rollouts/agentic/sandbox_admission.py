@@ -73,22 +73,27 @@ def task_budget(task: TaskSpec, source: str, defaults: SandboxBudget) -> Sandbox
     return SandboxBudget(resources.cpu, resources.memory, resources.disk)
 
 
-def price_window(
-    entries: Sequence[QueueEntry], width: int, defaults: SandboxBudget, cache: dict[tuple[str, str], SandboxBudget]
-) -> SizedShardWindow:
-    """Price a fixed set of uniquely identified canonical shards, reading each pool once."""
+def cache_task_budgets(
+    shards: Sequence[ShardRow], defaults: SandboxBudget, cache: dict[tuple[str, str], SandboxBudget]
+) -> None:
+    """Load and price each missing TaskSpec once per pool."""
     missing = defaultdict(set)
-    for entry in entries:
-        shard = ShardRow.model_validate(entry.row)
+    for shard in shards:
         missing[shard.pool].update(key for key in shard.task_keys if (shard.pool, key) not in cache)
     raw = {pool: read_seed_rows(pool, keys) for pool, keys in missing.items() if keys}
-    costs = []
-    for entry in entries:
-        shard = ShardRow.model_validate(entry.row)
+    for shard in shards:
         for index, key in enumerate(shard.task_keys):
             cache_key = (shard.pool, key)
             if cache_key not in cache:
                 task = seed_task_spec(raw[shard.pool][key], shard=shard, source_row=f"{shard.shard_id}:{index}")
                 cache[cache_key] = task_budget(task, shard.source, defaults)
-            costs.append(cache[cache_key])
+
+
+def price_window(
+    entries: Sequence[QueueEntry], width: int, defaults: SandboxBudget, cache: dict[tuple[str, str], SandboxBudget]
+) -> SizedShardWindow:
+    """Price a fixed set of uniquely identified canonical shards, reading each pool once."""
+    shards = [ShardRow.model_validate(entry.row) for entry in entries]
+    cache_task_budgets(shards, defaults, cache)
+    costs = [cache[shard.pool, key] for shard in shards for key in shard.task_keys]
     return SizedShardWindow(tuple(entry.shard_id for entry in entries), concurrency_budgets(costs, width))

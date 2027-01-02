@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -931,11 +931,34 @@ def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch
     load = replace(
         WEST_LOAD, workers=10, running=50, waiting=10, average_waiting=4.0, kv_cache_usage=0.04, sequence_capacity=160
     )
+    holding_admission = False
+
+    def observe_load(*_args):
+        assert not holding_admission
+        return load
+
+    def read_queue(*args, **kwargs):
+        assert not holding_admission
+        return reconcile_queues(*args, **kwargs)
+
+    @contextmanager
+    def acquire_admission():
+        nonlocal holding_admission
+        admission = feeder.create_lock(str(directory / "admission.json"))
+        assert admission.try_acquire()
+        holding_admission = True
+        try:
+            yield admission, feeder.ControllerOwnership("/benfeuer/feeder-west-test"), time.monotonic()
+        finally:
+            holding_admission = False
+            admission.release()
+
+    monkeypatch.setattr(feeder, "reconcile_queues", read_queue)
     counts = {"total": 0, "compute_charged": 0, "disk_charged": 0}
     monkeypatch.setattr(
         feeder, "daytona_capacity", AsyncMock(return_value={Account.EVAL: feeder.DaytonaCapacity(24, counts, {})})
     )
-    monkeypatch.setattr(feeder, "read_route_load", lambda *_args: load)
+    monkeypatch.setattr(feeder, "read_route_load", observe_load)
     directory = StoragePath(str(tmp_path))
     queue = TeacherQueue(str(directory / "queue"), route.teacher)
     queue.publish(
@@ -971,37 +994,67 @@ def test_sparse_waiting_at_low_kv_refills_multiple_streams(tmp_path, monkeypatch
     saturation = {route.name: feeder.SaturationEstimate(5.0)}
 
     def submit_after_reservation(_client, name, _route, account, *_args, **_kwargs):
+        assert not holding_admission
         reserved = feeder.read_shared_snapshot(directory / "reservations" / f"{route.cluster}.json")
         assert reserved["slots"][account] == 24
         assert sorted(reserved["claimants"][account].values()) == [8, 8, 8]
         return name
 
     monkeypatch.setattr(feeder, "start_stream", submit_after_reservation)
-    launched = feeder.run_pass(
-        client,
-        log,
-        config,
-        (route,),
-        directory,
-        [],
-        saturation,
-        dry_run=dry_run,
-        cluster=route.cluster,
-        parent=JobName.from_string("/benfeuer/feeder-west-test"),
-        retiring=(),
-        shared=directory,
-        source_selection={route.teacher: frozenset()},
-        legacy_reserved=Counter(),
-        lease=None,
-    )
+    with feeder.regional_lease(
+        directory, dry_run=dry_run, wait=False, filename=feeder.DISPATCH_LOCK_FILE
+    ) as dispatch_lease:
+        launched = feeder.run_pass(
+            client,
+            log,
+            config,
+            (route,),
+            directory,
+            [],
+            saturation,
+            dry_run=dry_run,
+            cluster=route.cluster,
+            parent=JobName.from_string("/benfeuer/feeder-west-test"),
+            retiring=(),
+            shared=directory,
+            source_selection={route.teacher: frozenset()},
+            legacy_reserved=Counter(),
+            lease=None,
+            dispatch_lease=dispatch_lease,
+            acquire_admission=None if dry_run else acquire_admission,
+        )
 
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     starts = [row for row in records if row.get("kind") == "launch-plans"]
     assert [row["concurrency"] for row in starts] == [8, 8, 8]
     assert len(launched) == (0 if dry_run else 3)
     report = records[-1]
-    assert report["routes"][0]["target_running_per_worker"] == 8
+    assert report["routes"][0]["target_running_per_worker"] == 16
     assert report["daytona_remaining_budget"][Account.EVAL] == 0
+    assert report["phase_seconds"]["lock_wait"] >= 0
+    assert report["phase_seconds"]["lock_hold"] >= 0
+
+
+@pytest.mark.parametrize(("running", "kv"), [(17, 0.004), (50, 0.04)])
+def test_adaptive_growth_starts_from_configured_running_floor(running, kv):
+    route = replace(MISTRAL, running_per_worker=16, concurrency=8, adaptive_admission=True)
+    load = replace(WEST_LOAD, workers=10, running=running, waiting=0, kv_cache_usage=kv, sequence_capacity=10_240)
+    target = feeder.update_saturation(route, load, None)
+    assert feeder.adaptive_start_gap(load, target.running_per_worker) >= 160 - running
+    decision = feeder.decide_streams(
+        route,
+        load,
+        (),
+        starting=False,
+        draining=False,
+        unclaimed_tasks=500,
+        handed_off=False,
+        headroom={Account.EVAL: 7},
+        account_priority=(Account.EVAL,),
+        measured_running_per_worker=target.running_per_worker,
+    )
+    assert decision.start == Account.EVAL
+    assert decision.concurrency == 7
 
 
 def test_route_load_adds_each_dp_engines_capacity_and_averages_waiting():
@@ -1123,7 +1176,7 @@ def test_sustained_waiting_pauses_adaptive_claims_without_a_downward_ratchet():
     )
 
     assert stopped.start is None and stopped.fence == ()
-    assert update_saturation(route, low_kv, target).running_per_worker == 8
+    assert update_saturation(route, low_kv, target).running_per_worker == 16
     capped = replace(low_kv, sequence_capacity=24)
     assert update_saturation(route, capped, target).running_per_worker == 6
 
