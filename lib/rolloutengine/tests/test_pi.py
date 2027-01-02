@@ -44,6 +44,7 @@ from taskcompendium.models import (
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
 from rolloutengine.agents.pi import agent as pi_agent
+from rolloutengine.agents.pi import worker as pi_worker
 from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
     MCP_INTERFACE,
@@ -962,3 +963,75 @@ async def test_pi_relay_extends_request_timeout_beyond_default_for_slow_model_tu
     assert rollout.stop_reason == "stop"
     assert extended_machine.answers[1].status_code == 200
     assert "Done." in extended_machine.answers[1].text
+
+
+@requires_worker_pi
+async def test_worker_pi_sends_reasoning_effort_on_the_wire_for_a_reasoning_effort_teacher(monkeypatch):
+    bodies: list[dict[str, Any]] = []
+    relay_class = pi_worker.ModelRelay
+
+    class RecordingRelay(relay_class):
+        async def handle(self, request):
+            if request.path.endswith("/chat/completions"):
+                bodies.append(json.loads(request.body))
+            return await super().handle(request)
+
+    monkeypatch.setattr(pi_worker, "ModelRelay", RecordingRelay)
+
+    async def complete(_prompt):
+        return turn({"role": "assistant", "content": "done"})
+
+    options = PiOptions(
+        MODEL,
+        PiThinkingFormat.REASONING_EFFORT,
+        32768,
+        4096,
+        version=INSTALLED_PI_VERSION,
+        thinking=PiThinking.MAX,
+        setup_timeout=30,
+    )
+    async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
+        async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
+            rollout = await harness_rollout(
+                worker_pi_harness(options, worker_tokenizer),
+                task(),
+                complete,
+                machine=machine,
+                limits=rollout_limits(max_turns=2),
+                trace=TraceMode.MESSAGES,
+            )
+
+    assert rollout.failure is None, rollout.failure
+    assert bodies, "Pi sent no chat completion request"
+    assert all(body.get("reasoning_effort") == "max" for body in bodies)
+    assert all("chat_template_kwargs" not in body for body in bodies)
+
+
+def test_pi_sends_the_thinking_level_in_the_field_the_teachers_tokenizer_reads():
+    chat_template = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        thinking=PiThinking.MAX,
+    )
+    reasoning_effort = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.REASONING_EFFORT,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        thinking=PiThinking.MAX,
+    )
+
+    chat_compat = chat_template.provider_document()["providers"]["hosted_vllm"]["compat"]
+    effort_compat = reasoning_effort.provider_document()["providers"]["hosted_vllm"]["compat"]
+
+    assert chat_compat["chatTemplateKwargs"] == {"enable_thinking": {"$var": "thinking.enabled"}}
+    assert chat_compat["thinkingFormat"] == "chat-template"
+    assert "chatTemplateKwargs" not in effort_compat
+    assert effort_compat["supportsReasoningEffort"] is True
+    assert effort_compat["thinkingFormat"] == "openai"
+    assert effort_compat["requiresReasoningContentOnAssistantMessages"] is False
+    assert "thinkingLevelMap" not in json.dumps(chat_template.provider_document())
+    model = reasoning_effort.provider_document()["providers"]["hosted_vllm"]["models"][0]
+    assert model["thinkingLevelMap"] == {"xhigh": "max", "max": "max"}

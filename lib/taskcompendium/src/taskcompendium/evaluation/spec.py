@@ -223,7 +223,7 @@ class PiAgent(EvaluationModel):
 
     kind: Literal["pi"] = "pi"
     version: str | None = Field(default=None, min_length=1)
-    thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh"] | None = None
+    thinking: Literal["off", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     compaction_reserve_tokens: int | None = Field(default=None, gt=0)
     setup_timeout: float | None = Field(default=None, gt=0)
 
