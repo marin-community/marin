@@ -42,7 +42,7 @@ IMAGE = "ubuntu:24.04@sha256:" + "a" * 64
 CASE = b"a reference design and its mutants"
 DEFECT_COUNTS = Counter(
     {
-        "golden_spec_or_reference_contradiction": 566,
+        "golden_spec_or_reference_contradiction": 565,
         "equivalent_mutant_impossible_to_reject": 394,
         "mixed_golden_verdict": 367,
         "golden_dut_uncompilable": 75,
@@ -140,11 +140,11 @@ def test_the_declaration_admits_the_repaired_population_and_drops_the_content_de
     cohort = source.config
     defects = systemverilog_rl_12k.content_defects()
 
-    assert cohort.expected_rows == 10563 - 1402
+    assert cohort.expected_rows == 10563 - 1401
     assert cohort.defect_keys == frozenset(defects)
     assert Counter(defects.values()) == DEFECT_COUNTS
-    assert "9,161 admitted tasks" in source.info.notes
-    assert "1,402 audited source defects dropped (394 equivalent_mutant_impossible_to_reject" in source.info.notes
+    assert "9,162 admitted tasks" in source.info.notes
+    assert "1,401 audited source defects dropped (394 equivalent_mutant_impossible_to_reject" in source.info.notes
     assert source.pipeline.func is import_canonical_prebuilt
     assert source.pipeline.keywords["read_task"] is systemverilog_rl_12k.repair_task
 

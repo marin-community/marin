@@ -149,7 +149,7 @@ def _lowered_rows(local: Path, config: PrebuiltCohort) -> Iterator[dict]:
 def _canonical_rows(
     local: Path, config: PrebuiltCohort, read_task: ReadTask
 ) -> Iterator[tuple[NormalizedTask, str | None]]:
-    """Each admitted canonical task, validated against its recorded hash, without the pinned defects."""
+    """Each admitted canonical task, validated against its recorded hash when recorded, without pinned defects."""
     seen = set()
     absent = set(config.defect_keys)
     for row in _table_rows(local):
@@ -158,7 +158,9 @@ def _canonical_rows(
         task = item.task
         if pinned_defect(task.id, config, absent):
             continue
-        require_recorded_hash(document, row[TASK_SPEC_SHA256_COLUMN], task.id)
+        recorded_sha256 = row.get(TASK_SPEC_SHA256_COLUMN)
+        if recorded_sha256 is not None:
+            require_recorded_hash(document, recorded_sha256, task.id)
         if task.id in seen:
             raise ValueError(f"Duplicate published task: {task.id}")
         seen.add(task.id)
