@@ -15,7 +15,7 @@ from marin.processing.tokenize.tokenize import TokenizedCache
 
 from experiments.datasets.proofpile import proofpile_dataset
 from experiments.datasets.starcoder import starcoder_dataset
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # DCLM 1B/1x mixture proportions (token counts measured with the neox tokenizer):
 # dclm-baseline ~3.8T, starcoderdata ~250B, proof-pile-2 ~55B.

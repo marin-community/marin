@@ -17,7 +17,7 @@ from jax import numpy as jnp
 
 import levanter.tracker
 from levanter.gradients import is_arrayish
-from levanter.optim.clip_update_norm import ClipUpdateNormConfig, log_norm_passthrough
+from levanter.optim.clip_update_norm import ClipUpdateNormConfig, log_norm_passthrough, scan_aware_clip_by_block_rms
 from levanter.optim.skipstep import SkipStepConfig
 from levanter.utils.tree_utils import leaf_key_paths
 
@@ -523,9 +523,6 @@ class AdamConfig(OptimizerConfig):
                 components.append(optax.add_decayed_weights(weight_decay, self.build_weight_decay_mask()))
 
             if self.update_rms_clipping is not None:
-                # The optional block transform traverses Haliax stacks.
-                from levanter.optim.util import scan_aware_clip_by_block_rms  # noqa: PLC0415
-
                 components.append(log_norm_passthrough("optim/pre_clip_update_norm"))
                 components.append(scan_aware_clip_by_block_rms(self.update_rms_clipping))
                 components.append(log_norm_passthrough("optim/post_clip_update_norm"))

@@ -7,7 +7,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-from haliax import Axis
 from levanter.data.text.datasets import DatasetComponent, dataset_for_component
 from levanter.data.text.formats import ChatLmDatasetFormat
 from levanter.store.cache import SerialCacheWriter
@@ -54,7 +53,7 @@ def test_multiturn_counts_match_actual_causal_loss_and_preserve_inputs(gpt2_toke
         writer.write_batch([processed])
     dataset = dataset_for_component(
         component,
-        Axis("position", 256),
+        256,
         writer.result(),
         eos_id=None,
         block_cross_document_attention=True,
@@ -80,7 +79,7 @@ def test_component_pack_override_rejects_accounting_for_packed_updates(gpt2_toke
         writer.write_batch([processed, processed])
     dataset = dataset_for_component(
         component,
-        Axis("position", 256),
+        256,
         writer.result(),
         eos_id=None,
         block_cross_document_attention=True,
