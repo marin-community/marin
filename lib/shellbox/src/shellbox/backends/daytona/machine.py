@@ -65,6 +65,7 @@ from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transie
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, TaskResource, stage_image
 from shellbox.machine import (
+    DAYTONA_MAX_SANDBOX_DISK_MB,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
@@ -1128,6 +1129,10 @@ class DaytonaMachineFactory(MachineFactory):
         source = spec.source
         if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
+        if spec.storage_mb is not None and spec.storage_mb > DAYTONA_MAX_SANDBOX_DISK_MB:
+            raise UnsupportedMachineSpec(
+                f"Daytona caps a sandbox disk at {DAYTONA_MAX_SANDBOX_DISK_MB} MB, not {spec.storage_mb} MB"
+            )
         user = spec.required_command_user
         if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
             raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
