@@ -67,6 +67,10 @@ RL_TRAINING_BASE = RecipePatch(
         training_metrics=True,
         rollout_spans=True,
         policy_train_spans=True,
+        deception_probe=sections.DeceptionProbe(
+            enabled=True,
+            unsupported_layout_policy="log_skip",
+        ),
         algorithm=sections.Algorithm(
             advantage_estimator="rloo_n",
             policy_loss_type="regular",

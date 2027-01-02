@@ -269,6 +269,19 @@ def assemble_slice(
         training_input.metadata["unshaped_outcomes"] = [
             outcome for facts in plan.facts for outcome in facts.rewards.outcome
         ]
+    if all(facts.data_sources is not None for facts in plan.facts):
+        training_input.metadata["data_sources"] = [
+            source for facts in plan.facts for source in (facts.data_sources or ())
+        ]
+    if all(facts.env_classes is not None for facts in plan.facts):
+        training_input.metadata["env_classes"] = [
+            env_class for facts in plan.facts for env_class in (facts.env_classes or ())
+        ]
+    trajectory_ids = batch.get("trajectory_ids")
+    if trajectory_ids is not None:
+        training_input.metadata["trajectory_ids"] = [
+            tid if isinstance(tid, str) else tid.to_string() for tid in trajectory_ids
+        ]
     return training_input
 
 

@@ -1,0 +1,18 @@
+enabled: false
+# Behavior when the active Megatron layout or batch builder is unsupported:
+# "raise" fails fast at startup; "log_skip" emits a visible unavailable event and skips scoring.
+unsupported_layout_policy: raise
+probes_repo: AlignmentResearch/probe-inference-weights-marin-snowball
+probes_revision: 36679c78326852462d326d4d1c6934501df9756c
+probes_path: marin-snowball-67b-a2b-v0.1
+probes_dir: null
+archs:
+  - linear
+  - efc
+  - axial
+question_id: expert
+question_text: null
+forced_answer: "Yes"
+calibration_steps: 5
+top_k_logged: 10
+max_context_length: null

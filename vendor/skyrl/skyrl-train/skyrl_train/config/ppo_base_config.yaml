@@ -4,6 +4,7 @@ defaults:
   - megatron_config@trainer.ref.megatron_config: ref
   - task_session_config: default
   - mismatch_probe@trainer.mismatch_probe: default
+  - deception_probe@trainer.deception_probe: default
 
 data:
   train_data: ["${oc.env:HOME}/data/gsm8k/train.parquet"]
