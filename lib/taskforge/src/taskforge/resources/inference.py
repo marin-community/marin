@@ -31,6 +31,7 @@ class InferenceRequest(Event[Completion]):
     sampling: LLMPolicy
     previous: "InferenceRequest | None" = None
     sample: int = 0
+    require_tool_call: bool = field(default=False, kw_only=True)
     _history: str = field(default="", init=False, repr=False, compare=False, metadata={"serialize": False})
 
     def __post_init__(self) -> None:
@@ -41,7 +42,8 @@ class InferenceRequest(Event[Completion]):
 
     @override
     def identity(self) -> object:
-        return (self._history, self.tools, self.sampling) + ((self.sample,) if self.sample else ())
+        identity = (self._history, self.tools, self.sampling) + ((self.sample,) if self.sample else ())
+        return (*identity, "tool_call_required") if self.require_tool_call else identity
 
     @property
     def conversation(self) -> tuple[Message, ...]:
@@ -108,6 +110,8 @@ class GlmInference(InferenceClient):
                 {"type": "function", "function": TOOL_SCHEMA.dump_python(tool, mode="json")} for tool in request.tools
             ]
         }
+        if request.require_tool_call:
+            fields.update(tool_choice="required", parallel_tool_calls=False)
         try:
             result = await self.client.complete(
                 tuple(_message(message) for message in request.conversation), policy, fields

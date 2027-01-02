@@ -132,6 +132,7 @@ class AgenticHarness(Harness):
                         self.sampling,
                         previous,
                         sample=degenerate_completions,
+                        require_tool_call=report_only,
                     )
                     result = await ctx.emit(request)
                     previous, consumed = request, len(session.messages)

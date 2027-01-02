@@ -69,6 +69,18 @@ async def test_retry_telemetry_preserves_wire_and_completion_values(transport_re
     assert len(backend.calls) == (2 if transport_retry else 1)
 
 
+async def test_required_tool_call_reaches_provider_and_changes_replay_identity() -> None:
+    ordinary = request()
+    required = replace(ordinary, require_tool_call=True)
+    backend = Backend((provider_completion(),))
+
+    await GlmInference(backend, "provider").complete(required)
+
+    assert backend.calls[-1][2]["tool_choice"] == "required"
+    assert backend.calls[-1][2]["parallel_tool_calls"] is False
+    assert ordinary.identity() != required.identity()
+
+
 @pytest.mark.parametrize(
     "error,expected,calls,retry_count",
     [

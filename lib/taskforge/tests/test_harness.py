@@ -473,6 +473,7 @@ async def test_repeating_adversary_gets_one_report_turn_without_more_grading(fin
     assert graded_replies == ["12"]
     assert len(client.requests) == len(repeated) + 1
     assert [tool.name for tool in client.requests[-1].tools] == ["report"]
+    assert client.requests[-1].require_tool_call
     if final_action == "report":
         assert isinstance(result, Returned) and isinstance(result.payload, AdversaryReport)
         assert result.payload.findings[0].candidate.reply == "12"
