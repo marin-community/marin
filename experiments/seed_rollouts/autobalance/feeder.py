@@ -170,12 +170,15 @@ class Route:
     opencode_bundle: str | None = None
     fallback_min_concurrency: int | None = None
     max_starts_per_pass: int = 1
+    priced_window_keys: int | None = None
     shards_per_claimant: int = 1
     trial_scheduling: TrialScheduling = TrialScheduling.BATCHED
 
     def __post_init__(self) -> None:
         if self.max_starts_per_pass < 1:
             raise ValueError(f"{self.name} must allow at least one start per pass")
+        if self.priced_window_keys is not None and self.priced_window_keys < self.concurrency:
+            raise ValueError(f"{self.name} must price at least one full width of keys")
         if self.shards_per_claimant < 1:
             raise ValueError(f"{self.name} must allow at least one shard per claimant")
         minimum = self.fallback_min_concurrency
@@ -1763,6 +1766,8 @@ def run_pass(
         if ready_by_queue is None or queue_key not in ready_by_queue:
             return {}
         runway = queue_reports[queue_key]
+        key_target = route.priced_window_keys or route.concurrency * 3
+        shard_limit = route.priced_window_keys or 12
         result = {}
         for account in choices:
             selected = []
@@ -1775,7 +1780,7 @@ def run_pass(
                 keys = entry.row["task_keys"]
                 assert isinstance(keys, list | tuple)
                 tasks += len(keys)
-                if tasks >= route.concurrency * 3 or len(selected) >= 12:
+                if tasks >= key_target or len(selected) >= shard_limit:
                     break
             if selected:
                 result[account] = price_window(selected, route.concurrency, STANDARD_BUDGET, task_prices)
@@ -1833,6 +1838,7 @@ def run_pass(
         }
         if window is not None:
             action["sandbox_budget"] = asdict(window.budget(concurrency))
+            action["priced_shards"] = len(window.shard_ids)
         record(directory, "launch-plans", action, dry_run=dry_run)
         if not dry_run:
             name = f"{route.prefix}{account}-{uuid4().hex[:12]}"

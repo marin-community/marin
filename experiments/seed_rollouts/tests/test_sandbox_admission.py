@@ -26,6 +26,14 @@ def test_mixed_declared_starts_fit_remaining_resources_without_rounding_to_stand
     assert plan.slots(SandboxBudget(6, 11, 14), 3) == 3
 
 
+def test_longer_priced_window_charges_only_the_concurrent_starts():
+    cost = SandboxBudget(1, 2, 2)
+    window = SizedShardWindow(tuple(f"shard-{i}" for i in range(16)), concurrency_budgets([cost] * 64, 8))
+
+    assert window.budget(8) == SandboxBudget(8, 16, 16)
+    assert window.slots(SandboxBudget(6, 12, 12), 8) == 6
+
+
 def test_rl_uses_actual_cpu_and_credits_the_same_claimants_billed_resources():
     data = {"used": 0, "remaining": 100, "quota": 100, "available": 100}
     capacity = DaytonaCapacity(

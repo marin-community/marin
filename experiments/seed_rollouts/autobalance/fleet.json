@@ -329,7 +329,8 @@
         "running_per_worker": 16,
         "concurrency": 8,
         "fallback_min_concurrency": 2,
-        "max_starts_per_pass": 6
+        "max_starts_per_pass": 6,
+        "priced_window_keys": 64
       },
       {
         "name": "mistral-rno-0205",
