@@ -38,6 +38,7 @@ try:
         score_token_sequence_logprobs,
     )
     from levanter.inference.jit_scheduler import FinishReason
+    from levanter.inference.paged_decode import PagedDecodeOutput
     from levanter.inference.server import (
         InferenceResponse,
         InferenceServer,
@@ -849,7 +850,9 @@ def gated_server(inference_server_config, local_gpt2_tokenizer, fixed_token_mode
     class GatedModel(fixed_token_model):
         def decode(self, input_ids, kv_cache, batch_info, pos_ids, *, logit_positions=None):
             jax.debug.callback(gate, pos_ids.array)
-            return super().decode(input_ids, kv_cache, batch_info, pos_ids, logit_positions=logit_positions)
+            # Predict the successor of the last token so a stale resume prefix changes the output.
+            rows = input_ids if logit_positions is None else input_ids["position", logit_positions]
+            return PagedDecodeOutput(hax.nn.one_hot(rows + 1, self.Vocab, dtype=jnp.float32), kv_cache)
 
     tokenizer = local_gpt2_tokenizer
     model = GatedModel(vocab_size=len(tokenizer), token_id=3)
@@ -906,6 +909,15 @@ def _generate_policy_zero(client, ids, request_id, max_tokens=4):
     return response.json()["choices"][0]
 
 
+def _assert_exact_continuation(client, prompt, partial):
+    resumed = _generate_policy_zero(client, prompt + partial["token_ids"], "resumed", max_tokens=3)
+    uninterrupted = _generate_policy_zero(client, prompt, "uninterrupted")
+    assert uninterrupted["finish_reason"] == "length"
+    assert partial["token_ids"] + resumed["token_ids"] == uninterrupted["token_ids"]
+    scores = partial["logprobs"]["token_logprobs"] + resumed["logprobs"]["token_logprobs"]
+    assert scores == uninterrupted["logprobs"]["token_logprobs"]
+
+
 def test_openai_abort_preserves_exact_running_output_and_cancels_queued_work(gated_server):
     client, started, release, registered, _, _ = gated_server
     prompt = [18, 7, 3, 18]
@@ -931,12 +943,8 @@ def test_openai_abort_preserves_exact_running_output_and_cancels_queued_work(gat
     assert partial["finish_reason"] == "abort"
     assert partial["policy_id"] == "policy-0"
     assert partial["model_version"] == 0
-    assert partial["token_ids"] == [3]
-    resumed = _generate_policy_zero(client, prompt + partial["token_ids"], "resumed", max_tokens=3)
-    uninterrupted = _generate_policy_zero(client, prompt, "uninterrupted")
-    assert partial["token_ids"] + resumed["token_ids"] == uninterrupted["token_ids"]
-    scores = partial["logprobs"]["token_logprobs"] + resumed["logprobs"]["token_logprobs"]
-    assert scores == uninterrupted["logprobs"]["token_logprobs"]
+    assert partial["token_ids"] == [19]
+    _assert_exact_continuation(client, prompt, partial)
 
 
 def test_openai_disconnect_releases_running_generation(gated_server):
@@ -956,10 +964,10 @@ def test_openai_disconnect_releases_running_generation(gated_server):
         choice = running.result(timeout=PREFILL_GATE_TIMEOUT)
 
     assert choice["finish_reason"] == "abort"
-    assert choice["token_ids"] == [3]
+    assert choice["token_ids"] == [19]
     next_choice = _generate_policy_zero(client, prompt, "next")
     assert next_choice["finish_reason"] == "length"
-    assert next_choice["token_ids"] == [3] * 4
+    assert next_choice["token_ids"] == [19, 20, 21, 22]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -987,6 +995,55 @@ def test_http_abort_reason_is_serialized_for_queued_completions(gated_server, st
         finally:
             release.set()
         assert running.result(timeout=PREFILL_GATE_TIMEOUT)["finish_reason"] == "length"
+
+
+def test_pause_discards_queued_work_and_resumes_from_exact_partial_ids(gated_server):
+    client, started, release, registered, _, _ = gated_server
+    prompt = [18, 7, 3, 18]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        try:
+            running = pool.submit(_generate_policy_zero, client, prompt, "running")
+            assert started.wait(PREFILL_GATE_TIMEOUT)
+            queued = pool.submit(_generate_policy_zero, client, prompt, "queued")
+            assert registered["queued"].wait(ADMISSION_TIMEOUT)
+            pause = pool.submit(client.post, "/pause_generation", json={"mode": "abort", "clear_cache": True})
+            queued_choice = queued.result(timeout=ADMISSION_TIMEOUT)
+            assert queued_choice["finish_reason"] == "abort"
+            assert queued_choice["token_ids"] == []
+            assert queued_choice["logprobs"]["token_logprobs"] == []
+            during_pause = _generate_policy_zero(client, prompt, "during-pause")
+            assert during_pause["finish_reason"] == "abort"
+            assert during_pause["token_ids"] == []
+            assert not pause.done()
+            resume = pool.submit(client.post, "/resume_generation")
+        finally:
+            release.set()
+        assert pause.result(timeout=PREFILL_GATE_TIMEOUT).status_code == 200
+        assert resume.result(timeout=PREFILL_GATE_TIMEOUT).status_code == 200
+        partial = running.result(timeout=PREFILL_GATE_TIMEOUT)
+
+    assert partial["finish_reason"] == "abort"
+    assert partial["policy_id"] == "policy-0"
+    assert partial["token_ids"] == [19]
+    _assert_exact_continuation(client, prompt, partial)
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"mode": "keep", "clear_cache": True},
+        {"mode": "abort", "clear_cache": False},
+        {"mode": "abort", "clear_cache": "yes"},
+    ],
+)
+def test_unsupported_pause_policy_keeps_admission_open(greedy_client, policy):
+    assert greedy_client.post("/pause_generation", json=policy).status_code == 422
+    response = greedy_client.post(
+        "/v1/completions", json={"model": TEST_MODEL_NAME, "prompt": "A B", "max_tokens": 1, "temperature": 0}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["finish_reason"] == "length"
 
 
 def test_chat_generation_reports_stop_on_an_end_of_turn_token(tmp_path, inference_server_config, fixed_token_model):
